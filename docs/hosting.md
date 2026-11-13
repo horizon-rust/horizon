@@ -65,7 +65,10 @@ without it. It never asks for sudo or administrator rights. It installs:
 
 Options: `--version vX.Y.Z`, `--dir FOLDER`, `--bin FOLDER` (Windows: `-Version`, `-Dir`).
 
-On a Linux host without a release archive (for example, ARM64), build from a Git checkout.
+Linux on ARM64 (a Raspberry Pi 5, a Graviton instance) gets the server build,
+`horizon-server-linux-arm64.tar.gz`, from releases that have it.
+
+On a Linux host without a release archive, build from a Git checkout.
 Run these commands at the repository root with Rust installed. The headless engine skips audio
 and controller support, so you don't need the ALSA or udev development packages.
 
