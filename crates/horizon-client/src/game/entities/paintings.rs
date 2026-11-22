@@ -371,7 +371,7 @@ impl Game<'_> {
         };
         // BlockAttachedEntity.kill, before dropItem.
         self.entity_killed_event_by(at, source);
-        self.drop_painting(p, at, by_player);
+        self.drop_painting_from(p, at, source);
         true
     }
     /// `BlockAttachedEntity.tick`: a painting whose `survives()` failed is
@@ -405,6 +405,17 @@ impl Game<'_> {
     /// `Painting.dropItem`: the break sound, then the item unless drops are off
     /// or the player who broke it has infinite materials.
     fn drop_painting(&mut self, p: Painting, at: [f64; 3], by_player: bool) {
+        let source = by_player.then_some(super::commands::Target::Player);
+        self.drop_painting_from(p, at, source);
+    }
+    /// `drop_painting` with the damage source's entity: a blast's cause can be
+    /// the player whose infinite materials suppress the drop.
+    fn drop_painting_from(
+        &mut self,
+        p: Painting,
+        at: [f64; 3],
+        source: Option<super::commands::Target>,
+    ) {
         if !self
             .ui
             .rules
@@ -414,7 +425,9 @@ impl Game<'_> {
         }
         self.audio
             .play("minecraft:entity.painting.break", Some(at), 1.0, 1.0);
-        if by_player && self.creative {
+        // Painting.dropItem: a causing player with infinite materials drops
+        // nothing, and neither does a blast they set off.
+        if self.causing_abilities(source).0 {
             return;
         }
         let stack = ItemStack {
