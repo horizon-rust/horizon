@@ -24,6 +24,7 @@ pub(crate) enum Kind {
     Visibility,
     FrameGeneration,
     Buffers,
+    SceneDepth,
 }
 
 impl Kind {
@@ -39,6 +40,9 @@ impl Kind {
             Kind::Visibility => "solid terrain draws without the visibility buffer",
             Kind::FrameGeneration => "frame generation is off until the window's size changes",
             Kind::Buffers => "a frame that needs a larger buffer is skipped",
+            Kind::SceneDepth => {
+                "mod pipelines read the scene depth as sky until there is room for it"
+            }
         }
     }
 }
@@ -69,6 +73,12 @@ pub(crate) fn in_screenshot<T>(draw: impl FnOnce() -> T) -> T {
     let drawn = draw();
     SCREENSHOT.set(was);
     drawn
+}
+
+/// Whether a scaled screenshot's frame is being drawn ([`in_screenshot`]): what `made` makes then
+/// is unchecked, so a target kept past the frame is made again by the next window frame.
+pub(crate) fn screenshot_frame() -> bool {
+    SCREENSHOT.get()
 }
 
 /// A window frame begins: no `made` in it has found no room yet.
