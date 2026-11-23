@@ -48,6 +48,8 @@ fn cloud_particle_count(radius: f32) -> i32 {
 /// `AreaEffectCloud.clientTick`: while waiting, now and then two particles
 /// near the middle; then about one per square block of the disc, drifting
 /// (an entity effect stays still).
+// parity: unaudited raw trig (#18123)
+#[allow(clippy::disallowed_methods)]
 pub(super) fn cloud_client_tick(
     particles: &mut horizon_client::particles::ParticleEngine,
     at: [f64; 3],
