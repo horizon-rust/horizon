@@ -9,6 +9,7 @@
 use super::{Game, view_vector};
 use horizon_client::{
     block_entity_render::vertex_light,
+    fast_hash::{FxHashMap, FxHashSet},
     hud::{HudAtlas, HudBatch, HudVertex},
     mesher::Vertex,
     mobs::{Mob, Who},
@@ -16,6 +17,7 @@ use horizon_client::{
     scoreboard as sb,
     text::Text,
 };
+use std::borrow::Cow;
 
 /// The world size of one text pixel in a name tag: `Matrix4f.scale(0.025F, -0.025F, 0.025F)`.
 pub(super) const NAME_TAG_UNIT: f32 = 0.025;
@@ -66,10 +68,12 @@ impl NameTagLayouts {
         alpha: u32,
         background: bool,
     ) -> usize {
-        // At most 512 * 512 HUD vertices (~10 MiB), plus short text keys. Longer tags and
+        // At most 2048 * 512 HUD vertices (~40 MiB worst-case ceiling at 40 bytes/vertex; typical
+        // 16-char tags use ~96 vertices / ~3.8 KiB each), covering 1000+ visible players across
+        // both normal and see-through passes without per-frame cache eviction. Longer tags and
         // excess lines still render normally. Animated/random glyphs and live inline skins
         // must go through the font each time, including legacy formatting supplied by hooks.
-        const MAX_LINES: usize = 512;
+        const MAX_LINES: usize = 2048;
         const MAX_VERTICES: usize = 512;
         let slot = self.next;
         self.next += 1;
@@ -175,7 +179,7 @@ impl Game<'_> {
         Some(t)
     }
     /// The other players' models and names: the players a server sends.
-    fn other_players(&self) -> Vec<(&Mob, String)> {
+    fn other_players(&self) -> Vec<(&Mob, &str)> {
         let mut out = Vec::new();
         let indices = first_mob_indices(&self.mobs);
         for (id, name) in self.remote_player_names() {
@@ -236,6 +240,11 @@ impl Game<'_> {
         let viewer = self.player_team();
         let mut tags = Vec::new();
         let players = self.other_players();
+        let has_below_name = self
+            .score
+            .board
+            .display_objective(sb::SLOT_BELOW_NAME)
+            .is_some();
         let player_ids = named_by_player_list(&players);
         let named = self.mobs.iter().filter_map(|m| {
             // Already named by the player list: a second tag would sit on the
@@ -245,15 +254,14 @@ impl Game<'_> {
             }
             // A mannequin with no name still shows its description.
             let name = match &m.custom_name {
-                Some(name) => name.clone(),
+                Some(name) => Cow::Borrowed(name.as_str()),
                 None if hooks || m.species() == horizon_client::mobs::Species::Mannequin => {
-                    String::new()
+                    Cow::Borrowed("")
                 }
                 None => return None,
             };
             // The tag's per-entity distance (vanilla's default is 64) is
-            // measured to the entity: copy the name only for a mob the frame
-            // can show it on.
+            // measured to the entity: check distance before emitting the mob.
             let at = glam::DVec3::new(m.position.x, m.position.y, m.position.z);
             let max = m.name_tag_distance();
             (at.distance_squared(camera) < max * max).then_some((m, name, false))
@@ -263,7 +271,8 @@ impl Game<'_> {
         let players = players
             .into_iter()
             .filter(|(m, _)| !self.render_canceled(m.id))
-            .chain(own)
+            .map(|(m, name)| (m, Cow::Borrowed(name)))
+            .chain(own.map(|(m, name)| (m, Cow::Owned(name))))
             .map(|(m, name)| (m, name, true));
         // Who is riding whom: asked once per tag below, and rescanning every entity
         // for each tag made this quadratic in the number of loaded entities.
@@ -300,12 +309,6 @@ impl Game<'_> {
             let at = match marks.top {
                 Some(top) => p + glam::DVec3::Y * cosmetic_lift(top, m.model_scale()),
                 None => p,
-            };
-            // A player's scores and team go by name, a mob's by UUID.
-            let holder = if player {
-                Some(name.clone())
-            } else {
-                self.persist.uuids.get(&m.id).map(|u| uuid_text(*u))
             };
             let team = if player {
                 self.score.board.players_team(&name)
@@ -374,11 +377,11 @@ impl Game<'_> {
             }
             // getDisplayName: the name in the team's prefix, suffix and colour.
             let member = if player {
-                Text::untrusted(&name)
+                Text::untrusted(&*name)
             } else {
                 m.custom_name_text
                     .clone()
-                    .unwrap_or_else(|| Text::untrusted(&name))
+                    .unwrap_or_else(|| Text::untrusted(&*name))
             };
             // StringDecomposer.iterateFormatted: `§` codes a server leaves
             // inside the team prefix or the name itself apply at draw time.
@@ -406,11 +409,20 @@ impl Game<'_> {
                     lines.push((text, 0.0));
                     lift = f64::from(9.0f32 * 1.15 * 0.025);
                 }
-            } else if distance_sqr < m.below_name_distance().powi(2)
-                && let Some(score) = holder.and_then(|h| self.below_name_text(&h))
-            {
-                lines.push((score.resolve_legacy(), 0.0));
-                lift = f64::from(9.0f32 * 1.15 * 0.025);
+            } else if has_below_name && distance_sqr < m.below_name_distance().powi(2) {
+                // A player's scores go by name, a mob's by UUID.
+                let score = if player {
+                    self.below_name_text(&name)
+                } else {
+                    self.persist
+                        .uuids
+                        .get(&m.id)
+                        .and_then(|u| self.below_name_text(&uuid_text(*u)))
+                };
+                if let Some(score) = score {
+                    lines.push((score.resolve_legacy(), 0.0));
+                    lift = f64::from(9.0f32 * 1.15 * 0.025);
+                }
             }
             lines.push((shown, lift));
             let l = self.world.light(
@@ -591,9 +603,15 @@ impl Game<'_> {
         // The text alpha that goes with getBackgroundOpacity(0.25):
         // max((0.25 + 0.75) / 2, 0.5), as ARGB.color (the floor of 255 times it).
         const FADED: u32 = 0x7F;
-        let mut patches = Vec::new();
         let mut layouts = std::mem::take(&mut self.name_tag_layouts);
         layouts.begin_frame(&self.gui.atlas);
+        let mut batch = HudBatch::new(
+            [1, 1],
+            horizon_client::hud::GuiScale {
+                requested: 1,
+                unicode: false,
+            },
+        );
         for tag in self.collect_name_tags(
             camera,
             alpha,
@@ -606,7 +624,7 @@ impl Game<'_> {
             if tag.discrete {
                 self.mark_translucent_entity(out.len(), "minecraft:name_tag");
                 let light = vertex_light(tag.light);
-                patches.extend(self.styled_name_tag_quads(
+                self.styled_name_tag_quads(
                     o,
                     &tag.lines,
                     FADED,
@@ -617,14 +635,15 @@ impl Game<'_> {
                     out,
                     tag.marks,
                     Some(&mut layouts),
-                ));
+                    &mut batch,
+                );
                 continue;
             }
             // LightCoordsUtil.lightCoordsWithEmission(lightCoords, 2).
             let lit = (tag.light >> 4).max(2) << 4 | (tag.light & 15).max(2);
             self.mark_entity(out.len(), "minecraft:name_tag");
             let light = vertex_light(lit);
-            patches.extend(self.styled_name_tag_quads(
+            self.styled_name_tag_quads(
                 o,
                 &tag.lines,
                 0xFF,
@@ -635,9 +654,10 @@ impl Game<'_> {
                 out,
                 tag.marks,
                 Some(&mut layouts),
-            ));
+                &mut batch,
+            );
             // RenderPipelines.TEXT_SEE_THROUGH: no depth test, no lightmap.
-            patches.extend(self.styled_name_tag_quads(
+            self.styled_name_tag_quads(
                 o,
                 &tag.lines,
                 FADED,
@@ -648,11 +668,12 @@ impl Game<'_> {
                 see_through,
                 tag.marks,
                 Some(&mut layouts),
-            ));
+                &mut batch,
+            );
         }
         layouts.end_frame();
         self.name_tag_layouts = layouts;
-        self.map_patches.extend(patches);
+        self.map_patches.extend(batch.patches);
     }
     /// The lines of one name tag, `o` from the camera: the text at
     /// `text_alpha` in its layer, on the translucent black background
@@ -670,6 +691,13 @@ impl Game<'_> {
         unit: f32,
         out: &mut Vec<Vertex>,
     ) -> Vec<horizon_client::font::Patch> {
+        let mut batch = HudBatch::new(
+            [1, 1],
+            horizon_client::hud::GuiScale {
+                requested: 1,
+                unicode: false,
+            },
+        );
         self.styled_name_tag_quads(
             o,
             lines,
@@ -681,7 +709,9 @@ impl Game<'_> {
             out,
             Marks::default(),
             None,
-        )
+            &mut batch,
+        );
+        batch.patches
     }
 
     /// [`Self::name_tag_quads`], with Horizon's marks on the last line (the name): the Horizon
@@ -700,7 +730,8 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
         marks: Marks,
         mut layouts: Option<&mut NameTagLayouts>,
-    ) -> Vec<horizon_client::font::Patch> {
+        batch: &mut HudBatch,
+    ) {
         // Options.getBackgroundOpacity(0.25) black, as ARGB.color.
         const BACKGROUND: u32 = 0x3F00_0000;
         // The camera's facing (Camera.rotation()), turned round in third-person
@@ -727,13 +758,6 @@ impl Game<'_> {
             (right * cos - up * sin, right * sin + up * cos)
         };
         let away = forward.as_vec3() * 0.002;
-        let mut batch = HudBatch::new(
-            [1, 1],
-            horizon_client::hud::GuiScale {
-                requested: 1,
-                unicode: false,
-            },
-        );
         let last = lines.len().saturating_sub(1);
         for (n, (text, lift)) in lines.iter().enumerate() {
             let o = (o + glam::DVec3::new(0.0, *lift, 0.0)).as_vec3();
@@ -749,14 +773,9 @@ impl Game<'_> {
             // Font.prepareText, as any text: bold, italic, fonts and each
             // glyph's own box (accented.png's are 12 pixels tall).
             let behind = match layouts.as_deref_mut() {
-                Some(layouts) => layouts.name_tag(
-                    &mut batch,
-                    &self.gui.atlas,
-                    text,
-                    y0,
-                    text_alpha,
-                    background,
-                ),
+                Some(layouts) => {
+                    layouts.name_tag(batch, &self.gui.atlas, text, y0, text_alpha, background)
+                }
                 None => batch.name_tag(
                     &self.gui.atlas,
                     text,
@@ -818,8 +837,6 @@ impl Game<'_> {
                 }
             }
         }
-        // Glyphs rasterized on first use (Unifont's) upload with the frame.
-        batch.patches
     }
 }
 
@@ -835,8 +852,8 @@ fn name_tag_in_view(
         && frustum.is_none_or(|view| view.intersects(min, max))
 }
 
-fn first_mob_indices(mobs: &[Mob]) -> std::collections::HashMap<u32, usize> {
-    let mut indices = std::collections::HashMap::with_capacity(mobs.len());
+fn first_mob_indices(mobs: &[Mob]) -> FxHashMap<u32, usize> {
+    let mut indices = FxHashMap::with_capacity_and_hasher(mobs.len(), Default::default());
     for (index, mob) in mobs.iter().enumerate() {
         // Match iter().find even if a transient snapshot contains duplicate IDs.
         indices.entry(mob.id).or_insert(index);
@@ -862,8 +879,8 @@ fn collect_vehicle_ids(
     passenger_vehicles: impl IntoIterator<Item = u32>,
     local_riding: Option<u32>,
     local_entity_id: Option<u32>,
-) -> std::collections::HashSet<u32> {
-    let mut ridden: std::collections::HashSet<u32> = mobs
+) -> FxHashSet<u32> {
+    let mut ridden: FxHashSet<u32> = mobs
         .iter()
         .filter_map(|o| o.extra.mount)
         .chain(mobs.iter().filter_map(|m| m.extra.rider.map(|_| m.id)))
@@ -892,10 +909,8 @@ fn collect_vehicle_ids(
 ///
 /// Built whether or not native mods are loaded. It was briefly built only with
 /// them, as a fast path, and without them both tags were drawn on top of each
-/// other on every server that names its players this way. The set is small --
-/// the players in view -- and `other_players` has already allocated a name
-/// string for each, so skipping it saved very little.
-fn named_by_player_list(players: &[(&Mob, String)]) -> std::collections::HashSet<u32> {
+/// other on every server that names its players this way.
+fn named_by_player_list(players: &[(&Mob, &str)]) -> FxHashSet<u32> {
     players.iter().map(|(player, _)| player.id).collect()
 }
 /// `EntityAttachment.NAME_TAG` of the entity's current pose
@@ -1286,7 +1301,7 @@ mod tests {
         unlisted.id = 9;
         unlisted.custom_name = Some("Shopkeeper".to_owned());
         // The player list names 7 and knows nothing of 9.
-        let players = vec![(&listed, "Steve".to_owned())];
+        let players = vec![(&listed, "Steve")];
         let named = named_by_player_list(&players);
         assert!(
             named.contains(&listed.id),
@@ -1296,6 +1311,247 @@ mod tests {
             !named.contains(&unlisted.id),
             "9 is named by nothing else, so its custom name is its only tag"
         );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn below_name_score_shows_for_player_and_mob_only_with_display_objective() {
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(pipe, "Viewer").unwrap();
+            game.handle_packet(C::Login(play::Login {
+                player_id: 7,
+                hardcore: false,
+                levels: vec!["minecraft:overworld".into()],
+                max_players: 20,
+                chunk_radius: 8,
+                simulation_distance: 8,
+                reduced_debug_info: false,
+                show_death_screen: true,
+                limited_crafting: false,
+                spawn: play::SpawnInfo {
+                    dimension_type: 0,
+                    dimension: "minecraft:overworld".into(),
+                    seed: 1,
+                    game_type: 0,
+                    previous_game_type: None,
+                    debug: false,
+                    flat: false,
+                    last_death: None,
+                    portal_cooldown: 0,
+                    sea_level: 63,
+                },
+                online_mode: false,
+                enforces_secure_chat: false,
+            }))
+            .unwrap();
+            game.mobs.clear();
+            let registry = game
+                .remote
+                .as_ref()
+                .unwrap()
+                .builtin
+                .get("minecraft:entity_type")
+                .unwrap()
+                .clone();
+
+            // Spawn one remote player ("Alice", id 101) and one named zombie ("Zed", id 102)
+            // within below_name_distance (10 blocks) of the camera.
+            let alice_uuid = 0xA11CE_u128;
+            let zed_uuid = 0x2ED_u128;
+            game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                actions: 0x01,
+                entries: vec![play::PlayerInfo {
+                    uuid: alice_uuid,
+                    name: Some("Alice".to_owned()),
+                    properties: Vec::new(),
+                    chat_session: None,
+                    game_mode: None,
+                    listed: None,
+                    latency: None,
+                    display_name: None,
+                    list_order: None,
+                    show_hat: None,
+                }],
+            }))
+            .unwrap();
+            game.handle_packet(C::AddEntity(play::AddEntity {
+                id: 101,
+                uuid: alice_uuid,
+                kind: registry.id("minecraft:player").unwrap(),
+                position: [2.0, 64.0, 0.0],
+                velocity: [0.0; 3],
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: 0,
+            }))
+            .unwrap();
+            game.handle_packet(C::AddEntity(play::AddEntity {
+                id: 102,
+                uuid: zed_uuid,
+                kind: registry.id("minecraft:zombie").unwrap(),
+                position: [-2.0, 64.0, 0.0],
+                velocity: [0.0; 3],
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: 0,
+            }))
+            .unwrap();
+            let zed = game.mobs.iter_mut().find(|m| m.id == 102).unwrap();
+            zed.custom_name = Some("Zed".to_owned());
+            zed.name_visible = true;
+            let zed_uuid_ints = [0, 0, 0, 0x2ED];
+            game.persist.uuids.insert(102, zed_uuid_ints);
+
+            // Objective and scores exist, but SLOT_BELOW_NAME is NOT bound yet.
+            assert!(game.score.board.add_objective(
+                "hp",
+                "dummy",
+                serde_json::json!("HP"),
+                sb::RenderType::Integer,
+                false,
+                None,
+            ));
+            game.score.board.set("Alice", "hp", 17);
+            game.score.board.set(&uuid_text(zed_uuid_ints), "hp", 9);
+
+            let camera = glam::DVec3::new(0.0, 64.0, -4.0);
+            let lines_by_name = |game: &Game<'_>| {
+                let mut map = std::collections::HashMap::new();
+                for tag in game.collect_name_tags(camera, 1.0, false, None) {
+                    let plains: Vec<String> =
+                        tag.lines.iter().map(|(t, _)| t.plain()).collect();
+                    let name = plains.last().cloned().unwrap_or_default();
+                    map.insert(name, plains);
+                }
+                map
+            };
+
+            let without_display = lines_by_name(game);
+            assert_eq!(without_display.get("Alice"), Some(&vec!["Alice".to_owned()]));
+            assert_eq!(without_display.get("Zed"), Some(&vec!["Zed".to_owned()]));
+
+            // Bind SLOT_BELOW_NAME: both player (by name) and mob (by UUID) now emit the score line.
+            game.score
+                .board
+                .set_display_objective(sb::SLOT_BELOW_NAME, Some("hp"));
+            let with_display = lines_by_name(game);
+            assert_eq!(
+                with_display.get("Alice"),
+                Some(&vec!["17 HP".to_owned(), "Alice".to_owned()])
+            );
+            assert_eq!(
+                with_display.get("Zed"),
+                Some(&vec!["9 HP".to_owned(), "Zed".to_owned()])
+            );
+
+            // Clearing SLOT_BELOW_NAME hides the below-name score again.
+            game.score
+                .board
+                .set_display_objective(sb::SLOT_BELOW_NAME, None);
+            let cleared = lines_by_name(game);
+            assert_eq!(cleared.get("Alice"), Some(&vec!["Alice".to_owned()]));
+            assert_eq!(cleared.get("Zed"), Some(&vec!["Zed".to_owned()]));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn shared_batch_styled_name_tag_quads_matches_per_tag_batches() {
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let new_batch = || {
+                HudBatch::new(
+                    [1, 1],
+                    horizon_client::hud::GuiScale {
+                        requested: 1,
+                        unicode: false,
+                    },
+                )
+            };
+            let tag_a = vec![
+                (Text::untrusted("17 HP").resolve_legacy(), 0.0),
+                (Text::untrusted("Alice").resolve_legacy(), 0.25875),
+            ];
+            let tag_b = vec![(Text::untrusted("§aBob_42").resolve_legacy(), 0.0)];
+
+            let mut shared_out = Vec::new();
+            let mut shared_batch = new_batch();
+            let mut shared_layouts = NameTagLayouts::default();
+            game.styled_name_tag_quads(
+                glam::DVec3::new(1.0, 2.0, 3.0),
+                &tag_a,
+                0xFF,
+                true,
+                0,
+                0x00F0_00F0,
+                NAME_TAG_UNIT,
+                &mut shared_out,
+                Marks::default(),
+                Some(&mut shared_layouts),
+                &mut shared_batch,
+            );
+            game.styled_name_tag_quads(
+                glam::DVec3::new(-2.0, 1.5, 4.0),
+                &tag_b,
+                0x40,
+                false,
+                2,
+                0,
+                NAME_TAG_UNIT,
+                &mut shared_out,
+                Marks::default(),
+                Some(&mut shared_layouts),
+                &mut shared_batch,
+            );
+
+            let mut separate_out = Vec::new();
+            let mut batch_a = new_batch();
+            let mut layouts_a = NameTagLayouts::default();
+            game.styled_name_tag_quads(
+                glam::DVec3::new(1.0, 2.0, 3.0),
+                &tag_a,
+                0xFF,
+                true,
+                0,
+                0x00F0_00F0,
+                NAME_TAG_UNIT,
+                &mut separate_out,
+                Marks::default(),
+                Some(&mut layouts_a),
+                &mut batch_a,
+            );
+            let mut batch_b = new_batch();
+            let mut layouts_b = NameTagLayouts::default();
+            game.styled_name_tag_quads(
+                glam::DVec3::new(-2.0, 1.5, 4.0),
+                &tag_b,
+                0x40,
+                false,
+                2,
+                0,
+                NAME_TAG_UNIT,
+                &mut separate_out,
+                Marks::default(),
+                Some(&mut layouts_b),
+                &mut batch_b,
+            );
+
+            assert!(!shared_out.is_empty());
+            assert_eq!(shared_out.len(), separate_out.len());
+            for (s, d) in shared_out.iter().zip(&separate_out) {
+                assert_eq!(s.pos.map(f32::to_bits), d.pos.map(f32::to_bits));
+                assert_eq!(s.uv.map(f32::to_bits), d.uv.map(f32::to_bits));
+                assert_eq!(s.layer, d.layer);
+                assert_eq!(s.color, d.color);
+                assert_eq!(s.light, d.light);
+                assert_eq!(s.normal, d.normal);
+                assert_eq!(s.glint_uv.map(f32::to_bits), d.glint_uv.map(f32::to_bits));
+            }
+        });
     }
 
     /// #4129: the tag hangs from the box of the pose (0.6 swimming, 1.5
