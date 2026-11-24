@@ -146,8 +146,8 @@ pub enum Screen {
         title: DisconnectTitle,
         /// The server's or a mod's reason, rendered in the player's language when drawn.
         reason: Text,
-        /// Auto-reconnect's next attempt, until it is cancelled.
-        retry: Option<crate::reconnect::Retry>,
+        /// The next attempt a hook planned (`last_server`), until it is cancelled.
+        retry: Option<horizon_hooks::Reconnect>,
         /// Wrapped reason lines, set by the last draw; the buttons sit below them.
         lines: std::cell::Cell<usize>,
         /// Back leads to the title screen, not the server list: the world was single player
@@ -1535,7 +1535,11 @@ impl Screen {
                     centered(batch, line, l.message + i as f32 * 9.0, u32::MAX);
                 }
                 if let Some(r) = retry {
-                    let text = r.text(std::time::Instant::now());
+                    let now = std::time::Instant::now();
+                    let text = crate::lang::tr(
+                        horizon_hooks::Reconnect::TEXT_KEY,
+                        &[&r.seconds_left(now), &r.attempt, &r.attempts],
+                    );
                     centered(batch, &text, l.retry, rgba(170, 170, 170, 255));
                 }
             }
@@ -2029,7 +2033,7 @@ impl Screen {
         }
     }
     /// Auto-reconnect's attempt, once its countdown is over.
-    pub fn due_retry(&mut self) -> Option<crate::reconnect::Retry> {
+    pub fn due_retry(&mut self) -> Option<horizon_hooks::Reconnect> {
         let Self::Disconnected { retry, .. } = self else {
             return None;
         };
