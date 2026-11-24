@@ -304,14 +304,43 @@ impl Launcher {
             .children(self.agents_section(cx))
     }
 
+    pub(crate) fn native_mod_named(
+        &self,
+        mod_id: &str,
+        manifest_name: Option<&str>,
+    ) -> native_consent::NamedMod {
+        if let Some(entry) = self.mods.installed.iter().find(|e| {
+            horizon_launcher::browser::horizon::mod_id(e) == Some(mod_id)
+                && !e.title.trim().is_empty()
+        }) {
+            return native_consent::NamedMod::new(mod_id, &entry.title);
+        }
+        if let Some(name) = manifest_name.map(str::trim).filter(|n| !n.is_empty()) {
+            return native_consent::NamedMod::untracked(mod_id, name);
+        }
+        if let Some(row) = self
+            .instance_mods
+            .list
+            .iter()
+            .find(|r| r.native_id() == Some(mod_id))
+        {
+            let name = row
+                .native
+                .as_ref()
+                .map(|n| n.display_name())
+                .unwrap_or(row.name.as_str());
+            return native_consent::NamedMod::untracked(mod_id, name);
+        }
+        native_consent::NamedMod::untracked(mod_id, mod_id)
+    }
+
     pub(crate) fn request_native_build_consent(&mut self) {
         self.native_consent_build = None;
-        self.pending_consent = Some(PendingConsent::Build(
-            native_status::enabled(&self.mods.home())
-                .into_iter()
-                .map(|(id, _, _)| id)
-                .collect(),
-        ));
+        let mods = native_status::enabled_names(&self.mods.home())
+            .into_iter()
+            .map(|(id, manifest_name)| self.native_mod_named(&id, Some(&manifest_name)))
+            .collect();
+        self.pending_consent = Some(PendingConsent::Build(mods));
     }
 
     /// Cancel and Escape share the transition; neither can execute a pending action.
@@ -337,7 +366,19 @@ impl Launcher {
         let name = self
             .pending_consent
             .as_ref()
-            .map(PendingConsent::name)
+            .map(|pending| match pending {
+                PendingConsent::Install(crate::mods_page::InstallRequest::Installed(
+                    source,
+                    id,
+                )) => self
+                    .mods
+                    .installed
+                    .iter()
+                    .find(|e| e.source == *source && e.project == *id && !e.title.trim().is_empty())
+                    .map(|e| e.title.clone())
+                    .unwrap_or_else(|| pending.name()),
+                _ => pending.name(),
+            })
             .filter(|name| !name.is_empty());
         let build = matches!(self.pending_consent, Some(PendingConsent::Build(_)));
         let bytes = horizon_launcher::rust_toolchain::host().map(|host| host.download_bytes());
@@ -348,7 +389,7 @@ impl Launcher {
             .child(plate(&t).w(px(520.)).p(px(28.)).bg(t.surface).rounded(px(16.)).border_1().border_color(t.rule).shadow_lg().flex().flex_col().gap(px(18.))
                 .child(div().size(px(48.)).rounded(px(12.)).bg(t.warn.opacity(0.12)).flex().items_center().justify_center().child(crate::glass_ui::icon("information-circle", 26., t.warn)))
                 .child(div().text_size(px(24.)).font_weight(FontWeight::BOLD).child(tr("Allow native mods?")))
-                .children(name.map(|name| div().font_weight(FontWeight::BOLD).child(name)))
+                .children(name.map(|name| div().w_full().font_weight(FontWeight::BOLD).child(name)))
                 .child(tr("These mods are programs that run inside your game. Like any program you install, they can read and change your files. Allow them only if you trust who made them."))
                 .children(horizon_launcher::rust_toolchain::installed().is_none().then(|| trf("Horizon will first download a compiler ({size}) to build them.", &[("size", &size)])))
                 .child(tr("You can take this permission back in Settings > Storage."))
@@ -375,8 +416,8 @@ impl Launcher {
                                 PendingConsent::Toggle(entry) => this.mods_switch(&entry),
                                 PendingConsent::Install(request) => this.mods_install(request),
                                 PendingConsent::Github(found, only) => this.github_install(found, only),
-                                PendingConsent::Local(id) => {
-                                    this.mods.message = horizon_launcher::browser::java::set_enabled(&this.mods.home(), &id, true).err().map(Err);
+                                PendingConsent::Local(m) => {
+                                    this.mods.message = horizon_launcher::browser::java::set_enabled(&this.mods.home(), &m.id, true).err().map(Err);
                                     this.instance_mods_changed();
                                 }
                             } }
