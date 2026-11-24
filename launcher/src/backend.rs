@@ -467,17 +467,15 @@ pub(crate) const CLIENT: &str = if cfg!(windows) {
 };
 
 /// The agent `url` is fetched with: the launcher's own user agent, through the player's proxy when
-/// one is set (`proxy`).
+/// one is set and kept between the files of one install (`horizon_port_pack::net`).
 pub(crate) fn agent(url: &str) -> ureq::Agent {
-    crate::proxy::agent(
-        ureq::AgentBuilder::new()
+    horizon_port_pack::net::agent("launcher", url, |builder| {
+        builder
             .user_agent(&format!("horizon-launcher/{VERSION}"))
             // A connection that goes quiet fails instead of waiting for ever.
             .timeout_connect(std::time::Duration::from_secs(15))
-            .timeout_read(std::time::Duration::from_secs(60)),
-        url,
-    )
-    .build()
+            .timeout_read(std::time::Duration::from_secs(60))
+    })
 }
 
 /// A file's body, from the network as the launcher reaches it.
