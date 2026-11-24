@@ -903,6 +903,31 @@ fn passages_take_a_server_host(server: &mut dyn ServerHost, level: LevelRef, pas
 }
 
 #[test]
+fn powder_snow_walkable_lets_a_listener_change_the_vanilla_answer() {
+    use horizon_core::position::BlockPos;
+
+    struct Walkable;
+    #[mod_api::__subscriptions]
+    impl Hooks for Walkable {
+        fn powder_snow_walkable(&self, event: &mut PowderSnowWalkableEvent) {
+            assert_eq!(event.entity, 42);
+            assert_eq!(*event.pos, BlockPos::new(1, 64, 2));
+            event.can_walk = true;
+        }
+    }
+
+    testing::with_dispatch(
+        vec![ModEntry::new("snow_walkable", Box::new(Walkable))].into(),
+        || {
+            let mut can_walk = false;
+            let pos = BlockPos::new(1, 64, 2);
+            dispatch_powder_snow_walkable(42, &pos, &mut can_walk);
+            assert!(can_walk);
+        },
+    );
+}
+
+#[test]
 fn player_item_mend_lets_a_listener_change_repair_and_experience() {
     struct Bonus;
     #[mod_api::__subscriptions]
