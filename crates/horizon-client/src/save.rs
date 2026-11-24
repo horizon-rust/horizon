@@ -2476,12 +2476,39 @@ fn cached_region(
 /// clears a chunk. The chunks are encoded and compressed before their region
 /// is locked for the writes (`compress_records`), and each region is flushed
 /// to the disk once.
+#[cfg(test)]
 fn write_region_records(
     root: &Path,
     cache: &RegionCache,
     folder: &str,
     backend: Option<&dyn Backend>,
     records: &[((i32, i32), &Record)],
+) -> Result<()> {
+    write_region_records_kept(root, cache, folder, backend, records).1
+}
+
+/// [`write_region_records`], also returning the chunks that are on disk (written, cleared, or
+/// with nothing to clear) whatever the result: a record that can't be encoded, or a region that
+/// fails, leaves the others written, and the caller has to know which ones those are.
+fn write_region_records_kept(
+    root: &Path,
+    cache: &RegionCache,
+    folder: &str,
+    backend: Option<&dyn Backend>,
+    records: &[((i32, i32), &Record)],
+) -> (Vec<(i32, i32)>, Result<()>) {
+    let mut persisted = Vec::new();
+    let result = write_region_records_into(root, cache, folder, backend, records, &mut persisted);
+    (persisted, result)
+}
+
+fn write_region_records_into(
+    root: &Path,
+    cache: &RegionCache,
+    folder: &str,
+    backend: Option<&dyn Backend>,
+    records: &[((i32, i32), &Record)],
+    persisted: &mut Vec<(i32, i32)>,
 ) -> Result<()> {
     if let Some(backend) = backend {
         let tags: Vec<_> = records
@@ -2492,10 +2519,20 @@ fn write_region_records(
             })
             .collect();
         let mut backend_records = Vec::with_capacity(records.len());
+        // As below: a chunk that can't be saved is left out, the batch's others go to the
+        // backend, and the first failure is returned afterwards.
+        let mut failed: Option<std::io::Error> = None;
         for ((key, record), tag) in records.iter().zip(&tags) {
             let record = match record {
                 Record::Chunk(chunk, encoding, blending) => {
-                    encoding.biomes.ensure_saveable()?;
+                    if let Err(e) = encoding.biomes.ensure_saveable() {
+                        let (x, z) = *key;
+                        log::error!("Horizon: failed to encode {folder} record {x},{z}: {e}");
+                        failed.get_or_insert_with(|| {
+                            std::io::Error::other(format!("{folder} record {x},{z}: {e}"))
+                        });
+                        continue;
+                    }
                     BackendRecord::Chunk(
                         chunk,
                         BackendContext {
@@ -2515,15 +2552,30 @@ fn write_region_records(
             };
             backend_records.push((*key, record));
         }
-        return backend.write(folder, &backend_records);
+        // A backend answers for the whole batch: on an error none of it counts as written.
+        backend.write(folder, &backend_records)?;
+        persisted.extend(backend_records.iter().map(|(key, _)| *key));
+        return failed.map_or(Ok(()), |e| Err(e.into()));
     }
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as u32);
     let compressed = compress_records(records, timestamp);
     let mut by_region: BTreeMap<(i32, i32), Vec<(ChunkPos, Option<ChunkRecord>)>> = BTreeMap::new();
+    // A record that can't be encoded must not drop the batch's other chunks:
+    // the rest is written and the first failure is returned afterwards.
+    let mut failed: Option<std::io::Error> = None;
     for (&((x, z), _), record) in records.iter().zip(compressed) {
-        let record = record?;
+        let record = match record {
+            Ok(record) => record,
+            Err(e) => {
+                log::error!("Horizon: failed to encode {folder} record {x},{z}: {e}");
+                failed.get_or_insert_with(|| {
+                    std::io::Error::new(e.kind(), format!("{folder} record {x},{z}: {e}"))
+                });
+                continue;
+            }
+        };
         by_region
             .entry((x >> 5, z >> 5))
             .or_default()
@@ -2534,6 +2586,7 @@ fn write_region_records(
         // Clearing chunks of a region that doesn't exist changes nothing.
         let create = list.iter().any(|(_, r)| r.is_some());
         let Some(region) = cached_region(cache, (rx, rz), &path, create)? else {
+            persisted.extend(list.iter().map(|(pos, _)| (pos.x, pos.z)));
             continue;
         };
         let mut region = region.lock().map_err(|_| "region file poisoned")?;
@@ -2554,8 +2607,9 @@ fn write_region_records(
         if changed || region.has_staged_changes() {
             region.sync()?;
         }
+        persisted.extend(list.iter().map(|(pos, _)| (pos.x, pos.z)));
     }
-    Ok(())
+    failed.map_or(Ok(()), |e| Err(e.into()))
 }
 
 /// `job(i)` for every `i` below `count`, in order, shared between this thread
@@ -3638,9 +3692,47 @@ impl SaveDir {
                 )
             })
             .collect();
-        self.write_records("region", records, true)?;
-        self.save_poi(chunks, true)?;
+        self.write_chunks_and_poi(records, |keys| {
+            let kept: Vec<_> = chunks
+                .iter()
+                .filter(|c| keys.contains(&(c.x, c.z)))
+                .cloned()
+                .collect();
+            self.save_poi(&kept, true)
+        })?;
         Ok(chunks.len())
+    }
+    /// Writes `records` into `region/` and waits, then has `poi` save the points of interest of
+    /// the chunks that are on disk. When the batch fails, the chunks that did get written still
+    /// get their points of interest, so the new region data is not left beside stale ones, and
+    /// the original error is returned.
+    fn write_chunks_and_poi(
+        &self,
+        records: Vec<((i32, i32), Option<NamedTag>)>,
+        poi: impl FnOnce(&[(i32, i32)]) -> Result<()>,
+    ) -> Result<()> {
+        let keys: Vec<_> = records.iter().map(|(key, _)| *key).collect();
+        let Err(error) = self.write_records("region", records, true) else {
+            return poi(&keys);
+        };
+        // The writer keeps the snapshot of a chunk that failed readable in `pending` and drops
+        // the ones it wrote.
+        let persisted: Vec<_> = {
+            let pending = self.pending.lock();
+            keys.into_iter()
+                .filter(|k| {
+                    pending
+                        .as_ref()
+                        .is_ok_and(|p| !p.contains_key(&(Folder::Region, k.0, k.1)))
+                })
+                .collect()
+        };
+        if !persisted.is_empty() {
+            // The write error stays set on the writer, so this call reports it again; what
+            // matters here is that the points of interest are queued and written.
+            let _ = poi(&persisted);
+        }
+        Err(error)
     }
     fn save_poi(&self, chunks: &[Arc<Chunk>], wait: bool) -> Result<()> {
         let Some(tables) = self.tables.get() else {
