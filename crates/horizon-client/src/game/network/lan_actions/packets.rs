@@ -142,22 +142,18 @@ impl Game<'_> {
         let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
             return;
         };
-        // A dead player acts no more, but the death screen still respawns and chats: its
-        // commands run as anyone's (ServerGamePacketListenerImpl.handleChatCommand doesn't
-        // look at the player's health). Resource-pack answers are connection status, not an
-        // action, and ServerCommonPacketListenerImpl.handleResourcePackResponse accepts them
-        // regardless of health.
-        if host.hub.guests[gi].dead
-            && !matches!(
-                packet,
-                S::ClientCommand(_)
-                    | S::ChatCommand(_)
-                    | S::ChatCommandSigned(_)
-                    | S::CustomClickAction(_)
-                    | S::ResourcePack(_)
-            )
-        {
-            return;
+        // A dead player's packets go where vanilla's handlers send them (`dead_player_packet`).
+        if host.hub.guests[gi].dead {
+            match dead_player_packet(&packet) {
+                DeadPacket::Handle => {}
+                DeadPacket::Ignore => return,
+                DeadPacket::Resync => {
+                    if let S::ContainerClick(p) = &packet {
+                        self.dead_guest_resync(conn, gi, p.container);
+                    }
+                    return;
+                }
+            }
         }
         if matches!(
             packet,
@@ -1321,6 +1317,121 @@ impl Game<'_> {
     }
 }
 
+impl Game<'_> {
+    /// `ServerGamePacketListenerImpl.handleContainerClick` for a player who
+    /// `isDeadOrDying`: no click, only `AbstractContainerMenu.sendAllDataToRemote`
+    /// of the menu open now, when the click names it. The inventory menu
+    /// (window 0) is the one open when no other is.
+    ///
+    /// Sent again here: the inventory menu (`send_inventory`) and a block
+    /// container's or a native mod's menu (`resend_menu`). A crafting table,
+    /// station, trade, lectern or mount window gets nothing. Every menu but the
+    /// inventory closes on the tick after the death (`lan_containers_tick`), so
+    /// that gap is a click that lands in the death tick itself.
+    fn dead_guest_resync(&mut self, conn: u32, gi: usize, window: i32) {
+        let Some(host) = self.lan.as_mut() else {
+            return;
+        };
+        let open = super::super::native_menus::open_menu_of(host, conn).map_or(0, |m| m.0);
+        if window != open {
+            return;
+        }
+        if window == 0 {
+            host.hub.send_inventory(gi);
+        } else {
+            host.hub.resend_menu(conn, window, &self.world);
+        }
+    }
+}
+
+/// What the server does with a packet from a player who died and has not
+/// respawned yet.
+#[derive(Debug, PartialEq, Eq)]
+enum DeadPacket {
+    /// As from a living player: the handler's own checks decide.
+    Handle,
+    /// `handleContainerClick`: nothing is clicked, and the menu the click names
+    /// is sent again if `dead_guest_resync` can send that kind.
+    Resync,
+    /// Nothing happens.
+    Ignore,
+}
+
+/// `ServerGamePacketListenerImpl` decides per handler. Death sets
+/// `waitingForRespawn` (`ServerPlayer.die`'s `markClientUnloadedAfterDeath`), so
+/// the handlers behind `hasClientLoaded` ignore the player until the respawn;
+/// `handleContainerClick` answers `isDeadOrDying` with a resync. Every other
+/// handler runs for a dead player as for a living one: chat and commands, the
+/// held slot, a recipe placed or a button pressed in the open menu, a sign's
+/// text (the editor the death screen replaced sends it), books, game master
+/// blocks, difficulty, game rules, game mode, tag queries, picked items; the
+/// few left out here are named below.
+/// The hub handles moves, chat, abilities, client settings and the like itself
+/// (`Hub::process_inbox`, the same rules) and never forwards them here.
+fn dead_player_packet(packet: &S) -> DeadPacket {
+    match packet {
+        S::ContainerClick(_) => DeadPacket::Resync,
+        S::ClientCommand(_)
+        | S::ChatCommand(_)
+        | S::ChatCommandSigned(_)
+        | S::CustomClickAction(_)
+        | S::ResourcePack(_)
+        | S::SetCarriedItem(_)
+        | S::PlaceRecipe(_)
+        | S::ContainerButtonClick(_)
+        | S::ContainerSlotStateChanged(_)
+        | S::RenameItem(_)
+        | S::SetBeacon(_)
+        | S::SelectTrade(_)
+        | S::SelectBundleItem(_)
+        | S::SignUpdate(_)
+        | S::EditBook(_)
+        | S::SetCommandBlock(_)
+        | S::SetCommandMinecart(_)
+        | S::SetStructureBlock(_)
+        | S::SetTestBlock(_)
+        | S::TestInstanceBlockAction(_)
+        | S::SetJigsawBlock(_)
+        | S::JigsawGenerate(_)
+        | S::ChangeDifficulty(_)
+        | S::LockDifficulty(_)
+        | S::SetGameRule(_)
+        | S::ChangeGameMode(_)
+        | S::EntityTagQuery(_)
+        | S::BlockEntityTagQuery(_)
+        | S::PickItemFromBlock(_)
+        | S::PickItemFromEntity(_) => DeadPacket::Handle,
+        S::Unknown(id, _) if *id == horizon_protocol::ids::play::serverbound::COMMAND_SUGGESTION => {
+            DeadPacket::Handle
+        }
+        // handleSetCreativeModeSlot: a slot of the inventory menu is set. A slot
+        // below 0 is a stack thrown out of the creative screen, which vanilla drops
+        // from the dead body (LivingEntity.drop checks neither death nor removal).
+        // It is not handled here: the drop runs `player_drop` in the dead guest's
+        // turn, which also swings and counts statistics, and that was not checked
+        // for a dead guest. The stack is lost instead (#21188).
+        S::SetCreativeModeSlot(p) if p.slot >= 0 => DeadPacket::Handle,
+        // hasClientLoaded: PlayerAction, UseItemOn, UseItem, PlayerCommand, Attack,
+        // Interact, SpectatorAction and MoveVehicle. Not modelled for a dead guest:
+        // a swing (handlePunch), a spectator's teleport and a boat's paddles.
+        // CustomPayload: vanilla's handler does nothing; Horizon's own channels
+        // wait for the respawn.
+        // ContainerClose: vanilla's doCloseContainer puts the cursor stack back into
+        // the dead inventory while the body is there, and so would the close here
+        // (`guest_carried_back`). But the respawn here keeps that inventory, where
+        // vanilla's new player starts empty unless keep_inventory is on
+        // (ServerPlayer.restoreFrom). Ignored, the stack stays on the cursor. With
+        // only the inventory open, it drops when the body is removed
+        // (`guest_drop_carried`, unless the death was canceled), as in vanilla
+        // when no close comes: the death screen replaces the client's screen
+        // without sending one (AbstractContainerScreen.removed). Any other menu
+        // closes on the tick after the death anyway (`lan_containers_tick`), and
+        // that close puts the stack back. With keep_inventory on, vanilla keeps a stack its close put
+        // back, and here it drops.
+        _ => DeadPacket::Ignore,
+    }
+}
+
 /// Vanilla's `ExtraCodecs.intRange(1, 99)`: the count `ItemStack.CODEC` carries, so the bound the
 /// packet's codec enforces.
 const CREATIVE_COUNT_LIMIT: u32 = 99;
@@ -1334,3 +1445,7 @@ fn creative_stack_limit(stack_max: u32) -> u32 {
 #[cfg(test)]
 #[path = "tests/creative_stack_bound_tests.rs"]
 mod creative_stack_bound_tests;
+
+#[cfg(test)]
+#[path = "tests/dead_player_packet_tests.rs"]
+mod dead_player_packet_tests;
