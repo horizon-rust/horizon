@@ -3392,6 +3392,10 @@ mod bundle_slot_tests;
 mod crack_feedback_tests;
 
 #[cfg(test)]
+#[path = "tests/death_menu_drops_tests.rs"]
+mod death_menu_drops_tests;
+
+#[cfg(test)]
 #[path = "tests/interaction_target_box_tests.rs"]
 mod interaction_target_box_tests;
 
