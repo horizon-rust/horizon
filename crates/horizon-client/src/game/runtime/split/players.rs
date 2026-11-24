@@ -297,7 +297,11 @@ impl Split<'_> {
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case(&name))
             .cloned();
-        self.guests[i].game.split_auth = account.clone();
+        self.guests[i]
+            .game
+            .options
+            .role
+            .set_guest_auth(account.clone());
         if account.is_none() && horizon_client::split_profiles::valid_name(&name) {
             horizon_client::split_profiles::store::restore(&profiles, &name)?;
         }
@@ -466,9 +470,11 @@ impl Split<'_> {
         // P1's frame-limited test runs end the process; a player's game doesn't.
         options.frames = None;
         options.world_frames = None;
-        options.split_guest = true;
+        options.role = Role::Guest {
+            window: host.options.role.in_window(),
+            auth: None,
+        };
         options.offscreen = true;
-        options.paced_by_split = true;
         // P1's socket (`--control` or Agent Control) + the seat: every game in this process
         // would otherwise take the one default endpoint, P1's.
         options.control = host.control.as_ref().map(|c| {
@@ -531,7 +537,6 @@ impl Split<'_> {
         guest.window = Some(window);
         guest.world_renderer_ready = true;
         guest.keyboard_mouse = false;
-        guest.split_window = host.split_window;
         guest.apply_settings();
         // Its pad comes from the split (`route_pads`): it never opens the controllers itself.
         guest.pad.feed = Some(PadState::default());

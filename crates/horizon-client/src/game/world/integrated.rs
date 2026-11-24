@@ -1645,7 +1645,7 @@ impl Game<'_> {
     pub(super) fn exit_after_server_crash(&mut self) {
         // Only the owner ends the process, as in `idle`: a splitscreen guest owns no
         // server, and exiting from its pass would skip the owner's halt.
-        if self.options.split_guest || !horizon_client::crash::server_crashed() {
+        if self.options.role.is_guest() || !horizon_client::crash::server_crashed() {
             return;
         }
         if self.pending_mod_export() {

@@ -261,7 +261,7 @@ impl Game<'_> {
             || (!self.replay.playing() && self.integrated.is_none() && self.remote.is_some())
             || self.is_published()
             || self.has_split_players()
-            || self.split_window
+            || self.options.role.in_window()
     }
 
     /// The session an open is accepted in (`ReplayScope`).

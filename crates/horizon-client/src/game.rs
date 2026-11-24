@@ -142,6 +142,7 @@ pub use native_configs::ConfigFile;
 pub use native_data_maps::DataMapType;
 pub use native_hooks::{PhantomSpawnResult, Shake, SleepProblem};
 pub use native_mob_draw::{MobRender, PlayerRender};
+use role::Role;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -1076,15 +1077,10 @@ struct Game<'a> {
     regrab_on_refocus: bool,
     /// Only the local player owning keyboard and mouse changes the native pointer.
     keyboard_mouse: bool,
-    /// Offscreen rendering into a visible splitscreen window still accepts native input.
-    split_window: bool,
     /// This view's corner in its shared window; cursor warps include the offset.
     view_at: [u32; 2],
     /// Splitscreen: what it draws over this player's view (its badge, questions, notices).
     split_hud: split::Hud,
-    /// Splitscreen: this player's own Microsoft account session (one of the launcher's other
-    /// accounts), in place of the process's (P1's) for its connections and skin.
-    split_auth: Option<std::sync::Arc<horizon_client::auth::AuthSession>>,
     focused: bool,
     /// The visible window of a game an agent started, until a person clicks into it: its
     /// pointer grab stays inside the game as `--offscreen`'s does, so the person's pointer is
@@ -7475,7 +7471,7 @@ impl Game<'_> {
         self.abort_export(Some("the graphics device was lost".into()));
         // Split-screen compositors and guests share the device; rebuilding one
         // renderer alone would leave the other windows using invalid resources.
-        if self.options.paced_by_split {
+        if self.options.role.paced() {
             return Err("the graphics device was lost during split-screen play".into());
         }
         // Before anything that can fail or panic on the lost device: the next start finds it
@@ -11192,10 +11188,8 @@ impl<'a> Game<'a> {
             capture_mode: None,
             regrab_on_refocus: false,
             keyboard_mouse: true,
-            split_window: false,
             view_at: [0, 0],
             split_hud: Default::default(),
-            split_auth: None,
             focused: true,
             unclaimed_window: false,
             unclaimed_modifiers: None,

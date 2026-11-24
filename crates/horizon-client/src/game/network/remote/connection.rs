@@ -183,7 +183,7 @@ impl Game<'_> {
         let info = self
             .settings
             .client_information(client_view_distance(self.settings.render_distance));
-        if local.is_none() && !self.options.split_guest {
+        if local.is_none() && !self.options.role.is_guest() {
             mod_api::content::crash::set_detail(
                 "Server",
                 horizon_client::net::shown_address(address),
@@ -869,7 +869,7 @@ impl Game<'_> {
             None => false,
         };
         // A splitscreen player leaving says nothing of where P1 plays.
-        if !self.options.split_guest {
+        if !self.options.role.is_guest() {
             mod_api::content::crash::clear_detail("Server");
         }
         self.clock = Default::default();

@@ -25,7 +25,7 @@ impl Game<'_> {
     ) -> Result<()> {
         match action {
             // A splitscreen player's title never ends the process (P1's does).
-            Action::Quit if self.options.split_guest => {}
+            Action::Quit if self.options.role.is_guest() => {}
             Action::Quit => {
                 self.begin_closing_save(true)?;
                 event_loop.set_control_flow(ControlFlow::Poll);
@@ -224,7 +224,7 @@ impl Game<'_> {
     /// once.
     pub(super) fn finish_perf(&mut self) {
         // One session per computer: P1's (a splitscreen player's would count it again).
-        if self.options.split_guest {
+        if self.options.role.is_guest() {
             return;
         }
         let s = &self.settings;

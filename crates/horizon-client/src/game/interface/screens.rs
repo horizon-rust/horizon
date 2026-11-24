@@ -449,7 +449,7 @@ impl Game<'_> {
         for &(x, y, bw, key, id, active) in &layout.buttons {
             let is_focused = self.pause_focus == Some(id);
             let hover = active && (ui::hovered(self.cursor, x, y, bw, 20.0) || is_focused);
-            let key = if self.options.split_guest && key == "menu.disconnect" {
+            let key = if self.options.role.is_guest() && key == "menu.disconnect" {
                 "horizon.split.leave"
             } else {
                 key
@@ -610,7 +610,7 @@ impl Game<'_> {
     /// The pause menu's full-width rows above Options: Splitscreen's settings, then the pages
     /// crates registered for the pause menu (`horizon_hooks::pages`), by their title.
     fn pause_rows(&self) -> impl Iterator<Item = (&'static str, u8)> {
-        let split = self.options.split_guest || self.split_hud.menu;
+        let split = self.options.role.is_guest() || self.split_hud.menu;
         let pages = horizon_hooks::pages::engine::all().iter().enumerate();
         let added = pages
             .filter(|(i, page)| {

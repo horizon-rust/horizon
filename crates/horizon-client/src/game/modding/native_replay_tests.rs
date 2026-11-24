@@ -874,13 +874,13 @@ fn a_replay_open_never_displaces_a_joining_or_multiplayer_session() {
         game.displace_pending_replay(ReplayError::Unavailable);
         assert!(game.pending_entry.is_none());
 
-        game.split_window = true;
+        game.options.role = crate::game::role::Role::Host { window: true };
         assert_eq!(
             game.replay_open("trip"),
             Err(ReplayError::WorldBusy),
             "splitscreen"
         );
-        game.split_window = false;
+        game.options.role = crate::game::role::Role::Alone;
 
         // A world open to LAN, with nothing else that would refuse the open.
         crate::game::native_item_places::tests::open_to_lan(game);

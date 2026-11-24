@@ -416,7 +416,7 @@ impl Game<'_> {
     pub(super) fn idle(&mut self, event_loop: &dyn EventLoopCtl) {
         // A splitscreen player's game has nothing to save: P1's shuts the process down.
         let client_quit = self.client_quit.get();
-        if !self.options.split_guest
+        if !self.options.role.is_guest()
             && client_quit != ClientQuit::ShuttingDown
             && (client_quit == ClientQuit::Queued || horizon_threads::stop_requests() > 0)
         {
@@ -671,7 +671,7 @@ impl ApplicationHandler for Game<'_> {
             && self.captured
             && self.focused
             && self.keyboard_mouse
-            && (!self.options.offscreen || self.split_window)
+            && (!self.options.offscreen || self.options.role.in_window())
             && self.screen == Screen::Playing
             && let DeviceEvent::MouseMotion { delta: (x, y) } = event
         {
@@ -1014,9 +1014,12 @@ mod tests {
                 game.options.headless = true;
                 assert!(!(game as &dyn ClientHost).request_client_quit());
                 game.options.headless = false;
-                game.options.split_guest = true;
+                game.options.role = crate::game::role::Role::Guest {
+                    window: false,
+                    auth: None,
+                };
                 assert!(!(game as &dyn ClientHost).request_client_quit());
-                game.options.split_guest = false;
+                game.options.role = crate::game::role::Role::Alone;
                 for role in [
                     ExecutionRole::IntegratedServer,
                     ExecutionRole::DedicatedServer,

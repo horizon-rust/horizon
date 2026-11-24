@@ -698,7 +698,7 @@ impl Game<'_> {
             return Err("another capture or script is active".into());
         }
         if !self.options.offscreen
-            || self.options.paced_by_split
+            || self.options.role.paced()
             || self.title.is_some()
             || self.screen != Screen::Playing
             || self.player.is_none()
@@ -1183,7 +1183,7 @@ impl Game<'_> {
         export_source(
             self.replay.export_driver().is_some(),
             self.is_published(),
-            self.options.paced_by_split || self.options.split_guest || self.has_split_players(),
+            self.options.role.paced() || self.has_split_players(),
             integrated,
         )
     }

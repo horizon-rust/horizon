@@ -65,7 +65,7 @@ impl LiveExport {
 
     fn check(&self, game: &Game<'_>) -> Result<()> {
         self.clock.check()?;
-        if game.options.paced_by_split || game.options.split_guest {
+        if game.options.role.paced() {
             return Err("splitscreen started during export".into());
         }
         if game.replay.playing()

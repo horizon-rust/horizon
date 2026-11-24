@@ -116,7 +116,7 @@ impl Game<'_> {
             .filter(|r| {
                 self.options.is_client_start()
                     && self.options.offscreen
-                    && !self.options.paced_by_split
+                    && !self.options.role.paced()
                     && r.supports_frame_export()
             })
             .map(|r| r.device.limits().max_texture_dimension_2d);

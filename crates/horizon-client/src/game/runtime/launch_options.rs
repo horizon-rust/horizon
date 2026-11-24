@@ -14,11 +14,8 @@ pub(crate) struct Options {
     /// `--pregen`: enable the command even when the saved Extras switch is off.
     pub(super) pregen: bool,
     pub(super) frames: Option<u64>,
-    /// A splitscreen player: the split window paces every player's frames, not each its own.
-    pub(super) paced_by_split: bool,
-    /// A splitscreen player other than P1: its windows are the split's (P1 alone decides
-    /// fullscreen; this game neither asks for it nor adopts it into its options).
-    pub(super) split_guest: bool,
+    /// What this game is to splitscreen: alone, P1 of a split, or another player.
+    pub(super) role: Role,
     /// A splitscreen guest drawn in Window 1, the game's own window: its F11 leaves that
     /// window to P1.
     pub(super) split_in_main_window: bool,
@@ -88,7 +85,7 @@ impl Options {
     /// Whether this `Game` is the process's client start: not a dedicated server, and not
     /// a splitscreen guest, whose `run` is another local player joining the same process.
     pub(super) fn is_client_start(&self) -> bool {
-        self.execution_role.is_client() && !self.split_guest
+        self.execution_role.is_client() && !self.role.is_guest()
     }
     /// The name to join servers with: the one given, else the offline name kept
     /// next to options.txt (created on first use).
@@ -205,8 +202,7 @@ impl Options {
             test_terrain: false,
             pregen: false,
             frames: None,
-            paced_by_split: false,
-            split_guest: false,
+            role: Role::Alone,
             split_in_main_window: false,
             world_frames: None,
             screenshot_after: None,
