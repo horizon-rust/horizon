@@ -219,10 +219,16 @@ fn take_vehicle<
 pub(super) struct LevelTeleport {
     pub conn: u32,
     pub dim: Dim,
+    /// The level the player leaves, when it is not the one in place: a pearl's
+    /// owner, whose pearl landed in another level (`ThrownEnderpearl.onHit`).
+    pub from: Option<Dim>,
     pub at: [f64; 3],
     pub rotation: Option<[f32; 2]>,
     /// `TeleportTransition.asPassenger`: the vehicle already moved with its tree.
     pub vehicle: Option<u32>,
+    /// `ThrownEnderpearl.onHit` hurts its owner once the teleport has moved
+    /// them: the damage type and amount, applied in the level arrived in.
+    pub hurt: Option<(&'static str, f32)>,
 }
 
 /// A teleport a command made inside a level: told to the mods once it has
@@ -1158,9 +1164,11 @@ impl Game<'_> {
         self.level_teleports.push(LevelTeleport {
             conn,
             dim: Dim::Overworld,
+            from: None,
             at,
             rotation: None,
             vehicle: None,
+            hurt: None,
         });
         self.run_level_teleports();
         self.world_spawn_trip(conn, Some(missing));
@@ -1579,7 +1587,10 @@ impl Game<'_> {
             let Some(i) = host.hub.guests.iter().position(|g| g.conn == t.conn) else {
                 continue;
             };
-            let source = self.dim;
+            // The level in place comes back once the move is made; `source` is
+            // the level the player leaves, their own for a pearl's owner.
+            let place = self.dim;
+            let source = t.from.unwrap_or(place);
             if t.dim != source {
                 drop_hook(host, t.conn);
             }
@@ -1622,7 +1633,14 @@ impl Game<'_> {
                 g.trigger_dimension(source, t.dim, origin);
                 // The mods hear the teleport into another level, with the
                 // player's state swapped in.
-                g.teleported_because(uuid, &name, origin, t.at, t.dim.id(), "command");
+                // Only a pearl's owner leaves a level that is not the one in place.
+                let cause = if t.from.is_some() { "ender_pearl" } else { "command" };
+                g.teleported_because(uuid, &name, origin, t.at, t.dim.id(), cause);
+                // A pearl hurts its owner after the move, in the level arrived
+                // in (`ThrownEnderpearl.onHit` hurts the returned player).
+                if let Some((damage_type, amount)) = t.hurt {
+                    g.hurt_player_by(damage_type, amount);
+                }
             });
             self.server_trips.retain(|trip| !trip.is(t.conn));
             self.server_trips.push(Trip {
@@ -1649,8 +1667,8 @@ impl Game<'_> {
                 origin,
                 cause: None,
             });
-            if let Err(e) = self.enter_level(source) {
-                log::error!("could not reopen {}: {e}", source.id());
+            if let Err(e) = self.enter_level(place) {
+                log::error!("could not reopen {}: {e}", place.id());
             }
         }
     }
@@ -2630,3 +2648,10 @@ mod hold_tests;
 #[cfg(test)]
 #[path = "server_travel/changed_dimension_tests.rs"]
 mod changed_dimension_tests;
+
+#[path = "server_travel/pearl_owner.rs"]
+pub(super) mod pearl_owner;
+
+#[cfg(test)]
+#[path = "server_travel/pearl_owner_tests.rs"]
+mod pearl_owner_tests;

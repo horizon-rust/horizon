@@ -238,9 +238,11 @@ fn a_command_arrival_holds_movement_until_lit_then_ticks_damage_again() {
     game.level_teleports.push(LevelTeleport {
         conn: CONN,
         dim: game.dim,
+        from: None,
         at,
         rotation: None,
         vehicle: None,
+        hurt: None,
     });
     game.run_level_teleports();
     game.tick_server_travel();
