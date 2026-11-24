@@ -10,7 +10,13 @@ mod advancements;
 pub mod announced_channels;
 pub mod config_payloads;
 pub use advancements::ServerAdvancements;
-pub mod anticheat;
+/// The dedicated server's anticheat (`horizon-anticheat`'s `hub` feature), compiled into this crate's
+/// unit tests: the hub's tests drive its real checks, and the crate built on the engine can't be
+/// handed to the engine's own test build.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../horizon-anticheat/src/hub.rs"]
+pub(crate) mod anticheat_hub;
 pub mod arrivals;
 pub mod attributes;
 mod biome_resend;
@@ -55,6 +61,7 @@ mod sound_order;
 mod terrain_view;
 pub mod tracking;
 pub mod viewed_levels;
+pub mod watch;
 pub mod waypoints;
 
 pub use body::Body;

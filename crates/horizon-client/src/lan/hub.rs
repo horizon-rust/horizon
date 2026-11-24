@@ -425,7 +425,7 @@ pub struct Hub {
     /// set by the game before each tick.
     pub movement_checks: (bool, bool),
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
-    pub anticheat: Option<Box<super::anticheat::Anticheat>>,
+    pub anticheat: Option<Box<dyn super::watch::Watch>>,
     /// The chat filter, when `server.toml` turns it on (dedicated servers).
     pub chat_filter: Option<Box<dyn horizon_server_files::chat_guard::ChatGuard>>,
     /// The far ring, when `server.toml`'s `max_view_distance` turns it on (dedicated servers).
@@ -2168,7 +2168,7 @@ impl Hub {
 
     /// `ServerGamePacketListenerImpl.teleport` alone (a refused or too fast
     /// move, a teleport sent again): the flying ticks go on.
-    pub(super) fn resend_teleport(&mut self, i: usize, position: Option<[f64; 3]>) {
+    pub fn resend_teleport(&mut self, i: usize, position: Option<[f64; 3]>) {
         self.teleport_relative(i, position, 0);
     }
 
@@ -4862,7 +4862,7 @@ impl Hub {
         let client_on_ground = flags & 1 != 0;
         let (mut flags, mut corrected, mut again) = (flags, false, false);
         if flags & 1 != 0 && self.anticheat.is_some() {
-            use super::anticheat::GroundRefusal;
+            use super::watch::GroundRefusal;
             match self.anticheat_ground(i, to, stands, ctx, events) {
                 Some(GroundRefusal::Kicked) => {
                     self.guests.update(i, |g| (g.yaw, g.pitch) = (yaw, pitch));

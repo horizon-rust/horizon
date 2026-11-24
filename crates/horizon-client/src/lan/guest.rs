@@ -338,8 +338,8 @@ pub struct Guest {
     /// a rider's `known_movement` comes from: a rider sends no position of its
     /// own). Without one, `handleClientTickEnd` zeroes `known_movement`.
     pub movement_this_tick: bool,
-    /// Violation levels and the checks' state (the anticheat, when on).
-    pub anticheat: horizon_anticheat::Player,
+    /// The anticheat's own state for this player (`lan::watch`), made at its first use.
+    pub anticheat: Option<Box<dyn std::any::Any + Send + Sync>>,
     /// The client ticks the movement prediction plays again (only while it records).
     pub record: Option<Box<Record>>,
     /// Sprinting as the client's own commands left it (ServerboundPlayerCommandPacket's
@@ -837,7 +837,7 @@ impl Guest {
             support_blocks_sent: 0,
             position_this_tick: false,
             movement_this_tick: false,
-            anticheat: Default::default(),
+            anticheat: None,
             record: None,
             client_sprinting: false,
             replay: None,

@@ -115,10 +115,7 @@ fn claim_the_ground(hub: &mut Hub, claims: Vec<S>) -> f32 {
         streaming: None,
     };
     let _ = hub.drain_packets(&mut ctx);
-    let config = &hub.anticheat.as_deref().unwrap().config;
-    hub.guests[0]
-        .anticheat
-        .vl(config, horizon_anticheat::Check::Ground, hub.ticks)
+    anticheat_state(&hub.guests[0]).vl(&quiet(), horizon_anticheat::Check::Ground, hub.ticks)
 }
 
 /// The anticheat's defaults, writing no log and no strikes file.
@@ -140,7 +137,7 @@ fn a_ground_claim_without_a_position_is_judged_while_the_server_has_the_player_f
         flags: 0,
     });
     let mut hub = standing(false, vec![fell]);
-    hub.set_anticheat(quiet());
+    hub.set_anticheat(anticheat(quiet()));
     // The same claim again at the same spot, with a turn of the head or without: dropped, but
     // flagged only once.
     let claims = vec![on_the_ground(), turned(30.0), on_the_ground(), turned(60.0)];
@@ -154,7 +151,7 @@ fn a_ground_claim_without_a_position_is_judged_while_the_server_has_the_player_f
     for (on_ground, inbox) in [(true, vec![]), (false, vec![walking(0.5)])] {
         let mut hub = standing(false, inbox);
         hub.guests.update(0, |g| g.on_ground = on_ground);
-        hub.set_anticheat(quiet());
+        hub.set_anticheat(anticheat(quiet()));
         let level = claim_the_ground(&mut hub, vec![on_the_ground()]);
         assert_eq!(level, 0.0, "on the ground: {on_ground}");
         assert!(hub.guests[0].on_ground, "the claim stands");

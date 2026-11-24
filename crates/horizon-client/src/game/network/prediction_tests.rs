@@ -10,7 +10,8 @@ fn guest_replay_synchronizes_worn_boots() {
             config.log.clear();
             config.strikes.clear();
             config.prediction.enabled = true;
-            game.lan.as_mut().unwrap().hub.set_anticheat(config);
+            game.lan.as_mut().unwrap().hub
+                .set_anticheat(horizon_anticheat::hub::watch(config));
             assert!(game.lan.as_ref().unwrap().hub.recording());
             let body = PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0)).unwrap();
             game.lan
@@ -69,7 +70,8 @@ fn powder_snow_walk(boots: &str) -> Vec<f64> {
             config.strikes.clear();
             config.prediction.enabled = true;
             assert_eq!(config.prediction.tolerance, 0.03);
-            game.lan.as_mut().unwrap().hub.set_anticheat(config);
+            game.lan.as_mut().unwrap().hub
+                .set_anticheat(horizon_anticheat::hub::watch(config));
             let root =
                 std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
             let render = game

@@ -44,8 +44,9 @@ horizon-protocol = { path = "../horizon-protocol" }
 horizon-server-files = { path = "../horizon-server-files" }
 # The JDK's clock, for the LAN host's random seed and the probes.
 horizon-java-properties = { path = "../horizon-java-properties" }
-# The dedicated server's anticheat, off unless server.toml's [anticheat] turns it on (docs/anticheat.md).
-horizon-anticheat = { path = "../horizon-anticheat" }
+# The dedicated server's anticheat, off unless server.toml's [anticheat] turns it on (docs/anticheat.md);
+# its `hub` feature fills the engine's hook (`lan::watch`).
+horizon-anticheat = { path = "../horizon-anticheat", features = ["hub"] }
 # The dedicated server's chat filter: [chat_filter], the slur list, mutes (docs/chat-filter.md);
 # `entry` installs it into the engine's hook (`horizon_server_files::chat_guard`).
 horizon-chat-filter = { path = "../horizon-chat-filter" }

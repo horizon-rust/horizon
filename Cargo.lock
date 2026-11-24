@@ -1762,7 +1762,15 @@ version = "0.1.0"
 name = "horizon-anticheat"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "horizon-client-lib",
+ "horizon-core",
+ "horizon-protocol",
+ "horizon-server-files",
+ "log",
  "serde",
+ "serde_json",
+ "tempfile",
  "toml",
 ]
 

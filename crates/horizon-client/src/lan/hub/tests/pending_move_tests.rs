@@ -260,7 +260,7 @@ fn with_no_listener_the_report_is_committed_in_place_and_nothing_is_held() {
 fn a_vetoed_report_is_counted_before_the_hook_and_adds_no_violation() {
     let mut hub = standing(true, vec![walking(0.5), tick_end()]);
     let config = horizon_anticheat::Config::default();
-    hub.set_anticheat(config.clone());
+    hub.set_anticheat(anticheat(config.clone()));
     let conn = hub.guests[0].conn;
     assert_eq!(moves(&drain(&mut hub)), [conn]);
     let g = &hub.guests[0];
@@ -271,7 +271,8 @@ fn a_vetoed_report_is_counted_before_the_hook_and_adds_no_violation() {
         "its tick end waits"
     );
     assert_eq!(
-        g.anticheat.timer.ms, 0.0,
+        anticheat_state(g).timer.ms,
+        0.0,
         "the timer has not read the tick end"
     );
     hub.resolve_move(conn, false);
@@ -288,9 +289,10 @@ fn a_vetoed_report_is_counted_before_the_hook_and_adds_no_violation() {
         Some([0.5, 64.0, 0.0]),
         "the record holds what the client sent, vetoed or not"
     );
-    assert_eq!(g.anticheat.timer.ms, -50.0, "one tick end of the timer");
+    let state = anticheat_state(g);
+    assert_eq!(state.timer.ms, -50.0, "one tick end of the timer");
     for check in horizon_anticheat::Check::ALL {
-        assert_eq!(g.anticheat.vl(&config, *check, hub.ticks), 0.0, "{check:?}");
+        assert_eq!(state.vl(&config, *check, hub.ticks), 0.0, "{check:?}");
     }
 }
 

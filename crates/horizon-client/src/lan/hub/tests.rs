@@ -26,6 +26,20 @@ use crate::fast_hash::FxHashSet;
 use crate::lan::{Body, Holding, Joined, PlayerSender, flush_all};
 use std::sync::{Arc, atomic::Ordering};
 
+/// The dedicated server's anticheat with `config` (`lan::anticheat_hub`, its real checks).
+fn anticheat(config: horizon_anticheat::Config) -> Option<Box<dyn crate::lan::watch::Watch>> {
+    crate::lan::anticheat_hub::watch(config)
+}
+
+/// Guest `g`'s violation levels and the checks' state: the default before the anticheat's first use.
+fn anticheat_state(g: &Guest) -> horizon_anticheat::Player {
+    g.anticheat
+        .as_deref()
+        .and_then(|a| a.downcast_ref::<horizon_anticheat::Player>())
+        .cloned()
+        .unwrap_or_default()
+}
+
 fn add_broadcast_test_guest(
     hub: &mut Hub,
     conn: u32,

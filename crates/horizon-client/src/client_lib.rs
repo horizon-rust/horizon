@@ -2,6 +2,10 @@
 //! bindings between the validated simulation pieces and the game loop.
 #![forbid(unsafe_code)]
 extern crate self as horizon_client;
+// The anticheat's checks (`horizon-anticheat/src/hub.rs`) name the engine by this name; the unit tests
+// compile them into this crate (`lan::anticheat_hub`).
+#[cfg(test)]
+extern crate self as horizon_client_lib;
 #[cfg(test)]
 #[global_allocator]
 static TEST_ALLOCATOR: horizon_threads::allocation_probe::Allocator =

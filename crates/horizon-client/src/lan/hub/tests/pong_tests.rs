@@ -80,11 +80,12 @@ fn a_client_that_leaves_the_pings_unanswered_is_flagged_by_prediction() {
     use horizon_anticheat::{Check, Config};
     for answers in [false, true] {
         let (mut hub, _rx) = hub_with_a_guest();
-        hub.set_anticheat(Config {
+        let config = Config {
             log: String::new(),
             strikes: String::new(),
             ..Config::default()
-        });
+        };
+        hub.set_anticheat(anticheat(config.clone()));
         let mut events = Vec::new();
         for _ in 0..UNANSWERED + 40 {
             hub.anticheat_tick_end(0, &mut events);
@@ -94,10 +95,7 @@ fn a_client_that_leaves_the_pings_unanswered_is_flagged_by_prediction() {
                 hub.anticheat_pong(0, hub.ticks as i32);
             }
         }
-        let config = &hub.anticheat.as_deref().unwrap().config;
-        let level = hub.guests[0]
-            .anticheat
-            .vl(config, Check::Prediction, hub.ticks);
+        let level = anticheat_state(&hub.guests[0]).vl(&config, Check::Prediction, hub.ticks);
         assert_eq!(level > 0.0, !answers, "answers: {answers}");
     }
 }
