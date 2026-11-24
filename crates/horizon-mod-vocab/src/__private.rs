@@ -220,6 +220,34 @@ pub mod built {
             biome,
         }
     }
+    /// One quad of a block state's model, constructed by the game and only read by mods.
+    pub fn block_model_quad(
+        positions: [[f32; 3]; 4],
+        uvs: [[f32; 2]; 4],
+        sprite: crate::SpriteRef,
+        sprite_name: String,
+        facing: crate::Direction,
+        cull: Option<crate::Direction>,
+        tint_index: i32,
+        tint: Option<crate::TintSource>,
+        color: Option<u32>,
+        shade: Option<crate::Direction>,
+        translucent: bool,
+    ) -> crate::BlockModelQuad {
+        crate::BlockModelQuad {
+            positions,
+            uvs,
+            sprite,
+            sprite_name,
+            facing,
+            cull,
+            tint_index,
+            tint,
+            color,
+            shade,
+            translucent,
+        }
+    }
     /// The loaded client surface snapshot, constructed by the game and only read by mods.
     pub fn surface_column(
         height: i32,
