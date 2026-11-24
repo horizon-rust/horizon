@@ -548,6 +548,9 @@ impl Game<'_> {
                             return Ok(json!(g.fishing_cast_settings()));
                         }
                         let p = g.player.as_ref().ok_or("player state: no actor")?;
+                        if op["observe"] == "trident_spin" {
+                            return Ok(json!(p.velocity.z));
+                        }
                         let mut loaded = Vec::new();
                         let mut done = std::collections::BTreeMap::new();
                         for a in g.adv.tree.list.iter().filter(|a| a.id.starts_with("h311:")) {

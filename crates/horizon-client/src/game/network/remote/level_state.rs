@@ -19,12 +19,12 @@ impl Game<'_> {
         let enchantments = match self
             .stations()
             .enchantments
-            .with_entries(entries.iter().map(|(n, v)| (*n, v)))
+            .with_synced_entries(entries.iter().map(|(n, v)| (*n, v)))
         {
             Ok(table) => table.map(Arc::new),
             Err(error) => {
                 log::warn!("Horizon: refused enchantment registry: {error}");
-                return;
+                None
             }
         };
         // The server's biomes the game lacks (a world data pack's) join the

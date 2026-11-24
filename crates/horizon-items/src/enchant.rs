@@ -508,19 +508,42 @@ impl Enchantments {
     pub fn get(&self, id: &str) -> Option<&Enchantment> {
         self.index.get(id).map(|&i| &self.list[i])
     }
-    /// The table a client plays a server with: this one and the server's
-    /// entries it lacks (a data pack's), from the definitions the registry
-    /// sync sent; `None` when there are none. The names then come from the
-    /// entries' own `description`, as `Enchantment.getFullname` reads it.
+    /// Extend this table with definitions it does not already have.
     pub fn with_entries<'a>(
         &self,
         entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
     ) -> crate::Result<Option<Self>> {
+        self.overlay_entries(entries, false)
+    }
+
+    /// Overlay explicit registry definitions sent by the server. A payload
+    /// for a known ID can replace its vanilla effects. Unreadable definitions
+    /// leave the local entry in place.
+    pub fn with_synced_entries<'a>(
+        &self,
+        entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    ) -> crate::Result<Option<Self>> {
+        self.overlay_entries(entries, true)
+    }
+
+    fn overlay_entries<'a>(
+        &self,
+        entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
+        replace: bool,
+    ) -> crate::Result<Option<Self>> {
         let mut table = None::<Self>;
         for (id, v) in entries {
-            if self.index.contains_key(id) {
+            if !replace && self.index.contains_key(id) {
                 continue;
             }
+            let e = match parse_entry(id, v, &self.tags, &self.lang) {
+                Ok(entry) => entry,
+                Err(error) if replace => {
+                    eprintln!("synced enchantment {id}: {error}; keeping the local definition");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let nodes = match resolve_damage_effects(
                 &v["effects"],
                 DAMAGE_EFFECT_IDS.get().map_or(&[], Vec::as_slice),
@@ -532,12 +555,17 @@ impl Enchantments {
                 }
             };
             let t = table.get_or_insert_with(|| self.clone());
-            let e = parse_entry(id, v, &t.tags, &t.lang)?;
             if let Some(nodes) = nodes {
                 t.custom_damage.insert(e.id.clone(), nodes);
+            } else {
+                t.custom_damage.remove(id);
             }
-            t.index.insert(e.id.clone(), t.list.len());
-            t.list.push(e);
+            if let Some(&index) = t.index.get(id) {
+                t.list[index] = e;
+            } else {
+                t.index.insert(e.id.clone(), t.list.len());
+                t.list.push(e);
+            }
         }
         Ok(table)
     }
@@ -1458,6 +1486,45 @@ pub mod tests {
             enchantments.modify_unfiltered_value(&stack, component, &mut random, 0.0),
             3.75
         );
+    }
+
+    #[test]
+    fn synced_enchantments_skip_an_invalid_entry_and_apply_valid_overrides() {
+        let retained = "minecraft:riptide";
+        let replaced = "minecraft:loyalty";
+        let component = "minecraft:trident_spin_attack_strength";
+        let definition = |strength| {
+            json!({
+                "description": {"translate": "enchantment.minecraft.riptide"},
+                "supported_items": "#minecraft:enchantable/trident",
+                "weight": 2, "max_level": 3, "anvil_cost": 4,
+                "min_cost": {"base": 17, "per_level_above_first": 7},
+                "max_cost": {"base": 67, "per_level_above_first": 7},
+                "slots": ["hand"],
+                "effects": {component: {"type": "minecraft:set", "value": strength}}
+            })
+        };
+        let local = definition(1.5);
+        let server = definition(4.0);
+        let mut invalid = definition(9.0);
+        invalid["supported_items"] = json!({"unresolved_holder_set": true});
+        let local_table = Enchantments::default()
+            .with_entries([(retained, &local), (replaced, &local)])
+            .unwrap()
+            .unwrap();
+        let synced = local_table
+            .with_synced_entries([(retained, &invalid), (replaced, &server)])
+            .unwrap()
+            .unwrap();
+        let mut random = horizon_core::random::EntityRandom::own(LegacyRandom::new(17));
+        for (id, strength) in [(retained, 1.5), (replaced, 4.0)] {
+            let mut stack = ItemStack::new("minecraft:trident", 1);
+            stack.data_mut().enchantments.push((id.into(), 1));
+            assert_eq!(
+                synced.modify_unfiltered_value(&stack, component, &mut random, 0.0),
+                strength
+            );
+        }
     }
 
     #[test]
