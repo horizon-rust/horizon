@@ -6,8 +6,7 @@
 //! and starts the installed copy. `horizon-launcher.exe uninstall` takes it all away again: the
 //! launcher's data folder only when asked, the game's folder never.
 //!
-//! Nothing here deletes a folder it didn't make: the install folder is always called
-//! "Horizon Launcher" ([`folder_for`]) and is removed with `remove_dir`, which only takes an empty one.
+//! Uninstall keeps custom folders and removes the standard "Horizon Launcher" folder only if empty.
 //!
 //! Command lines (handled in `main` before the CLI parser, so MCP never sees them):
 //! `horizon-launcher-setup.exe` (window), `... setup --quiet [--dir <folder>] [--desktop-shortcut]`,
@@ -46,7 +45,7 @@ pub enum Step {
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Where the launcher goes (always a folder called "Horizon Launcher").
+    /// The directory containing the installed executable.
     pub dir: PathBuf,
     pub desktop: bool,
     /// Uninstall only: also delete the launcher's data folder.
@@ -116,16 +115,21 @@ pub fn default_dir() -> PathBuf {
         .join(APP_NAME)
 }
 
-/// The install folder for a folder the player picked: always one called "Horizon Launcher", so
-/// uninstalling never has to guess what is ours.
+/// Scripted setup accepts either the parent directory or the standard install directory itself.
 pub fn folder_for(chosen: &Path) -> PathBuf {
-    if chosen
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case(APP_NAME))
-    {
+    if named(chosen, APP_NAME) {
         chosen.to_path_buf()
     } else {
         chosen.join(APP_NAME)
+    }
+}
+
+/// The folder for a scripted `--dir`: an install already there (the wizard allows any name) is
+/// updated in place, else [`folder_for`].
+fn scripted_dir(installed: Option<&Path>, chosen: &Path) -> PathBuf {
+    match installed {
+        Some(dir) if same_path(dir, chosen) => dir.to_path_buf(),
+        _ => folder_for(chosen),
     }
 }
 
@@ -259,8 +263,7 @@ fn register(dir: &Path, exe: &Path, version: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Uninstall copies that stepped aside in earlier runs and are no longer in use: in %TEMP%, and
-/// beside `install` (the install folder) when %TEMP% was on another drive.
+/// Removes unused uninstall copies from %TEMP% and the install volume's fallback folder.
 fn clean_aside(install: &Path) {
     let own = format!("{ASIDE_PREFIX}{}.exe", std::process::id());
     let temp = std::env::temp_dir();
@@ -269,7 +272,12 @@ fn clean_aside(install: &Path) {
     for place in std::iter::once(temp).chain(places.into_iter().map(PathBuf::from)) {
         for entry in fs::read_dir(&place).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with(ASIDE_PREFIX) && name.ends_with(".exe") && name != own {
+            let pid = name
+                .strip_prefix(ASIDE_PREFIX)
+                .and_then(|s| s.strip_suffix(".exe"));
+            if name != own
+                && pid.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -277,7 +285,7 @@ fn clean_aside(install: &Path) {
 }
 
 /// Moves the running launcher out of `dir` so the folder can go: into %TEMP% when it is on the
-/// same drive, else beside `dir` as a hidden file (a rename never crosses volumes: os error 17).
+/// same drive, else beside `dir` (inside it for a volume root) as a hidden file.
 /// Windows deletes it at the next restart when the account may ask that (administrators), and
 /// the next setup or uninstall clears it anyway ([`clean_aside`]).
 fn step_aside(own: &Path, dir: &Path) -> io::Result<()> {
@@ -321,15 +329,20 @@ fn delete_at_restart(path: &Path) {
     unsafe { MoveFileExW(path.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
 }
 
+fn install_exe(dir: &Path) -> Result<PathBuf, String> {
+    let volume_root = dir.is_absolute() && dir.parent().is_none() && dir.is_dir();
+    if dir.file_name().is_none() && !volume_root {
+        return Err(format!("{} is not a folder to install in.", dir.display()));
+    }
+    Ok(dir.join(BINARY))
+}
+
 /// Installs the launcher this process is into `options.dir`. Returns the installed `.exe`.
 pub fn install(options: &Options, progress: impl Fn(Step, f32)) -> Result<PathBuf, String> {
     let source = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = options.dir.clone();
+    let exe = install_exe(&dir)?;
     clean_aside(&dir);
-    if dir.file_name().is_none() {
-        return Err(format!("{} is not a folder to install in.", dir.display()));
-    }
-    let exe = dir.join(BINARY);
     progress(Step::Files, 0.05);
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Running the installed copy as the setup (`HORIZON_LAUNCHER_SETUP=1`) rewrites the shortcuts
@@ -355,6 +368,34 @@ fn remove_file(path: &Path, left: &mut Vec<String>) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => left.push(format!("{}: {e}", path.display())),
+    }
+}
+
+fn remove_install_files(dir: &Path, left: &mut Vec<String>) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(e) => {
+            left.push(format!("{}: {e}", dir.display()));
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.strip_prefix(BINARY).is_some_and(|suffix| {
+            matches!(suffix, "" | ".lock") || backend::is_windows_update_copy(suffix)
+        }) {
+            remove_file(&entry.path(), left);
+        }
+    }
+    if named(dir, APP_NAME) {
+        if let Err(e) = fs::remove_dir(dir) {
+            // Something else lives there now (a file the launcher didn't make): say so, unless
+            // what stayed is listed above.
+            if e.kind() != io::ErrorKind::NotFound && left.is_empty() {
+                left.push(format!("{}: {e}", dir.display()));
+            }
+        }
     }
 }
 
@@ -502,26 +543,12 @@ pub fn uninstall(remove_data: bool, progress: impl Fn(Step, f32)) -> Result<Vec<
 
     progress(Step::Removing, 0.55);
     // The running file can be renamed but not deleted: it steps out of the folder ([`step_aside`]).
-    if own.starts_with(&dir) {
+    if own == exe || same_path(&own, &exe) {
         if let Err(e) = step_aside(&own, &dir) {
             left.push(format!("{}: {e}", own.display()));
         }
     }
-    // Only what setup and self-updates put there: the launcher and what they moved aside.
-    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name == BINARY || name.starts_with("horizon-launcher.exe.") {
-            remove_file(&entry.path(), &mut left);
-        }
-    }
-    if let Err(e) = fs::remove_dir(&dir) {
-        // Something else lives there now (a file the launcher didn't make): say so.
-        if !dir.exists() || !left.is_empty() {
-            // Gone already, or what stayed is listed above.
-        } else {
-            left.push(format!("{}: {e}", dir.display()));
-        }
-    }
+    remove_install_files(&dir, &mut left);
 
     if remove_data {
         progress(Step::Data, 0.8);
@@ -600,7 +627,10 @@ pub fn run_quiet() -> Option<i32> {
                 .position(|a| a == "--dir")
                 .and_then(|i| args.get(i + 1))
             {
-                options.dir = folder_for(Path::new(dir));
+                options.dir = scripted_dir(
+                    installed().as_ref().map(|i| i.dir.as_path()),
+                    Path::new(dir),
+                );
             }
             options.desktop = flag("--desktop-shortcut");
             Some(match install(&options, |_, _| {}) {
@@ -623,7 +653,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_install_folder_is_always_ours() {
+    fn setup_accepts_a_volume_root_as_the_exact_destination() {
+        let cwd = std::env::current_dir().unwrap();
+        let root = cwd.ancestors().last().unwrap();
+        assert_eq!(
+            install_exe(root).unwrap(),
+            root.join("horizon-launcher.exe")
+        );
+        for incomplete in ["", ".", "..", "C:", r"\"] {
+            assert!(install_exe(Path::new(incomplete)).is_err(), "{incomplete}");
+        }
+    }
+
+    #[test]
+    fn scripted_setup_accepts_the_standard_folder_or_its_parent() {
         assert_eq!(
             folder_for(Path::new(r"C:\Games")),
             PathBuf::from(r"C:\Games\Horizon Launcher")
@@ -632,6 +675,83 @@ mod tests {
             folder_for(Path::new(r"C:\Games\horizon launcher")),
             PathBuf::from(r"C:\Games\horizon launcher")
         );
+    }
+
+    #[test]
+    fn scripted_setup_updates_the_install_already_in_the_folder() {
+        let custom = Path::new(r"C:\games\horizon_launcher");
+        let again = scripted_dir(Some(custom), Path::new(r"c:\Games\horizon_launcher\"));
+        assert_eq!(again, custom);
+        for installed in [None, Some(Path::new(r"C:\other"))] {
+            assert_eq!(scripted_dir(installed, custom), custom.join(APP_NAME));
+        }
+    }
+
+    #[test]
+    fn uninstall_removes_the_standard_folder_only_when_empty_and_says_when_it_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(APP_NAME);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(BINARY), b"x").unwrap();
+        fs::write(dir.join("notes.txt"), b"x").unwrap();
+        let mut left = Vec::new();
+        remove_install_files(&dir, &mut left);
+        assert!(!dir.join(BINARY).exists() && dir.join("notes.txt").is_file());
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].starts_with(&*dir.to_string_lossy()), "{left:?}");
+        fs::remove_file(dir.join("notes.txt")).unwrap();
+        left.clear();
+        remove_install_files(&dir, &mut left);
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!dir.exists());
+    }
+
+    /// Only the installed launcher steps aside, not another program in the chosen folder.
+    #[test]
+    fn the_installed_launcher_is_recognised_whatever_the_case() {
+        let exe = Path::new(r"D:\games\horizon-launcher.exe");
+        assert!(same_path(Path::new(r"d:\Games\Horizon-Launcher.EXE"), exe));
+        assert!(!same_path(
+            Path::new(r"D:\games\horizon-launcher-setup.exe"),
+            exe
+        ));
+    }
+
+    #[test]
+    fn uninstall_keeps_the_custom_folder_and_its_other_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("horizon_launcher");
+        fs::create_dir(&dir).unwrap();
+        for suffix in [
+            "",
+            ".lock",
+            ".old-7-0",
+            ".update-7",
+            ".old-notes",
+            ".config",
+        ] {
+            fs::write(dir.join(format!("{BINARY}{suffix}")), b"x").unwrap();
+        }
+        let mut left = Vec::new();
+        remove_install_files(&dir, &mut left);
+        assert!(left.is_empty(), "{left:?}");
+        let mut kept: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            [
+                "horizon-launcher.exe.config",
+                "horizon-launcher.exe.old-notes"
+            ]
+        );
+        for file in kept {
+            fs::remove_file(dir.join(file)).unwrap();
+        }
+        remove_install_files(&dir, &mut left);
+        assert!(dir.is_dir());
     }
 
     fn moved_to(folder: &str) -> Roots {
