@@ -665,6 +665,10 @@ pub fn install_until(
     progress: impl Fn(f32),
     stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<Toolchain, String> {
+    // A portable launcher on a path the build tools can't read: refused before any download.
+    if let Some(why) = backend::portable_build_refusal() {
+        return Err(why);
+    }
     if let Some(done) = installed() {
         return Ok(done);
     }

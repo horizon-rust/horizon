@@ -586,7 +586,7 @@ pub fn install_datapack(
     if project.kind != Kind::DataPack && !project.loaders.iter().any(|l| l == "datapack") {
         return Err(format!("{} isn't a data pack.", project.title));
     }
-    let folder = std::env::temp_dir().join(format!(
+    let folder = crate::portable::temp_dir().join(format!(
         "horizon-launcher-datapack-{}-{}",
         std::process::id(),
         project.id
