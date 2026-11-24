@@ -2444,6 +2444,22 @@ impl Hub {
                         let guest = self.guests.remove(i);
                         events.push(self.leave_event(guest));
                     }
+                    // One session per profile: a join a login still waits to replace, or that
+                    // finished configuring after another session of the profile (vanilla's
+                    // `handleConfigurationFinished`), is refused as a duplicate login and never
+                    // published. The connection's own close gives its place back.
+                    if self.lan.shared.conn_superseded(j.conn)
+                        || self
+                            .guests
+                            .iter()
+                            .any(|g| g.uuid == j.uuid && g.participates_online())
+                    {
+                        j.sender.disconnect(translatable(
+                            "multiplayer.disconnect.duplicate_login",
+                            &[],
+                        ));
+                        continue;
+                    }
                     let conn = self.admit(*j, ctx);
                     events.push(HostEvent::Joined(conn));
                 }
@@ -2462,15 +2478,18 @@ impl Hub {
                         }
                     });
                 }
-                NetEvent::Duplicate(uuid) => {
+                NetEvent::Duplicate(place) => {
                     credits.push(credit);
-                    let conns: Vec<u32> = self
-                        .guests
-                        .iter()
-                        .filter(|g| g.uuid == uuid && g.participates_online())
-                        .map(|g| g.conn)
-                        .collect();
-                    for conn in conns {
+                    // The session that held `place`, and no other of the profile: a newer one
+                    // that has joined since is the one the login is waiting for. A login that
+                    // gave up before this came through no longer waits, and kicks nobody.
+                    if let Some(conn) = self.lan.shared.place_conn(place)
+                        && self.lan.shared.conn_superseded(conn)
+                        && self
+                            .guests
+                            .iter()
+                            .any(|g| g.conn == conn && g.participates_online())
+                    {
                         self.kick(
                             conn,
                             translatable("multiplayer.disconnect.duplicate_login", &[]),

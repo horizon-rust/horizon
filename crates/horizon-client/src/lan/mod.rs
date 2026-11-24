@@ -67,7 +67,7 @@ use horizon_protocol::{
 use std::{
     collections::HashMap,
     io,
-    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering},
@@ -91,8 +91,10 @@ pub enum NetEvent {
     /// The connection ended (reason for the log).
     Left(u32, String),
     /// PlayerList.disconnectAllPlayersWithProfile: a new login of this
-    /// profile replaces the player already in the world.
-    Duplicate(u128),
+    /// profile replaces the player already in the world. Carries the place
+    /// (`Shared::admit`) of the session to kick, so a later session of the
+    /// profile is never the one that goes.
+    Duplicate(u64),
 }
 pub struct Joined {
     pub conn: u32,
@@ -110,6 +112,49 @@ pub struct Joined {
     /// started (`arrivals`).
     pub expected: bool,
 }
+/// One session's place among the players: held from its login's admission to the end of its
+/// connection, and named by `number` wherever the session is meant, whatever else the profile does.
+#[derive(Clone, Debug)]
+pub(crate) struct Place {
+    pub number: u64,
+    pub uuid: u128,
+    pub name: String,
+    /// `ServerPlayer.allowsListing`.
+    pub listed: bool,
+    /// The connection id once the session plays: until then it is a login still in configuration.
+    pub conn: Option<u32>,
+    /// How many newer logins of the profile are waiting for this session to go. Each waiter takes
+    /// its own count back however its wait ends ([`DuplicateWait`]), so a login that gives up never costs
+    /// the session its join.
+    pub waiters: u32,
+}
+
+/// How long a login waits for the session of its profile that it kicked to go
+/// (`ServerLoginPacketListenerImpl.tick`: `slow_login` at tick 600).
+const DUPLICATE_WAIT: Duration = Duration::from_secs(30);
+
+/// The places one waiting login has counted itself on ([`Place::waiters`]); they are given back
+/// when it is dropped, on every exit of [`Shared::admit`].
+struct DuplicateWait<'a> {
+    online: &'a Mutex<Vec<Place>>,
+    marked: Vec<u64>,
+}
+
+impl Drop for DuplicateWait<'_> {
+    fn drop(&mut self) {
+        if self.marked.is_empty() {
+            return;
+        }
+        let mut online = self.online.lock().unwrap_or_else(|e| e.into_inner());
+        for place in online
+            .iter_mut()
+            .filter(|p| self.marked.contains(&p.number))
+        {
+            place.waiters = place.waiters.saturating_sub(1);
+        }
+    }
+}
+
 pub(crate) fn event_channel() -> (
     crate::net::ingress::Producer<NetEvent>,
     crate::net::ingress::Consumer<NetEvent>,
@@ -475,7 +520,9 @@ pub struct Shared {
     accepts_transfers: AtomicBool,
     /// PlayerList.players in join order: profile id, name, and `ServerPlayer.allowsListing`
     /// (the client's "Allow Server Listings", true until its client information says otherwise).
-    online: Mutex<Vec<(u128, String, bool)>>,
+    online: Mutex<Vec<Place>>,
+    /// The next place number: unique for the server's lifetime.
+    next_place: AtomicU64,
     next: AtomicU32,
     stop: AtomicBool,
     random: Mutex<u64>,
@@ -563,69 +610,117 @@ impl Shared {
         }
     }
     /// PlayerList.canPlayerLogin then disconnectAllPlayersWithProfile: the
-    /// refusal reason, or None once the profile holds a place. A profile
-    /// already playing is kicked and its place awaited.
+    /// refusal reason, or the place the profile now holds. A profile already
+    /// playing is kicked and its place awaited.
+    pub(crate) fn admit(
+        &self,
+        address: SocketAddr,
+        uuid: u128,
+        name: &str,
+    ) -> Result<u64, horizon_core::nbt::Tag> {
+        self.admit_within(address, uuid, name, DUPLICATE_WAIT)
+    }
+    /// [`Self::admit`], waiting at most `wait` for a kicked session to go.
+    fn admit_within(
+        &self,
+        address: SocketAddr,
+        uuid: u128,
+        name: &str,
+        wait: Duration,
+    ) -> Result<u64, horizon_core::nbt::Tag> {
+        // Refused before the mods are asked; the admission below checks again under the lock.
+        if self.shutting_down.load(Ordering::Relaxed) {
+            return Err(translatable("multiplayer.disconnect.server_shutdown", &[]));
+        }
+        // The mods' callbacks run outside the lock on `online`.
+        if let Some(gate) = &self.config.gate
+            && let Some(reason) = gate(address, uuid, name)
+        {
+            return Err(reason);
+        }
+        let bypass = self.config.bypasses_limit.as_ref().is_some_and(|b| b(uuid));
+        let mut deadline: Option<std::time::Instant> = None;
+        // Declared before the lock guard below, so it drops after it on every return.
+        let mut waiting = DuplicateWait {
+            online: &self.online,
+            marked: Vec::new(),
+        };
+        loop {
+            // The refusals, the duplicate check and the push share one lock hold, on every try: two
+            // logins of one profile (or for the last place) cannot both pass before either pushes,
+            // and a stop (`refuse_logins`) or the owner's login lands before or after, never between.
+            let mut online = self.online.lock().unwrap();
+            if self.shutting_down.load(Ordering::Relaxed) {
+                return Err(translatable("multiplayer.disconnect.server_shutdown", &[]));
+            }
+            // IntegratedPlayerList.canPlayerLogin: the owner's name (ignoring case,
+            // `isSingleplayerOwner`) is refused while a player of that name is online.
+            if let Some((owner, _)) = &self.config.singleplayer_profile
+                && owner.eq_ignore_ascii_case(name)
+                && online.iter().any(|p| p.name.eq_ignore_ascii_case(name))
+            {
+                return Err(translatable("multiplayer.disconnect.name_taken", &[]));
+            }
+            if online.len() >= self.max_players() && !bypass {
+                return Err(translatable("multiplayer.disconnect.server_full", &[]));
+            }
+            // Only a session already playing is in the way: `disconnectAllPlayersWithProfile` kicks
+            // the players of the profile, and a session still in configuration is no player yet. Two
+            // sessions of a profile that are both configuring go on, and the hub lets in the one that
+            // finishes first (vanilla's `handleConfigurationFinished` refuses the second).
+            if !online.iter().any(|p| p.uuid == uuid && p.conn.is_some()) {
+                let number = self.next_place.fetch_add(1, Ordering::Relaxed);
+                online.push(Place {
+                    number,
+                    uuid,
+                    name: name.to_owned(),
+                    listed: true,
+                    conn: None,
+                    waiters: 0,
+                });
+                return Ok(number);
+            }
+            // Each playing session in the way counts this login as waiting for it (the hub refuses
+            // its join if it has not registered it yet, and kicks it only while someone waits) and is
+            // named in a kick, once.
+            let mut to_kick = Vec::new();
+            for place in online
+                .iter_mut()
+                .filter(|p| p.uuid == uuid && p.conn.is_some())
+            {
+                if !waiting.marked.contains(&place.number) {
+                    place.waiters += 1;
+                    waiting.marked.push(place.number);
+                    to_kick.push(place.number);
+                }
+            }
+            drop(online);
+            // The wait must not hold the lock: the kicked session needs it to leave.
+            for number in to_kick {
+                let _ = self.events.send_over_budget(NetEvent::Duplicate(number));
+            }
+            let deadline = *deadline.get_or_insert_with(|| std::time::Instant::now() + wait);
+            if std::time::Instant::now() >= deadline {
+                return Err(translatable("multiplayer.disconnect.slow_login", &[]));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    /// [`Self::admit`], for tests that need no place number.
+    #[cfg(test)]
     pub fn try_admit(
         &self,
         address: SocketAddr,
         uuid: u128,
         name: &str,
     ) -> Option<horizon_core::nbt::Tag> {
-        if self.shutting_down.load(Ordering::Relaxed) {
-            return Some(translatable("multiplayer.disconnect.server_shutdown", &[]));
-        }
-        // IntegratedPlayerList.canPlayerLogin: the owner's name (ignoring case,
-        // `isSingleplayerOwner`) is refused while a player of that name is online.
-        if let Some((owner, _)) = &self.config.singleplayer_profile
-            && owner.eq_ignore_ascii_case(name)
-            && self
-                .online
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(_, online, _)| online.eq_ignore_ascii_case(name))
-        {
-            return Some(translatable("multiplayer.disconnect.name_taken", &[]));
-        }
-        if let Some(gate) = &self.config.gate
-            && let Some(reason) = gate(address, uuid, name)
-        {
-            return Some(reason);
-        }
-        {
-            let online = self.online.lock().unwrap();
-            let bypass = self.config.bypasses_limit.as_ref().is_some_and(|b| b(uuid));
-            let taken = online.len();
-            if taken >= self.max_players() && !bypass {
-                return Some(translatable("multiplayer.disconnect.server_full", &[]));
-            }
-        }
-        if self.is_online(uuid) {
-            let _ = self.events.send_over_budget(NetEvent::Duplicate(uuid));
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while self.is_online(uuid) {
-                if std::time::Instant::now() > deadline {
-                    return Some(translatable("multiplayer.disconnect.slow_login", &[]));
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        self.online
-            .lock()
-            .unwrap()
-            .push((uuid, name.to_owned(), true));
-        None
+        self.admit(address, uuid, name).err()
     }
     /// A stop has begun: every login from now on is refused as the server's shutdown.
     pub fn refuse_logins(&self) {
+        // Under the lock the admissions check with, so no login is let in after this returns.
+        let _online = self.online.lock().unwrap();
         self.shutting_down.store(true, Ordering::Relaxed);
-    }
-    fn is_online(&self, uuid: u128) -> bool {
-        self.online
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(u, _, _)| *u == uuid)
     }
     pub fn motd(&self) -> String {
         self.motd.lock().unwrap().clone()
@@ -662,15 +757,39 @@ impl Shared {
     pub fn set_accepts_transfers(&self, accept: bool) {
         self.accepts_transfers.store(accept, Ordering::Relaxed);
     }
+    /// Gives back one session's place: only that one, whatever else the profile holds by now.
+    pub(crate) fn release_place(&self, number: u64) {
+        self.online.lock().unwrap().retain(|p| p.number != number);
+    }
+    /// Every place of `uuid`, for tests that have no place numbers.
+    #[cfg(test)]
     pub fn release(&self, uuid: u128) {
-        self.online.lock().unwrap().retain(|(u, _, _)| *u != uuid);
+        self.online.lock().unwrap().retain(|p| p.uuid != uuid);
+    }
+    /// The session of `number` plays as connection `conn`.
+    pub(crate) fn bind_place(&self, number: u64, conn: u32) {
+        let mut online = self.online.lock().unwrap();
+        if let Some(place) = online.iter_mut().find(|p| p.number == number) {
+            place.conn = Some(conn);
+        }
+    }
+    /// Whether a newer login of the profile is still waiting for the session playing as `conn` to
+    /// go: its join must not be published, and a kick for it still stands.
+    pub(crate) fn conn_superseded(&self, conn: u32) -> bool {
+        let online = self.online.lock().unwrap();
+        online.iter().any(|p| p.conn == Some(conn) && p.waiters > 0)
+    }
+    /// The connection playing as the place `number`, if it plays yet.
+    pub(crate) fn place_conn(&self, number: u64) -> Option<u32> {
+        let online = self.online.lock().unwrap();
+        online.iter().find(|p| p.number == number)?.conn
     }
     /// `ServerPlayer.updateOptions`: whether the player's client allows server listings, which
     /// `MinecraftServer.buildPlayerStatus` reads for the status sample.
     pub fn set_listed(&self, uuid: u128, listed: bool) {
-        for entry in self.online.lock().unwrap().iter_mut() {
-            if entry.0 == uuid {
-                entry.2 = listed;
+        for place in self.online.lock().unwrap().iter_mut() {
+            if place.uuid == uuid {
+                place.listed = listed;
             }
         }
     }
@@ -697,7 +816,13 @@ impl Shared {
     /// What `MinecraftServer.buildServerStatus` puts in the answer, before the mods change it.
     pub fn status_parts(&self) -> StatusParts {
         use crate::server::json::Json;
-        let online: Vec<(u128, String, bool)> = self.online.lock().unwrap().clone();
+        let online: Vec<(u128, String, bool)> = self
+            .online
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| (p.uuid, p.name.clone(), p.listed))
+            .collect();
         let mut sample = Vec::new();
         if !self.hide_online_players() && !online.is_empty() {
             let size = online.len().min(12);
@@ -894,6 +1019,7 @@ impl Lan {
             enable_status: AtomicBool::new(enable_status),
             accepts_transfers: AtomicBool::new(config.accepts_transfers),
             online: Mutex::new(Vec::new()),
+            next_place: AtomicU64::new(1),
             next: AtomicU32::new(1),
             stop: AtomicBool::new(false),
             connections: AtomicUsize::new(0),
@@ -1039,6 +1165,18 @@ fn shared_address(ip: IpAddr) -> bool {
     }
 }
 
+/// The key a connection is counted under per address: an IPv6 peer by its /64 prefix (one
+/// subscriber holds a whole /64, so per-address keys would be unlimited), a mapped IPv4 as itself.
+fn address_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (!0u128 << 64))),
+        },
+        v4 => v4,
+    }
+}
+
 /// How often the log says how many connections were turned away, and who held the places.
 const TURNED_AWAY_EVERY: Duration = Duration::from_secs(60);
 
@@ -1082,7 +1220,8 @@ impl Shared {
     /// most and no connection that waits could be closed to make room ([`Shared::make_room`]).
     fn count(self: &Arc<Self>, ip: IpAddr) -> Option<Counted> {
         let most = self.max_players().saturating_add(SPARE_CONNECTIONS);
-        let here = |by: &HashMap<IpAddr, usize>| by.get(&ip).copied().unwrap_or(0);
+        let key = address_key(ip);
+        let here = |by: &HashMap<IpAddr, usize>| by.get(&key).copied().unwrap_or(0);
         let by = self.by_address.lock().unwrap_or_else(|e| e.into_inner());
         if here(&by) >= PER_ADDRESS && !shared_address(ip) {
             return None;
@@ -1094,10 +1233,10 @@ impl Shared {
         }
         let mut by = self.by_address.lock().unwrap_or_else(|e| e.into_inner());
         let n = here(&by) + 1;
-        by.insert(ip, n);
+        by.insert(key, n);
         self.connections.fetch_add(1, Ordering::AcqRel);
         let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
-        Some(Counted(self.clone(), ip, id))
+        Some(Counted(self.clone(), key, id))
     }
 
     /// Notes `stream`, counted as `counted`, as waiting until it plays.
@@ -1176,7 +1315,9 @@ impl Shared {
             .take(5)
             .map(|(ip, n)| {
                 if log.log_ips {
-                    format!("{ip} ({n})")
+                    // An IPv6 key is a whole /64 (`address_key`).
+                    let prefix = if ip.is_ipv6() { "/64" } else { "" };
+                    format!("{ip}{prefix} ({n})")
                 } else {
                     format!("<ip address withheld> ({n})")
                 }
@@ -1633,6 +1774,151 @@ mod tests {
         drop((one, local));
         assert!(lan.shared.by_address.lock().unwrap().is_empty());
         assert_eq!(lan.shared.connections.load(Ordering::Acquire), 0);
+    }
+
+    /// An IPv6 peer is counted by its /64 prefix and a mapped IPv4 as that IPv4, so one subscriber's
+    /// many addresses (or the two spellings of one IPv4) share a single [`PER_ADDRESS`] allowance.
+    #[test]
+    fn the_share_is_counted_per_ipv6_prefix() {
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "Share".into(), 40)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let held: Vec<Counted> = (1..=PER_ADDRESS)
+            .map(|i| {
+                lan.shared
+                    .count(ip(&format!("2001:db8:1:2::{i:x}")))
+                    .unwrap()
+            })
+            .collect();
+        assert!(lan.shared.count(ip("2001:db8:1:2:ffff::1")).is_none());
+        assert!(lan.shared.count(ip("2001:db8:1:3::1")).is_some());
+        let mapped: Vec<Counted> = (0..PER_ADDRESS)
+            .map(|_| lan.shared.count(ip("203.0.113.9")).unwrap())
+            .collect();
+        assert!(lan.shared.count(ip("::ffff:203.0.113.9")).is_none());
+        drop((held, mapped));
+    }
+
+    /// A session still in configuration is no player: a second login of its profile is let in at
+    /// once (the hub refuses whichever finishes configuring second), and nothing is kicked.
+    #[test]
+    fn a_configuring_session_does_not_make_a_login_wait() {
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "Config".into(), 8)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let shared = &lan.shared;
+        let first = shared.admit(MEMORY_ADDRESS, 7, "Same").unwrap();
+        let second = shared.admit(MEMORY_ADDRESS, 7, "Same").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(shared.online(), 2);
+        shared.bind_place(first, 1);
+        assert!(!shared.conn_superseded(1));
+    }
+
+    /// A place is named by its number: a second release by an old session of a profile (its
+    /// login failing late, then its connection closing) cannot take the place of the newer session
+    /// of the same profile.
+    #[test]
+    fn a_session_releases_its_own_place_only() {
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "Places".into(), 8)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let shared = &lan.shared;
+        let old = shared.admit(MEMORY_ADDRESS, 5, "Same").unwrap();
+        shared.release_place(old);
+        let new = shared.admit(MEMORY_ADDRESS, 5, "Same").unwrap();
+        assert_ne!(old, new);
+        shared.release_place(old);
+        assert_eq!(
+            shared.online(),
+            1,
+            "the old session's release took the new place"
+        );
+        shared.bind_place(new, 9);
+        assert_eq!(shared.place_conn(new), Some(9));
+        shared.release_place(new);
+        assert_eq!(shared.online(), 0);
+    }
+
+    /// `disconnectAllPlayersWithProfile` then `WAITING_FOR_DUPE_DISCONNECT`: a login of a profile
+    /// that plays kicks that session once and is admitted only when its place is given back.
+    #[test]
+    fn a_login_kicks_the_playing_session_once_and_waits_for_its_place() {
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "Dupe".into(), 8)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let incumbent = lan.shared.admit(MEMORY_ADDRESS, 6, "Same").unwrap();
+        lan.shared.bind_place(incumbent, 4);
+        let (done, result) = std::sync::mpsc::channel();
+        let waiter = {
+            let shared = lan.shared.clone();
+            std::thread::spawn(move || {
+                done.send(shared.admit(MEMORY_ADDRESS, 6, "Same")).unwrap();
+            })
+        };
+        let (event, _credit) = lan
+            .events
+            .recv_timeout_owned(Duration::from_secs(10))
+            .expect("the playing session is kicked")
+            .into_parts();
+        assert!(matches!(event, NetEvent::Duplicate(p) if p == incumbent));
+        assert!(lan.shared.conn_superseded(4));
+        assert_eq!(
+            result.recv_timeout(Duration::from_millis(200)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "admitted while the kicked session still held its place"
+        );
+        lan.shared.release_place(incumbent);
+        let admitted = result.recv_timeout(Duration::from_secs(10)).unwrap();
+        waiter.join().unwrap();
+        assert!(admitted.is_ok_and(|place| place != incumbent));
+        assert!(
+            lan.events.try_recv_owned().is_err(),
+            "kicked more than once"
+        );
+    }
+
+    /// Logins racing for the last places never take more than `max_players`.
+    #[test]
+    fn racing_logins_never_exceed_the_player_limit() {
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "Full".into(), 2)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let shared = lan.shared.clone();
+        let mut worst = 0;
+        for _ in 0..200 {
+            let barrier = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for uuid in 0..8u128 {
+                    let (barrier, shared) = (&barrier, &shared);
+                    scope.spawn(move || {
+                        barrier.wait();
+                        shared.try_admit(MEMORY_ADDRESS, uuid, "P");
+                    });
+                }
+            });
+            worst = worst.max(shared.online());
+            for uuid in 0..8u128 {
+                shared.release(uuid);
+            }
+        }
+        assert_eq!(worst, 2, "more logins than places were admitted");
     }
 
     #[test]
