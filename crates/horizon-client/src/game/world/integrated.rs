@@ -127,6 +127,8 @@ struct Flags {
     /// What the server's `LevelLoadListener` reports, for the window's
     /// `LevelLoadingScreen` (`LevelLoadTracker.serverProgress/statusView`).
     load: Arc<horizon_client::level_loading::ServerLoadView>,
+    /// The saved world's data and generators have loaded, before spawn preparation.
+    resources_ready: AtomicBool,
     /// What the world's upgrade has done (`UpgradeProgress`): the window shows it on
     /// `FileFixerProgressScreen` while the file fixers run, and its Cancel stops them.
     upgrade: Arc<horizon_world::datafix::progress::UpgradeProgress>,
@@ -454,7 +456,13 @@ enum Publish {
 
 /// What the server thread hands the window once the world is open: its end
 /// of the connection and the world's name, or why it failed.
-type Ready = std::result::Result<(Pipe, String), String>;
+type Ready = std::result::Result<(Pipe, String), super::world_loading::OpenFailure>;
+
+pub(super) enum OpeningPacks {
+    Normal,
+    SafeMode,
+    Retry(horizon_client::save::WorldAccess),
+}
 
 /// An integrated server loading its world: the window keeps drawing its
 /// loading screen and joins once the server is ready, as vanilla's client
@@ -469,6 +477,23 @@ pub(super) struct Starting {
     /// `Minecraft.doWorldLoad`'s `newWorld`: the loading screen stays 500 ms
     /// once the level is ready.
     new_world: bool,
+    /// `DatapackLoadFailureScreen`'s Safe Mode: a second data failure shows the alert.
+    safe_mode: bool,
+    retry_access: Option<super::world_loading::RetryAccess>,
+    /// Vanilla presents the resource message once even when the resources load immediately.
+    resource_frame_pending: std::cell::Cell<bool>,
+}
+
+impl Starting {
+    pub(super) fn preparing_resources(&self) -> bool {
+        !self.new_world
+            && (self.resource_frame_pending.get()
+                || !self.handle.flags.resources_ready.load(Ordering::Acquire))
+    }
+
+    pub(super) fn resource_frame_drawn(&self) {
+        self.resource_frame_pending.set(false);
+    }
 }
 
 /// The world to open and the player who owns it.
@@ -486,6 +511,9 @@ struct Launch {
     player: String,
     /// The signed-in account's profile, fetched while the world loads.
     owner_profile: Option<Arc<OwnerProfile>>,
+    /// DatapackLoadFailureScreen's Safe Mode: the world's data packs are left out.
+    safe_mode: bool,
+    retry_access: Option<super::world_loading::RetryAccess>,
 }
 
 impl Game<'_> {
@@ -536,6 +564,19 @@ impl Game<'_> {
         creative: bool,
         create: Option<&WorldOptions>,
     ) -> Result<()> {
+        self.open_integrated_with_packs(folder, name, seed, creative, create, OpeningPacks::Normal)
+    }
+    /// `open_integrated`, with `DatapackLoadFailureScreen`'s Safe Mode: the world opens without
+    /// its own data packs.
+    pub(super) fn open_integrated_with_packs(
+        &mut self,
+        folder: &str,
+        name: Option<&str>,
+        seed: Option<i64>,
+        creative: bool,
+        create: Option<&WorldOptions>,
+        packs: OpeningPacks,
+    ) -> Result<()> {
         self.client_logging_out();
         horizon_client::command::vanilla::set_horizon_commands(
             self.options.pregen || self.settings.extras.pregen,
@@ -545,6 +586,14 @@ impl Game<'_> {
             .as_ref()
             .map_or_else(|| self.options.player_name(), |a| a.name.clone());
         let new_world = create.is_some();
+        let safe_mode = !matches!(&packs, OpeningPacks::Normal);
+        let retry_access = match packs {
+            OpeningPacks::Retry(access) => Some(Arc::new(Mutex::new(Some(access)))),
+            OpeningPacks::Normal if !new_world && self.title.is_some() => {
+                Some(Arc::new(Mutex::new(None)))
+            }
+            _ => None,
+        };
         let rule_registry = create.map_or_else(
             || Arc::new(crate::game::api_values::game_rule_registry()),
             |options| options.rules.registry().clone(),
@@ -581,6 +630,8 @@ impl Game<'_> {
                         .collect()
                 }))
             }),
+            safe_mode,
+            retry_access: retry_access.clone(),
         };
         let mut options = self.options.clone();
         // A server without a console: no local player, no window, no control socket.
@@ -599,11 +650,22 @@ impl Game<'_> {
         // carry the packs' ids past the built-in list, `set_registries`
         // names them through it), as the server thread's copy does.
         let world = std::env::current_dir()?.join("saves").join(folder);
-        let enabled_features = horizon_client::save::Level::read(&world)
-            .map(|l| l.enabled_features)
+        let enabled_features = retry_access
+            .as_ref()
+            .and_then(|retry| {
+                retry
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|access| access.level.enabled_features.clone())
+            })
+            .or_else(|| horizon_client::save::Level::read(&world).map(|l| l.enabled_features))
             .unwrap_or_default();
         self.world_biomes = Some(super::world_loading::packed_biomes(
-            &world,
+            super::pack_finders::WorldPacks {
+                world: &world,
+                safe_mode,
+            },
             &self.options.resources,
             self.res.biomes(),
             &enabled_features,
@@ -647,7 +709,7 @@ impl Game<'_> {
             if let Err(e) = result {
                 log::error!("Horizon: integrated server: {e}");
                 *server_flags.failure.lock().unwrap() = Some(e.to_string());
-                let _ = ready_tx.send(Err(e.to_string()));
+                let _ = ready_tx.send(Err(super::world_loading::OpenFailure::from_error(e)));
             }
         };
         // Production installations are process-wide. A test installation is scoped
@@ -672,15 +734,21 @@ impl Game<'_> {
             save_folder: folder.to_owned(),
             rule_registry,
         };
+        let synchronous = self.window.is_none() || super::synchronous_startup(&self.options);
         self.integrated_starting = Some(Starting {
             handle,
             ready,
             player,
             folder: folder.to_owned(),
             new_world,
+            safe_mode,
+            retry_access,
+            resource_frame_pending: std::cell::Cell::new(
+                !synchronous && !new_world && self.title.is_some() && self.renderer.is_some(),
+            ),
         });
         // Harnesses, control scripts and runs without a window go on with the world open.
-        if self.window.is_none() || super::synchronous_startup(&self.options) {
+        if synchronous {
             while self.integrated_starting.is_some() {
                 self.poll_integrated_start()?;
                 if self.integrated_starting.is_some() {
@@ -700,6 +768,12 @@ impl Game<'_> {
         let Some(starting) = &self.integrated_starting else {
             return Ok(());
         };
+        if starting.resource_frame_pending.get()
+            && self.renderer.is_some()
+            && !starting.handle.upgrade().is_canceled()
+        {
+            return Ok(());
+        }
         let (pipe, world_name) = match starting.ready.try_recv() {
             Ok(Ok(ready)) => ready,
             Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(()),
@@ -709,15 +783,39 @@ impl Game<'_> {
                 self.perf.cancel_world_opening();
                 return Ok(());
             }
-            Ok(Err(e)) => {
+            Ok(Err(failure)) => {
+                if let super::world_loading::OpenFailure::Data(error) = &failure
+                    && !starting.new_world
+                    && let Some(title) = self.title.as_mut()
+                {
+                    let folder = starting.folder.clone();
+                    let access = starting
+                        .retry_access
+                        .as_ref()
+                        .and_then(|access| access.lock().unwrap().take());
+                    log::warn!("Horizon: world \"{folder}\" data packs: {error}");
+                    if starting.safe_mode {
+                        drop(access);
+                        title.datapack_safe_mode_failed(&folder);
+                    } else {
+                        title.ask_datapack_failure(&folder, access);
+                    }
+                    self.integrated_starting = None;
+                    self.perf.cancel_world_opening();
+                    return Ok(());
+                }
                 self.integrated_starting = None;
-                return Err(e.into());
+                return Err(failure.into_error());
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.integrated_starting = None;
                 return Err("the integrated server stopped".into());
             }
         };
+        if let Some(access) = &starting.retry_access {
+            // The server now owns the lock. Do not keep the retry's copy after joining.
+            access.lock().unwrap().take();
+        }
         let Some(Starting {
             mut handle,
             player,
@@ -1026,6 +1124,7 @@ impl Game<'_> {
         self.perf.world_opening();
         let open_step = startup::step("server.open_world");
         self.finish_open_world(prepared)?;
+        flags.resources_ready.store(true, Ordering::Release);
         drop(open_step);
         if let Some(sync) = opening.sync {
             startup::time("server.sync_adopt", || sync.adopt(&self.pack_files()));
@@ -1524,6 +1623,8 @@ fn serve(
     // `IntegratedServer.setSingleplayerProfile`: the account this world belongs to
     // (an older world's offline owner moves to it at open).
     .map(|request| request.owned_by(&launch.player, launch.owner))
+    .map(|request| request.with_safe_mode(launch.safe_mode))
+    .map(|request| request.with_retry_access(launch.retry_access.clone()))
     .and_then(|request| {
         WorldLoader::start(
             request,

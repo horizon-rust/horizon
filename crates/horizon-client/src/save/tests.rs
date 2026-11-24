@@ -1,5 +1,26 @@
 use crate::mobs::spawner::SpawnDataExt;
 
+#[test]
+fn saving_safe_mode_replaces_the_old_datapack_selection() {
+    use super::Level;
+    let root = tempfile::tempdir().unwrap();
+    let mut initial = Level {
+        name: "Safe Mode".into(),
+        data_packs: Some((
+            vec!["vanilla".into(), "file/broken".into()],
+            vec!["file/other".into()],
+        )),
+        ..Level::default()
+    };
+    initial.write(root.path()).unwrap();
+    let mut level = Level::read(root.path()).unwrap();
+    assert_eq!(level.data_packs, initial.data_packs);
+    let selected = Some((vec!["vanilla".into()], vec![]));
+    level.data_packs = selected.clone();
+    level.write(root.path()).unwrap();
+    assert_eq!(Level::read(root.path()).unwrap().data_packs, selected);
+}
+
 /// A bare file name lives in the working directory: syncing its folder syncs `.`, not the
 /// empty path, so a durable write there that renamed its file into place also succeeds.
 #[test]
@@ -2079,7 +2100,7 @@ fn session_lock_is_exclusive() {
 fn session_lock_releases_while_a_descriptor_copy_lives() {
     let dir = std::env::temp_dir().join(format!("horizon-lock-copy-{}", std::process::id()));
     let lock = super::SessionLock::acquire(&dir).expect("first lock");
-    let copy = lock.0.try_clone().unwrap();
+    let copy = lock._file.0.try_clone().unwrap();
     drop(lock);
     assert!(super::SessionLock::acquire(&dir).is_ok());
     drop(copy);

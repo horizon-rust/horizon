@@ -779,6 +779,10 @@ impl Game<'_> {
             &self.options,
             &self.settings,
             &self.world_root,
+            super::pack_finders::WorldPacks {
+                world: &self.world_root,
+                safe_mode: self.safe_mode_worldgen,
+            },
             dim,
             self.level_shapes.get(dim.id()),
             seed,

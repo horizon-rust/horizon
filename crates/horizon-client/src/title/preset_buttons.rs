@@ -438,6 +438,30 @@ impl Title {
                     ),
                 ]
             }
+            // DatapackLoadFailureScreen: Safe Mode and Back, 150 wide with 10 between,
+            // at `height / 6 + 96` (the screen's own init).
+            Mode::DatapackFailure { .. } => {
+                let y = (h / 6.0).floor() + 96.0;
+                vec![
+                    b(
+                        (w / 2.0).floor() - 155.0,
+                        y,
+                        150.0,
+                        &lang::get_or("datapackFailure.safeMode", "Safe Mode"),
+                        true,
+                        101,
+                    ),
+                    b(
+                        (w / 2.0).floor() + 5.0,
+                        y,
+                        150.0,
+                        &lang::get_or("gui.back", "Back"),
+                        true,
+                        102,
+                    )
+                    .does(crate::widgets::Action::Back),
+                ]
+            }
             Mode::MissingBiomeRegions { .. } => {
                 let y = confirm_top(h, self.message_lines.get())
                     + 41.0

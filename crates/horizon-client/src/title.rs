@@ -263,7 +263,13 @@ pub enum Alert {
     /// `symlink_warning.title.world`
     /// (`NoticeWithLinkScreen.createWorldSymlinkWarningScreen`).
     Symlink,
+    /// `datapackFailure.safeMode.failed.title`.
+    SafeMode,
 }
+
+const DATAPACK_FAILURE_MESSAGE: &str = "Errors in the currently selected data pack(s) prevented the world from loading.\nYou can either try to load it with only the vanilla data pack (\"Safe Mode\"), or go back to the title screen and fix it manually.";
+const SAFE_MODE_FAILURE_TITLE: &str = "Failed to load world in Safe Mode";
+
 #[derive(Clone, Debug)]
 pub enum Mode {
     Main,
@@ -335,6 +341,11 @@ pub enum Mode {
     MissingMods {
         world: WorldEntry,
         missing: Vec<crate::save::level_mods::MissingMod>,
+    },
+    /// `DatapackLoadFailureScreen`: the world's data packs do not load. Safe Mode opens the world
+    /// again without them; Back leaves the world closed.
+    DatapackFailure {
+        world: WorldEntry,
     },
     Delete {
         world: WorldEntry,
@@ -415,6 +426,10 @@ pub enum Action {
     /// `ConfirmLinkScreen.copyToClipboard`.
     CopyText(String),
     Play {
+        folder: String,
+    },
+    /// `DatapackLoadFailureScreen`'s Safe Mode: open the world without its data packs.
+    PlaySafeMode {
         folder: String,
     },
     Create {
@@ -500,6 +515,8 @@ pub struct Title {
     /// The save a native mod's request is taking through Play's checks (Yes was answered): the alerts and the
     /// backup questions of that open return to the main page, not to the world list.
     request_folder: Option<String>,
+    /// `WorldOpenFlows` keeps access to the same save until retry or Back.
+    datapack_retry: Option<(String, crate::save::WorldAccess)>,
     /// A Realm's checked address, once the Realms screen's join came back.
     connect_request: Option<String>,
     /// EditWorldScreen's and WorldOpenFlows' `SystemToast` and its slide.
@@ -820,6 +837,7 @@ impl Mode {
             Self::WorldRequest { .. } => "world_request",
             Self::MissingBiomeRegions { .. } => "missing_biome_regions",
             Self::MissingMods { .. } => "missing_mods",
+            Self::DatapackFailure { .. } => "datapack_failure",
             Self::AdoptBiomeRegions { .. } => "adopt_biome_regions",
             Self::Delete { .. } => "world_delete",
             Self::Recover { .. } => "world_recover",
@@ -838,6 +856,9 @@ impl Title {
     /// different id waits in `requested` for the game; the same screen again
     /// (its id unchanged) is applied at once.
     pub fn set_mode(&mut self, mut mode: Mode) {
+        if !matches!(mode, Mode::DatapackFailure { .. }) {
+            self.datapack_retry = None;
+        }
         if matches!(mode, Mode::Main) {
             self.request_folder = None;
         }
@@ -956,6 +977,7 @@ impl Title {
             erase_check: Cell::new([0.0; 4]),
             open_request: None,
             request_folder: None,
+            datapack_retry: None,
             connect_request: None,
             toast: None,
             pending_toast: None,
@@ -1455,11 +1477,59 @@ impl Title {
         self.scroll.set(scroll);
         false
     }
+    /// `WorldOpenFlows.openWorldLoadLevelStem`'s `DatapackLoadFailureScreen`: the world's data
+    /// packs did not load. Safe Mode retries without them; Back returns to the world list.
+    pub fn ask_datapack_failure(&mut self, folder: &str, access: Option<crate::save::WorldAccess>) {
+        if let Some(world) = list_worlds(&self.saves)
+            .into_iter()
+            .find(|world| world.folder == folder)
+        {
+            self.datapack_retry = access.map(|access| (folder.to_owned(), access));
+            self.set_mode(Mode::DatapackFailure { world });
+        } else {
+            self.failed(lang::get_or(
+                "datapackFailure.title",
+                DATAPACK_FAILURE_MESSAGE,
+            ));
+        }
+    }
+    /// Transfer the retained world access to the Safe Mode loader.
+    pub fn take_datapack_retry(&mut self, folder: &str) -> Option<crate::save::WorldAccess> {
+        self.datapack_retry
+            .take()
+            .and_then(|(saved, access)| (saved == folder).then_some(access))
+    }
+
+    /// Safe Mode failed too: vanilla's `AlertScreen` over the world list
+    /// (`datapackFailure.safeMode.failed.title` and `.description`).
+    pub fn datapack_safe_mode_failed(&mut self, folder: &str) {
+        let worlds = list_worlds(&self.saves);
+        *self.recent.borrow_mut() = None;
+        // The alert's Back goes to the list even while screen changes are gated:
+        // `return_to_list` would only queue the list, and `failed` would keep the failure screen
+        // as its return target.
+        let return_to = if worlds.is_empty() {
+            self.create_return_to_main = true;
+            self.new_world()
+        } else {
+            let selected = worlds
+                .iter()
+                .position(|world| world.folder == folder && self.matches_search(world));
+            Mode::Select { worlds, selected }
+        };
+        self.set_mode(Mode::Error {
+            message: lang::get_or(
+                "datapackFailure.safeMode.failed.description",
+                "This world contains invalid or corrupted save data.",
+            ),
+            return_to: Box::new(return_to),
+            alert: Some(Alert::SafeMode),
+        });
+    }
     pub fn failed(&mut self, error: impl std::fmt::Display) {
-        let return_to = Box::new(self.mode.clone());
         self.set_mode(Mode::Error {
             message: error.to_string(),
-            return_to,
+            return_to: Box::new(self.mode.clone()),
             alert: None,
         });
     }
@@ -2141,6 +2211,10 @@ Running out of disk space while in game can lead to your world being damaged.",
                 missing_biome_regions::screen_info(missing)
             }
             Mode::MissingMods { missing, .. } => missing_mods::screen_info(missing),
+            Mode::DatapackFailure { .. } => ScreenInfo::new(
+                "datapack_failure",
+                get("datapackFailure.title", DATAPACK_FAILURE_MESSAGE),
+            ),
             Mode::AdoptBiomeRegions { .. } => edit_world::adopt_screen_info(),
             // AccessibilityOnboardingScreen narrates its title.
             Mode::Onboarding(_) => ScreenInfo::new(
@@ -2215,6 +2289,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     Some(Alert::Symlink) => get(
                         "symlink_warning.title.world",
                         "The world folder contains links",
+                    ),
+                    Some(Alert::SafeMode) => get(
+                        "datapackFailure.safeMode.failed.title",
+                        SAFE_MODE_FAILURE_TITLE,
                     ),
                     None => get("selectWorld.access_failure", "Failed to access world"),
                 };
@@ -2496,7 +2574,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         let action = self.click_action(x, y, (w, h), hit);
         self.drop_button_focus_for_field(hit);
         // World list selection is silent; launching its selected entry sounds.
-        let sound = sound || matches!(action, Action::Play { .. });
+        let sound = sound || matches!(action, Action::Play { .. } | Action::PlaySafeMode { .. });
         (action, sound)
     }
     /// A click that misses every button and leaves an edit box focused moves the focus
@@ -2670,6 +2748,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             (Mode::MissingMods { world, .. }, Some(id @ 101..=103)) => {
                 let world = world.clone();
                 self.answer_missing_mods(world, id)
+            }
+            // DatapackLoadFailureScreen: Safe Mode drops the world's packs; Back leaves it closed.
+            (Mode::DatapackFailure { world }, Some(101)) => Action::PlaySafeMode {
+                folder: world.folder.clone(),
+            },
+            (Mode::DatapackFailure { world }, Some(102)) => {
+                let folder = world.folder.clone();
+                self.datapack_retry = None;
+                self.back_from_world(&folder);
+                Action::None
             }
             (Mode::Edit { world, name, .. }, Some(98)) => {
                 let (world, name) = (world.clone(), name.clone());
@@ -3148,7 +3236,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         }
         if self.list_focused() && self.focused_button.is_none() {
             let action = self.join_selected();
-            let sound = matches!(action, Action::Play { .. });
+            let sound = matches!(action, Action::Play { .. } | Action::PlaySafeMode { .. });
             return (action, sound);
         }
         // A Realms list has Enter too: `ServerEntry.keyPressed` creates an uninitialized
@@ -3815,7 +3903,8 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         }
         match &self.mode {
             // OptimizeWorldScreen: `shouldCloseOnEsc` is false; the Backup wait takes no input.
-            Mode::Backup { .. } | Mode::Optimize { .. } => {}
+            // DatapackLoadFailureScreen.shouldCloseOnEsc is false.
+            Mode::Backup { .. } | Mode::Optimize { .. } | Mode::DatapackFailure { .. } => {}
             Mode::MissingMods { .. } => self.leave_closed_for_missing_mods(),
             // BackupConfirmScreen.keyPressed: Escape runs `onCancel`, the Edit World screen again.
             Mode::OptimizeConfirm { world, name, .. } | Mode::AdoptBiomeRegions { world, name } => {

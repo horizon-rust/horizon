@@ -48,6 +48,24 @@ impl Game<'_> {
                 self.clipboard.set(&text);
             }
             Action::Play { folder } => self.open_existing_world(&folder)?,
+            Action::PlaySafeMode { folder } => {
+                if let Some(access) = self
+                    .title
+                    .as_mut()
+                    .and_then(|title| title.take_datapack_retry(&folder))
+                {
+                    self.open_integrated_with_packs(
+                        &folder,
+                        None,
+                        None,
+                        false,
+                        None,
+                        super::integrated::OpeningPacks::Retry(access),
+                    )?;
+                } else {
+                    self.open_world_as(&folder, None, None, false, None, true, true)?;
+                }
+            }
             Action::Create {
                 folder,
                 name,
@@ -94,13 +112,13 @@ impl Game<'_> {
         creative: bool,
         create: Option<&horizon_client::title::WorldOptions>,
     ) -> Result<()> {
-        self.open_world_as(folder, name, seed, creative, create, false)
+        self.open_world_as(folder, name, seed, creative, create, false, false)
     }
 
     /// A world the title listed (Play, or a native mod's request answered Yes): it opens only while the
     /// save still exists, and nothing is created for a folder that is gone.
     pub(super) fn open_existing_world(&mut self, folder: &str) -> Result<()> {
-        self.open_world_as(folder, None, None, false, None, true)
+        self.open_world_as(folder, None, None, false, None, true, false)
     }
 
     /// `open_world`, with `existing_only` set for a save that must already be there (see
@@ -114,6 +132,7 @@ impl Game<'_> {
         creative: bool,
         create: Option<&horizon_client::title::WorldOptions>,
         existing_only: bool,
+        safe_mode: bool,
     ) -> Result<()> {
         let saves = std::env::current_dir()?.join("saves");
         if refuses_missing_save(&saves, folder, existing_only) {
@@ -136,6 +155,7 @@ impl Game<'_> {
             creative,
             create: create.cloned().map(Box::new),
             existing_only,
+            safe_mode,
         })? {
             return Ok(());
         }
@@ -206,7 +226,12 @@ impl Game<'_> {
                 horizon_core::VANILLA_VERSION
             ),
         );
-        self.open_integrated(folder, name, seed, creative, create)
+        let packs = if safe_mode {
+            super::integrated::OpeningPacks::SafeMode
+        } else {
+            super::integrated::OpeningPacks::Normal
+        };
+        self.open_integrated_with_packs(folder, name, seed, creative, create, packs)
     }
 
     /// Load authoritative world state synchronously, without client entry or
@@ -326,6 +351,102 @@ impl Game<'_> {
 /// checks containment itself (`world_request_entry`).
 fn refuses_missing_save(saves: &std::path::Path, folder: &str, existing_only: bool) -> bool {
     existing_only && !horizon_client::title::is_save_folder(saves, folder)
+}
+
+#[cfg(test)]
+mod datapack_failure_tests {
+    use super::*;
+    use crate::game::native_entity_refs::tests::{run_fresh_cases, with_client_game};
+    use horizon_client::save::{
+        Level, SessionLock, WorldGen, WorldPreset, write_world_gen_settings,
+    };
+    use horizon_client::title::{Mode, Title};
+    use std::time::{Duration, Instant};
+
+    struct NoLoop;
+
+    impl EventLoopCtl for NoLoop {
+        fn exit(&self) {
+            panic!("the game exited while opening a world");
+        }
+
+        fn set_control_flow(&self, _: ControlFlow) {}
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn safe_mode_retries_the_failed_open_and_saves_without_the_bad_pack() {
+        let name = "game::world_session::datapack_failure_tests::safe_mode_retries_the_failed_open_and_saves_without_the_bad_pack";
+        if run_fresh_cases(name, "HORIZON_DATAPACK_FAILURE_CHILD", &["retry"]) {
+            return;
+        }
+
+        let saves = std::env::current_dir().unwrap().join("saves");
+        let folder = "broken";
+        let world = saves.join(folder);
+        let pack = world.join("datapacks/old");
+        let predicate = pack.join("data/prg/predicate/old.json");
+        let contents = br#"{"condition":"minecraft:any_of","terms":[]}"#;
+        std::fs::create_dir_all(predicate.parent().unwrap()).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"old predicate","min_format":[121,0],"max_format":[121,0]}}"#,
+        )
+        .unwrap();
+        std::fs::write(&predicate, contents).unwrap();
+        let enabled = vec!["vanilla".into(), "file/old".into()];
+        let mut level = Level {
+            name: "Broken data pack".into(),
+            seed: 1,
+            data_packs: Some((enabled, Vec::new())),
+            ..Level::default()
+        };
+        level.write(&world).unwrap();
+        write_world_gen_settings(
+            &world,
+            level.seed,
+            WorldGen {
+                preset: WorldPreset::Flat,
+                structures: false,
+                bonus_chest: false,
+            },
+        )
+        .unwrap();
+
+        with_client_game(|game| {
+            game.settings.render_distance = 2;
+            game.settings.simulation_distance = 2;
+            game.title = Some(Title::new(saves, &game.options.resources, ""));
+            game.title_action(
+                &NoLoop,
+                Action::Play {
+                    folder: folder.into(),
+                },
+            )
+            .unwrap();
+            assert!(game.integrated.is_none());
+            assert!(SessionLock::is_locked(&world));
+            let title = game.title.as_mut().unwrap();
+            assert!(matches!(title.mode, Mode::DatapackFailure { .. }));
+            // At 480×262 the vanilla Safe Mode button starts at (85, 139).
+            let (action, _) = title.click(100.0, 145.0, (480.0, 262.0));
+            assert!(matches!(&action, Action::PlaySafeMode { folder: f } if f == folder));
+            game.title_action(&NoLoop, action).unwrap();
+
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !game.remote.as_ref().is_some_and(|remote| remote.joined) {
+                game.poll_remote().unwrap();
+                assert!(Instant::now() < deadline, "could not join in Safe Mode");
+                std::thread::yield_now();
+            }
+            game.integrated.take().unwrap().stop().unwrap();
+        });
+
+        let saved = Level::read(&world).unwrap();
+        assert_eq!(saved.data_packs, Some((vec!["vanilla".into()], Vec::new())));
+        assert_eq!(std::fs::read(&predicate).unwrap(), contents);
+        assert!(!SessionLock::is_locked(&world));
+    }
 }
 
 #[cfg(test)]

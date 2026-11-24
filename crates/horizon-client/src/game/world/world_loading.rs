@@ -1,7 +1,46 @@
 //! Prepare local worlds without blocking the window's event loop.
+use super::pack_finders::WorldPacks;
 use super::*;
 use horizon_client::vanillagen::TerrainResources;
 use horizon_world::item_defaults::ItemData;
+
+/// Transfers the world access from the loading worker to the retry screen on failure.
+pub(super) type RetryAccess = Arc<std::sync::Mutex<Option<horizon_client::save::WorldAccess>>>;
+
+/// Failure to load the selected packs or to validate a selected generator, rather than
+/// an unrelated I/O or server startup failure. Kept across the worker boundaries.
+#[derive(Debug)]
+pub(super) struct WorldDataError(pub String);
+
+impl std::fmt::Display for WorldDataError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WorldDataError {}
+
+#[derive(Debug)]
+pub(super) enum OpenFailure {
+    Data(WorldDataError),
+    Other(String),
+}
+
+impl OpenFailure {
+    pub(super) fn from_error(error: Box<dyn std::error::Error>) -> Self {
+        match error.downcast::<WorldDataError>() {
+            Ok(data) => Self::Data(*data),
+            Err(other) => Self::Other(other.to_string()),
+        }
+    }
+
+    pub(super) fn into_error(self) -> Box<dyn std::error::Error> {
+        match self {
+            Self::Data(data) => data.into(),
+            Self::Other(other) => other.into(),
+        }
+    }
+}
 
 pub(super) struct WorldRequest {
     pub save_root: PathBuf,
@@ -14,6 +53,9 @@ pub(super) struct WorldRequest {
     /// The account the world opens under, for an integrated server
     /// (`IntegratedServer.getSingleplayerProfile`): its name and UUID.
     owner: Option<(String, u128)>,
+    /// `DatapackLoadFailureScreen`'s Safe Mode: select vanilla and required packs first.
+    safe_mode: bool,
+    retry_access: Option<RetryAccess>,
 }
 
 pub(super) struct PreparedWorld {
@@ -32,6 +74,7 @@ pub(super) struct PreparedWorld {
     /// The owner's offline UUID and the account's, when an older world moved its
     /// owner at open (`playerdata::migrate_owner`): entities migrate as they load.
     pub owner_migration: Option<(u128, u128)>,
+    pub safe_mode: bool,
 }
 
 /// The dedicated server's `Main` takes level.dat_old without asking
@@ -66,6 +109,8 @@ impl WorldRequest {
             create: create.cloned(),
             rule_registry,
             owner: None,
+            safe_mode: false,
+            retry_access: None,
         })
     }
 
@@ -74,6 +119,17 @@ impl WorldRequest {
     /// open. A dedicated server has no single-player owner and leaves it unset.
     pub fn owned_by(mut self, player: &str, owner: u128) -> Self {
         self.owner = Some((player.to_owned(), owner));
+        self
+    }
+
+    /// Open without the world's own data packs (`DatapackLoadFailureScreen`'s Safe Mode).
+    pub fn with_safe_mode(mut self, safe_mode: bool) -> Self {
+        self.safe_mode = safe_mode;
+        self
+    }
+
+    pub fn with_retry_access(mut self, retry_access: Option<RetryAccess>) -> Self {
+        self.retry_access = retry_access;
         self
     }
 
@@ -132,6 +188,8 @@ impl WorldRequest {
             create,
             rule_registry,
             owner,
+            safe_mode,
+            retry_access,
         } = self;
         let name = name.as_deref();
         horizon_client::biome::Biomes::forget_missing_warnings();
@@ -140,44 +198,60 @@ impl WorldRequest {
             create
         });
         let create = create.as_ref();
+        let retry = retry_access
+            .as_ref()
+            .and_then(|access| access.lock().unwrap().clone());
         // openWorldLoadLevelData: level data that does not read is RecoverWorldDataScreen's to
         // handle (the title screen shows it); a world opened another way must not become a
         // new one with a random seed under the same name.
-        fall_back_to_level_dat_old_without_asking(options.execution_role, &save_root, &folder);
-        if let Some(issue) = horizon_client::save::level_data_needs_recovery(&save_root) {
-            let why = match issue {
-                horizon_client::save::DatIssue::Missing => "level.dat is missing".to_owned(),
-                horizon_client::save::DatIssue::Unreadable(why) => why,
-            };
-            return Err(format!(
-                "Failed to load world \"{folder}\": its level data does not read ({why}). \
+        if retry.is_none() {
+            fall_back_to_level_dat_old_without_asking(options.execution_role, &save_root, &folder);
+            if let Some(issue) = horizon_client::save::level_data_needs_recovery(&save_root) {
+                let why = match issue {
+                    horizon_client::save::DatIssue::Missing => "level.dat is missing".to_owned(),
+                    horizon_client::save::DatIssue::Unreadable(why) => why,
+                };
+                return Err(format!(
+                    "Failed to load world \"{folder}\": its level data does not read ({why}). \
                  Open it from the world list to try restoring level.dat_old."
-            )
-            .into());
-        }
-        // LevelSummary.isCompatible, which the dedicated server's `Main` checks before it fixes
-        // a world: a world from another series is refused, never upgraded in place.
-        if let Some(version) = horizon_client::save::incompatible_version(&save_root) {
-            let version = if version.is_empty() {
-                "unknown".to_owned()
-            } else {
-                version
-            };
-            return Err(format!(
-                "Failed to load world \"{folder}\": it was last played in version {version}, \
+                )
+                .into());
+            }
+            // LevelSummary.isCompatible, which the dedicated server's `Main` checks before it fixes
+            // a world: a world from another series is refused, never upgraded in place.
+            if let Some(version) = horizon_client::save::incompatible_version(&save_root) {
+                let version = if version.is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    version
+                };
+                return Err(format!(
+                    "Failed to load world \"{folder}\": it was last played in version {version}, \
                  which cannot be opened in this version."
-            )
-            .into());
+                )
+                .into());
+            }
+            horizon_client::save::upgrade_older_world_with(&save_root, upgrade)?;
+            horizon_client::save::migrate_legacy(&save_root)?;
         }
-        horizon_client::save::upgrade_older_world_with(&save_root, upgrade)?;
-        horizon_client::save::migrate_legacy(&save_root)?;
-        let session_lock = horizon_client::save::SessionLock::acquire(&save_root)?;
-        // A world Paper saved keeps the seed, rules, weather and clocks under the Overworld only.
-        horizon_world::datafix::files::adopt_dimension_saved_data(&save_root)
-            .map_err(|e| format!("reading {}'s saved data: {e}", save_root.display()))?;
+        let (session_lock, existing) = if let Some(access) = retry {
+            (access.lock, Some((*access.level).clone()))
+        } else {
+            let lock = horizon_client::save::SessionLock::acquire(&save_root)?;
+            // A world Paper saved keeps the seed, rules, weather and clocks under the Overworld only.
+            horizon_world::datafix::files::adopt_dimension_saved_data(&save_root)
+                .map_err(|e| format!("reading {}'s saved data: {e}", save_root.display()))?;
+            let existing = Level::read_with_registry(&save_root, rule_registry.clone());
+            if let (Some(retry_access), Some(level)) = (&retry_access, &existing) {
+                *retry_access.lock().unwrap() = Some(horizon_client::save::WorldAccess {
+                    lock: lock.clone(),
+                    level: Arc::new(level.clone()),
+                });
+            }
+            (lock, existing)
+        };
         // RandomSequences: the world's data/minecraft/random_sequences.dat.
         let rand_sequences = super::trading::read_random_sequences(&save_root);
-        let existing = Level::read_with_registry(&save_root, rule_registry.clone());
         let created = existing.is_none();
         let level = existing.unwrap_or_else(|| Level {
             name: name.unwrap_or(&folder).to_owned(),
@@ -279,6 +353,10 @@ impl WorldRequest {
             level.dimension = d.clone();
             level.position = None;
         }
+        let world_packs = WorldPacks {
+            world: &save_root,
+            safe_mode,
+        };
         // Bone meal's and saplings' features, over the world's data packs like its generator:
         // a pack's tree is a feature here too. The same entries, so the bundle loads once.
         growth::install_live_features(
@@ -286,7 +364,7 @@ impl WorldRequest {
             pack,
             options,
             &live_feature_overrides(
-                &save_root,
+                world_packs,
                 &options.resources,
                 res.biomes(),
                 &level.enabled_features,
@@ -294,39 +372,66 @@ impl WorldRequest {
             ),
         );
         let shapes = level_shapes(
-            &save_root,
+            world_packs,
             &options.resources,
             res.biomes(),
+            &level.enabled_features,
             &pack.additional_data,
         );
         Dim::set_extra(shapes.extra.iter().map(|level| level.id));
         // The bounded registry-loader leaf slice: fail world preparation before streaming,
         // rather than letting the flat-generator fallback swallow a selected pack's codec error.
         let (overrides, _) = worldgen_overrides_of(
-            &save_root,
+            world_packs,
             &options.resources,
             res.biomes(),
             &level.enabled_features,
             &pack.additional_data,
         );
-        overrides.validate_fill_layers(pack.assets.registry)?;
+        overrides
+            .validate_fill_layers(pack.assets.registry)
+            .map_err(|error| WorldDataError(error.to_string()))?;
         let dim = Dim::from_id(&level.dimension);
         let shape = shapes.get(dim.id());
         let streaming_step = startup::step("world.make_streaming");
         let loot = horizon_client::structure_blocks::LootSnapshot::default();
         let biomes = packed_biomes(
-            &save_root,
+            world_packs,
             &options.resources,
             res.biomes(),
             &level.enabled_features,
             &pack.additional_data,
         );
+        // Keep this on the existing-world UI path. With no worldgen overlays the normal
+        // bundle is already validated independently, and flat worlds can run without it.
+        if !created && retry_access.is_some() && !overrides.is_empty() {
+            use horizon_world::worldgen::generator::OverworldGenerator;
+            let data = horizon_client::vanillagen::shared_data_from(
+                &options.resources.join("worldgen"),
+                &overrides,
+                pack.assets.registry,
+                &pack.data_changes,
+            )?;
+            let preset = horizon_client::save::WorldGen::preset(&save_root);
+            let saved_dimensions = horizon_client::save::world_gen_settings(&save_root)
+                .and_then(|settings| settings.get("dimensions").cloned())
+                .map(|tag| horizon_client::scoreboard::tag_to_json(&tag));
+            OverworldGenerator::validate_world_stems(
+                &data,
+                level.seed,
+                preset,
+                saved_dimensions.as_ref(),
+                dim.id(),
+            )
+            .map_err(|e| WorldDataError(e.to_string()))?;
+        }
         let (mut streaming, save, locator) = make_streaming(
             res,
             pack,
             options,
             settings,
             &save_root,
+            world_packs,
             dim,
             shape,
             level.seed,
@@ -379,12 +484,13 @@ impl WorldRequest {
             locator,
             loot,
             owner_migration,
+            safe_mode,
         })
     }
 }
 
 pub(super) struct WorldLoader {
-    handle: JoinHandle<std::result::Result<PreparedWorld, String>>,
+    handle: JoinHandle<std::result::Result<PreparedWorld, OpenFailure>>,
 }
 
 impl WorldLoader {
@@ -404,7 +510,7 @@ impl WorldLoader {
             .spawn(move || {
                 request
                     .prepare(&res, &pack, &options, &settings, &upgrade)
-                    .map_err(|e| e.to_string())
+                    .map_err(OpenFailure::from_error)
             })?;
         Ok(Self { handle })
     }
@@ -413,7 +519,7 @@ impl WorldLoader {
         self.handle
             .join()
             .map_err(|_| "world initialization worker panicked")?
-            .map_err(Into::into)
+            .map_err(OpenFailure::into_error)
     }
 }
 
@@ -546,7 +652,7 @@ pub(super) fn preload_launch_world(
                 .map(|l| l.enabled_features)
                 .unwrap_or_default();
             let (overrides, _) = worldgen_overrides_of(
-                &world_root,
+                WorldPacks::normal(&world_root),
                 &resources,
                 &biomes,
                 &enabled_features,
@@ -616,14 +722,14 @@ pub(super) fn preload_server_loot(resources: &std::path::Path, item_data: &Arc<I
 /// pack list its worldgen is built from (`WorldgenOverrides` keeps only the
 /// biomes this table knows).
 pub(super) fn packed_biomes(
-    world_root: &std::path::Path,
+    world_packs: WorldPacks<'_>,
     resources: &std::path::Path,
     base: &Arc<horizon_client::biome::Biomes>,
     enabled_features: &[String],
     additional: &[Arc<horizon_client::datapack::DataPack>],
 ) -> Arc<horizon_client::biome::Biomes> {
-    let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let enabled = horizon_client::datapack::enabled_ids(world_root, &packs, enabled_features);
+    let packs = super::pack_finders::data_repository(world_packs.world, resources, additional);
+    let enabled = world_packs.enabled(&packs, enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -648,14 +754,21 @@ pub(super) fn packed_biomes(
 /// registry: the same biome table and packs as `make_streaming`'s, so both share
 /// one loaded bundle.
 fn live_feature_overrides(
-    world_root: &std::path::Path,
+    world_packs: WorldPacks<'_>,
     resources: &std::path::Path,
     base: &Arc<horizon_client::biome::Biomes>,
     enabled_features: &[String],
     additional: &[Arc<horizon_client::datapack::DataPack>],
 ) -> horizon_world::worldgen::overrides::WorldgenOverrides {
-    let biomes = packed_biomes(world_root, resources, base, enabled_features, additional);
-    worldgen_overrides_of(world_root, resources, &biomes, enabled_features, additional).0
+    let biomes = packed_biomes(world_packs, resources, base, enabled_features, additional);
+    worldgen_overrides_of(
+        world_packs,
+        resources,
+        &biomes,
+        enabled_features,
+        additional,
+    )
+    .0
 }
 /// The Create screen's chosen packs' worldgen entries over the game's own
 /// (`applyNewPackConfig` reloads the world with the new pack config): the
@@ -682,14 +795,14 @@ pub(super) fn creation_worldgen_overrides(
 /// The worldgen entries of the world's enabled data packs, logging what
 /// the generator leaves out of them.
 fn world_worldgen_overrides(
-    world_root: &std::path::Path,
+    world_packs: WorldPacks<'_>,
     resources: &std::path::Path,
     biomes: &horizon_client::biome::Biomes,
     enabled_features: &[String],
     additional: &[Arc<horizon_client::datapack::DataPack>],
 ) -> horizon_world::worldgen::overrides::WorldgenOverrides {
     let (overrides, warnings) =
-        worldgen_overrides_of(world_root, resources, biomes, enabled_features, additional);
+        worldgen_overrides_of(world_packs, resources, biomes, enabled_features, additional);
     for warning in warnings {
         log::warn!("Horizon: data pack worldgen: {warning}");
     }
@@ -699,7 +812,7 @@ fn world_worldgen_overrides(
 /// The worldgen entries of the world's enabled data packs, and what the
 /// generator leaves out of them.
 fn worldgen_overrides_of(
-    world_root: &std::path::Path,
+    world_packs: WorldPacks<'_>,
     resources: &std::path::Path,
     biomes: &horizon_client::biome::Biomes,
     enabled_features: &[String],
@@ -708,8 +821,8 @@ fn worldgen_overrides_of(
     horizon_world::worldgen::overrides::WorldgenOverrides,
     Vec<String>,
 ) {
-    let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let enabled = horizon_client::datapack::enabled_ids(world_root, &packs, enabled_features);
+    let packs = super::pack_finders::data_repository(world_packs.world, resources, additional);
+    let enabled = world_packs.enabled(&packs, enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -720,17 +833,17 @@ fn worldgen_overrides_of(
 /// The shapes of the world's levels: their dimension types, the world's
 /// enabled packs' stems, then saved preset/editor stems, over vanilla's. A refused type keeps the
 /// vanilla shape, with a warning.
-pub(super) fn level_shapes(
-    world_root: &std::path::Path,
+fn level_shapes(
+    world_packs: WorldPacks<'_>,
     resources: &std::path::Path,
     biomes: &horizon_client::biome::Biomes,
+    enabled_features: &[String],
     additional: &[Arc<horizon_client::datapack::DataPack>],
 ) -> horizon_client::chunk::LevelShapes {
-    let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let enabled_features = horizon_client::save::Level::read(world_root)
-        .map(|l| l.enabled_features)
-        .unwrap_or_default();
-    let enabled = horizon_client::datapack::enabled_ids(world_root, &packs, &enabled_features);
+    let packs = super::pack_finders::data_repository(world_packs.world, resources, additional);
+    // Retry uses the flags from the original level.dat, like WorldOpenFlows. Re-reading
+    // the file here could pick different packs from the biome and generator loaders.
+    let enabled = world_packs.enabled(&packs, enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -738,7 +851,7 @@ pub(super) fn level_shapes(
     // What the packs leave out is logged when the generator reads them.
     let (mut overrides, _) =
         horizon_client::datapack::worldgen_overrides(&enabled, |b| biomes.contains(b));
-    horizon_client::save::merge_saved_world_gen_dimensions(world_root, &mut overrides);
+    horizon_client::save::merge_saved_world_gen_dimensions(world_packs.world, &mut overrides);
     let shapes = shapes_of(&overrides);
     set_level_sea_levels(
         &overrides,
@@ -937,6 +1050,7 @@ enum ModLevel {
 /// world's `generate_structures`.
 fn mod_terrain(
     world_root: &std::path::Path,
+    world_packs: WorldPacks<'_>,
     resources: &std::path::Path,
     additional: &[Arc<horizon_client::datapack::DataPack>],
     enabled_features: &[String],
@@ -957,7 +1071,7 @@ fn mod_terrain(
         return None;
     }
     let (overrides, _) =
-        worldgen_overrides_of(world_root, resources, biomes, enabled_features, additional);
+        worldgen_overrides_of(world_packs, resources, biomes, enabled_features, additional);
     let stem = runtime_stem.cloned().or_else(|| {
         overrides
             .entries(DIMENSIONS)
@@ -1035,6 +1149,7 @@ pub(super) fn make_streaming(
     options: &Options,
     settings: &Settings,
     world_root: &std::path::Path,
+    world_packs: WorldPacks<'_>,
     dim: Dim,
     shape: horizon_client::chunk::LevelShape,
     seed: i64,
@@ -1118,9 +1233,22 @@ pub(super) fn make_streaming(
         .is_some_and(|s| s.features || s.lakes);
     // A generator that cannot be built (a layer block the registry lacks, a level shorter
     // than the noise) leaves the world on its flat ground, as it was before.
-    let flat_vanilla = flat_settings.and_then(|settings| {
+    let data_error =
+        |error: &(dyn std::error::Error + 'static),
+         overrides: &horizon_world::worldgen::overrides::WorldgenOverrides| {
+            !overrides.is_empty()
+                && error
+                    .downcast_ref::<horizon_world::worldgen::generator::GeneratorError>()
+                    .is_some_and(|error| {
+                        !matches!(
+                            error,
+                            horizon_world::worldgen::generator::GeneratorError::Io(_)
+                        )
+                    })
+        };
+    let flat_vanilla = if let Some(settings) = flat_settings {
         let overrides = world_worldgen_overrides(
-            world_root,
+            world_packs,
             &options.resources,
             &biomes,
             enabled_features,
@@ -1137,12 +1265,17 @@ pub(super) fn make_streaming(
                 terrain.add_mod_signs(res.facts());
                 Some(Arc::new(terrain))
             }
+            Err(e) if data_error(e.as_ref(), &overrides) => {
+                return Err(WorldDataError(e.to_string()).into());
+            }
             Err(e) => {
                 log::warn!("Horizon: the superflat structures and features are unavailable: {e}");
                 None
             }
         }
-    });
+    } else {
+        None
+    };
     // The sea level the level's rules and the mods read is the one its generator builds with
     // (`ChunkGenerator.getSeaLevel`), so a pack's noise settings or a superflat world are seen:
     // the superflat generators' is -63 (`FlatLevelSource.getSeaLevel`).
@@ -1236,6 +1369,7 @@ pub(super) fn make_streaming(
         )
     } else if let Some(level) = mod_terrain(
         world_root,
+        world_packs,
         &options.resources,
         &pack.additional_data,
         enabled_features,
@@ -1291,7 +1425,7 @@ pub(super) fn make_streaming(
             horizon_client::save::WorldGen::read(world_root).is_none_or(|w| w.structures);
         let preset = horizon_client::save::WorldGen::preset(world_root);
         let overrides = world_worldgen_overrides(
-            world_root,
+            world_packs,
             &options.resources,
             &biomes,
             enabled_features,
@@ -1313,13 +1447,17 @@ pub(super) fn make_streaming(
         } else {
             None
         };
-        let mut inner = VanillaTerrain::for_world_with_settings(terrain_resources, &overrides, seed, preset, dim.id(), structures, saved_stem.as_ref(), regions).map_err(|e| {
-                if overrides.is_empty() {
-                    format!("{e}\nPrepare the worldgen bundle with the launcher, or: horizon-prepare --prepare")
-                } else {
-                    format!("{e}\nThe world's data packs change its world generation: one of them may not be made for this version")
-                }
-            })?;
+        let mut inner = VanillaTerrain::for_world_with_settings(
+            terrain_resources, &overrides, seed, preset, dim.id(), structures, saved_stem.as_ref(), regions,
+        ).map_err(|e| -> Box<dyn std::error::Error> {
+            if data_error(e.as_ref(), &overrides) {
+                WorldDataError(e.to_string()).into()
+            } else if overrides.is_empty() {
+                format!("{e}\nPrepare the worldgen bundle with the launcher, or: horizon-prepare --prepare").into()
+            } else {
+                e
+            }
+        })?;
         inner.add_mod_signs(res.facts());
         register_sea_level(inner.sea_level());
         let inner = Arc::new(inner);
@@ -1431,6 +1569,82 @@ mod tests {
     }
 
     #[test]
+    fn safe_mode_shapes_use_the_same_flags_as_the_world_open() {
+        use horizon_assets::resource_source::ResourceRoot;
+
+        let world = tempfile::tempdir().unwrap();
+        let resources = tempfile::tempdir().unwrap();
+        let write = |path: &std::path::Path, contents: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        write(
+            &resources
+                .path()
+                .join("data/minecraft/worldgen/biome/plains.json"),
+            "{}",
+        );
+        let feature = resources
+            .path()
+            .join("data/minecraft/datapacks/test_feature");
+        write(
+            &feature.join("pack.mcmeta"),
+            r#"{"pack":{"description":"Shape fixture","min_format":[121,0],"max_format":[121,0]},"features":{"enabled":["minecraft:minecart_improvements"]}}"#,
+        );
+        write(
+            &feature.join("data/test/dimension/shape.json"),
+            r#"{"type":"test:shape","generator":{"type":"minecraft:debug"}}"#,
+        );
+        write(
+            &feature.join("data/test/dimension_type/shape.json"),
+            r#"{"min_y":0,"height":128}"#,
+        );
+        let biomes = horizon_client::biome::Biomes::load_for_server(&ResourceRoot::directory(
+            resources.path().to_owned(),
+        ))
+        .unwrap();
+        let mut initial = Level {
+            enabled_features: vec![
+                "minecraft:vanilla".into(),
+                "minecraft:minecart_improvements".into(),
+            ]
+            .into(),
+            ..Level::default()
+        };
+        initial.write(world.path()).unwrap();
+        let original = Level::read(world.path()).unwrap();
+        initial.enabled_features = vec!["minecraft:vanilla".into()].into();
+        initial.write(world.path()).unwrap();
+        let changed = Level::read(world.path()).unwrap();
+
+        let packs = WorldPacks {
+            world: world.path(),
+            safe_mode: true,
+        };
+        let shapes = level_shapes(
+            packs,
+            resources.path(),
+            &biomes,
+            &original.enabled_features,
+            &[],
+        );
+        let shape = shapes
+            .extra
+            .iter()
+            .find(|level| level.id == "test:shape")
+            .unwrap();
+        assert_eq!(shape.shape.height, 128);
+        let shapes = level_shapes(
+            packs,
+            resources.path(),
+            &biomes,
+            &changed.enabled_features,
+            &[],
+        );
+        assert!(!shapes.extra.iter().any(|level| level.id == "test:shape"));
+    }
+
+    #[test]
     fn a_levels_sea_level_comes_from_its_mod_or_its_noise_settings() {
         use horizon_client::datapack::worldgen_overrides_over;
         use horizon_world::worldgen::overrides::ModDimension;
@@ -1503,6 +1717,8 @@ mod tests {
                 creative: true,
                 create: Some(create.clone()),
                 rule_registry: registry.clone(),
+                safe_mode: false,
+                retry_access: None,
             };
             assert!(Arc::ptr_eq(
                 request.create.as_ref().unwrap().rules.registry(),
@@ -1842,7 +2058,8 @@ mod tests {
         let world =
             std::env::temp_dir().join(format!("horizon-mod-terrain-{}", std::process::id()));
         std::fs::create_dir_all(&world).unwrap();
-        let (overrides, _) = worldgen_overrides_of(&world, &root, &biomes, &[], &[]);
+        let (overrides, _) =
+            worldgen_overrides_of(WorldPacks::normal(&world), &root, &biomes, &[], &[]);
         let shapes = shapes_of(&overrides);
         use horizon_world::native_load_context::{DataLoadOrigin, LoadContext, LoadInputs};
         let inputs = LoadInputs::new(Default::default(), root.join("settings"));
@@ -1865,6 +2082,7 @@ mod tests {
             let shape = shapes.get(dim.id());
             mod_terrain(
                 &world,
+                WorldPacks::normal(&world),
                 &root,
                 &[],
                 &[],
@@ -1964,6 +2182,8 @@ mod tests {
                             creative: true,
                             create: None,
                             rule_registry: Level::default().rule_registry,
+                            safe_mode: false,
+                            retry_access: None,
                         };
                         game.load_world(request).unwrap();
                         for (dim, preset, id, biome) in REGIONS {
@@ -2077,7 +2297,7 @@ mod unused_feature_startup_tests {
             )
             .unwrap();
             let (overrides, _) = worldgen_overrides_of(
-                &root,
+                WorldPacks::normal(&root),
                 &options.resources,
                 loaded.resources.biomes(),
                 &level.enabled_features,
@@ -2105,6 +2325,8 @@ mod unused_feature_startup_tests {
                 create: None,
                 owner: None,
                 rule_registry: Level::default().rule_registry,
+                safe_mode: false,
+                retry_access: None,
             };
             let result = request.prepare(
                 &loaded.resources,
@@ -2180,7 +2402,7 @@ mod unused_feature_preservation_tests {
         )
         .unwrap();
         let (mut overrides, _) = worldgen_overrides_of(
-            &root,
+            WorldPacks::normal(&root),
             &options.resources,
             loaded.resources.biomes(),
             &level.enabled_features,
@@ -2220,6 +2442,8 @@ mod unused_feature_preservation_tests {
             create: None,
             owner: None,
             rule_registry: Level::default().rule_registry,
+            safe_mode: false,
+            retry_access: None,
         };
         assert!(
             request

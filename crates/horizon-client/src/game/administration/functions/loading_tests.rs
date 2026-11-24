@@ -3,6 +3,44 @@ use serde_json::json;
 
 #[test]
 #[ignore = "daily"]
+fn opening_world_packs_reports_invalid_registry_data() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        let dir = datapack::temp_folder().unwrap();
+        let pack = dir.join("datapacks").join("old");
+        std::fs::create_dir_all(pack.join("data/prg/predicate")).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            json!({
+                "pack": {
+                    "description": "old predicate",
+                    "min_format": [121, 0],
+                    "max_format": [121, 0]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("data/prg/predicate/old.json"),
+            json!({"condition": "minecraft:any_of", "terms": []}).to_string(),
+        )
+        .unwrap();
+
+        game.world_root = dir.clone();
+        let error = game.open_world_datapacks(&[]).err().unwrap();
+        assert!(error.is::<crate::game::world_loading::WorldDataError>());
+        assert!(error.to_string().contains("No key type"), "{error}");
+        // Safe Mode still discovers the broken pack, but never opens its data.
+        game.safe_mode_worldgen = true;
+        let safe = game.open_world_datapacks(&[]).unwrap();
+        assert!(safe.packs.iter().any(|pack| pack.id == "file/old"));
+        assert!(!safe.enabled.iter().any(|id| id == "file/old"));
+        std::fs::remove_dir_all(dir).unwrap();
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn failed_pack_selection_keeps_the_live_library_and_saved_selection() {
     crate::game::native_entity_refs::tests::with_game(|game| {
         let dir = datapack::temp_folder().unwrap();
