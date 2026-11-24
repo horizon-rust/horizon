@@ -184,7 +184,15 @@ pub(super) fn player_type_with_document(
 }
 /// `player_type` from the document: the model and its layers from one parse.
 fn load_player_type(models: &horizon_client::mobs::EntityModelDocument) -> Option<Arc<MobType>> {
-    models.model("minecraft:player#main").map(|model| {
+    // The limbs split at the joint, as `MobTypes` loads them, so a mod can bend them.
+    let load = |key: &str| {
+        let mut part = models.model(key)?;
+        if horizon_client::mobs::bends_limbs(key) {
+            part.split_limbs();
+        }
+        Some(part)
+    };
+    load("minecraft:player#main").map(|model| {
         Arc::new(MobType {
             shadow: None,
             id: "minecraft:player".into(),
@@ -225,7 +233,7 @@ fn load_player_type(models: &horizon_client::mobs::EntityModelDocument) -> Optio
             layers: ["player_slim#main", "player#cape"]
                 .into_iter()
                 .filter_map(|key| {
-                    let model = models.model(&format!("minecraft:{key}"))?;
+                    let model = load(&format!("minecraft:{key}"))?;
                     Some((key.to_owned(), Arc::new(model)))
                 })
                 .collect(),
@@ -1141,12 +1149,17 @@ impl Game<'_> {
             .extra
             .slot_stack(horizon_items::equipment::CHEST)
             .filter(|s| chest == Some(&*s.item));
+        let mut base = horizon_client::mobs::render::base_transform(m, partial, camera);
+        // The wings hang from the shoulders: a body a mod bent carries them on its chest.
+        if let Some(upper) = horizon_client::mobs::render::upper_body(m) {
+            base *= upper;
+        }
         self.wings_geometry(
             chest,
             stack,
             m.cape.as_deref(),
             false,
-            horizon_client::mobs::render::base_transform(m, partial, camera),
+            base,
             m.extra.elytra.angles(partial),
             m.extra.crouching,
             light,
