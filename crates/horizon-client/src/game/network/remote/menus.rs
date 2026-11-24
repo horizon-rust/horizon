@@ -240,14 +240,20 @@ impl Game<'_> {
         true
     }
     pub(super) fn remote_reject_container_body(&mut self, container: i32) {
+        // Read before the close, which forgets the container screen under a
+        // mod's own screen: that mod's screen goes with the menu.
+        let container_screen = self.container_screen() == Screen::Inventory;
         self.remote_close_local();
-        if self.screen == Screen::Inventory {
+        if container_screen {
             self.set_screen(Screen::Playing);
             self.capture(true);
         }
         self.send(S::ContainerClose(play::ContainerClose { container }));
     }
     pub(super) fn remote_close_local_body(&mut self) {
+        // The menu a mod's own screen was over is gone: Escape must not return
+        // to it, even when a screen hook keeps the mod's screen open.
+        self.mod_screen_under = None;
         // `Gui.setScreen` clears the focus of the screen it takes down: the
         // container's keyboard focus must not outlive it (a Tab bound to the
         // inventory moves the focus and closes the container in one press).
@@ -371,6 +377,10 @@ impl Game<'_> {
                 r.menu.set(Some((p.container, menu)));
                 r.set_menu_title(None);
             }
+            // A window the server replaced is gone: Escape must not bring back
+            // the container screen a mod's screen was over (a lectern closes
+            // through its own path, never through that parent).
+            self.mod_screen_under = None;
             // A menu whose screen opens replaces a dialog, as below.
             self.close_dialogs();
             self.remote_open_lectern(target.unwrap_or_default());
@@ -379,6 +389,7 @@ impl Game<'_> {
         if let Some(kind) = Self::remote_station_kind(&menu) {
             let title = menu_title(&p.title);
             let pos = target.map_or([0, 0, 0], |t| [t.0, t.1, t.2]);
+            self.mod_screen_under = None;
             self.close_dialogs();
             self.remote_open_station(p.container, menu, kind, title, pos);
             return;
@@ -393,6 +404,7 @@ impl Game<'_> {
                     .map(|r| r.lang.clone())
                     .unwrap_or_default(),
             );
+            self.mod_screen_under = None;
             self.close_dialogs();
             self.remote_open_merchant(p.container, title, menu_title(&p.title));
             return;
@@ -457,6 +469,9 @@ impl Game<'_> {
                 return;
             }
         };
+        // Accepted: the new window replaces the one a mod's screen was over. A
+        // rejected one above keeps that parent, so the rejection closes both.
+        self.mod_screen_under = None;
         // `MenuScreens.create` ends in `Gui.setScreen`: the menu's screen replaces a dialog
         // (and its waiting or warning screen), it does not open under it.
         self.close_dialogs();
