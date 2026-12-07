@@ -2292,6 +2292,47 @@ api = \"0.2\"
         frame
     }
 
+    /// The world-sized targets a frame fits : where there is no room, the old ones stay
+    /// (a failed texture kept at the right size would be bound, invalid, by every frame after)
+    /// and the next call makes them; the mirror falls back to the blank.
+    #[test]
+    fn targets_without_room_keep_the_old_ones_and_are_made_on_the_next_call() {
+        use crate::gfx::frame_targets::NO_ROOM;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(false) else {
+            return;
+        };
+        let mut frame = sdr_frame(&device, &queue);
+        frame.reads_opaque = true;
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC;
+        let depth = texture(&device, wgpu::TextureFormat::Depth32Float, usage);
+        let color = texture(&device, INTERMEDIATE, usage);
+        let side = |t: &wgpu::Texture| [t.width(), t.height()];
+        let mirror = texture(&device, INTERMEDIATE, usage).create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+
+        NO_ROOM.set(4);
+        assert!(!frame.fit_opaque(&device, &depth, Some(&color)));
+        assert_ne!(side(&frame.opaque_depth), [4, 4]);
+        assert_ne!(side(&frame.opaque_color), [4, 4]);
+        frame.fit_surface(&device, [4, 4]);
+        assert_ne!(side(&frame.surface), [4, 4]);
+        assert!(frame.linear_mirror(&device, &mut encoder, mirror.clone()) == frame.blank);
+        assert_eq!(NO_ROOM.get(), 0);
+
+        assert!(frame.fit_opaque(&device, &depth, Some(&color)));
+        assert_eq!(side(&frame.opaque_depth), [4, 4]);
+        assert_eq!(side(&frame.opaque_color), [4, 4]);
+        frame.fit_surface(&device, [4, 4]);
+        assert_eq!(side(&frame.surface), [4, 4]);
+        let linear = frame.linear_mirror(&device, &mut encoder, mirror);
+        assert!(linear != frame.blank);
+        assert_eq!(side(linear.texture()), [4, 4]);
+        queue.submit([encoder.finish()]);
+    }
+
     fn texture(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
