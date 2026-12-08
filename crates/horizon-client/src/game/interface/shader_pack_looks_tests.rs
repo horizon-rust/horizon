@@ -252,7 +252,10 @@ fn a_world_held_with_looks_draws_without_improved_transparency() {
         game.renderer.as_mut().unwrap().improved_transparency = true;
         frame(game);
         frame(game);
-        assert!(game.renderer.as_ref().unwrap().terrain_looks(), "held for the pack");
+        assert!(
+            game.renderer.as_ref().unwrap().terrain_looks(),
+            "held for the pack"
+        );
         install(game, true);
         frame(game);
         held_as_handed(game, key, "the pack back");
