@@ -2708,7 +2708,11 @@ struct TestOut {{
         let byte = |v: f32| (v * 255.0).round() as u8;
         for l in 0..4u8 {
             assert_eq!(byte(read[l as usize]), value(l, 0), "normal of layer {l}");
-            assert_eq!(byte(read[5 + l as usize]), value(l, 1), "specular of layer {l}");
+            assert_eq!(
+                byte(read[5 + l as usize]),
+                value(l, 1),
+                "specular of layer {l}"
+            );
         }
         // Past the stacked arrays: the defaults, a flat normal and no specular.
         assert_eq!((byte(read[4]), byte(read[9])), (128, 0));

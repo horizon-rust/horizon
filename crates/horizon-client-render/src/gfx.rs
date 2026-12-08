@@ -8466,8 +8466,7 @@ impl Renderer {
         );
         let n = arrays.len() as u32;
         // The shader finds a layer's array as layer / layers: every array but the last full.
-        if size * n > self.device.limits().max_texture_dimension_2d || layers != self.sprite_split
-        {
+        if size * n > self.device.limits().max_texture_dimension_2d || layers != self.sprite_split {
             log::warn!(
                 "Horizon: the LabPBR maps' {n} arrays of {size} px don't stack on this device; native shader packs see the first {layers} layers' maps"
             );
