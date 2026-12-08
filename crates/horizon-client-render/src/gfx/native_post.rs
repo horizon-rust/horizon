@@ -2058,9 +2058,12 @@ mod tests {
     fn the_dimension_is_where_the_camera_is_not_which_sky_draws() {
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
-        for (dimension, end_sky, nether_lighting) in
-            [(2, true, false), (2, false, true), (1, false, false), (0, false, false)]
-        {
+        for (dimension, end_sky, nether_lighting) in [
+            (2, true, false),
+            (2, false, true),
+            (1, false, false),
+            (0, false, false),
+        ] {
             (frame.pack.dimension, frame.end_sky, frame.nether_lighting) =
                 (dimension, end_sky, nether_lighting);
             let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
