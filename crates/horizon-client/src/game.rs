@@ -1602,7 +1602,7 @@ struct Game<'a> {
     maps: maps::Maps,
     /// The ender dragon fight (game/mobs/dragon.rs).
     fight: dragon::Fight,
-    dragon: native_entity_refs::dragon_parts_table::DragonSlot,
+    dragon: native_entity_refs::dragon_parts_table::DragonSet,
     crystals: horizon_client::join_seq::JoinList<dragon::Crystal>,
     breath_clouds: horizon_client::join_seq::ResidentList<dragon::Breath>,
     dragon_model: Option<horizon_client::mobs::Part>,
@@ -1724,6 +1724,11 @@ struct Game<'a> {
     pending_screenshot: Option<pending_screenshot::Pending>,
     /// `screenshot-sequence` while it runs.
     screenshot_sequence: Option<screenshot_sequence::Sequence>,
+    /// `panorama`: the capture whose faces the renderer is drawing, those being written, and the
+    /// tickets mods ask about (`runtime/panorama.rs`).
+    panorama: Option<panorama::Capture>,
+    panorama_writing: Vec<panorama::Writing>,
+    panorama_tickets: panorama::Tickets,
     export: Option<export::Session>,
     native_export: native_export::NativeExport,
     visual_offset: i64,
@@ -1984,14 +1989,24 @@ struct Game<'a> {
     lan_guest_swaps: Vec<u32>,
     /// Outer vehicle(s) displaced by nested guest turns, outer first.
     lan_outer_ridings: Vec<Option<u32>>,
-    /// Guests whose last turn a panic ended after their state was written back and the outer
-    /// player restored (`as_guest_at`, `as_guest_messaged`, `leave_guest`), which hides the turn
-    /// from `lan_acting`: crash teardown keeps their last saved file (`keep_interrupted_players`).
+    /// Guests whose turn a panic inside its swap left open inside another turn: that turn's
+    /// restore forgets them while their record is still displaced (`leave_guest`), and crash
+    /// teardown keeps their last saved file (`keep_interrupted_players`).
     /// Cleared as each server tick starts: a panic something caught leaves a game that carried on.
     lan_interrupted_turns: Vec<u32>,
     /// Crash teardown left the integrated server's owner unplaced, or lost the hub: the save keeps
     /// the owner's player file, stats and advancements as last saved (`save_game_metadata`).
     keep_owner_files: bool,
+    /// The integrated tick loop failed and began its crash stop (`stop_after_crash`): the stop
+    /// the server's lifecycle runs after it is a crash's too, even if that one unwound.
+    tick_loop_crashed: bool,
+    /// Inside a server's stop: where each player is in its player phase (`StopSave`; a player
+    /// not here is unsaved). The stop's fallback skips the saved, and the world's save after
+    /// them writes no player file.
+    stop_players: Option<HashMap<u128, lan::StopSave>>,
+    /// Inside a server's stop: the players whose ender pearls the stop already took out of the
+    /// world into their record. A retry or the fallback writes those, and doesn't take again.
+    stop_pearls_taken: std::collections::HashSet<u128>,
     /// Live attachments and original snapshots retained during player replacement.
     player_state: original_player::PlayerState,
     /// The block the acting player is breaking (`break_block`): its destroy
@@ -8999,6 +9014,10 @@ impl Game<'_> {
             }
             _ => None,
         };
+        // A panorama looks from the camera entity's eye, also in a third-person view.
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| !title) {
+            renderer.set_cube_capture_eye(eye.map_or(camera, |e| e.0));
+        }
         self.view_frustum =
             self.world_view_frustum(camera, [fov_degrees, yaw, pitch], bob * spin, depth_far);
         // The world is jittered by the player's TAA or by a pack's `[frame] jitter`.
@@ -10978,6 +10997,7 @@ impl Game<'_> {
                     }
                     self.clock.end_frame(self.pause);
                     self.poll_screenshot_writes();
+                    self.poll_panorama();
                     let mut consumed = !self.ui.screenshot_messages.is_empty();
                     let finished = self
                         .renderer
@@ -11645,6 +11665,9 @@ impl<'a> Game<'a> {
             perf: Default::default(),
             pending_screenshot: None,
             screenshot_sequence: None,
+            panorama: None,
+            panorama_writing: Vec::new(),
+            panorama_tickets: Default::default(),
             export: None,
             native_export: native_export::NativeExport::default(),
             visual_offset: 0,
@@ -11779,6 +11802,9 @@ impl<'a> Game<'a> {
             lan_outer_ridings: Vec::new(),
             lan_interrupted_turns: Vec::new(),
             keep_owner_files: false,
+            tick_loop_crashed: false,
+            stop_players: None,
+            stop_pearls_taken: Default::default(),
             player_state: Default::default(),
             lan_break_pos: None,
             break_collect: None,
