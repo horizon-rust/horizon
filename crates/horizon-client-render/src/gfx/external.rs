@@ -310,6 +310,9 @@ pub struct ShadowLists<'a> {
     pub sections: SectionLists<'a>,
     /// The frame draws its terrain flat (`sections.flat`'s shadow calls).
     pub flat_frame: bool,
+    /// The frame's `shadow_scene_revision` while the Shadow Cache is on (`shadowCache`): the
+    /// pack may keep its terrain's map while that and the light's view stay as they were.
+    pub cache: Option<(u64, u64)>,
     pub instances: &'a wgpu::Buffer,
     pub indirect: &'a wgpu::Buffer,
     /// The light's first draw, its solid draws and its translucent draws after them.

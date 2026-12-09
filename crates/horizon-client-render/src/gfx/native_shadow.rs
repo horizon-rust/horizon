@@ -227,6 +227,10 @@ pub fn distortion(distance: f32, resolution: u32) -> f32 {
 /// in, and that terrain's colour.
 pub struct ShadowMap {
     depth: wgpu::Texture,
+    /// The solid terrain's map alone, kept for the Shadow Cache: entities draw over a copy.
+    terrain: wgpu::Texture,
+    /// What `terrain` was drawn for (`ShadowKey`); none when it holds nothing to reuse.
+    cached: Option<ShadowKey>,
     pub view: wgpu::TextureView,
     translucent: wgpu::Texture,
     pub translucent_view: wgpu::TextureView,
@@ -260,7 +264,12 @@ impl ShadowMap {
         let depth = texture(
             "Native shader pack shadow map",
             wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::COPY_SRC,
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        );
+        let terrain = texture(
+            "Native shader pack terrain shadow map",
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         );
         let translucent = texture(
             "Native shader pack translucent shadow map",
@@ -282,12 +291,19 @@ impl ShadowMap {
         Self {
             view: depth.create_view(&Default::default()),
             depth,
+            terrain,
+            cached: None,
             translucent_view: translucent.create_view(&Default::default()),
             translucent,
             color_view: color.create_view(&Default::default()),
             sampler,
             blank_uncleared: settings.is_none(),
         }
+    }
+
+    /// Copies the map from `from` into `to`, both of its size.
+    fn copy(encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, to: &wgpu::Texture) {
+        encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
     }
 
     /// A depth pass into the map that clears it to "far".
@@ -394,6 +410,9 @@ pub struct NativeShadow {
     pub group: wgpu::BindGroup,
     /// `[displacement]`'s grid (gfx/displace.rs's shadow list).
     pub displaced: Option<wgpu::RenderPipeline>,
+    /// The pack's `[vertex]` stage places the terrain's corners, maybe anew each frame (waving
+    /// plants): its map is never kept for the Shadow Cache.
+    pub moving: bool,
 }
 
 /// The entity draw's shader. Like the terrain's (`shader_source`), it declares `Frame` without
@@ -771,8 +790,20 @@ impl NativeShadow {
             entity,
             group,
             displaced,
+            moving: vertex.is_some(),
         })
     }
+}
+
+/// What a kept terrain map was drawn for (`ShadowMap::cached`).
+#[derive(Clone, Copy, PartialEq)]
+struct ShadowKey {
+    /// `frame.shadow_view_proj`, to the bit.
+    view: [[u32; 4]; 4],
+    /// The frame's `shadow_scene_revision`.
+    scene: (u64, u64),
+    flat: bool,
+    draws: [u32; 3],
 }
 
 impl super::native_pack::NativePack {
@@ -788,13 +819,59 @@ impl super::native_pack::NativePack {
     pub fn draw_shadow(&mut self, draws: ShadowDraws<'_>) {
         let ShadowDraws {
             encoder,
-            mut timing,
+            timing,
             lists,
         } = draws;
         self.frame.shadow_map.clear_blank(encoder);
         let (Some(lists), Some(shadow)) = (lists, &self.shadow) else {
             return;
         };
+        // The Shadow Cache: while the light's view (the matrix the pack reads), the scene and
+        // what the light's lists draw stay as they were, the terrain's maps are last frame's
+        // and only the entities draw again. `[displacement]` and `[vertex]` are the pack's own
+        // code, which may move the terrain each frame: never kept.
+        let key = (lists.cache)
+            .filter(|_| self.displacement.is_none() && !shadow.moving)
+            .map(|scene| ShadowKey {
+                view: self.frame.shadow_view_proj.map(|c| c.map(f32::to_bits)),
+                scene,
+                flat: lists.flat_frame,
+                draws: lists.draws,
+            });
+        let map = &self.frame.shadow_map;
+        let hit = key.is_some() && map.cached == key;
+        if hit {
+            ShadowMap::copy(encoder, &map.terrain, &map.depth);
+        } else {
+            self.draw_terrain_shadow(encoder, &lists, shadow, timing, key.is_some());
+        }
+        let map = &mut self.frame.shadow_map;
+        map.cached = key;
+        let (quads, shadow_only) = (lists.entity_quads, lists.shadow_only_quads);
+        if quads > 0 || shadow_only > 0 {
+            let mut pass = map.begin_entities(encoder, "Native shader pack entity shadow");
+            pass.set_pipeline(&shadow.entity);
+            pass.set_bind_group(0, lists.entity_group, &[]);
+            pass.set_bind_group(GROUP, &shadow.group, &[]);
+            pass.set_vertex_buffer(0, lists.entity_vertices.slice(..));
+            pass.set_index_buffer(lists.sections.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..quads * 6, 0, 0..1);
+            // Before the GPU-posed outlines (`EntityBatch::append_shadow_only`).
+            let first = lists.outline_base - shadow_only * 4;
+            pass.draw_indexed(0..shadow_only * 6, first as i32, 0..1);
+        }
+    }
+
+    /// The solid terrain into the map (kept in `terrain` too when `keep`), then the translucent
+    /// over a copy of it.
+    fn draw_terrain_shadow(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        lists: &super::external::ShadowLists<'_>,
+        shadow: &NativeShadow,
+        mut timing: Option<&mut super::pack_timing::PassTiming>,
+        keep: bool,
+    ) {
         let map = &self.frame.shadow_map;
         let sections = &lists.sections;
         let [first, solid, translucent] = lists.draws;
@@ -828,6 +905,9 @@ impl super::native_pack::NativePack {
             d.draw(&mut pass, picks, pipeline);
         }
         drop(pass);
+        if keep {
+            ShadowMap::copy(encoder, &map.depth, &map.terrain);
+        }
         let mut pass =
             map.begin_translucent(encoder, "Native shader pack translucent shadow", timing);
         pass.set_bind_group(0, lists.group, &[]);
@@ -855,20 +935,6 @@ impl super::native_pack::NativePack {
                 translucent,
                 false,
             );
-        }
-        drop(pass);
-        let (quads, shadow_only) = (lists.entity_quads, lists.shadow_only_quads);
-        if quads > 0 || shadow_only > 0 {
-            let mut pass = map.begin_entities(encoder, "Native shader pack entity shadow");
-            pass.set_pipeline(&shadow.entity);
-            pass.set_bind_group(0, lists.entity_group, &[]);
-            pass.set_bind_group(GROUP, &shadow.group, &[]);
-            pass.set_vertex_buffer(0, lists.entity_vertices.slice(..));
-            pass.set_index_buffer(sections.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..quads * 6, 0, 0..1);
-            // Before the GPU-posed outlines (`EntityBatch::append_shadow_only`).
-            let first = lists.outline_base - shadow_only * 4;
-            pass.draw_indexed(0..shadow_only * 6, first as i32, 0..1);
         }
     }
 }
@@ -1008,5 +1074,181 @@ mod tests {
         // Already that fine: no distortion.
         assert_eq!(distortion(32.0, 2048), 0.0);
         assert_eq!(distortion(10_000.0, 1024), 0.95);
+    }
+
+    /// With the Shadow Cache holding solid terrain in `ShadowMap::terrain`, a cache hit restores
+    /// terrain alone before redrawing entities: a mob moving from one spot to another while the
+    /// light holds leaves no ghost shadow behind and casts at its new position.
+    #[test]
+    fn a_cached_shadow_map_moves_entity_shadows_when_the_light_holds() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let instance = crate::gfx::test_gpu::instance();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
+        else {
+            return;
+        };
+        let mut settings = Settings::default();
+        settings.resolution = 64;
+        let map = ShadowMap::new(&device, Some(&settings));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                "
+@vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(p, 1.0);
+}
+@fragment fn fs() {}
+"
+                .into(),
+            ),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[],
+            ..Default::default()
+        });
+        let attrs = wgpu::vertex_attr_array![0 => Float32x3];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let quad = |x0: f32, x1: f32, z: f32| -> [[f32; 3]; 6] {
+            [
+                [x0, -1.0, z],
+                [x1, -1.0, z],
+                [x1, 1.0, z],
+                [x0, -1.0, z],
+                [x1, 1.0, z],
+                [x0, 1.0, z],
+            ]
+        };
+        let make_vb = |verts: &[[f32; 3]]| {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: std::mem::size_of_val(verts) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buf, 0, bytemuck::cast_slice(verts));
+            buf
+        };
+        // Terrain: ground at depth 0.8 across the map, plus a pillar on the right half (x >= 0.5) at 0.5.
+        let mut terrain_verts = quad(-1.0, 1.0, 0.8).to_vec();
+        terrain_verts.extend_from_slice(&quad(0.5, 1.0, 0.5));
+        let terrain_vb = make_vb(&terrain_verts);
+        // Mob at position A (left, -0.75..-0.25) and moved to position B (middle, -0.25..0.25), depth 0.25.
+        let mob_a = make_vb(&quad(-0.75, -0.25, 0.25));
+        let mob_b = make_vb(&quad(-0.25, 0.25, 0.25));
+
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64 * 64 * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sample_row = |encoder: wgpu::CommandEncoder| -> Vec<f32> {
+            let mut enc = encoder;
+            enc.copy_texture_to_buffer(
+                map.depth.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(64 * 4),
+                        rows_per_image: Some(64),
+                    },
+                },
+                map.depth.size(),
+            );
+            queue.submit([enc.finish()]);
+            read.slice(..)
+                .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let data = read.slice(..).get_mapped_range().unwrap();
+            let depths: Vec<f32> = bytemuck::cast_slice(&data)[32 * 64..33 * 64].to_vec();
+            drop(data);
+            read.unmap();
+            depths
+        };
+
+        // Frame 1 (cache miss): draw terrain, cache depth -> terrain, draw mob at A.
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = map.begin(&mut encoder, "terrain", None);
+            pass.set_pipeline(&pipeline);
+            pass.set_vertex_buffer(0, terrain_vb.slice(..));
+            pass.draw(0..terrain_verts.len() as u32, 0..1);
+        }
+        ShadowMap::copy(&mut encoder, &map.depth, &map.terrain);
+        {
+            let mut pass = map.begin_entities(&mut encoder, "mob A");
+            pass.set_pipeline(&pipeline);
+            pass.set_vertex_buffer(0, mob_a.slice(..));
+            pass.draw(0..6, 0..1);
+        }
+        let frame1 = sample_row(encoder);
+        // x=16 is in A (-0.5), x=32 is in B (0.0), x=56 is on the pillar (+0.75).
+        assert!((frame1[16] - 0.25).abs() < 1e-4, "mob A: {}", frame1[16]);
+        assert!((frame1[32] - 0.8).abs() < 1e-4, "empty B: {}", frame1[32]);
+        assert!((frame1[56] - 0.5).abs() < 1e-4, "pillar: {}", frame1[56]);
+
+        // Frame 2 (cache hit): restore terrain -> depth without redrawing terrain, draw mob at B.
+        let mut encoder = device.create_command_encoder(&Default::default());
+        ShadowMap::copy(&mut encoder, &map.terrain, &map.depth);
+        {
+            let mut pass = map.begin_entities(&mut encoder, "mob B");
+            pass.set_pipeline(&pipeline);
+            pass.set_vertex_buffer(0, mob_b.slice(..));
+            pass.draw(0..6, 0..1);
+        }
+        let frame2 = sample_row(encoder);
+        assert!(
+            (frame2[16] - 0.8).abs() < 1e-4,
+            "old mob A position must return to terrain depth (no ghost shadow): {}",
+            frame2[16]
+        );
+        assert!(
+            (frame2[32] - 0.25).abs() < 1e-4,
+            "moved mob B must cast shadow at its new position: {}",
+            frame2[32]
+        );
+        assert!(
+            (frame2[56] - 0.5).abs() < 1e-4,
+            "cached terrain pillar must persist across cache hit: {}",
+            frame2[56]
+        );
     }
 }
