@@ -29,6 +29,182 @@ pub struct NativeSky {
     pub label: String,
     /// `[sky] reads`: none without.
     pub(super) kept: Option<StageReads>,
+    /// `[sky] scale` below 1: the sky is drawn that small, in a pass of its own, and stretched
+    /// over the world.
+    pub(super) small: Option<Small>,
+}
+
+/// Stretches the small sky over the world: a full-screen triangle sampling it.
+const STRETCH: &str = "
+@group(0) @binding(0) var sky: texture_2d<f32>;
+@group(0) @binding(1) var sky_sampler: sampler;
+struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Out {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return Out(vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0), vec2<f32>(p.x, 1.0 - p.y));
+}
+@fragment fn fs(in: Out) -> @location(0) vec4<f32> {
+    return textureSampleLevel(sky, sky_sampler, in.uv, 0.0);
+}
+";
+
+/// The small sky of `[sky] scale`: its share of the world's size, the pipeline that stretches it
+/// over the world, and its targets at the world's size of this frame.
+pub(super) struct Small {
+    scale: f32,
+    format: wgpu::TextureFormat,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    stretch: wgpu::RenderPipeline,
+    /// The world's size this frame (`NativePack::start_frame`).
+    pub(super) world: [u32; 2],
+    /// The colour and depth it is drawn into and the group the stretch reads it through, at
+    /// the world's size they were made for.
+    target: Option<(
+        [u32; 2],
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::BindGroup,
+    )>,
+}
+
+impl Small {
+    fn new(device: &wgpu::Device, scale: f32, format: wgpu::TextureFormat) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Native shader pack small sky"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Native shader pack sky stretch"),
+            source: wgpu::ShaderSource::Wgsl(STRETCH.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Native shader pack sky stretch"),
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
+        let stretch = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Native shader pack sky stretch"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Native shader pack small sky"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            scale,
+            format,
+            layout,
+            sampler,
+            stretch,
+            world: [1, 1],
+            target: None,
+        }
+    }
+
+    /// Its targets at its share of the world's size, made again when that changed.
+    fn fit(&mut self, device: &wgpu::Device) {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|(at, ..)| *at == self.world)
+        {
+            return;
+        }
+        // Under `made`, as `NativeFrame::fit_opaque`'s: without room the sky draws at full
+        // size (`draw_sky_pass`) and the next frame tries again.
+        let made = super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
+            let [width, height] = super::native_post::scaled(self.world, self.scale);
+            let texture = |format, usage| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Native shader pack small sky"),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
+            let color = texture(
+                self.format,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let depth = texture(
+                wgpu::TextureFormat::Depth32Float,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Native shader pack small sky"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&color),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            (color, depth, group)
+        });
+        self.target = made.map(|(color, depth, group)| (self.world, color, depth, group));
+    }
 }
 
 /// terrain.wgsl's sky with every name it declares (and `globals`) prefixed.
@@ -132,6 +308,7 @@ impl NativeSky {
         stage: &CheckedStage,
         constants: &[(String, f64)],
         format: wgpu::TextureFormat,
+        scale: Option<f32>,
     ) -> Result<Self, String> {
         let limits = device.limits();
         let others = super::native_material::terrain_entries();
@@ -162,6 +339,9 @@ impl NativeSky {
             pipeline,
             label: stage.label.clone(),
             kept,
+            small: scale
+                .filter(|&s| s < 1.0)
+                .map(|s| Small::new(device, s, format)),
         })
     }
 
@@ -196,12 +376,51 @@ impl super::native_pack::NativePack {
             clear,
             globals,
         } = sky_pass;
-        let Some(sky) = &self.sky else {
+        let Some(sky) = &mut self.sky else {
             return;
         };
         if let Some(t) = &mut self.timing {
             t.mark(device, encoder, (view, format));
         }
+        let parity = self.post.parity();
+        let group = (sky.kept.as_ref())
+            .and_then(|k| k.group(parity))
+            .unwrap_or(&self.frame.group);
+        // `[sky] scale`: the pack's sky into its small target, timed as the sky, which the
+        // world's pass below then stretches over the world.
+        if let Some(small) = &mut sky.small {
+            small.fit(device);
+        }
+        // Without room for the small target (`fit`) the sky draws at full size below.
+        if let Some((_, color, depth, _)) = sky.small.as_ref().and_then(|s| s.target.as_ref()) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(&sky.label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: self.timing.as_mut().and_then(|t| t.writes(&sky.label)),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, globals, &[]);
+            pass.set_pipeline(&sky.pipeline);
+            pass.set_bind_group(GROUP, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        let timed = sky.small.as_ref().is_none_or(|s| s.target.is_none());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(&sky.label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -221,11 +440,28 @@ impl super::native_pack::NativePack {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self.timing.as_mut().and_then(|t| t.writes(&sky.label)),
+            timestamp_writes: (self.timing.as_mut())
+                .filter(|_| timed)
+                .and_then(|t| t.writes(&sky.label)),
             ..Default::default()
         });
-        pass.set_bind_group(0, globals, &[]);
-        sky.draw(&mut pass, &self.frame, self.post.parity());
+        match sky
+            .small
+            .as_ref()
+            .and_then(|s| Some((s, s.target.as_ref()?)))
+        {
+            Some((small, (_, _, _, stretch))) => {
+                pass.set_pipeline(&small.stretch);
+                pass.set_bind_group(0, stretch, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            None => {
+                pass.set_bind_group(0, globals, &[]);
+                pass.set_pipeline(&sky.pipeline);
+                pass.set_bind_group(GROUP, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
     }
 
     /// The pack's sky inside the world pass, whose group 0 is the terrain's. False when the
@@ -352,7 +588,8 @@ mod tests {
                 stage.label = label.to_owned();
                 let format = wgpu::TextureFormat::Rgba8Unorm;
                 let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-                let sky = NativeSky::new(&device, &globals, (&frame, None), &stage, &[], format);
+                let sky =
+                    NativeSky::new(&device, &globals, (&frame, None), &stage, &[], format, None);
                 let internal = pollster::block_on(internal.pop());
                 assert!(
                     sky.is_ok() && internal.is_none(),
@@ -409,7 +646,8 @@ mod tests {
         let gain = [("gain".to_owned(), 1.0)];
         let draw = |stage: &CheckedStage, vanilla: bool| -> Vec<u8> {
             let pack = (&frame, None);
-            let sky = NativeSky::new(&device, &globals_layout, pack, stage, &gain, format).unwrap();
+            let sky =
+                NativeSky::new(&device, &globals_layout, pack, stage, &gain, format, None).unwrap();
             let pipeline = if vanilla {
                 let (module, layout) =
                     build(&device, &globals_layout, (&frame, None), stage).unwrap();
@@ -528,5 +766,181 @@ mod tests {
                 assert!(got[i].abs_diff(want) <= 1, "{got:?} {want}");
             }
         }
+    }
+
+    #[test]
+    fn small_sky_renders_at_scaled_resolution_and_stretches_to_world() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let instance = crate::gfx::test_gpu::instance();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let globals_layout = globals_layout(&device);
+        let mut globals: super::super::Globals = bytemuck::Zeroable::zeroed();
+        globals.inverse_view = glam::Mat4::IDENTITY.to_cols_array_2d();
+        globals.misc = [0.0, 0.0, 1.0, 1.0];
+        globals.fog_color = [0.2, 0.4, 0.6, 1.0];
+        globals.sky_color = [0.5, 0.7, 1.0, 1.0];
+        globals.fog_ends = [64.0, 0.0, 0.0, 0.0];
+        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: size_of::<super::super::Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&globals_buffer, 0, bytemuck::bytes_of(&globals));
+        let globals_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &globals_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals_buffer.as_entire_binding(),
+            }],
+        });
+        let frame = frame(&device);
+        queue.write_buffer(
+            &frame.buffer,
+            0,
+            bytemuck::bytes_of(&FrameInputs::default()),
+        );
+        let st =
+            stage("fn sky(input: SkyInput) -> vec4<f32> { return vec4(0.25, 0.5, 1.0, 1.0); }\n");
+        let mut sky = NativeSky::new(
+            &device,
+            &globals_layout,
+            (&frame, None),
+            &st,
+            &[],
+            format,
+            Some(0.5),
+        )
+        .unwrap();
+        let small = sky.small.as_mut().expect("scale 0.5 allocates Small");
+        small.world = [8, 8];
+        small.fit(&device);
+        let (world_at, color_view, depth_view, stretch_group) =
+            small.target.as_ref().expect("target allocated");
+        assert_eq!(*world_at, [8, 8]);
+        assert_eq!(color_view.texture().width(), 4);
+        assert_eq!(color_view.texture().height(), 4);
+
+        let world_color = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let world_depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &globals_group, &[]);
+            pass.set_pipeline(&sky.pipeline);
+            pass.set_bind_group(GROUP, &frame.group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let world_color_view = world_color.create_view(&Default::default());
+            let world_depth_view = world_depth.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &world_color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &world_depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&small.stretch);
+            pass.set_bind_group(0, stretch_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            world_color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let bytes = buffer.slice(..).get_mapped_range().unwrap();
+        let px = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        assert_eq!(px[3], 255);
+        assert!(px[2] > px[1] && px[1] > px[0] && px[0] > 100, "{px:?}");
     }
 }

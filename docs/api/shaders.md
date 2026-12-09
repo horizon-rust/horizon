@@ -60,6 +60,9 @@ stars = true               # optional: false when the pack draws its own stars
 sun_path_rotation = 0.0    # optional: the sun's and moon's path tilted by this many degrees (-90 to 90), as
                            # `sunPathRotation`: sun_direction, moon_direction, light_direction, the shadow
                            # camera and Minecraft's sun, moon and stars turn with it
+scale = 1.0                # optional: 1, 0.5 or 0.25 (1 when absent): draw the sky stage at that share of
+                           # the world's size and stretch it over the world; Minecraft's sun, moon and stars
+                           # stay sharp over it
 
 [material]
 file = "material.wgsl"
