@@ -291,6 +291,9 @@ fn pool() -> &'static rayon::ThreadPool {
                 horizon_threads::sizing::Pool::TickHelper,
             ))
             .thread_name(|i| format!("tick-helper-{i}"))
+            .start_handler(|_| {
+                horizon_threads::behind_server();
+            })
             .build()
             .expect("the tick's helper threads start")
     })
