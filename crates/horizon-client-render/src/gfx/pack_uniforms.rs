@@ -503,17 +503,22 @@ pub fn tilt_matrix(tilt: f32) -> Mat4 {
 
 /// The world direction of the shadow light (7.1): the sun by day, the moon by night.
 pub fn shadow_light(frame: &Frame, shadow: &Shadow) -> Vec3 {
-    body(light_angle(frame), shadow.sun_path_rotation).normalize()
+    moon_light(frame, shadow, frame.sky.moon_angle)
 }
 
-/// The sky angle in degrees of the body that lights the frame: the sun by day, the moon by
-/// night.
-pub fn light_angle(frame: &Frame) -> f32 {
+/// `shadow_light` with the moon at `moon_angle` degrees (a native pack's `[sky] moon_period`).
+pub fn moon_light(frame: &Frame, shadow: &Shadow, moon_angle: f32) -> Vec3 {
+    body(light_angle(frame, moon_angle), shadow.sun_path_rotation).normalize()
+}
+
+/// The sky angle in degrees of the body that lights the frame: the sun by day, the moon (at
+/// `moon_angle`) by night.
+pub fn light_angle(frame: &Frame, moon_angle: f32) -> f32 {
     let sun_angle = (frame.sky.sun_angle / 360.0 + 0.25).rem_euclid(1.0);
     if sun_angle < 0.5 {
         frame.sky.sun_angle
     } else {
-        frame.sky.moon_angle
+        moon_angle
     }
 }
 
@@ -537,7 +542,7 @@ pub fn world_look(frame: &Frame, sun_path_rotation: Option<f32>) -> crate::rende
         fog,
         sun_direction: body(sky.sun_angle, tilt).normalize(),
         moon_direction: body(sky.moon_angle, tilt).normalize(),
-        light_direction: body(light_angle(frame), tilt).normalize(),
+        light_direction: body(light_angle(frame, sky.moon_angle), tilt).normalize(),
         sun_angle: day_fraction(sky.sun_angle),
         sky_light_factor: sky.sky_light_factor,
         sky_light_color: sky.sky_light_color,
