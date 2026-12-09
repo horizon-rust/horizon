@@ -5375,3 +5375,41 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
         assert_eq!(mannequin(game).extra.swim.amount(1.0), 1.0, "swum forward");
     });
 }
+/// `ClientMannequin.tick` and `PlayerInfo.getSkin` resolve a skin whatever the HUD shows: a
+/// server's player gets its skin on a frame with chat open or the HUD hidden (F1), not only
+/// on frames that draw the tab list layer.
+#[test]
+#[ignore = "daily"]
+fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
+    use super::super::{Screen, native_entity_refs::tests::with_client_game};
+    use horizon_client::{mobs::Mob, motion::PlayerMotion};
+    use horizon_core::geometry::Vec3;
+
+    with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "skins-client").unwrap();
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player.as_mut().unwrap().entity_id = 42;
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let player = crate::game::perspective::player_type(&root).unwrap();
+        game.mobs
+            .push(Mob::new(66, player, Vec3::new(2.0, 0.0, 0.0), 0.0));
+        let remote = game.remote.as_mut().unwrap();
+        remote.entity_id = 42;
+        remote.logged_in = true;
+        remote.level_players.insert(66, 0x1234);
+        let skin =
+            |game: &super::Game<'_>| game.mobs.iter().find(|m| m.id == 66).unwrap().skin.clone();
+
+        for (screen, hide_gui) in [(Screen::Chat, false), (Screen::Playing, true)] {
+            game.screen = screen;
+            game.ui.hide_gui = hide_gui;
+            game.mobs.iter_mut().find(|m| m.id == 66).unwrap().skin = None;
+            let _ = game.hud_layers([320, 240]);
+            assert!(
+                skin(game).is_some(),
+                "{screen:?}, hide_gui {hide_gui}: the player wears a skin"
+            );
+        }
+    });
+}
