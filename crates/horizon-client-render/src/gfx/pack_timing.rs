@@ -352,6 +352,14 @@ impl PassTiming {
         self.keep_frames = on;
     }
 
+    /// Forgets every pass's times, so the medians hold only what runs from now on: a pass that
+    /// stopped running (vanilla's after a pack loaded) kept its last window for good.
+    pub fn clear_samples(&mut self) {
+        self.samples.clear();
+        self.part_samples.clear();
+        self.counter_samples.clear();
+    }
+
     /// The frames timed since the last call, oldest first.
     pub fn take_frames(&mut self) -> Vec<TimedFrame> {
         self.frames.drain(..).collect()
@@ -1895,5 +1903,10 @@ mod tests {
         let staged: f32 = f.parts[0].1.iter().map(|p| p.1).sum();
         assert!(staged <= world * 1.001, "{staged} > {world}");
         assert!(timing.take_frames().is_empty());
+
+        timing.clear_samples();
+        assert!(timing.medians().is_empty());
+        assert!(timing.part_medians().is_empty());
+        assert!(timing.counter_medians().is_empty());
     }
 }
