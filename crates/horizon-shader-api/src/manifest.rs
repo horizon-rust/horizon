@@ -1136,6 +1136,16 @@ impl Manifest {
             if m.sprites.is_empty() && m.blocks.is_empty() || listed.clone().any(String::is_empty) {
                 return Err(err(format!("material {}: needs sprites or blocks", m.id)));
             }
+            if let Some(tag) = m
+                .blocks
+                .iter()
+                .find(|b| matches!(b.as_str(), "#" | "#minecraft:"))
+            {
+                return Err(err(format!(
+                    "material {}: the tag {tag:?} has no name",
+                    m.id
+                )));
+            }
             if let Some(block) = m.blocks.iter().find(|b| b.contains(char::is_whitespace)) {
                 return Err(err(format!(
                     "material {}: the block {block:?} has a space in it",
@@ -1453,14 +1463,32 @@ impl Manifest {
             .collect()
     }
 
-    /// The `blocks` lists in `block.properties`' form, for matching them against block states.
-    /// Empty without any.
+    /// The `blocks` lists in `block.properties`' form, for matching them against block states,
+    /// a block tag (`#logs`) as `%logs`. Empty without any.
     pub fn material_blocks(&self) -> String {
+        let word = |b: &String| {
+            b.strip_prefix('#')
+                .map_or_else(|| b.clone(), |t| format!("%{t}"))
+        };
         self.materials
             .iter()
             .filter(|m| !m.blocks.is_empty())
-            .map(|m| format!("block.{}={}\n", m.id, m.blocks.join(" ")))
+            .map(|m| {
+                format!(
+                    "block.{}={}\n",
+                    m.id,
+                    m.blocks.iter().map(word).collect::<Vec<_>>().join(" ")
+                )
+            })
             .collect()
+    }
+
+    /// Whether a `[[materials]] blocks` list names a block tag, which the world's tags resolve.
+    pub fn material_block_tags(&self) -> bool {
+        self.materials
+            .iter()
+            .flat_map(|m| &m.blocks)
+            .any(|b| b.starts_with('#'))
     }
 
     /// Which of `layers` sprite layers draw in the translucent pass, by `materials` as

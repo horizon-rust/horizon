@@ -163,6 +163,16 @@ impl NativeShaders {
         self.shape = None;
     }
 
+    /// The world's block tags changed: a pack whose `[[materials]] blocks` name one is built
+    /// again by the next scan, as an edit to its files would be.
+    pub fn retag(&mut self) {
+        if !Pack::read_manifest(&self.resolved).is_ok_and(|m| m.material_block_tags()) {
+            return;
+        }
+        self.stamp = self.stamp.map(|s| s.wrapping_add(1));
+        self.looked = None;
+    }
+
     /// Reconciles a due fingerprint scan for `path` against the last recorded stamp.
     /// Records `stamp` on cached refusals as well as new builds so reverting to a previously
     /// refused revision while another revision is building, then restoring the cancelled revision,
@@ -405,6 +415,13 @@ impl Game<'_> {
             manifest_refused: manifest_refused.clone(),
         };
         let path_owned = path.to_path_buf();
+        // `[[materials]] blocks` tags resolve against the world's tags as they are now.
+        let block_tags = super::shader_packs::synced_block_tags(
+            self.remote
+                .as_ref()
+                .map(|r| (r.builtin.as_ref(), r.registries.as_ref())),
+        )
+        .unwrap_or_else(|| world_items!(self).block_tags.clone());
         let render = self.pack.render.clone();
         let assets = self.pack.assets.clone();
         let layer_names = self.pack.layer_names.clone();
@@ -458,7 +475,8 @@ impl Game<'_> {
                 if !listed.is_empty() {
                     let macros = horizon_shaders::Macros::standard();
                     let properties = horizon_shaders::Properties::parse(&listed, &macros);
-                    let ids = horizon_shaders::BlockIds::parse(&properties);
+                    let ids =
+                        horizon_shaders::BlockIds::parse(&properties).with_block_tags(&block_tags);
                     let table = super::shader_packs::block_id_table_from(
                         &render,
                         &assets,
