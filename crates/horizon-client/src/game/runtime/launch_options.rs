@@ -258,6 +258,10 @@ impl Options {
                         );
                         return Ok(None);
                     }
+                    "--gpu-diag" => {
+                        println!("{}", horizon_client::gfx::gpu_diag_json());
+                        return Ok(None);
+                    }
                     "--launch-api" => {
                         println!("{}", launch_api::reply(&horizon_client::crash::version()));
                         return Ok(None);
