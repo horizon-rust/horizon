@@ -53,7 +53,18 @@ pub struct Decoder(wgpu::RenderPipeline);
 
 impl Decoder {
     pub(super) fn new(device: &wgpu::Device, linear: bool) -> Self {
-        let read = if linear { "c" } else { "horizon_line_in(c)" };
+        Self::with_alpha(device, linear, false)
+    }
+
+    /// As `new`, keeping the alpha of what it decodes when `keep_alpha` (the water mirror's,
+    /// 0 where a pack with its own sky leaves the mirror's sky out), else writing 1.
+    pub(super) fn with_alpha(device: &wgpu::Device, linear: bool, keep_alpha: bool) -> Self {
+        let read = if linear {
+            "t.rgb"
+        } else {
+            "horizon_line_in(t.rgb)"
+        };
+        let alpha = if keep_alpha { "t.a" } else { "1.0" };
         let source = line_helpers(false).to_owned()
             + &format!(
                 "@group(0) @binding(0) var horizon_from: texture_2d<f32>;
@@ -61,8 +72,8 @@ impl Decoder {
     return vec4<f32>(vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
 }}
 @fragment fn horizon_fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{
-    let c = textureLoad(horizon_from, vec2<i32>(p.xy), 0).rgb;
-    return vec4<f32>({read}, 1.0);
+    let t = textureLoad(horizon_from, vec2<i32>(p.xy), 0);
+    return vec4<f32>({read}, {alpha});
 }}
 "
             );
@@ -410,6 +421,9 @@ pub struct NativeFrame {
     /// the decoding copy and the mirror it decoded (`linear_mirror`).
     pub linear: bool,
     pub decoder: Decoder,
+    /// The mirror's: as `decoder`, keeping its alpha; made on the mirror's first frame, so a pack
+    /// without one makes no pipeline for it.
+    mirror_decoder: Option<Decoder>,
     mirror: Option<wgpu::TextureView>,
 }
 
@@ -629,6 +643,7 @@ impl NativeFrame {
             reads_opaque: false,
             linear,
             decoder: Decoder::new(device, linear),
+            mirror_decoder: None,
             mirror: None,
             last: None,
             eye: [f32::NAN; 4],
@@ -817,7 +832,10 @@ impl NativeFrame {
             self.mirror = Some(intermediate(device, "Water mirror, linear", size));
         }
         let mirror = self.mirror.clone().unwrap();
-        self.decoder.run(device, encoder, &view, &mirror);
+        let linear = self.linear;
+        let decoder =
+            (self.mirror_decoder).get_or_insert_with(|| Decoder::with_alpha(device, linear, true));
+        decoder.run(device, encoder, &view, &mirror);
         mirror
     }
 
@@ -3529,5 +3547,99 @@ api = \"0.2\"
             let sdr = shown(pack_curve, false, false);
             assert!(near(sdr, 1.0), "{pack_curve}: {sdr}");
         }
+    }
+
+    /// `Decoder::with_alpha(..., true)` (used for the water mirror) keeps transparent sky texels
+    /// at alpha 0 and opaque terrain texels at alpha 1, while `Decoder::new` forces alpha 1.
+    #[test]
+    fn mirror_decoder_keeps_transparent_sky_alpha() {
+        let Some((device, queue)) = device(true) else {
+            return;
+        };
+        let src = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 2,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        // Texel 0: transparent sky (alpha 0); texel 1: opaque terrain (alpha 255).
+        queue.write_texture(
+            src.as_image_copy(),
+            &[0, 0, 0, 0, 128, 255, 64, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 2,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let src_view = src.create_view(&Default::default());
+        let read_alphas = |keep_alpha: bool| {
+            let dst = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 2,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: INTERMEDIATE,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let dst_view = dst.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            Decoder::with_alpha(&device, false, keep_alpha).run(
+                &device,
+                &mut encoder,
+                &src_view,
+                &dst_view,
+            );
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 256,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                dst.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 2,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let bytes = buffer.get_mapped_range(..).unwrap();
+            let a0 = half::f16::from_le_bytes([bytes[6], bytes[7]]).to_f32();
+            let a1 = half::f16::from_le_bytes([bytes[14], bytes[15]]).to_f32();
+            (a0, a1)
+        };
+        assert_eq!(read_alphas(true), (0.0, 1.0));
+        assert_eq!(read_alphas(false), (1.0, 1.0));
     }
 }

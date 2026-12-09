@@ -11533,6 +11533,14 @@ impl Renderer {
                     0,
                     bytemuck::bytes_of(&mirror_globals),
                 );
+                // A pack that draws its own sky leaves the mirror's out: its alpha is 0 where no
+                // terrain shows, for the pack's material to put its own sky there.
+                let own_sky = self.executor.is_some_and(|pack| pack.replaces_sky);
+                let mirror_clear = if own_sky {
+                    wgpu::Color::TRANSPARENT
+                } else {
+                    clear
+                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Water mirror"),
                     timestamp_writes: self
@@ -11544,7 +11552,7 @@ impl Renderer {
                         resolve_target: None,
                         depth_slice: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(clear),
+                            load: wgpu::LoadOp::Clear(mirror_clear),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -11559,7 +11567,7 @@ impl Renderer {
                     ..Default::default()
                 });
                 pass.set_bind_group(0, &self.mirror_group, &[]);
-                if sky_visible && frame.skybox {
+                if sky_visible && frame.skybox && !own_sky {
                     pass.set_pipeline(&self.sky);
                     pass.draw(0..3, 0..1);
                 }
