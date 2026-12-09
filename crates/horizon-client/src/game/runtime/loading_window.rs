@@ -324,6 +324,7 @@ pub(super) fn start_game<'a>(
     entity_models: Option<Arc<horizon_client::mobs::EntityModelDocument>>,
 ) -> Result<Option<Game<'a>>> {
     let handoff = prepared.is_some();
+    let first_launch = settings.is_none() && !Game::options_path().exists();
     let mut settings = match settings {
         Some(settings) => settings,
         None => Settings::load(&Game::options_path()),
@@ -345,6 +346,15 @@ pub(super) fn start_game<'a>(
         )?),
     };
     let mut game = Game::new(res, pack, gui, options, settings, audio, prepared)?;
+    if first_launch
+        && game.options.distance_override.is_none()
+        && let Some(renderer) = game.renderer.as_ref()
+    {
+        horizon_client::graphics::apply_first_launch_tier(
+            renderer.hardware_tier(),
+            &mut game.settings,
+        );
+    }
     // `new DebugRenderer()` refreshes its list.
     game.refresh_debug_renderers();
     game.rest_loader = rest_loader;
