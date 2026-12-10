@@ -757,11 +757,15 @@ impl Vfs for SimVfs {
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.power.spend()?;
         let mut names = self.names.lock().unwrap();
-        if !names.current.contains_key(path) {
+        if !(names.current.contains_key(path)
+            || names.unresolved.contains(path) && names.durable.contains_key(path))
+        {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.faults.check(Op::Remove, 0)?;
-        names.current.remove(path).unwrap().unlink();
+        if let Some(file) = names.current.remove(path) {
+            file.unlink();
+        }
         names.unresolved.remove(path);
         names.pending.push(NameOp::Remove(path.to_path_buf()));
         Ok(())
@@ -1146,8 +1150,6 @@ mod tests {
         assert!(vfs.sync_dir(dir).is_err());
         assert!(vfs.sync_dir(dir).is_err());
         assert!(vfs.crash(Crash::LoseAll, &mut Rng::new(1)).exists(&path));
-        vfs.open(&path, true).unwrap();
-        vfs.sync_dir(dir).unwrap();
         vfs.remove(&path).unwrap();
         vfs.sync_dir(dir).unwrap();
         assert!(!vfs.crash(Crash::LoseAll, &mut Rng::new(1)).exists(&path));
