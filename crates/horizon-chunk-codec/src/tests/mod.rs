@@ -3,13 +3,15 @@ use horizon_assets::resource_source::ResourceRoot;
 use horizon_client_lib::{
     assets::{Assets, Properties},
     biome::Biomes,
-    chunk::{Chunk, ChunkExtras, LevelShape, Light, SavedProto},
+    block_entities::BlockEntities,
+    chunk::{BIOME_STRATEGY, Chunk, ChunkExtras, LevelShape, Light, SavedProto},
     containers::BlockEntity,
     items::ItemStack,
     save::{self, BackendChunk, BackendContext, SaveTables},
 };
 use horizon_core::{
     nbt::{Compound, Tag},
+    paletted::PalettedContainer,
     position::BlockPos,
     ticks::{SavedTick, TickPriority, TickTypeId},
 };
@@ -18,6 +20,7 @@ use horizon_world::{
     registry::{BlockRegistry, BlockStateId},
 };
 use std::{
+    collections::HashMap,
     fs,
     sync::{Arc, OnceLock},
 };
@@ -200,16 +203,21 @@ fn native_round_trip_keeps_vanilla_export() {
 #[test]
 fn repeated_saves_keep_revised_block_entity_nbt() {
     let mut chunk = chest_chunk();
-    let entities = std::mem::take(&mut chunk.block_entities);
-    chunk.set_revised_block_entities(entities, [Some(1)]);
+    let (pos, entity) = chunk.block_entities.pop().unwrap();
+    let mut store = BlockEntities::default();
+    store.insert(pos, entity);
+    let chunk = Arc::new(chunk);
+    let names = HashMap::new();
+    let original = save::chunks_with_revised_block_entities([&chunk], &store, &names)
+        .pop()
+        .unwrap();
     let writer = ChunkCodec::new(Codec::None);
-    let expected = nbt_bytes(&export(&chunk));
+    let expected = nbt_bytes(&export(&original));
     for _ in 0..3 {
-        let record = writer.encode_chunk(&chunk, None, &context()).unwrap();
+        let record = writer.encode_chunk(&original, None, &context()).unwrap();
         assert_eq!(nbt_bytes(&export(&full(&writer, &record))), expected);
     }
-    let mut entities = std::mem::take(&mut chunk.block_entities);
-    let BlockEntity::Chest(items) = &mut entities[0].1 else {
+    let BlockEntity::Chest(items) = store.get_mut(&pos).unwrap() else {
         panic!("fixture lacks a chest");
     };
     items[0] = Some(ItemStack {
@@ -218,10 +226,12 @@ fn repeated_saves_keep_revised_block_entity_nbt() {
         damage: 0,
         extra: None,
     });
-    chunk.set_revised_block_entities(entities, [Some(2)]);
-    let changed = nbt_bytes(&export(&chunk));
+    let updated = save::chunks_with_revised_block_entities([&chunk], &store, &names)
+        .pop()
+        .unwrap();
+    let changed = nbt_bytes(&export(&updated));
     assert_ne!(changed, expected);
-    let record = writer.encode_chunk(&chunk, None, &context()).unwrap();
+    let record = writer.encode_chunk(&updated, None, &context()).unwrap();
     assert_eq!(nbt_bytes(&export(&full(&writer, &record))), changed);
 }
 
@@ -450,6 +460,34 @@ fn biome_placeholder_is_not_written_with_an_unrelated_id_table() {
 }
 
 #[test]
+fn native_save_recovers_after_replacing_the_last_missing_biome() {
+    let biomes = load_biomes("savanna");
+    let ctx = BackendContext {
+        biomes: &biomes,
+        ..context()
+    };
+    let codec = ChunkCodec::new(Codec::None);
+    let plains = u32::from(biomes.id("minecraft:plains"));
+    let savanna = u32::from(biomes.id("minecraft:savanna"));
+    let missing = u32::from(biomes.saved_id("test:missing_biome"));
+    let mut chunk = empty();
+    let section = Arc::make_mut(&mut chunk.sections[0]);
+    section.biomes = PalettedContainer::new(BIOME_STRATEGY, plains);
+    section.biomes.set(0, missing);
+    section.biomes.set(1, savanna);
+    section.biomes.set(0, plains);
+
+    let record = codec.encode_chunk(&chunk, None, &ctx).unwrap();
+    let BackendChunk::Chunk(loaded) = codec.decode_chunk(&record, &ctx).unwrap() else {
+        panic!("expected a native chunk");
+    };
+    for cell in 0..BIOME_STRATEGY.entries() {
+        let expected = if cell == 1 { savanna } else { plains };
+        assert_eq!(loaded.sections[0].biomes.get(cell), expected);
+    }
+}
+
+#[test]
 fn block_hash_covers_the_prototype_registry_body() {
     let strings = [
         "minecraft:air",
@@ -575,18 +613,35 @@ fn ticks_outside_the_chunk_are_dropped() {
     assert_eq!(nbt_bytes(&export(&full(&codec, &record))), expected);
 }
 
-#[test]
-fn rest_nbt_that_is_not_a_full_chunk_rejected() {
-    let codec = ChunkCodec::new(Codec::None);
+fn record_with_rest_status(codec: &ChunkCodec, status: Tag) -> Vec<u8> {
     let record = codec.encode_chunk(&empty(), None, &context()).unwrap();
     let mut rest = read_tag(&record).unwrap();
     let old = nbt_bytes(&rest);
     let start = record.len() - 8 - old.len();
     assert_eq!(&record[start..record.len() - 8], old);
-    *rest.tag.get_mut("Status").unwrap() = Tag::String("minecraft:features".into());
+    *rest.tag.get_mut("Status").unwrap() = status;
     let new = nbt_bytes(&rest);
     let mut damaged = record[..start - 4].to_vec();
     damaged.extend((new.len() as u32).to_le_bytes());
     damaged.extend(new);
-    assert_error(&codec, &with_checksum(damaged), "not a full chunk");
+    with_checksum(damaged)
+}
+
+#[test]
+fn rest_nbt_that_is_not_a_full_chunk_rejected() {
+    let codec = ChunkCodec::new(Codec::None);
+    let record = record_with_rest_status(&codec, Tag::String("minecraft:features".into()));
+    assert_error(&codec, &record, "not a full chunk");
+}
+
+#[test]
+fn strict_decode_rejects_non_string_rest_status() {
+    let codec = ChunkCodec::new(Codec::None);
+    let record = record_with_rest_status(&codec, Tag::Int(1));
+    let error = codec
+        .decode_with_delta_strict(&record, None, &context())
+        .err()
+        .expect("strict decoding should reject a numeric Status");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("Status must be a string"));
 }

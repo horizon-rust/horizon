@@ -264,8 +264,11 @@ impl ChunkCodec {
         {
             return Err(invalid("native rest NBT disagrees with the chunk position"));
         }
-        if save::text(rest.tag.get("Status")).is_some_and(|s| s != "minecraft:full" && s != "full")
-        {
+        let status = rest.tag.get("Status");
+        if strict && status.is_some_and(|tag| !matches!(tag, Tag::String(_))) {
+            return Err(invalid("native rest NBT Status must be a string"));
+        }
+        if save::text(status).is_some_and(|s| s != "minecraft:full" && s != "full") {
             return Err(invalid("native rest NBT is not a full chunk"));
         }
         if strict {
@@ -373,6 +376,19 @@ fn put_container(
     if container.strategy() != strategy {
         return Err(invalid("unexpected section palette strategy"));
     }
+    let rebuilt;
+    let container = if strategy == BIOME_STRATEGY
+        && container
+            .palette()
+            .is_some_and(|palette| palette.iter().any(|&id| id as usize >= ids))
+    {
+        let values: [_; BIOME_STRATEGY.entries()] =
+            std::array::from_fn(|index| container.get(index));
+        rebuilt = PalettedContainer::from_values(strategy, &values);
+        &rebuilt
+    } else {
+        container
+    };
     check_ids(container, ids)?;
     let (bits, palette, words) = container.to_wire();
     out.push(bits);

@@ -670,6 +670,8 @@ jobs:
       - name: Test the Windows Wasm module cache
         run: cargo test --locked --target x86_64-pc-windows-msvc -p horizon-mod-wasm --lib module_cache
       - name: Test the Windows chunk store
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: cargo test --locked --target x86_64-pc-windows-msvc -p horizon-chunk-store --features test-support
   verify:
     needs: [verify-scope, verify-tree, verify-lint, verify-server, verify-launcher, verify-test, verify-mod-api, verify-windows-wasm-cache, native-clippy]

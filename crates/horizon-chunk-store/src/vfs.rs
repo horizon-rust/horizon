@@ -37,14 +37,21 @@ pub trait VFile: Send + Sync {
     /// Write all of `buf` at `offset`, growing the file as needed.
     fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()>;
     /// Count a write by purpose. For a coalesced sector payload write, `padding`
-    /// counts the zeros between records. Other writes pass zero.
+    /// counts the zeros between records. Other writes pass zero. Padding longer
+    /// than `buf` is `InvalidInput`, and nothing is written.
     fn write_classified(
         &self,
         buf: &[u8],
         offset: u64,
         _class: WriteClass,
-        _padding: usize,
+        padding: usize,
     ) -> io::Result<()> {
+        if padding > buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "padding longer than the write",
+            ));
+        }
         self.write_at(buf, offset)
     }
     fn len(&self) -> io::Result<u64>;
@@ -73,18 +80,7 @@ pub trait Vfs: Send + Sync {
     /// Establish each name in the directory chain before creating its descendants.
     /// An existing name may still be volatile, for example after an interrupted open.
     fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
-        static CREATE: Mutex<()> = Mutex::new(());
-        let _guard = CREATE.lock().unwrap_or_else(|err| err.into_inner());
-        let names: Vec<_> = dir
-            .ancestors()
-            .filter(|path| path.parent().is_some() && !path.as_os_str().is_empty())
-            .filter(|path| *path != Path::new("."))
-            .collect();
-        for name in names.into_iter().rev() {
-            let created = self.create_dir_all(name)?;
-            self.sync_dir_entry(name, !created.is_empty())?;
-        }
-        Ok(())
+        create_dir_chain(self, dir)
     }
     /// Make a directory's name durable, or fail if an earlier sync may have discarded
     /// the update and it cannot be safely reissued. `created` identifies a fresh name.
@@ -98,6 +94,39 @@ pub trait Vfs: Send + Sync {
     }
     /// Make the creations, renames and removals in `dir` durable.
     fn sync_dir(&self, dir: &Path) -> io::Result<()>;
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DIRECTORY_CREATE_CONTENTION: std::cell::Cell<Option<std::sync::mpsc::Sender<bool>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn lock_directory_creation() -> std::sync::MutexGuard<'static, ()> {
+    static CREATE: Mutex<()> = Mutex::new(());
+    #[cfg(test)]
+    if let Some(observer) = DIRECTORY_CREATE_CONTENTION.take() {
+        match CREATE.try_lock() {
+            Ok(guard) => return guard,
+            Err(std::sync::TryLockError::Poisoned(err)) => return err.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => observer.send(true).unwrap(),
+        }
+    }
+    CREATE.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn create_dir_chain(vfs: &(impl Vfs + ?Sized), dir: &Path) -> io::Result<()> {
+    let _guard = lock_directory_creation();
+    let names: Vec<_> = dir
+        .ancestors()
+        .filter(|path| path.parent().is_some() && !path.as_os_str().is_empty())
+        .filter(|path| *path != Path::new("."))
+        .collect();
+    for name in names.into_iter().rev() {
+        let created = vfs.create_dir_all(name)?;
+        vfs.sync_dir_entry(name, !created.is_empty())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn parent_dir(path: &Path) -> &Path {
@@ -338,13 +367,41 @@ fn pread(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 #[cfg(windows)]
-fn pwrite(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+fn pwrite(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    write_all_at(buf, offset, |buf, offset| {
+        std::os::windows::fs::FileExt::seek_write(file, buf, offset)
+    })
+}
+
+#[cfg(any(test, windows))]
+fn write_all_at(
+    mut buf: &[u8],
+    mut offset: u64,
+    mut write: impl FnMut(&[u8], u64) -> io::Result<usize>,
+) -> io::Result<()> {
     while !buf.is_empty() {
-        let n = std::os::windows::fs::FileExt::seek_write(file, buf, offset)?;
-        buf = &buf[n..];
-        offset += n as u64;
+        match write(buf, offset) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => {
+                buf = &buf[written..];
+                offset += written as u64;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
     }
     Ok(())
+}
+
+#[test]
+fn positional_write_reports_zero_progress() {
+    let mut lengths = [Ok(2), Ok(0), Ok(1)].into_iter();
+    assert_eq!(
+        write_all_at(b"abc", 5, |_, _| lengths.next().unwrap())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WriteZero
+    );
 }
 
 fn sync_file(file: &File, mode: SyncMode) -> io::Result<()> {
@@ -408,9 +465,11 @@ impl VFile for RealFile {
         class: WriteClass,
         padding: usize,
     ) -> io::Result<()> {
+        let payload = buf.len().checked_sub(padding).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "padding longer than the write")
+        })?;
         self.write_at(buf, offset)?;
-        self.counters.classified_bytes[class as usize]
-            .fetch_add((buf.len() - padding) as u64, Ordering::Relaxed);
+        self.counters.classified_bytes[class as usize].fetch_add(payload as u64, Ordering::Relaxed);
         if padding > 0 {
             self.counters.classified_bytes[WriteClass::SectorPadding as usize]
                 .fetch_add(padding as u64, Ordering::Relaxed);
@@ -537,6 +596,13 @@ impl Vfs for RealVfs {
         }
         Ok(created)
     }
+    fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
+        if self.tracks_names() && !dir.is_absolute() && !dir.as_os_str().is_empty() {
+            create_dir_chain(self, &std::path::absolute(dir)?)
+        } else {
+            create_dir_chain(self, dir)
+        }
+    }
     fn sync_dir_entry(&self, name: &Path, created: bool) -> io::Result<()> {
         if !self.tracks_names() {
             if self.mode != SyncMode::None {
@@ -578,6 +644,39 @@ impl Vfs for RealVfs {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+#[ignore = "daily"]
+fn relative_durable_mkdir_syncs_the_working_directory_name() -> io::Result<()> {
+    const CHILD: &str = "HORIZON_TEST_RELATIVE_DURABLE_MKDIR_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let cwd = std::env::current_dir()?.canonicalize()?;
+        let mut vfs = RealVfs::new(SyncMode::Full);
+        vfs.fail_dir_sync = Some(parent_dir(&cwd).to_owned());
+        assert!(vfs.create_dir_all_durable(Path::new("world")).is_err());
+        assert!(!Path::new("world").exists());
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let cwd = temp.path().join("parent/cwd");
+    std::fs::create_dir_all(&cwd)?;
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "--include-ignored",
+            "vfs::relative_durable_mkdir_syncs_the_working_directory_name",
+        ])
+        .env(CHILD, "1")
+        .current_dir(cwd)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.contains("1 passed"),
+        "{stdout}"
+    );
+    Ok(())
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -676,11 +775,16 @@ fn round_two_parent_open_failure_does_not_block_existing_directory() {
     fs::create_dir_all(&existing).unwrap();
     let vfs = RealVfs::new(SyncMode::Full);
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
+    let parent_open = File::open(&parent);
     let first = vfs.sync_dir_entry(&existing, false);
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
-    if first.is_ok() {
+    if parent_open.is_ok() {
         return;
     }
+    assert_eq!(
+        parent_open.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
     assert_eq!(first.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     vfs.create_dir_all_durable(&existing.join("world")).unwrap();
 }
@@ -722,7 +826,9 @@ mod windows_tests {
 
     #[test]
     fn access_denied_is_only_ignored_for_existing_ancestors() {
-        let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+            return;
+        };
         let parent = profile.parent().unwrap();
         let vfs = RealVfs::new(SyncMode::Full);
         if let Err(error) = vfs.sync_dir(parent) {

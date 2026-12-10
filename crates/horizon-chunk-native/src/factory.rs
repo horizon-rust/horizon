@@ -474,8 +474,13 @@ pub(crate) fn insert_closing_entry(world: &Path, root: &Path) -> usize {
 #[cfg(test)]
 pub(crate) fn wait_for_close_waiter(before: usize) {
     let dims = dimensions();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while dims.waiting_on_close.load(Ordering::Acquire) == before {
-        std::hint::spin_loop();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for a native backend close waiter"
+        );
+        std::thread::yield_now();
     }
 }
 

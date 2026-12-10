@@ -49,7 +49,7 @@ struct FileState {
 
 impl FileState {
     fn crash(&self, how: Crash, rng: &mut Rng) -> Vec<u8> {
-        let mut image = match how {
+        match how {
             Crash::LoseAll => return self.durable.clone(),
             Crash::KeepAll => {
                 let mut image = self.durable.clone();
@@ -61,8 +61,13 @@ impl FileState {
                 }
                 return image;
             }
-            Crash::Random => self.durable.clone(),
-        };
+            Crash::Random => {}
+        }
+        self.resolve_pending(|versions| rng.below(versions) == 0)
+    }
+
+    fn resolve_pending(&self, mut lands: impl FnMut(u64) -> bool) -> Vec<u8> {
+        let mut image = self.durable.clone();
         if self.pending.is_empty() {
             return image;
         }
@@ -76,7 +81,7 @@ impl FileState {
             };
             if next != len {
                 lengths_seen += 1;
-                if rng.below(lengths_seen) == 0 {
+                if lands(lengths_seen) {
                     crash_len = next;
                 }
                 len = next;
@@ -109,7 +114,7 @@ impl FileState {
                 .skip(range.start / SECTOR)
             {
                 *versions += 1;
-                if rng.below(*versions) != 0 {
+                if !lands(*versions) {
                     continue;
                 }
                 let start = sector * SECTOR;
@@ -248,22 +253,8 @@ impl VFile for SimFile {
                 return Err(fault);
             }
             // Resolved changes are no longer pending, so the next sync has nothing to retry.
-            let mut latest = state.crash(Crash::KeepAll, &mut Rng::new(0));
+            state.durable = state.resolve_pending(|_| self.faults.lands());
             state.pending.clear();
-            let old_len = state.durable.len();
-            let new_len = latest.len();
-            let resolved_len = if old_len != new_len && self.faults.lands() {
-                new_len
-            } else {
-                old_len
-            };
-            latest.resize(resolved_len, 0);
-            state.durable.resize(resolved_len, 0);
-            for (old, new) in state.durable.chunks_mut(SECTOR).zip(latest.chunks(SECTOR)) {
-                if old != new && self.faults.lands() {
-                    old.copy_from_slice(new);
-                }
-            }
             if self.faults.evicts() {
                 let old = state.current.len() as u64;
                 state.current = state.durable.clone();
@@ -738,11 +729,11 @@ impl Vfs for SimVfs {
         if let Some(file) = names.current.get(path) {
             return Ok(file.clone());
         }
-        if !create || !has_dir(&names.dirs, parent_dir(path)) {
-            return Err(io::ErrorKind::NotFound.into());
-        }
         if names.dirs.contains(path) {
             return Err(io::ErrorKind::IsADirectory.into());
+        }
+        if !create || !has_dir(&names.dirs, parent_dir(path)) {
+            return Err(io::ErrorKind::NotFound.into());
         }
         self.power.spend()?;
         self.faults.check(Op::Create, 0)?;
@@ -753,6 +744,7 @@ impl Vfs for SimVfs {
             mutations: self.mutations.clone(),
         });
         names.current.insert(path.to_path_buf(), file.clone());
+        names.unresolved.remove(path);
         names
             .pending
             .push(NameOp::Create(path.to_path_buf(), file.clone()));
@@ -765,11 +757,15 @@ impl Vfs for SimVfs {
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.power.spend()?;
         let mut names = self.names.lock().unwrap();
-        if !names.current.contains_key(path) {
+        if !(names.current.contains_key(path)
+            || names.unresolved.contains(path) && names.durable.contains_key(path))
+        {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.faults.check(Op::Remove, 0)?;
-        names.current.remove(path).unwrap().unlink();
+        if let Some(file) = names.current.remove(path) {
+            file.unlink();
+        }
         names.unresolved.remove(path);
         names.pending.push(NameOp::Remove(path.to_path_buf()));
         Ok(())
@@ -844,6 +840,7 @@ impl Vfs for SimVfs {
                 self.power.spend()?;
                 self.faults.check(Op::Create, 0)?;
                 names.pending.push(NameOp::Mkdir(name.to_owned()));
+                names.unresolved.remove(name);
             }
         }
         self.sync_names(parent_dir(name), Some(name))
@@ -880,6 +877,7 @@ impl SimVfs {
         let mut landing = true;
         // The operations in `dir` become durable; the others stay pending, in order.
         let mut rest = Vec::new();
+        let mut lost = BTreeSet::new();
         for op in names.pending.drain(..) {
             let path = match &op {
                 NameOp::Mkdir(path)
@@ -891,19 +889,31 @@ impl SimVfs {
                 landing = landing && (fault.is_none() || self.faults.lands());
                 if landing {
                     apply_name(&mut names.durable, &mut names.durable_dirs, &op);
-                } else if let NameOp::Create(path, file) | NameOp::Rename(_, path, file) = &op
-                    && names
-                        .current
-                        .get(path)
-                        .is_some_and(|current| Arc::ptr_eq(current, file))
-                {
-                    names.unresolved.insert(path.clone());
+                } else {
+                    match op {
+                        NameOp::Mkdir(path) | NameOp::Create(path, _) | NameOp::Remove(path) => {
+                            lost.insert(path);
+                        }
+                        NameOp::Rename(from, to, _) => {
+                            lost.extend([from, to]);
+                        }
+                    }
                 }
             } else {
                 rest.push(op);
             }
         }
         names.pending = rest;
+        names.unresolved.extend(lost.into_iter().filter(|path| {
+            if names.dirs.contains(path) && !names.durable_dirs.contains(path) {
+                return true;
+            }
+            match (names.current.get(path), names.durable.get(path)) {
+                (Some(current), Some(durable)) => !Arc::ptr_eq(current, durable),
+                (None, None) => false,
+                _ => true,
+            }
+        }));
         match fault {
             Some(fault) => Err(fault),
             None => Ok(()),
@@ -919,6 +929,21 @@ mod tests {
         let vfs = SimVfs::new();
         vfs.create_dir_all_durable(Path::new("/w")).unwrap();
         vfs
+    }
+
+    #[test]
+    fn padding_longer_than_a_classified_write_is_refused() {
+        use crate::vfs::WriteClass;
+
+        let vfs = with_world();
+        let file = vfs.open(Path::new("/w/file"), true).unwrap();
+        assert_eq!(
+            file.write_classified(b"ab", 0, WriteClass::SectorPayload, 3)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(file.len().unwrap(), 0);
     }
 
     #[test]
@@ -1096,6 +1121,53 @@ mod tests {
                 .unwrap(),
             [from]
         );
+    }
+
+    #[test]
+    fn lost_rename_source_is_not_forgotten_by_a_second_rename() {
+        let vfs = with_world();
+        let dir = Path::new("/w");
+        let source = dir.join("source");
+        let intermediate = dir.join("intermediate");
+        let dest = dir.join("dest");
+        vfs.open(&source, true).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        vfs.rename(&source, &intermediate).unwrap();
+        vfs.set_faults(FaultPlan {
+            ops: Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 1,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(vfs.sync_dir(dir).is_err());
+        vfs.rename(&intermediate, &dest).unwrap();
+        assert!(vfs.sync_dir(dir).is_err());
+        let after = vfs.crash(Crash::LoseAll, &mut Rng::new(1));
+        assert_eq!(after.list(dir).unwrap(), [source]);
+    }
+
+    #[test]
+    fn lost_removal_prevents_successful_directory_sync() {
+        let vfs = with_world();
+        let dir = Path::new("/w");
+        let path = dir.join("record");
+        vfs.open(&path, true).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        vfs.remove(&path).unwrap();
+        vfs.set_faults(FaultPlan {
+            ops: Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 1,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(vfs.sync_dir(dir).is_err());
+        assert!(vfs.sync_dir(dir).is_err());
+        assert!(vfs.crash(Crash::LoseAll, &mut Rng::new(1)).exists(&path));
+        vfs.remove(&path).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        assert!(!vfs.crash(Crash::LoseAll, &mut Rng::new(1)).exists(&path));
     }
 
     #[test]
@@ -1548,9 +1620,12 @@ mod tests {
 
     #[test]
     fn failed_sync_cannot_recover_an_impossible_sector_image() {
+        let mut saw_intermediate = false;
         for seed in 0..32 {
             let vfs = with_world();
-            let file = vfs.open(Path::new("/w/sector"), true).unwrap();
+            let path = Path::new("/w/sector");
+            let file = vfs.open(path, true).unwrap();
+            vfs.sync_dir(Path::new("/w")).unwrap();
             file.write_at(&[0, 0], 0).unwrap();
             file.sync().unwrap();
             file.write_at(&[1], 0).unwrap();
@@ -1570,7 +1645,42 @@ mod tests {
                 matches!(bytes, [0, 0] | [1, 0] | [1, 2]),
                 "seed {seed}: {bytes:?}"
             );
+            saw_intermediate |= bytes == [1, 0];
+            vfs.set_faults(FaultPlan::NONE);
+            file.sync().unwrap();
+            let mut retried = [0; 2];
+            let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
+            reboot
+                .open(path, false)
+                .unwrap()
+                .read_at(&mut retried, 0)
+                .unwrap();
+            assert_eq!(retried, bytes, "seed {seed}");
         }
+        assert!(saw_intermediate, "no intermediate version reached disk");
+    }
+
+    #[test]
+    fn lost_mkdir_cannot_be_synced_without_reissuing_it() {
+        let vfs = with_world();
+        let parent = Path::new("/w");
+        let child = Path::new("/w/sub");
+        vfs.create_dir_all(child).unwrap();
+        vfs.set_faults(FaultPlan {
+            ops: Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 1,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(vfs.sync_dir(parent).is_err());
+        vfs.set_faults(FaultPlan::NONE);
+        assert!(vfs.sync_dir(parent).is_err());
+        let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
+        assert!(!reboot.exists(child));
+        vfs.sync_dir_entry(child, false).unwrap();
+        let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
+        assert!(reboot.exists(child));
     }
 
     #[test]

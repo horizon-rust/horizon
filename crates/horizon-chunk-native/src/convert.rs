@@ -715,6 +715,20 @@ impl Reader<'_> {
                     if (chunk.x, chunk.z) != (pos.x, pos.z) {
                         return Err("chunk coordinates disagree with the native key".into());
                     }
+                    if source {
+                        let air = context.registry.default_state("minecraft:air");
+                        for (index, section) in chunk.sections.iter().enumerate() {
+                            let section_y = (chunk.min_y() >> 4) + index as i32;
+                            if !context.shape.has_section(section_y)
+                                && air.is_none_or(|air| !section.blocks.is_uniform(air.0))
+                            {
+                                return Err(format!(
+                                    "native section Y {section_y}: block state outside the dimension height"
+                                )
+                                .into());
+                            }
+                        }
+                    }
                     return Ok(Payload::Full(chunk));
                 }
                 read_tag(&base)?
