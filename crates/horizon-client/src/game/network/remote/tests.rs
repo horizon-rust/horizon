@@ -4348,8 +4348,12 @@ fn chat_is_narrated_with_its_chat_types_narration_decoration() {
         target: None,
     };
     let inline_tag = inline.to_tag();
-    let inline_chat = chat_type_decorate(Some(&inline_tag), Decoration::Chat, &inline_bound, &content);
-    assert_eq!(inline_chat["translate"], "commands.message.display.incoming");
+    let inline_chat =
+        chat_type_decorate(Some(&inline_tag), Decoration::Chat, &inline_bound, &content);
+    assert_eq!(
+        inline_chat["translate"],
+        "commands.message.display.incoming"
+    );
     assert_eq!(inline_chat["color"], "gray");
     assert_eq!(inline_chat["with"], json!(["Steve", "hi"]));
 }

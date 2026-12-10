@@ -1702,8 +1702,12 @@ impl crate::retained::OwnedHeap for DialogHolder {
 impl crate::retained::OwnedHeap for ChatTypeDecoration {
     fn owned_heap_bytes(&self) -> usize {
         0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.translation_key))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.parameters))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.translation_key,
+            ))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.parameters,
+            ))
             .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.style))
     }
 }
@@ -1711,7 +1715,9 @@ impl crate::retained::OwnedHeap for InlineChatType {
     fn owned_heap_bytes(&self) -> usize {
         0usize
             .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.chat))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.narration))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.narration,
+            ))
     }
 }
 impl crate::retained::OwnedHeap for ChatTypeHolder {
