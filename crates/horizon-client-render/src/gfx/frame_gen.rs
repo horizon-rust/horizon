@@ -143,7 +143,7 @@ impl FrameGen {
             return false;
         }
         let limits = device.limits();
-        if limits.max_compute_invocations_per_workgroup == 0
+        if limits.max_compute_invocations_per_workgroup < 256
             || limits.max_storage_textures_per_shader_stage < 2
         {
             return false;
