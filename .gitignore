@@ -45,5 +45,8 @@
 # Visual Studio editor state.
 .vs/
 
+# The automated review's data and output (tools/ci/ai_review.py), written by .github/workflows/ai-review.yml.
+/.ai-review/
+
 # Crowdin's export, read by tools/crowdin_import.py: the lang files are the copy that ships.
 /l10n/

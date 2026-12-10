@@ -51,6 +51,10 @@ and some are waiting for Ludovic:
   untrusted, with attachments as plain links. Text that looks aimed at an AI (talking to "the AI", asking to run
   commands, asking for passwords or keys, linking to scripts, hidden characters) is marked **suspicious**, and the
   agent coordinating the others sees the mark.
+- **The automated reviewer never runs a pull request.** `ai-review.yml` runs from main on `pull_request_target`, on a
+  disposable runner (it may hold a model key, which our own pools never take), checks out main, and hands the model
+  only the API's diff and description. The `ai-review` agent denies the shell, edits, the web and paths outside the
+  checkout, and the job's token only comments ([automated review](ai-review.md)).
 - **`verify` always runs.** Labels no longer start the checks, and the required `verify` job has no condition, so
   the only `verify` a change can have is one that ran. Main requires it, from GitHub Actions only, for everyone,
   admins included.

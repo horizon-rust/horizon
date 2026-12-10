@@ -13,6 +13,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Versioning](versioning.md): how releases are numbered from 0.2 (`v0.2.x`, `launcher@0.2.x`, Nightly tags), and how installs from before 0.2 get there.
 - [Operations](operations.md): running Horizon by hand when no agent runs and the maintainer's machines are off: merging, releases, offline runners, the mods registry, Kira, the official server, security.
 - [Security](security.md): how Horizon protects code, CI and automatic releases against untrusted input while work is performed by AI agents.
+- [Automated pull request review](ai-review.md): the DeepSeek reviewer that comments on every pull request through OpenCode, the model and key it needs, and what it may read.
 - [Scoped source reviews](security-reviews.md): JSON records in `docs/security-reviews/` capturing what a reviewer inspected at a specific commit and file hash.
 - [Build times](build-times.md): `tools/build_times.py` measures cold and incremental builds per crate and the critical path, writes a JSON report and a table, and compares two reports; the first numbers, Windows and Linux.
 - [Known issues](known-issues.md): player-facing issues listed in each game release and removed as pull requests fix them.

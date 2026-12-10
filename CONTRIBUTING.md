@@ -208,8 +208,10 @@ is verified fixed on the current head, another `@horizon-rust/horizon-team` revi
 (citing the fixing commit SHA) after approving. When registering new `#[ignore = "daily"]` tests, prefer a focused
 `tools/ci/ignored-tests/<area>.txt` file over appending to a shared `daily-horizon-client*.txt` list so concurrent
 MRs do not collide.
-A bot, CodeRabbit, also comments when a merge request opens. Treat it like any reviewer: fix what's right, say why
-when it isn't, and resolve the thread. It can't block a merge; `@coderabbitai review` asks it to look again.
+A bot, CodeRabbit, also comments when a merge request opens, and a DeepSeek model reviews through OpenCode
+([automated review](docs/ai-review.md)). Treat them like any reviewer: fix what's right, say why when it isn't, and
+resolve the thread. They can't block a merge; `@coderabbitai review` asks CodeRabbit to look again, `/review` asks the
+DeepSeek reviewer.
 
 Every merge to main is released automatically ([release flow](docs/release-flow.md)), so main always stays playable.
 How agents, checks, releases and signed updates keep this safe: [security](docs/security.md).

@@ -1,0 +1,138 @@
+name: ai review
+# An automated first review of every pull request by DeepSeek through OpenCode: one comment, edited on
+# every re-review and never repeated (`tools/ci/ai_review.py`). It is advice like any bot review
+# (CONTRIBUTING.md "Pull requests"): it approves nothing, requests nothing and blocks nothing.
+#
+# Why no pull request's code runs here, though the token can comment and `pull_request_target` runs
+# from main:
+# - `pull_request_target`, `issue_comment` and `workflow_dispatch` always run this file and this
+#   script from main, whoever opens the pull request or comments; its head is never checked out.
+# - The checkout is main. The pull request reaches the model as two files of data, `gh pr view`'s
+#   JSON and `gh pr diff`'s patch in `.ai-review/`, which the `ai-review` agent reads.
+#   `.opencode/agents/ai-review.md` denies it the shell, edits, the web and every path outside the
+#   checkout, so text hidden in a diff has nothing to run and nothing to send.
+# - The token writes comments only; it checks out no branch and pushes nothing.
+#
+# Setup: nothing, for the default `-free` model on OpenCode Zen's free tier. For a paid or steadier
+# model, add `OPENCODE_API_KEY` (OpenCode Zen, what `opencode/...` models use) or `DEEPSEEK_API_KEY`
+# (what `deepseek/...` models use) to the repository's Actions secrets; without a key and a non-free
+# model the job skips with a notice. The repository variable `AI_REVIEW_MODEL` selects the model
+# (default `opencode/deepseek-v4.1-flash-free`), `AI_REVIEW_OPENCODE_VERSION` the CLI (default
+# `2.5.1`). `/review` in a pull request comment asks again, for maintainers and agents only. The
+# rest: docs/ai-review.md.
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        required: true
+        type: number
+permissions:
+  contents: read
+jobs:
+  review:
+    # Drafts wait for `ready_for_review`. The `/review` command is understood from the first line,
+    # with the agent mark in front when an agent posts it (AGENTS.md), and only from someone who
+    # may merge. Nothing else reaches a runner, and a fork's copy of this file answers nothing: its
+    # pull requests are reviewed by the workflow in the repository they are opened on.
+    if: >-
+      github.repository == 'horizon-rust/horizon' && (
+      (github.event_name == 'pull_request_target' && github.event.pull_request.draft == false) ||
+      (github.event_name == 'workflow_dispatch') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null &&
+      (startsWith(github.event.comment.body, '/review') ||
+      startsWith(github.event.comment.body, '🤖 Agent: /review')) &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
+    # A second review request for the same pull request replaces the first: the newer diff is the one
+    # to read. On the job, not the workflow: an ordinary comment, which skips above, must not cancel
+    # the review of that pull request.
+    concurrency:
+      group: ai-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+      cancel-in-progress: true
+    # A disposable Blacksmith runner, never one of ours: this job holds a model key, and neither pool takes a
+    # job with a secret (tests/test_ci_runners.py). The runner is discarded after the review.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      # A private home for the CLI: no runner-wide OpenCode config or credentials, nothing left behind.
+      HOME: ${{ runner.temp }}/ai-home
+      XDG_CONFIG_HOME: ${{ runner.temp }}/ai-home/.config
+      XDG_DATA_HOME: ${{ runner.temp }}/ai-home/.local/share
+      XDG_CACHE_HOME: ${{ runner.temp }}/ai-home/.cache
+      XDG_STATE_HOME: ${{ runner.temp }}/ai-home/.local/state
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+      AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'opencode/deepseek-v4.1-flash-free' }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+    steps:
+      - name: Will a model answer?
+        id: key
+        run: |
+          set -eu
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+          # A paid model needs its key. A `-free` model is OpenCode Zen's free tier and runs without one,
+          # which is why the default works on a repository that has not set a secret yet.
+          if [ -n "$OPENCODE_API_KEY$DEEPSEEK_API_KEY" ] || [ "${AI_REVIEW_MODEL%-free}" != "$AI_REVIEW_MODEL" ]; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No OPENCODE_API_KEY or DEEPSEEK_API_KEY secret and $AI_REVIEW_MODEL is not a free model: skipping the review."
+            echo run=false >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.key.outputs.run == 'true'
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Collect the pull request (data only; nothing of it runs)
+        if: steps.key.outputs.run == 'true'
+        run: python3 tools/ci/ai_review.py collect
+      - name: Install OpenCode
+        if: steps.key.outputs.run == 'true'
+        env:
+          OPENCODE_VERSION: ${{ vars.AI_REVIEW_OPENCODE_VERSION || '2.5.1' }}
+        run: |
+          set -euo pipefail
+          # Download first: a failed download must fail the step, not feed an empty script to bash.
+          curl -fsSL https://opencode.ai/v2/install -o "$RUNNER_TEMP/opencode-install.sh"
+          bash "$RUNNER_TEMP/opencode-install.sh" --version "$OPENCODE_VERSION" --no-modify-path
+          "$HOME/.opencode/bin/opencode" --version
+      - name: Configure the reviewer
+        if: steps.key.outputs.run == 'true'
+        run: |
+          mkdir -p "$XDG_CONFIG_HOME/opencode"
+          cat > "$XDG_CONFIG_HOME/opencode/opencode.json" <<'JSON'
+          {
+            "$schema": "https://opencode.ai/config.json",
+            "update": "disable",
+            "tool_output": { "max_lines": 20000, "max_bytes": 262144 }
+          }
+          JSON
+      # A failed review is advice that did not arrive, not a failed pull request: the comment below says
+      # so and the job stays green, like the bot it is. `--standalone` keeps the CLI's shared service out.
+      - name: Review
+        id: review
+        if: steps.key.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          "$HOME/.opencode/bin/opencode" run --standalone --agent ai-review --model "$AI_REVIEW_MODEL" \
+            "Review pull request #$PR in $REPO. The checkout is $REPO's main branch. Read .ai-review/pr.json and .ai-review/diff.patch, follow your instructions, and answer with the review only." \
+            > .ai-review/review.md 2> .ai-review/opencode.log
+      - name: Post the review
+        if: always() && !cancelled() && steps.key.outputs.run == 'true'
+        env:
+          MODEL: ${{ vars.AI_REVIEW_MODEL || 'opencode/deepseek-v4.1-flash-free' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_STATUS: ${{ steps.review.outcome }}
+        run: python3 tools/ci/ai_review.py post
