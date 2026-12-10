@@ -143,7 +143,8 @@ restore, and on a branch another workflow builds (`launcher-*`) entries that a b
 Cargo's settings (the build folder, mold, no incremental compilation, `HORIZON_NO_AUDIO`, `HORIZON_TELEMETRY_URL=off`)
 are in the runner's `~/.cargo/config.toml`, so they reach only processes Cargo starts. The build folder is verify-test's
 sticky disk (`-verify-test-own`), mounted without saving: a session starts from what main's pushes and the merge queue
-last built, and nothing it builds reaches that disk or the next session. The settings match verify-test's (runner
+last built, and nothing it builds reaches that disk or the next session (`commit: false` is the action's request at
+the job's end; a session with sudo could ask otherwise, as a [try run](#try-runs) of unreviewed code already could). The settings match verify-test's (runner
 size, checkout path, toolchain, rustflags, no incremental compilation), so `cargo test --locked --workspace --lib --bins
 --tests` rebuilds only the workspace crates the session's tree changed and those above them (plus
 `horizon-mod-host`, which embeds the commit). The CLI copies changed files with their laptop dates, so a `cargo` wrapper
