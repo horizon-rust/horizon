@@ -232,6 +232,10 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
         tint.a = 1.0;
     }
     if (in.flags & 1u) != 0u && !front { discard; }
+    // Under `[entity] coverage = engine` the cut below needs nothing the stage returns: made
+    // before the light, a texel lost to it (a sleeve layer's, an item's clear ones) samples no
+    // lightmap and sums no coloured light, and the stage doesn't run.
+    if !horizon_entity_coverage_pack && albedo.a * tint.a < 0.1 { discard; }
     let shade = select(in.back_color.y, in.back_color.x, front);
     let light = in.light_color.xy;
     let position = in.proj.xyz;
@@ -239,9 +243,6 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
     let lightmap = textureSampleLevel(horizon_vanilla_lightmap, horizon_vanilla_lightmap_sampler,
         clamp(light / 256.0 + 0.5 / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0)), 0.0).rgb;
     let colored = horizon_vanilla_native_colored_light(position);
-    // Under `[entity] coverage = engine` the cut below needs nothing the stage returns: made
-    // first, the stage doesn't light texels only to lose them (a sleeve layer's, an item's clear ones).
-    if !horizon_entity_coverage_pack && albedo.a * tint.a < 0.1 { discard; }
     let lit = entity(EntityInput(horizon_decode_rgba(albedo), horizon_decode_rgba(tint),
         // Vanilla's texel says how much of the surface is kept, the stage's how much goes.
         vec4(horizon_decode(in.overlay_color.rgb), 1.0 - in.overlay_color.a),
