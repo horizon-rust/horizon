@@ -96,9 +96,8 @@ pub fn judge<'a>(
 ) -> (bool, Option<Excuse<&'a str>>) {
     let g = live.g;
     if !record {
-        let excused = over.is_some_and(|o| {
-            excuses(o, g.loading, firework, gliding(g), || surroundings(live))
-        });
+        let excused = over
+            .is_some_and(|o| excuses(o, g.loading, firework, gliding(g), || surroundings(live)));
         return (excused, None);
     }
     let mut seen = live.capture(firework);
