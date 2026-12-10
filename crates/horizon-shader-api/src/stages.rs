@@ -1772,7 +1772,9 @@ impl StageKind {
     /// `light_source`: the input's `inputs::light_source` fields, for a pack whose files name
     /// one of them (`names_light_source`). `full_lightmap`: the frame's `full_lightmap`, for a
     /// pack whose files name it. `jitter`: the frame's `jitter` and `previous_jitter`, for a pack
-    /// whose files name one of them (`names_jitter`).
+    /// whose files name one of them (`names_jitter`). `world`: the frame's `WORLD_FIELDS` (the
+    /// camera's block, the world's heights, skylight and ceiling), for a pack whose files name
+    /// one of them (`names_world`).
     /// `looks`: a terrain hit reads its quad's look (`RAY_LOOKS`), for a stage that
     /// reads one (`check::RAY_LOOK_FIELDS`). With `lights` (the pack's files name the light
     /// functions, `names_lights`) the light sources are there. With `step` (the pack has
