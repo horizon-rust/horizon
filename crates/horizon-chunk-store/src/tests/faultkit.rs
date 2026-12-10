@@ -788,6 +788,7 @@ fn successful_sync_after_failed_write_covers_the_observed_version() {
                 how: Crash::LoseAll,
                 ..FaultCampaign::FAULTS_ONLY
             },
+            &[key.kind],
             &mut Rng::new(0),
             &mut history,
             Some(store),
@@ -890,6 +891,7 @@ fn successful_sync_after_repair_covers_acknowledged_write() {
                 how: Crash::LoseAll,
                 ..FaultCampaign::FAULTS_ONLY
             },
+            &[key.kind],
             &mut Rng::new(0),
             &mut history,
             Some(store),
