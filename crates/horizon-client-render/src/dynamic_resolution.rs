@@ -102,11 +102,11 @@ impl DynamicResolution {
         if let Some(gpu) = gpu_ms {
             self.gpu.push(gpu);
             self.frame_times.clear();
-        } else if self.gpu.is_empty() && frame_ms.is_finite() && frame_ms > 0.0 {
+        } else if frame_ms.is_finite() && frame_ms > 0.0 {
             self.frame_times.push(frame_ms);
         }
         let has_gpu = self.gpu.len() >= MIN_TIMED;
-        let has_frame_fallback = self.gpu.is_empty() && self.frame_times.len() >= MIN_TIMED;
+        let has_frame_fallback = !has_gpu && self.frame_times.len() >= MIN_TIMED;
         let active_pace = if has_gpu { pace } else { Pace::Gentle };
         // A window lasts its time and holds enough timed frames: a slow scene (or timestamps that
         // arrive with gaps) keeps gathering past the time rather than starting over with too few,
@@ -117,8 +117,10 @@ impl DynamicResolution {
         }
         self.window_ms = 0.0;
         let timed = if has_gpu {
+            self.frame_times.clear();
             std::mem::take(&mut self.gpu)
         } else {
+            self.gpu.clear();
             std::mem::take(&mut self.frame_times)
         };
         // At or above 100% there is nothing to vary; a change still settling isn't judged yet.
