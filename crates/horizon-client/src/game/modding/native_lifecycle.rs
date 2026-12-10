@@ -67,6 +67,8 @@ pub(super) struct NativeLifecycle {
     read_scope: bool,
     /// The mods' delayed tasks (`schedule_task`): dropped whenever a world opens or closes.
     pub(super) tasks: SharedTasks,
+    /// The mods' HTTP requests (`http_get`): dropped whenever a world opens or closes.
+    http: super::native_http::HttpQueue,
     /// The section `entity_entering_section` files each entity under, for this epoch's world.
     pub(super) entity_sections: super::entity_sections::EntitySections,
     pub(super) section_observer: super::entity_sections::observer_cache::ObserverCache,
@@ -110,6 +112,7 @@ impl NativeLifecycle {
     pub(super) fn begin_open(&mut self, authority: Authority) {
         let epoch = fresh_epoch().get();
         self.tasks.clear();
+        self.http.clear();
         self.attempt = Some(OpenAttempt {
             authority,
             epoch,
@@ -138,6 +141,7 @@ impl NativeLifecycle {
         let context = attempt.server_context();
         self.attempt = None;
         self.tasks.clear();
+        self.http.clear();
         context
     }
 
@@ -156,6 +160,7 @@ impl NativeLifecycle {
         let context = attempt.server_context();
         self.attempt = None;
         self.tasks.clear();
+        self.http.clear();
         context
     }
 
@@ -168,6 +173,7 @@ impl NativeLifecycle {
         let context = attempt.server_context();
         self.attempt = None;
         self.tasks.clear();
+        self.http.clear();
         context
     }
 
@@ -308,11 +314,34 @@ impl Game<'_> {
                 |game| game.native_lifecycle.tasks.pop_due(),
                 |game, (id, owner, token)| game.native_scheduled_task(id, owner, token),
             );
+            // Requests an earlier tick found answered, in the order they finished, each to the mod that asked; a
+            // bounded batch, the rest in later ticks. Then what has arrived since is the next tick's.
+            let panic = panic.or(run_all(
+                self,
+                |game| game.native_lifecycle.http.pop_ready(),
+                |game, done| {
+                    game.native_http_response(done.owner, done.ticket, done.token, &done.outcome)
+                },
+            ));
+            self.native_lifecycle.http.take_arrived();
             self.native_lifecycle.read_scope = false;
             if let Some(payload) = panic {
                 std::panic::resume_unwind(payload);
             }
         }
+    }
+
+    /// `http_get`'s bookkeeping: the admin's table for the calling mod, then the queue.
+    pub(super) fn http_start_for(
+        &mut self,
+        owner: &'static str,
+        url: &str,
+        token: u64,
+    ) -> Result<mod_api::HttpTicket, mod_api::HttpRefusal> {
+        let rule = super::native_http::rule_for(owner);
+        self.native_lifecycle
+            .http
+            .start(owner, url, token, rule.as_ref())
     }
 
     /// `schedule_task`: a delayed call to `scheduled_task` for the mod whose hook is running.

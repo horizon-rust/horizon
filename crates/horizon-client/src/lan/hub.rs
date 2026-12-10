@@ -51,6 +51,7 @@ mod item_particles;
 mod joined;
 mod move_collision;
 mod moves;
+pub mod mutes;
 pub mod passage_cross;
 mod pending_move;
 mod raw_inbox;
@@ -262,7 +263,7 @@ pub enum HostEvent {
         sender: u128,
         text: String,
     },
-    /// A chat message the sender's chain and the chat filter let through,
+    /// A chat message the sender's chain let through from a player who isn't muted,
     /// not yet broadcast: with server mods loaded, the game tells them
     /// (`native_server_chat`, NeoForge's `ServerChatEvent`) and then
     /// broadcasts it with `Hub::broadcast_chat`.
@@ -275,17 +276,6 @@ pub enum HostEvent {
     /// INITIALIZE_CHAT) held behind a `ChatSubmitted` of the same tick: the
     /// game broadcasts it once it has relayed that message.
     ChatSessionStarted(Box<play::PlayerInfoUpdate>),
-    /// A player's text the chat filter refused (docs/chat-filter.md): relayed to nobody, for the
-    /// game to log and to carry out `action`.
-    ChatFiltered {
-        sender: u128,
-        name: String,
-        place: chat_filter::Place,
-        text: String,
-        /// The hit's number in the filter's window.
-        count: u32,
-        action: horizon_server_files::chat_guard::Action,
-    },
     /// A server log warning (ServerGamePacketListenerImpl's LOGGER.warn).
     Warn(String),
     /// A server log error (LOGGER.error).
@@ -434,10 +424,13 @@ pub struct Hub {
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
-    /// The chat filter, when `server.toml` turns it on (dedicated servers). One filter for the whole server: the
-    /// server's hub and every resident region's hold the same one, so a word list, a mute and a player's hits
-    /// are the same in every region ([`SharedChatGuard`]).
+    /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
+    /// nothing else asks it; chat is the chat-guard mod's. One for the whole server: the server's hub
+    /// and every resident region's hold the same one ([`SharedChatGuard`]).
     pub chat_filter: Option<SharedChatGuard>,
+    /// The mutes (docs/mutes.md): dedicated servers keep them. One list for the whole server,
+    /// shared with every region's hub ([`mutes::SharedMutes`]).
+    pub mutes: Option<mutes::SharedMutes>,
     /// The far ring, when `server.toml`'s `max_view_distance` turns it on (dedicated servers).
     pub far: Option<super::far::Far>,
     /// The `immediate_respawn` game rule, as the players were last told.
@@ -995,7 +988,7 @@ impl Hub {
                 });
             }
         }
-        // The chat filter is the server's: words, mutes and hits are shared, not copied.
+        // The chat filter and the mutes are the server's: words, mutes and hits are shared, not copied.
         if self.chat_filter.is_some() != from.chat_filter.is_some()
             || self
                 .chat_filter
@@ -1004,6 +997,15 @@ impl Hub {
                 .is_some_and(|(a, b)| !std::sync::Arc::ptr_eq(a, b))
         {
             self.chat_filter = from.chat_filter.clone();
+        }
+        if self.mutes.is_some() != from.mutes.is_some()
+            || self
+                .mutes
+                .as_ref()
+                .zip(from.mutes.as_ref())
+                .is_some_and(|(a, b)| !std::sync::Arc::ptr_eq(a, b))
+        {
+            self.mutes = from.mutes.clone();
         }
         // The region's players are checked on its thread, with the server's settings, flag log and kicks.
         if self.anticheat.is_some() != from.anticheat.is_some() {
@@ -1164,6 +1166,7 @@ impl Hub {
             entity_colliders: Vec::new(),
             anticheat: None,
             chat_filter: None,
+            mutes: None,
             far: None,
             singleplayer_owner: None,
             split_players: Default::default(),
@@ -1533,6 +1536,14 @@ impl Hub {
             .simulation_iter()
             .filter(|g| g.placed && g.participates_online())
     }
+    /// [`Self::online_players`] whose name is `name` in any ASCII case, in the same order, from the guests' name
+    /// index: a lookup by name (`PlayerList.getPlayerByName`) no longer visits every player.
+    pub fn online_players_named(&self, name: &str) -> impl Iterator<Item = &Guest> {
+        self.guests
+            .name_indexes(name)
+            .map(move |i| &self.guests[i])
+            .filter(|g| g.placed && g.participates_online())
+    }
     /// The number of network guests, including those still joining.
     pub fn online_count(&self) -> usize {
         self.guests
@@ -1587,6 +1598,80 @@ impl Hub {
             g.sender
                 .send(body.get_or_insert_with(|| packet.encode()).clone());
         }
+    }
+    /// [`Self::broadcast_level`] of a weather change, except to the players a mod gave a weather
+    /// of their own (`Guest::weather_override`), whose client keeps it.
+    fn broadcast_weather(&self, packet: &C) {
+        let mut body = None;
+        for g in self
+            .guests
+            .simulation_iter()
+            .filter(|g| self.watches(g) && g.weather_override.is_none())
+        {
+            g.sender
+                .send(body.get_or_insert_with(|| packet.encode()).clone());
+        }
+    }
+    /// [`Self::broadcast_level`] of a clock change (`packet`, a jump or a new `rate` of the level's
+    /// clock). A player a mod gave a time of their own (`Guest::time_override`) is sent their own
+    /// clock again when it is an offset to the level's, and nothing when it is a fixed time.
+    fn broadcast_clock(&self, world: &World, rate: f32, packet: &C) {
+        let mut body = None;
+        for g in self.guests.simulation_iter().filter(|g| self.watches(g)) {
+            match g.time_override {
+                None => g
+                    .sender
+                    .send(body.get_or_insert_with(|| packet.encode()).clone()),
+                Some((_, true)) => g
+                    .sender
+                    .send(self.time_packet_for(world, rate, g.time_override).encode()),
+                Some((_, false)) => {}
+            }
+        }
+    }
+    /// `Player#setPlayerWeather` / `resetPlayerWeather`: gives the guest at `i` the rain and
+    /// thunder levels `weather` (rain above 0 is raining), or with None the level's own
+    /// (`level`: raining, rain level, thunder level) again, and sends them at once. The level's
+    /// weather changes no longer reach the guest while it has one.
+    pub fn set_guest_weather(
+        &mut self,
+        i: usize,
+        weather: Option<(f32, f32)>,
+        level: (bool, f32, f32),
+    ) {
+        self.guests.update(i, |g| g.weather_override = weather);
+        let (raining, rain, thunder) = match weather {
+            Some((rain, thunder)) => (rain > 0.0, rain, thunder),
+            None => level,
+        };
+        let g = &self.guests[i];
+        for (event, param) in [
+            (
+                if raining {
+                    game_event::START_RAINING
+                } else {
+                    game_event::STOP_RAINING
+                },
+                0.0,
+            ),
+            (game_event::RAIN_LEVEL, rain),
+            (game_event::THUNDER_LEVEL, thunder),
+        ] {
+            g.send(&C::GameEvent(play::GameEvent { event, param }));
+        }
+    }
+    /// `Player#setPlayerTime` / `resetPlayerTime`: gives the guest at `i` the day time `time`
+    /// (ticks and whether they are an offset to the level's clock), or with None the level's own,
+    /// and sends its clocks at once.
+    pub fn set_guest_time(
+        &mut self,
+        i: usize,
+        time: Option<(i64, bool)>,
+        world: &World,
+        rate: f32,
+    ) {
+        self.guests.update(i, |g| g.time_override = time);
+        self.guests[i].send(&self.time_packet_for(world, rate, time));
     }
     /// `DedicatedServer.sendLowDiskSpaceWarning`: the players with
     /// `PermissionLevel.ADMINS` (3) or more get `ClientboundLowDiskSpaceWarningPacket`.
@@ -1676,7 +1761,7 @@ impl Hub {
         self.broadcast(&C::DisguisedChat(play::DisguisedChat {
             message: literal(text),
             chat_type: play::ChatTypeBound {
-                chat_type: self.chat_type,
+                chat_type: play::ChatTypeHolder::Registry(self.chat_type),
                 name: literal(sender),
                 target: None,
             },
@@ -1747,7 +1832,7 @@ impl Hub {
         self.broadcast(&C::DisguisedChat(play::DisguisedChat {
             message: literal(text),
             chat_type: play::ChatTypeBound {
-                chat_type,
+                chat_type: play::ChatTypeHolder::Registry(chat_type),
                 name: literal(source),
                 target: None,
             },
@@ -1871,6 +1956,18 @@ impl Hub {
         });
     }
 
+    /// [`Hub::sees`] for the viewer `viewer`: a player hidden by a permission node is seen by the
+    /// viewers the game found it grants (`Tracker::sees_hidden`).
+    pub fn sees_from(&self, viewer: &Guest, uuid: u128) -> bool {
+        self.sees(viewer.permission, uuid)
+            || (viewer.tracker.sees_hidden(uuid) && !self.is_refreshing(uuid))
+    }
+
+    /// Whether the player `uuid` is being sent again (`refresh_player`), out of everyone's sight.
+    pub fn is_refreshing(&self, uuid: u128) -> bool {
+        self.refreshing.iter().any(|r| r.0 == uuid)
+    }
+
     /// Whether a player of `permission` sees the player `uuid`: not one a
     /// native mod hid from players below a higher level.
     pub fn sees(&self, permission: u8, uuid: u128) -> bool {
@@ -1901,6 +1998,21 @@ impl Hub {
             g.moved |= changed;
             changed
         }))
+    }
+    /// Runs `f` on the entity tracker of the placed player `viewer`; `None` when there is none.
+    /// A native mod keeps per-client entity state there (data it watches, fake entities).
+    pub fn with_viewer_tracker<R>(
+        &mut self,
+        viewer: u128,
+        f: impl FnOnce(&mut super::entity::Tracker) -> R,
+    ) -> Option<R> {
+        let index = (0..self.guests.len())
+            .find(|&i| self.guests[i].uuid == viewer && self.guests[i].placed)?;
+        Some(self.guests.update(index, |g| f(&mut g.tracker)))
+    }
+    /// An entity type's registry id by name, for a fake entity.
+    pub fn entity_type_id(&mut self, kind: &str) -> Option<i32> {
+        entity_type(&mut self.entity_types, &self.sync, kind)
     }
     /// Whether `Player.hideEntity` hid the entity `entity` from the placed player `viewer`.
     pub fn entity_hidden_from(&self, viewer: u128, entity: u128) -> Option<bool> {
@@ -1942,7 +2054,7 @@ impl Hub {
                 if i == j {
                     continue;
                 }
-                let hide = !self.sees(viewer.permission, other.uuid);
+                let hide = !self.sees_from(viewer, other.uuid);
                 if hide == viewer.tab_hidden.contains(&other.uuid) {
                     continue;
                 }
@@ -2120,6 +2232,13 @@ impl Hub {
 
     /// PlayerList.placeNewPlayer for a guest whose saved state is loaded.
     pub fn place_new_player(&mut self, conn: u32, ctx: &mut TickCtx) {
+        self.place_new_player_with(conn, ctx, true);
+    }
+
+    /// [`Self::place_new_player`], with the command tree left out when `send_tree` is false: the
+    /// game then asks the permission nodes with the player placed and sends the tree itself
+    /// (`send_commands`).
+    pub fn place_new_player_with(&mut self, conn: u32, ctx: &mut TickCtx, send_tree: bool) {
         let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
             return;
         };
@@ -2175,8 +2294,14 @@ impl Hub {
             super::recipes::send_content(g);
             super::recipes::advertise_viewer_channels(g);
         }
-        // PlayerList.sendPlayerPermissionLevel, then the recipe book.
-        self.send_permission_level(i);
+        // PlayerList.sendPlayerPermissionLevel, then the recipe book. A deferred tree follows once
+        // the player is placed: the game asks the permission nodes with the player there and
+        // sends it, so the first tree never rests on a lookup that missed.
+        if send_tree {
+            self.send_permission_level(i);
+        } else {
+            self.send_level_event(i);
+        }
         self.send_initial_recipe_book(i);
         // PlayerList.placeNewPlayer broadcasts the join line before
         // players.add: the others read it, the newcomer doesn't (nor those
@@ -2193,7 +2318,7 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.conn != conn && g.participates_online())
             {
-                if self.sees(g.permission, uuid) {
+                if self.sees_from(g, uuid) {
                     g.sender.send(joined.clone());
                 }
             }
@@ -2221,7 +2346,7 @@ impl Hub {
             .iter()
             .filter(|o| o.conn != conn && o.placed && o.participates_online())
         {
-            if !self.sees(permission, o.uuid) {
+            if !self.sees_from(&self.guests[i], o.uuid) {
                 hidden.push(o.uuid);
                 continue;
             }
@@ -2254,7 +2379,7 @@ impl Hub {
             // adds a player only with its list entry).
             self.guests.update_all(|g| {
                 if (g.placed || g.held) && g.participates_online() {
-                    if level.is_some_and(|l| g.permission < l) {
+                    if level.is_some_and(|l| g.permission < l && !g.tracker.sees_hidden(uuid)) {
                         g.tab_hidden.insert(uuid);
                     } else {
                         g.sender.send(newcomer.clone());
@@ -2339,7 +2464,6 @@ impl Hub {
         // The login sent the book of this server's file; the import may have brought another
         // (`ServerRecipeBook.sendInitialRecipeBook` replaces what the client has).
         self.send_initial_recipe_book(i);
-        let permission = self.guests[i].permission;
         let entries: Vec<_> = self
             .guests
             .iter()
@@ -2347,7 +2471,7 @@ impl Hub {
                 o.conn != conn
                     && o.placed
                     && o.participates_online()
-                    && self.sees(permission, o.uuid)
+                    && self.sees_from(&self.guests[i], o.uuid)
             })
             .map(|o| {
                 self.player_info(
@@ -2385,7 +2509,7 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.participates_online() && g.conn != conn)
             {
-                if self.sees(g.permission, uuid) {
+                if self.sees_from(g, uuid) {
                     g.sender.send(joined.clone());
                 }
             }
@@ -2408,7 +2532,7 @@ impl Hub {
         let level = self.hidden.get(&uuid).copied();
         self.guests.update_all(|g| {
             if g.participates_online() && (g.placed || g.held) {
-                if level.is_some_and(|l| g.permission < l) {
+                if level.is_some_and(|l| g.permission < l && !g.tracker.sees_hidden(uuid)) {
                     g.tab_hidden.insert(uuid);
                 } else {
                     g.sender.send(newcomer.clone());
@@ -2583,20 +2707,28 @@ impl Hub {
     /// PlayerList.sendPlayerPermissionLevel: the op level as an entity event
     /// (24 + level), then the commands that level may use.
     fn send_permission_level(&self, i: usize) {
+        self.send_level_event(i);
+        self.send_commands(i);
+    }
+
+    /// The operator level entity event alone (`EntityEvent` 24 to 28), without the command tree.
+    fn send_level_event(&self, i: usize) {
         let g = &self.guests[i];
         g.send(&C::EntityEvent(play::EntityEvent {
             id: g.entity_id,
             event: 24 + g.permission.min(4) as i8,
         }));
-        self.send_commands(i);
     }
 
     /// The permissions changed: tell everyone their level and commands again.
     pub fn resend_commands(&mut self) {
         self.refresh_permissions();
+        // Players of one level with the same commands left out share one built tree.
+        let mut shared = selector_sync::SharedTrees::default();
         for i in 0..self.guests.len() {
             if self.guests[i].placed {
-                self.send_permission_level(i);
+                self.send_level_event(i);
+                self.send_commands_shared(i, &mut shared);
             }
         }
     }
@@ -2821,21 +2953,33 @@ impl Hub {
             );
         }
         g.send(&C::InitializeBorder(super::border::initialize(ctx.border)));
-        g.send(&self.time_packet(ctx.world, ctx.clock_rate));
+        // A mod's time and weather for the player (`Player#setPlayerTime`, `setPlayerWeather`)
+        // are theirs here too, as the level's updates leave them out.
+        g.send(&self.time_packet_for(ctx.world, ctx.clock_rate, g.time_override));
         g.send(&self.default_spawn(ctx.spawn_dimension, spawn, ctx.spawn_angle));
         let w = &ctx.world.weather;
-        if w.raining {
+        let weather = match g.weather_override {
+            Some((rain, thunder)) => Some((rain > 0.0, rain, thunder)),
+            None => w
+                .raining
+                .then_some((true, w.rain_level.1, w.thunder_level.1)),
+        };
+        if let Some((raining, rain, thunder)) = weather {
             g.send(&C::GameEvent(play::GameEvent {
-                event: game_event::START_RAINING,
+                event: if raining {
+                    game_event::START_RAINING
+                } else {
+                    game_event::STOP_RAINING
+                },
                 param: 0.0,
             }));
             g.send(&C::GameEvent(play::GameEvent {
                 event: game_event::RAIN_LEVEL,
-                param: w.rain_level.1,
+                param: rain,
             }));
             g.send(&C::GameEvent(play::GameEvent {
                 event: game_event::THUNDER_LEVEL,
-                param: w.thunder_level.1,
+                param: thunder,
             }));
         }
         if load_start {
@@ -2855,6 +2999,17 @@ impl Hub {
     /// overworld clock (the day time); the End's clock runs with the game
     /// time. Clocks do not advance without the advance_time rule.
     pub(in crate::lan) fn time_packet(&self, world: &World, rate: f32) -> C {
+        self.time_packet_for(world, rate, None)
+    }
+    /// [`Self::time_packet`] for a player a mod gave a time of their own (`Guest::time_override`):
+    /// the clock their level follows reads `ticks` more than the level's (`relative`) or stands
+    /// at `ticks` with no rate.
+    pub(in crate::lan) fn time_packet_for(
+        &self,
+        world: &World,
+        rate: f32,
+        time: Option<(i64, bool)>,
+    ) -> C {
         let overworld = self
             .sync
             .id("minecraft:world_clock", "minecraft:overworld")
@@ -2863,38 +3018,50 @@ impl Hub {
             .level_clock
             .as_ref()
             .and_then(|(name, rate)| Some((self.sync.id("minecraft:world_clock", name)?, *rate)));
+        let mut clocks: Vec<_> = self
+            .clock_ids
+            .iter()
+            .map(|&id| {
+                if id == overworld {
+                    play::ClockState {
+                        clock: id,
+                        total_ticks: self.overworld_day.unwrap_or(world.day_time),
+                        partial_tick: 0.0,
+                        rate,
+                    }
+                } else if let Some((_, level_rate)) = level_clock.filter(|(clock, _)| *clock == id)
+                {
+                    play::ClockState {
+                        clock: id,
+                        total_ticks: world.day_time,
+                        partial_tick: 0.0,
+                        rate: level_rate,
+                    }
+                } else {
+                    play::ClockState {
+                        clock: id,
+                        total_ticks: world.end_clock,
+                        partial_tick: 0.0,
+                        rate: if rate > 0.0 { 1.0 } else { 0.0 },
+                    }
+                }
+            })
+            .collect();
+        // `Player#setPlayerTime`: the clock this player's level follows is the mod's.
+        if let Some((ticks, relative)) = time {
+            let visible = level_clock.map_or(overworld, |(clock, _)| clock);
+            if let Some(clock) = clocks.iter_mut().find(|c| c.clock == visible) {
+                if relative {
+                    clock.total_ticks = clock.total_ticks.wrapping_add(ticks);
+                } else {
+                    clock.total_ticks = ticks;
+                    clock.rate = 0.0;
+                }
+            }
+        }
         C::SetTime(play::SetTime {
             game_time: world.game_time,
-            clocks: self
-                .clock_ids
-                .iter()
-                .map(|&id| {
-                    if id == overworld {
-                        play::ClockState {
-                            clock: id,
-                            total_ticks: self.overworld_day.unwrap_or(world.day_time),
-                            partial_tick: 0.0,
-                            rate,
-                        }
-                    } else if let Some((_, level_rate)) =
-                        level_clock.filter(|(clock, _)| *clock == id)
-                    {
-                        play::ClockState {
-                            clock: id,
-                            total_ticks: world.day_time,
-                            partial_tick: 0.0,
-                            rate: level_rate,
-                        }
-                    } else {
-                        play::ClockState {
-                            clock: id,
-                            total_ticks: world.end_clock,
-                            partial_tick: 0.0,
-                            rate: if rate > 0.0 { 1.0 } else { 0.0 },
-                        }
-                    }
-                })
-                .collect(),
+            clocks,
         })
     }
 
@@ -3025,11 +3192,13 @@ impl Hub {
             }
             NetEvent::Joined(j) => {
                 credits.push(credit);
-                while let Some(i) = self
-                    .guests
-                    .iter()
-                    .position(|g| g.uuid == j.uuid && !g.participates_online())
-                {
+                // The uuid index says at once that no row of this uuid exists (the usual join): the scan
+                // over every guest ran once per join.
+                while let Some(i) = self.guests.uuid_index(j.uuid).and_then(|_| {
+                    self.guests
+                        .iter()
+                        .position(|g| g.uuid == j.uuid && !g.participates_online())
+                }) {
                     let guest = self.guests.remove(i);
                     events.push(self.leave_event(guest));
                 }
@@ -3236,7 +3405,8 @@ impl Hub {
     pub fn end_tick(&mut self) {
         self.publish_places();
         // Players placed since the roster last saw them, and every 601 ticks all, with their current entries.
-        if self.ticks.is_multiple_of(601)
+        let every_601 = self.ticks.is_multiple_of(601);
+        if every_601
             || self
                 .guests
                 .iter()
@@ -3244,15 +3414,19 @@ impl Hub {
         {
             self.publish_roster();
         }
+        // PlayerList.tick: UPDATE_LATENCY once `++sendAllPlayerInfoIn > 600`,
+        // so on the 601st tick, then every 601. On every other tick the list of latencies is not
+        // gathered (a read of every guest's row, for a list that would be dropped unread).
+        if !every_601 {
+            return;
+        }
         let latencies: Vec<_> = self
             .guests
             .iter()
             .filter(|g| g.participates_online())
             .map(|g| (g.uuid, g.latency.load(Ordering::Relaxed)))
             .collect();
-        // PlayerList.tick: UPDATE_LATENCY once `++sendAllPlayerInfoIn > 600`,
-        // so on the 601st tick, then every 601.
-        if self.ticks.is_multiple_of(601) && !latencies.is_empty() {
+        if !latencies.is_empty() {
             let entries = latencies
                 .iter()
                 .map(|(uuid, latency)| play::PlayerInfo {
@@ -3389,8 +3563,17 @@ impl Hub {
             overlay: false,
         })
         .encode();
+        // Those who see the player as it leaves are told, as the hide or the node grant stands now,
+        // not as the last list sync left it; each viewer's record of it hidden goes either way.
+        let told: Vec<u32> = self
+            .guests
+            .iter()
+            .filter(|o| o.placed && self.sees_from(o, g.uuid))
+            .map(|o| o.conn)
+            .collect();
         self.guests.update_all(|o| {
-            if o.placed && !o.tab_hidden.remove(&g.uuid) && !g.quiet_leave {
+            o.tab_hidden.remove(&g.uuid);
+            if told.contains(&o.conn) && !g.quiet_leave {
                 o.sender.send(left.clone());
             }
         });
@@ -3542,15 +3725,19 @@ impl Hub {
                 .sync
                 .id("minecraft:world_clock", "minecraft:overworld")
                 .unwrap_or(0);
-            self.broadcast_level(&C::SetTime(play::SetTime {
-                game_time: world.game_time,
-                clocks: vec![play::ClockState {
-                    clock: overworld,
-                    total_ticks: day,
-                    partial_tick: 0.0,
-                    rate,
-                }],
-            }));
+            self.broadcast_clock(
+                world,
+                rate,
+                &C::SetTime(play::SetTime {
+                    game_time: world.game_time,
+                    clocks: vec![play::ClockState {
+                        clock: overworld,
+                        total_ticks: day,
+                        partial_tick: 0.0,
+                        rate,
+                    }],
+                }),
+            );
         }
         self.last_clock = day;
         self.last_rate = rate;
@@ -3565,15 +3752,19 @@ impl Hub {
                     && ((total - last_total).abs() > step || level_rate != last_rate)
                     && let Some(clock) = self.sync.id("minecraft:world_clock", &name)
                 {
-                    self.broadcast_level(&C::SetTime(play::SetTime {
-                        game_time: world.game_time,
-                        clocks: vec![play::ClockState {
-                            clock,
-                            total_ticks: total,
-                            partial_tick: 0.0,
-                            rate: level_rate,
-                        }],
-                    }));
+                    self.broadcast_clock(
+                        world,
+                        rate,
+                        &C::SetTime(play::SetTime {
+                            game_time: world.game_time,
+                            clocks: vec![play::ClockState {
+                                clock,
+                                total_ticks: total,
+                                partial_tick: 0.0,
+                                rate: level_rate,
+                            }],
+                        }),
+                    );
                 }
                 self.last_level_clock = (total, level_rate);
             }
@@ -3583,7 +3774,7 @@ impl Hub {
         let w = &world.weather;
         let (raining, rain, thunder) = self.weather;
         if w.raining != raining {
-            self.broadcast_level(&C::GameEvent(play::GameEvent {
+            self.broadcast_weather(&C::GameEvent(play::GameEvent {
                 event: if w.raining {
                     game_event::START_RAINING
                 } else {
@@ -3593,13 +3784,13 @@ impl Hub {
             }));
         }
         if (w.rain_level.1 - rain).abs() > f32::EPSILON {
-            self.broadcast_level(&C::GameEvent(play::GameEvent {
+            self.broadcast_weather(&C::GameEvent(play::GameEvent {
                 event: game_event::RAIN_LEVEL,
                 param: w.rain_level.1,
             }));
         }
         if (w.thunder_level.1 - thunder).abs() > f32::EPSILON {
-            self.broadcast_level(&C::GameEvent(play::GameEvent {
+            self.broadcast_weather(&C::GameEvent(play::GameEvent {
                 event: game_event::THUNDER_LEVEL,
                 param: w.thunder_level.1,
             }));
@@ -5073,7 +5264,7 @@ impl Hub {
     /// speed modifier the attributes then sync to the client (which takes the modifiers as sent:
     /// one without it would slow a sprinting client to a walk).
     fn set_sprinting(&mut self, i: usize, sprinting: bool) {
-        self.guests.update(i, |g| {
+        self.guests.update_nameless(i, |g| {
             g.sprinting = sprinting;
             g.client_sprinting = sprinting;
             if let Some(m) = g.motion.as_mut() {
@@ -5617,6 +5808,7 @@ impl Hub {
         events: &mut Vec<HostEvent>,
     ) {
         let (frozen, (check, elytra_check)) = (self.ticking.1, self.movement_checks);
+        let loop_context = &self.loop_context;
         let to = [
             to[0].clamp(-3.0E7, 3.0E7),
             to[1].clamp(-2.0E7, 2.0E7),
@@ -5658,7 +5850,17 @@ impl Hub {
                         let v = m.velocity;
                         v.x * v.x + v.y * v.y + v.z * v.z
                     });
-                    if moved - expected > limit * f64::from(packets) {
+                    // `player_move_check` is not asked for a spectator, whom the collision
+                    // checks never refuse either.
+                    if moved - expected > limit * f64::from(packets)
+                        && (g.spectator()
+                            || !crate::move_gate::move_check_allowed(
+                                loop_context,
+                                g.uuid,
+                                &g.name,
+                                mod_api::MoveFail::TooQuickly,
+                            ))
+                    {
                         events.push(HostEvent::Warn(format!(
                             "{} moved too quickly! {},{},{}",
                             g.name,
@@ -5883,12 +6085,20 @@ impl Hub {
         self.refreshing.push((uuid, self.ticks));
     }
 
+    /// The level `tracker_hidden` gives a player being sent again (`refresh_player`): out of every
+    /// viewer's world, a viewer a permission node grants included.
+    pub const REFRESH_HIDDEN: u8 = u8::MAX;
+
+    /// The level a player hidden by a permission node is hidden at (the game's `player_hide_node`):
+    /// no operator level reaches it, and each viewer the node grants sees the player anyway.
+    pub const NODE_HIDDEN: u8 = u8::MAX - 1;
+
     /// The permission level the entity tracker hides a player from: everyone's while the player is
     /// being sent again (`refresh_player`, so watching clients get the removal and the respawn around the
     /// profile update), else the level a mod hid them at.
     pub fn tracker_hidden(&self, uuid: u128) -> Option<u8> {
         if self.refreshing.iter().any(|r| r.0 == uuid) {
-            return Some(u8::MAX);
+            return Some(Self::REFRESH_HIDDEN);
         }
         self.hidden.get(&uuid).copied()
     }
@@ -6216,7 +6426,7 @@ impl Hub {
                 g.participates_online()
                     && (g.placed || g.held)
                     && (g.uuid == uuid
-                        || (self.sees(g.permission, uuid) && !g.tab_hidden.contains(&uuid)))
+                        || (self.sees_from(g, uuid) && !g.tab_hidden.contains(&uuid)))
             }),
         );
     }
@@ -6277,11 +6487,31 @@ impl Hub {
     /// `rotation` is the facing a mod's `player_respawn_position` chose; none
     /// is the level's respawn direction.
     pub fn respawn(&mut self, i: usize, at: [f64; 3], rotation: Option<[f32; 2]>, ctx: &TickCtx) {
+        self.respawn_with(i, at, rotation, ctx, true);
+    }
+
+    /// [`Self::respawn`], with the command tree left out when `send_tree` is false: the game
+    /// then asks the permission nodes with the player in the respawn level and sends the tree
+    /// itself (`send_commands`).
+    pub fn respawn_with(
+        &mut self,
+        i: usize,
+        at: [f64; 3],
+        rotation: Option<[f32; 2]>,
+        ctx: &TickCtx,
+        send_tree: bool,
+    ) {
         let info = self.spawn_info(i, 0, ctx.sea_level);
         self.close_container_for(i);
         let id = self.guests.update(i, |g| {
             // The old player leaves its level with its chunks (ChunkMap.removeEntity).
             super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
+            // A mod's weather and time for the player were the old level's (as `change_level`);
+            // a respawn in the same level keeps them.
+            if g.dimension != self.config.dimension {
+                g.weather_override = None;
+                g.time_override = None;
+            }
             // PlayerList.respawn: into the level in place (the respawn level).
             g.dimension = self.config.dimension.clone();
             // A new player: a mod's collision exclusions were the dead one's (arismoko/horizon#3717),
@@ -6375,7 +6605,11 @@ impl Hub {
             g.send(&C::PostEffects(play::PostEffects { effects: list }));
         });
         self.send_level_info(i, ctx, true);
-        self.send_permission_level(i);
+        if send_tree {
+            self.send_permission_level(i);
+        } else {
+            self.send_level_event(i);
+        }
         // ServerLevel.addRespawnedPlayer: the chunk tracking starts again at the player; a mod's
         // view centre ends with the player it was set for.
         self.guests.update(i, |g| {
@@ -6450,6 +6684,23 @@ impl Hub {
         portal_cooldown: i32,
         ctx: &TickCtx,
     ) {
+        self.change_level_with(i, at, yaw, pitch, portal, portal_cooldown, ctx, true);
+    }
+
+    /// [`Self::change_level`], with the command tree left out when `send_tree` is false: the
+    /// game then asks the permission nodes with the player in the new level and sends the tree
+    /// itself (`send_commands`).
+    pub fn change_level_with(
+        &mut self,
+        i: usize,
+        at: [f64; 3],
+        yaw: f32,
+        pitch: Option<f32>,
+        portal: bool,
+        portal_cooldown: i32,
+        ctx: &TickCtx,
+        send_tree: bool,
+    ) {
         let info = self.spawn_info(i, portal_cooldown, ctx.sea_level);
         self.close_container_for(i);
         self.before_travel(i);
@@ -6461,6 +6712,9 @@ impl Hub {
             g.level_entered = self.ticks;
             // A mod's collision exclusions were the old level's (arismoko/horizon#3717).
             g.collision_exclusions.clear();
+            // A mod's weather and time for the player were the old level's.
+            g.weather_override = None;
+            g.time_override = None;
             // So were the blocks told under its ground claims, and their repair.
             g.claim_blocks = ghost_blocks::ClaimBlocks::entered(&g.dimension);
             // The load timer is not restarted: vanilla resets the client's loaded state on death and
@@ -6485,7 +6739,11 @@ impl Hub {
             difficulty: ctx.difficulty,
             locked: ctx.difficulty_locked,
         }));
-        self.send_permission_level(i);
+        if send_tree {
+            self.send_permission_level(i);
+        } else {
+            self.send_level_event(i);
+        }
         if portal {
             // A teleport still pending from the old level is void: its late
             // acceptance must not move the player back there.

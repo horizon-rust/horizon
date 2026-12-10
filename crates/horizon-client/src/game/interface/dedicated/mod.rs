@@ -38,6 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(in crate::game) mod ban_screen;
 mod biome_regions;
 mod missing_mods;
 mod safe_mode;
@@ -417,15 +418,76 @@ fn load_anticheat() -> horizon_anticheat::Config {
     }
 }
 
-/// `server.toml`'s `[chat_filter]` (docs/chat-filter.md), through the filter the executable installed
-/// (`horizon_server_files::chat_guard`): none without one.
+/// `server.toml`'s `[chat_filter]`, through the word list the executable installed
+/// (`horizon_server_files::chat_guard`): none without one. Only `text_allowed` asks it.
 fn load_chat_filter() -> Option<Box<dyn horizon_server_files::chat_guard::ChatGuard>> {
     let text = std::fs::read_to_string("server.toml").unwrap_or_default();
     let loaded = horizon_server_files::chat_guard::load(&text, std::path::Path::new("."));
-    for (level, line) in &loaded.log {
+    // Its "Chat filter on" line would say chat is filtered: only problems are told
+    // (`chat_filter_warning` says what the list still does).
+    for (level, line) in loaded.log.iter().filter(|(level, _)| *level != "INFO") {
         log(level, line);
     }
     loaded.guard
+}
+
+/// A server without the chat_guard mod is told at each start that nothing filters its chat.
+fn warn_removed_filter() {
+    let text = std::fs::read_to_string("server.toml").unwrap_or_default();
+    if let Some(warning) = chat_filter_warning(&text, running) {
+        log("WARN", &warning);
+    }
+}
+
+/// Whether the mod `id` is one the server runs: installed and switched on (a mod that did not start is
+/// in the package list, not among the installed ones).
+fn running(id: &str) -> bool {
+    mod_api::__private::mod_index(id).is_some_and(mod_api::__private::mod_index_on)
+}
+
+/// What a server is told at each start about filtering, from its `server.toml` and the mods
+/// `installed`: nothing once the chat_guard mod is, or once `[chat_filter] enabled = false` says no
+/// filter is wanted.
+fn chat_filter_warning(server_toml: &str, installed: impl Fn(&str) -> bool) -> Option<String> {
+    let off = toml::from_str::<toml::Table>(server_toml).is_ok_and(|t| {
+        t.get("chat_filter")
+            .and_then(|section| section.get("enabled"))
+            .and_then(toml::Value::as_bool)
+            == Some(false)
+    });
+    if off || installed("chat_guard") {
+        return None;
+    }
+    Some(
+        "Chat, message commands, signs, books and anvil names are not filtered: Horizon's own filter \
+         moved to the chat_guard server mod from horizon-mods; install it to filter them \
+         (docs/mutes.md#filtering-chat). Horizon's word list ([chat_filter]) still answers mods \
+         that ask text_allowed, and nothing else; `enabled = false` under [chat_filter] in \
+         server.toml silences this and turns that list off too."
+            .to_owned(),
+    )
+}
+
+/// The server folder's mutes (docs/mutes.md). An unreadable file is logged, moved aside to
+/// `<file>.broken` so the next mute doesn't write over it, and read as empty.
+fn load_mutes() -> horizon_server_files::mutes::MuteList {
+    let mut mutes =
+        horizon_server_files::mutes::MuteList::new(horizon_server_files::mutes::MUTES_FILE);
+    if let Err(e) = mutes.load() {
+        let aside = mutes.file.with_extension("json.broken");
+        let kept = match std::fs::rename(&mutes.file, &aside) {
+            Ok(()) => format!("; kept as {}", aside.display()),
+            Err(_) => String::new(),
+        };
+        log(
+            "WARN",
+            &format!(
+                "Couldn't load {}: {e}{kept}; running with no mutes",
+                mutes.file.display()
+            ),
+        );
+    }
+    mutes
 }
 
 /// `server.toml`'s `[combat]` (docs/pvp.md): `legacy = true` resolves melee hits by 1.8.9's rules. Off without
@@ -465,6 +527,46 @@ fn load_combat() -> bool {
                 &format!("server.toml: {e}; fights keep 26.3's rules"),
             );
             false
+        }
+    }
+}
+
+/// `server.toml`'s `[mod_http]` (docs/modding/src/how-to/world/http-requests.md): the hosts each mod may reach with
+/// `http_get`. None without the file or the section, and (with an error logged) when it is wrong: then no mod
+/// reaches anything.
+fn load_mod_http() -> horizon_server_files::mod_http::ModHttp {
+    use horizon_server_files::mod_http::ModHttp;
+    let Ok(text) = std::fs::read_to_string("server.toml") else {
+        return ModHttp::default();
+    };
+    let section = toml::from_str::<toml::Table>(&text)
+        .map_err(|e| e.to_string())
+        .and_then(|mut t| match t.remove("mod_http") {
+            Some(section) => section
+                .try_into::<ModHttp>()
+                .map_err(|e| format!("[mod_http]: {e}"))
+                .and_then(|rules| rules.check().map(|()| rules)),
+            None => Ok(ModHttp::default()),
+        });
+    match section {
+        Ok(rules) => {
+            for (id, rule) in &rules.0 {
+                log(
+                    "INFO",
+                    &format!(
+                        "mod {id} may reach {} host(s) with http_get (server.toml [mod_http.{id}])",
+                        rule.hosts.len()
+                    ),
+                );
+            }
+            rules
+        }
+        Err(e) => {
+            log(
+                "ERROR",
+                &format!("server.toml: {e}; no mod reaches the network"),
+            );
+            ModHttp::default()
         }
     }
 }
@@ -922,21 +1024,34 @@ impl Lists {
             .any(|p| id.starts_with(p.as_str()))
     }
     /// PlayerList.canPlayerLogin before the player count.
-    fn can_login(&mut self, address: std::net::SocketAddr, user: &NameAndId) -> Option<Tag> {
+    #[cfg(test)]
+    pub(crate) fn can_login(
+        &mut self,
+        address: std::net::SocketAddr,
+        user: &NameAndId,
+    ) -> Option<Tag> {
+        self.login_refusal(address, user).map(|(text, _)| text)
+    }
+
+    /// PlayerList.canPlayerLogin before the player count: vanilla's text, and the ban when a ban
+    /// refused the login (`player_login_refused` may change its text).
+    fn login_refusal(
+        &mut self,
+        address: std::net::SocketAddr,
+        user: &NameAndId,
+    ) -> Option<(Tag, Option<ban_screen::Ban>)> {
         if self.bans.contains(user)
             && let Some(ban) = self.bans.get(user).cloned()
         {
-            return Some(ban_message(&ban));
+            return Some((ban_message(&ban), Some(ban_screen::Ban::Player(ban))));
         }
         if !self.whitelisted(user) {
-            return Some(translatable("multiplayer.disconnect.not_whitelisted", &[]));
+            return Some((
+                translatable("multiplayer.disconnect.not_whitelisted", &[]),
+                None,
+            ));
         }
-        let entries = self.ip_bans.entries();
-        let key =
-            ip_ban_key(entries.iter().map(|e| e.user.as_str()), address.ip()).map(str::to_owned);
-        if let Some(ip) = key
-            && let Some(ban) = self.ip_bans.get(&ip).cloned()
-        {
+        if let Some(ban) = ip_ban(&mut self.ip_bans, address.ip()) {
             let mut reason = translatable_tag(
                 "multiplayer.disconnect.banned_ip.reason",
                 vec![ban_reason(&ban.reason)],
@@ -950,24 +1065,38 @@ impl Lists {
                     ),
                 );
             }
-            return Some(reason);
+            return Some((reason, Some(ban_screen::Ban::Ip(ban))));
         }
         None
     }
 }
 
-/// The `banned-ips.json` key that bans `ip`: its own text or another spelling of the same address, as a
-/// file written by vanilla has it (Java writes `::1` as `0:0:0:0:0:0:0:1`) or an IPv4 address in its
-/// `::ffff:` form. Keys that are not addresses never match.
-fn ip_ban_key<'a>(
+/// The `banned-ips.json` keys that ban `ip`: its own text and other spellings of the same address, as
+/// a file written by vanilla has them (Java writes `::1` as `0:0:0:0:0:0:0:1`) or an IPv4 address in
+/// its `::ffff:` form. Keys that are not addresses never match.
+pub(super) fn ip_ban_keys<'a>(
     keys: impl IntoIterator<Item = &'a str>,
     ip: std::net::IpAddr,
-) -> Option<&'a str> {
+) -> impl Iterator<Item = &'a str> {
     let ip = ip.to_canonical();
-    keys.into_iter().find(|key| {
+    keys.into_iter().filter(move |key| {
         key.parse::<std::net::IpAddr>()
             .is_ok_and(|k| k.to_canonical() == ip)
     })
+}
+
+/// The ban in force on `ip`, whichever spelling its entry has: of several, the longest (one for
+/// good first). `get` drops the ended ones on the way, so one of them never hides another.
+pub(super) fn ip_ban(ip_bans: &mut IpBanList, ip: std::net::IpAddr) -> Option<BanEntry<String>> {
+    let keys: Vec<String> = {
+        let entries = ip_bans.entries();
+        ip_ban_keys(entries.iter().map(|e| e.user.as_str()), ip)
+            .map(str::to_owned)
+            .collect()
+    };
+    keys.iter()
+        .filter_map(|key| ip_bans.get(key).cloned())
+        .max_by_key(|ban| (ban.expires.is_none(), ban.expires))
 }
 
 /// DedicatedServerProperties.LEGACY_PRESET_NAMES: the old `level-type`
@@ -1261,6 +1390,8 @@ impl Game<'_> {
             .get()
             .and_then(|m| m.lock().unwrap().take())
             .ok_or("dedicated server not prepared")?;
+        // Who gets a vanilla root two mods take over, before the world's commands are built.
+        self.native_commands.overrides = crate::game::native_server::command_overrides(&props.raw);
         // Main's WorldLoader: a new world's dimensions come from
         // server.properties before the server starts.
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
@@ -1420,6 +1551,7 @@ impl Game<'_> {
         )?)?;
         *startup_began = true;
         self.native_server_about_to_start(true);
+        self.gather_permission_nodes(&props.permission_handler);
         self.native_server_starting(true);
         self.native_lifecycle_open_started();
         // `finish_open_world` loads the data packs, which admits the reloadable registries (WorldLoader)
@@ -1428,6 +1560,11 @@ impl Game<'_> {
         // Main.main's `access.saveDataTag`: the packs loaded, so their selection is the world's.
         if let Some(safe_mode) = safe_mode {
             safe_mode.keep(self.fns.enabled());
+        }
+        // Two mods take over one vanilla root and no `command-override` line picks one.
+        let conflicts = self.native_commands.conflicts();
+        if !conflicts.is_empty() {
+            return Err(conflicts.join("; ").into());
         }
         if new_world {
             self.level.hardcore = props.hardcore;
@@ -1472,7 +1609,15 @@ impl Game<'_> {
                 id: uuid,
                 name: name.to_owned(),
             };
-            gate_lists.lock().unwrap().can_login(address, &user)
+            let refusal = gate_lists.lock().unwrap().login_refusal(address, &user);
+            let (text, ban) = refusal?;
+            // The lists are free again: a mod's `player_login_refused` may read them.
+            Some(match ban {
+                Some(ban) => {
+                    ban_screen::BAN_SCREEN.text(&user, address.ip(), ban, text, ban_screen::WAIT)
+                }
+                None => text,
+            })
         });
         let bypass_lists = lists.clone();
         // DedicatedServer's constructor: `enable-code-of-conduct` reads the
@@ -1499,6 +1644,10 @@ impl Game<'_> {
                  turn on Velocity forwarding (forwarding.secret, docs/velocity-forwarding.md) or turn [transfer] off"
                 .into());
         }
+        let accept_older_clients = props
+            .raw
+            .get(horizon_client::lan::ACCEPT_OLDER_CLIENTS)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
         let net = NetConfig {
             bind: (!props.server_ip.is_empty())
                 .then(|| props.server_ip.parse().ok())
@@ -1542,11 +1691,10 @@ impl Game<'_> {
                 .raw
                 .get(horizon_client::lan::HORIZON_CLIENTS_ONLY)
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-            accept_older_clients: props
-                .raw
-                .get(horizon_client::lan::ACCEPT_OLDER_CLIENTS)
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-            older_clients_play: false,
+            accept_older_clients,
+            // The packets of every release from 1.20.5 to 26.2 are translated now, so a server that accepts
+            // older clients lets them play.
+            older_clients_play: accept_older_clients,
             lod_distance: horizon_client::lod_net::distance_property(
                 props.raw.get(horizon_client::lod_net::PROPERTY),
             ),
@@ -1620,6 +1768,7 @@ impl Game<'_> {
         self.set_pvp_legacy_rules(load_combat());
         self.read_runtime_level_cap(|key| props.raw.get(key));
         load_entities();
+        self.set_mod_http(load_mod_http());
         // Horizon's far ring (docs/hosting.md): server.toml's `max_view_distance`.
         let far = props
             .raw
@@ -1638,6 +1787,8 @@ impl Game<'_> {
             }
             host.hub.set_anticheat(anticheat);
             host.hub.set_chat_filter(chat_filter);
+            warn_removed_filter();
+            host.hub.set_mutes(Some(load_mutes()));
             // The viewed areas' chunk caps (arismoko/horizon#3716): server.toml's `max_viewed_*` settings.
             let (caps, clamped) = viewed::ViewedCaps::from_properties(|key| props.raw.get(key));
             if let Some(asked) = clamped {
@@ -1747,6 +1898,9 @@ impl Game<'_> {
         while !self.stop_now(&state) {
             self.server_tick_deadline = Some(next + self.clock.tick_duration());
             let tick_start = Instant::now();
+            // The parts of the tick outside `tick_server`, as top-level spans of a captured or slow tick
+            // (`server_prelude` with `server_console`, `server_after`; `tick_other` is the rest).
+            let stretch = horizon_client::server_perf::spans::Stretch::start();
             if let Some(watchdog) = &watchdog {
                 watchdog.tick_due(next, self.clock.tick_duration());
             }
@@ -1763,6 +1917,10 @@ impl Game<'_> {
                 crashed = Some(panic_message(payload.as_ref()));
                 break;
             }
+            let console_span = horizon_client::spans::Span {
+                depth: 1,
+                ..stretch.span("server_console")
+            };
             // The players a region holds count too: with regions on, the server's own hub can hold nobody.
             let players = self
                 .lan
@@ -1801,6 +1959,7 @@ impl Game<'_> {
             // MinecraftServer.tickServer: while paused only the connections run.
             // `MinecraftServer.runServer` catches what the tick throws, writes the crash
             // report and still stops the server (saves). A panic here does the same.
+            let prelude_span = stretch.span("server_prelude");
             let slow_ms = state.perf.slow_threshold_ms();
             let capturing = state.perf.capturing();
             let mut tick_detail = None;
@@ -1834,6 +1993,7 @@ impl Game<'_> {
                     break;
                 }
             }
+            let after = horizon_client::server_perf::spans::Stretch::start();
             if state.report.as_ref().is_some_and(report::Recording::done) {
                 self.finish_perf_capture(&mut state, StopReason::Normal);
             }
@@ -1856,9 +2016,17 @@ impl Game<'_> {
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
             self.clock.record(tick_start.elapsed());
             super::health::record_tick(tick_start.elapsed());
+            let whole = stretch.span("tick");
+            if let Some(detail) = tick_detail.as_mut() {
+                horizon_client::server_perf::spans::complete_tick(
+                    detail,
+                    whole,
+                    &[console_span, prelude_span, after.span("server_after")],
+                );
+            }
             state.perf.tick(
                 state.perf_epoch.elapsed().as_secs_f64(),
-                tick_start.elapsed().as_secs_f32() * 1000.0,
+                whole.ms,
                 tick_detail.take(),
                 || self.perf_world_counts(),
                 || self.wire_bytes(),
@@ -2036,12 +2204,17 @@ impl Game<'_> {
     }
 
     /// Network players `BanIpCommands` and the management service disconnect for an address.
-    fn ip_ban_players(&self, ip: &str) -> Vec<u128> {
+    pub(super) fn ip_ban_players(&self, ip: &str) -> Vec<u128> {
+        // By the canonical address, as the login check finds a ban: a client on
+        // `::ffff:192.0.2.1` is on `192.0.2.1`.
+        let Ok(ip) = ip.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) else {
+            return Vec::new();
+        };
         self.lan.as_ref().map_or_else(Vec::new, |h| {
             h.hub
                 .guests
                 .iter()
-                .filter(|g| g.participates_online() && g.address.ip().to_string() == ip)
+                .filter(|g| g.participates_online() && g.address.ip().to_canonical() == ip)
                 .map(|g| g.uuid)
                 .collect()
         })
@@ -2264,6 +2437,13 @@ impl Game<'_> {
             return;
         };
         let rest: Vec<&str> = words.collect();
+        // A vanilla root a mod took over (`replace_vanilla_commands`) skips the console's own
+        // commands below and goes to the dispatcher, where the mod's command is.
+        let command = if self.native_commands.taken(command).is_some() {
+            ""
+        } else {
+            command
+        };
         let lit = |s: &str| Text::literal(s.to_owned());
         #[cfg(feature = "state-digest")]
         if command == "digest-sync" {
@@ -2341,10 +2521,11 @@ impl Game<'_> {
                     }
                 }
             }
-            // The chat filter's (game/interface/chat_filter.rs), on servers that filter.
+            // Horizon's mutes (game/administration/mutes.rs), as an operator's `/mute`.
+            // A mod that registers the root has it instead (`builtin_yields`).
             command
-                if super::chat_filter::MUTE_COMMANDS.contains(&command)
-                    && self.lan.as_ref().is_some_and(|h| h.hub.chat_filter_on()) =>
+                if super::mutes::MUTE_COMMANDS.contains(&command)
+                    && !self.native_commands.builtin_yields(command) =>
             {
                 let words: Vec<&str> = [command].into_iter().chain(rest).collect();
                 let replies =
@@ -2356,7 +2537,10 @@ impl Game<'_> {
                 }
             }
             // Horizon's temporary ban (game/administration/tempban.rs), as an operator's `/tempban`.
-            command if super::tempban::TEMPBAN_COMMANDS.contains(&command) => {
+            command
+                if super::tempban::TEMPBAN_COMMANDS.contains(&command)
+                    && !self.native_commands.builtin_yields(command) =>
+            {
                 let words: Vec<&str> = [command].into_iter().chain(rest).collect();
                 let replies =
                     self.with_lan_lifted(|game, host| game.tempban_command(host, &words, "Server"));
@@ -2749,7 +2933,8 @@ impl Game<'_> {
                     if l.bans.contains(&user) {
                         return Some((g.uuid, translatable("multiplayer.disconnect.banned", &[])));
                     }
-                    ip_ban_key(entries.iter().map(|e| e.user.as_str()), g.address.ip())
+                    ip_ban_keys(entries.iter().map(|e| e.user.as_str()), g.address.ip())
+                        .next()
                         .is_some()
                         .then(|| {
                             (
@@ -3006,6 +3191,83 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// Until the chat_guard mod is installed, every start says that chat is not filtered, with
+    /// or without `[chat_filter]`; once it is, nothing is said.
+    #[test]
+    fn a_server_without_chat_guard_is_told_at_each_start() {
+        use super::chat_filter_warning;
+        let none = |_: &str| false;
+        for toml in ["", "[chat_filter]\nenabled = true\n"] {
+            let warning = chat_filter_warning(toml, none).expect("warned");
+            assert!(warning.contains("chat_guard"), "{warning}");
+        }
+        let guard = |id: &str| id == "chat_guard";
+        assert_eq!(chat_filter_warning("", guard), None);
+        assert_eq!(chat_filter_warning("[chat_filter]\n", guard), None);
+    }
+
+    /// A server that never wants a filter turns the warning off with `[chat_filter] enabled =
+    /// false`, and the warning says so.
+    #[test]
+    fn a_server_that_turned_the_filter_off_is_not_told() {
+        use super::chat_filter_warning;
+        let none = |_: &str| false;
+        assert_eq!(
+            chat_filter_warning("[chat_filter]\nenabled = false\n", none),
+            None
+        );
+        let warning = chat_filter_warning("", none).expect("warned");
+        assert!(warning.contains("enabled = false"), "{warning}");
+    }
+
+    /// The warning's way to silence it says what else `enabled = false` turns off: the word list
+    /// `text_allowed` answers from.
+    #[test]
+    fn the_silence_clause_says_the_word_list_goes_too() {
+        let warning = super::chat_filter_warning("", |_: &str| false).expect("warned");
+        assert!(
+            warning.contains("silences this and turns that list off too"),
+            "{warning}"
+        );
+    }
+
+    /// Only a chat_guard the server runs silences the warning. Its package stays in the server's
+    /// package list when it is switched off or did not start, and that leaves the warning.
+    #[test]
+    fn a_chat_guard_that_did_not_start_still_warns() {
+        use super::{chat_filter_warning, running};
+        use mod_api::{Flow, Hooks, ServerChatEvent, ServerHost};
+        struct Guard;
+        #[mod_api::__subscriptions]
+        impl Hooks for Guard {
+            fn server_chat(&self, _: &mut dyn ServerHost, _: &mut ServerChatEvent<'_>) -> Flow {
+                Flow::Continue
+            }
+        }
+        mod_platform::__private::with_test_packages(&["chat_guard"], || {
+            let mods: mod_api::Mods =
+                vec![mod_api::ModEntry::new("chat_guard", Box::new(Guard))].into();
+            mod_platform::testing::with_mods(mods, || {
+                assert!(running("chat_guard"), "a started chat_guard counts");
+                assert_eq!(chat_filter_warning("", running), None);
+                mod_api::__private::set_mod_enabled("chat_guard", false);
+                assert!(
+                    !running("chat_guard"),
+                    "a chat_guard switched off does not, though its package is there"
+                );
+                assert!(chat_filter_warning("", running).is_some());
+            });
+            // The package with no mod that started from it.
+            mod_platform::testing::with_mods(Vec::new().into(), || {
+                assert!(
+                    !running("chat_guard"),
+                    "a chat_guard that did not start does not, though its package is there"
+                );
+                assert!(chat_filter_warning("", running).is_some());
+            });
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn broadcast_console_destination_follows_role_not_launch_marker() {
@@ -3125,7 +3387,6 @@ mod tests {
     /// whatever its spelling; other addresses and keys that are no address do not.
     #[test]
     fn an_ip_ban_matches_the_address_not_its_spelling() {
-        use super::ip_ban_key;
         let keys = [
             "203.0.113.7",
             "0:0:0:0:0:0:0:1",
@@ -3133,6 +3394,7 @@ mod tests {
             "not an address",
         ];
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let ip_ban_key = |keys: [&'static str; 4], ip| super::ip_ban_keys(keys, ip).next();
         assert_eq!(ip_ban_key(keys, ip("203.0.113.7")), Some("203.0.113.7"));
         assert_eq!(
             ip_ban_key(keys, ip("::ffff:203.0.113.7")),
@@ -3509,7 +3771,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A temporary ban (`/tempban`, the chat filter's) keeps the player out and says when it ends;
+    /// A temporary ban (`/tempban`, a mod's) keeps the player out and says when it ends;
     /// once it has ended, or after `/pardon`, they come in.
     #[test]
     fn a_temporarily_banned_player_is_refused_with_the_end_until_it_has_passed() {
@@ -3590,6 +3852,53 @@ mod tests {
         assert!(lists.bans.remove(&steve));
         assert!(lists.can_login(address, &steve).is_none());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The login check asks every spelling of the address: an ended entry in one doesn't hide a
+    /// ban for good in another.
+    #[test]
+    fn an_ended_spelling_of_an_address_still_refuses_its_login() {
+        use super::{BanEntry, BanList, Lists, NameAndId};
+        use horizon_server_files::duration::now_millis;
+        for (ended, forever) in [
+            ("::ffff:203.0.113.7", "203.0.113.7"),
+            ("0:0:0:0:0:0:0:1", "::1"),
+        ] {
+            let dir =
+                std::env::temp_dir().join(format!("horizon-ip-spellings-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let mut lists = Lists {
+                ops: super::OpList::new(dir.join("ops.json")),
+                white: super::WhiteList::new(dir.join("whitelist.json")),
+                bans: BanList::new(dir.join("banned-players.json")),
+                ip_bans: super::IpBanList::new(dir.join("banned-ips.json")),
+                use_whitelist: false,
+                enforce_whitelist: false,
+                op_level: 4,
+                player_idle_timeout: 0,
+                stop: false,
+                autosave: true,
+                whitelist_bypass: Vec::new(),
+            };
+            let ip_ban = |address: &str, expires: Option<i64>| {
+                BanEntry::new(address.to_owned(), None, expires, None)
+            };
+            lists
+                .ip_bans
+                .add(ip_ban(ended, Some(now_millis() - 60_000)));
+            lists.ip_bans.add(ip_ban(forever, None));
+            let eve = NameAndId {
+                id: 5,
+                name: "Eve".into(),
+            };
+            let address = std::net::SocketAddr::new(ended.parse().unwrap(), 25565);
+            assert!(
+                lists.can_login(address, &eve).is_some(),
+                "{ended} / {forever}"
+            );
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
 

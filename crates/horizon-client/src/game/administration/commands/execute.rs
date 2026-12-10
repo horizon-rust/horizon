@@ -313,6 +313,18 @@ impl Game<'_> {
     /// Run a parsed command (`root` is the first context; `ctx` the one with
     /// the executable node): `execute` and `return` walk their own chains.
     pub(in crate::game) fn run_chain(&mut self, root: &Context, ctx: &Context) -> R<i32> {
+        // What a command changes is the command's (`block_changed_by`): `/setblock`, `/fill`...
+        // A copy routed to the region that owns its target runs there under its own scope.
+        if horizon_world::level::change_cause::active() {
+            return horizon_world::level::change_cause::scope(
+                || horizon_world::level::change_cause::ChangeCause::Command,
+                || self.run_chain_regioned(root, ctx),
+            );
+        }
+        self.run_chain_regioned(root, ctx)
+    }
+
+    fn run_chain_regioned(&mut self, root: &Context, ctx: &Context) -> R<i32> {
         // A command on blocks another region owns, or on what only the server thread's game keeps, runs there
         // alone (region_scatter.rs).
         if let Some(home) = self.command_home(root, ctx)? {
@@ -330,14 +342,14 @@ impl Game<'_> {
         self.pin_picks(root, ctx);
         let holders = self.pin_holders(root);
         let result = match self.scatter_plan(root, ctx) {
-            None => self.run_chain_here(root, ctx),
+            None => self.run_chain_caused(root, ctx),
             Some(plan) => {
                 let sums = self.scatter_sums(root);
                 let sent = self.regions.scatter_rx.len();
                 self.scatter_out(plan, root, ctx);
                 self.exec.in_scatter = true;
                 let outer = sums.then(|| self.exec.held_stores.replace(Vec::new()));
-                let result = self.run_chain_here(root, ctx);
+                let result = self.run_chain_caused(root, ctx);
                 if let Some(outer) = outer {
                     let held =
                         std::mem::replace(&mut self.exec.held_stores, outer).unwrap_or_default();
@@ -353,7 +365,8 @@ impl Game<'_> {
         }
         result
     }
-    fn run_chain_here(&mut self, root: &Context, ctx: &Context) -> R<i32> {
+
+    fn run_chain_caused(&mut self, root: &Context, ctx: &Context) -> R<i32> {
         self.exec.commands += 1;
         let limit = self
             .ui

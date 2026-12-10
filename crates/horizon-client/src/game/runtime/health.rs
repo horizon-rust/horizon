@@ -15,10 +15,10 @@ struct Ticks {
 }
 
 /// A translatable message with plain arguments. Vanilla clients lack Horizon's keys, so it carries its English
-/// text as the fallback (`chat_filter::Reply::translation`).
+/// text as the fallback (`mutes::Reply::translation`).
 fn tr(key: &str, args: &[&dyn std::fmt::Display]) -> Text {
     let args: Vec<Text> = args.iter().map(|a| Text::literal(a.to_string())).collect();
-    super::chat_filter::Reply::translation(key, &args)
+    super::mutes::Reply::translation(key, &args)
 }
 
 static TICKS: Mutex<Ticks> = Mutex::new(Ticks {
