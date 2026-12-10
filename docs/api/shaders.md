@@ -313,8 +313,8 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 - 2026-12-09: API 0.2 (change, experimental): a pack's `[entity]` stage now lights particles (`kind` 4), opaque and
   translucent, and the glows added onto the picture (`kind` 5): a resource pack's glowing particles and the ender
-  dragon's eyes and death rays, added on as Horizon adds them (the rays alone write depth). Fog fades a glow out, as
-  vanilla's eyes fade. Under `[entity] surface = true` particles' translucent ones and the glows write the colour
+  dragon's death rays, added on as Horizon adds them (the rays write depth). Fog fades a glow out, as vanilla's eyes
+  fade. The dragon's eyes, unlit as vanilla draws them, stay Horizon's. Under `[entity] surface = true` particles' translucent ones and the glows write the colour
   alone. Neither is in the ray scene's entity layer. A pack without `[entity]` is drawn as before.
 - 2026-12-09: API 0.2 (change, experimental): a pack's `[entity]` stage now lights items too (`kind` 2): dropped
   items, those in item frames and item displays, and translucent items (stained glass, ice, a slime block, also one a

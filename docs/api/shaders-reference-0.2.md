@@ -762,11 +762,11 @@ none of this stage's names; the rule for new names holds for the stage as for th
 
 **What the game draws through the stage so far: entities, block entities, items, particles and glows** (`kind`
 0, 1, 2, 4 and 5): dropped items and those in item frames and item displays, particles, glows added onto the
-picture (`kind` 5: a resource pack's glowing particles and the ender dragon's eyes, no depth writes, and its death
-rays, which write depth; fog fades them out, or gives a glowing particle its colour as it gives particles theirs),
-and translucent ones (stained glass, ice, a slime block; spell and cloud particles) blended as Horizon blends them,
-through improved transparency where it runs (only for a pack without `[[post]]` passes; the dragon's eyes then join
-its blended layer, as vanilla's do, and Horizon lights them). Under `[entity] surface = true` the translucent ones
+picture (`kind` 5: a resource pack's glowing particles, no depth writes, and the ender dragon's death rays, which
+write depth; fog fades them out, or gives a glowing particle its colour as it gives particles theirs), and translucent
+ones (stained glass, ice, a slime block; spell and cloud particles) blended as Horizon blends them, through improved
+transparency where it runs (only for a pack without `[[post]]` passes). The dragon's eyes, unlit as vanilla draws
+them, stay Horizon's, like the sun and moon. Under `[entity] surface = true` the translucent ones
 and the glows write the colour alone, not the surface. Until a later release brings them in, Horizon lights the rest
 itself, exactly as without the stage: what a block shows of an item (a campfire's food, a shelf's items), what
 flies as its item (a snowball, a potion, a fireball, an eye of ender), firework rockets, the fire on a burning
