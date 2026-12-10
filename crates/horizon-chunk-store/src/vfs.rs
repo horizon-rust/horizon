@@ -817,7 +817,9 @@ mod windows_tests {
 
     #[test]
     fn access_denied_is_only_ignored_for_existing_ancestors() {
-        let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+            return;
+        };
         let parent = profile.parent().unwrap();
         let vfs = RealVfs::new(SyncMode::Full);
         if let Err(error) = vfs.sync_dir(parent) {
