@@ -3382,8 +3382,7 @@ impl Writer {
         binding: &crate::Binding,
     ) -> Word {
         if *binding == crate::Binding::BuiltIn(crate::BuiltIn::SampleMask) {
-            let elem_ptr_ty =
-                self.get_pointer_type_id(target_type_id, spirv::StorageClass::Input);
+            let elem_ptr_ty = self.get_pointer_type_id(target_type_id, spirv::StorageClass::Input);
             let zero_id = self.get_index_constant(0);
             let elem_ptr_id = self.id_gen.next();
             body.push(Instruction::access_chain(
@@ -4030,14 +4029,7 @@ mod sample_mask_tests {
 
     use crate::valid::{Capabilities, ValidationFlags, Validator};
 
-    #[test]
-    fn sample_mask_uses_one_element_u32_array() {
-        let wgsl = "
-            @fragment
-            fn fs_main(@builtin(sample_mask) mask_in: u32) -> @builtin(sample_mask) u32 {
-                return mask_in;
-            }
-        ";
+    fn assert_sample_mask_spv(wgsl: &str, expect_input: bool, expect_output: bool) {
         let module = crate::front::wgsl::parse_str(wgsl).expect("WGSL should parse");
         let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
             .validate(&module)
@@ -4048,7 +4040,7 @@ mod sample_mask_tests {
             &crate::back::spv::Options::default(),
             None,
         )
-            .expect("SPIR-V emission should succeed");
+        .expect("SPIR-V emission should succeed");
 
         assert!(words.len() >= 5);
         assert_eq!(words[0], 0x0723_0203);
@@ -4109,10 +4101,11 @@ mod sample_mask_tests {
             }
         }
 
+        let expected_vars = usize::from(expect_input) + usize::from(expect_output);
         assert_eq!(
             sample_mask_vars.len(),
-            2,
-            "expected both input and output BuiltIn SampleMask variables"
+            expected_vars,
+            "expected {expected_vars} BuiltIn SampleMask variables"
         );
 
         let mut saw_input = false;
@@ -4170,6 +4163,34 @@ mod sample_mask_tests {
             }
         }
 
-        assert!(saw_input && saw_output);
+        assert_eq!(saw_input, expect_input);
+        assert_eq!(saw_output, expect_output);
+    }
+
+    #[test]
+    fn sample_mask_uses_one_element_u32_array() {
+        let wgsl = "
+            @fragment
+            fn fs_main(@builtin(sample_mask) mask_in: u32) -> @builtin(sample_mask) u32 {
+                return mask_in;
+            }
+        ";
+        assert_sample_mask_spv(wgsl, true, true);
+    }
+
+    #[test]
+    fn sample_mask_struct_output_uses_one_element_u32_array() {
+        let wgsl = "
+            struct FragmentOut {
+                @location(0) color: vec4<f32>,
+                @builtin(sample_mask) coverage: u32,
+            }
+
+            @fragment
+            fn fs_main() -> FragmentOut {
+                return FragmentOut(vec4<f32>(1.0, 0.0, 0.0, 1.0), 0xfu);
+            }
+        ";
+        assert_sample_mask_spv(wgsl, false, true);
     }
 }
