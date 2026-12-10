@@ -304,7 +304,11 @@ fn calls<'a>(
         let Some(close) = closing[open] else {
             continue;
         };
-        scanned.set(scanned.get() + close - open);
+        let next_scanned = scanned.get().saturating_add(close - open);
+        scanned.set(next_scanned);
+        if next_scanned > SCAN_BUDGET {
+            return Vec::new();
+        }
         out.push((at, close + 1, split_top(&text[open + 1..close])));
     }
     out
@@ -575,7 +579,9 @@ fn specialize_sampler_params(original: &str) -> String {
         let mut edits: Vec<(usize, Option<(usize, String)>)> =
             call_starts.into_iter().map(|at| (at, None)).collect();
         let (mut moved, mut move_to) = (String::new(), None);
-        let mut emitted_moved: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut emitted_moved: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut conflicting_moved = false;
         for g in &same {
             match (
                 &g.body,
@@ -585,15 +591,31 @@ fn specialize_sampler_params(original: &str) -> String {
                     edits.push((g.start, Some((g.end, String::new()))));
                     for chosen in &variants {
                         let sig = signature(g, chosen);
-                        if emitted_moved.insert(sig.clone()) {
-                            let body = specialize(g, chosen).map(|(b, _)| b).unwrap_or_default();
-                            moved.push_str(&format!("{sig} {body}\n"));
+                        let body = specialize(g, chosen).map(|(b, _)| b).unwrap_or_default();
+                        match emitted_moved.get(&sig) {
+                            None => {
+                                emitted_moved.insert(sig.clone(), body.clone());
+                                moved.push_str(&format!("{sig} {body}\n"));
+                            }
+                            Some(prev) if prev == &body => {}
+                            Some(_) => {
+                                // Different bodies for the same signature (e.g. `#ifdef`/`#else`):
+                                // leave the shader untouched instead of dropping a branch.
+                                conflicting_moved = true;
+                                break;
+                            }
                         }
+                    }
+                    if conflicting_moved {
+                        break;
                     }
                     move_to = Some(end);
                 }
                 _ => edits.push((g.start, Some((g.end, copies_of(g))))),
             }
+        }
+        if conflicting_moved {
+            break;
         }
         if let Some(end) = move_to {
             edits.push((end, Some((end, format!("\n{moved}")))));

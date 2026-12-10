@@ -407,3 +407,16 @@ fn moved_duplicate_sampler_definitions_are_deduplicated() {
         "expected deduplicated moved definition, got:\n{out}"
     );
 }
+
+#[test]
+fn moved_conflicting_conditional_definitions_are_left_untouched() {
+    let text = "#ifdef A\n\
+        vec4 sample_lightmap(sampler2D lightMap, ivec2 uv) { return vec4(1.0); }\n\
+        #else\n\
+        vec4 sample_lightmap(sampler2D lightMap, ivec2 uv) { return texelFetch(lightMap, uv, 0); }\n\
+        #endif\n\
+        uniform sampler2D Sampler2;\n\
+        void main() { vec4 c = sample_lightmap(Sampler2, ivec2(0)); }\n";
+    let out = specialize_sampler_params(text);
+    assert_eq!(out, text);
+}
