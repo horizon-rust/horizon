@@ -764,12 +764,14 @@ none of this stage's names; the rule for new names holds for the stage as for th
 0, 1, 2, 4 and 5): dropped items and those in item frames and item displays, particles, glows added onto the
 picture (`kind` 5: a resource pack's glowing particles and the ender dragon's eyes, no depth writes, and its death
 rays, which write depth; fog fades them out, or gives a glowing particle its colour as it gives particles theirs),
-and translucent ones (stained glass, ice, a slime block; spell and cloud particles) blended as Horizon blends them
-(improved transparency never runs while a pack is on). Under `[entity] surface = true` the translucent ones and the
-glows write the colour alone, not the surface. Until a later release brings them in, Horizon lights the rest
+and translucent ones (stained glass, ice, a slime block; spell and cloud particles) blended as Horizon blends them,
+through improved transparency where it runs (only for a pack without `[[post]]` passes; the dragon's eyes then join
+its blended layer, as vanilla's do, and Horizon lights them). Under `[entity] surface = true` the translucent ones
+and the glows write the colour alone, not the surface. Until a later release brings them in, Horizon lights the rest
 itself, exactly as without the stage: what a block shows of an item (a campfire's food, a shelf's items), what
 flies as its item (a snowball, a potion, a fireball, an eye of ender), firework rockets, the fire on a burning
-entity, a guardian's beam, a lead's rope, name tags and text, and the first-person hand. Some draws stay Horizon's for good: beacon beams, the beams of
+entity, a guardian's beam, a lead's rope, name tags and text, and the first-person hand. Some draws stay Horizon's
+for good: beacon beams, the beams of
 End crystals, End portals and gateways, breaking cracks, energy swirls, lightning and other additive glows.
 
 An item an entity holds or wears as its model (a sword in a hand, a block on a head) reaches the stage with the
