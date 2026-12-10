@@ -12,6 +12,8 @@ struct Rule {
     name: String,
     filters: Vec<(String, Vec<String>)>,
     from_tag: bool,
+    /// Its place in the file, a tag's members at the tag's.
+    order: usize,
 }
 
 /// The ids `block.properties` gives block states.
@@ -75,6 +77,7 @@ impl BlockIds {
                     name,
                     filters,
                     from_tag,
+                    order: out.rules.len() + out.tags.len(),
                 };
                 if from_tag {
                     out.tags.push(rule);
@@ -101,7 +104,21 @@ impl BlockIds {
                 out.rules.push(expanded);
             }
         }
+        // In the file's order, a tag's members where it stands: `id` ranks them after the
+        // individual assignments all the same (`tags_as_written` doesn't).
+        out.rules.sort_by_key(|r| r.order);
         out
+    }
+
+    /// The same with a tag's members ranked as the blocks written in its place, for a Horizon
+    /// pack's `[[materials]] blocks`, where the first entry that matches wins
+    /// (`docs/api/shaders.md`): an earlier `#logs` over a later `oak_log`. After
+    /// `with_block_tags`; `block.properties` keeps individual assignments first.
+    pub fn tags_as_written(mut self) -> Self {
+        for rule in &mut self.rules {
+            rule.from_tag = false;
+        }
+        self
     }
 
     pub fn has_block_tags(&self) -> bool {
@@ -234,6 +251,26 @@ mod tests {
         assert_eq!(reloaded.id("minecraft:oak_log", state("y")), Some(30));
         assert_eq!(reloaded.id("minecraft:birch_log", state("x")), Some(31));
         assert_eq!(declared.id("minecraft:spruce_log", state("y")), None);
+    }
+
+    /// A Horizon pack's `[[materials]] blocks` take the first entry that matches, a tag's
+    /// members as if written in its place; `block.properties` keeps the individual first.
+    #[test]
+    fn tags_as_written_rank_by_the_file() {
+        use std::collections::{HashMap, HashSet};
+        let text = "block.3=%logs\nblock.4=oak_log\nblock.5=birch_log\nblock.6=%logs\n";
+        let ids = BlockIds::parse(&Properties::parse(text, &Macros::standard()));
+        let tags: HashMap<String, HashSet<String>> = HashMap::from([(
+            "minecraft:logs".into(),
+            HashSet::from(["minecraft:oak_log".into(), "minecraft:spruce_log".into()]),
+        )]);
+        let classic = ids.with_block_tags(&tags);
+        assert_eq!(classic.id("minecraft:oak_log", |_| None), Some(4));
+        assert_eq!(classic.id("minecraft:spruce_log", |_| None), Some(3));
+        let native = classic.tags_as_written();
+        assert_eq!(native.id("minecraft:oak_log", |_| None), Some(3));
+        assert_eq!(native.id("minecraft:spruce_log", |_| None), Some(3));
+        assert_eq!(native.id("minecraft:birch_log", |_| None), Some(5));
     }
 
     #[test]

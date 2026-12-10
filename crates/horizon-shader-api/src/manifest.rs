@@ -1139,7 +1139,7 @@ impl Manifest {
             if let Some(tag) = m
                 .blocks
                 .iter()
-                .find(|b| matches!(b.as_str(), "#" | "#minecraft:"))
+                .find(|b| b.strip_prefix('#').is_some_and(|t| t.is_empty() || t.ends_with(':')))
             {
                 return Err(err(format!(
                     "material {}: the tag {tag:?} has no name",

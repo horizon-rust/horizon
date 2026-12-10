@@ -869,11 +869,12 @@ impl Game<'_> {
     /// Tag-dependent ID tables and cached block entity IDs must be rebuilt after a
     /// world's data packs or a remote server replace their tags.
     pub(super) fn invalidate_tagged_shader_ids(&mut self) {
-        // A Horizon pack whose `[[materials]] blocks` name a tag is built again with the new tags.
+        // A Horizon pack whose `[[materials]] blocks` name a tag is built again with the new tags,
+        // one still building too: the new build cancels the one that took the old tags.
         if self
             .renderer
             .as_ref()
-            .is_some_and(|r| r.native_pack_name().is_some())
+            .is_some_and(|r| r.native_pack_name().is_some() || r.native_pack_loading())
         {
             self.native_shaders.retag();
         }

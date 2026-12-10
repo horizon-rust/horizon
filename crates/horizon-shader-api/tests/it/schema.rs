@@ -750,6 +750,9 @@ fn materials_name_blocks_and_move_sprites_to_the_translucent_pass() {
     assert!(tagged.material_block_tags());
     assert!(Manifest::parse(&format!("{head}blocks = [\"#\"]\n")).is_err());
     assert!(Manifest::parse(&format!("{head}blocks = [\"#minecraft:\"]\n")).is_err());
+    // An empty name after any namespace.
+    assert!(Manifest::parse(&format!("{head}blocks = [\"#c:\"]\n")).is_err());
+    assert!(Manifest::parse(&format!("{head}blocks = [\"#:\"]\n")).is_err());
     assert_eq!(
         m.translucent_layers(&[(0, 9), (2, 8)], 4),
         [false, false, true, false]
