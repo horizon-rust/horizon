@@ -133,7 +133,9 @@ struct Power(Mutex<Option<u64>>);
 impl Power {
     fn spend(&self) -> io::Result<()> {
         if let Some(left) = &mut *self.0.lock().unwrap() {
-            *left = left.checked_sub(1).ok_or_else(|| io::Error::other("power lost"))?;
+            *left = left
+                .checked_sub(1)
+                .ok_or_else(|| io::Error::other("power lost"))?;
         }
         Ok(())
     }
@@ -180,11 +182,17 @@ impl VFile for SimFile {
         let mut state = self.state.lock().unwrap();
         let len = state.current.len() as u64;
         let end = offset + buf.len() as u64;
-        let growth = if state.unlinked { 0 } else { end.saturating_sub(len) };
+        let growth = if state.unlinked {
+            0
+        } else {
+            end.saturating_sub(len)
+        };
         if let Err(fault) = self.faults.check(Op::Write, growth) {
             // A write that fails may still have put a prefix of whole sectors in place
             // (up to the space that was left, for a full disk).
-            let keep = self.faults.partial(buf.len(), offset, len, !state.unlinked, fault.kind());
+            let keep = self
+                .faults
+                .partial(buf.len(), offset, len, !state.unlinked, fault.kind());
             if keep > 0 {
                 let part = &buf[..keep];
                 apply(&mut state.current, offset, part);
@@ -217,7 +225,11 @@ impl VFile for SimFile {
         self.power.spend()?;
         let mut state = self.state.lock().unwrap();
         let old = state.current.len() as u64;
-        let growth = if state.unlinked { 0 } else { len.saturating_sub(old) };
+        let growth = if state.unlinked {
+            0
+        } else {
+            len.saturating_sub(old)
+        };
         self.faults.check(Op::SetLen, growth)?;
         state.current.resize(len as usize, 0);
         state.pending.push(Pending::SetLen(len));
@@ -425,14 +437,22 @@ impl Faults {
     }
     /// Bytes of a failed write of `len` bytes at `offset`, in a file of `file_len`, that
     /// reach the file anyway.
-    fn partial(&self, len: usize, offset: u64, file_len: u64, linked: bool, kind: io::ErrorKind) -> usize {
+    fn partial(
+        &self,
+        len: usize,
+        offset: u64,
+        file_len: u64,
+        linked: bool,
+        kind: io::ErrorKind,
+    ) -> usize {
         let mut f = self.0.lock().unwrap();
         if !f.plan.partial_writes || len <= SECTOR {
             return 0;
         }
         let first = SECTOR - (offset as usize % SECTOR);
         let mut most = len;
-        if linked && kind == io::ErrorKind::StorageFull
+        if linked
+            && kind == io::ErrorKind::StorageFull
             && let Some(space) = f.plan.space
         {
             // Overwritten bytes need no space; growth only up to what is left.
@@ -837,9 +857,11 @@ impl SimVfs {
         if !has_dir(&names.dirs, dir) {
             return Err(io::ErrorKind::NotFound.into());
         }
-        if let Some(path) = names.unresolved.iter().find(|path| {
-            entry.map_or_else(|| parent_dir(path) == dir, |entry| *path == entry)
-        }) {
+        if let Some(path) = names
+            .unresolved
+            .iter()
+            .find(|path| entry.map_or_else(|| parent_dir(path) == dir, |entry| *path == entry))
+        {
             return Err(io::Error::other(format!(
                 "cannot establish durability of {} after a failed directory sync",
                 path.display()
@@ -866,7 +888,10 @@ impl SimVfs {
                 if landing {
                     apply_name(&mut names.durable, &mut names.durable_dirs, &op);
                 } else if let NameOp::Create(path, file) | NameOp::Rename(_, path, file) = &op
-                    && names.current.get(path).is_some_and(|current| Arc::ptr_eq(current, file))
+                    && names
+                        .current
+                        .get(path)
+                        .is_some_and(|current| Arc::ptr_eq(current, file))
                 {
                     names.unresolved.insert(path.clone());
                 }
@@ -901,7 +926,14 @@ mod tests {
         file.write_at(&[], 1024).unwrap();
         assert_eq!(file.len().unwrap(), 0);
         assert_eq!(vfs.used_bytes(), 0);
-        assert_eq!(vfs.crash(Crash::KeepAll, &mut Rng::new(1)).open(path, false).unwrap().len().unwrap(), 0);
+        assert_eq!(
+            vfs.crash(Crash::KeepAll, &mut Rng::new(1))
+                .open(path, false)
+                .unwrap()
+                .len()
+                .unwrap(),
+            0
+        );
         vfs.set_space(Some(0));
         file.write_at(&[], 2048).unwrap();
     }
@@ -918,12 +950,14 @@ mod tests {
         let finish = Barrier::new(2);
         thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                (0..256).map(|_| {
-                    start.wait();
-                    let result = left.write_at(b"x", 0);
-                    finish.wait();
-                    result
-                }).collect::<Vec<_>>()
+                (0..256)
+                    .map(|_| {
+                        start.wait();
+                        let result = left.write_at(b"x", 0);
+                        finish.wait();
+                        result
+                    })
+                    .collect::<Vec<_>>()
             });
             let mut results = Vec::new();
             for _ in 0..256 {
@@ -989,7 +1023,10 @@ mod tests {
             }
             consistent
         });
-        assert!(consistent, "crash recovered a later write without the earlier one");
+        assert!(
+            consistent,
+            "crash recovered a later write without the earlier one"
+        );
     }
 
     #[test]
@@ -1009,7 +1046,10 @@ mod tests {
                 vfs.remove(old).unwrap();
             }
             detached.set_len(0).unwrap();
-            assert_eq!(linked.set_len(9).unwrap_err().kind(), io::ErrorKind::StorageFull);
+            assert_eq!(
+                linked.set_len(9).unwrap_err().kind(),
+                io::ErrorKind::StorageFull
+            );
             linked.set_len(8).unwrap();
             detached.write_at(b"data", 0).unwrap();
             assert_eq!(detached.len().unwrap(), 4);
@@ -1021,7 +1061,10 @@ mod tests {
     fn review_sync_dir_entry_does_not_create_a_missing_directory() {
         let vfs = with_world();
         let path = Path::new("/w/missing");
-        assert_eq!(vfs.sync_dir_entry(path, false).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            vfs.sync_dir_entry(path, false).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
         assert!(!vfs.crash(Crash::KeepAll, &mut Rng::new(1)).exists(path));
     }
 
@@ -1043,7 +1086,12 @@ mod tests {
         });
         assert!(vfs.sync_dir(dir).is_err());
         assert!(vfs.sync_existing_file_names(dir).is_err());
-        assert_eq!(vfs.crash(Crash::KeepAll, &mut Rng::new(1)).list(dir).unwrap(), [from]);
+        assert_eq!(
+            vfs.crash(Crash::KeepAll, &mut Rng::new(1))
+                .list(dir)
+                .unwrap(),
+            [from]
+        );
     }
 
     #[test]
