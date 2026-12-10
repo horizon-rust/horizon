@@ -84,6 +84,12 @@ pub fn listened(hook: HookId) -> bool {
     crate::listened(hook)
 }
 
+/// The ids of the installed mods that subscribe to `hook`, in dispatch order: what the game names
+/// when what they wrote together is refused.
+pub fn listening_mods(hook: HookId) -> Vec<&'static str> {
+    crate::runtime::listening_mods(hook)
+}
+
 /// Whether at least one enabled mod subscribes to `hook`, visiting only its subscribers.
 pub fn enabled_listened(hook: HookId) -> bool {
     crate::runtime::enabled_listened(hook)
@@ -158,6 +164,18 @@ pub fn client_requirement(id: &str) -> Option<String> {
     }
     let channel = installed.keys.payloads.as_ref()?.client_bound(id)?;
     Some(format!("sends the required payload {channel} to clients"))
+}
+
+/// Which mod registered each entry of the last `register_commands` or `register_node_commands`
+/// dispatch, by index, and cleared. Not part of the mod surface.
+pub fn take_usage_owners() -> Vec<&'static str> {
+    crate::command::owners::take_usage_owners()
+}
+
+/// Runs `f` with `run_mod_command` dispatched only to `owner`: the mod that took over the vanilla
+/// root being run (`replace_vanilla_commands`). Not part of the mod surface.
+pub fn with_run_owner<T>(owner: Option<&'static str>, f: impl FnOnce() -> T) -> T {
+    crate::command::owners::with_run_owner(owner, f)
 }
 
 /// The command argument types mods registered at startup, by namespaced id, for the game's

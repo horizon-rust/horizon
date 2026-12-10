@@ -3,6 +3,7 @@ mod bundle_sound_tests;
 mod cave_air_tests;
 mod chunk_ready_tests;
 mod collision_exclusion_tests;
+mod command_tree_order_tests;
 mod effect_meta_tests;
 #[path = "far_tests.rs"]
 mod far_tests;
@@ -13,6 +14,7 @@ mod gravity_floating_tests;
 mod ground_claim_tests;
 mod impulse_grace_tests;
 mod latency_tick_tests;
+mod leave_line_tests;
 mod live_player_limit_tests;
 mod main_hand_tests;
 mod may_fly_float_tests;
