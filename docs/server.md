@@ -549,6 +549,12 @@ Removing the key restores the available-thread default; see the
 [wasm compilation settings](modding/src/how-to/wasm-mods.md#compilation-time-setting)
 for the exact formula and platform limitations.
 
+`permission-handler` (in `[properties]`, or `server.properties`) names the permission handler a mod
+provides for permission nodes. Empty, the default, keeps the operator-level answers, and the key is
+not written to `server.properties`. A name no mod provides is logged, every permission query is
+refused, and mod commands that ask a permission node are refused, not run at an operator level. A
+handler that fails refuses the query; it never grants.
+
 ```toml
 # Horizon server settings (docs/server.md). The server writes them into server.properties before
 # every start: edit this file, not that one.
