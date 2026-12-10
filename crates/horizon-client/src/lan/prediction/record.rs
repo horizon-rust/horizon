@@ -186,6 +186,8 @@ pub struct Record {
     /// The calls that changed it since the anticheat's recorder last took them, while it
     /// takes them.
     pub(super) log: Option<Vec<Op>>,
+    /// The backlog credit while no replay plays ([`super::LagCredit`]).
+    pub(crate) lag: super::LagCredit,
 }
 
 impl Record {
