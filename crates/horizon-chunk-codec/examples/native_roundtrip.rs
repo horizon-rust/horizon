@@ -13,7 +13,12 @@ use horizon_core::{
     position::ChunkPos,
 };
 use horizon_world::region::{ChunkRecord, RegionFile};
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Default)]
 struct Counts {
@@ -27,23 +32,23 @@ struct Counts {
 fn main() -> Result<()> {
     let mut resources = None;
     let mut dimension = None;
+    let mut dimension_type = None;
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: native_roundtrip --resources DIR --dimension DIR";
+    let usage = "usage: native_roundtrip --resources DIR --dimension DIR [--dimension-type overworld|the_nether|the_end]";
     while let Some(arg) = args.next() {
         let setting = match arg.to_str() {
             Some("--resources") if resources.is_none() => &mut resources,
             Some("--dimension") if dimension.is_none() => &mut dimension,
+            Some("--dimension-type") if dimension_type.is_none() => &mut dimension_type,
             _ => return Err(usage.into()),
         };
-        *setting = Some(PathBuf::from(args.next().ok_or(usage)?));
+        *setting = Some(args.next().ok_or(usage)?);
     }
-    let resources = resources.ok_or(usage)?;
-    let dimension = dimension.ok_or(usage)?;
-    let shape = match dimension.file_name().and_then(|name| name.to_str()) {
-        Some("the_nether" | "DIM-1") => LevelShape::NETHER,
-        Some("the_end" | "DIM1") => LevelShape::END,
-        _ => LevelShape::OVERWORLD,
-    };
+    let resources = PathBuf::from(resources.ok_or(usage)?);
+    let (dimension, shape) = resolve_dimension(
+        Path::new(&dimension.ok_or(usage)?),
+        dimension_type.as_deref(),
+    )?;
     let assets = Assets::load(&resources)?;
     let biomes = Biomes::load_for_server(&ResourceRoot::directory(resources))?;
     let registry = assets.registry;
@@ -117,6 +122,28 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+fn resolve_dimension(
+    dimension: &Path,
+    dimension_type: Option<&OsStr>,
+) -> Result<(PathBuf, LevelShape)> {
+    let dimension = dimension.canonicalize()?;
+    let shape = if let Some(dimension_type) = dimension_type {
+        match dimension_type.to_str() {
+            Some("overworld") => LevelShape::OVERWORLD,
+            Some("the_nether") => LevelShape::NETHER,
+            Some("the_end") => LevelShape::END,
+            _ => return Err("dimension type must be overworld, the_nether or the_end".into()),
+        }
+    } else {
+        match dimension.file_name().and_then(OsStr::to_str) {
+            Some("the_nether" | "DIM-1") => LevelShape::NETHER,
+            Some("the_end" | "DIM1") => LevelShape::END,
+            _ => LevelShape::OVERWORLD,
+        }
+    };
+    Ok((dimension, shape))
+}
+
 fn compare(
     codec: &ChunkCodec<'_>,
     compressor: Codec,
@@ -158,4 +185,31 @@ fn compare(
         record.len(),
         nbt::write_named(&expected, limits)? == nbt::write_named(&actual, limits)?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_uses_its_target_dimension() {
+        let root = std::env::temp_dir().join(format!("native-roundtrip-{}", std::process::id()));
+        let dimension = root.join("DIM-1");
+        let alias = root.join("nether-copy");
+        fs::create_dir_all(&dimension).unwrap();
+        std::os::unix::fs::symlink(&dimension, &alias).unwrap();
+        let resolved = resolve_dimension(&alias, None);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(resolved.unwrap().1, LevelShape::NETHER);
+    }
+
+    #[test]
+    fn an_explicit_type_overrides_the_folder_name() {
+        let root = std::env::temp_dir().join(format!("roundtrip-copy-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let resolved = resolve_dimension(&root, Some(OsStr::new("the_end")));
+        fs::remove_dir(root).unwrap();
+        assert_eq!(resolved.unwrap().1, LevelShape::END);
+    }
 }
