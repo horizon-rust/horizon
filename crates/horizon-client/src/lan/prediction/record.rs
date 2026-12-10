@@ -589,6 +589,13 @@ impl Record {
         self.restart.take()
     }
 
+    /// Sets the backlog credit kept while no replay plays, from outside a turn (a respawn's or a
+    /// level change's top-up, a reconnect's): logged, so a flag window plays it again.
+    pub fn set_lag(&mut self, lag: super::LagCredit) {
+        self.note(|| Op::Lag(lag));
+        self.lag = lag;
+    }
+
     /// The ticks before now say nothing about the ones after.
     pub fn clear(&mut self) {
         self.note(|| Op::Clear);

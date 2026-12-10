@@ -71,6 +71,15 @@ impl Anticheat {
         }
     }
 
+    /// A guest admitted at hub tick `now`: one that left within [`prediction::LAG_FLOOR_EVERY`]
+    /// comes back with the backlog credit it left with, topped up, on a record made now, before any
+    /// packet of its can make one.
+    pub(super) fn admitted(&mut self, g: &mut Guest, now: u64) {
+        if let Some(lag) = self.returning_lag_credit(g.uuid, now) {
+            g.record.get_or_insert_default().set_lag(lag);
+        }
+    }
+
     /// Keeps the backlog credit of guest `g`, leaving at hub tick `now`, for its reconnect. A
     /// credit no replay spent and no top-up marks needs nothing kept.
     pub(super) fn keep_lag_credit(&mut self, g: &Guest, now: u64) {
@@ -84,7 +93,7 @@ impl Anticheat {
 
     /// The backlog credit player `uuid` comes back with at hub tick `now`, topped up: the one it
     /// left with, if it left within [`prediction::LAG_FLOOR_EVERY`].
-    pub(super) fn returning_lag_credit(&mut self, uuid: u128, now: u64) -> Option<LagCredit> {
+    fn returning_lag_credit(&mut self, uuid: u128, now: u64) -> Option<LagCredit> {
         let (mut lag, left) = self.lag_credits.remove(&uuid)?;
         (now.saturating_sub(left) < prediction::LAG_FLOOR_EVERY).then(|| {
             lag.top_up(now);
@@ -354,23 +363,9 @@ impl Hub {
         };
         let runs_pred = ac.config.runs(Check::Prediction);
         if runs_pred || ac.config.runs(Check::Blatant) {
-            // A player that comes back (a reconnect) keeps the backlog credit it left with.
-            let (uuid, now) = (self.guests[i].uuid, self.ticks);
-            let returning = self.guests[i]
-                .record
-                .is_none()
-                .then(|| {
-                    self.anticheat
-                        .as_deref_mut()?
-                        .returning_lag_credit(uuid, now)
-                })
-                .flatten();
             let overdue = self.guests.update(i, |g| {
                 let (input, sprinting) = (g.input, g.client_sprinting);
                 let record = g.record.get_or_insert_default();
-                if let Some(lag) = returning {
-                    record.lag = lag;
-                }
                 record.tick_end(input, sprinting);
                 record
                     .overdue()

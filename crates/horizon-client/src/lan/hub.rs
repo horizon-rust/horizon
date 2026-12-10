@@ -1714,6 +1714,9 @@ impl Hub {
         guest.position = ctx.spawn;
         guest.previous_position = ctx.spawn;
         guest.dimension = self.config.dimension.clone();
+        if let Some(ac) = self.anticheat.as_deref_mut() {
+            ac.admitted(&mut guest, self.ticks);
+        }
         self.guests.push(guest);
         conn
     }
@@ -2942,7 +2945,16 @@ impl Hub {
             log::info!("[lan] {} left: {reason}", g.name);
         }
         if let Some(ac) = self.anticheat.as_deref_mut() {
-            ac.keep_lag_credit(&g, self.ticks);
+            // The same player already in again (a second login took over): it goes on with the
+            // lower of the two credits; otherwise the credit waits for a reconnect.
+            if let Some(j) = self.guests.iter().position(|o| o.uuid == g.uuid) {
+                let lag =
+                    super::prediction::LagCredit::of(g.replay.as_deref(), g.record.as_deref());
+                self.guests
+                    .update(j, |o| super::prediction::LagCredit::at_most(o, lag));
+            } else {
+                ac.keep_lag_credit(&g, self.ticks);
+            }
         }
         if !g.placed {
             return g;
