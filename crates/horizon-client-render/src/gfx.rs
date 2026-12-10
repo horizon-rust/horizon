@@ -10010,14 +10010,18 @@ impl Renderer {
         // (distant terrain tiles, after the sections, are kept). Wholly by its mesh's top, which
         // a model reaching out of its cell puts above the section; one without bounds is kept.
         let water = mirror_plane.map(|p| p - camera.y as f32);
-        let sections = &self.sections;
-        let above_water = |index: u32| {
-            water.is_none_or(|w| {
-                visible.get(index as usize).is_none_or(|v| {
-                    let top = sections.bounds(v.slot).map_or(f32::INFINITY, |b| b[1].y);
-                    v.origin[1] + top >= w
+        // Each visible section's top, camera-relative, read now: the sections change below.
+        let tops: Vec<f32> = match water {
+            Some(_) => (visible.iter())
+                .map(|v| {
+                    let top = self.sections.bounds(v.slot).map_or(f32::INFINITY, |b| b[1].y);
+                    v.origin[1] + top
                 })
-            })
+                .collect(),
+            None => Vec::new(),
+        };
+        let above_water = |index: u32| {
+            water.is_none_or(|w| tops.get(index as usize).is_none_or(|&top| top >= w))
         };
         let solid_draws = self.draws.len() as u32;
         // Phase 2's draws `[phase1_draws..phase2_cutout]` hold opaque quads, the rest
