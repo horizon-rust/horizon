@@ -59,11 +59,10 @@ impl WaypointStyle {
             })
             .collect::<Option<Vec<_>>>()?;
         (!sprites.is_empty() && near_distance > 0 && near_distance < far_distance).then_some(Self {
-                near_distance,
-                far_distance,
-                sprites,
-            },
-        )
+            near_distance,
+            far_distance,
+            sprites,
+        })
     }
     /// `WaypointStyle.sprite`.
     pub fn sprite(&self, distance: f32) -> &str {
