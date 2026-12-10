@@ -1216,9 +1216,11 @@ fn provenance_disabled_player_saves_scrub_unrestored_vehicle_cargo() {
                 autosaves.enqueue(&loaded, dir.path());
                 assert_eq!(autosaves.completed(true).len(), 1);
             }
-            // Main's `save_owner` writes the player file once; its `.dat_old` is the file
-            // before (the ledger's own save above), so only the new file is checked.
-            _ => assert!(save_owner(&loaded, &mut Level::default(), dir.path())),
+            // Main's `save_owner` writes the file once; its `.dat_old` is the previous (ledger-on)
+            // file, so only the written file is checked, below.
+            _ => {
+                assert!(save_owner(&loaded, &mut Level::default(), dir.path()));
+            }
         }
         assert_eq!(read_dat(&file).unwrap().get("RootVehicle"), Some(&expected));
     }
