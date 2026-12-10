@@ -1121,6 +1121,7 @@ fn block_entity_cache_does_not_reuse_a_tag_from_another_level_store() {
     let entity = |count| {
         let mut items = vec![None; 27];
         items[0] = Some(ItemStack {
+            stack_id: Default::default(),
             item: "minecraft:stone".into(),
             count,
             damage: 0,
