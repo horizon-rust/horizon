@@ -157,6 +157,8 @@ impl Small {
         {
             return;
         }
+        // The old size's targets go first, so a resize never holds both.
+        self.target = None;
         // Under `made`, as `NativeFrame::fit_opaque`'s: without room the sky draws at full
         // size (`draw_sky_pass`) and the next frame tries again.
         let made = super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
@@ -400,7 +402,9 @@ impl super::native_pack::NativePack {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        // The world pass's clear: a pixel the pack's sky leaves alone stretches
+                        // to what it is at full size.
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -768,16 +772,51 @@ mod tests {
         }
     }
 
+    /// `[sky] scale`: the sky drawn at half size, then stretched over the world, lands the right
+    /// way round (its right on the right, its top on top) and, in a float frame, keeps values
+    /// past 1 (nothing clamps them on the way).
     #[test]
     fn small_sky_renders_at_scaled_resolution_and_stretches_to_world() {
         let _gpu = crate::gfx::test_gpu::lock();
+        for (format, gain) in [
+            (wgpu::TextureFormat::Rgba8Unorm, 1.0),
+            (wgpu::TextureFormat::Rgba16Float, 4.0),
+        ] {
+            let Some(px) = stretched(format, gain) else {
+                return;
+            };
+            let at = |x: usize, y: usize| px[y * 8 + x];
+            // The test sky's colour is its direction: red grows to the right, green to the top.
+            let (left, right, top, bottom) = (at(0, 4), at(7, 4), at(4, 0), at(4, 7));
+            let near = |a: f32, b: f32| (a - b).abs() <= 0.03 * gain;
+            assert!(
+                right[0] > left[0] && near(right[1], left[1]),
+                "{format:?}: {left:?} {right:?}"
+            );
+            assert!(
+                top[1] > bottom[1] && near(top[0], bottom[0]),
+                "{format:?}: {top:?} {bottom:?}"
+            );
+            assert!(
+                px.iter().all(|p| near(p[3], 1.0) || p[3] == 1.0),
+                "{format:?}"
+            );
+            if gain > 1.0 {
+                assert!(
+                    right[0] > 1.5,
+                    "{format:?}: a float frame keeps HDR values: {right:?}"
+                );
+            }
+        }
+    }
+
+    /// The world's 8×8 pixels after a sky of colour `(direction * 0.5 + 0.5) * gain` is drawn at
+    /// half size in `format` and stretched; `None` without a GPU.
+    fn stretched(format: wgpu::TextureFormat, gain: f32) -> Option<Vec<[f32; 4]>> {
         let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let format = wgpu::TextureFormat::Rgba8Unorm;
         let globals_layout = globals_layout(&device);
         let mut globals: super::super::Globals = bytemuck::Zeroable::zeroed();
         globals.inverse_view = glam::Mat4::IDENTITY.to_cols_array_2d();
@@ -806,8 +845,10 @@ mod tests {
             0,
             bytemuck::bytes_of(&FrameInputs::default()),
         );
-        let st =
-            stage("fn sky(input: SkyInput) -> vec4<f32> { return vec4(0.25, 0.5, 1.0, 1.0); }\n");
+        let st = stage(&format!(
+            "fn sky(input: SkyInput) -> vec4<f32> {{ \
+             return vec4((input.direction * 0.5 + 0.5) * {gain:?}, 1.0); }}\n"
+        ));
         let mut sky = NativeSky::new(
             &device,
             &globals_layout,
@@ -939,8 +980,22 @@ mod tests {
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let bytes = buffer.slice(..).get_mapped_range().unwrap();
-        let px = [bytes[0], bytes[1], bytes[2], bytes[3]];
-        assert_eq!(px[3], 255);
-        assert!(px[2] > px[1] && px[1] > px[0] && px[0] > 100, "{px:?}");
+        let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+        let size = format.block_copy_size(None).unwrap() as usize;
+        let channel = |at: usize| match format {
+            wgpu::TextureFormat::Rgba16Float => {
+                half::f16::from_le_bytes([bytes[at], bytes[at + 1]]).to_f32()
+            }
+            _ => f32::from(bytes[at]) / 255.0,
+        };
+        let step = size / 4;
+        Some(
+            (0..64)
+                .map(|i| {
+                    let at = (i / 8) * row + (i % 8) * size;
+                    std::array::from_fn(|c| channel(at + c * step))
+                })
+                .collect(),
+        )
     }
 }

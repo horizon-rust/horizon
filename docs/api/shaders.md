@@ -314,6 +314,10 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-10: API 0.2 (addition, experimental): `[sky] scale`, 1, 0.5 or 0.25 (1 when absent): the pack's sky stage
+  is drawn at that share of the world's size and stretched over the world, at the frame's own format, so a float
+  frame keeps its values; Minecraft's sun, moon and stars stay sharp over it (#21385). A pack without the key is
+  unchanged. Older 0.2 builds refuse unknown `[sky]` keys, so a pack that sets it doesn't load there.
 - 2026-11-24: API 0.2 (addition, experimental): `[frame] jitter` (off by default), `true` or an option's id: under
   the pack's own `[[post]]` chain the world moves by TAA's sub-pixel offset every frame, read in `frame.jitter` and
   `frame.previous_jitter`, so a temporal pass has sub-pixel detail to gather (#20296). A pack without the key is
