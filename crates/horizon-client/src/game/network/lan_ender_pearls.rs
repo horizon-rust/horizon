@@ -23,10 +23,10 @@ const DIMENSION: &str = "ender_pearl_dimension";
 /// level then, as an entity added to a section that is not loaded yet only
 /// ticks once its chunk is. Its `ENDER_PEARL` ticket loads the chunk.
 pub(super) struct WaitingPearl {
-    owner: [i32; 4],
-    dim: Dim,
-    chunk: (i32, i32),
-    tag: Tag,
+    pub(super) owner: [i32; 4],
+    pub(super) dim: Dim,
+    pub(super) chunk: (i32, i32),
+    pub(super) tag: Tag,
 }
 
 impl WaitingPearl {
@@ -284,7 +284,7 @@ impl Game<'_> {
         }
         if self.dim == dim {
             if self.world.chunks.contains_key(&chunk) {
-                if self.spawn_saved_ender_pearl(chunk, tag, id) {
+                if self.spawn_saved_ender_pearl(owner, chunk, tag, id) {
                     self.tickets.add_ender_pearl(chunk);
                 }
             } else {
@@ -335,7 +335,20 @@ impl Game<'_> {
                 .region(owns, move |g| g.wait_for_ender_pearl(w));
         }
         for w in ready {
-            self.spawn_saved_ender_pearl(w.chunk, w.tag, dim.id());
+            self.spawn_saved_ender_pearl(w.owner, w.chunk, w.tag, dim.id());
+        }
+    }
+
+    /// The waiting pearls `w`'s host shell holds, taken back into this game: each joins the game
+    /// that owns its chunk ([`Self::place_ender_pearl`]), with its ticket, instead of riding the
+    /// shell into the spares (or being forgotten with a watchdog-killed game). `w` keeps none.
+    pub(super) fn take_waiting_pearls_back(&mut self, w: &mut Game<'_>) {
+        let Some(host) = w.lan.as_mut() else {
+            return;
+        };
+        let waiting = std::mem::take(&mut host.ender_pearls);
+        for pearl in waiting {
+            self.place_ender_pearl(pearl.owner, pearl.dim, pearl.tag);
         }
     }
 
@@ -349,10 +362,24 @@ impl Game<'_> {
 
     /// `ServerLevel.addWithUUID` of a pearl from a player's file: a UUID the level
     /// already has refuses it. Whether it joined.
-    fn spawn_saved_ender_pearl(&mut self, chunk: (i32, i32), tag: Tag, level: &str) -> bool {
+    fn spawn_saved_ender_pearl(
+        &mut self,
+        owner: [i32; 4],
+        chunk: (i32, i32),
+        mut tag: Tag,
+        level: &str,
+    ) -> bool {
         if entity_nbt::uuid(&tag).is_some_and(|uuid| self.target_with_uuid(uuid).is_some()) {
             log::warn!("Failed to spawn player ender pearl in level ({level}), skipping");
             return false;
+        }
+        // A saved pearl with no owner link (its file held none): the player whose file it came
+        // from is its thrower, so it teleports them when it lands, as `loadAndSpawnEnderPearl`'s
+        // pearl does for the player it is loaded for.
+        if entity_nbt::owner_uuid(&tag).is_none()
+            && let Tag::Compound(map) = &mut tag
+        {
+            map.insert("Owner".into(), Tag::IntArray(owner.to_vec()));
         }
         self.world.queue_entity_nbt(chunk, vec![tag]);
         self.spawn_loaded_entities();

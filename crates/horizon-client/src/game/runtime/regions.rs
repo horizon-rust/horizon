@@ -498,6 +498,10 @@ impl Spares {
         game
     }
     pub(super) fn give(&self, mut game: Box<Game<'static>>) {
+        // Invariant for every game that had a life: it is given back with no waiting ender pearls
+        // in its host shell (taken back first: `Game::take_waiting_pearls_back` at the give sites
+        // that end a region's life, and by the take-backs that empty the shell on a landing or a
+        // merge). A shell that rides into the pool with pearls strands them between levels.
         // Its streamer rests until the game is lent again (a streamer of the next level's is made then).
         game.streaming.own = None;
         game.streaming.paused = true;
@@ -1349,10 +1353,11 @@ impl Game<'_> {
     /// The world phases of this tick by regions, on threads of their own. With players in two or more separate
     /// areas of the level, it is split into regions: each region's chunks, entities and players move into a
     /// region game that keeps them (a resident region) and ticks them on a thread of its own, its players' packets
-    /// and network turn included. They stay there, splitting and merging by themselves, and come back only when
-    /// something needs the server's thread (a chat line or command, a join or leave, a death).
-    /// The serial phases that follow always run, on what this thread still holds: what no region owns, and the
-    /// whole level in a tick the regions are back.
+    /// and network turn included. They stay there, splitting and merging by themselves: nothing in ordinary
+    /// play (chat, commands, joins, leaves, deaths, saves) brings a region home; only closing the world and
+    /// the save on exit land them. The serial phases that follow always run, on what this thread still holds:
+    /// what no region owns, and the whole level in a tick the regions are back (regions off, or every level
+    /// landed).
     pub(super) fn tick_world_regions(&mut self) -> Result<()> {
         if self.regions.worker {
             return Ok(());
@@ -1873,6 +1878,13 @@ impl Game<'_> {
         let mut kicked = 0;
         match game.or_else(|| slot.game.take()) {
             Some(mut w) => {
+                // Its maps are the server's to save (the shared table holds what its players made):
+                // bring its ids home before it is forgotten, as a normal landing does
+                // (`take_region_back`), or the next map made reuses one of theirs.
+                self.take_maps_back(&mut w);
+                // What can still be saved of it is: its waiting pearls go back to the game that
+                // owns their chunk, before the game is forgotten below.
+                self.take_waiting_pearls_back(&mut w);
                 if let Some(shell) = w.lan.as_mut() {
                     kicked = shell.hub.drop_all_unsaved(&reason);
                 }
@@ -1921,6 +1933,10 @@ impl Game<'_> {
         // The raids and the End's fight it held go on in the server's game, and in the region that owns their
         // ground when one does.
         self.recover_level_owned(uid);
+        // Hung path: its game is still on its thread and nothing of it could be taken back above, but
+        // the shared map-id counter it advanced is the server's: the saved last id follows it, so the
+        // next map made (here or after a restart) does not collide with one its players made.
+        self.sync_map_ids();
         log::error!(
             "regions: region {uid} of {} was let go: {why}; its {kicked} players were disconnected and its \
              chunks will be read again from disk; the other regions tick on",
@@ -1962,6 +1978,10 @@ impl Game<'_> {
             // server's game's again: a spare keeps nothing of the level.
             self.take_raids_back(&mut w);
             self.take_level_owned_back(&mut w);
+            self.take_maps_back(&mut w);
+            // Its waiting pearls are its host shell's, not the level's: they go back to the game
+            // that owns their chunk (here, this one) before the shell rides into the spares.
+            self.take_waiting_pearls_back(&mut w);
             self.regions.spares.give(w);
         }
         self.regions.prof.ended_empty();
@@ -2572,7 +2592,8 @@ impl Game<'_> {
                     log::info!("regions: region {} split off region {}", link.id, born.id);
                     report.born.push(born)
                 }
-                Err(dest) => {
+                Err(mut dest) => {
+                    self.take_waiting_pearls_back(&mut dest);
                     link.spares.give(dest);
                     carved_all = false;
                     break;
@@ -3685,6 +3706,129 @@ pub(super) mod tests {
                 pool: Arc::new(AtomicU32::new(1_000_000)),
             });
             test(game, spare, shared, spares);
+        });
+    }
+
+    /// A spare region game made as the server's thread makes them, for the abandonment tests below.
+    fn spare_game(game: &mut Game<'_>) -> Box<Game<'static>> {
+        let res = game.static_resources();
+        Box::new(
+            super::super::integrated::server_game(
+                res,
+                game.pack.clone(),
+                game.options.clone(),
+                game.settings.clone(),
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A map made in a region the watchdog lets go (its failed tick's game handed over, `hung`
+    /// false; or its thread still holding it, `hung` true) is still there afterwards: in the
+    /// server's shared table, usable, and its id spent in the server's saved counter, so the
+    /// next map made does not reuse it. A normal landing (`take_region_back`) is not involved.
+    fn a_map_survives_the_watchdog_letting_go(hung: bool) {
+        crate::game::region_teleport_tests::on_server_stack(move || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+            let mut spent = spare_game(game);
+            game.lend_maps(&mut spent);
+            let id = spent.new_map_id(crate::game::maps::MapData::fresh(
+                8.0,
+                8.0,
+                0,
+                "minecraft:overworld",
+            ));
+            let mut slot = Slot::new(spent, 9);
+            if hung {
+                // As when its tick hangs: the thread still holds the game, the slot none.
+                std::mem::forget(slot.game.take());
+            }
+            let mut set = ResidentSet {
+                games: vec![slot],
+                lent: Arc::default(),
+                shared: Arc::new(SetShared::default()),
+            };
+            game.let_region_go(&mut set, 0, None, "its tick failed (test)");
+            assert!(set.games.is_empty(), "the region was not let go");
+            assert_eq!(
+                game.with_map(id, |m| m.dimension.clone()),
+                Some("minecraft:overworld".to_owned()),
+                "the watchdog region's map did not survive in the server's table"
+            );
+            assert!(
+                game.known_last_map_id() >= id,
+                "the server's saved last map id {} is behind the abandoned region's map {id}",
+                game.known_last_map_id()
+            );
+            let next = game.new_map_id(crate::game::maps::MapData::fresh(
+                0.0,
+                0.0,
+                0,
+                "minecraft:overworld",
+            ));
+            assert_ne!(next, id, "the next map reuses the abandoned region's id");
+            assert!(next > id, "the next map id {next} is not past {id}");
+            });
+        });
+    }
+
+    #[test]
+    fn a_map_made_in_a_region_whose_tick_failed_survives_the_watchdog() {
+        a_map_survives_the_watchdog_letting_go(false);
+    }
+
+    #[test]
+    fn a_map_made_in_a_hung_region_survives_the_watchdog() {
+        a_map_survives_the_watchdog_letting_go(true);
+    }
+
+    /// A spent region's waiting pearl goes back to the server's game (its chunk's owner here)
+    /// instead of riding its shell into the spares: the server holds it waiting, ticketed.
+    #[test]
+    fn a_spent_regions_waiting_pearl_goes_back_to_the_server() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+            let mut spent = spare_game(game);
+            spent.world.chunks.clear();
+            let shell = game.lan.as_ref().unwrap().region_shell();
+            spent.lan = Some(shell);
+            let tag = horizon_core::nbt::parse_snbt(
+                "{id:\"minecraft:ender_pearl\",Pos:[1000.5d,101.0d,2000.5d],Motion:[0d,0d,0d],\
+                 UUID:[I;7,7,7,3],Owner:[I;0,0,0,1]}",
+            )
+            .unwrap()
+            .0;
+            spent.lan.as_mut().unwrap().ender_pearls.push(
+                crate::game::lan_ender_pearls::WaitingPearl {
+                    owner: [0, 0, 0, 1],
+                    dim: Dim::Overworld,
+                    chunk: (62, 125),
+                    tag,
+                },
+            );
+            let mut set = ResidentSet {
+                games: vec![Slot::new(spent, 9)],
+                lent: Arc::default(),
+                shared: Arc::new(SetShared::default()),
+            };
+            assert!(
+                game.end_spent_region(&mut set, 0),
+                "the spent region did not end"
+            );
+            let host = game.lan.as_ref().unwrap();
+            assert_eq!(
+                host.ender_pearls.len(),
+                1,
+                "the pearl did not come back to the server's host"
+            );
+            assert_eq!(host.ender_pearls[0].chunk, (62, 125));
+            assert!(
+                host.ender_pearls[0].dim == Dim::Overworld
+                    && game.tickets.ender_pearl_tickets().iter().any(|t| t.chunk
+                        == (62, 125)),
+                "the pearl back home lost its ticket or level"
+            );
+            });
         });
     }
 

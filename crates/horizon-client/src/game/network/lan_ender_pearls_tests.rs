@@ -198,3 +198,40 @@ fn a_joining_guests_pearls_come_back_with_a_ticket() {
         vec![[4.5, 101.0, 4.5], [1000.5, 101.0, 2000.5]]
     );
 }
+
+/// A saved pearl whose file entry carries no owner link still teleports the
+/// player it was filed for: at login it is spawned as that player's pearl.
+#[test]
+#[ignore = "daily"]
+fn a_saved_pearl_with_no_owner_link_comes_back_as_its_file_owners() {
+    let mut game = server_with_guest();
+    let mut ownerless = pearl(3, OWNER, [4.5, 101.0, 4.5]);
+    if let Tag::Compound(map) = &mut ownerless {
+        map.remove(&"Owner".into());
+        map.insert(
+            "ender_pearl_dimension".into(),
+            Tag::String("minecraft:overworld".into()),
+        );
+    }
+    let mut file = Tag::Compound(Default::default());
+    if let Tag::Compound(map) = &mut file {
+        map.insert("ender_pearls".into(), Tag::List(vec![ownerless]));
+    }
+    game.lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .guests
+        .update(0, |g| g.saved = Some(file));
+
+    game.load_and_spawn_ender_pearls(1);
+
+    assert_eq!(pearls_of(&game, OWNER), vec![[4.5, 101.0, 4.5]]);
+    let pearl = game
+        .creatures
+        .projectiles
+        .iter()
+        .find(|p| matches!(p.kind, ProjectileKind::EnderPearl))
+        .unwrap();
+    assert_eq!(pearl.guest, Some(1), "the pearl is its file owner's again");
+}

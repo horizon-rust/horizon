@@ -1073,8 +1073,13 @@ impl Game<'_> {
             .map_or(-1, |p| p.load(std::sync::atomic::Ordering::SeqCst));
         self.sync_map_ids();
     }
+    /// The highest map id this game knows was handed out, without loading it from disk:
+    /// what a save would write for `last_id` once the shared counter is synced into it.
+    pub(super) fn known_last_map_id(&self) -> i32 {
+        self.maps.last_id.unwrap_or(-1)
+    }
     /// The saved last id follows the shared counter.
-    fn sync_map_ids(&mut self) {
+    pub(super) fn sync_map_ids(&mut self) {
         if let Some(pool) = &self.maps.pool {
             let shared = pool.load(std::sync::atomic::Ordering::SeqCst);
             self.maps.last_id = Some(self.maps.last_id.unwrap_or(-1).max(shared));

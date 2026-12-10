@@ -240,11 +240,13 @@ impl Game<'_> {
             }
         }
         if area.is_empty() {
+            self.take_waiting_pearls_back(&mut w);
             self.regions.spares.give(w);
             return;
         }
         let layout = Regions::for_area(&area, (id as usize) << 20);
         let Some(mut host) = self.lan.take() else {
+            self.take_waiting_pearls_back(&mut w);
             self.regions.spares.give(w);
             return;
         };
