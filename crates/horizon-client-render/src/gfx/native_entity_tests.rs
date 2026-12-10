@@ -123,8 +123,8 @@ fn the_packs_entity_shader_validates() {
 }
 
 /// What Horizon writes around the stage of a pack that leaves fog to it, after its prefixed
-/// entity.wgsl (which changes with the engine): the SHA-256 it had before `[frame] fog`, so
-/// such a pack's entity shader is the same WGSL. Under the key only the glint's fade differs.
+/// entity.wgsl (which changes with the engine): its SHA-256, which moves only when Horizon's
+/// own fog does (last: glows, kind 5, fading out). Under the key only the glint's fade differs.
 #[test]
 fn the_entries_around_a_stage_horizon_fogs_are_unchanged() {
     use sha2::{Digest, Sha256};
@@ -136,7 +136,7 @@ fn the_entries_around_a_stage_horizon_fogs_are_unchanged() {
     let engine = entries("");
     assert_eq!(
         format!("{:x}", Sha256::digest(&engine)),
-        "ebd9010e458b0a778bb0ba6852736233788906a4f7890e5160cc287375f51c5a"
+        "9147054732227b1e0b3981e33a70751fa0b7bb3f685b10391c2d0c36eb683bd9"
     );
     assert!(!engine.contains("vanilla_fog"));
     let own = entries(OWN_FOG);
