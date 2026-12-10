@@ -932,6 +932,21 @@ mod tests {
     }
 
     #[test]
+    fn padding_longer_than_a_classified_write_is_refused() {
+        use crate::vfs::WriteClass;
+
+        let vfs = with_world();
+        let file = vfs.open(Path::new("/w/file"), true).unwrap();
+        assert_eq!(
+            file.write_classified(b"ab", 0, WriteClass::SectorPayload, 3)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(file.len().unwrap(), 0);
+    }
+
+    #[test]
     fn review_empty_write_past_eof_has_no_effect() {
         let vfs = with_world();
         let path = Path::new("/w/file");
