@@ -3,6 +3,7 @@ use horizon_assets::resource_source::ResourceRoot;
 use horizon_client_lib::{
     assets::{Assets, Properties},
     biome::Biomes,
+    block_entities::BlockEntities,
     chunk::{BIOME_STRATEGY, Chunk, ChunkExtras, LevelShape, Light, SavedProto},
     containers::BlockEntity,
     items::ItemStack,
@@ -19,6 +20,7 @@ use horizon_world::{
     registry::{BlockRegistry, BlockStateId},
 };
 use std::{
+    collections::HashMap,
     fs,
     sync::{Arc, OnceLock},
 };
@@ -201,16 +203,21 @@ fn native_round_trip_keeps_vanilla_export() {
 #[test]
 fn repeated_saves_keep_revised_block_entity_nbt() {
     let mut chunk = chest_chunk();
-    let entities = std::mem::take(&mut chunk.block_entities);
-    chunk.set_revised_block_entities(entities, [Some(1)]);
+    let (pos, entity) = chunk.block_entities.pop().unwrap();
+    let mut store = BlockEntities::default();
+    store.insert(pos, entity);
+    let chunk = Arc::new(chunk);
+    let names = HashMap::new();
+    let original = save::chunks_with_revised_block_entities([&chunk], &store, &names)
+        .pop()
+        .unwrap();
     let writer = ChunkCodec::new(context(), Codec::None).unwrap();
-    let expected = nbt_bytes(&export(&chunk));
+    let expected = nbt_bytes(&export(&original));
     for _ in 0..3 {
-        let record = writer.encode_chunk(&chunk, None).unwrap();
+        let record = writer.encode_chunk(&original, None).unwrap();
         assert_eq!(nbt_bytes(&export(&full(&writer, &record))), expected);
     }
-    let mut entities = std::mem::take(&mut chunk.block_entities);
-    let BlockEntity::Chest(items) = &mut entities[0].1 else {
+    let BlockEntity::Chest(items) = store.get_mut(&pos).unwrap() else {
         panic!("fixture lacks a chest");
     };
     items[0] = Some(ItemStack {
@@ -219,10 +226,12 @@ fn repeated_saves_keep_revised_block_entity_nbt() {
         damage: 0,
         extra: None,
     });
-    chunk.set_revised_block_entities(entities, [Some(2)]);
-    let changed = nbt_bytes(&export(&chunk));
+    let updated = save::chunks_with_revised_block_entities([&chunk], &store, &names)
+        .pop()
+        .unwrap();
+    let changed = nbt_bytes(&export(&updated));
     assert_ne!(changed, expected);
-    let record = writer.encode_chunk(&chunk, None).unwrap();
+    let record = writer.encode_chunk(&updated, None).unwrap();
     assert_eq!(nbt_bytes(&export(&full(&writer, &record))), changed);
 }
 
