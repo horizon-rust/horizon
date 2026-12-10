@@ -850,8 +850,8 @@ fn take_queued_play(
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_install_error_for, enqueue_install, take_next_install, take_queued_play,
-        InstallSource, QueuedInstall, QueuedPlay, Release, VecDeque,
+        InstallSource, QueuedInstall, QueuedPlay, Release, VecDeque, clear_install_error_for,
+        enqueue_install, take_next_install, take_queued_play,
     };
 
     fn queued() -> Option<(String, String)> {
