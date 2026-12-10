@@ -572,6 +572,7 @@ fn relative_durable_mkdir_syncs_the_working_directory_name() -> io::Result<()> {
     let result = std::process::Command::new(std::env::current_exe()?)
         .args([
             "--exact",
+            "--include-ignored",
             "vfs::relative_durable_mkdir_syncs_the_working_directory_name",
         ])
         .env(CHILD, "1")
