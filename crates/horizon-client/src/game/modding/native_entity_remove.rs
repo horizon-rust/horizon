@@ -241,6 +241,14 @@ impl Game<'_> {
                     }
                     self.native_entity_left(id);
                 }
+                // `/kill` has nothing to do for a general row; a discard takes
+                // it out of its list (riders were dismounted at the discard).
+                Target::General(id) => {
+                    let rows = &self.resident_entities.general.rows;
+                    if let Some(i) = rows.iter().position(|row| row.id == id) {
+                        self.discard_entity(super::entity::EntityHandle::General(i));
+                    }
+                }
                 Target::Player | Target::Guest(_) | Target::Mob(_) => {}
                 // The remaining kinds `/kill` already removes with no death.
                 t => self.kill_target_in_level(t),

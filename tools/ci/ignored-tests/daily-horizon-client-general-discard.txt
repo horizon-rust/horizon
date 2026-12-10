@@ -1,0 +1,2 @@
+# A discarded general mod entity row leaves at the removal sweep (#21592).
+horizon-client game::general::tick_tests::a_discarded_row_leaves_at_the_sweep lib daily resources

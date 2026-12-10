@@ -468,6 +468,27 @@ fn a_listener_discarded_row_gets_no_callback() {
     });
 }
 
+/// A discarded row is gone once the removal sweep runs (horizon-rust/horizon#21592):
+/// out of the rows the natural mob cap counts, its handle stale, no record
+/// saved with its chunk, and nothing ticks.
+#[test]
+#[ignore = "daily"]
+fn a_discarded_row_leaves_at_the_sweep() {
+    with_counter(|game, l| {
+        let id = seeded_row(game, [1, 2, 3, 4], 0);
+        assert!(game.entity(id).unwrap().discard(game));
+        game.native_removals_flush();
+        assert!(game.persist.removals.is_empty());
+        assert!(row_ids(game).is_empty(), "the cap counts no row");
+        assert!(game.entity(id).is_none());
+        assert!(COUNTER.get(game, Holder::Entity(id)).is_err());
+        let chunks = game.entity_chunks(&HashSet::from([(0, 0)]), true);
+        assert!(chunks.iter().all(|(_, records)| records.is_empty()));
+        tick(game);
+        assert!(l.trace.lock().unwrap().is_empty(), "nothing ticked");
+    });
+}
+
 /// A rider a listener discarded from its vehicle's callback does not tick,
 /// and neither does the rider's own subtree: the edge is re-checked at the
 /// parent's callback (`tickPassenger`'s `getVehicle` gate).
