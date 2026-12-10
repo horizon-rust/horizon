@@ -555,6 +555,7 @@ impl Vfs for RealVfs {
 
 #[cfg(all(test, unix))]
 #[test]
+#[ignore = "daily"]
 fn relative_durable_mkdir_syncs_the_working_directory_name() -> io::Result<()> {
     const CHILD: &str = "HORIZON_TEST_RELATIVE_DURABLE_MKDIR_CHILD";
     if std::env::var_os(CHILD).is_some() {
