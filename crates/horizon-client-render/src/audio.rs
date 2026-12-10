@@ -5,6 +5,8 @@
 //! (streams on a worker thread) and OpenAL Soft's mixing: mono sources panned
 //! and attenuated, multi-channel buffers (stereo music and records) played
 //! direct as OpenAL does.
+pub(crate) mod capture;
+
 use crate::Result;
 use crate::sound_engine::{
     Attenuation, Backend, Bound, ChannelId, InstanceId, PlayResult, SoundEngine, SoundInstance,
@@ -15,7 +17,6 @@ use crate::sound_events::{Sound, SoundRegistry};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use horizon_assets::resource_source::{Resource, ResourceSource};
 use horizon_core::random::{LegacyRandom, RandomSource};
-#[cfg(any(feature = "audio", test))]
 use std::path::Path;
 use std::{
     collections::HashMap,
@@ -135,6 +136,22 @@ struct Mixer {
     /// How many times the output's buffer has been doubled this session (`buffer_frames`).
     #[cfg(any(feature = "audio", test))]
     buffer_steps: u32,
+    /// The live output's format, while a stream is open: what a capture records.
+    output: Option<AudioOutput>,
+    /// Frames the output callback has mixed in this session, across reopens:
+    /// a capture's `started_stream_frame` counts from here.
+    output_frames: u64,
+    /// The active capture's handoff to its writer, while one runs.
+    capture: Option<Arc<capture::Producer>>,
+}
+
+/// A live output stream's format and device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioOutput {
+    pub device_name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub sample_format: String,
 }
 
 /// How the output was lost, as the stream's error callback saw it. The worse one wins.
@@ -167,6 +184,13 @@ impl Mixer {
                 log::warn!("Horizon: the audio stream stopped; opening it again");
             }
             self.lost = lost;
+        }
+        if self.lost == Some(Lost::Device)
+            && let Some(producer) = &self.capture
+        {
+            // The output is about to be reopened: end the capture with what
+            // it has rather than record across the loss in a new format.
+            producer.fail("the audio output device was lost during capture");
         }
     }
     /// Takes a stopped stream (`Lost::Stream`), doubling the next stream's buffer up to
@@ -578,6 +602,108 @@ impl Audio {
     }
 }
 
+/// What a capture holds or held, for `audio status` and `audio record status`:
+/// timing counts a video alignment can use (`started_stream_frame` against
+/// `ended_stream_frame`, the output frame counter, `started_unix_ms`, the
+/// game `started_tick`) beside the format and how far the writer got.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureSnapshot {
+    pub active: bool,
+    pub failed: bool,
+    pub error: Option<String>,
+    pub path: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+    /// Frames the writer thread has actually written to the file.
+    pub frames_written: u64,
+    pub frames_pushed: u64,
+    pub bytes_written: u64,
+    pub started_stream_frame: Option<u64>,
+    pub ended_stream_frame: Option<u64>,
+    pub started_unix_ms: Option<i64>,
+    pub started_tick: Option<u64>,
+    pub duration_seconds: Option<f64>,
+}
+impl CaptureSnapshot {
+    fn empty() -> Self {
+        Self {
+            active: false,
+            failed: false,
+            error: None,
+            path: None,
+            sample_rate: None,
+            channels: None,
+            frames_written: 0,
+            frames_pushed: 0,
+            bytes_written: 0,
+            started_stream_frame: None,
+            ended_stream_frame: None,
+            started_unix_ms: None,
+            started_tick: None,
+            duration_seconds: None,
+        }
+    }
+}
+
+/// The listener, the live output and the capture, for `audio status`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioStatus {
+    pub listener: [f64; 3],
+    pub listener_yaw: f32,
+    pub listener_pitch: f32,
+    pub live: bool,
+    pub output: Option<AudioOutput>,
+    pub capture: CaptureSnapshot,
+}
+
+/// A running capture: its handoff and writer, and where it started counting.
+struct CaptureSession {
+    producer: Arc<capture::Producer>,
+    writer: Option<std::thread::JoinHandle<capture::WriterOutcome>>,
+    path: String,
+    started_stream_frame: u64,
+    started_unix_ms: i64,
+    started_tick: u64,
+}
+impl CaptureSession {
+    fn snapshot(
+        &self,
+        active: bool,
+        outcome: Option<&capture::WriterOutcome>,
+        ended_stream_frame: Option<u64>,
+    ) -> CaptureSnapshot {
+        let frames_pushed = self.producer.frames_pushed();
+        let (frames_written, bytes_written) = match outcome {
+            Some(o) => (o.frames_written, o.bytes_written),
+            None => {
+                let written = self.producer.frames_written();
+                (written, written * u64::from(self.producer.channels()) * 4)
+            }
+        };
+        let error = outcome
+            .and_then(|o| o.error.clone())
+            .or_else(|| self.producer.error());
+        let failed = error.is_some() || self.producer.is_failed();
+        let rate = self.producer.sample_rate();
+        CaptureSnapshot {
+            active,
+            failed,
+            error,
+            path: Some(self.path.clone()),
+            sample_rate: Some(rate),
+            channels: Some(self.producer.channels()),
+            frames_written,
+            frames_pushed,
+            bytes_written,
+            started_stream_frame: Some(self.started_stream_frame),
+            ended_stream_frame,
+            started_unix_ms: Some(self.started_unix_ms),
+            started_tick: Some(self.started_tick),
+            duration_seconds: (rate > 0).then(|| frames_written as f64 / f64::from(rate)),
+        }
+    }
+}
+
 pub struct Audio {
     _stream: Option<Stream>,
     device_name: String,
@@ -627,6 +753,11 @@ pub struct Audio {
     /// takes its answer: listing them can take 100 ms (#11490).
     #[cfg(feature = "audio")]
     device_probe: Option<PendingProbe>,
+    /// The running capture of the output mix, on the primary output only:
+    /// a shared (splitscreen) `Audio` has none and records nothing itself.
+    capture_session: Option<CaptureSession>,
+    /// The last finished capture's snapshot, kept for `audio status`.
+    last_capture: Option<CaptureSnapshot>,
 }
 /// What one look at the output devices found: the system default, the
 /// fingerprint, and the device list when those say it may have changed.
@@ -1612,6 +1743,24 @@ fn open_device(
     stream.play()?;
     if let Ok(mut m) = mixer.lock() {
         m.device_name = device.name().unwrap_or_default();
+        let output = AudioOutput {
+            device_name: m.device_name.clone(),
+            sample_rate: config.sample_rate().0,
+            channels: config.channels(),
+            sample_format: config.sample_format().to_string(),
+        };
+        if let Some(producer) = &m.capture
+            && (producer.sample_rate() != output.sample_rate
+                || producer.channels() != output.channels)
+        {
+            // A reopened output in another format ends the capture instead
+            // of silently changing the WAV's format under it.
+            producer.fail(format!(
+                "the audio output format changed during capture ({} Hz, {} channels)",
+                output.sample_rate, output.channels
+            ));
+        }
+        m.output = Some(output);
         m.lost = None;
         m.stream_errors = StreamErrors::default();
     }
@@ -1759,6 +1908,14 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
             scratch.resize(data.len(), 0.0f32);
             if let Ok(mut m) = mixer.lock() {
                 mix(&mut m, &mut scratch, channels, rate);
+                // Tap the finished mix (spatialized, muffled, limited) for a
+                // capture: a lock-free push into its ring, before conversion.
+                if channels > 0 {
+                    m.output_frames += (scratch.len() / channels) as u64;
+                }
+                if let Some(producer) = &m.capture {
+                    producer.push(&scratch);
+                }
             } else {
                 scratch.fill(0.0);
             }
@@ -1908,6 +2065,8 @@ impl Audio {
             reopen: Reopen::default(),
             #[cfg(feature = "audio")]
             device_probe: None,
+            capture_session: None,
+            last_capture: None,
         }
     }
     #[cfg(not(feature = "audio"))]
@@ -1954,6 +2113,7 @@ impl Audio {
             self.device_name = name.to_owned();
             return Ok(());
         }
+        self.fail_active_capture("the audio output device changed during capture");
         self._stream = Some(Self::open_named(self.backend.mixer.clone(), name)?);
         self.device_name = name.to_owned();
         self.backend.live = true;
@@ -2081,6 +2241,8 @@ impl Audio {
             reopen: Reopen::default(),
             #[cfg(feature = "audio")]
             device_probe: None,
+            capture_session: None,
+            last_capture: None,
         }
     }
     /// Sync the volume options, refreshing the categories that changed
@@ -2114,6 +2276,9 @@ impl Audio {
     fn retire_stream_and_take_lost_device(&mut self) -> bool {
         self._stream = None;
         self.backend.mixer.lock().is_ok_and(|mut m| {
+            // No stream is open now: stop advertising its format as the
+            // live output until a reopened stream publishes a new one.
+            m.output = None;
             let lost = m.take_lost_device();
             if m.lost == Some(Lost::Stream) {
                 m.lost = None;
@@ -2200,8 +2365,17 @@ impl Audio {
     /// Whether it opened.
     #[cfg(feature = "audio")]
     fn reopen_output(&mut self, retrying: bool) -> bool {
+        // A capture never records across a reopen: it ends as failed with
+        // what it has, whatever format the new stream opens in.
+        self.fail_active_capture("the audio output was reopened during capture");
         // The old stream lets go of the device first: a dead one may still hold it.
         self._stream = None;
+        // Until a stream opens again (publishing its format in
+        // `open_device`), no live output is advertised; a failed reopen
+        // must not leave the retired stream's format behind as if live.
+        if let Ok(mut m) = self.backend.mixer.lock() {
+            m.output = None;
+        }
         let device = self.device_name.clone();
         match self.set_device(&device) {
             Ok(()) => {
@@ -2221,8 +2395,207 @@ impl Audio {
             }
         }
     }
+    /// Starts recording the final output mix (after spatialization, muffle
+    /// and the limiter) to `path` as a 32-bit float WAV in the output's own
+    /// format; `tick` is the game tick the capture starts at, for aligning
+    /// the file with video. Fails with no live output stream, or while
+    /// another capture runs. It never starts on its own.
+    pub fn start_capture(&mut self, path: &Path, tick: u64) -> Result<CaptureSnapshot> {
+        self.poll_capture();
+        if let Some(session) = &self.capture_session {
+            return Err(
+                format!("an audio capture is already in progress: {}", session.path).into(),
+            );
+        }
+        // The format this capture will use; rechecked at installation
+        // below, in the same lock that publishes the producer.
+        let output = {
+            let m = self
+                .backend
+                .mixer
+                .lock()
+                .map_err(|_| "the audio mixer is unavailable")?;
+            if m.capture.is_some() {
+                return Err("an audio capture is already in progress".into());
+            }
+            m.output
+                .clone()
+                .ok_or("no audio output stream is open: audio capture needs a live output device")?
+        };
+        let producer = Arc::new(capture::Producer::for_output(
+            output.sample_rate,
+            output.channels,
+        ));
+        // `create_wav` removes the file only when it created it and then
+        // failed writing the header; a failed create leaves `path` alone.
+        let file = match capture::create_wav(path, output.sample_rate, output.channels) {
+            Ok(file) => file,
+            Err(e) => {
+                return Err(
+                    format!("could not create audio capture {}: {e}", path.display()).into(),
+                );
+            }
+        };
+        let writer = match capture::spawn_writer(file, producer.clone()) {
+            Ok(writer) => writer,
+            Err(e) => {
+                let _ = std::fs::remove_file(path);
+                return Err(format!(
+                    "could not start the audio capture writer for {}: {e}",
+                    path.display()
+                )
+                .into());
+            }
+        };
+        // Install the producer and read the output counter in one mixer-lock
+        // section: `started_stream_frame` is then exactly the first frame
+        // that can reach the capture, with none missed in between. Any
+        // failure here stops and joins the writer and removes the file, so
+        // no orphan writer or bogus active capture is left behind.
+        let installed: std::result::Result<u64, String> = (|| {
+            let mut m = self
+                .backend
+                .mixer
+                .lock()
+                .map_err(|_| "the audio mixer is unavailable".to_owned())?;
+            if m.capture.is_some() {
+                return Err("an audio capture is already in progress".to_owned());
+            }
+            let current = m.output.clone().ok_or(
+                "no audio output stream is open: audio capture needs a live output device"
+                    .to_owned(),
+            )?;
+            if current.sample_rate != producer.sample_rate()
+                || current.channels != producer.channels()
+            {
+                return Err(
+                    "the audio output format changed while the capture was starting".to_owned(),
+                );
+            }
+            m.capture = Some(producer.clone());
+            Ok(m.output_frames)
+        })();
+        let started = match installed {
+            Ok(started) => started,
+            Err(e) => {
+                producer.fail(e.clone());
+                producer.close();
+                let _ = writer.join();
+                let _ = std::fs::remove_file(path);
+                return Err(e.into());
+            }
+        };
+        self.capture_session = Some(CaptureSession {
+            producer,
+            writer: Some(writer),
+            path: path.display().to_string(),
+            started_stream_frame: started,
+            started_unix_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            started_tick: tick,
+        });
+        Ok(self.capture_snapshot())
+    }
+    /// Stops the capture, finalizing its WAV, and returns its final snapshot.
+    /// Fails when no capture is active.
+    pub fn stop_capture(&mut self) -> Result<CaptureSnapshot> {
+        if self.capture_session.is_none() {
+            return Err(match &self.last_capture {
+                Some(s) if s.failed => format!(
+                    "no active audio capture (the last capture failed: {})",
+                    s.error.as_deref().unwrap_or("unknown error")
+                )
+                .into(),
+                _ => "no active audio capture".into(),
+            });
+        }
+        Ok(self
+            .finish_capture(None)
+            .expect("a session was just checked"))
+    }
+    /// The active capture's snapshot with its counters so far, or the last
+    /// capture's once it has ended; an empty one before the first capture.
+    pub fn capture_snapshot(&mut self) -> CaptureSnapshot {
+        self.poll_capture();
+        match &self.capture_session {
+            Some(session) => session.snapshot(true, None, None),
+            None => self
+                .last_capture
+                .clone()
+                .unwrap_or_else(CaptureSnapshot::empty),
+        }
+    }
+    /// `audio status`: this listener, the live output, and the capture.
+    pub fn audio_status(&mut self) -> AudioStatus {
+        let capture = self.capture_snapshot();
+        let output = self
+            .backend
+            .mixer
+            .lock()
+            .ok()
+            .and_then(|m| m.output.clone());
+        AudioStatus {
+            listener: self.listener,
+            listener_yaw: self.listener_yaw,
+            listener_pitch: self.listener_pitch,
+            live: self.backend.live && output.is_some(),
+            output,
+            capture,
+        }
+    }
+    /// Takes a capture whose writer finished on its own (overflow, a lost
+    /// device) into `last_capture`, so its failure is what status reports.
+    pub fn poll_capture(&mut self) {
+        if self
+            .capture_session
+            .as_ref()
+            .is_some_and(|s| s.producer.is_finished())
+        {
+            self.finish_capture(None);
+        }
+    }
+    /// Ends the capture as failed with `reason`, finalizing what it wrote.
+    // Only the output paths (`reopen_output`, `set_device`) fail a capture;
+    // without an output there is nothing to fail.
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))]
+    fn fail_active_capture(&mut self, reason: &str) {
+        if self.capture_session.is_some() {
+            self.finish_capture(Some(reason));
+        }
+    }
+    /// Detaches the producer so the callback stops feeding it, closes it,
+    /// and joins its writer: the WAV is finalized before this returns.
+    fn finish_capture(&mut self, fail_reason: Option<&str>) -> Option<CaptureSnapshot> {
+        let mut session = self.capture_session.take()?;
+        // `None` when the mixer lock cannot be taken (poisoned): the end
+        // frame is unknown then, never a false 0. Closing the producer
+        // below still finalizes the WAV as far as practical.
+        let ended = self.backend.mixer.lock().ok().map(|mut m| {
+            let ended = m.output_frames;
+            m.capture = None;
+            ended
+        });
+        if let Some(reason) = fail_reason {
+            session.producer.fail(reason.to_owned());
+        }
+        session.producer.close();
+        let outcome = session
+            .writer
+            .take()
+            .and_then(|w| w.join().ok())
+            .unwrap_or_else(|| capture::WriterOutcome {
+                frames_written: 0,
+                bytes_written: 0,
+                error: Some("the audio capture writer thread ended early".into()),
+            });
+        let snapshot = session.snapshot(false, Some(&outcome), ended);
+        self.last_capture = Some(snapshot.clone());
+        Some(snapshot)
+    }
     /// `SoundManager.tick(paused)`, once per client tick.
     pub fn tick(&mut self, paused: bool, ctx: &TickContext) {
+        self.poll_capture();
         if !self.backend.mod_pcm.is_empty() {
             self.forget_mod_pcm();
         }
@@ -2858,6 +3231,16 @@ impl Audio {
         self.backend.live = true;
     }
 }
+/// Dropping the primary `Audio` (client shutdown) stops a running capture
+/// and finalizes its WAV with what it has, as far as the writer managed.
+impl Drop for Audio {
+    fn drop(&mut self) {
+        if self.capture_session.is_some() {
+            self.finish_capture(None);
+        }
+    }
+}
+
 impl Sounds for Audio {
     fn engine(&mut self) -> &mut SoundEngine {
         &mut self.engine

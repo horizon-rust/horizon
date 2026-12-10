@@ -12,8 +12,8 @@ serves the same commands as MCP tools. The launcher's MCP server offers them too
 
 | | Count |
 | --- | --- |
-| `horizon-ctl` commands | 96, in 8 groups (session, observe, move and look, act, screens and chat, multiplayer, world and cheats, scripting and benchmarks) |
-| MCP tools | 88 (8 commands are CLI only) |
+| `horizon-ctl` commands | 117, in 8 groups (session, observe, move and look, act, screens and chat, multiplayer, world and cheats, scripting and benchmarks) |
+| MCP tools | 105 (12 commands are CLI only) |
 | Destructive commands (need `--confirm`) | 3 |
 | Command names the game's socket answers | about 160, test hooks included (`horizon-ctl help --game`) |
 
@@ -24,6 +24,36 @@ serves the same commands as MCP tools. The launcher's MCP server offers them too
 2. `horizon-ctl --socket … state`, `keys`, `turn`, `command`, `screenshot`, `quit`.
 3. For an agent: `horizon-ctl mcp`, or the launcher's `horizon-launcher mcp` with `agent-config` to connect a client
    ([launcher-commands.md](../launcher-commands.md)).
+
+## Audio capture
+
+`audio` records Horizon's own final game mix — after spatialization, distance attenuation, muffle and the
+limiter — never a microphone or another application, so an agent can align sound with captured video.
+Capture is explicit only; nothing starts it by itself.
+
+- `audio status` — the listener's position, yaw and pitch; `live` and `output` (`device`, `sample_rate`,
+  `channels`, `sample_format`, or `null` with no stream); and `capture`, the active or last capture (below).
+- `audio record start PATH` — start writing the mix to `PATH` (the rest of the line, spaces included).
+  Fails when a capture is already running, or with no live output stream (“no audio output stream is open”:
+  a dedicated server, `HORIZON_NO_AUDIO`, or a build without the `audio` feature).
+- `audio record stop` — stop, finalize the WAV's sizes, and reply with the final stats. Fails with no
+  active capture.
+- `audio record status` — the active capture's counters so far, or the last one's after it ended.
+
+The file is a standard WAV: 32-bit little-endian float PCM (`fmt` audio format 3) at the output's actual
+sample rate and channel count. Each capture snapshot carries `active`, `failed`, `error` (string or null),
+`path`, `sample_rate`, `channels`, `frames_written`, `frames_pushed`, `bytes_written`, and the timing
+metadata for video alignment: `started_stream_frame` (the output frame counter when the capture started),
+`ended_stream_frame` (the same counter when it stopped, null while running), `started_unix_ms`,
+`started_tick` (the game tick), and `duration_seconds` (`frames_written / sample_rate`). `frames_written` and `bytes_written` count what the writer thread has actually written to the file; `frames_pushed` counts what the output callback handed to it. In splitscreen
+the capture is the single primary output's mix; shared players' sounds are already in it.
+
+Limitations: a real output stream is required (no stream, no capture). If the writer falls behind its
+bounded ring, if the output device is lost, or if the output is reopened or its format changes, the capture
+ends as `failed` with the error and the frames written so far — the WAV is finalized, never silently
+continued in another format — and normal playback is unaffected. A capture also fails at the WAV RIFF
+size limit (the most data a 44-byte header can size), finalizing the frames that fit. From `horizon-ctl`: `audio status`,
+`audio record start take.wav`, `audio record stop`.
 
 ## Reference
 
@@ -52,6 +82,8 @@ API offers; the other commands the game's socket answers are test hooks and expe
 
 ## Changelog
 
+- 0.1.2 adds the `audio` command group (`audio status`, `audio record start|stop|status`), capturing the
+  final output mix to a float WAV for video alignment, and the `audio` feature in `hello`.
 - 0.1.1 adds the `export` command group for fixed-clock offscreen export and the `export` completion event.
 - 0.1.0: the first numbered line. `hello` answers `protocol`, `release` (the game's version, which MCP `serverInfo`
   carries too) and `features` (the command groups the game serves). Before it the command table and the generated

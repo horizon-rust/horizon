@@ -14,13 +14,52 @@ use winit::{event::MouseButton, keyboard::KeyCode};
 
 /// The control protocol's version (`docs/api/stability.md`): before 1.0 an
 /// addition makes the next patch and a breaking change the next line.
-const PROTOCOL: &str = "0.1.1";
+const PROTOCOL: &str = "0.1.2";
 
 /// The command groups the game serves, as `help` chains them: what `hello` reports as its features.
 const FEATURES: &[&str] = &[
     "game", "station", "blocks", "lan", "friends", "render", "sculk", "agent", "ui", "options",
-    "events", "saves", "pad", "studio", "export",
+    "events", "saves", "pad", "studio", "export", "audio",
 ];
+
+/// One capture's snapshot as a JSON object (the `audio record` replies and
+/// `audio status`'s `capture`): format and counters beside the timing counts
+/// `started_stream_frame`, `ended_stream_frame`, `started_unix_ms` and
+/// `started_tick` a video alignment needs.
+fn capture_json(s: &horizon_client::audio::CaptureSnapshot) -> Value {
+    json!({
+        "active": s.active,
+        "failed": s.failed,
+        "error": s.error,
+        "path": s.path,
+        "sample_rate": s.sample_rate,
+        "channels": s.channels,
+        "frames_written": s.frames_written,
+        "frames_pushed": s.frames_pushed,
+        "bytes_written": s.bytes_written,
+        "started_stream_frame": s.started_stream_frame,
+        "ended_stream_frame": s.ended_stream_frame,
+        "started_unix_ms": s.started_unix_ms,
+        "started_tick": s.started_tick,
+        "duration_seconds": s.duration_seconds,
+    })
+}
+
+/// `audio status`: the listener, the live output and the capture state.
+fn audio_status_json(st: &horizon_client::audio::AudioStatus) -> Value {
+    json!({
+        "ok": true,
+        "listener": { "position": st.listener, "yaw": st.listener_yaw, "pitch": st.listener_pitch },
+        "live": st.live,
+        "output": st.output.as_ref().map(|o| json!({
+            "device": o.device_name,
+            "sample_rate": o.sample_rate,
+            "channels": o.channels,
+            "sample_format": o.sample_format,
+        })),
+        "capture": capture_json(&st.capture),
+    })
+}
 
 /// `hello`: the protocol the socket speaks, the game's release and the command groups it serves.
 fn hello() -> Value {
@@ -56,6 +95,10 @@ const HELP: &[&str] = &[
     "screenshot PATH                write the next frame as PNG",
     "panorama PATH [--size N] [--format cube|equirect]  360-degree capture of the world (no HUD) over six frames, as PNG(s)",
     "export start|step|stop|status  capture offscreen on a fixed clock (horizon-ctl export --help)",
+    "audio status                  listener, live output format and capture state",
+    "audio record start PATH       record the final output mix to a float WAV (explicit only; needs a live output stream)",
+    "audio record stop             stop the recording, finalizing the WAV with its final stats",
+    "audio record status           the active or last capture: counters, error, timing metadata",
     "screenshot-sequence FRAMES STEP_MS PATH|cancel  a shader pack's first frames on a set clock (HORIZON_STILL), the last as PNG",
     "chat TEXT                      send a chat line or /command as if typed",
     "type TEXT                      type into the open chat box (key enter tap sends)",
@@ -413,6 +456,43 @@ impl Game<'_> {
         }
     }
 
+    /// `audio status` and `audio record start|stop|status`: the explicit,
+    /// opt-in capture of the final output mix (see the output-capture module in `horizon-client-render`'s `audio`).
+    fn audio_command(&mut self, words: &[&str]) -> Result<Value> {
+        const USAGE: &str =
+            "audio status|audio record start PATH|audio record stop|audio record status";
+        match words.get(1).copied() {
+            Some("status") if words.len() == 2 => Ok(audio_status_json(&self.audio.audio_status())),
+            Some("record") => match words.get(2).copied() {
+                Some("start") => {
+                    // The rest of the line: a path may hold spaces.
+                    let path = words[3..].join(" ");
+                    if path.is_empty() {
+                        return Err(USAGE.into());
+                    }
+                    let snapshot = self.audio.start_capture(std::path::Path::new(&path), self.ticks)?;
+                    let mut value = capture_json(&snapshot);
+                    value["ok"] = true.into();
+                    Ok(value)
+                }
+                Some("stop") if words.len() == 3 => {
+                    let snapshot = self.audio.stop_capture()?;
+                    let mut value = capture_json(&snapshot);
+                    value["ok"] = true.into();
+                    Ok(value)
+                }
+                Some("status") if words.len() == 3 => {
+                    let snapshot = self.audio.capture_snapshot();
+                    let mut value = capture_json(&snapshot);
+                    value["ok"] = true.into();
+                    Ok(value)
+                }
+                _ => Err(USAGE.into()),
+            },
+            _ => Err(USAGE.into()),
+        }
+    }
+
     fn control_command_inner(
         &mut self,
         line: &str,
@@ -485,6 +565,9 @@ impl Game<'_> {
         }
         if words[0] == "profile" {
             return self.profile_command(&words[1..], reply);
+        }
+        if words[0] == "audio" {
+            return self.audio_command(&words).map(Some);
         }
         if words[0] == "trace" {
             return self.trace_command(&words[1..], reply);
@@ -2069,6 +2152,55 @@ mod tests {
         assert!(!title_owns_text(&Screen::Playing, false));
         assert!(!title_owns_text(&Screen::Options, true));
         assert!(!title_owns_text(&Screen::Chat, true));
+    }
+
+    #[test]
+    fn audio_status_names_the_listener_the_output_and_the_capture() {
+        let status = horizon_client::audio::AudioStatus {
+            listener: [1.0, 64.0, -2.0],
+            listener_yaw: 90.0,
+            listener_pitch: -10.0,
+            live: true,
+            output: Some(horizon_client::audio::AudioOutput {
+                device_name: "test device".into(),
+                sample_rate: 48_000,
+                channels: 2,
+                sample_format: "f32".into(),
+            }),
+            capture: horizon_client::audio::CaptureSnapshot {
+                active: true,
+                failed: false,
+                error: None,
+                path: Some("take.wav".into()),
+                sample_rate: Some(48_000),
+                channels: Some(2),
+                frames_written: 480,
+                frames_pushed: 480,
+                bytes_written: 3840,
+                started_stream_frame: Some(10_000),
+                ended_stream_frame: None,
+                started_unix_ms: Some(1_700_000_000_000),
+                started_tick: Some(42),
+                duration_seconds: Some(0.01),
+            },
+        };
+        let reply = audio_status_json(&status);
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["listener"]["position"], json!([1.0, 64.0, -2.0]));
+        assert_eq!(reply["listener"]["yaw"], 90.0);
+        assert_eq!(reply["live"], true);
+        assert_eq!(reply["output"]["device"], "test device");
+        assert_eq!(reply["output"]["sample_rate"], 48_000);
+        assert_eq!(reply["output"]["channels"], 2);
+        let capture = capture_json(&status.capture);
+        assert_eq!(capture["active"], true);
+        assert_eq!(capture["path"], "take.wav");
+        assert_eq!(capture["frames_written"], 480);
+        assert_eq!(capture["started_stream_frame"], 10_000);
+        assert_eq!(capture["started_unix_ms"], 1_700_000_000_000i64);
+        assert_eq!(capture["started_tick"], 42);
+        assert!(capture["error"].is_null());
+        assert!(FEATURES.contains(&"audio"));
     }
 
     #[test]
