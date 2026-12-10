@@ -2352,6 +2352,7 @@ dependencies = [
  "horizon-core",
  "horizon-world",
  "lz4_flex",
+ "tempfile",
  "xxhash-rust",
  "zrip",
 ]
