@@ -812,6 +812,31 @@ struct ShadowKey {
     draws: [u32; 3],
 }
 
+impl ShadowKey {
+    /// This frame's key while the Shadow Cache is on (`cache`) and the pack's terrain holds
+    /// still (`keepable`: no `[displacement]` or `[vertex]`, its own code that may move the
+    /// terrain each frame); `None`: drawn and not kept.
+    fn of(
+        cache: Option<super::external::ShadowScene>,
+        keepable: bool,
+        view: [[f32; 4]; 4],
+        flat: bool,
+        draws: [u32; 3],
+    ) -> Option<Self> {
+        cache.filter(|_| keepable).map(|scene| Self {
+            view: view.map(|c| c.map(f32::to_bits)),
+            scene,
+            flat,
+            draws,
+        })
+    }
+
+    /// Whether the kept map (drawn for `cached`) serves this frame's `key`.
+    fn kept(cached: Option<Self>, key: Option<Self>) -> bool {
+        key.is_some() && cached == key
+    }
+}
+
 impl super::native_pack::NativePack {
     /// The shadow camera's view this frame, for a pack with `[shadow]`.
     pub fn shadow_request(&self, frame: &super::Frame) -> Option<super::external::ShadowView> {
@@ -836,16 +861,15 @@ impl super::native_pack::NativePack {
         // what the light's lists draw stay as they were, the terrain's maps are last frame's
         // and only the entities draw again. `[displacement]` and `[vertex]` are the pack's own
         // code, which may move the terrain each frame: never kept.
-        let key = (lists.cache)
-            .filter(|_| self.displacement.is_none() && !shadow.moving)
-            .map(|scene| ShadowKey {
-                view: self.frame.shadow_view_proj.map(|c| c.map(f32::to_bits)),
-                scene,
-                flat: lists.flat_frame,
-                draws: lists.draws,
-            });
+        let key = ShadowKey::of(
+            lists.cache,
+            self.displacement.is_none() && !shadow.moving,
+            self.frame.shadow_view_proj,
+            lists.flat_frame,
+            lists.draws,
+        );
         let map = &self.frame.shadow_map;
-        let hit = key.is_some() && map.cached == key;
+        let hit = ShadowKey::kept(map.cached, key);
         if hit {
             ShadowMap::copy(encoder, &map.terrain, &map.depth);
         } else {
@@ -948,6 +972,43 @@ impl super::native_pack::NativePack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Shadow Cache keeps the terrain's map only for the same light, scene, meshes, camera
+    /// and tick, never with the cache off or for a pack that moves its terrain, and not once
+    /// forgotten (`ShadowMap::forget` sets `cached` to none).
+    #[test]
+    fn the_kept_terrain_serves_only_the_frame_it_was_drawn_for() {
+        use crate::gfx::external::ShadowScene;
+        let scene = ShadowScene {
+            revision: (1, 2),
+            meshes: (3, 4),
+            camera: [0.5f64, 70.0, 0.5].map(f64::to_bits),
+            ticks: 100,
+        };
+        let view = [[1.0, 0.0, 0.0, 0.0]; 4];
+        let key = |scene: ShadowScene, view| ShadowKey::of(Some(scene), true, view, false, [0, 5, 2]);
+        let drawn = key(scene, view);
+        assert!(ShadowKey::kept(drawn, key(scene, view)));
+        // Off, or a pack's own vertex or displacement code: drawn every frame, nothing kept.
+        assert!(ShadowKey::of(None, true, view, false, [0, 5, 2]).is_none());
+        assert!(ShadowKey::of(Some(scene), false, view, false, [0, 5, 2]).is_none());
+        assert!(!ShadowKey::kept(None, None));
+        // Forgotten after a lost frame.
+        assert!(!ShadowKey::kept(None, key(scene, view)));
+        // Any change draws it again.
+        let changed = [
+            ShadowScene { revision: (2, 2), ..scene },
+            ShadowScene { meshes: (4, 4), ..scene },
+            ShadowScene { camera: [8.5f64, 70.0, 0.5].map(f64::to_bits), ..scene },
+            ShadowScene { ticks: 101, ..scene },
+        ];
+        for other in changed {
+            assert!(!ShadowKey::kept(drawn, key(other, view)));
+        }
+        assert!(!ShadowKey::kept(drawn, key(scene, [[0.5, 0.0, 0.0, 0.0]; 4])));
+        assert!(!ShadowKey::kept(drawn, ShadowKey::of(Some(scene), true, view, true, [0, 5, 2])));
+        assert!(!ShadowKey::kept(drawn, ShadowKey::of(Some(scene), true, view, false, [0, 6, 2])));
+    }
 
     #[test]
     fn the_shadow_shader_validates() {
@@ -1092,6 +1153,12 @@ mod tests {
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;
         };
+        // The kept map is restored by a depth copy, which some (software) adapters can't make.
+        let copies = wgpu::DownlevelFlags::DEPTH_TEXTURE_AND_BUFFER_COPIES;
+        if !adapter.get_downlevel_capabilities().flags.contains(copies) {
+            eprintln!("no depth texture copies on this adapter: skipped");
+            return;
+        }
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
         else {
             return;

@@ -5643,6 +5643,9 @@ impl Renderer {
         if let Some(native) = &mut self.external {
             native.forget_kept_shadow();
         }
+        if let Some((_, Some(pack))) = &mut self.pack_post {
+            external::ExternalPipeline::forget_kept_shadow(pack);
+        }
         self.lightmap_uploaded = false;
         self.lightmap_key = None;
         self.lightmap_from_cpu = false;
