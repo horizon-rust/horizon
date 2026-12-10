@@ -311,6 +311,11 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-10: API 0.2 (addition, experimental): `[[materials]] blocks` take block tags, `#name` or
+  `#namespace:name` (`#logs`, `#c:ores`), resolved against the world's tags, a server's when connected. The first
+  entry that matches wins, a tag's blocks where the tag stands. A pack that names a tag is built again when the
+  world's tags change, one still building too. A tag that isn't a name (`#`, `##logs`, `#:logs`) refuses the pack
+  (#21380).
 - 2026-12-07: API 0.2 (fix, experimental): `frame.dimension` is where the camera is, as documented: 2 in a
   dimension a data pack or a mod adds, and 1 in the End with Horizon's sky off. Before, it followed which sky and
   lighting Horizon drew: 1 under an End sky, -1 under the Nether's lighting and 0 otherwise, so a mod's

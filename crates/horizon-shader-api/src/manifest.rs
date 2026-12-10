@@ -1182,12 +1182,13 @@ impl Manifest {
             if m.sprites.is_empty() && m.blocks.is_empty() || listed.clone().any(String::is_empty) {
                 return Err(err(format!("material {}: needs sprites or blocks", m.id)));
             }
-            if let Some(tag) = m.blocks.iter().find(|b| {
-                b.strip_prefix('#')
-                    .is_some_and(|t| t.is_empty() || t.ends_with(':'))
-            }) {
+            if let Some(tag) = m
+                .blocks
+                .iter()
+                .find(|b| b.strip_prefix('#').is_some_and(|t| !tag_name(t)))
+            {
                 return Err(err(format!(
-                    "material {}: the tag {tag:?} has no name",
+                    "material {}: the tag {tag:?} is not `#name` or `#namespace:name`",
                     m.id
                 )));
             }
@@ -1649,6 +1650,19 @@ fn numbers_in(options: &[PackOption], id: &str, valid: impl Fn(f64) -> bool) -> 
 
 /// A WGSL identifier the renderer leaves to packs: ASCII, not starting
 /// with a digit, `_` or the renderer's own `horizon_` prefix.
+/// Whether `tag`, a `[[materials]] blocks` tag after its `#`, is `name` or `namespace:name` in a
+/// resource location's characters, as the world's tags are named: `logs`, `c:ores`,
+/// `minecraft:mineable/axe`, not `#logs`, `:logs` or `a:b:c`.
+fn tag_name(tag: &str) -> bool {
+    let (namespace, path) = tag.split_once(':').unwrap_or(("minecraft", tag));
+    let part = |s: &str, slash: bool| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '.' | '-') || slash && c == '/')
+    };
+    part(namespace, false) && part(path, true)
+}
+
 pub fn pack_identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
