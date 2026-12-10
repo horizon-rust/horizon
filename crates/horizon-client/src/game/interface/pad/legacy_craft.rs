@@ -44,7 +44,8 @@ pub(in crate::game) struct LegacyCraft {
     /// The menu it was opened over: a new one (another crafting table) starts from its first tab.
     menu: Option<i32>,
     tab: usize,
-    first_tab: usize,
+    /// How many category tabs the strip showed last frame: the pager's arrows step that many.
+    tabs_shown: usize,
     pub(in crate::game) mode: usize,
     /// Per tab id: the selected collection and the recipe the player picked of it (none: the
     /// first that can be made, as vanilla's recipe buttons show).
@@ -127,7 +128,11 @@ impl Game<'_> {
 
     /// The pad's crafting button (`pad.crafting`): the inventory opens as this screen.
     pub(in crate::game) fn legacy_open_crafting(&mut self) -> horizon_client::Result<()> {
-        if self.screen != Screen::Playing || self.spectator() {
+        // Bound to a button of its own, the action stays with the setting: off, it opens nothing.
+        if self.screen != Screen::Playing
+            || self.spectator()
+            || !self.settings.controller.legacy_crafting
+        {
             return Ok(());
         }
         if self.creative {
@@ -150,7 +155,6 @@ impl Game<'_> {
         if state.menu != Some(menu) {
             // Every recipe: the search tab, before anything's typed.
             state.tab = 0;
-            state.first_tab = 0;
             state.places.clear();
             state.query.clear();
             state.focus = Area::Row;
@@ -579,19 +583,41 @@ impl Game<'_> {
     }
 
     fn legacy_turn_tab(&mut self, next: bool) {
-        // A tab is a list of recipes: the focus goes back to them, from wherever it was.
-        self.pad.legacy.focus = Area::Row;
-        self.pad.legacy.cursor = 0;
         let n = self.pad.legacy.tabs.len();
         if n == 0 {
             return;
         }
-        let state = &mut self.pad.legacy;
-        state.tab = if next {
-            (state.tab + 1) % n
+        let tab = self.pad.legacy.tab;
+        self.legacy_pick_tab(if next {
+            (tab + 1) % n
         } else {
-            (state.tab + n - 1) % n
+            (tab + n - 1) % n
+        });
+    }
+
+    /// The pager's arrows: the strip's next or previous page of tabs, on its first tab.
+    fn legacy_page_tabs(&mut self, next: bool) {
+        let n = self.pad.legacy.tabs.len();
+        let shown = self.pad.legacy.tabs_shown.max(1);
+        if n == 0 {
+            return;
+        }
+        let pages = n.div_ceil(shown);
+        let page = self.pad.legacy.tab / shown;
+        let page = if next {
+            (page + 1) % pages
+        } else {
+            (page + pages - 1) % pages
         };
+        self.legacy_pick_tab(page * shown);
+    }
+
+    fn legacy_pick_tab(&mut self, tab: usize) {
+        // A tab is a list of recipes: the focus goes back to them, from wherever it was.
+        let state = &mut self.pad.legacy;
+        state.focus = Area::Row;
+        state.cursor = 0;
+        state.tab = tab;
         state.typing = false;
     }
 
@@ -812,6 +838,16 @@ impl Game<'_> {
             if let Some((area, _)) = area.copied() {
                 self.pad.legacy.focus = area;
                 self.pad.legacy.cursor = 0;
+                return true;
+            }
+            // Outside the panel, as outside a vanilla inventory (slot -999): a carried stack is
+            // thrown, an empty hand does nothing.
+            let outside = self.pad.legacy.layout.as_ref().is_some_and(|l| {
+                let [x, y, w, h] = l.bounds;
+                at.0 < x || at.1 < y || at.0 >= x + w || at.1 >= y + h
+            });
+            if outside && self.carried.is_some() {
+                self.throw_click(right, horizon_client::menu::Input::Pickup);
             }
             return true;
         };
@@ -820,12 +856,9 @@ impl Game<'_> {
         }
         let id = self.legacy_tab_id();
         match hit {
-            Hit::Tab(i) => {
-                self.pad.legacy.tab = i;
-                self.pad.legacy.typing = false;
-            }
-            Hit::TabPrev => self.legacy_turn_tab(false),
-            Hit::TabNext => self.legacy_turn_tab(true),
+            Hit::Tab(i) => self.legacy_pick_tab(i),
+            Hit::TabPrev => self.legacy_page_tabs(false),
+            Hit::TabNext => self.legacy_page_tabs(true),
             Hit::Mode(i) if !self.direct_craft_running() => self.pad.legacy.mode = i,
             Hit::Mode(_) => {}
             Hit::Row(i) => {
@@ -904,6 +937,20 @@ impl Game<'_> {
             layout = screen::layout(&hovered, &atlas_width);
         }
         self.paint_book(batch, &layout.calls);
+        // Every control is a focus target, as on every screen (docs/controllers.md): the
+        // screen's own buttons still move about it (`legacy_button`), and the hidden inventory's
+        // slots stay out of the list (`pad_all_targets`).
+        for ([x, y, w, h], hit) in &layout.hits {
+            use horizon_client::widgets::{self, Kind};
+            let kind = match hit {
+                Hit::Tab(i) => Kind::Tab(*i == view.tab),
+                Hit::Inventory(_) => Kind::Slot,
+                Hit::Row(_) | Hit::Variant(_) => Kind::Row,
+                Hit::Search => Kind::Field,
+                _ => Kind::Button,
+            };
+            widgets::target_as([*x as f32, *y as f32, *w as f32, *h as f32], kind);
+        }
         // The recipes in sight are seen: they lose their new marks (vanilla's `recipeShown` for
         // each button a page shows).
         let stock = self.crafting_stock();
@@ -1219,23 +1266,17 @@ impl Game<'_> {
             .map(|t| ItemStack::new(&t.icon, 1))
             .collect();
         view.tab = state.tab;
-        let first = state.first_tab.min(view.tabs.len().saturating_sub(shown));
-        let first = if state.tab < first {
-            state.tab
-        } else if state.tab >= first + shown {
-            state.tab + 1 - shown
-        } else {
-            first
-        };
+        // The strip pages as the creative screen's: whole pages, the selected tab's in sight.
+        let first = state.tab / shown.max(1) * shown;
         view.first_tab = first;
         if view.tabs.len() > shown {
             let pages = view.tabs.len().div_ceil(shown);
-            view.tab_page = Some(format!("{}/{}", state.tab / shown + 1, pages));
+            view.tab_page = Some(format!("{}/{}", first / shown + 1, pages));
         }
         let tab = state.tabs.get(state.tab).cloned();
         let query = state.query.clone();
         let typing = state.typing;
-        self.pad.legacy.first_tab = first;
+        self.pad.legacy.tabs_shown = shown;
         if let Some(tab) = &tab {
             if tab.id == SEARCH {
                 view.search = Some((query, typing));

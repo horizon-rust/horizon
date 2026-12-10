@@ -8,7 +8,8 @@
 //!
 //! Two layouts: the full one (category tabs over a panel, mode tabs at its left, the recipe row
 //! with its variant column, the grid and the inventory below) and, for views too small for it
-//! (a splitscreen view, a small window), a compact one without the mode tabs and the inventory.
+//! (a splitscreen view, a small window), a compact one: the mode folded into one slot before the
+//! tabs, the inventory beside the grid and the variant column folded to arrows.
 use crate::{
     items::ItemStack,
     recipe_book_screen::{Call, Drawn, IDENTITY, ItemCall, Run},
@@ -150,7 +151,7 @@ pub struct Layout {
     pub calls: Vec<Drawn>,
     /// Where each `Hit` is: x, y, width, height.
     pub hits: Vec<([i32; 4], Hit)>,
-    /// The panel with its tabs, so a click outside it can close the screen.
+    /// The panel with its tabs: a click outside it throws a carried stack, as vanilla's does.
     pub bounds: [i32; 4],
     /// The baseline of the hint row under the panel.
     pub hint_y: i32,

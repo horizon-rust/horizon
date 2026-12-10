@@ -112,8 +112,8 @@ and prepared resources in .local/horizon-client/26.3. Exit status 0 when every c
   walking thumb easing on its frozen stick never takes over.
 - radial_stick_back: Selects With stepped from Left (Y the opener) back to Right gives D-pad Right again; Right and Left
   step the row as every shell choice does.
-- legacy_craft: Console Crafting on: X opens the controller crafting screen on the known recipe, A crafts one, Y the
-  rest, B closes it, nothing left in the grid.
+- legacy_craft: Console Crafting on: X opens the controller crafting screen on the known recipe, with focus targets of
+  its own, A crafts one, Y the rest, B closes it, nothing left in the grid.
 - legacy_classic_and_paging: it opens on every recipe; the wheel steps, L3 shows the vanilla
   screen.
 - legacy_creative: X opens it in creative too, and A crafts.
@@ -4808,6 +4808,7 @@ def legacy_craft(game, check):
     check(shown is not None, f'X opened {game.ctl("screen").get("screen")}, not the crafting screen')
     if shown is None:
         return
+    check_has_targets(game, check, 'the controller crafting screen')
     check(legacy_find(game, 'minecraft:oak_planks'), f'no planks in {legacy(game)}')
     game.pad('south')
     craft_ended(game)

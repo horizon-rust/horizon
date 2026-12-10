@@ -424,10 +424,12 @@ impl Game<'_> {
 
     fn pad_all_targets(&self) -> Vec<Target> {
         let mut targets = key_focus::drawn_targets();
+        // The controller crafting screen registers its own; the inventory under it isn't drawn.
         if self.title.is_some()
             || self.sign_edit.is_some()
             || self.book.is_some()
             || self.prompt_open()
+            || self.legacy_showing()
         {
             return targets;
         }
