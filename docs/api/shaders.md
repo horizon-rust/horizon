@@ -311,6 +311,10 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-09: API 0.2 (change, experimental): a pack may declare 16 `[[resource]]` entries (was 8), and they now sit
+  at group 3 from binding 96 (was 64), two bindings each up to 127: 16 from 64 would have run into the ray scene's
+  lights and looks at 80 and 81. Passes name resources, not bindings, so a pack's WGSL is unchanged; the device's own
+  limits (sampled textures and storage per stage) still apply, and a pack over them is refused at load as before.
 - 2026-11-24: API 0.2 (addition, experimental): `[frame] jitter` (off by default), `true` or an option's id: under
   the pack's own `[[post]]` chain the world moves by TAA's sub-pixel offset every frame, read in `frame.jitter` and
   `frame.previous_jitter`, so a temporal pass has sub-pixel detail to gather (#20296). A pack without the key is

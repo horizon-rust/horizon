@@ -156,9 +156,9 @@ fn the_entity_and_sky_modules_declare_their_reads() {
         );
         let text = compose(&p, kind(name), file).text;
         for line in [
-            "@group(3) @binding(64) var tex: texture_2d<f32>;",
-            "@group(3) @binding(65) var tex_previous: texture_2d<f32>;",
-            "@group(3) @binding(66) var<storage, read> buf: array<u32>;",
+            "@group(3) @binding(96) var tex: texture_2d<f32>;",
+            "@group(3) @binding(97) var tex_previous: texture_2d<f32>;",
+            "@group(3) @binding(98) var<storage, read> buf: array<u32>;",
         ] {
             assert!(text.contains(line), "{name}: {line}");
         }
@@ -197,7 +197,7 @@ fn entity_and_sky_stages_without_reads_compose_as_before() {
         let p = pack(&stage(name, ""), &[("w.wgsl", WRITE), (file, source)]);
         check(&p).unwrap();
         let text = compose(&p, kind(name), file).text;
-        assert!(!text.contains("@binding(64)"), "{name}");
+        assert!(!text.contains("@binding(96)"), "{name}");
         hashes.push(horizon_shader_api::package::sha256_hex(text.as_bytes()));
     }
     assert_eq!(
