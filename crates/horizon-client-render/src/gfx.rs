@@ -10011,7 +10011,8 @@ impl Renderer {
         // a model reaching out of its cell puts above the section; one without bounds is kept.
         let water = mirror_plane.map(|p| p - camera.y as f32);
         // Each visible section's top, camera-relative, read now: the sections change below.
-        let tops: Vec<f32> = match water {
+        // Only occlusion culling's draws ask, so only then (none: every section is kept).
+        let tops: Vec<f32> = match water.filter(|_| culling) {
             Some(_) => (visible.iter())
                 .map(|v| {
                     let top = self
