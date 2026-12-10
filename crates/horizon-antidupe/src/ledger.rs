@@ -151,7 +151,7 @@ pub(crate) struct State {
     homes: HashMap<PlaceKey, HashSet<u64>>,
     pub(crate) terminal: HashMap<u64, TerminalState>,
     pub(crate) departed: HashMap<u64, PlaceKey>,
-    pub(crate) sealed_places: HashMap<PlaceKey, SealedState>,
+    pub(crate) sealed_places: crate::shards::Shards<PlaceKey, SealedState>,
     pub(crate) pending_collisions: HashMap<u64, Vec<PendingCollision>>,
     candidates: HashMap<PlaceKey, HashSet<u64>>,
 }
@@ -170,7 +170,7 @@ impl State {
             homes: HashMap::new(),
             terminal: HashMap::new(),
             departed: HashMap::new(),
-            sealed_places: HashMap::new(),
+            sealed_places: crate::shards::Shards::new(),
             pending_collisions: HashMap::new(),
             candidates: HashMap::new(),
         }
@@ -1849,6 +1849,21 @@ impl Sink for Ledger {
                     inner.pending_peak >> 10,
                     inner.pending_cap >> 10
                 ));
+                let (save_peak, checkpoint) = inner.writer.save_costs();
+                lines.push(match checkpoint {
+                    Some(c) => format!(
+                        "saves held the server thread up to {} ms; last checkpoint: snapshot \
+                         copied in {} ms, written in {} ms ({} KiB)",
+                        save_peak.as_millis(),
+                        c.copy.as_millis(),
+                        c.write.as_millis(),
+                        c.bytes >> 10
+                    ),
+                    None => format!(
+                        "saves held the server thread up to {} ms; no checkpoint yet",
+                        save_peak.as_millis()
+                    ),
+                });
                 if unconfirmed > 0 {
                     lines.push(format!(
                         "unconfirmed at crash: {unconfirmed} (no save confirmed where they were \

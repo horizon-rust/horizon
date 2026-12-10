@@ -841,7 +841,7 @@ fn empty_manifest_entries_and_local_tombstones_compact_while_foreign_tombstones_
     drop(ledger);
     let (state, allocator, writer, _) =
         wal::open(&scratch.storage(), 0, Duration::from_secs(1)).unwrap();
-    assert!(state.sealed_places.is_empty());
+    assert!(state.sealed_places.iter().next().is_none());
     assert!(state.active.is_empty());
     assert!(state.terminal.contains_key(&foreign));
     drop(writer);
