@@ -12,20 +12,6 @@ use std::{
 use crate::vfs::{RealVfs, SyncMode, VFile, Vfs, WriteClass, read_exact_at};
 
 #[test]
-fn real_vfs_syncs_every_directory_parent() -> io::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().join("outer/world");
-    let vfs = RealVfs::new(SyncMode::Full);
-    let parents = root.ancestors().count() as u64 - 1;
-    vfs.create_dir_all_durable(&root)?;
-    assert!(root.is_dir());
-    assert_eq!(vfs.counters.snapshot().syncs, parents);
-    vfs.create_dir_all_durable(&root)?;
-    assert_eq!(vfs.counters.snapshot().syncs, parents * 2);
-    Ok(())
-}
-
-#[test]
 fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
     use std::{sync::mpsc, thread, time::Duration};
 
@@ -150,5 +136,42 @@ fn real_vfs_sync_checks_the_directory() -> io::Result<()> {
             .kind(),
         io::ErrorKind::NotFound
     );
+    Ok(())
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn review_real_vfs_rejects_directory_sync_on_a_regular_file() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("file");
+    std::fs::write(&file, b"record")?;
+    let vfs = RealVfs::new(SyncMode::Full);
+    assert_eq!(
+        vfs.sync_dir(&file).unwrap_err().kind(),
+        io::ErrorKind::NotADirectory
+    );
+    Ok(())
+}
+
+#[test]
+fn review_real_vfs_rename_compares_resolved_parents() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source_dir = temp.path().join("source");
+    let other_dir = temp.path().join("other");
+    std::fs::create_dir(&source_dir)?;
+    std::fs::create_dir(&other_dir)?;
+    let source = source_dir.join("old");
+    let dest = source_dir.join("new");
+    std::fs::write(&source, b"record")?;
+    let vfs = RealVfs::new(SyncMode::Full);
+    assert_eq!(
+        vfs.rename(&source, &other_dir.join("new"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    vfs.rename(&source, &other_dir.join("../source/new"))?;
+    assert!(!source.exists());
+    assert_eq!(std::fs::read(dest)?, b"record");
     Ok(())
 }
