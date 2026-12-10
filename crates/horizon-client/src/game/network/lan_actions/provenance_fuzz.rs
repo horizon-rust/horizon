@@ -664,7 +664,9 @@ impl Fuzz {
     /// Whether the block at `pos` has a held ID in its slots.
     fn holds_in(&self, game: &Game<'_>, pos: (i32, i32, i32)) -> bool {
         let inside = block_stacks(game).into_iter();
-        let mut ids = inside.filter(|(at, _)| *at == pos).flat_map(|(_, stack)| ids(&stack));
+        let mut ids = inside
+            .filter(|(at, _)| *at == pos)
+            .flat_map(|(_, stack)| ids(&stack));
         ids.any(|id| self.held.contains_key(&id))
     }
 
@@ -981,8 +983,8 @@ impl Fuzz {
             play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot }),
         );
         let before = displayed(game);
-        let held = (before.iter().flat_map(|(_, stack)| ids(stack)))
-            .any(|id| self.held.contains_key(&id));
+        let held =
+            (before.iter().flat_map(|(_, stack)| ids(stack))).any(|id| self.held.contains_key(&id));
         // The height of the click on an armor stand picks the slot.
         let location = [0.0, [0.2, 0.6, 1.0, 1.4, 1.8][self.rng.below(5)], 0.0];
         let hand = i32::from(self.rng.chance(20));
@@ -1267,9 +1269,8 @@ impl Fuzz {
             let fair = OFFERS.iter().any(|(costs, (result, given))| {
                 let times = change.get(result).copied().unwrap_or(0) / i64::from(*given);
                 let paid = (costs.iter()).map(|(item, cost)| (*item, -times * i64::from(*cost)));
-                let fair: BTreeMap<&str, i64> = paid
-                    .chain([(*result, times * i64::from(*given))])
-                    .collect();
+                let fair: BTreeMap<&str, i64> =
+                    paid.chain([(*result, times * i64::from(*given))]).collect();
                 times > 0 && fair == change
             });
             assert!(fair, "a trade changed the items by {change:?}");
@@ -1288,7 +1289,8 @@ impl Fuzz {
         let (x, y, z) = blocks[self.rng.below(blocks.len())];
         let (item, max) = ITEMS[self.rng.below(ITEMS.len())];
         let (slot, count) = (self.rng.below(5), 1 + self.rng.below(max.min(8) as usize));
-        let command = format!("item replace block {x} {y} {z} container.{slot} with {item} {count}");
+        let command =
+            format!("item replace block {x} {y} {z} container.{slot} with {item} {count}");
         if self.console(game, &command) {
             self.count("command_item_replace_block");
         }
@@ -1326,7 +1328,11 @@ impl Fuzz {
             game.lan_containers_tick();
         }
         game.observe_finished_guest(index);
-        self.count(if keep { "death_keeping_the_inventory" } else { "death" });
+        self.count(if keep {
+            "death_keeping_the_inventory"
+        } else {
+            "death"
+        });
         if holds {
             self.count("death_with_a_hold");
         }
@@ -2161,7 +2167,10 @@ fn parts(game: &Game<'_>) -> Vec<(&'static str, String)> {
         .map(|item| {
             let (at, speed) = (item.position, item.velocity);
             let (age, delay) = (item.age, item.pickup_delay);
-            format!("{} {at:?} {speed:?} {age} {delay} {:?}", item.id, item.stack)
+            format!(
+                "{} {at:?} {speed:?} {age} {delay} {:?}",
+                item.id, item.stack
+            )
         })
         .collect();
     let displays: Vec<_> = (displayed(game).into_iter())
@@ -2169,13 +2178,18 @@ fn parts(game: &Game<'_>) -> Vec<(&'static str, String)> {
         .collect();
     let mut away = Vec::new();
     for kind in [NativeInventoryKind::Player, NativeInventoryKind::Ender] {
-        away.push(format!("{:?}", game.native_inventory(AWAY, kind).unwrap().slots));
+        away.push(format!(
+            "{:?}",
+            game.native_inventory(AWAY, kind).unwrap().slots
+        ));
     }
     let host = game.lan.as_ref().unwrap();
     let mut menus = Vec::new();
     for conn in [12, 13] {
         let (window, state, size) = window(game, conn);
-        menus.push(format!("guest{conn} window {window} state {state} size {size}"));
+        menus.push(format!(
+            "guest{conn} window {window} state {state} size {size}"
+        ));
         let Some(open) = host.menus.get(&conn) else {
             continue;
         };
@@ -2272,7 +2286,9 @@ fn attempt(plan: Plan) -> Result<Done, Failure> {
     HOOK.call_once(|| {
         let print = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic| {
-            let at = panic.location().map(|at| format!("{}:{}", at.file(), at.line()));
+            let at = panic
+                .location()
+                .map(|at| format!("{}:{}", at.file(), at.line()));
             let thread = std::thread::current().id();
             let mut panics = PANICS.lock().unwrap_or_else(|poison| poison.into_inner());
             panics.retain(|(other, _)| *other != thread);
@@ -2400,7 +2416,10 @@ fn provenance_fuzz_real_play_keeps_custody_and_raises_no_false_alert() {
             panic!("seed {seed} failed at step {step}, {at}: {message}");
         }
     };
-    println!("ANTIDUPE_FUZZ_DIGEST seed={seed} steps={steps} {:016x}", done.digest);
+    println!(
+        "ANTIDUPE_FUZZ_DIGEST seed={seed} steps={steps} {:016x}",
+        done.digest
+    );
     println!(
         "ANTIDUPE_GAMEPLAY_FUZZ track={track} seed={seed} steps={steps} wire_bytes={} {:?}",
         done.wire_bytes, done.stats
@@ -2443,7 +2462,10 @@ fn provenance_fuzz_repeats_a_seed() {
         digests.collect()
     });
     assert_eq!(digests[0], digests[1], "one seed gave two runs");
-    assert_eq!(digests[0], digests[2], "the list of every step gave another run");
+    assert_eq!(
+        digests[0], digests[2],
+        "the list of every step gave another run"
+    );
     assert_ne!(digests[0], digests[3], "two seeds gave one run");
 }
 
@@ -2490,7 +2512,10 @@ fn provenance_fuzz_shrinks_a_failure_to_a_few_steps_that_replay_it() {
             ..plan.clone()
         };
         let again = attempt(replay).expect_err("the shrunk steps pass");
-        assert_eq!((again.at.as_str(), again.step), (&*failure.at, *keep.last().unwrap()));
+        assert_eq!(
+            (again.at.as_str(), again.step),
+            (&*failure.at, *keep.last().unwrap())
+        );
     }
     // One step less no longer fails.
     for left_out in 0..keep.len() {

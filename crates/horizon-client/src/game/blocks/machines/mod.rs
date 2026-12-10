@@ -1123,8 +1123,8 @@ impl Game<'_> {
         }
         let entity = self.world.block_entities.get(&(pos[0], pos[1], pos[2]));
         // A decorated pot keeps its stack in its saved data.
-        let pot = spill::saved_entity(&self.world, pos)
-            .and_then(|tag| self.pot_item_for_transfer(&tag));
+        let pot =
+            spill::saved_entity(&self.world, pos).and_then(|tag| self.pot_item_for_transfer(&tag));
         entity.is_some_and(|entity| entity.contents().iter().any(|stack| ledger.holds(stack)))
             || pot.is_some_and(|stack| ledger.holds(&stack))
     }

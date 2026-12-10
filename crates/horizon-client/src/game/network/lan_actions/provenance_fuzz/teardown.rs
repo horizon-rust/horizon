@@ -14,8 +14,14 @@ fn diamonds(game: &Game<'_>) -> u32 {
         .flat_map(|guest| guest.inventory.iter().flatten().filter(is))
         .map(|stack| stack.count)
         .sum();
-    let chest = block_stacks(game).into_iter().filter(|(pos, _)| *pos == CHESTS[0]);
-    held + chest.map(|(_, stack)| stack).filter(|stack| is(&stack)).map(|s| s.count).sum::<u32>()
+    let chest = block_stacks(game)
+        .into_iter()
+        .filter(|(pos, _)| *pos == CHESTS[0]);
+    held + chest
+        .map(|(_, stack)| stack)
+        .filter(|stack| is(&stack))
+        .map(|s| s.count)
+        .sum::<u32>()
 }
 
 /// The server's save, as a dedicated server makes it: the world and every placed player.
@@ -52,7 +58,11 @@ fn ledger(game: &mut Game<'_>, dir: &std::path::Path) -> Arc<dyn Sink> {
     let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(config, dir) else {
         panic!("ledger did not open");
     };
-    game.lan.as_mut().unwrap().hub.set_provenance(Some(sink.clone()));
+    game.lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .set_provenance(Some(sink.clone()));
     sink
 }
 
@@ -63,7 +73,10 @@ fn assert_quiet(game: &mut Game<'_>, sink: &Arc<dyn Sink>) {
     let (mut alerts, mut standing) = (Vec::new(), Vec::new());
     sink.alerts(&mut alerts);
     sink.standing(&mut standing);
-    assert!(alerts.is_empty() && standing.is_empty(), "{alerts:?} {standing:?}");
+    assert!(
+        alerts.is_empty() && standing.is_empty(),
+        "{alerts:?} {standing:?}"
+    );
 }
 
 /// The restart: guest 12 from their file, the chest from the chunk's save.
@@ -208,7 +221,11 @@ fn a_crash_in_a_players_turn_neither_duplicates_nor_loses_what_they_deposited() 
             shift_click(game, Fuzz::window_slot(game, 12, 0));
             assert_eq!(diamonds(game), 64);
             panic_in_a_turn_then_crash(game);
-            assert_eq!(diamonds(game), 64, "the deposit is in the chest and in the file");
+            assert_eq!(
+                diamonds(game),
+                64,
+                "the deposit is in the chest and in the file"
+            );
             assert_quiet(game, &sink);
         });
     });

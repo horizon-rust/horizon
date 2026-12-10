@@ -882,7 +882,15 @@ mod tests {
             let mut alerts = Vec::new();
             sink.alerts(&mut alerts);
             assert!(alerts.is_empty(), "{alerts:#?}");
-            let received = game.lan.as_ref().unwrap().hub.guest(12).unwrap().ender_items[0].clone();
+            let received = game
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guest(12)
+                .unwrap()
+                .ender_items[0]
+                .clone();
             assert_eq!(received.unwrap().stack_id, totem.stack_id);
         });
     }

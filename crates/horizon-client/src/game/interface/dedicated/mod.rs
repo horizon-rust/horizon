@@ -2871,7 +2871,10 @@ impl Game<'_> {
         // Held past the hub, which the save drops before the regions' last writes: the ledger is
         // marked clean only after those, when the stop isn't a crash's. Every other end (a panic,
         // a failed save) leaves it as after a crash, so the next start checks the world again.
-        let provenance = self.lan.as_ref().and_then(|host| host.hub.provenance_sink());
+        let provenance = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.provenance_sink());
         let result = self.finish_server_save(crashed);
         if result.is_ok() {
             self.log_saved_levels();
@@ -3061,9 +3064,14 @@ mod tests {
             super::provenance_from("[antidupe]\nenabled = false\n", Loaded::Disabled),
             Ok(None)
         ));
-        assert!(matches!(super::provenance_from("", Loaded::MissingLoader), Ok(None)));
+        assert!(matches!(
+            super::provenance_from("", Loaded::MissingLoader),
+            Ok(None)
+        ));
         assert_eq!(
-            super::antidupe_summary("[antidupe]\nenabled = true\nmode = 'alert'\ntrack = 'valuables'\n"),
+            super::antidupe_summary(
+                "[antidupe]\nenabled = true\nmode = 'alert'\ntrack = 'valuables'\n"
+            ),
             "mode=alert, track=valuables"
         );
         assert_eq!(
@@ -3079,7 +3087,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let world = dir.path().join("world");
         let missing = dir.path().join("missing.toml");
-        assert!(matches!(super::load_provenance_from(&missing, &world), Ok(None)));
+        assert!(matches!(
+            super::load_provenance_from(&missing, &world),
+            Ok(None)
+        ));
         // Not UTF-8: the read fails with InvalidData.
         let garbled = dir.path().join("garbled.toml");
         std::fs::write(&garbled, b"[antidupe]\nenabled = true\n\xff\xfe\n").unwrap();

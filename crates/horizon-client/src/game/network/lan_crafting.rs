@@ -782,7 +782,11 @@ impl Game<'_> {
         };
         (grid.iter().flatten())
             .chain(table.iter().flatten().flatten())
-            .chain(block.into_iter().flat_map(|block| block.slots().iter().flatten()))
+            .chain(
+                block
+                    .into_iter()
+                    .flat_map(|block| block.slots().iter().flatten()),
+            )
             .any(|stack| self.quarantine_holds(stack))
     }
 
@@ -2881,13 +2885,19 @@ mod placement_provenance_tests {
 
     fn open_table(game: &mut Game<'_>) -> i32 {
         game.lan_open_crafting(12, [2, 64, 5]);
-        let table = game.lan.as_ref().unwrap().menus[&12].crafting.table.as_ref();
+        let table = game.lan.as_ref().unwrap().menus[&12]
+            .crafting
+            .table
+            .as_ref();
         table.unwrap().0
     }
 
     /// The crafting table's grid: the item, the count and the ID of each stack.
     fn table(game: &Game<'_>) -> Vec<(String, u32, u64)> {
-        let table = game.lan.as_ref().unwrap().menus[&12].crafting.table.as_ref();
+        let table = game.lan.as_ref().unwrap().menus[&12]
+            .crafting
+            .table
+            .as_ref();
         let menu = &table.unwrap().2;
         let grid = (1..10).filter_map(|slot| menu.slot(slot));
         grid.map(|stack| (stack.item.to_string(), stack.count, stack.stack_id.raw()))

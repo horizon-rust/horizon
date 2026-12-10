@@ -440,8 +440,7 @@ impl Fuzz {
         game.spawn_loaded_entities();
         let kind = |game: &Game<'_>, name: &str| {
             let mut mobs = game.mobs.iter();
-            mobs.find(|mob| mob.kind.id == name)
-                .map(|mob| mob.id)
+            mobs.find(|mob| mob.kind.id == name).map(|mob| mob.id)
         };
         self.villager = kind(game, "minecraft:villager").expect("the villager is saved") as i32;
         self.donkey = kind(game, "minecraft:donkey");
