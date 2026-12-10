@@ -1602,7 +1602,9 @@ mod tests {
         let mut saw_intermediate = false;
         for seed in 0..32 {
             let vfs = with_world();
-            let file = vfs.open(Path::new("/w/sector"), true).unwrap();
+            let path = Path::new("/w/sector");
+            let file = vfs.open(path, true).unwrap();
+            vfs.sync_dir(Path::new("/w")).unwrap();
             file.write_at(&[0, 0], 0).unwrap();
             file.sync().unwrap();
             file.write_at(&[1], 0).unwrap();
@@ -1626,7 +1628,12 @@ mod tests {
             vfs.set_faults(FaultPlan::NONE);
             file.sync().unwrap();
             let mut retried = [0; 2];
-            file.read_at(&mut retried, 0).unwrap();
+            let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
+            reboot
+                .open(path, false)
+                .unwrap()
+                .read_at(&mut retried, 0)
+                .unwrap();
             assert_eq!(retried, bytes, "seed {seed}");
         }
         assert!(saw_intermediate, "no intermediate version reached disk");
@@ -1649,10 +1656,10 @@ mod tests {
         vfs.set_faults(FaultPlan::NONE);
         assert!(vfs.sync_dir(parent).is_err());
         let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
-        assert!(reboot.read_dir(child).is_err());
+        assert!(reboot.list(child).is_err());
         vfs.sync_dir_entry(child, false).unwrap();
         let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
-        assert!(reboot.read_dir(child).is_ok());
+        assert!(reboot.list(child).is_ok());
     }
 
     #[test]
