@@ -189,8 +189,8 @@ jobs:
   exporters:
     needs: [plan, preparer]
     runs-on: ubuntu-24.04
-    # Four full preparations (two isolated, two batched) besides the compile.
-    timeout-minutes: 90
+    # Four full preparations (two isolated, two batched) besides the compile: 252 s on 4 cores (Detroit, 2026-12-10).
+    timeout-minutes: 45
     env:
       DATASET: 26.3-linux-x64
     steps:
@@ -609,6 +609,7 @@ jobs:
   # resources its own preparer makes from the vanilla data, taken as in `exporters`. No Cargo runs here, and only
   # the smoke report leaves the runner. The Mac builds no longer draw a world: GitHub's runners have no data of
   # their own, and the data's secret steps run on Linux only.
+  # On 4 cores the world took 105 s to draw 1500 frames (Detroit, 2026-12-10); game_smoke.sh allows 600.
   smoke:
     needs: [plan, build]
     runs-on: ubuntu-24.04
