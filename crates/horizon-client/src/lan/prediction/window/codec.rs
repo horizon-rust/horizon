@@ -1093,6 +1093,8 @@ pub fn put_replay(w: &mut W, replay: &Replay) {
         slid,
         gross_from,
         gross_quiet,
+        lag_credit,
+        lag_drift,
         launch,
         held,
         seen_use,
@@ -1120,6 +1122,8 @@ pub fn put_replay(w: &mut W, replay: &Replay) {
     w.f64(*slid);
     w.opt(*gross_from, W::vec3);
     w.u8(*gross_quiet);
+    w.u32(*lag_credit);
+    w.bool(*lag_drift);
     w.opt(*launch, |w, l| {
         w.three(l.look);
         w.f64(l.strength);
@@ -1160,6 +1164,8 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
     let slid = r.f64()?;
     let gross_from = r.opt(R::vec3)?;
     let gross_quiet = r.u8()?;
+    let lag_credit = r.u32()?;
+    let lag_drift = r.bool()?;
     let launch = r.opt(|r| {
         Ok(super::super::launch::Launch {
             look: r.three()?,
@@ -1197,6 +1203,8 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
         slid,
         gross_from,
         gross_quiet,
+        lag_credit,
+        lag_drift,
         launch,
         held,
         seen_use,
