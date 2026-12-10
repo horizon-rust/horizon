@@ -67,10 +67,12 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
         },
         ("POST", "/xbl") => {
             let v: Value = serde_json::from_str(body).unwrap();
-            assert!(v["Properties"]["RpsTicket"]
-                .as_str()
-                .unwrap()
-                .starts_with("d=ms-access-"));
+            assert!(
+                v["Properties"]["RpsTicket"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("d=ms-access-")
+            );
             assert_eq!(v["RelyingParty"], "http://auth.xboxlive.com");
             reply(
                 200,
@@ -441,10 +443,12 @@ fn splitscreen_gets_the_other_accounts_that_still_hold() {
     assert_eq!(list.len(), 3);
     assert_eq!(list[0]["name"], "Bea");
     assert_eq!(list[1]["name"], "Cal");
-    assert!(list[1]["skipped"]
-        .as_str()
-        .unwrap()
-        .contains("Sign in again"));
+    assert!(
+        list[1]["skipped"]
+            .as_str()
+            .unwrap()
+            .contains("Sign in again")
+    );
     assert!(list[1].get("file").is_none());
     assert_eq!(list[2]["name"], "Dan");
     assert!(list[2]["skipped"].as_str().unwrap().contains("ownership"));
@@ -520,10 +524,12 @@ fn splitscreen_never_hands_over_an_account_sent_back_to_sign_in() {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["name"], "Eve");
         assert!(list[0].get("file").is_none());
-        assert!(list[0]["skipped"]
-            .as_str()
-            .unwrap()
-            .contains("Sign in again"));
+        assert!(
+            list[0]["skipped"]
+                .as_str()
+                .unwrap()
+                .contains("Sign in again")
+        );
     }
     let written = std::fs::read_dir(&dir).map_or(0, |d| d.count());
     assert_eq!(written, 0, "no session file for it");
@@ -681,10 +687,11 @@ fn any_owner_opens_the_gate_and_the_one_who_plays_brings_the_session() {
     accounts.selected = Some("other".into());
     let pass = launch(&ep, Some("test-client"), &store, &mut accounts).unwrap();
     assert!(pass.session.is_none());
-    assert!(pass
-        .offline
-        .unwrap()
-        .starts_with("Alex is no longer signed in"));
+    assert!(
+        pass.offline
+            .unwrap()
+            .starts_with("Alex is no longer signed in")
+    );
     assert_eq!(pass.owner.unwrap().0.name, "Notch");
     // Nobody selected (a download's gate): Notch is asked, and no session comes back.
     accounts.selected = None;
@@ -718,9 +725,11 @@ fn the_game_plays_only_as_an_account_that_owns_it() {
     });
     accounts.play_as("other").unwrap();
     let refused = launch_for_game(&ep, Some("test-client"), &store, &mut accounts).unwrap_err();
-    assert!(refused
-        .to_string()
-        .starts_with("Alex is no longer signed in"));
+    assert!(
+        refused
+            .to_string()
+            .starts_with("Alex is no longer signed in")
+    );
     // The services say the account that plays doesn't own the game.
     let (_, ep) = mock(|m| m.owns_game = false);
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
@@ -775,19 +784,25 @@ fn refusals_have_messages() {
         refresh: "r".into(),
     };
     let (_, ep) = mock(|m| m.xerr = Some(2148916233));
-    assert!(finish_sign_in(&ep, tokens())
-        .unwrap_err()
-        .contains("no Xbox profile"));
+    assert!(
+        finish_sign_in(&ep, tokens())
+            .unwrap_err()
+            .contains("no Xbox profile")
+    );
     let (_, ep) = mock(|m| m.xerr = Some(2148916238));
-    assert!(finish_sign_in(&ep, tokens())
-        .unwrap_err()
-        .contains("child account"));
+    assert!(
+        finish_sign_in(&ep, tokens())
+            .unwrap_err()
+            .contains("child account")
+    );
     let (_, ep) = mock(|m| m.owns_game = false);
     assert_eq!(finish_sign_in(&ep, tokens()).unwrap_err(), DOES_NOT_OWN);
     let (_, ep) = mock(|m| m.no_profile = true);
-    assert!(finish_sign_in(&ep, tokens())
-        .unwrap_err()
-        .contains("no Minecraft profile"));
+    assert!(
+        finish_sign_in(&ep, tokens())
+            .unwrap_err()
+            .contains("no Minecraft profile")
+    );
     assert_eq!(
         oauth_error(&json!({"error": "authorization_declined"})),
         "Sign-in was declined in the browser."
@@ -1256,9 +1271,11 @@ fn the_secrets_file_keeps_sign_ins_across_starts() {
         (signed_in.minecraft_token, signed_in.refresh_token, true)
     );
     // Never in accounts.json.
-    assert!(!serde_json::to_string(&accounts)
-        .unwrap()
-        .contains("mc-secret"));
+    assert!(
+        !serde_json::to_string(&accounts)
+            .unwrap()
+            .contains("mc-secret")
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1361,7 +1378,7 @@ fn the_key_takes_the_install_secret_beside_the_file() {
 
 #[test]
 fn a_file_sealed_under_the_old_key_is_read_and_sealed_again() {
-    use chacha20poly1305::{aead::Aead, KeyInit};
+    use chacha20poly1305::{KeyInit, aead::Aead};
     let path = secrets_file("format1");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     // As launchers before format 2 wrote it.
@@ -2220,10 +2237,12 @@ fn expiry_is_refreshable_and_a_missing_credential_needs_sign_in() {
         session::State::NeedsRefresh
     );
     let (_, ep) = mock(|_| {});
-    assert!(launch(&ep, Some("test-client"), &store, &mut accounts)
-        .unwrap()
-        .session
-        .is_some());
+    assert!(
+        launch(&ep, Some("test-client"), &store, &mut accounts)
+            .unwrap()
+            .session
+            .is_some()
+    );
     assert_eq!(session::status(&store, UUID).state, session::State::Ready);
 }
 
@@ -2263,9 +2282,11 @@ fn a_damaged_saved_sign_in_is_not_overwritten_or_exposed() {
         store.get(UUID).unwrap().as_deref(),
         Some("damaged-secret-contents")
     );
-    assert!(!serde_json::to_string(&status)
-        .unwrap()
-        .contains("damaged-secret-contents"));
+    assert!(
+        !serde_json::to_string(&status)
+            .unwrap()
+            .contains("damaged-secret-contents")
+    );
 }
 
 #[test]
@@ -2349,28 +2370,32 @@ fn cancelled_or_removed_targeted_sign_in_keeps_credentials_unchanged() {
     let store = MemoryStore::default();
     let mut accounts = signed_in(&store, &secrets("original", true));
     let before = store.get(UUID).unwrap();
-    assert!(accept_sign_in(
-        &mut accounts,
-        &store,
-        Some(&notch()),
-        notch(),
-        &secrets("new", true),
-        &|| true,
-        &|_| {}
-    )
-    .is_err());
+    assert!(
+        accept_sign_in(
+            &mut accounts,
+            &store,
+            Some(&notch()),
+            notch(),
+            &secrets("new", true),
+            &|| true,
+            &|_| {}
+        )
+        .is_err()
+    );
     assert_eq!(store.get(UUID).unwrap(), before);
     accounts.accounts.clear();
-    assert!(accept_sign_in(
-        &mut accounts,
-        &store,
-        Some(&notch()),
-        notch(),
-        &secrets("new", true),
-        &|| false,
-        &|_| {}
-    )
-    .is_err());
+    assert!(
+        accept_sign_in(
+            &mut accounts,
+            &store,
+            Some(&notch()),
+            notch(),
+            &secrets("new", true),
+            &|| false,
+            &|_| {}
+        )
+        .is_err()
+    );
     assert_eq!(store.get(UUID).unwrap(), before);
 }
 
@@ -2392,7 +2417,9 @@ fn refresh_reports_real_service_steps_in_order() {
     assert_eq!(status.state, session::State::Ready);
     assert_eq!(
         *phases.borrow(),
-        [Queued, Keychain, Microsoft, Xbox, Minecraft, Ownership, Profile, Saving]
+        [
+            Queued, Keychain, Microsoft, Xbox, Minecraft, Ownership, Profile, Saving
+        ]
     );
     let mut accounts = signed_in(&store, &secrets("old", true));
     let (account, secrets) = finish_sign_in_with_progress(
@@ -2451,9 +2478,11 @@ fn a_launch_as_another_account_leaves_the_selected_one() {
     // This launch plays as Alex: it is Alex who is told to sign in again (Notch owning the game
     // doesn't let Alex play), and Notch is still the one `account select` picked.
     let refused = launch_as(&offline(), Some("test-client"), &store, &mut accounts, alex);
-    assert!(refused
-        .unwrap_err()
-        .starts_with("Alex is no longer signed in"));
+    assert!(
+        refused
+            .unwrap_err()
+            .starts_with("Alex is no longer signed in")
+    );
     assert_eq!(accounts.selected.as_deref(), Some(UUID));
     // Notch plays with the last answer while the services can't be reached.
     let pass = launch_as(&offline(), Some("test-client"), &store, &mut accounts, UUID).unwrap();
@@ -2510,10 +2539,12 @@ fn splitscreen_stops_renewing_other_accounts_once_out_of_time() {
         "no request started"
     );
     let list: Vec<Value> = serde_json::from_str(&env[0].1).unwrap();
-    assert!(list[0]["skipped"]
-        .as_str()
-        .unwrap()
-        .contains("Sign in again"));
+    assert!(
+        list[0]["skipped"]
+            .as_str()
+            .unwrap()
+            .contains("Sign in again")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2683,8 +2714,8 @@ fn the_card_and_the_log_never_have_the_url() {
 #[test]
 fn each_transport_failure_has_its_clause() {
     use std::io::{Error as IoError, ErrorKind as Io};
-    use ureq::rustls::{CertificateError as Cert, Error as Tls};
     use ureq::ErrorKind as K;
+    use ureq::rustls::{CertificateError as Cert, Error as Tls};
     let tls = |e: Tls| IoError::new(Io::InvalidData, e);
     let cases = [
         (
@@ -2801,7 +2832,10 @@ fn an_untrusted_certificate_reaches_the_card_through_the_io_error() {
         unreachable!()
     };
     let (shown, logged) = transport_failure("Xbox Live", &e);
-    assert_eq!(shown, "Could not reach Xbox Live: the secure connection was refused (certificate not trusted). Check your internet connection.");
+    assert_eq!(
+        shown,
+        "Could not reach Xbox Live: the secure connection was refused (certificate not trusted). Check your internet connection."
+    );
     assert_eq!(
         logged,
         "could not reach Xbox Live: Io; io=InvalidData; tls=UnknownIssuer"
@@ -3071,7 +3105,9 @@ fn unexpired_token_returning_401_is_refreshed_and_retried() {
     let log = &m.lock().unwrap().log;
     assert!(log.iter().any(|(_, p, _)| p == "/ms/token"));
     assert_eq!(
-        log.iter().filter(|(_, p, _)| p == "/mc/entitlements/mcstore").count(),
+        log.iter()
+            .filter(|(_, p, _)| p == "/mc/entitlements/mcstore")
+            .count(),
         2
     );
 }
