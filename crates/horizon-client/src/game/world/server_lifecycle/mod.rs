@@ -236,7 +236,8 @@ impl Game<'_> {
         };
         let saved = match catch_unwind(AssertUnwindSafe(|| {
             if self.world_adopted && self.session_lock.is_some() {
-                self.save_game_if_storage_healthy(true).map(|_| ())
+                self.save.check_storage()?;
+                self.save_game_with(true)
             } else {
                 Ok(())
             }
@@ -264,7 +265,7 @@ impl Game<'_> {
         match catch_unwind(AssertUnwindSafe(|| self.save.flush())) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                if result.is_ok() && !error.is::<horizon_client::save::StorageFailed>() {
+                if result.is_ok() {
                     result = Err(error);
                 }
             }

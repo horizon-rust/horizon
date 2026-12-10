@@ -12,7 +12,7 @@ fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
     assert!(dedicated_world_needs_creation(&orphan).is_err());
 
     Level::default().write_new_native(&incomplete).unwrap();
-    assert!(dedicated_world_needs_creation(&incomplete).is_err());
+    assert!(!dedicated_world_needs_creation(&incomplete).unwrap());
     let store = store_path(&incomplete);
     fs::create_dir_all(store.parent().unwrap()).unwrap();
     fs::write(&store, b"not a directory").unwrap();
@@ -20,6 +20,9 @@ fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
     fs::remove_file(&store).unwrap();
     fs::create_dir(&store).unwrap();
     assert!(!dedicated_world_needs_creation(&incomplete).unwrap());
+    finish_native_creation(&incomplete).unwrap();
+    fs::remove_dir(&store).unwrap();
+    assert!(dedicated_world_needs_creation(&incomplete).is_err());
     fs::write(incomplete.join(NATIVE_LEVEL), b"not NBT").unwrap();
     assert!(dedicated_world_needs_creation(&incomplete).is_err());
     fs::remove_file(incomplete.join(NATIVE_LEVEL)).unwrap();
@@ -53,6 +56,7 @@ fn dedicated_startup_ignores_converter_backup_and_staging_native_stores() {
     // Dangling level.horizon.dat with only backup, staging, or non-dimension stores must be refused.
     let dangling = temp.path().join("dangling");
     Level::default().write_new_native(&dangling).unwrap();
+    finish_native_creation(&dangling).unwrap();
     let dangling_overworld = dimension_dir(&dangling, "minecraft:overworld");
     fs::create_dir_all(
         dangling_overworld
@@ -73,6 +77,18 @@ fn dedicated_startup_ignores_converter_backup_and_staging_native_stores() {
     // Once a real dimension store exists, dedicated startup accepts the native world.
     fs::create_dir_all(dimension_dir(&dangling, "pack:nested/level").join(NATIVE_STORE)).unwrap();
     assert!(!dedicated_world_needs_creation(&dangling).unwrap());
+}
+
+#[test]
+fn dedicated_startup_accepts_anvil_dimension_named_like_a_native_store() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    Level::default().write(world.path()).unwrap();
+    let dimension = dimension_dir(world.path(), "pack:chunks.horizon");
+    fs::create_dir_all(dimension.join("region")).unwrap();
+    assert!(!dedicated_world_needs_creation(world.path()).unwrap());
+    fs::create_dir(dimension.join(NATIVE_STORE)).unwrap();
+    assert!(dedicated_world_needs_creation(world.path()).is_err());
 }
 
 #[test]
@@ -100,6 +116,11 @@ fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
     assert!(Level::read(path).is_none());
     assert!(Level::default().write(path).is_err());
     assert!(!path.join("level.dat_old").exists());
+    assert!(dedicated_world_needs_creation(path).unwrap());
+    fs::remove_dir(&obstruction).unwrap();
+    Level::default().write_new_native(path).unwrap();
+    assert!(Level::read(path).is_some());
+    assert!(!dedicated_world_needs_creation(path).unwrap());
 }
 
 #[test]

@@ -537,17 +537,15 @@ impl Shared {
         let _one = self.backing_up.lock().unwrap();
         let config = Config::load(&self.dir)?;
         let world = self.dir.join(&config.world.name);
-        let state = self.state.lock().unwrap();
+        let phase = self.phase();
         if horizon_platform::world::world_storage::is_native(&world) {
-            if state.phase != Phase::Stopped {
+            if phase != Phase::Stopped {
                 return Err(
                     "Native Horizon worlds can only be backed up with the server stopped".into(),
                 );
             }
             return backup::create(&self.dir, &config, file_name);
         }
-        let phase = state.phase;
-        drop(state);
         let mut game = match phase {
             Phase::Running => Some(
                 engine::Control::connect(&self.dir)

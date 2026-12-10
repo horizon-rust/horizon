@@ -163,7 +163,9 @@ impl WorldRequest {
         }
         // LevelSummary.isCompatible, which the dedicated server's `Main` checks before it fixes
         // a world: a world from another series is refused, never upgraded in place.
-        if let Some(version) = horizon_client::save::incompatible_version(&save_root) {
+        if let Some(version) = horizon_client::save::incompatible_version(&save_root)
+            && !horizon_client::save::native_creation_needs_metadata(&save_root)?
+        {
             let version = if version.is_empty() {
                 "unknown".to_owned()
             } else {
