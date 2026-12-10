@@ -3687,21 +3687,7 @@ impl SaveDir {
                 .as_ref()
         })?;
         if self.backend.is_some() && folder == Folder::Region {
-            ChunkStatus::from_nbt(
-                record
-                    .tag
-                    .get("Status")
-                    .ok_or("missing saved chunk status")?,
-            )?;
-            if !matches!(
-                record
-                    .tag
-                    .get("structures")
-                    .and_then(|tag| tag.get("starts")),
-                Some(Tag::Compound(_))
-            ) {
-                return Err("invalid saved structure starts".into());
-            }
+            validate_saved_chunk_header(record)?;
         }
         Ok(())
     }
@@ -4035,6 +4021,26 @@ pub use horizon_world::world_storage::{NATIVE_LEVEL, NATIVE_STORE, is_native as 
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
 const NATIVE_INITIALIZING: &str = "HorizonNativeInitializing";
+
+/// Validate the terrain fields shared by native loading and offline conversion.
+pub fn validate_saved_chunk_header(record: &NamedTag) -> Result<ChunkStatus> {
+    let status = ChunkStatus::from_nbt(
+        record
+            .tag
+            .get("Status")
+            .ok_or("missing saved chunk status")?,
+    )?;
+    if !matches!(
+        record
+            .tag
+            .get("structures")
+            .and_then(|tag| tag.get("starts")),
+        Some(Tag::Compound(_))
+    ) {
+        return Err("invalid saved structure starts".into());
+    }
+    Ok(status)
+}
 
 pub fn level_dat_path(world: &Path) -> PathBuf {
     world.join(if is_native_world(world) {

@@ -400,6 +400,31 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 }
 
 impl RegionFile {
+    /// Forget pending headers for a closed dimension whose region directories have been replaced.
+    /// The caller must hold the world's session lock and exclude in-process opens.
+    pub fn forget_replaced_headers(dimension: &Path) {
+        uncommitted().retain(|file, _| {
+            let Some(folder) = file.parent() else {
+                return true;
+            };
+            if !matches!(
+                folder.file_name().and_then(|name| name.to_str()),
+                Some("region" | "entities" | "poi")
+            ) {
+                return true;
+            }
+            let Some(root) = folder.parent() else {
+                return true;
+            };
+            let root = if root.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                root
+            };
+            root != dimension && !root.canonicalize().is_ok_and(|root| root == dimension)
+        });
+    }
+
     pub fn position(&self) -> ChunkPos {
         self.position
     }
@@ -2412,6 +2437,50 @@ mod tests {
         assert_eq!(read_image(&folder, image), Some((0, 2)));
         region.sync().unwrap();
         assert!(!uncommitted().contains_key(&folder.join("r.0.0.mca")));
+    }
+
+    #[test]
+    fn a_replaced_region_ignores_the_old_files_pending_header() {
+        let dimension = scratch_folder();
+        let active = dimension.join("region");
+        fs::create_dir(&active).unwrap();
+        let path = active.join("r.0.0.mca");
+        let (mut original, drive) = sim_region(&active);
+        let original_position = position(original.position, 0);
+        original
+            .write(original_position, &slot_0(Compression::None, 1, false))
+            .unwrap();
+        let ops = drive.borrow().ops;
+        drive.borrow_mut().fail = Some(ops + 2);
+        assert!(original.sync().is_err());
+        let ops = drive.borrow().ops;
+        drive.borrow_mut().fail = Some(ops + 1);
+        drop(original);
+
+        let staged = dimension.join("stage/r.0.0.mca");
+        let mut replacement = RegionFile::open_writable(&staged, true).unwrap();
+        let new_position = position(replacement.position, 1);
+        let record = ChunkRecord {
+            compression: Compression::None,
+            compressed: tagged(1, 7, 100),
+            timestamp: 7,
+        };
+        replacement.write(new_position, &record).unwrap();
+        replacement.sync().unwrap();
+        drop(replacement);
+        fs::rename(staged, &path).unwrap();
+
+        RegionFile::forget_replaced_headers(&dimension.canonicalize().unwrap());
+        let mut reopened = RegionFile::open_writable(path, false).unwrap();
+        assert!(reopened.read(original_position).unwrap().is_none());
+        assert_eq!(
+            reopened
+                .read(new_position)
+                .unwrap()
+                .as_ref()
+                .and_then(untag_record),
+            Some((1, 7))
+        );
     }
 
     /// A handle closed after its header write failed partway, the retry in

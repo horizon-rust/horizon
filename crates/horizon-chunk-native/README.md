@@ -53,7 +53,7 @@ so a future import into a live folder has to invalidate that cache.
 
 ## Converting a dimension
 
-Run this on a copy of a closed world:
+Use the example on a detached dimension copied from a closed world:
 
 ```sh
 cargo run --release -p horizon-chunk-native --example convert_dimension -- \
@@ -63,9 +63,12 @@ cargo run --release -p horizon-chunk-native --example convert_dimension -- \
 Use `--into anvil` to export back. The example infers the shape from an installed vanilla dimension's
 ID. For detached copies or custom IDs, pass `--shape overworld|nether|end` if a vanilla shape fits;
 otherwise use `convert::convert_dimension` with the correct `BackendContext`.
-This does not change world metadata or the dimension's location. For a legacy world
-with storage at the world root, `DIM-1/` or `DIM1/`, open the copy in Horizon once to
-migrate its layout, then close it and convert the folder under `dimensions/`.
+This changes neither world metadata nor the dimension's location. Converting a dimension in
+place inside an existing world leaves its storage incompatible with that world's metadata, in
+either direction. Do not copy the result back into the original world or edit the metadata by
+hand. Use the whole-world `convert` command (added in the next part of this stack) to convert a
+playable world. For a legacy world with storage at the world root, `DIM-1/` or `DIM1/`, open the
+world copy in Horizon once to migrate its layout before using either converter.
 If the dimension is inside a world, keep the world's `session.lock` in the copy so the
 converter can hold it without writing outside the dimension. Symlinks below the world root are not
 supported. If an archive omitted the lock, create an empty
