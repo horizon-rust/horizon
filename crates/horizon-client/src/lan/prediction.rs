@@ -155,20 +155,25 @@ impl LagCredit {
         }
     }
 
-    /// Lowers guest `g`'s credit to `lag`'s where that is less (the same player's other
-    /// connection, which left).
-    pub fn at_most(g: &mut Guest, lag: Self) {
-        let Some(left) = lag.left else {
-            return;
+    /// Guest `g`, the same player's other connection, goes on at hub tick `now` with what `lag`,
+    /// the credit of the one that left, and its own come to together: the lower credit and the
+    /// later top-up, then topped up as a reconnect is. Neither connection hands the other a new
+    /// top-up time.
+    pub fn at_most(g: &mut Guest, lag: Self, now: u64) {
+        let own = Self::of(g.replay.as_deref(), g.record.as_deref());
+        let full = |l: Option<u32>| l.unwrap_or(LAG_CREDIT);
+        let mut merged = Self {
+            left: Some(full(own.left).min(full(lag.left))),
+            topped_up: own.topped_up.max(lag.topped_up),
         };
+        merged.top_up(now);
+        let record = g.record.get_or_insert_default();
         if let Some(replay) = g.replay.as_deref_mut() {
-            replay.lag_credit = replay.lag_credit.min(left);
-        } else {
-            let record = g.record.get_or_insert_default();
-            let mut kept = record.lag;
-            kept.left = Some(kept.left.map_or(left, |k| k.min(left)));
-            record.set_lag(kept);
+            // A playing replay holds the credit itself; the record keeps only the top-up time.
+            replay.lag_credit = full(merged.left);
+            merged.left = None;
         }
+        record.set_lag(merged);
     }
 
     /// Drops guest `g`'s replay for a respawn or a level change at hub tick `now`, its credit
