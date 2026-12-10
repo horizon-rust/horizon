@@ -2228,6 +2228,42 @@ mod structural {
         }
     }
 
+    #[test]
+    fn a_torn_newest_record_over_a_damaged_fallback_index_is_refused() {
+        let vfs = Arc::new(SimVfs::new());
+        let key = Key::chunk(0, 0);
+        let store = open(&vfs);
+        for value in [b"before", b"newest"] {
+            store.write(&[(key, Some(value))]).unwrap();
+            store.sync().unwrap();
+        }
+        drop(store);
+        let (file, bytes) = region_file(&vfs, (0, 0));
+        let roots = roots(&bytes, (0, 0));
+        let (slot, mut newest) = roots[0];
+        let older = roots[1].1;
+        newest.committed = older.flush;
+        newest.flush += 1;
+        put_root(&*file, (0, 0), slot, &newest);
+        // The newest record is torn; the older root's index fails its checksum.
+        let (unit, _) = format::unpack(entry(&mut index_of(&bytes, &newest), key).0);
+        let record = (unit as u64) << newest.unit_shift;
+        file.write_at(&[bytes[record as usize] ^ 1], record)
+            .unwrap();
+        let index = (older.index_unit as u64) << older.unit_shift;
+        file.write_at(&[bytes[index as usize] ^ 1], index).unwrap();
+        file.sync().unwrap();
+        let dir = Path::new(DIR);
+        vfs.remove(&dir.join(COMMIT_FILE)).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                open(&vfs).read(key).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
     /// An entry placed in the region header, its checksum taken over the header's bytes
     /// there, read back whole: bytes of the roots, which the next root rewrites. The
     /// store places no record there, so such an entry is an error, never bytes.
