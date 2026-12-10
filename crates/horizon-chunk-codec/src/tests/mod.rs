@@ -3,13 +3,14 @@ use horizon_assets::resource_source::ResourceRoot;
 use horizon_client_lib::{
     assets::{Assets, Properties},
     biome::Biomes,
-    chunk::{Chunk, ChunkExtras, LevelShape, Light, SavedProto},
+    chunk::{BIOME_STRATEGY, Chunk, ChunkExtras, LevelShape, Light, SavedProto},
     containers::BlockEntity,
     items::ItemStack,
     save::{self, BackendChunk, BackendContext, SaveTables},
 };
 use horizon_core::{
     nbt::{Compound, Tag},
+    paletted::PalettedContainer,
     position::BlockPos,
     ticks::{SavedTick, TickPriority, TickTypeId},
 };
@@ -445,6 +446,35 @@ fn biome_placeholder_is_not_written_with_an_unrelated_id_table() {
         .biomes
         .set(0, u32::from(missing));
     assert!(codec.encode_chunk(&chunk, None).is_err());
+}
+
+#[test]
+fn native_save_recovers_after_replacing_the_last_missing_biome() {
+    let biomes = load_biomes("savanna");
+    let codec = ChunkCodec::new(
+        BackendContext {
+            biomes: &biomes,
+            ..context()
+        },
+        Codec::None,
+    )
+    .unwrap();
+    let plains = u32::from(biomes.id("minecraft:plains"));
+    let savanna = u32::from(biomes.id("minecraft:savanna"));
+    let missing = u32::from(biomes.saved_id("test:missing_biome"));
+    let mut chunk = empty();
+    let section = Arc::make_mut(&mut chunk.sections[0]);
+    section.biomes = PalettedContainer::new(BIOME_STRATEGY, plains);
+    section.biomes.set(0, missing);
+    section.biomes.set(1, savanna);
+    section.biomes.set(0, plains);
+
+    let record = codec.encode_chunk(&chunk, None).unwrap();
+    let loaded = full(&codec, &record);
+    for cell in 0..BIOME_STRATEGY.entries() {
+        let expected = if cell == 1 { savanna } else { plains };
+        assert_eq!(loaded.sections[0].biomes.get(cell), expected);
+    }
 }
 
 #[test]
