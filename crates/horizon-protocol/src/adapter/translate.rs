@@ -3179,10 +3179,16 @@ mod accept_teleportation_tests {
         ] {
             let session = Session::new(version);
             let accept_id = version
-                .serverbound_id(State::Play, packet_ids::play::serverbound::ACCEPT_TELEPORTATION)
+                .serverbound_id(
+                    State::Play,
+                    packet_ids::play::serverbound::ACCEPT_TELEPORTATION,
+                )
                 .unwrap();
             let pos_rot_id = version
-                .serverbound_id(State::Play, packet_ids::play::serverbound::MOVE_PLAYER_POS_ROT)
+                .serverbound_id(
+                    State::Play,
+                    packet_ids::play::serverbound::MOVE_PLAYER_POS_ROT,
+                )
                 .unwrap();
 
             let (primary_id, primary_payload) = serverbound(

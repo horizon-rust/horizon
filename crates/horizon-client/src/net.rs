@@ -1308,7 +1308,6 @@ fn run(
         &mut reader,
         shared_writer,
         configuring,
-        play_epoch,
         lang,
         send,
         cookies,
@@ -1329,6 +1328,7 @@ fn run(
         &mut reader,
         shared_writer,
         configuring,
+        play_epoch,
         lang,
         send,
         cookies,
@@ -5286,9 +5286,8 @@ mod tests {
         };
         let mut server = Connection::local(server);
         let tick_end = play::Serverbound::ClientTickEnd(Empty);
-        let stale_ping = play::Serverbound::PingRequest(horizon_protocol::packets::status::Ping {
-            time: 99,
-        });
+        let stale_ping =
+            play::Serverbound::PingRequest(horizon_protocol::packets::status::Ping { time: 99 });
 
         // Initial epoch 0 matches on both sides: send proceeds.
         session.send(tick_end.clone());
