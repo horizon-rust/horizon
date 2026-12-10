@@ -471,10 +471,11 @@ fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
             let _ = wait.recv();
         }
     });
+    let reference = &backend;
+    let target = &target;
+    let anchor = &anchor;
     thread::scope(move |scope| {
         let resume = resume;
-        let reference = &backend;
-        let target = &target;
         let write = scope.spawn(move || write_chunk(reference, target).unwrap());
         syncing.recv_timeout(Duration::from_secs(10)).unwrap();
         let (same_tx, same) = mpsc::channel();
@@ -501,7 +502,7 @@ fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
         resume.send(()).unwrap();
         write.join().unwrap();
         started.unwrap();
-        assert_eq!(other.unwrap(), Export::Native(bytes(&export(&anchor))));
+        assert_eq!(other.unwrap(), Export::Native(bytes(&export(anchor))));
         assert_eq!(listed.unwrap(), [anchor_position]);
         assert!(same_blocked, "same-position load escaped before durability");
         assert_eq!(same.recv().unwrap(), Export::Native(bytes(&export(target))));
