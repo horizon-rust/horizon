@@ -2385,11 +2385,12 @@ mod structural {
         assert_eq!(store.read(new).unwrap(), Some(value(new, 1)));
     }
 
-    /// The durable root's index lies past the end of the file (the file was cut short):
-    /// it is not counted as used, so it must not be freed when the next root is durable
-    /// either; by then a new record may lie there, and the next write would take it.
+    /// The durable root's index lies past the end of the file (the file was cut short),
+    /// and a record of the newest flush, which never committed, fails its check: what that
+    /// record was before is unknown, so the region is refused for reads and writes rather
+    /// than read with the record absent.
     #[test]
-    fn a_durable_index_past_the_end_of_the_file_is_never_freed() {
+    fn a_torn_newest_record_over_a_cut_short_fallback_index_is_refused() {
         let vfs = Arc::new(SimVfs::new());
         let keys = chunks(4);
         let store = open(&vfs);
@@ -2403,10 +2404,6 @@ mod structural {
         let (file, bytes) = region_file(&vfs, (0, 0));
         let found = roots(&bytes, (0, 0));
         let (p_slot, mut p) = found[1];
-        // The older root's index two units past the end, five units long (no other free
-        // run has that size); the newest root's flush never committed and one of its
-        // records fails its check, so the region is read with the older root as its
-        // durable one.
         p.index_unit = (bytes.len().div_ceil(256) + 2) as u32;
         p.index_len = 5 * 256 - 16;
         put_root(&*file, (0, 0), p_slot, &p);
@@ -2418,35 +2415,18 @@ mod structural {
         );
 
         let store = open(&vfs);
-        let before = reads(&store, &keys);
-        // One batch that runs past the old index's place, a flush, then a record of five
-        // units that a free run there would take.
-        let big: Vec<Key> = (10..14).map(|x| Key::new(KIND_CHUNK, x, 0)).collect();
-        let batch: Vec<(Key, Vec<u8>)> = big.iter().map(|&k| (k, value(k, 1))).collect();
-        let batch: Vec<Write<'_>> = batch
-            .iter()
-            .map(|(k, v)| (*k, Some(v.as_slice())))
-            .collect();
-        store.write(&batch).unwrap();
-        store.sync().unwrap();
-        let small = Key::new(KIND_CHUNK, 20, 0);
-        store
-            .write(&[(small, Some(&testkit::record(small, 1, 1200)))])
-            .unwrap();
-        store.sync().unwrap();
-        drop(store);
-        let store = open(&vfs);
-        assert_kept(&store, &keys, &before);
-        for &key in &big {
-            assert!(
-                store.read(key).ok().flatten() == Some(value(key, 1)),
+        for &key in &keys {
+            assert_eq!(
+                store.read(key).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
                 "{key:?}"
             );
         }
-        assert_eq!(
-            store.read(small).unwrap(),
-            Some(testkit::record(small, 1, 1200))
-        );
+        let new = Key::new(KIND_CHUNK, 10, 0);
+        let written = store
+            .write(&[(new, Some(&value(new, 1)))])
+            .and_then(|()| store.sync());
+        assert!(written.is_err(), "a refused region took a write");
     }
 
     /// Region (0,0) opened with a record taken from its older root: its newest root,
