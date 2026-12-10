@@ -150,7 +150,7 @@ fn the_material_module_declares_its_reads() {
         .filter_map(|(_, g)| g.binding.as_ref().filter(|b| b.binding >= KEPT_BINDING))
         .map(|b| b.binding)
         .collect();
-    assert_eq!(bound, [64, 65, 66]);
+    assert_eq!(bound, [96, 97, 98]);
 }
 
 /// A material file naming a resource its `reads` doesn't list is refused; a vertex file naming

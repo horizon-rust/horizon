@@ -166,7 +166,7 @@ fn the_entity_and_sky_modules_declare_their_reads() {
             .filter_map(|(_, g)| g.binding.as_ref().filter(|b| b.binding >= KEPT_BINDING))
             .map(|b| b.binding)
             .collect();
-        assert_eq!(bound, [64, 65, 66], "{name}");
+        assert_eq!(bound, [96, 97, 98], "{name}");
         // Listing the buffer alone: `tex` is undeclared there.
         let p = pack(
             &stage(name, "reads = [\"buf\"]\n"),
