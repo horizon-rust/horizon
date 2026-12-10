@@ -158,6 +158,7 @@ jobs:
   # it: the data jobs run this program and build nothing, so no build script runs beside the maintainers' files.
   preparer:
     name: preparer (no secret, no data)
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
