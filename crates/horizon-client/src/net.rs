@@ -1472,7 +1472,9 @@ fn receive_play(
                 Err(err) => {
                     if id == horizon_protocol::ids::play::clientbound::PLAYER_POSITION
                         && (34..=38).contains(&payload.len())
-                        && err.to_string().contains("needed ")
+                        && shared_writer.lock().unwrap().as_ref().is_some_and(|w| {
+                            w.server_version() != horizon_protocol::adapter::ServerVersion::Current
+                        })
                         && let Some(pos) = decode_legacy_player_position(&payload)
                     {
                         log::warn!(
@@ -2494,6 +2496,30 @@ mod tests {
         let mut extra = w.data.clone();
         extra.push(0);
         assert!(super::decode_legacy_player_position(&extra).is_none());
+
+        // Coordinates whose IEEE-754 bytes start with >=0x80 (e.g. negative x) fail 26.3's
+        // leading VarInt decode with "VarInt too big", not "needed "; legacy fallback must
+        // still decode them when the negotiated server version is not Current.
+        let mut neg = horizon_protocol::buf::Writer::new();
+        neg.f64(-125_356.538_201_987_74);
+        neg.f64(64.0);
+        neg.f64(0.0);
+        neg.f32(0.0);
+        neg.f32(0.0);
+        neg.u8(0);
+        neg.varint(1);
+        assert_eq!(neg.data.len(), 34);
+        assert!(
+            play::Clientbound::decode_with_payload_codecs(
+                horizon_protocol::ids::play::clientbound::PLAYER_POSITION,
+                &neg.data,
+                &Default::default(),
+            )
+            .is_err()
+        );
+        let neg_pos =
+            super::decode_legacy_player_position(&neg.data).expect("negative x legacy 34B");
+        assert_eq!(neg_pos.position[0], -125_356.538_201_987_74);
     }
 
     use super::*;
