@@ -1041,6 +1041,7 @@ pub fn put_over(w: &mut W, o: &Over) {
         at_worst,
         moved,
         gross,
+        gross_weight,
         gross_air,
         gross_from,
         gross_worst,
@@ -1051,6 +1052,7 @@ pub fn put_over(w: &mut W, o: &Over) {
     w.opt(at_worst.as_ref(), put_played);
     w.bool(*moved);
     w.u32(*gross);
+    w.f32(*gross_weight);
     w.bool(*gross_air);
     w.opt(*gross_from, W::three);
     w.opt(gross_worst.as_ref(), put_played);
@@ -1064,6 +1066,7 @@ pub fn get_over(r: &mut R) -> Result<Over> {
         at_worst: r.opt(get_played)?,
         moved: r.bool()?,
         gross: r.u32()?,
+        gross_weight: r.f32()?,
         gross_air: r.bool()?,
         gross_from: r.opt(R::three)?,
         gross_worst: r.opt(get_played)?,

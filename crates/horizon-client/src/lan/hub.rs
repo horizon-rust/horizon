@@ -5185,7 +5185,11 @@ impl Hub {
                             .is_some_and(|ac| ac.config.runs(horizon_anticheat::Check::Blatant))
                     })
                     .is_some_and(|detail| {
-                        self.flag(i, horizon_anticheat::Check::Blatant, 15.0, &detail, events)
+                        let handled =
+                            self.flag(i, horizon_anticheat::Check::Blatant, 15.0, &detail, events);
+                        // A refused move weighs the most a gross tick does.
+                        self.blatant_shadow(i, 1, 5.0);
+                        handled
                     });
                 if resend && !handled {
                     self.resend_teleport(i, None);
