@@ -4,6 +4,7 @@
 //! costs one `Option` check per tick.
 mod control;
 mod event_timings;
+mod game_mode;
 #[cfg(test)]
 mod game_rule_sync_tests;
 #[cfg(test)]
@@ -1127,17 +1128,7 @@ fn enforce_guest_game_mode(
         return;
     }
     let mode = host.hub.config.default_game_mode;
-    let spares_operators = host.hub.config.integrated;
-    let stale: Vec<u32> = host
-        .hub
-        .guests
-        .iter()
-        .filter(|g| g.game_mode != mode && !(spares_operators && g.permission >= 2))
-        .map(|g| g.conn)
-        .collect();
-    for conn in stale {
-        host.hub.set_game_mode(conn, mode, world, Some(collision));
-    }
+    game_mode::enforce_guest_game_modes(host, mode, None, world, collision);
 }
 
 impl Game<'_> {
@@ -1871,14 +1862,7 @@ impl Game<'_> {
 
     /// The world's default game mode (`defaultgamemode`).
     pub(super) fn set_default_game_mode(&mut self, mode: i32) {
-        self.level.game_mode = mode;
-        self.level.creative = mode == 1;
-        if let Some(host) = self.lan.as_mut() {
-            host.hub.config.default_game_mode = mode;
-            // `setWorldGameType` and `DefaultGameModeCommands.setMode`: a
-            // world that forces its mode puts the guests online in it.
-            enforce_guest_game_mode(host, &self.world, self.collision);
-        }
+        self.set_default_game_mode_counting(mode);
     }
 
     /// Apply the default mode to connected players when forcing it is enabled.
@@ -3145,13 +3129,24 @@ impl Game<'_> {
         entities: &[EntityState],
         spawn: [f64; 3],
     ) {
+        let published = self.published_port().is_some();
         // The player's stacks are built against this world's item prototypes.
         let prototypes = self.items().component_defaults.clone();
         let Some(host) = self.lan.as_mut() else {
             return;
         };
         let default_mode = host.hub.config.default_game_mode;
-        let force = host.hub.config.force_game_mode;
+        // `ServerPlayer.calculateGameModeForNewPlayer`: a player new to the
+        // world takes the default mode; a known one keeps its own unless the
+        // server forces its mode, which spares the players who may change
+        // their own (`getProfilePermissions` on an integrated server).
+        let forced = game_mode::forced_game_type(
+            &host.hub.config,
+            published,
+            self.level.hardcore,
+        )
+        .is_some();
+        let spares_operators = host.hub.config.integrated;
         let root = self.world_root.clone();
         let in_place = host.hub.config.dimension.clone();
         let levels = host.hub.config.levels;
@@ -3184,7 +3179,7 @@ impl Game<'_> {
                 // PrepareSpawnTask: with no saved rotation the player faces the world
                 // spawn's angle (`/setworldspawn ... <angle>`).
                 playerdata::face_world_spawn(g, known, self.level.world_spawn_angle);
-                if !known || force {
+                if !known || (forced && !(spares_operators && g.permission >= 2)) {
                     g.game_mode = default_mode;
                     // ServerPlayerGameMode.setGameModeForPlayer: the abilities of the mode chosen.
                     g.abilities.update_for_mode(default_mode);
