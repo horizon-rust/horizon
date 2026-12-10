@@ -12,7 +12,8 @@ use std::{cell::RefCell, sync::Arc};
 /// `ActiveTextCollector.findElementUnderCursor`: passes the style of each
 /// glyph or empty area under `cursor` to `visit`, in the same visual order and
 /// advances as rendering (`Font.PreparedTextBuilder.visit`: drawn glyphs first,
-/// then empty areas). A drawn glyph is hit where it is drawn
+/// then empty areas), gated by `Font.PreparedTextBuilder.bounds`
+/// (`ScreenRectangle.containsPoint`). A drawn glyph is hit where it is drawn
 /// (`BakedSheetGlyph.GlyphInstance`), even far below the line when its font's
 /// `ascent` moves it; an empty one covers the line's 9 pixels (`EmptyArea`).
 pub fn visit_line_styles_at(
@@ -26,18 +27,31 @@ pub fn visit_line_styles_at(
     let text = text.resolved();
     let visual = crate::bidi::visual(&text);
     let mut pen = x;
+    let mut bounds = (
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
+    let mut mark = |l: f32, t: f32, r: f32, b: f32| {
+        bounds.0 = bounds.0.min(l);
+        bounds.1 = bounds.1.min(t);
+        bounds.2 = bounds.2.max(r);
+        bounds.3 = bounds.3.max(b);
+    };
+    let mut drawn_hits = Vec::new();
     let mut empty_hits = Vec::new();
-    for (c, style) in visual.chars() {
+    for (pos, (c, style)) in visual.chars().enumerate() {
         let advance = font.advance(c, style);
         let object = c == '\u{fffc}' && style.inline_object.is_some();
         let glyph = (!object).then(|| font.glyph_styled(c, style));
         match glyph {
-            Some(g) if g.rect.is_some() => {
+            Some(g) if g.rect.is_some() || (g.right > g.left && g.bottom > g.top) => {
                 let thick = if style.is_bold() { 0.1 } else { 0.0 };
-                let shear = if style.is_italic() {
-                    1.0 - 0.25 * g.bottom
+                let (shear_left, shear_right) = if style.is_italic() {
+                    (1.0 - 0.25 * g.bottom, 1.0 - 0.25 * g.top)
                 } else {
-                    0.0
+                    (0.0, 0.0)
                 };
                 // Dialog text is drawn with a shadow unless `shadow_color` is 0
                 // (`BakedSheetGlyph.GlyphInstance.hasShadow`).
@@ -46,16 +60,19 @@ pub fn visit_line_styles_at(
                 } else {
                     g.offset
                 };
-                let left = pen + g.left + shear - thick;
+                let left = pen + g.left + shear_left - thick;
                 let top = y + g.top - thick;
+                let right = pen + g.right + shadow + shear_right + thick;
                 let bottom = y + g.bottom + shadow + thick;
+                mark(left, top, right, bottom);
                 if (left..pen + advance).contains(&cursor.0) && (top..bottom).contains(&cursor.1) {
-                    visit(style);
+                    drawn_hits.push(style);
                 }
             }
             _ if object => {
+                mark(pen, y, pen + advance, y + 9.0);
                 if (pen..pen + advance).contains(&cursor.0) && (y..y + 9.0).contains(&cursor.1) {
-                    visit(style);
+                    drawn_hits.push(style);
                 }
             }
             _ => {
@@ -64,9 +81,25 @@ pub fn visit_line_styles_at(
                 }
             }
         }
+        let effect_x0 = if pos == 0 { pen - 1.0 } else { pen };
+        if style.strikethrough == Some(true) {
+            mark(effect_x0, y + 3.5, pen + advance, y + 4.5);
+        }
+        if style.underlined == Some(true) {
+            mark(effect_x0, y + 8.0, pen + advance, y + 9.0);
+        }
         pen += advance;
     }
-    for style in empty_hits {
+    if !(bounds.0 < bounds.2 && bounds.1 < bounds.3) {
+        return;
+    }
+    let (mx, my) = (cursor.0 as i32, cursor.1 as i32);
+    if !(bounds.0.floor() as i32..bounds.2.ceil() as i32).contains(&mx)
+        || !(bounds.1.floor() as i32..bounds.3.ceil() as i32).contains(&my)
+    {
+        return;
+    }
+    for style in drawn_hits.into_iter().chain(empty_hits) {
         visit(style);
     }
 }
