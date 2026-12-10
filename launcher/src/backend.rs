@@ -3025,36 +3025,24 @@ pub fn split_args(line: &str) -> Vec<String> {
     let mut word = String::new();
     let mut started = false;
     let mut quote: Option<char> = None;
-    let mut chars = line.chars();
+    let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match quote {
             Some(q) => {
                 if c == q {
                     quote = None;
-                } else if c == '\\' && q == '"' {
-                    // Inside double quotes only `"` and `\` are escaped, as a shell does.
-                    match chars.next() {
-                        Some(n @ ('"' | '\\')) => word.push(n),
-                        Some(n) => {
-                            word.push('\\');
-                            word.push(n);
-                        }
-                        None => word.push('\\'),
-                    }
+                } else if c == '\\' && q == '"' && chars.peek() == Some(&'"') {
+                    // Inside double quotes only `\"` escapes a quote so Windows and UNC paths stay intact.
+                    chars.next();
+                    word.push('"');
                 } else {
                     word.push(c);
                 }
             }
             None => match c {
-                '\'' | '"' => {
+                '\'' | '"' if !started || matches!(word.chars().last(), Some('=' | ':')) => {
                     quote = Some(c);
                     started = true;
-                }
-                '\\' => {
-                    if let Some(n) = chars.next() {
-                        word.push(n);
-                        started = true;
-                    }
                 }
                 c if c.is_whitespace() => {
                     if started {
@@ -6262,11 +6250,20 @@ pub fn {f}("
                 "-Dfoo=bar baz"
             ]
         );
+        assert_eq!(
+            split_args(
+                "-javaagent:C:\\Games\\agent.jar -Duser.name=O'Brien -Xmx2G -Dunc=\"\\\\server\\share\""
+            ),
+            [
+                "-javaagent:C:\\Games\\agent.jar",
+                "-Duser.name=O'Brien",
+                "-Xmx2G",
+                "-Dunc=\\\\server\\share",
+            ]
+        );
         // An empty quoted word is still a word.
         assert_eq!(split_args("--name \"\""), ["--name", ""]);
-        // A backslash escapes a space outside quotes, and " and \ inside double quotes.
-        assert_eq!(split_args("--name My\\ World"), ["--name", "My World"]);
-        assert_eq!(split_args("a\\tb c"), ["atb", "c"]);
+        // Unquoted backslashes stay literal; `\"` escapes inside double quotes.
         assert_eq!(split_args("\"a\\\"b\" 'c\\d'"), ["a\"b", "c\\d"]);
     }
 
