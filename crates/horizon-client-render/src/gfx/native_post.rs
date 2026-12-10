@@ -832,6 +832,10 @@ impl NativeFrame {
                 });
             let Some(mirror) = made else {
                 self.mirror = None;
+                // `write` already gave this frame `has_reflection` 1: zeroed after it, so the
+                // material takes its path without a mirror rather than reading the blank.
+                let at = std::mem::offset_of!(FrameInputs, has_reflection) as u64;
+                encoder.clear_buffer(&self.buffer, at, Some(4));
                 return self.blank.clone();
             };
             self.mirror = Some(mirror);
