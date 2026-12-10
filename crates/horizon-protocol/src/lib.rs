@@ -55,11 +55,13 @@ pub enum Direction {
 
 /// A malformed or unsupported packet.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(pub String, Option<SizeRefusal>);
+pub struct Error(pub String, Option<Detail>);
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum SizeRefusal {
+enum Detail {
     Payload(packets::custom_payload::PayloadTooLarge),
     Frame(frame::FrameTooLarge),
+    /// The server's host name has no addresses (`ServerNameResolver.resolveAddress` empty).
+    UnknownHost,
 }
 impl Error {
     const TIMED_OUT: &str = "Timed out";
@@ -76,13 +78,13 @@ impl Error {
         };
         Self(
             format!("PayloadTooLarge {{ id: {id}, size: {size}, limit: {limit} }}"),
-            Some(SizeRefusal::Payload(detail)),
+            Some(Detail::Payload(detail)),
         )
     }
     /// Structured size refusal, retained for callers that expose their own error vocabulary.
     pub fn payload_limit(&self) -> Option<&packets::custom_payload::PayloadTooLarge> {
         match &self.1 {
-            Some(SizeRefusal::Payload(detail)) => Some(detail),
+            Some(Detail::Payload(detail)) => Some(detail),
             _ => None,
         }
     }
@@ -90,13 +92,13 @@ impl Error {
     pub fn frame_too_large(detail: frame::FrameTooLarge) -> Self {
         Self(
             format!("FrameTooLarge {detail:?}"),
-            Some(SizeRefusal::Frame(detail)),
+            Some(Detail::Frame(detail)),
         )
     }
     /// Structured whole-packet refusal, before any bytes are written.
     pub fn frame_limit(&self) -> Option<&frame::FrameTooLarge> {
         match &self.1 {
-            Some(SizeRefusal::Frame(detail)) => Some(detail),
+            Some(Detail::Frame(detail)) => Some(detail),
             _ => None,
         }
     }
@@ -115,6 +117,19 @@ impl Error {
     }
     pub fn is_end_of_stream(&self) -> bool {
         self.0 == Self::END_OF_STREAM
+    }
+    /// A host name that resolved to no address: vanilla's `UnknownHostException`, which the
+    /// server list shows as `multiplayer.status.cannot_resolve` and a join as
+    /// `disconnect.unknownHost`. `detail` is the system resolver's message, for logs.
+    pub fn unknown_host(host: &str, detail: Option<&dyn std::fmt::Display>) -> Self {
+        let text = match detail {
+            Some(detail) => format!("Unknown host {host}: {detail}"),
+            None => format!("Unknown host {host}"),
+        };
+        Self(text, Some(Detail::UnknownHost))
+    }
+    pub fn is_unknown_host(&self) -> bool {
+        self.1 == Some(Detail::UnknownHost)
     }
 }
 impl std::fmt::Display for Error {

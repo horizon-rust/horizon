@@ -185,7 +185,7 @@ impl Connection {
     pub fn connect(host: &str, port: u16, timeout: Duration) -> Result<Self> {
         let addrs: Vec<_> = (host, port)
             .to_socket_addrs()
-            .map_err(|e| Error::new(format!("Unknown host {host}: {e}")))?
+            .map_err(|e| Error::unknown_host(host, Some(&e)))?
             .collect();
         Self::connect_addresses(host, addrs, timeout)
     }
@@ -265,7 +265,7 @@ impl Connection {
         // fallbacks after it often fail only because the client has no IPv6 route.
         match errors.into_iter().flatten().next() {
             Some(e) => Err(Error::new(format!("Connection refused: {e}"))),
-            None => Err(Error::new(format!("Unknown host {host}"))),
+            None => Err(Error::unknown_host(host, None)),
         }
     }
     pub fn from_stream(stream: TcpStream) -> Result<Self> {
@@ -1067,6 +1067,8 @@ mod tests {
         let refused = error("test", (0..3).map(closed).collect());
         assert!(refused.starts_with("Connection refused"), "{refused}");
         assert_eq!(error("nowhere", Vec::new()), "Unknown host nowhere");
+        let unknown = Connection::connect_addresses("nowhere", Vec::new(), Duration::from_secs(5));
+        assert!(unknown.err().unwrap().is_unknown_host());
     }
 
     #[test]
