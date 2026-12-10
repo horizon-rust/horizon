@@ -232,12 +232,6 @@ impl Backend for NativeBackend {
             return Ok(None);
         };
         let load = DurableLoad::decode(&self.decoder, (x, z), &base, delta.as_deref(), context)?;
-        if load
-            .native_position()
-            .is_some_and(|position| position != (x, z))
-        {
-            return Err("native record coordinates disagree with its store key".into());
-        }
         let mut tracker = self.tracker.lock().unwrap();
         self.check_failure()?;
         Ok(Some(tracker.finish_load(load)))
