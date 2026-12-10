@@ -68,5 +68,5 @@ placeholders for missing datapacks have load-order-dependent IDs and cannot be s
 a backend must retain such a chunk as NBT or refuse the save rather than drop the unknown names.
 Any table mismatch is an error. There is no implicit remap.
 
-Compressed and uncompressed records are capped at 64 MiB, each tick list at 1,048,576 entries,
-and NBT at 1,048,576 nodes and depth 128.
+Compressed and uncompressed records are capped at 64 MiB, as is embedded NBT. Each tick list is
+capped at 1,048,576 entries. NBT uses the saved-file limits of 33,554,432 nodes and depth 512.
