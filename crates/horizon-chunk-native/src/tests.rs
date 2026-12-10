@@ -9,7 +9,10 @@ use horizon_client_lib::{
     items::ItemStack,
     save::{self, SaveDir},
 };
-use horizon_core::nbt::{Limits, Tag, write_named};
+use horizon_core::{
+    nbt::{Limits, Tag, write_named},
+    provenance::StackId,
+};
 use horizon_world::registry::BlockRegistry;
 use std::{
     fs,
@@ -460,6 +463,82 @@ fn batches_reclaim_space_without_an_explicit_maintenance_call() {
         backend.read_tag("entities", 0, 0).unwrap().unwrap().tag,
         small.tag
     );
+}
+
+fn provenance_chest(stack_id: StackId) -> BlockEntity {
+    let mut items = vec![None; 27];
+    items[0] = Some(ItemStack {
+        stack_id,
+        item: "minecraft:stone".into(),
+        count: 3,
+        damage: 0,
+        extra: None,
+    });
+    BlockEntity::Chest(items)
+}
+
+fn loaded_stack_id(backend: &NativeBackend) -> u64 {
+    let Some(BackendChunk::Chunk(loaded)) =
+        backend.load_chunk(TARGET.0, TARGET.1, &context()).unwrap()
+    else {
+        panic!("expected a native chunk");
+    };
+    let [(_, BlockEntity::Chest(items))] = loaded.block_entities.as_slice() else {
+        panic!("expected one chest");
+    };
+    items[0].as_ref().unwrap().stack_id.raw()
+}
+
+#[test]
+fn parallel_native_save_preserves_stack_id() {
+    let backend = open(Arc::new(SimVfs::new()));
+    let mut snapshot = chunk(TARGET, 1);
+    let pos = (TARGET.0 * 16, snapshot.min_y(), TARGET.1 * 16);
+    snapshot.set(0, pos.1, 0, 2);
+    snapshot
+        .block_entities
+        .push((pos, provenance_chest(StackId::from_raw(71))));
+    let others = [chunk(ANCHOR, 2), chunk(DELETED, 3), chunk((-5, 3), 4)];
+    let records: Vec<_> = std::iter::once(&snapshot)
+        .chain(&others)
+        .map(|chunk| {
+            (
+                (chunk.x, chunk.z),
+                BackendRecord::Chunk(chunk, context(), None),
+            )
+        })
+        .collect();
+    provenance::with_disk_codec(|| backend.write("region", &records)).unwrap();
+    assert_eq!(
+        provenance::with_disk_codec(|| loaded_stack_id(&backend)),
+        71
+    );
+}
+
+#[test]
+fn native_save_persists_stack_id_only_change() {
+    let backend = open(Arc::new(SimVfs::new()));
+    let mut snapshot = chunk(TARGET, 1);
+    let pos = (TARGET.0 * 16, snapshot.min_y(), TARGET.1 * 16);
+    snapshot.set(0, pos.1, 0, 2);
+    let mut entities = BlockEntities::default();
+    entities.insert(pos, provenance_chest(StackId::from_raw(71)));
+    let revision = entities.revision(&pos);
+    snapshot
+        .set_revised_block_entities(vec![(pos, entities.get(&pos).unwrap().clone())], [revision]);
+
+    provenance::with_disk_codec(|| {
+        write_chunk(&backend, &snapshot).unwrap();
+        write_chunk(&backend, &snapshot).unwrap();
+        assert_eq!(loaded_stack_id(&backend), 71);
+        let mut updated = snapshot.clone();
+        updated.set_revised_block_entities(
+            vec![(pos, provenance_chest(StackId::from_raw(83)))],
+            [revision],
+        );
+        write_chunk(&backend, &updated).unwrap();
+        assert_eq!(loaded_stack_id(&backend), 83);
+    });
 }
 
 #[test]
