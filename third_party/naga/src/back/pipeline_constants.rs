@@ -10,13 +10,13 @@ use thiserror::Error;
 
 use super::PipelineConstants;
 use crate::{
+    Arena, Block, Constant, Expression, Function, Handle, Literal, Module, Override, Range, Scalar,
+    Span, Statement, TypeInner, WithSpan,
     arena::HandleVec,
-    compact::{compact, KeepUnused},
+    compact::{KeepUnused, compact},
     ir,
     proc::{ConstantEvaluator, ConstantEvaluatorError, Emitter},
     valid::{Capabilities, ModuleInfo, ValidationError, ValidationFlags, Validator},
-    Arena, Block, Constant, Expression, Function, Handle, Literal, Module, Override, Range, Scalar,
-    Span, Statement, TypeInner, WithSpan,
 };
 
 // Possibly unused if not compiled with no_std
@@ -963,7 +963,10 @@ fn adjust_stmt(new_pos: &HandleVec<Expression, Handle<Expression>>, stmt: &mut S
 }
 
 /// Collects expression handles covered by [`Statement::Emit`] in `block` and its nested statements.
-fn collect_live_exprs_in_block(block: &Block, live: &mut crate::FastHashSet<Handle<Expression>>) {
+fn collect_live_exprs_in_block(
+    block: &Block,
+    live: &mut crate::FastHashSet<Handle<Expression>>,
+) {
     for stmt in block.iter() {
         match *stmt {
             Statement::Emit(ref range) => {
@@ -1530,13 +1533,17 @@ fn prune_constant_branches_in_block(
                 }
                 block.push(stmt, span);
             }
-            Statement::Atomic { pointer, .. } | Statement::WorkGroupUniformLoad { pointer, .. } => {
+            Statement::Atomic { pointer, .. }
+            | Statement::WorkGroupUniformLoad { pointer, .. } => {
                 if let Some(lv) = root_local_variable(pointer, expressions) {
                     local_consts.remove(&lv);
                 }
                 block.push(stmt, span);
             }
-            Statement::Return { .. } | Statement::Break | Statement::Continue | Statement::Kill => {
+            Statement::Return { .. }
+            | Statement::Break
+            | Statement::Continue
+            | Statement::Kill => {
                 block.push(stmt, span);
                 terminated = true;
             }
@@ -1904,10 +1911,7 @@ fn process_overrides_prunes_dead_override_branches_and_unreachable_bindings() {
     )
     .unwrap();
     writer.write().unwrap();
-    assert!(
-        !glsl.contains("switch"),
-        "dead switch should be pruned:\n{glsl}"
-    );
+    assert!(!glsl.contains("switch"), "dead switch should be pruned:\n{glsl}");
 }
 
 #[test]
@@ -2381,7 +2385,9 @@ fn process_overrides_switch_fallthrough_preserves_live_branch() {
             Statement::Switch { ref cases, .. } => cases
                 .iter()
                 .any(|c| has_store_to_global(&c.body, exprs, constants, global_exprs, val)),
-            Statement::Block(ref b) => has_store_to_global(b, exprs, constants, global_exprs, val),
+            Statement::Block(ref b) => {
+                has_store_to_global(b, exprs, constants, global_exprs, val)
+            }
             _ => false,
         })
     }
@@ -2542,7 +2548,10 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         .unwrap();
 
     for (use_a, use_b) in [(1.0, 0.0), (0.0, 1.0)] {
-        let constants = PipelineConstants::from([("USE_A".into(), use_a), ("USE_B".into(), use_b)]);
+        let constants = PipelineConstants::from([
+            ("USE_A".into(), use_a),
+            ("USE_B".into(), use_b),
+        ]);
         let (resolved, resolved_info) = process_overrides(
             &module,
             &info,
@@ -2551,18 +2560,8 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         )
         .unwrap();
 
-        let has_fn = |name: &str| {
-            resolved
-                .functions
-                .iter()
-                .any(|(_, f)| f.name.as_deref() == Some(name))
-        };
-        let has_gv = |name: &str| {
-            resolved
-                .global_variables
-                .iter()
-                .any(|(_, g)| g.name.as_deref() == Some(name))
-        };
+        let has_fn = |name: &str| resolved.functions.iter().any(|(_, f)| f.name.as_deref() == Some(name));
+        let has_gv = |name: &str| resolved.global_variables.iter().any(|(_, g)| g.name.as_deref() == Some(name));
 
         // `USE_A && side_and(uv)` keeps `helper_a`, `tex_a`, `side_and`, `tex_side_and` iff USE_A==true.
         assert_eq!(has_fn("helper_a"), use_a == 1.0);
@@ -2634,10 +2633,7 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
                 &pipeline_options,
             )
             .unwrap();
-            assert!(
-                msl.contains("fs_main"),
-                "missing entry point in MSL:\n{msl}"
-            );
+            assert!(msl.contains("fs_main"), "missing entry point in MSL:\n{msl}");
         }
     }
 }
@@ -2684,8 +2680,8 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
 #[test]
 fn process_overrides_sibling_if_arms_reemitting_handle_stay_valid() {
     use crate::{
-        Block, EntryPoint, Expression, Function, Literal, LocalVariable, Module, Override, Scalar,
-        ShaderStage, Span, Statement, Type, TypeInner,
+        Block, EntryPoint, Expression, Function, Literal, LocalVariable, Module, Override,
+        Scalar, ShaderStage, Span, Statement, Type, TypeInner,
     };
 
     let mut module = Module::default();

@@ -58,8 +58,7 @@ impl WaypointStyle {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        (!sprites.is_empty() && near_distance >= 0 && near_distance < far_distance).then_some(
-            Self {
+        (!sprites.is_empty() && near_distance > 0 && near_distance < far_distance).then_some(Self {
                 near_distance,
                 far_distance,
                 sprites,
@@ -646,14 +645,13 @@ mod tests {
         // Three sprites: the middle one between near and far.
         let three = WaypointStyle::parse(r#"{"sprites":["a","b","c"]}"#).unwrap();
         assert_eq!(three.sprite(200.0), "hud/locator_bar_dot/b");
-        // validate: sprites, near >= 0, far > near.
+        // validate: sprites, near > 0, far > near.
         assert!(WaypointStyle::parse(r#"{"sprites":[]}"#).is_none());
-        let near_zero = WaypointStyle::parse(r#"{"near_distance":0,"sprites":["a"]}"#).unwrap();
-        assert_eq!(near_zero.near_distance, 0);
+        assert!(WaypointStyle::parse(r#"{"near_distance":0,"sprites":["a"]}"#).is_none());
         assert!(WaypointStyle::parse(r#"{"near_distance":-1,"sprites":["a"]}"#).is_none());
         assert!(WaypointStyle::parse(r#"{"near_distance":400,"sprites":["a"]}"#).is_none());
         let custom = WaypointStyle::parse(
-            r#"{"near_distance":0,"far_distance":100,"sprites":["rinaskyblock:wild_abundant_0"]}"#,
+            r#"{"near_distance":1,"far_distance":100,"sprites":["rinaskyblock:wild_abundant_0"]}"#,
         )
         .unwrap();
         assert_eq!(
