@@ -5377,6 +5377,7 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn mannequin_resolves_profile_texture_and_slim_model_overrides() {
     use super::super::native_entity_refs::tests::with_client_game;
     use horizon_client::mobs::Mob;
