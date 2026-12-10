@@ -31,11 +31,24 @@ pub struct Anticheat {
     /// regions' anticheats, as `strikes` is: a kick in a region counts at their next login.
     kick_cooldowns: Arc<Mutex<HashMap<u128, (u32, Instant, Instant)>>>,
     tick_rate: f32,
+    /// `[anticheat.recorder]`, when it is on.
+    pub recorder: Option<Box<super::recorder::Recorder>>,
 }
 
 impl Anticheat {
     pub fn new(config: Config) -> Self {
+        let recorder = config.recorder.enabled.then(|| {
+            let mut settings = config.clone();
+            (settings.log, settings.strikes, settings.recorder.dir) =
+                (String::new(), String::new(), String::new());
+            let settings = format!("{settings:#?}");
+            Box::new(super::recorder::Recorder::new(
+                config.recorder.clone(),
+                settings,
+            ))
+        });
         Self {
+            recorder,
             config,
             log: Arc::default(),
             strikes: Arc::default(),
@@ -698,6 +711,10 @@ impl Hub {
                 g.name.clone(),
             )
         });
+        if let Some(recorder) = ac.recorder.as_deref_mut() {
+            let conn = self.guests[i].conn;
+            recorder.flag(conn, check.name(), weight, v.vl, v.setback, v.kick, ticks);
+        }
         let ban_after = ac.config.actions(check).ban_after;
         let (kicks, ban, cooldown) = if v.kick {
             let (k, b) = ac.strike(uuid, check);

@@ -423,6 +423,7 @@ pub struct Hub {
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
+    pub(super) provenance: Option<Box<super::provenance::ProvenanceHost>>,
     /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
     /// nothing else asks it; chat is the chat-guard mod's. One for the whole server: the server's hub
     /// and every resident region's hold the same one ([`SharedChatGuard`]).
@@ -1152,6 +1153,7 @@ impl Hub {
             movement_checks: (true, true),
             entity_colliders: Vec::new(),
             anticheat: None,
+            provenance: None,
             chat_filter: None,
             far: None,
             singleplayer_owner: None,
@@ -2753,6 +2755,7 @@ impl Hub {
     /// Whether vanilla's command tree has a command of this name.
     pub fn vanilla_command(&self, name: &str) -> bool {
         self.sync.commands.as_ref().is_some_and(|t| t.has(name))
+            || (name == "antidupe" && self.provenance_on())
     }
 
     /// The key [`Hub::set_mod_commands`] last had: the game compares it
@@ -2786,11 +2789,19 @@ impl Hub {
         match &self.sync.commands {
             Some(tree) => {
                 let dedicated = !self.config.integrated;
+                let mut extra = super::commands::with_session_tools(&self.mod_commands.0);
+                if let Some(sink) = self.provenance() {
+                    super::commands::with_provenance_tools(
+                        &mut extra,
+                        sink.alert_level().max(1),
+                        self.quarantine_enabled(),
+                    );
+                }
                 tree.packet_with_features(
                     permission,
                     dedicated,
                     &self.sync.builtin,
-                    &super::commands::with_session_tools(&self.mod_commands.0),
+                    &extra,
                     &self.sync.features,
                     &self.rule_registry,
                 )
@@ -5981,6 +5992,12 @@ impl Hub {
         // levitation, gliding, riptide). A move whose ground claim the anticheat dropped never counts:
         // a false claim ends in the anticheat's own kick, logged and told to the operators, or not at all.
         // One it dropped again without a flag (standing still where one was dropped) counts.
+        // `[anticheat] lenient_floating` (off by default): the Season 3 server's wider supports.
+        let on_solid_entity = self
+            .anticheat
+            .as_ref()
+            .is_some_and(|ac| ac.config.lenient_floating)
+            && Self::stands_on_solid_entity(to, self.guests[i].dimensions().width, ctx.entities);
         let hovers = !corrected && ctx.collision.is_some() && {
             let g = &self.guests[i];
             to[1] - g.position[1] >= -0.03125
@@ -5995,6 +6012,7 @@ impl Hub {
                     .motion
                     .as_ref()
                     .is_some_and(|m| m.auto_spin_attack_ticks > 0)
+                && !on_solid_entity
                 && self.no_blocks_around(i, to, ctx.world)
         };
         // Nor does one made where the client can't fall yet (`hover_excused`): it hovers until its
@@ -6050,6 +6068,17 @@ impl Hub {
             at[2] + half,
         ];
         no_blocks_in(world, lo, hi, &self.encoder)
+    }
+
+    /// Whether any solid stand-on entity (`canBeCollidedWith`: adult happy ghast, shulker,
+    /// boat or raft) supports a player whose feet are at `at`, for `[anticheat] lenient_floating`.
+    /// Vanilla's `Entity.move` collides with `getEntityCollisions` before `clientIsFloating` is
+    /// evaluated; `Hub::collide` checks blocks only. The reach here is wider than those boxes,
+    /// which is why the option is off by default.
+    fn stands_on_solid_entity(at: [f64; 3], player_width: f32, entities: &[EntityState]) -> bool {
+        entities
+            .iter()
+            .any(|e| solid_entity_supports_feet(&e.kind, e.position, at, player_width))
     }
 
     /// `ServerGamePacketListenerImpl.forceSendPlayerSupportBlocks`: the blocks just under the
@@ -6547,6 +6576,19 @@ impl Hub {
         );
     }
 
+    /// The game dropped guest `i`'s replay for a new player: the recorder's window on the old one
+    /// ends there.
+    fn replay_dropped(&mut self, i: usize) {
+        let conn = self.guests[i].conn;
+        if let Some(r) = self
+            .anticheat
+            .as_deref_mut()
+            .and_then(|ac| ac.recorder.as_deref_mut())
+        {
+            r.replay_dropped(conn);
+        }
+    }
+
     /// PlayerList.respawn: back to `at` with a fresh start. The vanilla client waits on its
     /// level loading screen from the Respawn packet until the level info's "level chunks load
     /// start" event and the chunk under the player, so the packets follow vanilla's order.
@@ -6569,6 +6611,9 @@ impl Hub {
     ) {
         let info = self.spawn_info(i, 0, ctx.sea_level);
         self.close_container_for(i);
+        if self.guests[i].replay.is_some() {
+            self.replay_dropped(i);
+        }
         let id = self.guests.update(i, |g| {
             // The old player leaves its level with its chunks (ChunkMap.removeEntity).
             super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
@@ -6776,6 +6821,9 @@ impl Hub {
         let info = self.spawn_info(i, portal_cooldown, ctx.sea_level);
         self.close_container_for(i);
         self.before_travel(i);
+        if self.guests[i].replay.is_some() {
+            self.replay_dropped(i);
+        }
         let left = self.guests[i].dimension.clone();
         self.guests.update(i, |g| {
             // Out of the old level with its chunks (ChunkMap.removeEntity).
@@ -7156,6 +7204,107 @@ pub(crate) fn stonecutter_table(
 
 #[cfg(test)]
 mod tests;
+
+fn solid_entity_supports_feet(
+    kind: &str,
+    entity_pos: [f64; 3],
+    at: [f64; 3],
+    player_width: f32,
+) -> bool {
+    let (half, top_lo, top_hi) = if kind == "minecraft:happy_ghast" {
+        (2.0, 4.0, 4.0)
+    } else if kind == "minecraft:shulker" {
+        // A peeking shulker extends up to +0.5 blocks.
+        (0.5, 1.0, 1.5)
+    } else if kind.ends_with("boat") || kind.ends_with("raft") {
+        (0.6875, 0.5625, 0.5625)
+    } else {
+        return false;
+    };
+    let reach = f64::from(player_width) / 2.0 + half + 0.0625;
+    (at[0] - entity_pos[0]).abs() <= reach
+        && (at[2] - entity_pos[2]).abs() <= reach
+        && at[1] >= entity_pos[1] + top_lo - 0.15
+        && at[1] <= entity_pos[1] + top_hi + 0.55
+}
+
+#[cfg(test)]
+mod solid_entity_floating_tests {
+    use super::solid_entity_supports_feet;
+
+    #[test]
+    fn solid_entity_supports_feet_covers_happy_ghast_shulker_boat_and_raft() {
+        assert!(solid_entity_supports_feet(
+            "minecraft:happy_ghast",
+            [10.0, 100.0, 20.0],
+            [10.0, 104.0, 20.0],
+            0.6
+        ));
+        assert!(solid_entity_supports_feet(
+            "minecraft:happy_ghast",
+            [10.0, 100.0, 20.0],
+            [12.2, 104.0, 22.2],
+            0.6
+        ));
+        assert!(!solid_entity_supports_feet(
+            "minecraft:happy_ghast",
+            [10.0, 100.0, 20.0],
+            [10.0, 106.0, 20.0],
+            0.6
+        ));
+        assert!(!solid_entity_supports_feet(
+            "minecraft:happy_ghast",
+            [10.0, 100.0, 20.0],
+            [15.0, 104.0, 20.0],
+            0.6
+        ));
+
+        assert!(solid_entity_supports_feet(
+            "minecraft:shulker",
+            [0.0, 80.0, 0.0],
+            [0.0, 81.0, 0.0],
+            0.6
+        ));
+        assert!(solid_entity_supports_feet(
+            "minecraft:shulker",
+            [0.0, 80.0, 0.0],
+            [0.0, 81.5, 0.0],
+            0.6
+        ));
+        assert!(!solid_entity_supports_feet(
+            "minecraft:shulker",
+            [0.0, 80.0, 0.0],
+            [0.0, 83.0, 0.0],
+            0.6
+        ));
+
+        assert!(solid_entity_supports_feet(
+            "minecraft:oak_boat",
+            [5.0, 70.0, 5.0],
+            [5.0, 70.5625, 5.0],
+            0.6
+        ));
+        assert!(!solid_entity_supports_feet(
+            "minecraft:oak_boat",
+            [5.0, 70.0, 5.0],
+            [5.0, 73.0, 5.0],
+            0.6
+        ));
+
+        assert!(solid_entity_supports_feet(
+            "minecraft:bamboo_chest_raft",
+            [5.0, 70.0, 5.0],
+            [5.0, 70.5625, 5.0],
+            0.6
+        ));
+        assert!(!solid_entity_supports_feet(
+            "minecraft:zombie",
+            [0.0, 70.0, 0.0],
+            [0.0, 71.95, 0.0],
+            0.6
+        ));
+    }
+}
 
 /// Whether a rejected `moved too quickly!` packet is an impossible non-gliding vertical jump
 /// (such as a mace vclip) or an extreme teleport spoof (>20 blocks/packet) for `Check::Blatant`.

@@ -3945,6 +3945,7 @@ impl Game<'_> {
                     PlayerEffect::Sleep => self.try_sleep([pos.x, pos.y, pos.z]),
                     PlayerEffect::GiveItem(item) => {
                         if let Some(rest) = self.add_stack_to_inventory(ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
                             item,
                             count: 1,
                             damage: 0,
@@ -6829,6 +6830,7 @@ impl Game<'_> {
             .enumerate()
             {
                 inventory[i] = Some(ItemStack {
+                    stack_id: horizon_core::provenance::StackId::NONE,
                     item: Arc::from(*name),
                     count: 1,
                     damage: 0,
@@ -8409,6 +8411,7 @@ impl Game<'_> {
         };
         for (slot, id, count, damage) in &level.inventory {
             let stack = canonical(ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: Arc::from(id.as_str()),
                 count: *count,
                 damage: *damage,

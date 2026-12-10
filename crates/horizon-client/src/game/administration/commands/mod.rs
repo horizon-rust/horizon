@@ -1301,6 +1301,7 @@ impl Game<'_> {
     /// ItemStack.getDisplayName of one `item` with no components.
     pub(super) fn item_display_name(&self, item: &str) -> Text {
         self.stack_display_name(&ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: item.into(),
             count: 1,
             damage: 0,
@@ -1432,6 +1433,7 @@ impl Game<'_> {
                     remaining -= size;
                     g.give_acting_stack(
                         ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
                             item: id.as_str().into(),
                             count: size as u32,
                             damage,
@@ -1449,6 +1451,7 @@ impl Game<'_> {
         }
         // The prototype stack: one item.
         let name = self.stack_display_name(&ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: id.as_str().into(),
             count: 1,
             damage,
