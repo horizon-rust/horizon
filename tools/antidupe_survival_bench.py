@@ -7,15 +7,18 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lab  # noqa: E402
 
 ARMS = {
     "off": "enabled = false\n",
@@ -93,15 +96,15 @@ def properties(game, server_port, count, seed, config):
 def server(args, game, log):
     root = Path(tempfile.mkdtemp(prefix="runtime-", dir=game))
     control = root / "control.json"
-    env = os.environ.copy()
+    scratch = {}
     for key in (
         "HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
         "HORIZON_LAUNCHER_TRASH", "HORIZON_LAUNCHER_CLIPBOARD", "HORIZON_LAUNCHER_DESKTOP",
     ):
         child = root / key.lower()
         child.mkdir()
-        env[key] = str(child)
-    env.update(HORIZON_LAUNCHER_NO_SELF_UPDATE="1", HORIZON_NO_AUDIO="1")
+        scratch[key] = child
+    env = lab.game_env(**scratch)
     command = [
         args.engine, "--resources", args.resources, "--control-socket", control,
         "--game-dir", game, "--dedicated", "--nogui", "--universe", game,
