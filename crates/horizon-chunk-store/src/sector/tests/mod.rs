@@ -502,11 +502,14 @@ fn survives_harsh_crashes_at_other_units_and_with_commit_each_flush() {
 
 #[test]
 fn detects_every_flipped_bit() {
-    let (flipped, silent) =
-        testkit::corruption_check(&factory(SectorOptions::default()), KIND_CHUNK, 0..2000);
-    eprintln!("corruption_check: {flipped} bits flipped, {silent} silent");
-    assert!(flipped > 1500);
-    assert_eq!(silent, 0);
+    let report = testkit::corruption_check(&factory(SectorOptions::default()), KIND_CHUNK, 0..2000);
+    eprintln!("corruption_check: {report:?}");
+    assert!(report.checked_reopens > 1500);
+    assert_eq!(
+        report.flipped,
+        report.checked_reopens + report.rejected_reopens
+    );
+    assert_eq!(report.silent, 0);
 }
 
 /// `corruption_check` syncs once, so every region has one root. This flips bits after
@@ -635,8 +638,8 @@ fn maintenance_shrinks_files_after_churn() {
 #[test]
 fn works_on_the_real_filesystem() {
     use crate::vfs::{RealVfs, SyncMode};
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scratch/sector-test");
-    let _ = std::fs::remove_dir_all(&dir);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sector-test");
     let vfs: Arc<dyn Vfs> = Arc::new(RealVfs::new(SyncMode::None));
     let mut model = BTreeMap::new();
     let mut rng = Rng::new(9);
@@ -661,8 +664,6 @@ fn works_on_the_real_filesystem() {
     drop(store);
     let store = SectorStore::open(vfs, &dir, SectorOptions::default()).unwrap();
     assert_eq!(store.stats().unwrap().records, model.len() as u64);
-    drop(store);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // Faults other than power loss (`docs/store-contract.md`).
@@ -1889,6 +1890,68 @@ mod structural {
 
     fn chunks(n: i32) -> Vec<Key> {
         (0..n).map(|i| Key::new(KIND_CHUNK, i, 0)).collect()
+    }
+
+    #[test]
+    fn review_recovery_rejects_an_overflowing_extent_in_both_indexes() {
+        let vfs = Arc::new(SimVfs::new());
+        let key = Key::chunk(0, 0);
+        let store = open(&vfs);
+        store.write(&[(key, Some(b"synced"))]).unwrap();
+        store.sync().unwrap();
+        drop(store);
+        edit_newest(
+            &vfs,
+            (0, 0),
+            |tables, _| *entry(tables, key) = (format::pack(u32::MAX, 256), 1),
+            |_| {},
+        );
+        let (file, bytes) = region_file(&vfs, (0, 0));
+        let (slot, mut newest) = roots(&bytes, (0, 0))[0];
+        newest.seq += 1;
+        newest.committed = newest.flush;
+        newest.flush += 1;
+        put_root(&*file, (0, 0), 1 - slot, &newest);
+        let dir = Path::new(DIR);
+        vfs.remove(&dir.join(COMMIT_FILE)).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        let error = SectorStore::open(vfs, dir, SectorOptions::default())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn review_damaged_fallback_does_not_replace_synced_records_with_absence() {
+        let vfs = Arc::new(SimVfs::new());
+        let key = Key::chunk(0, 0);
+        let store = open(&vfs);
+        for value in [b"before", b"newest"] {
+            store.write(&[(key, Some(value))]).unwrap();
+            store.sync().unwrap();
+        }
+        drop(store);
+        let (file, bytes) = region_file(&vfs, (0, 0));
+        let roots = roots(&bytes, (0, 0));
+        let (slot, mut newest) = roots[0];
+        newest.committed = roots[1].1.flush;
+        newest.flush += 1;
+        put_root(&*file, (0, 0), slot, &newest);
+        for (_, root) in roots {
+            let offset = (root.index_unit as u64) << root.unit_shift;
+            file.write_at(&[bytes[offset as usize] ^ 1], offset)
+                .unwrap();
+        }
+        file.sync().unwrap();
+        let dir = Path::new(DIR);
+        vfs.remove(&dir.join(COMMIT_FILE)).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                open(&vfs).read(key).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
     }
 
     /// An entry placed in the region header, its checksum taken over the header's bytes

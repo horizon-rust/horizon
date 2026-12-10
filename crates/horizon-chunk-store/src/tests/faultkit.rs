@@ -6,7 +6,7 @@
 //! stops (space comes back, the disk recovers). At the end of each of three rounds the
 //! power goes, and everything the store returns is checked against what was written.
 //!
-//! The rules (`docs/store-contract.md`, "Faults other than power loss"):
+//! The campaign applies the [`RecordStore`] contract with these rules:
 //!
 //! - a fault is reported: an operation in which a fault fired does not return `Ok`;
 //! - no wrong bytes: every read is a version written for that key, or an error;
@@ -129,6 +129,7 @@ impl FaultReport {
         a.garbage += b.garbage;
         a.unreadable_durable += b.unreadable_durable;
         a.unreadable_unsynced += b.unreadable_unsynced;
+        a.cleanup_failures += b.cleanup_failures;
         for example in b.examples {
             if a.examples.len() < 8 {
                 a.examples.push(example);
@@ -462,6 +463,14 @@ impl Run<'_> {
                     if (found.is_some() || got.is_none())
                         && synced.is_none_or(|floor| found.is_some_and(|version| version >= floor))
                     {
+                        if self.acknowledged.contains(&key) && got != history.live[&key] {
+                            report.garbage += 1;
+                            report.note(
+                                self.seed,
+                                format!("{key:?}: read differs from an acknowledged write {what}"),
+                            );
+                            continue;
+                        }
                         if let Some(allow_rollback) = rollback_on_sync {
                             let observed = history.live.get(&key).and_then(Option::as_ref);
                             let durable = synced.and_then(|floor| versions[floor].as_ref());
@@ -501,6 +510,7 @@ impl Run<'_> {
                     self.seed,
                     format!("{key:?}: version {found} read in the live read, version {synced} was synced"),
                 );
+                return;
             }
         } else if let Some(bytes) = got {
             report.garbage += 1;
@@ -511,11 +521,20 @@ impl Run<'_> {
                     bytes.len()
                 ),
             );
+            return;
         } else if synced.is_some() {
             report.lost_durable += 1;
             report.note(
                 self.seed,
                 format!("{key:?}: a synced record is gone in the live read"),
+            );
+            return;
+        }
+        if self.acknowledged.contains(&key) && *got != history.live[&key] {
+            report.garbage += 1;
+            report.note(
+                self.seed,
+                format!("{key:?}: live read differs from an acknowledged write"),
             );
         }
     }
@@ -611,19 +630,8 @@ impl Run<'_> {
                     }
                     let keys: Vec<_> = history.versions.keys().copied().collect();
                     self.observe_values(store, history, &keys, "at a sync", Some(allow_rollback));
-                    for (key, live) in &history.live {
-                        if let Some(version) = history.versions[key].iter().rposition(|v| v == live)
-                        {
-                            history
-                                .synced
-                                .entry(*key)
-                                .and_modify(|floor| *floor = (*floor).max(version))
-                                .or_insert(version);
-                        }
-                    }
-                } else {
-                    history.synced_all();
                 }
+                history.synced_live();
                 self.acknowledged.clear();
             }
             Outcome::Failed(..) => {
@@ -1014,6 +1022,56 @@ fn live_read_rejects_a_version_older_than_the_last_sync() {
 
 #[cfg(test)]
 #[test]
+fn review_live_read_rejects_the_synced_value_after_a_read_fault() {
+    use crate::tests::{Defect, reference_factory};
+
+    let vfs = Arc::new(SimVfs::new());
+    let factory = reference_factory(Defect::StaleVersionOnReadFault);
+    let store = factory(vfs.clone(), Path::new("/world")).unwrap();
+    let key = Key::chunk(0, 0);
+    let mut report = FaultReport::default();
+    let mut run = Run {
+        seed: 0,
+        report: &mut report,
+        vfs,
+        acknowledged: BTreeSet::new(),
+    };
+    let mut inst = Instance::default();
+    let mut history = History::default();
+    for value in [b"old", b"new"] {
+        assert!(matches!(
+            run.write(
+                &*store,
+                &mut history,
+                &mut inst,
+                vec![(key, Some(value.to_vec()))]
+            ),
+            Outcome::Ok(())
+        ));
+        if value == b"old" {
+            assert!(matches!(
+                run.sync(&*store, &mut history, &mut inst),
+                Outcome::Ok(())
+            ));
+        }
+    }
+    run.vfs.set_faults(FaultPlan {
+        ops: Op::Read.bit(),
+        nth: 1,
+        repeat: 1,
+        ..FaultPlan::NONE
+    });
+    let Outcome::Ok(got) = run.op("read", &mut inst, || store.read(key)) else {
+        panic!("the broken store did not return stale bytes");
+    };
+    assert_eq!(got.as_deref(), Some(b"old".as_slice()));
+    run.check_live_read(&history, key, &got);
+    run.observe(&*store, &mut history, &[key], "after a live read");
+    assert_eq!(report.crash.garbage, 1, "{report}");
+}
+
+#[cfg(test)]
+#[test]
 fn failed_batch_cannot_leave_an_intermediate_value() {
     use crate::tests::{Defect, reference_factory};
 
@@ -1184,10 +1242,11 @@ fn run_campaign(
         };
         let mut history = History::default();
         let mut inst = Instance::default();
-        let Some(mut store) = run.open(factory, root, &mut inst) else {
+        let Some(opened) = run.open(factory, root, &mut inst) else {
             run.report.crash.unrecoverable += 1;
             continue;
         };
+        let mut store = Some(opened);
         let key_of = |rng: &mut Rng| {
             Key::new(
                 kinds[rng.below(kinds.len() as u64) as usize],
@@ -1239,23 +1298,27 @@ fn run_campaign(
                             });
                             values.push((key, value));
                         }
-                        match run.write(&*store, &mut history, &mut inst, values) {
+                        match run.write(store.as_deref().unwrap(), &mut history, &mut inst, values)
+                        {
                             Outcome::Ok(()) | Outcome::Failed(..) => {}
                             Outcome::Panicked => break 'run,
                             Outcome::PowerLost => break 'steps,
                         }
                     }
-                    60..=74 => match run.sync(&*store, &mut history, &mut inst) {
+                    60..=74 => match run.sync(store.as_deref().unwrap(), &mut history, &mut inst) {
                         Outcome::Ok(()) | Outcome::Failed(..) => {}
                         Outcome::Panicked => break 'run,
                         Outcome::PowerLost => break 'steps,
                     },
-                    75..=82 => match run.maintain(&*store, &mut history, &mut inst) {
-                        Outcome::Ok(_) | Outcome::Failed(..) => {}
-                        Outcome::Panicked => break 'run,
-                        Outcome::PowerLost => break 'steps,
-                    },
+                    75..=82 => {
+                        match run.maintain(store.as_deref().unwrap(), &mut history, &mut inst) {
+                            Outcome::Ok(_) | Outcome::Failed(..) => {}
+                            Outcome::Panicked => break 'run,
+                            Outcome::PowerLost => break 'steps,
+                        }
+                    }
                     83..=93 => {
+                        let store = store.as_deref().unwrap();
                         // Reads with faults live: an error is allowed, wrong bytes are not.
                         let keys = all_keys(&history);
                         for _ in 0..4 {
@@ -1266,7 +1329,7 @@ fn run_campaign(
                             match run.op("read", &mut inst, || store.read(key)) {
                                 Outcome::Ok(got) => {
                                     run.check_live_read(&history, key, &got);
-                                    run.observe(&*store, &mut history, &[key], "after a live read");
+                                    run.observe(store, &mut history, &[key], "after a live read");
                                 }
                                 Outcome::Failed(..) => {}
                                 Outcome::Panicked => break 'run,
@@ -1282,20 +1345,23 @@ fn run_campaign(
                         // A close and reopen in the same boot. Nothing is synced by it.
                         run.report.reopens += 1;
                         run.report.reopens_under_faults += u64::from(faults_live);
-                        run.acknowledged.clear();
-                        close(store, run.report, seed);
+                        if faults_live {
+                            run.acknowledged.clear();
+                        }
+                        close(store.take().unwrap(), run.report, seed);
                         if run.vfs.power_lost() {
                             match recover(
                                 &mut run,
                                 factory,
                                 root,
                                 &campaign,
+                                kinds,
                                 &mut rng,
                                 &mut history,
                                 None,
                             ) {
                                 Some(s) => {
-                                    store = s;
+                                    store = Some(s);
                                     inst = Instance::default();
                                     continue 'steps;
                                 }
@@ -1307,7 +1373,7 @@ fn run_campaign(
                             cleared: inst.cleared,
                             ..Instance::default()
                         };
-                        store = match run.open(factory, root, &mut fresh) {
+                        store = Some(match run.open(factory, root, &mut fresh) {
                             Some(s) => s,
                             None => {
                                 if run.vfs.power_lost() {
@@ -1316,13 +1382,14 @@ fn run_campaign(
                                         factory,
                                         root,
                                         &campaign,
+                                        kinds,
                                         &mut rng,
                                         &mut history,
                                         None,
                                     ) {
                                         Some(s) => {
                                             inst = Instance::default();
-                                            store = s;
+                                            store = Some(s);
                                             continue 'steps;
                                         }
                                         None => break 'run,
@@ -1331,7 +1398,7 @@ fn run_campaign(
                                 run.report.crash.unrecoverable += 1;
                                 break 'run;
                             }
-                        };
+                        });
                         refusing_run |= inst.refused;
                         inst = Instance {
                             faulted: fresh.faulted,
@@ -1340,7 +1407,7 @@ fn run_campaign(
                         };
                         let keys = all_keys(&history);
                         run.observe(
-                            &*store,
+                            store.as_deref().unwrap(),
                             &mut history,
                             &keys,
                             "after a reopen in the same boot",
@@ -1350,19 +1417,23 @@ fn run_campaign(
             }
             refusing_run |= inst.refused;
             // Power loss.
-            match recover(
+            store = recover(
                 &mut run,
                 factory,
                 root,
                 &campaign,
+                kinds,
                 &mut rng,
                 &mut history,
-                Some(store),
-            ) {
-                Some(s) => store = s,
-                None => break 'run,
+                store.take(),
+            );
+            if store.is_none() {
+                break 'run;
             }
             inst = Instance::default();
+        }
+        if let Some(store) = store {
+            close(store, run.report, seed);
         }
         run.report.injected += run.vfs.faults_injected();
         if refusing_run {
@@ -1374,11 +1445,13 @@ fn run_campaign(
 
 /// The power goes: the filesystem a crash leaves, the store opened on it (through
 /// faults, when the campaign says so), and everything it returns checked.
+#[allow(clippy::too_many_arguments)]
 fn recover(
     run: &mut Run<'_>,
     factory: Factory,
     root: &Path,
     campaign: &FaultCampaign,
+    kinds: &[u8],
     rng: &mut Rng,
     history: &mut History,
     previous: Option<Box<dyn RecordStore>>,
@@ -1417,14 +1490,7 @@ fn recover(
     // Judged as opened: when the open went through faults, this is the store a server
     // would go on with.
     if catch_unwind(AssertUnwindSafe(|| {
-        let kinds: Vec<_> = history
-            .versions
-            .keys()
-            .map(|key| key.kind)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        verify(&*store, &kinds, history, &mut run.report.crash, run.seed)
+        verify(&*store, kinds, history, &mut run.report.crash, run.seed)
     }))
     .is_err()
     {
@@ -1432,7 +1498,43 @@ fn recover(
         run.report
             .crash
             .note(run.seed, "a read panicked after a crash".into());
+        close(store, run.report, run.seed);
         return None;
     }
     Some(store)
+}
+
+#[cfg(test)]
+#[test]
+fn review_fault_recovery_checks_listings_for_an_unwritten_kind() {
+    use crate::{
+        KIND_CHUNK, KIND_ENTITIES,
+        tests::{Defect, reference_factory},
+    };
+
+    for (defect, garbage) in [(Defect::None, 0), (Defect::PhantomEntity, 1)] {
+        let factory = reference_factory(defect);
+        let root = Path::new("/world");
+        let vfs = Arc::new(SimVfs::new());
+        let store = factory(vfs.clone(), root).unwrap();
+        let mut report = FaultReport::default();
+        let mut run = Run {
+            seed: 0,
+            report: &mut report,
+            vfs,
+            acknowledged: BTreeSet::new(),
+        };
+        let store = recover(
+            &mut run,
+            &factory,
+            root,
+            &FaultCampaign::FAULTS_ONLY,
+            &[KIND_CHUNK, KIND_ENTITIES],
+            &mut Rng::new(0),
+            &mut History::default(),
+            Some(store),
+        );
+        assert!(store.is_some());
+        assert_eq!(report.crash.garbage, garbage, "{report}");
+    }
 }

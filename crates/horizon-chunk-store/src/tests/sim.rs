@@ -753,6 +753,7 @@ impl Vfs for SimVfs {
             mutations: self.mutations.clone(),
         });
         names.current.insert(path.to_path_buf(), file.clone());
+        names.unresolved.remove(path);
         names
             .pending
             .push(NameOp::Create(path.to_path_buf(), file.clone()));
@@ -880,6 +881,7 @@ impl SimVfs {
         let mut landing = true;
         // The operations in `dir` become durable; the others stay pending, in order.
         let mut rest = Vec::new();
+        let mut lost = BTreeSet::new();
         for op in names.pending.drain(..) {
             let path = match &op {
                 NameOp::Mkdir(path)
@@ -891,19 +893,29 @@ impl SimVfs {
                 landing = landing && (fault.is_none() || self.faults.lands());
                 if landing {
                     apply_name(&mut names.durable, &mut names.durable_dirs, &op);
-                } else if let NameOp::Create(path, file) | NameOp::Rename(_, path, file) = &op
-                    && names
-                        .current
-                        .get(path)
-                        .is_some_and(|current| Arc::ptr_eq(current, file))
-                {
-                    names.unresolved.insert(path.clone());
+                } else {
+                    match op {
+                        NameOp::Create(path, _) | NameOp::Remove(path) => {
+                            lost.insert(path);
+                        }
+                        NameOp::Rename(from, to, _) => {
+                            lost.extend([from, to]);
+                        }
+                        NameOp::Mkdir(_) => {}
+                    }
                 }
             } else {
                 rest.push(op);
             }
         }
         names.pending = rest;
+        names.unresolved.extend(lost.into_iter().filter(|path| {
+            match (names.current.get(path), names.durable.get(path)) {
+                (Some(current), Some(durable)) => !Arc::ptr_eq(current, durable),
+                (None, None) => false,
+                _ => true,
+            }
+        }));
         match fault {
             Some(fault) => Err(fault),
             None => Ok(()),
@@ -1096,6 +1108,55 @@ mod tests {
                 .unwrap(),
             [from]
         );
+    }
+
+    #[test]
+    fn lost_rename_source_is_not_forgotten_by_a_second_rename() {
+        let vfs = with_world();
+        let dir = Path::new("/w");
+        let source = dir.join("source");
+        let intermediate = dir.join("intermediate");
+        let dest = dir.join("dest");
+        vfs.open(&source, true).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        vfs.rename(&source, &intermediate).unwrap();
+        vfs.set_faults(FaultPlan {
+            ops: Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 1,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(vfs.sync_dir(dir).is_err());
+        vfs.rename(&intermediate, &dest).unwrap();
+        assert!(vfs.sync_dir(dir).is_err());
+        let after = vfs.crash(Crash::LoseAll, &mut Rng::new(1));
+        assert_eq!(after.list(dir).unwrap(), [source]);
+    }
+
+    #[test]
+    fn lost_removal_prevents_successful_directory_sync() {
+        let vfs = with_world();
+        let dir = Path::new("/w");
+        let path = dir.join("record");
+        vfs.open(&path, true).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        vfs.remove(&path).unwrap();
+        vfs.set_faults(FaultPlan {
+            ops: Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 1,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(vfs.sync_dir(dir).is_err());
+        assert!(vfs.sync_dir(dir).is_err());
+        assert!(vfs.crash(Crash::LoseAll, &mut Rng::new(1)).exists(&path));
+        vfs.open(&path, true).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        vfs.remove(&path).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        assert!(!vfs.crash(Crash::LoseAll, &mut Rng::new(1)).exists(&path));
     }
 
     #[test]

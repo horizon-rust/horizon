@@ -4,7 +4,7 @@
 //! cover file I/O or a sync. If an extent was recycled, the reader checks the table
 //! generation before reporting a checksum failure.
 use super::{
-    alloc::Alloc,
+    alloc::{Alloc, extent_end},
     format::{
         self, COPY_BYTES, HEADER_BYTES, Root, SLOTS, Tables, encode_index, pack, record_hash,
         slot_offset, unpack,
@@ -257,6 +257,7 @@ impl Region {
             None,
             Vec::new(),
         )
+        .expect("an empty region has no extents")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -272,23 +273,28 @@ impl Region {
         max_seq: u64,
         damaged: Option<String>,
         extra_used: Vec<(u32, u32)>,
-    ) -> Self {
+    ) -> io::Result<Self> {
         let first = first_unit(shift);
         let mut suspect = overlapping(first, durable_index, &tables, shift);
         // Space past the end of the file holds nothing to protect. An entry that points
         // there came from an index that passed its checksum and is still wrong: counted
         // as used, it would send every new record past it, growing the file by as much.
         let file_units = file_len.div_ceil(1 << shift);
-        let inside = |&(unit, units): &(u32, u32)| unit as u64 + units as u64 <= file_units;
+        let inside =
+            |(unit, units)| Ok::<_, io::Error>(u64::from(extent_end(unit, units)?) <= file_units);
         // The same for the durable index: one past the end (the file was cut short) is
         // not counted as used, so it must never be freed either. The next flush would
         // free it, and by then this region may have placed a record or index there.
-        let durable_index = durable_index.filter(inside);
-        let mut used: Vec<(u32, u32)> = extra_used
-            .into_iter()
-            .chain(durable_index)
-            .filter(inside)
-            .collect();
+        let durable_index = match durable_index {
+            Some(extent) if inside(extent)? => Some(extent),
+            _ => None,
+        };
+        let mut used = Vec::new();
+        for extent in extra_used.into_iter().chain(durable_index) {
+            if inside(extent)? {
+                used.push(extent);
+            }
+        }
         let slots: Box<[OnceLock<KindTable>]> = (0..256).map(|_| OnceLock::new()).collect();
         for (kind, entries) in tables {
             let table = KindTable::new();
@@ -296,7 +302,7 @@ impl Region {
                 if w0 != 0 {
                     let (unit, len) = unpack(w0);
                     let extent = (unit, units_for(len as usize, shift));
-                    if inside(&extent) {
+                    if inside(extent)? {
                         used.push(extent);
                     } else {
                         suspect = true;
@@ -307,7 +313,7 @@ impl Region {
             let _ = slots[kind as usize].set(table);
         }
         let limit = AtomicU64::new(file_len);
-        Self {
+        Ok(Self {
             rx,
             rz,
             file,
@@ -318,7 +324,7 @@ impl Region {
             info: LoadInfo::default(),
             used: AtomicU64::new(0),
             w: Mutex::new(RegionWriter {
-                alloc: Alloc::from_used(first, used),
+                alloc: Alloc::from_used(first, used)?,
                 changed: HashMap::new(),
                 pending_free: Vec::new(),
                 durable_slot,
@@ -330,7 +336,7 @@ impl Region {
                 dirty: false,
                 suspect,
             }),
-        }
+        })
     }
 
     /// Open a region file. `committed` is the store's last committed flush: a newest
@@ -411,7 +417,7 @@ impl Region {
                     max_seq,
                     Some(message),
                     Vec::new(),
-                );
+                )?;
                 return Ok(region.with(info));
             };
             let region = Self::build(
@@ -426,7 +432,7 @@ impl Region {
                 max_seq,
                 None,
                 Vec::new(),
-            );
+            )?;
             return Ok(region.with(info));
         }
 
@@ -466,8 +472,11 @@ impl Region {
         let Some(mut tables) = h_tables.clone().filter(|_| !given_up && h_usable) else {
             // The newest root is whole but its index is not, its flush was given up, or
             // its unit is not the file's: the root before it is the region's.
-            info.needs_repair = true;
-            let tables = p_tables.clone().unwrap_or_default();
+            let damaged = (p.is_some() && p_tables.is_none())
+                .then(|| format!("region {rx},{rz}: fallback index fails its checksum"));
+            info.needs_repair = damaged.is_none();
+            info.uncommitted = damaged.is_none();
+            let tables = p_tables.unwrap_or_default();
             let shift = p.map_or(shift, |p| p.unit_shift as u32);
             let region = Self::build(
                 rx,
@@ -479,9 +488,9 @@ impl Region {
                 durable_slot,
                 p.as_ref().map(index_extent),
                 max_seq,
-                None,
+                damaged,
                 used,
-            );
+            )?;
             return Ok(region.with(info));
         };
         for (kind, entries) in tables.iter_mut() {
@@ -511,7 +520,7 @@ impl Region {
                 max_seq,
                 None,
                 used,
-            );
+            )?;
             return Ok(region.with(info));
         }
         info.needs_repair = true;
@@ -527,7 +536,7 @@ impl Region {
             max_seq,
             None,
             used,
-        );
+        )?;
         // The repair root goes over the newest root, which still holds the records that
         // passed their checks; until the repair is durable a wipe must put it back. Its
         // extents stay in use until then (`used` above).
@@ -544,7 +553,7 @@ impl Region {
 
     /// Recompute free space from the current entries and the durable index alone, once
     /// a repair is committed and the extents kept for it are no longer needed.
-    pub fn rebuild_free_space(&self) {
+    pub fn rebuild_free_space(&self) -> io::Result<()> {
         let mut w = self.w.lock().unwrap();
         let mut used: Vec<(u32, u32)> = w.durable_index.into_iter().collect();
         used.extend(w.pending_free.iter().copied());
@@ -557,7 +566,8 @@ impl Region {
                 }
             }
         }
-        w.alloc = Alloc::from_used(first_unit(self.shift), used);
+        w.alloc = Alloc::from_used(first_unit(self.shift), used)?;
+        Ok(())
     }
 
     pub fn table(&self, kind: u8) -> Option<&KindTable> {
@@ -650,16 +660,18 @@ impl Region {
                 }
             }
             None => {
-                for p in placed.iter_mut() {
-                    p.0 = w.alloc.alloc(p.1);
+                for index in 0..placed.len() {
+                    match w.alloc.alloc(placed[index].1) {
+                        Ok(unit) => placed[index].0 = unit,
+                        Err(error) => {
+                            for &(start, units, _) in placed[..index].iter().rev() {
+                                w.alloc.free(start, units);
+                            }
+                            return Err(error);
+                        }
+                    }
                 }
             }
-        }
-        if placed
-            .iter()
-            .any(|p| (p.0 as u64 + p.1 as u64) > u32::MAX as u64)
-        {
-            return Err(corrupt("region file address space exhausted"));
         }
         // Neighbouring extents go out as one write; a record's tail padding is written
         // only between records.
@@ -821,7 +833,7 @@ impl Region {
         let seq = w.next_seq()?;
         let index = encode_index(&self.snapshot());
         let units = units_for(index.len(), self.shift);
-        let unit = w.alloc.alloc(units);
+        let unit = w.alloc.alloc(units)?;
         self.file.write_classified(
             &index,
             (unit as u64) << self.shift,
