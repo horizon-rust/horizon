@@ -621,8 +621,6 @@ pub(super) struct Remote {
     /// The open menu's title as the server named it, with its styles.
     menu_title: Option<horizon_client::text::Text>,
     menu_title_snapshot: Option<Arc<mod_api::Text>>,
-    #[allow(dead_code)]
-    pub(in crate::game) state_id: i32,
     pub(in crate::game) inventory_state_id: i32,
     pub(in crate::game) menu_state_id: i32,
     use_target: Option<[i32; 3]>,
