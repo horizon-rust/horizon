@@ -311,9 +311,9 @@ static TEXTURE_BUDGET: std::sync::atomic::AtomicU64 =
 /// Scales the default texture budget on low-RAM machines when the user leaves
 /// `textureBudgetMiB` at 0 (Auto).
 pub fn default_texture_budget_for_ram(ram_bytes: Option<u64>) -> u64 {
-    match ram_bytes.map(|b| b >> 30) {
-        Some(gib) if gib <= 4 => 64 << 20,
-        Some(gib) if gib <= 8 => 128 << 20,
+    match ram_bytes {
+        Some(b) if b <= (4u64 << 30) => 64 << 20,
+        Some(b) if b <= (8u64 << 30) => 128 << 20,
         _ => DEFAULT_TEXTURE_BUDGET,
     }
 }
@@ -1718,7 +1718,10 @@ mod tests {
     fn mipmap_aware_and_ram_scaled_texture_budget() {
         assert_eq!(default_texture_budget_for_ram(Some(4 << 30)), 64 << 20);
         assert_eq!(default_texture_budget_for_ram(Some(8 << 30)), 128 << 20);
-        assert_eq!(default_texture_budget_for_ram(Some(16 << 30)), DEFAULT_TEXTURE_BUDGET);
+        assert_eq!(
+            default_texture_budget_for_ram(Some(16 << 30)),
+            DEFAULT_TEXTURE_BUDGET
+        );
         // 1300 layers of 512 px mip0 = ~1.36 GB; with mipmap chain (~1.82 GB) it exceeds 1.5 GiB so drops to 256.
         assert_eq!(side_within(512, 1300, 1536 << 20), 512);
         assert_eq!(side_within_mipped(512, 1300, 1536 << 20), 256);

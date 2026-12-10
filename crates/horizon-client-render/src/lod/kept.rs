@@ -23,10 +23,10 @@ pub(super) const KEPT_BYTES: usize = 512 << 20;
 /// Scales the maximum far-tile retention budget to system RAM so 4–8 GiB
 /// machines avoid OOM/swap pressure while >16 GiB machines keep 512 MiB.
 pub(super) fn kept_bytes_for_ram(ram_bytes: Option<u64>) -> usize {
-    match ram_bytes.map(|b| b >> 30) {
-        Some(gib) if gib <= 4 => 64 << 20,
-        Some(gib) if gib <= 8 => 128 << 20,
-        Some(gib) if gib <= 16 => 256 << 20,
+    match ram_bytes {
+        Some(b) if b <= (4u64 << 30) => 64 << 20,
+        Some(b) if b <= (8u64 << 30) => 128 << 20,
+        Some(b) if b <= (16u64 << 30) => 256 << 20,
         _ => KEPT_BYTES,
     }
 }

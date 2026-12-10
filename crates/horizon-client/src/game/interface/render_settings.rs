@@ -308,6 +308,17 @@ impl Game<'_> {
         // And has no wall for the world border.
         self.border_renderer.invalidate();
         self.renderer = Some(renderer);
+        if crate::game::take_first_launch()
+            && self.options.distance_override.is_none()
+            && let Some(r) = self.renderer.as_ref()
+        {
+            horizon_client::graphics::apply_first_launch_tier(
+                r.hardware_tier(),
+                &mut self.settings,
+            );
+            self.apply_settings();
+            self.settings.save(&Self::options_path());
+        }
         self.forget_atlas_slots();
         if !world_kept {
             self.clear_lod();
