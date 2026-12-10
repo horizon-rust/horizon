@@ -126,6 +126,14 @@ fn real_vfs_reads_and_writes_at_offsets() -> io::Result<()> {
     };
     assert_eq!(bytes(WriteClass::SectorPayload as usize), 3);
     assert_eq!(bytes(WriteClass::SectorPadding as usize), 2);
+    assert_eq!(
+        file.write_classified(b"ab", 0, WriteClass::SectorPayload, 3)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    read_exact_at(&*file, &mut buf[..2], 0)?;
+    assert_eq!(&buf[..2], b"\0\0");
     Ok(())
 }
 

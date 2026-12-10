@@ -729,11 +729,11 @@ impl Vfs for SimVfs {
         if let Some(file) = names.current.get(path) {
             return Ok(file.clone());
         }
-        if !create || !has_dir(&names.dirs, parent_dir(path)) {
-            return Err(io::ErrorKind::NotFound.into());
-        }
         if names.dirs.contains(path) {
             return Err(io::ErrorKind::IsADirectory.into());
+        }
+        if !create || !has_dir(&names.dirs, parent_dir(path)) {
+            return Err(io::ErrorKind::NotFound.into());
         }
         self.power.spend()?;
         self.faults.check(Op::Create, 0)?;
