@@ -1,11 +1,10 @@
-//! A server mod's ban (`native_player_moderation`), a mute's enforcement, and the text
-//! `player_edit_book_text` hands a mod, against real LAN guests.
+//! A server mod's ban (`native_player_moderation`) and the text `player_edit_book_text` hands a
+//! mod, against real LAN guests.
 
 use super::native_guest_turn_tests::with_guests;
 use horizon_client::items::ItemStack;
 use horizon_protocol::packets::play::EditBook;
 use horizon_server_files::duration::{MAX_DURATION, now_millis};
-use horizon_server_files::mutes::MuteList;
 use horizon_server_files::user_lists::{
     BanEntry, BanList, IpBanList, NameAndId, OpList, WhiteList,
 };
@@ -34,26 +33,6 @@ fn lists(dir: &std::path::Path) -> Arc<Mutex<crate::game::dedicated::Lists>> {
         autosave: true,
         whitelist_bypass: Vec::new(),
     }))
-}
-
-#[test]
-#[ignore = "daily"]
-fn a_mute_refuses_chat_and_message_commands() {
-    with_guests(|game| {
-        let a = game.players().server_players()[0];
-        let dir = scratch("mute");
-        let hub = &mut game.lan.as_mut().unwrap().hub;
-        hub.set_mutes(Some(MuteList::new(dir.join("mutes.json"))));
-        let until = Some(now_millis() + 600_000);
-        assert!(hub.mute(a.uuid(), "guest12", until, "Server", Some("spam".into())));
-        assert!(hub.refuse_muted(0));
-        assert!(!hub.refuse_muted(1));
-        // A message command is refused with the chat; a command without a message is not.
-        assert!(!game.command_allowed_if_muted(0, "msg guest13 hi"));
-        assert!(game.command_allowed_if_muted(0, "list"));
-        assert!(game.command_allowed_if_muted(1, "msg guest12 hi"));
-        std::fs::remove_dir_all(dir).unwrap();
-    });
 }
 
 #[test]
@@ -161,61 +140,6 @@ fn text_allowed_refuses_a_listed_word_without_a_filter_mod() {
         assert_eq!(game.messages().text_allowed("a grimword here"), Some(false));
         assert_eq!(game.messages().text_allowed("hello there"), Some(true));
         std::fs::remove_dir_all(dir).unwrap();
-    });
-}
-
-/// What the mute mod heard run.
-struct Muter(Arc<Mutex<Vec<String>>>);
-
-#[mod_api::__subscriptions]
-impl Hooks for Muter {
-    fn register_commands(
-        &self,
-        _: &mut dyn ServerHost,
-        event: &mut mod_api::RegisterCommandsEvent<'_>,
-    ) {
-        event
-            .commands
-            .push(mod_api::Command::op("mute <who:word>", 3));
-    }
-
-    fn run_mod_command(
-        &self,
-        _: &mut dyn ServerHost,
-        event: &mut mod_api::RunModCommandEvent<'_>,
-    ) -> Flow {
-        self.0
-            .lock()
-            .unwrap()
-            .push(event.command.literals.join(" "));
-        Flow::Cancel
-    }
-}
-
-/// A mod that registers `mute` takes it from Horizon's built-in one: an operator's `/mute` runs
-/// the mod's command, and the built-in mute list stays empty.
-#[test]
-#[ignore = "daily"]
-fn a_mods_mute_command_replaces_the_built_in_one() {
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let mods: mod_api::Mods = vec![ModEntry::new("muter", Box::new(Muter(heard.clone())))].into();
-    mod_platform::testing::with_mods(mods, || {
-        with_guests(|game| {
-            game.build_registries();
-            game.register_native_commands();
-            let dir = scratch("mod-mute");
-            let hub = &mut game.lan.as_mut().unwrap().hub;
-            hub.set_mutes(Some(MuteList::new(dir.join("mutes.json"))));
-            let i = hub.guests.iter().position(|g| g.conn == 12).unwrap();
-            hub.guests.update(i, |g| g.permission = 4);
-            game.guest_command(12, "mute guest13", None);
-            game.run_guest_commands();
-            let hub = &game.lan.as_ref().unwrap().hub;
-            let muted = hub.guests.iter().position(|g| g.conn == 13).unwrap();
-            assert!(!hub.is_guest_muted(muted), "the built-in /mute did not run");
-            assert_eq!(*heard.lock().unwrap(), ["mute"]);
-            std::fs::remove_dir_all(dir).unwrap();
-        })
     });
 }
 

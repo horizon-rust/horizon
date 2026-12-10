@@ -14,11 +14,18 @@ struct Ticks {
     ticks: VecDeque<(Instant, f32)>,
 }
 
-/// A translatable message with plain arguments. Vanilla clients lack Horizon's keys, so it carries its English
-/// text as the fallback (`mutes::Reply::translation`).
+/// A translatable message with plain arguments. Vanilla clients lack Horizon's keys, so a Horizon
+/// key carries its English text as the fallback.
 fn tr(key: &str, args: &[&dyn std::fmt::Display]) -> Text {
     let args: Vec<Text> = args.iter().map(|a| Text::literal(a.to_string())).collect();
-    super::mutes::Reply::translation(key, &args)
+    if key.starts_with("horizon.") {
+        static ENGLISH: std::sync::OnceLock<horizon_client::lang::Language> =
+            std::sync::OnceLock::new();
+        let english = ENGLISH.get_or_init(|| horizon_client::lang::Language::load(&[], "en_us"));
+        Text::translate_with_fallback(key, english.get(key).unwrap_or(key), &args)
+    } else {
+        Text::translate(key, &args)
+    }
 }
 
 static TICKS: Mutex<Ticks> = Mutex::new(Ticks {

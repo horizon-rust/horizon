@@ -2433,23 +2433,22 @@ impl Game<'_> {
                     name,
                 } => {
                     let host = self.lan.as_ref()?;
-                    let Some((i, id, conn)) = host
+                    // A line read before an earlier one of the same batch kicked or banned
+                    // its sender goes nowhere.
+                    let Some((id, conn)) = host
                         .hub
                         .guests
                         .iter()
-                        .enumerate()
-                        .find(|(_, g)| {
-                            g.placed && g.participates_online() && g.uuid == message.sender
+                        .find(|g| {
+                            g.placed
+                                && g.participates_online()
+                                && !g.disconnect_pending
+                                && g.uuid == message.sender
                         })
-                        .map(|(i, g)| (i, g.entity_id, g.conn))
+                        .map(|g| (g.entity_id, g.conn))
                     else {
                         continue;
                     };
-                    // Read before an earlier line of the same batch muted, kicked or banned
-                    // them: it goes nowhere. They were told once, when it happened.
-                    if host.hub.guests[i].disconnect_pending || host.hub.is_guest_muted(i) {
-                        continue;
-                    }
                     let mut message = *message;
                     let sender = message.sender;
                     let raw = message.content.clone();
@@ -2544,13 +2543,24 @@ impl Game<'_> {
                     host.hub.broadcast_tab(&C::PlayerInfoUpdate(*update));
                 }
                 HostEvent::Joined(conn) => {
-                    // The mods may refuse the login before the player is placed.
+                    // Reject players still inside an escalating anticheat kick cooldown before
+                    // placement or join announcements, stopping auto-reconnect spam.
                     if let Some((uuid, name)) = self
                         .lan
                         .as_ref()
                         .and_then(|host| host.hub.guest(conn))
                         .map(|g| (g.uuid, g.name.clone()))
                     {
+                        if self
+                            .lan
+                            .as_mut()
+                            .is_some_and(|host| host.hub.anticheat_reject_cooldown(conn, uuid))
+                        {
+                            log::info!(
+                                "[Anticheat] Refused {name} during escalating reconnect cooldown"
+                            );
+                            continue;
+                        }
                         let mut cancel = false;
                         let mut reason = None;
                         self.native_player_login(uuid, &name, &mut cancel, &mut reason);
