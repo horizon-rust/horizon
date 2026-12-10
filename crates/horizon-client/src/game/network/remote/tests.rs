@@ -5401,14 +5401,31 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
         let skin =
             |game: &super::Game<'_>| game.mobs.iter().find(|m| m.id == 66).unwrap().skin.clone();
 
-        for (screen, hide_gui) in [(Screen::Chat, false), (Screen::Playing, true)] {
+        for (screen, hide_gui) in [
+            (Screen::Chat, false),
+            (Screen::Playing, true),
+            (Screen::Social, false),
+            (Screen::Social, true),
+        ] {
             game.screen = screen;
             game.ui.hide_gui = hide_gui;
             game.mobs.iter_mut().find(|m| m.id == 66).unwrap().skin = None;
+            let saved_slots = std::mem::replace(
+                &mut game.skin_slots,
+                horizon_client::skins::SkinSlots::new(1),
+            );
+            assert_eq!(game.skin_slots.place("test:drawn".into()), Some((0, None)));
+            game.skin_downloads.borrow_mut().drawn("test:drawn");
             let _ = game.hud_layers([320, 240]);
+            let evicted = game.skin_slots.place("test:other".into());
+            game.skin_slots = saved_slots;
             assert!(
                 skin(game).is_some(),
                 "{screen:?}, hide_gui {hide_gui}: the player wears a skin"
+            );
+            assert_eq!(
+                evicted, None,
+                "{screen:?}, hide_gui {hide_gui}: skin slots flush only once per frame"
             );
         }
     });
