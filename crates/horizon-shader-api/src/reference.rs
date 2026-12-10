@@ -467,8 +467,8 @@ none of this stage's names; the rule for new names holds for the stage as for th
 
 **What the game draws through the stage so far: entities, block entities and items** (`kind` 0, 1 and 2):
 dropped items and those in item frames and item displays, translucent ones (stained glass, ice, a slime block)
-blended as Horizon blends them (improved transparency never runs while a pack is on). Under `[entity] surface =
-true` the translucent ones write the colour alone, not the surface. Until a later release brings them in, Horizon
+blended as Horizon blends them, through improved transparency where it runs (only for a pack without `[[post]]`
+passes). Under `[entity] surface = true` the translucent ones write the colour alone, not the surface. Until a later release brings them in, Horizon
 lights the rest itself, exactly as without the stage: what a block shows of an item (a campfire's food, a shelf's
 items), what flies as its item (a snowball, a potion, a fireball, an eye of ender), firework rockets, particles
 (`kind` 4), the fire on a burning entity, a guardian's beam, a lead's rope, name tags and text, and the
