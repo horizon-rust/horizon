@@ -1019,7 +1019,7 @@ mod faults {
     }
 
     #[test]
-    fn round_two_reopen_after_lost_commit_name() {
+    fn a_lost_commit_name_requires_a_reboot_before_reopening() {
         let disk = Arc::new(SimVfs::new());
         let root = Path::new("/w");
         let options = SectorOptions::default();
@@ -1030,7 +1030,11 @@ mod faults {
         drop(store);
         disk.set_faults(FaultPlan::NONE);
         assert!(disk.exists(&root.join(COMMIT_FILE)));
+        assert!(SectorStore::open(disk.clone(), root, options).is_err());
+        let disk = testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
+        assert!(!disk.exists(&root.join(COMMIT_FILE)));
         let store = SectorStore::open(disk.clone(), root, options).unwrap();
+        assert_eq!(store.read(key).unwrap(), None);
         store.write(&[(key, Some(b"stable"))]).unwrap();
         store.sync().unwrap();
         let reboot = testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
@@ -1040,7 +1044,7 @@ mod faults {
     }
 
     #[test]
-    fn round_two_reopen_after_lost_region_name() {
+    fn a_lost_region_name_requires_a_reboot_before_reopening() {
         let disk = Arc::new(SimVfs::new());
         let root = Path::new("/w");
         let options = SectorOptions::default();
@@ -1057,7 +1061,10 @@ mod faults {
         assert!(store.sync().is_err());
         drop(store);
         disk.set_faults(FaultPlan::NONE);
+        assert!(SectorStore::open(disk.clone(), root, options).is_err());
+        let disk = testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
         let store = SectorStore::open(disk.clone(), root, options).unwrap();
+        assert_eq!(store.read(key).unwrap(), None);
         store.write(&[(key, Some(b"stable"))]).unwrap();
         store.sync().unwrap();
         let reboot = testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
