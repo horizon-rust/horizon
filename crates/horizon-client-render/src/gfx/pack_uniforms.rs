@@ -2777,7 +2777,11 @@ pub(super) mod initial_history_tests {
         assert!((tilted.sun_direction.length() - 1.0).abs() < 1e-5);
         // A native pack's own moon (`[sky] moon_period`): its direction, and by night its light.
         let orbit = world_look(&f, Some((0.0, 90.0)));
-        assert!(orbit.moon_direction.abs_diff_eq(body(90.0, 0.0).normalize(), 1e-5));
+        assert!(
+            orbit
+                .moon_direction
+                .abs_diff_eq(body(90.0, 0.0).normalize(), 1e-5)
+        );
         assert_eq!(orbit.sun_direction, look.sun_direction);
         f.sky.sun_angle = 180.0;
         let night = world_look(&f, Some((0.0, 90.0)));
