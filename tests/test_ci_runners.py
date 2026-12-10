@@ -922,6 +922,7 @@ class VerifyGateTests(unittest.TestCase):
         self.assertIn("tools/ci/rust-version", version["run"])
         self.assertEqual(toolchain["with"]["toolchain"], "${{ steps.rust.outputs.version }}-x86_64-pc-windows-msvc")
         self.assertEqual(test["run"], "cargo test --locked --target x86_64-pc-windows-msvc -p horizon-mod-wasm --lib module_cache")
+        self.assertEqual(store_test["env"]["CARGO_PROFILE_TEST_OPT_LEVEL"], "2")
         self.assertEqual(store_test["run"], "cargo test --locked --target x86_64-pc-windows-msvc -p horizon-chunk-store --features test-support")
 
     def test_verify_requires_the_windows_cache_result_only_on_selected_pull_requests(self):

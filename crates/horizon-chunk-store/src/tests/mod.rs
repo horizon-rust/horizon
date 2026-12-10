@@ -15,6 +15,8 @@ use crate::vfs::{RealVfs, SyncMode, VFile, Vfs, WriteClass, read_exact_at};
 fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
     use std::{sync::mpsc, thread, time::Duration};
 
+    use crate::vfs::DIRECTORY_CREATE_CONTENTION;
+
     struct PausedSync {
         vfs: RealVfs,
         pause_dir: PathBuf,
@@ -56,8 +58,7 @@ fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
     let dir = &temp.path().join("world");
     let (entered, in_sync) = mpsc::channel();
     let (resume, release) = mpsc::channel();
-    let (started, starting) = mpsc::channel();
-    let (finished, done) = mpsc::channel();
+    let (observed, observation) = mpsc::channel();
     thread::scope(|scope| {
         let creator = scope.spawn(move || {
             PausedSync {
@@ -69,20 +70,24 @@ fn concurrent_durable_mkdir_waits_for_parent_sync() -> io::Result<()> {
             .create_dir_all_durable(dir)
         });
         in_sync.recv().unwrap();
-        scope.spawn(move || {
-            started.send(()).unwrap();
+        let second = scope.spawn(move || {
+            DIRECTORY_CREATE_CONTENTION.set(Some(observed.clone()));
             let result = RealVfs::new(SyncMode::Full).create_dir_all_durable(dir);
-            finished.send(result).unwrap();
+            observed.send(false).unwrap();
+            result
         });
-        starting.recv().unwrap();
-        let early = done.recv_timeout(Duration::from_secs(1));
+        let blocked = observation.recv_timeout(Duration::from_secs(5));
         resume.send(()).unwrap();
         creator.join().unwrap()?;
-        assert!(
-            matches!(early, Err(mpsc::RecvTimeoutError::Timeout)),
-            "the second mkdir returned before the parent sync: {early:?}"
+        let result = second.join().unwrap();
+        assert_eq!(
+            blocked,
+            Ok(true),
+            "the second mkdir did not wait for the parent sync"
         );
-        done.recv().unwrap()
+        result?;
+        assert!(dir.is_dir());
+        Ok(())
     })
 }
 
@@ -121,6 +126,14 @@ fn real_vfs_reads_and_writes_at_offsets() -> io::Result<()> {
     };
     assert_eq!(bytes(WriteClass::SectorPayload as usize), 3);
     assert_eq!(bytes(WriteClass::SectorPadding as usize), 2);
+    assert_eq!(
+        file.write_classified(b"ab", 0, WriteClass::SectorPayload, 3)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    read_exact_at(&*file, &mut buf[..2], 0)?;
+    assert_eq!(&buf[..2], b"\0\0");
     Ok(())
 }
 

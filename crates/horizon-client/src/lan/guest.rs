@@ -311,6 +311,14 @@ pub struct Guest {
     pub teleport_counter: i32,
     /// `ServerPlayer.getCamera() != this`.
     pub watching: bool,
+    /// A mod's weather for this player alone (`Player#setPlayerWeather`): the rain and thunder
+    /// levels its client is sent, in place of the level's own, until a mod clears it or the
+    /// player changes level.
+    pub weather_override: Option<(f32, f32)>,
+    /// A mod's time for this player alone (`Player#setPlayerTime`): the ticks its client's day
+    /// clock is set to and whether they are an offset to the level's clock (`true`) or a fixed
+    /// time (`false`, the clock stands still).
+    pub time_override: Option<(i64, bool)>,
     /// The hub tick the pending teleport was (re)sent on (awaitingTeleportTime).
     pub teleport_tick: u64,
     /// Where the player was when this tick's packets began (firstGoodX/Y/Z),
@@ -528,6 +536,10 @@ pub struct Guest {
     pub last_death: Option<(String, [i32; 3])>,
     /// The last action sequence to acknowledge at the next tick (-1: none).
     pub ack_up_to: std::cell::Cell<i32>,
+    /// The locator bar's `waypoint_transmit_range` and `waypoint_receive_range` of the body (None each
+    /// without the attribute), as read when its attributes had the revision given
+    /// (`lan_waypoints::guest_waypoint_attributes`).
+    pub waypoint_ranges: std::cell::Cell<Option<(u64, [Option<f64>; 2])>>,
     pub sent_selected: usize,
     /// Packets waiting for the player's next turn, and their bytes on the wire.
     pub inbox: VecDeque<InboxItem>,
@@ -593,6 +605,10 @@ pub struct Guest {
     /// Root command names the mods took out of this player's command tree
     /// (`native_player_commands_sent`); their tree is sent without them.
     pub hidden_commands: Vec<String>,
+    /// Command paths a permission node refuses this player (`native_player_commands_sent`'s
+    /// gated usages): the path's executable end is left out of their tree, and a branch with
+    /// nothing else under it with it. Each path is the node names from the root.
+    pub hidden_command_paths: Vec<Vec<String>>,
     /// `Player.getAbilities`: set from the game mode when it changes, and
     /// written by server mods. Saved with the player.
     pub abilities: super::abilities::PlayerAbilities,
@@ -855,6 +871,8 @@ impl Guest {
             tp_held: false,
             teleport_counter: 0,
             watching: false,
+            weather_override: None,
+            time_override: None,
             teleport_tick: 0,
             first_good: position,
             received_moves: 0,
@@ -947,6 +965,7 @@ impl Guest {
             sent_stuck: (0, 0),
             last_death: None,
             ack_up_to: std::cell::Cell::new(-1),
+            waypoint_ranges: std::cell::Cell::new(None),
             sent_selected: 0,
             inbox: VecDeque::new(),
             joined_tick: 0,
@@ -971,6 +990,7 @@ impl Guest {
             released: false,
             transfer_unresolved: Vec::new(),
             hidden_commands: Vec::new(),
+            hidden_command_paths: Vec::new(),
             abilities: Default::default(),
             dimension: "minecraft:overworld".into(),
             menu: None,

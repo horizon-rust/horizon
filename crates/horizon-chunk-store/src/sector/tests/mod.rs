@@ -22,6 +22,109 @@ fn with_unit(shift: u32) -> SectorOptions {
 }
 
 #[test]
+fn region_discovery_rejects_noncanonical_and_out_of_range_names() {
+    let root = Path::new("/w");
+    for name in ["r.+0.0.sr", "r.67108864.0.sr", "r.0.-67108865.sr"] {
+        let vfs = Arc::new(SimVfs::new());
+        let store = SectorStore::open(vfs.clone(), root, SectorOptions::default()).unwrap();
+        let file = vfs.open(&root.join(name), true).unwrap();
+        file.sync().unwrap();
+        let err = store.keys(KIND_CHUNK).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains(name), "{err}");
+    }
+    let vfs = Arc::new(SimVfs::new());
+    let store = SectorStore::open(vfs, root, SectorOptions::default()).unwrap();
+    let keys = [
+        Key::chunk(i32::MIN, i32::MAX),
+        Key::chunk(i32::MAX, i32::MIN),
+    ];
+    store
+        .write(&[(keys[0], Some(b"low")), (keys[1], Some(b"high"))])
+        .unwrap();
+    assert_eq!(store.keys(KIND_CHUNK).unwrap(), keys);
+}
+
+#[test]
+fn cold_miss_does_not_hide_a_region_published_after_the_read() {
+    let vfs = Arc::new(SimVfs::new());
+    let root = Path::new("/w");
+    let key = Key::chunk(32, 0);
+    let store = SectorStore::open(vfs.clone(), root, SectorOptions::default()).unwrap();
+    assert_eq!(store.read(key).unwrap(), None);
+
+    let incoming = Path::new("/incoming");
+    let publisher = SectorStore::open(vfs.clone(), incoming, SectorOptions::default()).unwrap();
+    publisher.write(&[(key, Some(b"incoming"))]).unwrap();
+    publisher.sync().unwrap();
+    let file = vfs.open(&incoming.join("r.1.0.sr"), false).unwrap();
+    let mut image = vec![0; file.len().unwrap() as usize];
+    read_exact_at(&*file, &mut image, 0).unwrap();
+    let published = vfs.open(&root.join("incoming"), true).unwrap();
+    published.write_at(&image, 0).unwrap();
+    published.sync().unwrap();
+    vfs.rename(&root.join("incoming"), &root.join("r.1.0.sr"))
+        .unwrap();
+
+    assert_eq!(store.read(key).unwrap().as_deref(), Some(&b"incoming"[..]));
+}
+
+#[test]
+fn exhausted_commit_copy_sequence_preserves_the_last_commit() {
+    let vfs = Arc::new(SimVfs::new());
+    let root = Path::new("/w");
+    let options = SectorOptions::default();
+    let key = Key::chunk(0, 0);
+    let store = SectorStore::open(vfs.clone(), root, options).unwrap();
+    store.write(&[(key, Some(b"last"))]).unwrap();
+    store.sync().unwrap();
+    drop(store);
+
+    let file = vfs.open(&root.join(COMMIT_FILE), false).unwrap();
+    for sequence in [u64::MAX - 1, u64::MAX] {
+        let commit = Commit {
+            w: sequence,
+            committed: 1,
+            clean: true,
+        };
+        file.write_at(&commit.encode(), commit.offset()).unwrap();
+    }
+    file.sync().unwrap();
+    let mut before = [0; COPY_BYTES + COMMIT_BYTES];
+    read_exact_at(&*file, &mut before, 0).unwrap();
+    let store = SectorStore::open(vfs, root, options).unwrap();
+    assert_eq!(
+        store.write(&[(key, Some(b"too late"))]).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(store.read(key).unwrap().as_deref(), Some(&b"last"[..]));
+    let mut after = [0; COPY_BYTES + COMMIT_BYTES];
+    read_exact_at(&*file, &mut after, 0).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn empty_replacement_past_eof_survives_clean_reopen() {
+    let vfs = Arc::new(SimVfs::new());
+    let root = Path::new("/w");
+    let options = SectorOptions::default();
+    let replaced = Key::chunk(0, 0);
+    let empty = Key::chunk(1, 0);
+    let store = SectorStore::open(vfs.clone(), root, options).unwrap();
+    store.write(&[(replaced, Some(b"x"))]).unwrap();
+    store
+        .write(&[(replaced, None), (empty, Some(b""))])
+        .unwrap();
+    store.sync().unwrap();
+    let region = vfs.open(&store.region_path(empty.region()), false).unwrap();
+    assert!(region.len().unwrap() >= 11 * 256);
+    drop(store);
+    let store = SectorStore::open(vfs, root, options).unwrap();
+    assert_eq!(store.read(replaced).unwrap(), None);
+    assert_eq!(store.read(empty).unwrap(), Some(Vec::new()));
+}
+
+#[test]
 fn conforms() {
     for shift in [8, 9, 10] {
         testkit::conformance(&factory(with_unit(shift)), &KINDS).unwrap();
@@ -380,12 +483,16 @@ fn interrupted_repair_root_and_commit_keep_the_sync_floor() {
     let root = Path::new("/saves/world");
     let options = SectorOptions::default();
     let key = Key::chunk(0, 0);
+    let intact = Key::chunk(1, 0);
     let stable = testkit::record(key, 1, 3000);
     let store = SectorStore::open(vfs.clone(), root, options).unwrap();
     store.write(&[(key, Some(&stable))]).unwrap();
     store.sync().unwrap();
     store
-        .write(&[(key, Some(&testkit::record(key, 2, 3000)))])
+        .write(&[
+            (key, Some(&testkit::record(key, 2, 3000))),
+            (intact, Some(b"intact")),
+        ])
         .unwrap();
     let mut rng = Rng::new(0);
     let first_boot = testkit::cut_power(&vfs, Crash::KeepAll, &mut rng);
@@ -420,24 +527,43 @@ fn interrupted_repair_root_and_commit_keep_the_sync_floor() {
         Some(stable.as_slice())
     );
     assert!(healthy.committed.load(SeqCst) > newest.flush);
+    assert_eq!(
+        healthy.read(intact).unwrap().as_deref(),
+        Some(&b"intact"[..])
+    );
 
-    for budget in 1..=8 {
-        for how in [Crash::LoseAll, Crash::KeepAll, Crash::Random] {
-            let interrupted = Arc::new(first_boot.crash(Crash::LoseAll, &mut rng));
-            interrupted.lose_power_after(budget);
-            let attempt = SectorStore::open(interrupted.clone(), root, options);
-            assert!(
-                interrupted.power_lost(),
-                "budget {budget} did not reach the repair or commit path"
-            );
-            let recovered = testkit::cut_power(&interrupted, how, &mut rng);
-            drop(attempt);
-            let store = SectorStore::open(recovered, root, options).unwrap();
-            assert_eq!(
-                store.read(key).unwrap().as_deref(),
-                Some(stable.as_slice()),
-                "budget {budget}, {how:?}"
-            );
+    for (how, attempts) in [
+        (Crash::LoseAll, 1),
+        (Crash::KeepAll, 1),
+        (Crash::Random, 24),
+    ] {
+        for budget in 1..=16 {
+            for attempt_index in 0..attempts {
+                let mut rng = Rng::new(attempt_index);
+                let interrupted = Arc::new(first_boot.crash(Crash::LoseAll, &mut rng));
+                interrupted.lose_power_after(budget);
+                let attempt = SectorStore::open(interrupted.clone(), root, options);
+                if !interrupted.power_lost() {
+                    assert!(
+                        attempt.is_ok(),
+                        "unexpected recovery refusal at budget {budget}"
+                    );
+                    break;
+                }
+                let recovered = testkit::cut_power(&interrupted, how, &mut rng);
+                drop(attempt);
+                let store = SectorStore::open(recovered, root, options).unwrap();
+                assert_eq!(
+                    store.read(key).unwrap().as_deref(),
+                    Some(stable.as_slice()),
+                    "budget {budget}, {how:?}"
+                );
+                assert_eq!(
+                    store.read(intact).unwrap().as_deref(),
+                    Some(&b"intact"[..]),
+                    "budget {budget}, {how:?}, seed {attempt_index}"
+                );
+            }
         }
     }
 }
@@ -477,6 +603,7 @@ fn survives_harsh_crashes() {
     );
     eprintln!("({:.1} s)", started.elapsed().as_secs_f64());
     eprintln!("sector-256, HARSH, seeds 0..{seeds}: {total}");
+    assert!(total.crashes > 0, "no crashes exercised");
     assert!(total.safe(), "{total}\n{:#?}", total.examples);
 }
 
@@ -502,11 +629,15 @@ fn survives_harsh_crashes_at_other_units_and_with_commit_each_flush() {
 
 #[test]
 fn detects_every_flipped_bit() {
-    let (flipped, silent) =
-        testkit::corruption_check(&factory(SectorOptions::default()), KIND_CHUNK, 0..2000);
-    eprintln!("corruption_check: {flipped} bits flipped, {silent} silent");
-    assert!(flipped > 1500);
-    assert_eq!(silent, 0);
+    let report = testkit::corruption_check(&factory(SectorOptions::default()), KIND_CHUNK, 0..2000);
+    eprintln!("corruption_check: {report:?}");
+    assert_eq!(report.setup_failures, 0);
+    assert!(report.checked_reopens > 1500);
+    assert_eq!(
+        report.flipped,
+        report.checked_reopens + report.rejected_reopens
+    );
+    assert_eq!(report.silent, 0);
 }
 
 /// `corruption_check` syncs once, so every region has one root. This flips bits after
@@ -557,11 +688,14 @@ fn flips_after_several_flushes(options: SectorOptions, close: bool, seeds: u64) 
             }
             store.sync().unwrap();
         }
-        if close {
+        let vfs = if close {
             drop(store);
+            vfs
         } else {
-            std::mem::forget(store);
-        }
+            let image = testkit::cut_power(&vfs, crate::sim::Crash::KeepAll, &mut Rng::new(0));
+            drop(store);
+            image
+        };
         // Flip a bit somewhere in the files touched by the last flush.
         let paths = vfs.paths();
         let path = &paths[rng.below(paths.len() as u64) as usize];
@@ -618,13 +752,21 @@ fn maintenance_shrinks_files_after_churn() {
         }
         store.sync().unwrap();
     }
+    let temporary = Key::chunk(31, 31);
+    store
+        .write(&[(temporary, Some(&vec![1; 1 << 20]))])
+        .unwrap();
+    store.sync().unwrap();
+    store.write(&[(temporary, None)]).unwrap();
+    store.sync().unwrap();
     let before = store.stats().unwrap();
     while store.maintain(1 << 20).unwrap() > 0 {}
     store.sync().unwrap();
     store.maintain(1 << 20).unwrap();
     let after = store.stats().unwrap();
     eprintln!("before {before:?}\nafter  {after:?}");
-    assert!(after.file_bytes <= before.file_bytes);
+    assert!(after.file_bytes < before.file_bytes);
+    assert_eq!(store.read(temporary).unwrap(), None);
     for (key, value) in &model {
         assert_eq!(store.read(*key).unwrap().as_deref(), Some(value.as_slice()));
     }
@@ -635,8 +777,8 @@ fn maintenance_shrinks_files_after_churn() {
 #[test]
 fn works_on_the_real_filesystem() {
     use crate::vfs::{RealVfs, SyncMode};
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scratch/sector-test");
-    let _ = std::fs::remove_dir_all(&dir);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("sector-test");
     let vfs: Arc<dyn Vfs> = Arc::new(RealVfs::new(SyncMode::None));
     let mut model = BTreeMap::new();
     let mut rng = Rng::new(9);
@@ -661,11 +803,9 @@ fn works_on_the_real_filesystem() {
     drop(store);
     let store = SectorStore::open(vfs, &dir, SectorOptions::default()).unwrap();
     assert_eq!(store.stats().unwrap().records, model.len() as u64);
-    drop(store);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// Faults other than power loss (`docs/store-contract.md`).
+// Non-crash faults under the RecordStore contract in src/lib.rs.
 
 mod faults {
     use super::*;
@@ -683,6 +823,128 @@ mod faults {
             partial_writes: false,
             ..FaultPlan::NONE
         });
+    }
+
+    #[test]
+    fn maintenance_reports_sync_failure_for_an_empty_relocation() {
+        let vfs = Arc::new(SimVfs::new());
+        let root = Path::new("/w");
+        let options = SectorOptions::default();
+        let old = Key::chunk(0, 0);
+        let empty = Key::chunk(1, 0);
+        let store = SectorStore::open(vfs.clone(), root, options).unwrap();
+        let large = vec![7; 1 << 20];
+        store
+            .write(&[(old, Some(&large)), (empty, Some(b""))])
+            .unwrap();
+        store.sync().unwrap();
+        store.write(&[(old, None)]).unwrap();
+        store.sync().unwrap();
+
+        fail(&vfs, Op::Sync, 1, 0);
+        assert_eq!(
+            store.maintain_all().unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        vfs.set_faults(FaultPlan::NONE);
+        assert_eq!(store.maintain_all().unwrap(), 0);
+        let reboot = testkit::cut_power(&vfs, Crash::LoseAll, &mut Rng::new(0));
+        drop(store);
+
+        let store = SectorStore::open(reboot, root, options).unwrap();
+        assert_eq!(store.read(old).unwrap(), None);
+        assert_eq!(store.read(empty).unwrap(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn rollback_unlinks_a_published_region_before_sync_can_succeed() {
+        for fail_cleanup_sync in [false, true] {
+            let vfs = Arc::new(SimVfs::new());
+            let root = Path::new("/w");
+            let options = with_commit_each_flush();
+            let store = SectorStore::open(vfs.clone(), root, options).unwrap();
+            let key = Key::chunk(32, 0);
+            store.write(&[(key, Some(b"discarded"))]).unwrap();
+            vfs.set_faults(FaultPlan {
+                ops: Op::Sync.bit() | Op::SyncDir.bit(),
+                nth: 3,
+                repeat: if fail_cleanup_sync { 2 } else { 1 },
+                sync_keeps_pending: true,
+                ..FaultPlan::NONE
+            });
+            assert!(store.sync().is_err());
+            vfs.set_faults(FaultPlan::NONE);
+            store.sync().unwrap();
+            let reboot = testkit::cut_power(&vfs, Crash::LoseAll, &mut Rng::new(0));
+            drop(store);
+            let store = SectorStore::open(reboot, root, options).unwrap();
+            assert_eq!(store.read(key).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn writes_since_the_last_flush_can_be_replayed_after_a_fault() {
+        let disk = Arc::new(SimVfs::new());
+        let root = Path::new("/w");
+        let options = SectorOptions::default();
+        let first = Key::chunk(0, 0);
+        let second = Key::chunk(32, 0);
+        let store = SectorStore::open(disk.clone(), root, options).unwrap();
+        store.write(&[(first, Some(b"synced"))]).unwrap();
+        store.sync().unwrap();
+        let replay = [
+            (first, Some(b"staged".as_slice())),
+            (second, Some(b"new".as_slice())),
+        ];
+        store.write(&replay[..1]).unwrap();
+        fail(&disk, Op::Write, 1, 0);
+        assert!(store.write(&replay[1..]).is_err());
+        disk.set_faults(FaultPlan::NONE);
+        assert_eq!(
+            store.read(first).unwrap().as_deref(),
+            Some(b"synced".as_slice())
+        );
+        assert_eq!(store.read(second).unwrap(), None);
+        store.write(&replay).unwrap();
+        store.sync().unwrap();
+        let reboot = testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
+        drop(store);
+        let store = SectorStore::open(reboot, root, options).unwrap();
+        for (key, value) in replay {
+            assert_eq!(store.read(key).unwrap().as_deref(), value);
+        }
+    }
+
+    #[test]
+    fn rollback_retries_a_lost_removal_of_a_pending_name() {
+        let disk = Arc::new(SimVfs::new());
+        let root = Path::new("/w");
+        let options = SectorOptions::default();
+        let store = SectorStore::open(disk.clone(), root, options).unwrap();
+        let key = Key::chunk(0, 0);
+        store.write(&[(key, Some(b"discarded"))]).unwrap();
+        let pending = store.pending_region_path(key.region());
+        disk.sync_dir(root).unwrap();
+        disk.set_faults(FaultPlan {
+            ops: Op::Sync.bit() | Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 2,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(store.sync().is_err());
+        assert!(!disk.exists(&pending));
+        assert!(
+            disk.crash(Crash::LoseAll, &mut Rng::new(0))
+                .exists(&pending)
+        );
+        disk.set_faults(FaultPlan::NONE);
+        store.sync().unwrap();
+        let reboot = testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
+        drop(store);
+        assert!(!reboot.exists(&pending));
+        let recovered = SectorStore::open(reboot, root, options).unwrap();
+        assert_eq!(recovered.read(key).unwrap(), None);
     }
 
     /// The index or root write of a batch fails after its records were placed. A later
@@ -1108,7 +1370,7 @@ mod faults {
 
     #[test]
     fn round_two_cold_read_retries_after_region_detaches() {
-        use std::{sync::Barrier, thread};
+        use std::{sync::mpsc, thread};
 
         let disk = Arc::new(SimVfs::new());
         let options = SectorOptions {
@@ -1118,8 +1380,8 @@ mod faults {
         let store = SectorStore::open(disk.clone(), Path::new("/w"), options).unwrap();
         let key = Key::chunk(0, 0);
         let other = Key::chunk(32, 0);
-        let opened = Barrier::new(2);
-        let replaced = Barrier::new(2);
+        let (opened, wait_opened) = mpsc::channel();
+        let (replaced, wait_replaced) = mpsc::channel::<()>();
         store.write(&[(key, Some(b"stable"))]).unwrap();
         store.sync().unwrap();
         assert_eq!(store.read(other).unwrap(), None);
@@ -1130,23 +1392,26 @@ mod faults {
                 .contains_key(&key.region())
         );
         thread::scope(|scope| {
-            let reader = scope.spawn(|| {
+            let store = &store;
+            let reader = scope.spawn(move || {
                 store.read_with_cold_lookup(key, || {
-                    opened.wait();
-                    replaced.wait();
+                    opened.send(()).unwrap();
+                    let _ = wait_replaced.recv();
                 })
             });
-            opened.wait();
-            let replace = || -> io::Result<()> {
+            let release = replaced;
+            wait_opened.recv().unwrap();
+            let replace = || -> io::Result<io::Result<()>> {
                 store.write(&[(key, Some(b"failed"))])?;
                 fail(&disk, Op::Sync, 1, 0);
-                assert!(store.sync().is_err());
+                let failed = store.sync();
                 disk.set_faults(FaultPlan::NONE);
-                store.write(&[(key, Some(b"reused"))])
+                store.write(&[(key, Some(b"reused"))])?;
+                Ok(failed)
             };
             let result = replace();
-            replaced.wait();
-            result.unwrap();
+            drop(release);
+            assert!(result.unwrap().is_err());
             assert_eq!(store.read(key).unwrap().as_deref(), Some(&b"reused"[..]));
             assert_eq!(
                 reader.join().unwrap().unwrap().as_deref(),
@@ -1602,24 +1867,28 @@ mod open_limit {
             store.write(&[(*key, Some(&value(*key, 0)))]).unwrap();
         }
         store.sync().unwrap();
-        let version = AtomicU64::new(0);
+        let versions: Vec<_> = keys
+            .iter()
+            .map(|_| (AtomicU64::new(0), AtomicU64::new(0)))
+            .collect();
         let done = AtomicBool::new(false);
         let rounds = 12u32;
         std::thread::scope(|scope| {
             for t in 0..4u64 {
-                let (store, keys, version, done) = (&store, &keys, &version, &done);
+                let (store, keys, versions, done) = (&store, &keys, &versions, &done);
                 scope.spawn(move || {
                     let mut rng = Rng::new(t);
                     let mut reads = 0u64;
                     while !done.load(SeqCst) || reads < 2000 {
-                        let key = keys[rng.below(keys.len() as u64) as usize];
-                        // Versions written before this read began, and the one being written.
-                        let low = version.load(SeqCst).saturating_sub(1) as u32;
+                        let index = rng.below(keys.len() as u64) as usize;
+                        let key = keys[index];
+                        let (submitted, completed) = &versions[index];
+                        let low = completed.load(SeqCst) as u32;
                         let got = store.read(key).unwrap_or_else(|e| panic!("{key:?}: {e}"));
-                        let high = version.load(SeqCst) as u32 + 1;
+                        let high = submitted.load(SeqCst) as u32;
                         let got = got.unwrap_or_else(|| panic!("{key:?} vanished"));
                         assert!(
-                            (low..=high).any(|v| got == value(key, v)) || got == value(key, 0),
+                            (low..=high).any(|v| got == value(key, v)),
                             "{key:?}: bytes of no version between {low} and {high}"
                         );
                         if rng.chance(1) {
@@ -1632,17 +1901,24 @@ mod open_limit {
                     }
                 });
             }
+            let _stop = testkit::StopReaders(&done);
             let mut rng = Rng::new(99);
             for round in 1..=rounds {
-                version.store(round as u64, SeqCst);
-                for chunk in keys.chunks(1 + rng.below(9) as usize) {
+                let batch_size = 1 + rng.below(9) as usize;
+                for (chunk, pending) in keys.chunks(batch_size).zip(versions.chunks(batch_size)) {
                     let batch: Vec<(Key, Vec<u8>)> =
                         chunk.iter().map(|k| (*k, value(*k, round))).collect();
                     let writes: Vec<Write<'_>> = batch
                         .iter()
                         .map(|(k, v)| (*k, Some(v.as_slice())))
                         .collect();
+                    for (submitted, _) in pending {
+                        submitted.store(round as u64, SeqCst);
+                    }
                     store.write(&writes).unwrap();
+                    for (_, completed) in pending {
+                        completed.store(round as u64, SeqCst);
+                    }
                     if rng.chance(30) {
                         store.sync().unwrap();
                     }
@@ -1652,7 +1928,6 @@ mod open_limit {
                     store.maintain(1 << 20).unwrap();
                 }
             }
-            done.store(true, SeqCst);
         });
         store.sync().unwrap();
         assert!(store.evictions() > 0);
@@ -1889,6 +2164,68 @@ mod structural {
 
     fn chunks(n: i32) -> Vec<Key> {
         (0..n).map(|i| Key::new(KIND_CHUNK, i, 0)).collect()
+    }
+
+    #[test]
+    fn review_recovery_rejects_an_overflowing_extent_in_both_indexes() {
+        let vfs = Arc::new(SimVfs::new());
+        let key = Key::chunk(0, 0);
+        let store = open(&vfs);
+        store.write(&[(key, Some(b"synced"))]).unwrap();
+        store.sync().unwrap();
+        drop(store);
+        edit_newest(
+            &vfs,
+            (0, 0),
+            |tables, _| *entry(tables, key) = (format::pack(u32::MAX, 256), 1),
+            |_| {},
+        );
+        let (file, bytes) = region_file(&vfs, (0, 0));
+        let (slot, mut newest) = roots(&bytes, (0, 0))[0];
+        newest.seq += 1;
+        newest.committed = newest.flush;
+        newest.flush += 1;
+        put_root(&*file, (0, 0), 1 - slot, &newest);
+        let dir = Path::new(DIR);
+        vfs.remove(&dir.join(COMMIT_FILE)).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        let error = SectorStore::open(vfs, dir, SectorOptions::default())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn review_damaged_fallback_does_not_replace_synced_records_with_absence() {
+        let vfs = Arc::new(SimVfs::new());
+        let key = Key::chunk(0, 0);
+        let store = open(&vfs);
+        for value in [b"before", b"newest"] {
+            store.write(&[(key, Some(value))]).unwrap();
+            store.sync().unwrap();
+        }
+        drop(store);
+        let (file, bytes) = region_file(&vfs, (0, 0));
+        let roots = roots(&bytes, (0, 0));
+        let (slot, mut newest) = roots[0];
+        newest.committed = roots[1].1.flush;
+        newest.flush += 1;
+        put_root(&*file, (0, 0), slot, &newest);
+        for (_, root) in roots {
+            let offset = (root.index_unit as u64) << root.unit_shift;
+            file.write_at(&[bytes[offset as usize] ^ 1], offset)
+                .unwrap();
+        }
+        file.sync().unwrap();
+        let dir = Path::new(DIR);
+        vfs.remove(&dir.join(COMMIT_FILE)).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                open(&vfs).read(key).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
     }
 
     /// An entry placed in the region header, its checksum taken over the header's bytes

@@ -11,6 +11,8 @@ test-support = []
 [[example]]
 name = "power_cut_windows"
 required-features = ["test-support"]
+# Its checker tests run with the crate tests.
+test = true
 
 [dependencies]
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
