@@ -40,8 +40,9 @@ pub enum EntityKind {
     /// The particles (`ParticleEngine.extract`'s camera-facing quads), opaque and translucent.
     Particle = 4,
     /// Glows added onto the picture (`EntityBatch::stage_glows`): a resource pack's glowing
-    /// particles, the ender dragon's eyes, and its death rays, which alone write depth (beams
-    /// hide the rays behind them, as `RenderPipelines.DRAGON_RAYS`).
+    /// particles and the ender dragon's death rays, which write depth (beams hide the rays
+    /// behind them, as `RenderPipelines.DRAGON_RAYS`). The dragon's eyes are added with them but
+    /// unlit (overlay 2), so they stay Horizon's (`horizon_entity_vertex`'s `unlit`).
     Glow = 5,
 }
 
