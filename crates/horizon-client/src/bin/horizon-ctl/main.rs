@@ -443,6 +443,13 @@ impl Session {
                         words.splice(0..1, wire.split(' ').map(str::to_owned));
                     }
                 }
+                if let [audio, record, start, path @ ..] = words.as_slice()
+                    && audio == "audio"
+                    && record == "record"
+                    && start == "start"
+                {
+                    validate_audio_path(&path.join(" "))?;
+                }
                 absolute_paths(&mut words);
                 self.game(&words.join(" "))
             }
@@ -621,6 +628,15 @@ fn usage(name: &str) -> String {
     commands::find(name).map_or_else(|| name.to_owned(), |c| format!("horizon-ctl {}", c.usage))
 }
 
+fn validate_audio_path(path: &str) -> Result<(), Failure> {
+    if path.is_empty() || path.contains(['\n', '\r', '\0']) {
+        return Err(Failure::usage(
+            "usage: audio record start PATH (a nonempty path without line breaks)",
+        ));
+    }
+    Ok(())
+}
+
 /// Paths are written by the game process: make them absolute here.
 fn absolute_paths(words: &mut Vec<String>) {
     let Ok(cwd) = std::env::current_dir() else {
@@ -645,8 +661,7 @@ fn absolute_paths(words: &mut Vec<String>) {
             }
         }
         // `audio record start PATH`: the rest of the line is the path, spaces
-        // included (the game rejoins it after splitting), so collapse it to
-        // one absolute word here.
+        // included, so collapse it to one absolute argument here.
         Some("audio") if words.len() > 3 && words[1] == "record" && words[2] == "start" => {
             let path = cwd.join(words[3..].join(" ")).display().to_string();
             words.truncate(3);
@@ -1294,10 +1309,13 @@ mod tests {
         assert_eq!(words[1], "--");
         assert!(words[2].ends_with("a --b.png"));
         // `audio record start PATH`: one word, a space inside one word, and a
-        // space across words (the words are joined before sending, and the
-        // game rejoins the path the same way).
+        // space across words (the socket keeps the raw path remainder).
         for (given, want) in [
             (vec!["audio", "record", "start", "take.wav"], "take.wav"),
+            (
+                vec!["audio", "record", "start", "my  take.wav "],
+                "my  take.wav ",
+            ),
             (
                 vec!["audio", "record", "start", "my take.wav"],
                 "my take.wav",
@@ -1313,6 +1331,9 @@ mod tests {
             assert_eq!(words[..3], ["audio", "record", "start"]);
             assert!(Path::new(&words[3]).is_absolute(), "{}", words[3]);
             assert!(words[3].ends_with(want), "{}", words[3]);
+        }
+        for invalid in ["", "take\n.wav", "take\r.wav", "take\0.wav"] {
+            assert_eq!(validate_audio_path(invalid).unwrap_err().status, USAGE);
         }
         // The other audio forms carry no path and stay untouched.
         for given in [vec!["audio", "status"], vec!["audio", "record", "stop"]] {

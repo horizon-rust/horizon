@@ -480,7 +480,8 @@ the active or last capture. `audio record start PATH` records Horizon's own fina
 spatialization, distance attenuation, muffle and the limiter, tapped in the output callback before sample
 conversion — to a 32-bit float WAV at the output's rate and channel count; it is explicit only (never
 started implicitly, never a microphone or another application) and fails without a live output stream.
-`audio record stop` finalizes the WAV; `audio record status` reports counters, error and timing
+`audio record start` does not overwrite a take. `audio record stop` replies after the writer
+finalizes the WAV without blocking game ticks. `audio record status` reports counters, capture error and timing
 (`started_stream_frame`, `ended_stream_frame`, `started_unix_ms`, `started_tick`) for aligning the file
 with captured video. A writer that falls behind its bounded ring, a lost device, or a reopened/changed
 output ends the capture as failed with what it wrote. The full reply fields are in

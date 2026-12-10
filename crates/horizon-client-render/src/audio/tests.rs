@@ -1699,6 +1699,25 @@ fn muffle_bus_is_released_on_a_later_tick_once_the_glide_finishes() {
     }
 }
 
+fn await_capture_stop(audio: &mut Audio) -> Result<CaptureSnapshot> {
+    let (send, recv) = std::sync::mpsc::channel();
+    audio.stop_capture(move |snapshot| {
+        let _ = send.send(snapshot);
+    })?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        audio.poll_capture();
+        if let Ok(snapshot) = recv.try_recv() {
+            return Ok(snapshot);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "capture did not finalize"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// A capture needs a live output: a silent (dedicated/no-device) `Audio`
 /// refuses to start one and to stop one that never ran.
 #[test]
@@ -1710,7 +1729,7 @@ fn capture_refuses_without_an_output_stream() {
     let err = audio.start_capture(&path, 7).unwrap_err();
     assert!(err.to_string().contains("no audio output stream"), "{err}");
     assert!(!path.exists(), "nothing was created");
-    let err = audio.stop_capture().unwrap_err();
+    let err = await_capture_stop(&mut audio).unwrap_err();
     assert!(err.to_string().contains("no active audio capture"), "{err}");
     let status = audio.audio_status();
     assert!(!status.live && status.output.is_none());
@@ -1753,7 +1772,7 @@ fn capture_records_the_output_format_and_finalizes_on_stop() {
         m.output_frames += 4;
         assert!(m.capture.as_ref().unwrap().push(&frames));
     }
-    let stopped = audio.stop_capture().unwrap();
+    let stopped = await_capture_stop(&mut audio).unwrap();
     assert!(!stopped.active && !stopped.failed, "{stopped:?}");
     assert_eq!(stopped.frames_written, 4);
     assert_eq!(stopped.frames_pushed, 4);
@@ -1773,7 +1792,7 @@ fn capture_records_the_output_format_and_finalizes_on_stop() {
     let status = audio.audio_status();
     assert_eq!(status.capture.path, stopped.path);
     assert!(!status.capture.active);
-    let err = audio.stop_capture().unwrap_err();
+    let err = await_capture_stop(&mut audio).unwrap_err();
     assert!(err.to_string().contains("no active audio capture"), "{err}");
 }
 
@@ -1809,7 +1828,7 @@ fn a_capture_start_that_fails_to_create_its_file_leaves_no_capture_behind() {
     let started = audio.start_capture(&path, 2).unwrap();
     assert!(started.active);
     assert_eq!(started.started_stream_frame, Some(100));
-    let stopped = audio.stop_capture().unwrap();
+    let stopped = await_capture_stop(&mut audio).unwrap();
     assert!(!stopped.failed, "{stopped:?}");
 }
 
@@ -1827,10 +1846,9 @@ fn a_retired_stream_no_longer_advertises_an_output() {
     assert!(!status.live && status.output.is_none());
 }
 
-/// Stopping a capture whose mixer lock is poisoned still finalizes the WAV
-/// but reports no end frame, never a false 0.
+/// The accepted prefix gives the end even if the mixer is no longer available.
 #[test]
-fn stopping_a_capture_with_an_unavailable_mixer_reports_no_end_frame() {
+fn stopping_a_capture_with_an_unavailable_mixer_knows_the_accepted_end() {
     let source = ResourceSource::indexed(Default::default());
     let mut audio = Audio::silent(&source);
     output_on_mixer(&audio, 100);
@@ -1847,8 +1865,91 @@ fn stopping_a_capture_with_an_unavailable_mixer_reports_no_end_frame() {
         let _held = mixer.lock().unwrap();
         panic!("poison the mixer for the test");
     });
-    let stopped = audio.stop_capture().unwrap();
-    assert_eq!(stopped.ended_stream_frame, None);
+    let stopped = await_capture_stop(&mut audio).unwrap();
+    assert_eq!(stopped.ended_stream_frame, Some(102));
     assert_eq!(stopped.frames_written, 2);
     assert!(!stopped.failed, "{stopped:?}");
+}
+
+#[test]
+fn shared_and_lost_outputs_refuse_capture_before_creating_a_file() {
+    let source = ResourceSource::indexed(Default::default());
+    let mut primary = Audio::silent(&source);
+    output_on_mixer(&primary, 50);
+    let mut guest = primary.share(1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("take.wav");
+    assert!(
+        guest
+            .start_capture(&path, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("primary")
+    );
+    assert!(!path.exists());
+    primary
+        .backend
+        .mixer
+        .lock()
+        .unwrap()
+        .stream_error(true, std::time::Instant::now());
+    assert!(primary.audio_status().output.is_none());
+    assert!(primary.start_capture(&path, 1).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn the_end_is_the_accepted_prefix_even_after_overflow_and_later_playback() {
+    let source = ResourceSource::indexed(Default::default());
+    let mut audio = Audio::silent(&source);
+    output_on_mixer(&audio, 100);
+    let dir = tempfile::tempdir().unwrap();
+    audio
+        .start_capture(&dir.path().join("take.wav"), 42)
+        .unwrap();
+    {
+        let mut m = audio.backend.mixer.lock().unwrap();
+        let producer = m.capture.as_ref().unwrap();
+        assert!(producer.push(&[0.5, -0.5, 0.25, -0.25]));
+        assert!(!producer.push(&vec![0.0; 1_048_576]));
+        m.output_frames = 112;
+    }
+    let stopped = await_capture_stop(&mut audio).unwrap();
+    assert!(stopped.failed);
+    assert_eq!(stopped.ended_stream_frame, Some(102));
+    assert_eq!(stopped.frames_pushed, 2);
+}
+
+#[cfg(feature = "audio")]
+#[test]
+fn a_failed_device_change_keeps_the_previous_recording() {
+    let mut audio = Audio::silent(&ResourceSource::indexed(Default::default()));
+    output_on_mixer(&audio, 100);
+    let dir = tempfile::tempdir().unwrap();
+    audio
+        .start_capture(&dir.path().join("old output.wav"), 42)
+        .unwrap();
+    let err = audio
+        .change_output("unavailable", |_, _| Err("cannot open device".into()))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "cannot open device");
+    assert_eq!(
+        audio.audio_status().output.unwrap().device_name,
+        "test device"
+    );
+    assert!(audio.capture_snapshot().active);
+    assert!(
+        audio
+            .backend
+            .mixer
+            .lock()
+            .unwrap()
+            .capture
+            .as_ref()
+            .unwrap()
+            .push(&[0.25, -0.25])
+    );
+    let last = await_capture_stop(&mut audio).unwrap();
+    assert!(!last.failed);
+    assert_eq!(last.frames_written, 1);
 }

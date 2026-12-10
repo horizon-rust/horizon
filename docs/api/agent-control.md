@@ -33,25 +33,29 @@ Capture is explicit only; nothing starts it by itself.
 
 - `audio status` — the listener's position, yaw and pitch; `live` and `output` (`device`, `sample_rate`,
   `channels`, `sample_format`, or `null` with no stream); and `capture`, the active or last capture (below).
-- `audio record start PATH` — start writing the mix to `PATH` (the rest of the line, spaces included).
-  Fails when a capture is already running, or with no live output stream (“no audio output stream is open”:
-  a dedicated server, `HORIZON_NO_AUDIO`, or a build without the `audio` feature).
-- `audio record stop` — stop, finalize the WAV's sizes, and reply with the final stats. Fails with no
-  active capture.
-- `audio record status` — the active capture's counters so far, or the last one's after it ended.
+- `audio record start PATH` — create a new WAV at `PATH` (the rest of the line, spaces included).
+  An existing path is never overwritten. Only the primary player can start a capture. A live output
+  stream is required; there is none on a dedicated server, with `HORIZON_NO_AUDIO`, or without the
+  `audio` feature.
+- `audio record stop` — stop accepting samples and reply once the WAV is finalized, without blocking
+  game ticks. A failed take replies with `ok: false`, an `error`, and its final counters. Stop the
+  take before quitting if you need confirmation that the WAV is complete.
+- `audio record status` — query the current or last take. A failed take is reported with `failed`
+  and `capture_error`, not as a failed query. Both status forms work during a video export.
 
 The file is a standard WAV: 32-bit little-endian float PCM (`fmt` audio format 3) at the output's actual
-sample rate and channel count. Each capture snapshot carries `active`, `failed`, `error` (string or null),
-`path`, `sample_rate`, `channels`, `frames_written`, `frames_pushed`, `bytes_written`, and the timing
-metadata for video alignment: `started_stream_frame` (the output frame counter when the capture started),
-`ended_stream_frame` (the same counter when it stopped, null while running), `started_unix_ms`,
-`started_tick` (the game tick), and `duration_seconds` (`frames_written / sample_rate`). `frames_written` and `bytes_written` count what the writer thread has actually written to the file; `frames_pushed` counts what the output callback handed to it. In splitscreen
-the capture is the single primary output's mix; shared players' sounds are already in it.
+sample rate and channel count. Capture state includes `active`, `finalizing`, `failed`, and `error`
+(called `capture_error` in the flat record-status reply). The snapshot reports `path`, `sample_rate`,
+`channels`, `frames_written`, `frames_pushed`, `bytes_written`, `started_stream_frame`,
+`ended_stream_frame`, `started_unix_ms`, `started_tick`, and `duration_seconds`. The exclusive
+`ended_stream_frame` is the end of the accepted input; on failure the WAV may contain only a
+prefix (`frames_written / sample_rate` seconds). It is null until finalization completes. The
+primary output's mix already includes sounds from shared players.
 
 Limitations: a real output stream is required (no stream, no capture). If the writer falls behind its
 bounded ring, if the output device is lost, or if the output is reopened or its format changes, the capture
-ends as `failed` with the error and the frames written so far — the WAV is finalized, never silently
-continued in another format — and normal playback is unaffected. A capture also fails at the WAV RIFF
+ends as `failed` with its error and the frames written so far. The writer tries to finalize a readable
+prefix even after a partial write, and recording never continues in another format. A capture also fails at the WAV RIFF
 size limit (the most data a 44-byte header can size), finalizing the frames that fit. From `horizon-ctl`: `audio status`,
 `audio record start take.wav`, `audio record stop`.
 

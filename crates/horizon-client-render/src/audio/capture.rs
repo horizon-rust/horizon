@@ -105,7 +105,7 @@ impl Producer {
     }
     /// Frames the writer thread has written to the file so far.
     pub fn frames_written(&self) -> u64 {
-        self.frames_written.load(Ordering::Relaxed)
+        self.frames_written.load(Ordering::Acquire)
     }
     pub fn error(&self) -> Option<String> {
         let detailed = match self.error.lock() {
@@ -180,12 +180,13 @@ impl Producer {
             at = (at + n) & self.mask;
             rest = &rest[n..];
         }
-        self.tail
-            .store(tail + samples.len() as u64, Ordering::Release);
+        // Publish the count before making the samples available to the writer.
         self.frames_pushed.fetch_add(
             samples.len() as u64 / u64::from(self.channels),
             Ordering::Relaxed,
         );
+        self.tail
+            .store(tail + samples.len() as u64, Ordering::Release);
         true
     }
     /// Copies up to `out.len()` queued samples (a whole number of frames)
@@ -214,9 +215,6 @@ impl Producer {
         }
         self.head.store(head + n as u64, Ordering::Release);
         n
-    }
-    fn queued(&self) -> bool {
-        self.tail.load(Ordering::Acquire) != self.head.load(Ordering::Relaxed)
     }
     fn stopping(&self) -> bool {
         self.closed.load(Ordering::Acquire) || self.is_failed()
@@ -280,7 +278,7 @@ enum ChunkFail {
 /// cannot hold what followed them. On a write the producer's written
 /// counter (what a running snapshot reports) advances.
 fn write_chunk(
-    file: &mut File,
+    file: &mut impl Write,
     producer: &Producer,
     samples: &[f32],
     bytes: &mut Vec<u8>,
@@ -300,7 +298,7 @@ fn write_chunk(
         *data_bytes += bytes.len() as u64;
         producer
             .frames_written
-            .fetch_add(samples.len() as u64 / channels as u64, Ordering::Relaxed);
+            .fetch_add(samples.len() as u64 / channels as u64, Ordering::Release);
     }
     if truncated {
         producer.fail(format!(
@@ -312,17 +310,32 @@ fn write_chunk(
     Ok(())
 }
 
-fn write_capture(mut file: File, producer: &Producer, max_data_bytes: u64) -> WriterOutcome {
+trait WavTarget: Write + Seek {
+    fn truncate(&mut self, len: u64) -> std::io::Result<()>;
+}
+impl WavTarget for File {
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        self.set_len(len)
+    }
+}
+
+fn write_capture(
+    mut file: impl WavTarget,
+    producer: &Producer,
+    max_data_bytes: u64,
+) -> WriterOutcome {
     let channels = usize::from(producer.channels());
     let mut samples = vec![0.0f32; 4096 * channels];
-    let mut bytes: Vec<u8> = Vec::with_capacity(samples.len() * 4);
-    let mut data_bytes = 0u64;
-    let mut error: Option<String> = None;
-    let mut at_limit = false;
+    let mut bytes = Vec::with_capacity(samples.len() * 4);
+    let mut data_bytes = 0;
+    let mut write_error = None;
     loop {
+        // Read the stop flag first: a clean close publishes the final tail
+        // before setting the flag. Still drain all the remaining buffers.
+        let stopping = producer.stopping();
         let n = producer.drain(&mut samples);
         if n == 0 {
-            if producer.stopping() {
+            if stopping {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -337,90 +350,249 @@ fn write_capture(mut file: File, producer: &Producer, max_data_bytes: u64) -> Wr
             max_data_bytes,
         ) {
             Ok(()) => {}
-            Err(ChunkFail::Limit) => {
-                error = producer.error();
-                at_limit = true;
-                break;
-            }
+            Err(ChunkFail::Limit) => break,
             Err(ChunkFail::Io(reason)) => {
                 producer.fail(reason.clone());
-                error = Some(reason);
+                write_error = Some(reason);
                 break;
             }
         }
-        if producer.is_failed() && !producer.queued() {
-            break;
-        }
     }
-    // One last drain on failure so the file holds every queued frame.
-    if error.is_none() {
-        loop {
-            let n = producer.drain(&mut samples);
-            if n == 0 {
-                break;
-            }
-            match write_chunk(
-                &mut file,
-                producer,
-                &samples[..n],
-                &mut bytes,
-                &mut data_bytes,
-                max_data_bytes,
-            ) {
-                Ok(()) => {}
-                Err(ChunkFail::Limit) => {
-                    error = producer.error();
-                    at_limit = true;
-                    break;
-                }
-                Err(ChunkFail::Io(reason)) => {
-                    error = Some(reason);
-                    break;
-                }
-            }
-        }
-    }
-    let frames_written = producer.frames_written();
-    // The header is rewritten whenever the file holds whole chunks up to
-    // `data_bytes` (also at the RIFF limit, which wrote only whole frames
-    // that fit), so a failed capture still finalizes a valid WAV.
-    if (error.is_none() || at_limit)
-        && let Err(e) = file.seek(SeekFrom::Start(0)).and_then(|_| {
+    // write_all may have written a prefix of its last chunk before failing.
+    // Keep only confirmed complete chunks and always try to seal the header.
+    let salvage = if write_error.is_some() {
+        file.truncate(44 + data_bytes).err()
+    } else {
+        None
+    };
+    let finalize = file
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| {
             file.write_all(&wav_header(
                 producer.sample_rate(),
                 producer.channels(),
                 data_bytes,
             ))
         })
-        && error.is_none()
-    {
-        error = Some(format!(
-            "audio capture could not finalize the WAV header: {e}"
-        ));
+        .and_then(|_| file.flush());
+    let mut error = write_error.or_else(|| producer.error());
+    for (operation, failure) in [
+        ("truncate the partial WAV chunk", salvage),
+        ("finalize the WAV header", finalize.err()),
+    ] {
+        if let Some(failure) = failure {
+            let message = format!("audio capture could not {operation}: {failure}");
+            if let Some(primary) = &mut error {
+                primary.push_str("; ");
+                primary.push_str(&message);
+            } else {
+                error = Some(message);
+            }
+        }
     }
-    let _ = file.flush();
     producer.finished.store(true, Ordering::Release);
     WriterOutcome {
-        frames_written,
+        frames_written: producer.frames_written(),
         bytes_written: data_bytes,
-        error: error.or_else(|| producer.error()),
+        error,
     }
 }
 
-/// Creates `path` (truncating it) and writes the placeholder WAV header a
-/// capture of this format starts with; the writer rewrites its sizes at the end.
-/// When writing that header fails, the file this call just created is removed
-/// again; when creating it fails, `path` is left alone (it may be a
-/// pre-existing file this capture never touched), so callers must not remove
-/// it on error either.
-pub fn create_wav(path: &Path, sample_rate: u32, channels: u16) -> std::io::Result<File> {
-    let mut file = File::create(path)?;
-    if let Err(e) = file.write_all(&wav_header(sample_rate, channels, 0)) {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(e);
-    }
+/// Creates a new take and reserves its header, without modifying an existing path.
+fn create_wav(path: &Path, sample_rate: u32, channels: u16) -> std::io::Result<File> {
+    let mut file = File::create_new(path)?;
+    file.write_all(&wav_header(sample_rate, channels, 0))?;
     Ok(file)
+}
+
+/// A session owns file setup and writer finalization; the mixer only holds the tap.
+#[derive(Default)]
+pub(super) struct Recorder {
+    session: Option<Session>,
+    last: Option<CaptureSnapshot>,
+}
+
+type StopReply = Box<dyn FnOnce(CaptureSnapshot) + Send>;
+
+struct Session {
+    producer: Arc<Producer>,
+    writer: Option<std::thread::JoinHandle<WriterOutcome>>,
+    path: String,
+    started_stream_frame: u64,
+    started_unix_ms: i64,
+    started_tick: u64,
+    closing: bool,
+    reply: Option<StopReply>,
+}
+/// What a capture holds or held, for `audio status` and `audio record status`:
+/// timing counts a video alignment can use (`started_stream_frame` against
+/// `ended_stream_frame`, the output frame counter, `started_unix_ms`, the
+/// game `started_tick`) beside the format and how far the writer got.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureSnapshot {
+    pub active: bool,
+    pub failed: bool,
+    pub error: Option<String>,
+    pub path: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+    /// Frames the writer thread has actually written to the file.
+    pub frames_written: u64,
+    pub frames_pushed: u64,
+    pub bytes_written: u64,
+    pub started_stream_frame: Option<u64>,
+    /// Exclusive end of the accepted input, which can outlast the written WAV prefix on error.
+    pub ended_stream_frame: Option<u64>,
+    /// No more samples are being accepted; the file is still being finalized.
+    pub finalizing: bool,
+    pub started_unix_ms: Option<i64>,
+    pub started_tick: Option<u64>,
+    pub duration_seconds: Option<f64>,
+}
+impl Session {
+    fn snapshot(&self, outcome: Option<&WriterOutcome>) -> CaptureSnapshot {
+        // The writer publishes its count with Release after acquiring the
+        // producer's tail, which was published after frames_pushed.
+        let frames_written =
+            outcome.map_or_else(|| self.producer.frames_written(), |o| o.frames_written);
+        let frames_pushed = self.producer.frames_pushed();
+        let error = outcome
+            .and_then(|o| o.error.clone())
+            .or_else(|| self.producer.error());
+        let rate = self.producer.sample_rate();
+        let stopped = self.closing || outcome.is_some() || self.producer.is_failed();
+        CaptureSnapshot {
+            active: !stopped,
+            finalizing: stopped && outcome.is_none(),
+            failed: error.is_some() || self.producer.is_failed(),
+            error,
+            path: Some(self.path.clone()),
+            sample_rate: Some(rate),
+            channels: Some(self.producer.channels()),
+            frames_written,
+            frames_pushed,
+            bytes_written: outcome.map_or(
+                frames_written * u64::from(self.producer.channels()) * 4,
+                |o| o.bytes_written,
+            ),
+            started_stream_frame: Some(self.started_stream_frame),
+            // Until the first rejected buffer, accepted frames are contiguous.
+            // Later callbacks can never add frames to a failed/closed producer.
+            ended_stream_frame: (stopped && outcome.is_some())
+                .then(|| self.started_stream_frame + frames_pushed),
+            started_unix_ms: Some(self.started_unix_ms),
+            started_tick: Some(self.started_tick),
+            duration_seconds: (rate > 0).then(|| frames_written as f64 / f64::from(rate)),
+        }
+    }
+}
+
+impl Recorder {
+    pub(super) fn start(
+        &mut self,
+        path: &Path,
+        tick: u64,
+        output: &super::AudioOutput,
+        install: impl FnOnce(Arc<Producer>) -> Result<u64, &'static str>,
+    ) -> Result<CaptureSnapshot, String> {
+        if let Some(s) = &self.session {
+            return Err(format!(
+                "an audio capture is already in progress: {}",
+                s.path
+            ));
+        }
+        let file = create_wav(path, output.sample_rate, output.channels)
+            .map_err(|e| format!("could not create audio capture {}: {e}", path.display()))?;
+        let producer = Arc::new(Producer::for_output(output.sample_rate, output.channels));
+        let writer = spawn_writer(file, producer.clone()).map_err(|e| {
+            format!(
+                "could not start the audio capture writer for {}: {e}",
+                path.display()
+            )
+        })?;
+        let started_stream_frame = install(producer.clone()).inspect_err(|_| producer.close())?;
+        let session = Session {
+            producer,
+            writer: Some(writer),
+            path: path.display().to_string(),
+            started_stream_frame,
+            started_unix_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            started_tick: tick,
+            closing: false,
+            reply: None,
+        };
+        let snapshot = session.snapshot(None);
+        self.session = Some(session);
+        Ok(snapshot)
+    }
+
+    pub(super) fn stop(&mut self, reply: StopReply) -> Result<(), &'static str> {
+        let Some(s) = self.session.as_mut() else {
+            let last = self
+                .last
+                .as_ref()
+                .filter(|s| s.failed)
+                .ok_or("no active audio capture")?;
+            reply(last.clone());
+            return Ok(());
+        };
+        if s.reply.is_some() {
+            return Err("an audio capture stop is already in progress");
+        }
+        s.reply = Some(reply);
+        Ok(())
+    }
+
+    pub(super) fn close(&mut self, reason: Option<&str>) {
+        if let Some(s) = &mut self.session
+            && !s.closing
+        {
+            s.closing = true;
+            if let Some(reason) = reason {
+                s.producer.fail(reason);
+            }
+            s.producer.close();
+        }
+    }
+
+    pub(super) fn writer_finished(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.writer.as_ref().is_some_and(|w| w.is_finished()))
+    }
+
+    pub(super) fn collect(&mut self) {
+        let Some(mut s) = self
+            .session
+            .take_if(|s| s.writer.as_ref().is_some_and(|w| w.is_finished()))
+        else {
+            return;
+        };
+        let outcome = match s.writer.take().expect("finished writer").join() {
+            Ok(outcome) => outcome,
+            Err(_) => WriterOutcome {
+                frames_written: s.producer.frames_written(),
+                bytes_written: s.producer.frames_written() * u64::from(s.producer.channels()) * 4,
+                error: Some("the audio capture writer thread ended early".into()),
+            },
+        };
+        // A completed worker cannot block the game thread. Use its final counts.
+        let snapshot = s.snapshot(Some(&outcome));
+        if let Some(reply) = s.reply {
+            reply(snapshot.clone());
+        }
+        self.last = Some(snapshot);
+    }
+
+    pub(super) fn snapshot(&self) -> CaptureSnapshot {
+        self.session
+            .as_ref()
+            .map(|s| s.snapshot(None))
+            .or_else(|| self.last.clone())
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -564,6 +736,112 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(create_wav(&path, 48_000, 2).is_err());
         assert!(path.is_dir(), "the pre-existing path must survive");
+    }
+
+    #[test]
+    fn an_existing_take_is_never_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.wav");
+        std::fs::write(&path, b"previous take").unwrap();
+        assert_eq!(
+            create_wav(&path, 48_000, 2).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous take");
+    }
+
+    #[test]
+    fn a_late_partial_write_salvages_the_complete_wav_prefix() {
+        struct Limited {
+            bytes: std::io::Cursor<Vec<u8>>,
+            limit: usize,
+        }
+        impl Write for Limited {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let left = self.limit.saturating_sub(self.bytes.position() as usize);
+                if left == 0 {
+                    return Err(std::io::Error::other("test disk full"));
+                }
+                self.bytes.write(&bytes[..bytes.len().min(left)])
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for Limited {
+            fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+                self.bytes.seek(from)
+            }
+        }
+        impl WavTarget for &mut Limited {
+            fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+                self.bytes.get_mut().truncate(len as usize);
+                Ok(())
+            }
+        }
+        let mut file = Limited {
+            bytes: std::io::Cursor::new(Vec::new()),
+            limit: 44 + 4096 * 4 + 7,
+        };
+        file.write_all(&wav_header(48_000, 1, 0)).unwrap();
+        let producer = Producer::new(48_000, 1, 8192);
+        assert!(producer.push(&vec![1.0; 4200]));
+        producer.close();
+        let result = write_capture(&mut file, &producer, MAX_DATA_BYTES);
+        assert_eq!(result.frames_written, 4096);
+        assert!(result.error.unwrap().contains("test disk full"));
+        let bytes = file.bytes.into_inner();
+        assert_eq!(bytes.len(), 44 + 4096 * 4);
+        assert_eq!(&bytes[..44], &wav_header(48_000, 1, 4096 * 4));
+    }
+
+    #[test]
+    fn a_stalled_writer_does_not_block_detaching_or_polling() {
+        let (unblock, blocked) = std::sync::mpsc::channel();
+        let producer = Arc::new(Producer::new(48_000, 1, 4));
+        let mut recorder = Recorder {
+            session: Some(Session {
+                producer: producer.clone(),
+                writer: Some(std::thread::spawn(move || {
+                    blocked.recv().unwrap();
+                    WriterOutcome {
+                        frames_written: 0,
+                        bytes_written: 0,
+                        error: None,
+                    }
+                })),
+                path: "blocked.wav".into(),
+                started_stream_frame: 100,
+                started_unix_ms: 0,
+                started_tick: 0,
+                closing: false,
+                reply: None,
+            }),
+            last: None,
+        };
+        let (send, recv) = std::sync::mpsc::channel();
+        assert!(
+            recorder
+                .stop(Box::new(move |v| {
+                    let _ = send.send(v);
+                }))
+                .is_ok()
+        );
+        recorder.close(None);
+        recorder.collect();
+        assert!(recorder.snapshot().finalizing);
+        assert!(recv.try_recv().is_err());
+        assert!(!producer.push(&[1.0]));
+        unblock.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !recorder.writer_finished() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        recorder.collect();
+        let snapshot = recv.try_recv().unwrap();
+        assert!(!snapshot.finalizing && !snapshot.active);
+        assert_eq!(snapshot.ended_stream_frame, Some(100));
     }
 
     #[test]

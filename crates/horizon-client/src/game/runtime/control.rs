@@ -29,6 +29,7 @@ const FEATURES: &[&str] = &[
 fn capture_json(s: &horizon_client::audio::CaptureSnapshot) -> Value {
     json!({
         "active": s.active,
+        "finalizing": s.finalizing,
         "failed": s.failed,
         "error": s.error,
         "path": s.path,
@@ -46,6 +47,17 @@ fn capture_json(s: &horizon_client::audio::CaptureSnapshot) -> Value {
 }
 
 /// `audio status`: the listener, the live output and the capture state.
+fn record_status_json(snapshot: &horizon_client::audio::CaptureSnapshot) -> Value {
+    let mut value = capture_json(snapshot);
+    let capture_error = value
+        .as_object_mut()
+        .expect("capture object")
+        .remove("error");
+    value["capture_error"] = capture_error.unwrap_or(Value::Null);
+    value["ok"] = true.into();
+    value
+}
+
 fn audio_status_json(st: &horizon_client::audio::AudioStatus) -> Value {
     json!({
         "ok": true,
@@ -355,6 +367,8 @@ impl Game<'_> {
     }
 
     pub(super) fn poll_control_requests(&mut self, event_loop: &dyn EventLoopCtl) {
+        // Reply to a deferred audio stop even when no new command is queued.
+        self.audio.poll_capture();
         while let Some(request) = self.control.as_ref().and_then(|c| c.try_recv()) {
             // Once per line received, not once per handler: a deferred `ui`
             // comes back through `ui_wait` and must not be traced twice.
@@ -495,41 +509,36 @@ impl Game<'_> {
         }
     }
 
-    /// `audio status` and `audio record start|stop|status`: the explicit,
-    /// opt-in capture of the final output mix (see the output-capture module in `horizon-client-render`'s `audio`).
-    fn audio_command(&mut self, words: &[&str]) -> Result<Value> {
+    /// Capture control: only stop defers the reply until the WAV is finalized.
+    fn audio_command(
+        &mut self,
+        words: &[&str],
+        line: &str,
+        reply: &Sender<String>,
+    ) -> Result<Option<Value>> {
         const USAGE: &str =
             "audio status|audio record start PATH|audio record stop|audio record status";
-        match words.get(1).copied() {
-            Some("status") if words.len() == 2 => Ok(audio_status_json(&self.audio.audio_status())),
-            Some("record") => match words.get(2).copied() {
-                Some("start") => {
-                    // The rest of the line: a path may hold spaces.
-                    let path = words[3..].join(" ");
-                    if path.is_empty() {
-                        return Err(USAGE.into());
-                    }
-                    let snapshot = self
-                        .audio
-                        .start_capture(std::path::Path::new(&path), self.ticks)?;
+        match words {
+            ["audio", "status"] => Ok(Some(audio_status_json(&self.audio.audio_status()))),
+            ["audio", "record", "start", ..] => {
+                let path = audio_record_path(line).ok_or(USAGE)?;
+                let snapshot = self.audio.start_capture(path, self.ticks)?;
+                let mut value = capture_json(&snapshot);
+                value["ok"] = true.into();
+                Ok(Some(value))
+            }
+            ["audio", "record", "stop"] => {
+                let reply = reply.clone();
+                self.audio.stop_capture(move |snapshot| {
                     let mut value = capture_json(&snapshot);
-                    value["ok"] = true.into();
-                    Ok(value)
-                }
-                Some("stop") if words.len() == 3 => {
-                    let snapshot = self.audio.stop_capture()?;
-                    let mut value = capture_json(&snapshot);
-                    value["ok"] = true.into();
-                    Ok(value)
-                }
-                Some("status") if words.len() == 3 => {
-                    let snapshot = self.audio.capture_snapshot();
-                    let mut value = capture_json(&snapshot);
-                    value["ok"] = true.into();
-                    Ok(value)
-                }
-                _ => Err(USAGE.into()),
-            },
+                    value["ok"] = (!snapshot.failed).into();
+                    let _ = reply.send(value.to_string());
+                })?;
+                Ok(None)
+            }
+            ["audio", "record", "status"] => {
+                Ok(Some(record_status_json(&self.audio.capture_snapshot())))
+            }
             _ => Err(USAGE.into()),
         }
     }
@@ -608,7 +617,7 @@ impl Game<'_> {
             return self.profile_command(&words[1..], reply);
         }
         if words[0] == "audio" {
-            return self.audio_command(&words).map(Some);
+            return self.audio_command(&words, line, reply);
         }
         if words[0] == "trace" {
             return self.trace_command(&words[1..], reply);
@@ -2021,7 +2030,16 @@ fn vendor_name(id: u32) -> String {
     }
 }
 
-/// The key a `key <name> tap|up` command releases, whatever its handler does.
+/// After three command words, consume just one delimiter before the path.
+fn audio_record_path(mut line: &str) -> Option<&std::path::Path> {
+    for word in ["audio", "record", "start"] {
+        line = line.trim_start().strip_prefix(word)?;
+        let delimiter = line.chars().next().filter(|c| c.is_whitespace())?;
+        line = &line[delimiter.len_utf8()..];
+    }
+    (!line.is_empty()).then(|| std::path::Path::new(line))
+}
+
 /// A `key KEY down|up|tap|repeat` line's key and action.
 fn socket_key(line: &str) -> Option<(KeyCode, &str)> {
     let mut words = line.split_whitespace();
@@ -2033,6 +2051,7 @@ fn socket_key(line: &str) -> Option<(KeyCode, &str)> {
     }
 }
 
+/// The key a `key <name> tap|up` command releases, whatever its handler does.
 fn released_modifier(line: &str) -> Option<KeyCode> {
     let mut words = line.split_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -2210,6 +2229,32 @@ mod tests {
     }
 
     #[test]
+    fn the_audio_record_path_preserves_adjacent_and_trailing_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = dir.path().join("my  take.wav ");
+        let line = format!("audio record start {}", expected.display());
+        let path = audio_record_path(&line).unwrap();
+        std::fs::File::create_new(path).unwrap();
+        assert_eq!(path, expected);
+        assert!(!dir.path().join("my take.wav").exists());
+        assert!(audio_record_path("audio record start ").is_none());
+    }
+
+    #[test]
+    fn a_failed_take_does_not_make_a_status_request_fail() {
+        let mut snapshot = horizon_client::audio::CaptureSnapshot::default();
+        snapshot.error = Some("disk full".into());
+        snapshot.failed = true;
+        snapshot.frames_written = 44;
+        let reply = record_status_json(&snapshot);
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["failed"], true);
+        assert_eq!(reply["capture_error"], "disk full");
+        assert_eq!(reply["frames_written"], 44);
+        assert!(reply.get("error").is_none());
+    }
+
+    #[test]
     fn audio_status_names_the_listener_the_output_and_the_capture() {
         let status = horizon_client::audio::AudioStatus {
             listener: [1.0, 64.0, -2.0],
@@ -2224,6 +2269,7 @@ mod tests {
             }),
             capture: horizon_client::audio::CaptureSnapshot {
                 active: true,
+                finalizing: false,
                 failed: false,
                 error: None,
                 path: Some("take.wav".into()),
