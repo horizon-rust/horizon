@@ -721,7 +721,23 @@ fn refuses_chest_lock_with_missing_item_tag_in_both_directions() {
 #[test]
 fn refuses_to_discard_a_stale_chest_with_items() {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
+    let resources = directory.path().join("resources");
+    fs::create_dir(&resources).unwrap();
+    fs::write(
+        resources.join("gameplay-facts.json"),
+        br#"{"states":[{"id":0},{"id":1},{"id":2,"block_entity":true},{"id":3,"block_entity":true},{"id":4,"block_entity":true}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        resources.join("block-behaviours.json"),
+        br#"{"states":[[0,0],[0,0],[0,0],[0,0],[0,0]],"blocks":[]}"#,
+    )
+    .unwrap();
+    let mut context = tables();
+    let facts = horizon_client_lib::blocks::BlockFacts::load(&resources, context.registry).unwrap();
+    let tables = save_tables(context.registry).with_block_entities(&facts);
+    context.tables = Some(&tables);
+    let root = &directory.path().join("dimension");
     for (items, has_items) in [
         (
             vec![Tag::compound([
@@ -735,12 +751,17 @@ fn refuses_to_discard_a_stale_chest_with_items() {
     ] {
         let chest = block_entity_at("minecraft:chest", 0, [("Items", Tag::List(items))]);
         entity_chunk(root, &["minecraft:stone"], vec![chest], false);
+        let result = convert_dimension(root, Format::Native, &context, Options::default(), |_| {});
         if has_items {
-            failure(root, Format::Native, "would change or be discarded");
+            let error = result.unwrap_err();
+            assert!(
+                error.to_string().contains("would change or be discarded"),
+                "{error}"
+            );
             assert!(root.join(FULL_FILE).is_file());
             assert!(!root.join(STORE_DIR).exists());
         } else {
-            run(root, Format::Native);
+            assert!(matches!(result.unwrap(), Outcome::Converted(_)));
         }
     }
 }
