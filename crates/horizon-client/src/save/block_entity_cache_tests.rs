@@ -828,3 +828,40 @@ fn provenance_scrubs_singleton_nested_item_tags_without_count() {
         Some(&Tag::String("minecraft:diamond_sword".into()))
     );
 }
+
+#[test]
+fn provenance_unknown_block_entity_keeps_stack_ids_only_in_a_ledger_on_load() {
+    use horizon_core::provenance::STACK_ID_NBT_KEY;
+    let registry = test_registry(&["minecraft:air"], false);
+    let item = Tag::compound([
+        ("id", Tag::String("minecraft:diamond".into())),
+        ("count", Tag::Int(1)),
+        (STACK_ID_NBT_KEY, Tag::Long(17)),
+    ]);
+    let crate_entity = Tag::compound([
+        ("id", Tag::String("examplemod:crate".into())),
+        ("x", Tag::Int(1)),
+        ("y", Tag::Int(64)),
+        ("z", Tag::Int(2)),
+        ("Items", Tag::List(vec![item])),
+    ]);
+    let root = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([("block_entities", Tag::List(vec![crate_entity]))]),
+    };
+    for active in [false, true] {
+        let mut chunk = Chunk::empty(0, 0);
+        let mut decode = || decode_rest(&root, &mut chunk, &registry, None);
+        if active {
+            horizon_core::provenance::with_disk_codec(decode);
+        } else {
+            decode();
+        }
+        let saved = chunk.saved.as_ref().unwrap();
+        assert_eq!(saved.block_entities.len(), 1);
+        let Some(Tag::List(items)) = saved.block_entities[0].get("Items") else {
+            panic!("missing Items")
+        };
+        assert_eq!(items[0].get(STACK_ID_NBT_KEY).is_some(), active);
+    }
+}
