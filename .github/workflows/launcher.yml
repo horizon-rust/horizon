@@ -147,8 +147,8 @@ jobs:
           # and then the checks workflow's macOS job can't finish either, so no commit would turn green.
           HEAD_SHA: >-
             ${{ (github.event_name == 'push' || steps.mode.outputs.dry_run == 'true'
-                 || github.event_name == 'workflow_dispatch' && inputs.hosted_macos && inputs.macos_on_intel)
-                && github.sha || '' }}
+            || github.event_name == 'workflow_dispatch' && inputs.hosted_macos && inputs.macos_on_intel)
+            && github.sha || '' }}
           FORCE: ${{ inputs.force && 'yes' || '' }}
         run: |
           # Never turn a failed release decision into a successful tee/summary step.
