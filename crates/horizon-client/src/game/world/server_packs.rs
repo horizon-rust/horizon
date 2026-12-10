@@ -355,6 +355,17 @@ impl Game<'_> {
             None => self.server_packs.packs.pop_all(),
         }
     }
+    /// The joined server's entry in the server list: its `acceptTextures`.
+    #[allow(dead_code)]
+    fn server_setting(&self) -> Option<bool> {
+        let address = self.server_packs.address.as_deref()?;
+        let (shown, hidden) = servers::load_all(&multiplayer::servers_file(&saves()));
+        shown
+            .into_iter()
+            .chain(hidden)
+            .find(|s| s.ip == address)?
+            .accept_textures
+    }
     fn send_pack_status(&self, id: u128, status: i32) {
         if let Some(r) = &self.remote {
             r.session.send_pack_status(id, status);
