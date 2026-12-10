@@ -185,6 +185,8 @@ impl Game<'_> {
                         r.own_on_fire = false;
                         r.own_pose = None;
                         r.local_entity_silent = false;
+                        r.last_input = 0;
+                        r.was_sprinting = false;
                     }
                 }
                 // handleRespawn compares the levels' keys: a mod's level is
