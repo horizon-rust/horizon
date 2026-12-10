@@ -1920,7 +1920,7 @@ pub fn frame_inputs(
         fog_environment: [fog[0], fog[1]],
         fog_render: [fog[2], fog[3]],
         moon_phase: frame.sky.moon_phase,
-        day_count: pack.day_time.div_euclid(24000).max(0) as u32,
+        day_count: day_count(pack.day_time),
         // `NativeFrame::write` sets it from the renderer's lightmap.
         full_lightmap: [0.0; 3],
         full_lightmap_padding: [0; 1],
@@ -1928,6 +1928,12 @@ pub fn frame_inputs(
         jitter: [0.0; 2],
         previous_jitter: [0.0; 2],
     }
+}
+
+/// Whole days since the world began, for `frame.day_count`: 0 before day time 0, and held at
+/// `u32::MAX` past it, since the uniform is a `u32` and a world's day time is an `i64`.
+fn day_count(day_time: i64) -> u32 {
+    day_time.div_euclid(24000).clamp(0, i64::from(u32::MAX)) as u32
 }
 
 /// The moon's sky angle in degrees: Minecraft's, opposite the sun, or with a `[sky]
@@ -2100,6 +2106,21 @@ mod tests {
             "a negative tilt leans the path south (+Z): {sun}"
         );
         assert!(Vec3::from(tilted.moon_direction).abs_diff_eq(-sun, 1e-5));
+    }
+
+    /// `frame.day_count` is 0 before the world began and stops at `u32::MAX` instead of
+    /// wrapping: 4294967295 days is day time 103079215080000.
+    #[test]
+    fn the_day_count_saturates_at_the_u32_range() {
+        assert_eq!(super::day_count(-1), 0);
+        assert_eq!(super::day_count(i64::MIN), 0);
+        assert_eq!(super::day_count(23_999), 0);
+        assert_eq!(super::day_count(24_000), 1);
+        assert_eq!(super::day_count(103_079_215_080_000), 4_294_967_295);
+        assert_eq!(super::day_count(103_079_215_103_999), 4_294_967_295);
+        // u32::MAX + 1 days
+        assert_eq!(super::day_count(103_079_215_104_000), 4_294_967_295);
+        assert_eq!(super::day_count(i64::MAX), 4_294_967_295);
     }
 
     /// `[sky] moon_period` 8: the moon is full (opposite the sun) at noon of day 0 and new (on

@@ -254,8 +254,8 @@ uniform! {
         /// `day_count` has this field.
         moon_phase: u32,
         /// Whole days since the world began: its day time over 24000, as vanilla's day count (0
-        /// before day time 0). Only a pack whose files name `moon_phase` or `day_count` has this
-        /// field.
+        /// before day time 0). It saturates at `u32::MAX` (4294967295) instead of wrapping. Only
+        /// a pack whose files name `moon_phase` or `day_count` has this field.
         day_count: u32,
         /// Vanilla's light colour at full block and sky light (15 and 15) this frame, linear: what
         /// `MaterialInput.lightmap` and `EntityInput.lightmap` are where light is full. Its
