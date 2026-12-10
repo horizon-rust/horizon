@@ -68,6 +68,8 @@ pub struct Over {
     pub moved: bool,
     /// Gross speed/flight ticks in this catch-up (for `Check::Blatant`).
     pub gross: u32,
+    /// Their [`gross_severity`] added up: what blatant's shadow score weighs them.
+    pub gross_weight: f32,
     /// Whether any gross tick in this catch-up was airborne flight (`is_gross_air_fly`).
     pub gross_air: bool,
     /// Where the client was just before the current gross streak began (setback target).
@@ -701,6 +703,7 @@ impl Replay {
                 self.boundaries.reported = self.boundaries.gross;
                 self.gross_quiet = 0;
                 over.gross += 1;
+                over.gross_weight += gross_severity(&played, blatant_speed);
                 over.gross_air |= gross_air || beyond;
                 over.moved = true;
                 over.gross_from = Some([from.x, from.y, from.z]);
@@ -1218,6 +1221,24 @@ pub(crate) fn is_gross_air_fly(played: &Played, min_excess: f64) -> bool {
     let horiz_fly = client_h - replay_h >= horiz_excess && off_h >= 0.55;
     let vertical_fly = played.client[1] >= 0.65 && played.off[1] >= 0.55;
     horiz_fly || vertical_fly
+}
+
+/// How many times its limit a gross tick went over by, from 1 to 5: what blatant's shadow score
+/// (`horizon_anticheat::shadow`) weighs it. On the ground the limit is `min_excess` faster than the
+/// replay; in the air, [`is_gross_air_fly`]'s speed across, or 0.65 blocks up.
+pub(crate) fn gross_severity(played: &Played, min_excess: f64) -> f32 {
+    let client_h = played.client[0].hypot(played.client[2]);
+    let replay_h = (played.client[0] - played.off[0]).hypot(played.client[2] - played.off[2]);
+    let faster = client_h - replay_h;
+    let over = if played.state & Played::GROUND != 0 {
+        faster / min_excess
+    } else {
+        (faster / (min_excess + 0.35).max(0.60)).max(played.client[1] / 0.65)
+    };
+    if over.is_nan() {
+        return 1.0;
+    }
+    over.clamp(1.0, 5.0) as f32
 }
 
 /// ServerboundPlayerInputPacket's flags as keys.

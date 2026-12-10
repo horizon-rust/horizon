@@ -651,6 +651,7 @@ impl Hub {
                     &mut events,
                     Some((over.gross_from.unwrap_or(agreed), blatant_boundary)),
                 );
+                self.blatant_shadow(i, over.gross, over.gross_weight);
             }
             if over.ticks > 0 && runs_prediction {
                 let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
@@ -674,6 +675,37 @@ impl Hub {
             }
         }
         events
+    }
+
+    /// Blatant's shadow score ([`horizon_anticheat::shadow`]): guest `i`'s `ticks` gross ticks,
+    /// weighing `weight`. A would-be kick is a line in the log and nothing else.
+    pub(super) fn blatant_shadow(&mut self, i: usize, ticks: u32, weight: f32) {
+        let now = self.ticks;
+        let Some(ac) = self.anticheat.as_deref_mut() else {
+            return;
+        };
+        if !self.guests[i].left_reason.is_empty() {
+            return;
+        }
+        let config = &ac.config.blatant;
+        let Some((would, name)) = self.guests.update(i, |g| {
+            let would = g.anticheat.shadow.add(config, ticks, weight, now);
+            would.map(|would| (would, g.name.clone()))
+        }) else {
+            return;
+        };
+        let (kick, window) = (config.shadow_kick, config.shadow_window_s);
+        let why = match (would.by_level, would.by_count) {
+            (true, true) => format!(
+                "level {:.1} of {kick}, and {} gross ticks in {window} s",
+                would.level, would.recent
+            ),
+            (true, false) => format!("level {:.1} of {kick}", would.level),
+            _ => format!("{} gross ticks in {window} s", would.recent),
+        };
+        ac.write_log(&format!(
+            "{name} would be kicked by blatant's shadow score ({why}); log only"
+        ));
     }
 
     /// [`Hub::flag`], whose setback sends the player to `back` (where it was by default).
