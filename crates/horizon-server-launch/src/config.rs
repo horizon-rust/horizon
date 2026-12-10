@@ -55,6 +55,10 @@ generate_structures = true   # villages, temples, strongholds and the like in a 
 
 # Any other server.properties key, spelled as vanilla spells it, for example:
 # spawn-protection = 16
+# RCON (off unless enabled; a password under 16 characters leaves RCON off with a warning, the server still starts):
+# enable-rcon = true
+# "rcon.port" = 25575
+# "rcon.password" = "a long random string"
 [properties]
 
 [engine]
