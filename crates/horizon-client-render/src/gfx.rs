@@ -3348,6 +3348,8 @@ impl Renderer {
             true,
             Some(alpha_blend),
         );
+        // Only the water mirror draws it: the colour over the clear's, the clear's alpha kept
+        // (`native_post::MIRROR_SKY_BLEND`).
         let sky = pipeline(
             "Sky",
             "vs_sky",
@@ -3357,7 +3359,7 @@ impl Renderer {
             None,
             false,
             false,
-            None,
+            Some(native_post::MIRROR_SKY_BLEND),
         );
         let sky_base = pipeline(
             "Sky base",
@@ -11533,14 +11535,9 @@ impl Renderer {
                     0,
                     bytemuck::bytes_of(&mirror_globals),
                 );
-                // A pack that draws its own sky leaves the mirror's out: its alpha is 0 where no
-                // terrain shows, for the pack's material to put its own sky there.
-                let own_sky = self.executor.is_some_and(|pack| pack.replaces_sky);
-                let mirror_clear = if own_sky {
-                    wgpu::Color::TRANSPARENT
-                } else {
-                    clear
-                };
+                // The fog colour with alpha 0: the sky drawn over it keeps the alpha and terrain
+                // writes 1, so `reflection`'s alpha is 0 where only sky shows, its colour as before.
+                let mirror_clear = wgpu::Color { a: 0.0, ..clear };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Water mirror"),
                     timestamp_writes: self
@@ -11567,7 +11564,7 @@ impl Renderer {
                     ..Default::default()
                 });
                 pass.set_bind_group(0, &self.mirror_group, &[]);
-                if sky_visible && frame.skybox && !own_sky {
+                if sky_visible && frame.skybox {
                     pass.set_pipeline(&self.sky);
                     pass.draw(0..3, 0..1);
                 }
