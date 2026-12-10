@@ -344,15 +344,51 @@ fn budgeted<'a>(
     files.sort_by_key(|p| (overlays.contains(*p), cem.contains(*p), *p));
     within_budget(source, &files, budget)
 }
-/// The `files` (in order) whose sizes add up to at most `budget` texels.
+/// The widest image `pack` puts in the atlas, but GUI sprites (and fonts, which may be taller).
+const MAX_PACKED_WIDTH: u32 = 1024;
+/// The tallest image `pack` puts in the atlas, but GUI sprites and fonts.
+const MAX_PACKED_HEIGHT: u32 = 512;
+/// Whether `pack` takes an image of this size (but GUI sprites and fonts).
+fn fits_packed(w: u32, h: u32) -> bool {
+    w <= MAX_PACKED_WIDTH && h <= MAX_PACKED_HEIGHT
+}
+/// The size `pack` gives a texture, from its header and `.mcmeta` alone: an animated strip's
+/// first frame (as `first_frame` cuts it), a still image whole. `None` when it can't be read.
+fn packed_size(source: &ResourceSource, path: &str) -> Option<(u32, u32)> {
+    let (w, h) = png_size(source, path)?;
+    let mcmeta = source.read_to_string(&format!("{path}.mcmeta")).ok();
+    let Some(animation) = animation_of(mcmeta.as_deref()) else {
+        return Some((w, h));
+    };
+    Some(
+        strip_frame_size(w, h, Some(&animation)).map_or((w, h), |(fw, fh)| {
+            let side = fw.max(fh);
+            (side, side)
+        }),
+    )
+}
+/// The `files` (in order) whose packed sizes add up to at most `budget` texels. One `pack`
+/// refuses for its size costs nothing, and one that would pass the budget is left out
+/// without charging it, so smaller ones after it still fit.
 fn within_budget(source: &ResourceSource, files: &[&String], budget: u64) -> HashSet<String> {
     let mut texels = 0u64;
     files
         .iter()
         .filter(|p| {
-            let (w, h) = png_size(source, p).unwrap_or((0, 0));
-            texels += u64::from(w) * u64::from(h);
-            texels <= budget
+            let (w, h) = packed_size(source, p).unwrap_or((0, 0));
+            if !fits_packed(w, h) {
+                return false;
+            }
+            match texels
+                .checked_add(u64::from(w) * u64::from(h))
+                .filter(|&total| total <= budget)
+            {
+                Some(total) => {
+                    texels = total;
+                    true
+                }
+                None => false,
+            }
         })
         .map(|p| (*p).clone())
         .collect()
@@ -511,6 +547,16 @@ fn first_frame(
     (w, h, pixels): (u32, u32, Vec<u8>),
     animation: Option<&AnimationMetadata>,
 ) -> (u32, u32, Vec<u8>) {
+    match strip_frame_size(w, h, animation) {
+        Some((fw, fh)) => {
+            let side = fw.max(fh);
+            (side, side, strip_frame(&pixels, w, 0, 0, fw, fh))
+        }
+        None => (w, h, pixels),
+    }
+}
+/// The frame `first_frame` cuts from a `w`x`h` strip, or `None` when it keeps the whole image.
+fn strip_frame_size(w: u32, h: u32, animation: Option<&AnimationMetadata>) -> Option<(u32, u32)> {
     let [fw, fh] = animation.map_or([w.min(h) as i32; 2], |meta| {
         meta.frame_size(w as i32, h as i32)
     });
@@ -525,10 +571,9 @@ fn first_frame(
                 && (fw, fh) != (w, h)
                 && crate::sprites::check_frames(fw.max(fh), 1).is_ok() =>
         {
-            let side = fw.max(fh);
-            (side, side, strip_frame(&pixels, w, 0, 0, fw, fh))
+            Some((fw, fh))
         }
-        _ => (w, h, pixels),
+        _ => None,
     }
 }
 /// `image` inside a one-texel border copied from its opposite edges, the
@@ -1372,7 +1417,7 @@ impl HudAtlas {
             let kept = budgeted(root, named.keys(), &overlays, &cem_textures, RANDOM_TEXELS);
             if kept.len() < named.len() {
                 log::warn!(
-                    "{} entity textures left out of the atlas: past its budget",
+                    "{} entity textures left out of the atlas: too big, or past its budget",
                     named.len() - kept.len()
                 );
             }
@@ -1518,7 +1563,8 @@ impl HudAtlas {
                     maps.iter().any(Option::is_some).then(|| Box::new(maps))
                 })
                 .flatten();
-            (gui || (gw <= 1024 && (gh <= 512 || name.starts_with("font/")))).then_some((
+            let font = name.starts_with("font/") && gw <= MAX_PACKED_WIDTH;
+            (gui || font || fits_packed(gw, gh)).then_some((
                 (name, w, h, pixels),
                 flags,
                 gui_size,
@@ -5488,6 +5534,57 @@ mod tests {
         let all = [&files[0], &overlay, &files[1]];
         let kept = budgeted(&source, all.into_iter(), &overlays, &HashSet::new(), 600);
         assert_eq!(kept, [files[0].clone(), files[1].clone()].into());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    /// An image the atlas refuses for its size, or one that would pass the budget, is left out
+    /// without using the budget up: the smaller ones after it still fit. A strip is charged its
+    /// first frame, as it is packed.
+    #[test]
+    fn refused_and_oversized_textures_leave_the_budget_to_the_rest() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-atlas-budget-skip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let source = ResourceSource::directory(dir.clone());
+        let px = [[1, 2, 3, 255]];
+        // Wider than the atlas takes: 2048x16 = 32768 texels, which no budget below holds.
+        write_strip(&dir.join("a_wide.png"), 2048, 16, &px, None);
+        // Fits the atlas, but alone passes a 600-texel budget.
+        write_strip(&dir.join("b_big.png"), 32, 32, &px, None);
+        write_strip(&dir.join("c_small.png"), 16, 16, &px, None);
+        write_strip(&dir.join("c_small_e.png"), 16, 16, &px, None);
+        let files: Vec<String> = ["a_wide.png", "b_big.png", "c_small.png", "c_small_e.png"]
+            .iter()
+            .map(|n| (*n).to_owned())
+            .collect();
+        let refs: Vec<&String> = files.iter().collect();
+        assert_eq!(
+            within_budget(&source, &refs, 600),
+            [files[2].clone(), files[3].clone()].into()
+        );
+        // With room for it, the big one is kept; the wide one never is.
+        assert_eq!(
+            within_budget(&source, &refs, 1 << 20),
+            files[1..].iter().cloned().collect()
+        );
+        // A 16x64 strip of four frames is packed as one 16x16 frame: 256 texels, not 1024.
+        let strip = "d_strip.png".to_owned();
+        write_strip(
+            &dir.join(&strip),
+            16,
+            64,
+            &[
+                [1, 0, 0, 255],
+                [2, 0, 0, 255],
+                [3, 0, 0, 255],
+                [4, 0, 0, 255],
+            ],
+            Some(r#"{"animation":{"frametime":2}}"#),
+        );
+        assert_eq!(
+            within_budget(&source, &[&strip], 300),
+            [strip.clone()].into()
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
     /// A budget that holds one image keeps the random variant that already drew and drops the
