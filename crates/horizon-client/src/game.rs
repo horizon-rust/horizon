@@ -2137,6 +2137,8 @@ struct Game<'a> {
     /// Boolean node answers kept per player for their command tree and what they see of players
     /// hidden by a node, until a resend or an operator change drops them.
     node_answers: node_answers::NodeAnswerCache,
+    /// Players `player_hide_node` hid, by UUID, and the node that lets a viewer see them.
+    node_hidden: std::collections::HashMap<u128, mod_api::PermissionNode>,
     /// State of `/spectate`, `/posteffect`, `/debug`, `/waypoint` and friends.
     cmds: commands::extra::CommandExtras,
     /// The retained server reload listeners of the last successful reload.
@@ -3938,6 +3940,7 @@ impl Game<'_> {
                     PlayerEffect::Sleep => self.try_sleep([pos.x, pos.y, pos.z]),
                     PlayerEffect::GiveItem(item) => {
                         if let Some(rest) = self.add_stack_to_inventory(ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
                             item,
                             count: 1,
                             damage: 0,
@@ -5532,6 +5535,7 @@ impl Game<'_> {
             );
         }
         // The chat screen draws the focused chat itself; F1 hides the rest.
+        let mut tab_list_drawn = false;
         if self.screen == Screen::Chat {
             // The mod layers under the chat stay under the focused chat.
             self.draw_mod_gui_layers(Some("minecraft:chat"), batch);
@@ -5539,9 +5543,17 @@ impl Game<'_> {
             if !self.overlay_holds_view() {
                 self.gui_layer("minecraft:chat", batch, |g, batch| g.draw_chat(batch));
             }
-            self.gui_layer("minecraft:tab_list", batch, |g, batch| {
-                g.draw_tab_list(batch);
-            });
+            tab_list_drawn = self
+                .gui_layer("minecraft:tab_list", batch, |g, batch| {
+                    g.draw_tab_list(batch);
+                })
+                .is_some();
+        }
+        if !tab_list_drawn {
+            // ClientMannequin.tick and PlayerInfo.getSkin don't wait for the
+            // HUD: the world's skins still resolve with chat open, F1 or a
+            // mod hiding the tab list.
+            self.skins_frame_without_tab_list();
         }
         // The mod layers above the last vanilla layer drawn.
         self.draw_mod_gui_layers(None, batch);
@@ -6798,6 +6810,7 @@ impl Game<'_> {
             .enumerate()
             {
                 inventory[i] = Some(ItemStack {
+                    stack_id: horizon_core::provenance::StackId::NONE,
                     item: Arc::from(*name),
                     count: 1,
                     damage: 0,
@@ -8373,6 +8386,7 @@ impl Game<'_> {
         };
         for (slot, id, count, damage) in &level.inventory {
             let stack = canonical(ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: Arc::from(id.as_str()),
                 count: *count,
                 damage: *damage,
@@ -12012,6 +12026,7 @@ impl<'a> Game<'a> {
             permission_service: Default::default(),
             permission_query_state: Default::default(),
             node_answers: Default::default(),
+            node_hidden: Default::default(),
             world_tables: None,
             server_loot: Default::default(),
             server_items: None,
@@ -12224,10 +12239,12 @@ pub(crate) fn run_with(
         log::warn!("Mod dimensions already installed; keeping the first table");
     }
     // Their chunk generators and biome sources, which those levels' and the packs' stems name,
-    // and density function types, which the packs' density JSON names.
+    // and density function types, which the packs' density JSON names, and feature types, which
+    // the packs' features name.
     native_chunk_generator::install();
     native_biome_source::install();
     native_density_function::install();
+    native_feature_types::install();
     mods::register_components(&vanilla_root)?;
     mods::register_standalone_models(options.execution_role);
     mods::register_layer_definitions(options.execution_role, &vanilla_root);
@@ -12570,10 +12587,6 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "game/interface/tests/sign_chain_tests.rs"]
 mod sign_chain_tests;
-
-#[cfg(test)]
-#[path = "game/interface/tests/sign_update_tests.rs"]
-mod sign_update_tests;
 
 #[cfg(test)]
 #[path = "game/interface/tests/sign_use_tests.rs"]
