@@ -256,7 +256,7 @@ pub fn delete_my_data() -> Result<String, String> {
 fn delete_my_data_in(
     home: &Path,
     endpoint: Option<String>,
-    delete: impl FnOnce(&str, &str) -> Result<(), String>,
+    delete: impl FnOnce(&str, &str, &str) -> Result<(), String>,
 ) -> Result<String, String> {
     let mut consent = Consent::load(home);
     outbox::clear(home).map_err(|e| e.to_string())?;
@@ -271,7 +271,7 @@ fn delete_my_data_in(
             );
         }
         Some(url) => {
-            delete(&url, &consent.install_id)
+            delete(&url, &consent.install_id, &consent.delete_secret)
                 .map_err(|e| format!("The server could not be reached ({e}). Try again later."))?;
             "The server deleted everything sent from here."
         }
@@ -592,14 +592,19 @@ mod tests {
         consent.answer(Choices::ALL);
         consent.save(&home).unwrap();
         let id = consent.install_id.clone();
-        let off = delete_my_data_in(&home, None, |_, _| panic!("the server isn't asked"));
+        let off = delete_my_data_in(&home, None, |_, _, _| panic!("the server isn't asked"));
         assert!(off.unwrap_err().contains("HORIZON_TELEMETRY_URL=off"));
         assert_eq!(Consent::load(&home).install_id, id);
+        let secret = consent.delete_secret.clone();
         let asked = std::cell::Cell::new(false);
-        let said = delete_my_data_in(&home, Some("https://example.org".into()), |_, from| {
-            asked.set(from == id);
-            Ok(())
-        })
+        let said = delete_my_data_in(
+            &home,
+            Some("https://example.org".into()),
+            |_, from, proof| {
+                asked.set(from == id && proof == secret && !proof.is_empty());
+                Ok(())
+            },
+        )
         .unwrap();
         assert!(asked.get() && said.contains("deleted everything"), "{said}");
         assert_ne!(Consent::load(&home).install_id, id);

@@ -7,6 +7,8 @@
 //!   ([`pack`]), not JSON; `slow_frames` (the frames of 250 ms or more by the step they spent
 //!   their time in) is JSON, empty for most sessions.
 //! - `reports`: crash and bug reports and benchmark uploads, their `data` zstd-compressed.
+//! - `install_secrets`: per install, the SHA-256 of its delete secret (from its batches),
+//!   so `DELETE` can require the secret itself; the secret never reaches the server.
 //! - `perf_daily`: the anonymous totals per day, version, OS, GPU vendor and render distance
 //!   that `/v1/aggregate` reads. Rebuilt from `perf` when a day changes (new sessions, a
 //!   deletion), and kept after the raw rows expire.
@@ -58,6 +60,9 @@ CREATE TABLE IF NOT EXISTS perf_daily (
     PRIMARY KEY (day, version, os, gpu_vendor, render_distance)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dirty (day INTEGER PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS install_secrets (
+    install BLOB PRIMARY KEY, hash BLOB NOT NULL
+) WITHOUT ROWID;
 ";
 
 fn kind_code(kind: Kind) -> i64 {
@@ -76,6 +81,32 @@ pub fn install_key(id: &str) -> Option<Vec<u8>> {
             .map(|i| u8::from_str_radix(&id[2 * i..2 * i + 2], 16).unwrap_or(0))
             .collect()
     })
+}
+
+/// A delete hash (`consent::delete_hash_hex`) as its 32 bytes; None when it isn't one.
+pub fn delete_hash_key(hash: &str) -> Option<Vec<u8>> {
+    horizon_telemetry::consent::is_delete_hash(hash).then(|| {
+        (0..32)
+            .map(|i| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap_or(0))
+            .collect()
+    })
+}
+
+/// Whether two digests are equal, without stopping at the first differing byte.
+fn digest_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// The outcome of [`Store::delete_install`].
+pub enum Deleted {
+    /// This many rows went (0: the install had none, so nothing changed).
+    Gone(usize),
+    /// No valid proof: nothing was deleted and the stored hash stays.
+    Refused,
 }
 
 /// A summary as 80 bytes: the count, four percentiles, then the 14 buckets, little-endian.
@@ -154,6 +185,14 @@ impl Store {
     pub fn insert(&mut self, batch: &Batch, day: u32) -> rusqlite::Result<()> {
         let install = install_key(&batch.install_id).unwrap_or_default();
         let tx = self.db.transaction()?;
+        // The first hash an install registers sticks: batches are unauthenticated by design,
+        // so a later batch could otherwise replace the owner's hash with its own.
+        if let Some(hash) = delete_hash_key(&batch.delete_hash) {
+            tx.execute(
+                "INSERT OR IGNORE INTO install_secrets (install, hash) VALUES (?1, ?2)",
+                params![install, hash],
+            )?;
+        }
         for item in &batch.items {
             match &item.payload {
                 Payload::Perf(p) => {
@@ -202,8 +241,36 @@ impl Store {
         tx.commit()
     }
 
-    /// Deletes everything an install sent; the days it touched get their totals rebuilt.
-    pub fn delete_install(&mut self, install: &[u8]) -> rusqlite::Result<usize> {
+    /// Deletes everything an install sent when `proof` (SHA-256 of the presented delete
+    /// secret) matches the hash its batches registered; the days it touched get their totals
+    /// rebuilt. An install with rows but no registered hash (sent before hashes existed, and
+    /// nothing since) is refused rather than wiped on the strength of its ID alone; its rows
+    /// still expire with the rest. An install with neither rows nor a hash deletes nothing.
+    pub fn delete_install(&mut self, install: &[u8], proof: &[u8]) -> rusqlite::Result<Deleted> {
+        let stored: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT hash FROM install_secrets WHERE install = ?1",
+                [install],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match &stored {
+            Some(expected) if !digest_eq(expected, proof) => return Ok(Deleted::Refused),
+            Some(_) => {}
+            None => {
+                let rows: i64 = self.db.query_row(
+                    "SELECT (SELECT count(*) FROM perf WHERE install = ?1)
+                          + (SELECT count(*) FROM reports WHERE install = ?1)",
+                    [install],
+                    |r| r.get(0),
+                )?;
+                if rows > 0 {
+                    return Ok(Deleted::Refused);
+                }
+                return Ok(Deleted::Gone(0));
+            }
+        }
         let tx = self.db.transaction()?;
         tx.execute(
             "INSERT OR IGNORE INTO dirty (day) SELECT DISTINCT day FROM perf WHERE install = ?1",
@@ -211,9 +278,10 @@ impl Store {
         )?;
         let mut deleted = tx.execute("DELETE FROM perf WHERE install = ?1", [install])?;
         deleted += tx.execute("DELETE FROM reports WHERE install = ?1", [install])?;
+        tx.execute("DELETE FROM install_secrets WHERE install = ?1", [install])?;
         tx.commit()?;
         self.rebuild_dirty()?;
-        Ok(deleted)
+        Ok(Deleted::Gone(deleted))
     }
 
     /// Removes raw rows received before `oldest_day`; the daily totals stay.
@@ -229,6 +297,12 @@ impl Store {
         self.db.execute(
             "DELETE FROM systems WHERE id NOT IN (SELECT system FROM perf)
              AND id NOT IN (SELECT system FROM reports WHERE system IS NOT NULL)",
+            [],
+        )?;
+        // A hash with no rows left protects nothing (its install can register fresh).
+        self.db.execute(
+            "DELETE FROM install_secrets WHERE install NOT IN (SELECT install FROM perf)
+             AND install NOT IN (SELECT install FROM reports)",
             [],
         )?;
         Ok(n)

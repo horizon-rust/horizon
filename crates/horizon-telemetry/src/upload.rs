@@ -83,7 +83,10 @@ pub fn flush(home: &Path, endpoint: &str) -> Flush {
             break;
         }
         let (paths, list): (Vec<PathBuf>, Vec<crate::Item>) = group.into_iter().unzip();
-        let body = batch::encode(&Batch::new(&consent.install_id, list));
+        let mut batch = Batch::new(&consent.install_id, list);
+        // Only the hash rides along: the server stores it and asks for the secret to delete.
+        batch.delete_hash = consent.delete_hash();
+        let body = batch::encode(&batch);
         let sent = agent
             .post(&url)
             .set("Content-Type", "application/json")
@@ -118,13 +121,19 @@ pub fn flush(home: &Path, endpoint: &str) -> Flush {
     }
 }
 
-/// Asks the server to delete everything sent under `install_id`.
-pub fn delete_remote(endpoint: &str, install_id: &str) -> Result<(), String> {
+/// Asks the server to delete everything sent under `install_id`, proving this machine owns
+/// it with `delete_secret` (the secret itself, never its hash: the server hashes it and
+/// compares against the hash its batches carried).
+pub fn delete_remote(endpoint: &str, install_id: &str, delete_secret: &str) -> Result<(), String> {
     if !crate::consent::is_install_id(install_id) {
         return Err("no install ID: nothing was sent".into());
     }
+    if !crate::consent::is_delete_secret(delete_secret) {
+        return Err("no delete secret: this install cannot prove the data is its".into());
+    }
     agent()
         .delete(&format!("{endpoint}/v1/installs/{install_id}"))
+        .set("Authorization", &format!("Bearer {delete_secret}"))
         .call()
         .map(|_| ())
         .map_err(|e| e.to_string())

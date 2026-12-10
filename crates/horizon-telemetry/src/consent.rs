@@ -69,6 +69,13 @@ pub struct Consent {
     /// so they can be deleted, and nothing else. Empty until then.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub install_id: String,
+    /// Random, made with the install ID and replaced whenever it is. It proves possession to
+    /// the server on `DELETE /v1/installs/<id>` and is kept only on this machine: the server
+    /// gets (and keeps) only its SHA-256 ([`delete_hash`]), from the batches this install
+    /// sends, so learning an install ID is no longer enough to delete what it sent. Empty
+    /// until the first yes (or a reset), and on answers saved before it existed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub delete_secret: String,
 }
 
 impl Consent {
@@ -101,23 +108,43 @@ impl Consent {
     }
 
     /// Records the player's answer now. The install ID is made at the first yes and kept when
-    /// they turn everything off, so "Delete my data" can still name it.
+    /// they turn everything off, so "Delete my data" can still name it; the delete secret is
+    /// made with it (an answer saved before the secret existed gains one here, to ride the
+    /// next batch) and likewise kept when everything is off.
     pub fn answer(&mut self, choices: Choices) {
         self.version = CONSENT_VERSION;
         self.answered = crate::now_secs();
         self.choices = choices;
-        if choices.any() && self.install_id.is_empty() {
-            self.install_id = new_install_id();
+        if choices.any() {
+            if self.install_id.is_empty() {
+                self.install_id = new_install_id();
+            }
+            if !is_delete_secret(&self.delete_secret) {
+                self.delete_secret = new_delete_secret();
+            }
         }
     }
 
-    /// A new install ID (after "Delete my data"): nothing sent later links to what came before.
+    /// A new install ID (after "Delete my data"): nothing sent later links to what came before,
+    /// and the new install gets a fresh delete secret (none with everything off).
     pub fn reset_install_id(&mut self) {
-        self.install_id = if self.choices.any() {
-            new_install_id()
+        if self.choices.any() {
+            self.install_id = new_install_id();
+            self.delete_secret = new_delete_secret();
+        } else {
+            self.install_id = String::new();
+            self.delete_secret = String::new();
+        }
+    }
+
+    /// The SHA-256 of [`Consent::delete_secret`] in hex, what batches carry so the server can
+    /// check a later deletion without ever holding the secret; empty while there is none.
+    pub fn delete_hash(&self) -> String {
+        if is_delete_secret(&self.delete_secret) {
+            delete_hash_hex(&self.delete_secret)
         } else {
             String::new()
-        };
+        }
     }
 }
 
@@ -129,6 +156,35 @@ pub fn new_install_id() -> String {
 /// Whether `id` looks like one of ours: 32 lowercase hex digits.
 pub fn is_install_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// 128 random bits in hex: the possession proof for deleting an install's data.
+pub fn new_delete_secret() -> String {
+    crate::random_hex(16)
+}
+
+/// Whether `secret` looks like one of ours: 32 lowercase hex digits, like an install ID.
+pub fn is_delete_secret(secret: &str) -> bool {
+    is_install_id(secret)
+}
+
+/// SHA-256 of `secret` as raw bytes: what the server compares a deletion's proof against.
+pub fn delete_digest(secret: &str) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(secret.as_bytes()).into()
+}
+
+/// [`delete_digest`] in lowercase hex: what a batch carries (`batch::Batch::delete_hash`).
+pub fn delete_hash_hex(secret: &str) -> String {
+    delete_digest(secret)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Whether `hash` looks like a [`delete_hash_hex`]: 64 lowercase hex digits.
+pub fn is_delete_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]
@@ -179,13 +235,32 @@ mod tests {
     fn no_id_is_made_for_a_no_and_a_reset_changes_it() {
         let mut consent = Consent::default();
         consent.answer(Choices::NONE);
-        assert!(consent.install_id.is_empty());
+        assert!(consent.install_id.is_empty() && consent.delete_secret.is_empty());
+        assert!(consent.delete_hash().is_empty());
         consent.answer(Choices::ALL);
         let first = consent.install_id.clone();
+        let secret = consent.delete_secret.clone();
+        assert!(is_delete_secret(&secret) && secret != first);
+        assert!(is_delete_hash(&consent.delete_hash()));
+        assert_ne!(consent.delete_hash(), secret, "only the hash ever leaves");
         consent.answer(Choices::NONE);
         assert_eq!(consent.install_id, first, "kept so the data can be deleted");
+        assert_eq!(consent.delete_secret, secret);
         consent.answer(Choices::ALL);
         consent.reset_install_id();
         assert!(is_install_id(&consent.install_id) && consent.install_id != first);
+        assert!(is_delete_secret(&consent.delete_secret) && consent.delete_secret != secret);
+    }
+
+    #[test]
+    fn an_answer_without_a_secret_gains_one() {
+        // Saved before the secret existed: the old ID stays, a secret is made for it.
+        let mut consent = Consent {
+            install_id: new_install_id(),
+            ..Consent::default()
+        };
+        consent.answer(Choices::ALL);
+        assert!(is_delete_secret(&consent.delete_secret));
+        assert!(is_delete_hash(&consent.delete_hash()));
     }
 }

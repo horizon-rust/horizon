@@ -12,7 +12,7 @@ It runs at **https://telemetry.playhorizon.dev** (`DEFAULT_ENDPOINT` in `crates/
 | | |
 |---|---|
 | `POST /v1/batch` | A zstd batch (`Content-Encoding: zstd`, at most 256 KiB, 1 MiB inflated, 64 items). Returns 204. Returns 400 for a bad batch, 413 for one too large, 415 if it is not zstd, 429 when over a limit. |
-| `DELETE /v1/installs/<id>` | Deletes everything that install sent. Its share of the daily totals is rebuilt at once. |
+| `DELETE /v1/installs/<id>` | Deletes everything that install sent, given its delete secret as `Authorization: Bearer <secret>` (the secret stays on the player's machine; its batches carry only its SHA-256, which is what the server stores and compares in constant time). 403 without a valid secret, or for rows sent before batches carried a hash; 400 for a bad ID. Its share of the daily totals is rebuilt at once. |
 | `GET /v1/aggregate?days=30` | The totals the website reads. Cached 10 minutes, with `Access-Control-Allow-Origin` set to the website. 429 over the address's read limit; 503 when building an uncached window would pass the hour's build budget; 400 for a `days` outside `HORIZON_TELEMETRY_AGGREGATE_DAYS` when that is set. |
 | `GET /v1/benchmarks/summary` | Players' benchmark uploads grouped by GPU, CPU, render distance and game, for the website's Benchmarks page (below). Cached 10 minutes, same `Access-Control-Allow-Origin`. |
 | `GET /v1/export/benchmarks?after=<id>&limit=100` | Owner-only: the raw benchmark reports, oldest first, `{"reports": [{"id", "day", "version", "report"}], "next": <id>\|null}` (pass `next` as `after`). No install ID. Needs `Authorization: Bearer <TELEMETRY_EXPORT_TOKEN>`: 401 without it, 404 while the server has no token, gzip if the client accepts it, never cached. |
@@ -57,6 +57,7 @@ Frame rates are whole numbers, milliseconds have one decimal under 10, megabytes
 - `systems`: each distinct machine description once. Sessions point at it.
 - `perf`: one row per session, in columns, its frame and tick summaries as 80-byte blobs.
 - `reports`: crash and bug reports and benchmarks, their data compressed with zstd.
+- `install_secrets`: per install, the SHA-256 of its delete secret (never the secret), from the `delete_hash` its batches carry; the first hash registered sticks. Rows with no registered hash (sent before batches carried one) cannot be deleted remotely and expire as usual.
 - `perf_daily`: the totals per day, rebuilt from `perf` when a day changes (new sessions, a deletion).
 
 Measured: **about 190 bytes per play session** on disk, indexes included (`tests/server.rs`, 10 000 sessions). 1 000 players playing twice a day for 180 days is about 70 MB.

@@ -20,6 +20,11 @@ fn install(n: u32) -> String {
     format!("{n:032x}")
 }
 
+/// The delete secret `Server::post` registers (as its hash) for an install.
+fn delete_secret_for(id: &str) -> String {
+    format!("test-delete-secret-{id}")
+}
+
 fn perf(gpu: &str, distance: u8) -> Item {
     let mut t = Timings::new();
     (0..30_000).for_each(|i| t.record(8.0 + (i % 50) as f32 / 10.0));
@@ -79,7 +84,9 @@ impl Server {
     }
 
     async fn post(&self, id: &str, items: Vec<Item>) -> StatusCode {
-        let body = batch::encode(&Batch::new(id, items));
+        let mut batch = Batch::new(id, items);
+        batch.delete_hash = horizon_telemetry::consent::delete_hash_hex(&delete_secret_for(id));
+        let body = batch::encode(&batch);
         self.post_raw(body, Some("zstd")).await
     }
 
@@ -373,9 +380,27 @@ async fn deleting_an_install_removes_its_rows_and_its_share_of_the_totals() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(s.aggregate().await["groups"][0]["sessions"], 2);
+    // Knowing the ID is not enough: no proof and a wrong proof are both refused, rows intact.
+    for proof in [None, Some("wrong-secret")] {
+        let mut req = Request::delete(format!("/v1/installs/{}", install(1)));
+        if let Some(proof) = proof {
+            req = req.header("authorization", format!("Bearer {proof}"));
+        }
+        let (code, _) = s.send(req.body(Body::empty()).unwrap()).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "proof {proof:?}");
+        assert_eq!(
+            s.app.newest_day(&store::install_key(&install(1)).unwrap()),
+            Some(DAY),
+            "a refused deletion deletes nothing"
+        );
+    }
     let (code, _) = s
         .send(
             Request::delete(format!("/v1/installs/{}", install(1)))
+                .header(
+                    "authorization",
+                    format!("Bearer {}", delete_secret_for(&install(1))),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -397,6 +422,28 @@ async fn deleting_an_install_removes_its_rows_and_its_share_of_the_totals() {
         )
         .await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
+}
+
+/// Rows sent before batches carried a delete hash have nothing to prove ownership with, so
+/// they cannot be wiped by ID alone either (they still expire with the rest).
+#[tokio::test]
+async fn an_install_without_a_registered_hash_cannot_be_deleted_by_id_alone() {
+    let s = server(generous());
+    let body = batch::encode(&Batch::new(&install(9), vec![perf("Apple M4 Pro", 12)]));
+    assert_eq!(s.post_raw(body, Some("zstd")).await, StatusCode::NO_CONTENT);
+    let (code, _) = s
+        .send(
+            Request::delete(format!("/v1/installs/{}", install(9)))
+                .header("authorization", "Bearer whatever")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    assert_eq!(
+        s.app.newest_day(&store::install_key(&install(9)).unwrap()),
+        Some(DAY)
+    );
 }
 
 #[tokio::test]
@@ -503,10 +550,12 @@ async fn the_launchers_uploader_reaches_it_end_to_end() {
     assert_eq!(s.aggregate().await["groups"][0]["sessions"], 3);
 
     let id = consent.install_id.clone();
-    let deleted =
-        tokio::task::spawn_blocking(move || horizon_telemetry::upload::delete_remote(&url, &id))
-            .await
-            .unwrap();
+    let secret = consent.delete_secret.clone();
+    let deleted = tokio::task::spawn_blocking(move || {
+        horizon_telemetry::upload::delete_remote(&url, &id, &secret)
+    })
+    .await
+    .unwrap();
     assert_eq!(deleted, Ok(()));
     assert_eq!(
         s.app
@@ -557,6 +606,10 @@ async fn deleting_an_unknown_install_keeps_the_cached_totals() {
     // A real deletion drops it.
     s.send(
         Request::delete(format!("/v1/installs/{}", install(1)))
+            .header(
+                "authorization",
+                format!("Bearer {}", delete_secret_for(&install(1))),
+            )
             .body(Body::empty())
             .unwrap(),
     )

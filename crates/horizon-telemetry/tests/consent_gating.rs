@@ -227,8 +227,17 @@ fn the_preview_is_what_would_be_sent_and_deletion_names_the_install() {
     assert_eq!(preview["items"].as_array().unwrap().len(), 1);
     assert_eq!(preview["items"][0]["data"]["text"], "The sky is green");
     assert!(seen.lock().unwrap().is_empty(), "previewing sends nothing");
-    upload::delete_remote(&url, &consent.install_id).unwrap();
-    assert!(upload::delete_remote(&url, "").is_err());
+    assert!(
+        !preview.to_string().contains(&consent.delete_secret),
+        "the preview never shows the delete secret"
+    );
+    upload::delete_remote(&url, &consent.install_id, &consent.delete_secret).unwrap();
+    assert!(upload::delete_remote(&url, "", &consent.delete_secret).is_err());
+    assert!(upload::delete_remote(&url, &consent.install_id, "").is_err());
+    assert!(
+        seen.lock().unwrap().len() == 1,
+        "only the proved deletion left"
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(
