@@ -23,6 +23,7 @@ mod skin_outer_layer_tests;
 mod sound_tests;
 mod terrain_send_bench;
 mod terrain_view_tests;
+mod timer_stall_tests;
 use super::*;
 use crate::fast_hash::FxHashSet;
 use crate::lan::{Body, Holding, Joined, PlayerSender, flush_all};
