@@ -1590,10 +1590,12 @@ impl Title {
         // `LevelStorageSource.validateAndCreateAccess`: a world folder holding
         // a symbolic link is refused before an access is made over it, and
         // `WorldOpenFlows.createWorldAccess` puts the symlink warning where
-        // the world would have gone.
-        if world_management::symlinks(&self.saves, &world.folder)
-            .is_ok_and(|links| !links.is_empty())
-        {
+        // the world would have gone. A folder whose links cannot be checked
+        // is refused too: no access is made over a folder of unknown links.
+        if !matches!(
+            world_management::symlinks(&self.saves, &world.folder),
+            Ok(links) if links.is_empty()
+        ) {
             self.set_mode(Mode::Error {
                 message: lang::get_or(
                     "symlink_warning.message.world",
