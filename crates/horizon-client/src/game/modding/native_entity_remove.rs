@@ -242,11 +242,13 @@ impl Game<'_> {
                     self.native_entity_left(id);
                 }
                 // `/kill` has nothing to do for a general row; a discard takes
-                // it out of its list (riders were dismounted at the discard).
+                // it out of its list (riders were dismounted at the discard) and drops its
+                // UUID and saved compound so a later row with that UUID starts clean.
                 Target::General(id) => {
                     let rows = &self.resident_entities.general.rows;
                     if let Some(i) = rows.iter().position(|row| row.id == id) {
                         self.discard_entity(super::entity::EntityHandle::General(i));
+                        self.forget_entity(id);
                     }
                 }
                 Target::Player | Target::Guest(_) | Target::Mob(_) => {}
