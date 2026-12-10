@@ -201,6 +201,22 @@ impl NativeShaders {
     }
 }
 
+/// `[[materials]] blocks` lines (`Manifest::material_blocks`) as properties, every line kept:
+/// entries may share an id, and `Properties::parse` keeps one line per key.
+fn listed_properties(listed: &str) -> horizon_shaders::Properties {
+    let entries = (listed.lines().zip(1..))
+        .filter_map(|(text, line)| {
+            let (key, value) = text.split_once('=')?;
+            let (key, value) = (key.to_owned(), value.to_owned());
+            Some(horizon_shaders::Entry { key, value, line })
+        })
+        .collect();
+    horizon_shaders::Properties {
+        entries,
+        notes: Vec::new(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScanAction {
     /// Fingerprint unchanged since the last scan: keep polling any in-flight build.
@@ -473,10 +489,8 @@ impl Game<'_> {
                 // `blocks` lists: the sprites their models draw with, where no pattern named them.
                 let listed = pack.manifest.material_blocks();
                 if !listed.is_empty() {
-                    let macros = horizon_shaders::Macros::standard();
-                    let properties = horizon_shaders::Properties::parse(&listed, &macros);
                     // The first entry that matches, a tag's members where the tag stands.
-                    let ids = horizon_shaders::BlockIds::parse(&properties)
+                    let ids = horizon_shaders::BlockIds::parse(&listed_properties(&listed))
                         .with_block_tags(&block_tags)
                         .first_match();
                     let table = super::shader_packs::block_id_table_from(
@@ -891,6 +905,59 @@ mod tests {
             assert!(err.contains(why), "{api} {extra}: {err}");
         }
         std::fs::remove_dir_all(pack).unwrap();
+    }
+
+    /// `[[materials]]` entries keep their file order when two share an id: `#logs` (3) before
+    /// `oak_log:axis=y` (4) gives an `axis=y` oak log 3, though a later `stone` is 3 again.
+    #[test]
+    fn materials_sharing_an_id_keep_their_order() {
+        use std::collections::{HashMap, HashSet};
+        let m = manifest(
+            "[material]\nfile = \"m.wgsl\"\n\
+             [[materials]]\nid = 3\nblocks = [\"#logs\"]\n\
+             [[materials]]\nid = 4\nblocks = [\"oak_log:axis=y\"]\n\
+             [[materials]]\nid = 3\nblocks = [\"stone\"]\n",
+        );
+        let tags = HashMap::from([(
+            "minecraft:logs".to_owned(),
+            HashSet::from(["minecraft:oak_log".to_owned()]),
+        )]);
+        let ids = horizon_shaders::BlockIds::parse(&super::listed_properties(&m.material_blocks()))
+            .with_block_tags(&tags)
+            .first_match();
+        let axis_y = |k: &str| (k == "axis").then_some("y");
+        assert_eq!(ids.id("minecraft:oak_log", axis_y), Some(3));
+        assert_eq!(ids.id("minecraft:stone", |_| None), Some(3));
+    }
+
+    /// New block tags build again a pack whose `[[materials]] blocks` name one, as an edit to
+    /// its files would (the next scan finds another stamp); any other pack is left alone.
+    #[test]
+    fn new_block_tags_rebuild_only_a_pack_that_names_one() {
+        use super::NativeShaders;
+        let root = std::env::temp_dir().join(format!("horizon-retag-{}", std::process::id()));
+        for (blocks, rebuilt) in [("\"#logs\"", true), ("\"oak_log\"", false)] {
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join(horizon_shader_api::MANIFEST),
+                format!(
+                    "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+                     [[post]]\nfile = \"post.wgsl\"\n[material]\nfile = \"m.wgsl\"\n\
+                     [[materials]]\nid = 3\nblocks = [{blocks}]\n"
+                ),
+            )
+            .unwrap();
+            let mut state = NativeShaders {
+                resolved: root.clone(),
+                stamp: Some(5),
+                looked: Some(std::time::Instant::now()),
+                ..NativeShaders::default()
+            };
+            state.retag();
+            assert_eq!(state.stamp != Some(5), rebuilt, "{blocks}");
+            assert_eq!(state.looked.is_none(), rebuilt, "{blocks}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
