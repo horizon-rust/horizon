@@ -3839,7 +3839,7 @@ pub fn check_updates() -> Result<Updates, String> {
 }
 
 mod update_selection;
-pub use update_selection::{InstallCause, select_after_update, selection_after_install};
+pub use update_selection::{select_after_update, selection_after_install, InstallCause};
 
 /// Installs `tag` (or with "latest" the newest release, pre-releases left out). A manual install
 /// uses it for the instance Play starts. Updates maintain the old launcher's compatibility fields.
@@ -4446,7 +4446,7 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 #[cfg(windows)]
 pub(crate) fn process_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE,
     };
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -5121,7 +5121,7 @@ mod tests {
     /// by the keys given (the current release keys).
     #[test]
     fn a_snapshot_by_name_needs_its_own_signature_by_a_current_key() {
-        use horizon_release_sign::{SigningKey, sha256_hex, sums_file};
+        use horizon_release_sign::{sha256_hex, sums_file, SigningKey};
         const SNAPSHOT: &str = "snapshot-2026-11-13-bbbbbbb";
         let (key, other) = (
             SigningKey::generate().unwrap().0,
@@ -5223,27 +5223,25 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let Some(root) = std::env::var_os("REMOVE_TEST_ROOT") else {
             let root = tempfile::tempdir().unwrap();
-            assert!(
-                Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--include-ignored",
-                        "--exact",
-                        "backend::tests::failed_removal_is_incomplete_and_can_be_retried"
-                    ])
-                    .env("REMOVE_TEST_ROOT", root.path())
-                    .env("HORIZON_LAUNCHER_HOME", root.path())
-                    .env("HORIZON_HOME", root.path().join("home"))
-                    .env("XDG_DATA_HOME", root.path().join("xdg-data"))
-                    .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
-                    .env("HORIZON_LAUNCHER_TRASH", root.path().join("trash"))
-                    .env("HORIZON_LAUNCHER_CLIPBOARD", root.path().join("clipboard"))
-                    .env("HORIZON_LAUNCHER_DESKTOP", root.path().join("desktop"))
-                    .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-                    .env("HORIZON_NO_AUDIO", "1")
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::failed_removal_is_incomplete_and_can_be_retried"
+                ])
+                .env("REMOVE_TEST_ROOT", root.path())
+                .env("HORIZON_LAUNCHER_HOME", root.path())
+                .env("HORIZON_HOME", root.path().join("home"))
+                .env("XDG_DATA_HOME", root.path().join("xdg-data"))
+                .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
+                .env("HORIZON_LAUNCHER_TRASH", root.path().join("trash"))
+                .env("HORIZON_LAUNCHER_CLIPBOARD", root.path().join("clipboard"))
+                .env("HORIZON_LAUNCHER_DESKTOP", root.path().join("desktop"))
+                .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+                .env("HORIZON_NO_AUDIO", "1")
+                .status()
+                .unwrap()
+                .success());
             return;
         };
         let versions = PathBuf::from(root).join("versions");
@@ -5283,27 +5281,25 @@ mod tests {
     fn a_version_whose_client_predates_runtime_leases_is_removed() {
         let Some(root) = std::env::var_os("LEGACY_REMOVE_TEST_ROOT") else {
             let root = tempfile::tempdir().unwrap();
-            assert!(
-                Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--include-ignored",
-                        "--exact",
-                        "backend::tests::a_version_whose_client_predates_runtime_leases_is_removed"
-                    ])
-                    .env("LEGACY_REMOVE_TEST_ROOT", root.path())
-                    .env("HORIZON_LAUNCHER_HOME", root.path())
-                    .env("HORIZON_HOME", root.path().join("home"))
-                    .env("XDG_DATA_HOME", root.path().join("xdg-data"))
-                    .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
-                    .env("HORIZON_LAUNCHER_TRASH", root.path().join("trash"))
-                    .env("HORIZON_LAUNCHER_CLIPBOARD", root.path().join("clipboard"))
-                    .env("HORIZON_LAUNCHER_DESKTOP", root.path().join("desktop"))
-                    .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-                    .env("HORIZON_NO_AUDIO", "1")
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::a_version_whose_client_predates_runtime_leases_is_removed"
+                ])
+                .env("LEGACY_REMOVE_TEST_ROOT", root.path())
+                .env("HORIZON_LAUNCHER_HOME", root.path())
+                .env("HORIZON_HOME", root.path().join("home"))
+                .env("XDG_DATA_HOME", root.path().join("xdg-data"))
+                .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
+                .env("HORIZON_LAUNCHER_TRASH", root.path().join("trash"))
+                .env("HORIZON_LAUNCHER_CLIPBOARD", root.path().join("clipboard"))
+                .env("HORIZON_LAUNCHER_DESKTOP", root.path().join("desktop"))
+                .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+                .env("HORIZON_NO_AUDIO", "1")
+                .status()
+                .unwrap()
+                .success());
             return;
         };
         let root = PathBuf::from(root);
@@ -5398,27 +5394,25 @@ mod tests {
     fn a_version_a_native_build_takes_its_resources_from_is_kept() {
         let Some(root) = std::env::var_os("DEPENDENT_BASE_TEST_ROOT") else {
             let root = tempfile::tempdir().unwrap();
-            assert!(
-                Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--include-ignored",
-                        "--exact",
-                        "backend::tests::a_version_a_native_build_takes_its_resources_from_is_kept"
-                    ])
-                    .env("DEPENDENT_BASE_TEST_ROOT", root.path())
-                    .env("HORIZON_LAUNCHER_HOME", root.path())
-                    .env("HORIZON_HOME", root.path().join("home"))
-                    .env("XDG_DATA_HOME", root.path().join("xdg-data"))
-                    .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
-                    .env("HORIZON_LAUNCHER_TRASH", root.path().join("trash"))
-                    .env("HORIZON_LAUNCHER_CLIPBOARD", root.path().join("clipboard"))
-                    .env("HORIZON_LAUNCHER_DESKTOP", root.path().join("desktop"))
-                    .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-                    .env("HORIZON_NO_AUDIO", "1")
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::a_version_a_native_build_takes_its_resources_from_is_kept"
+                ])
+                .env("DEPENDENT_BASE_TEST_ROOT", root.path())
+                .env("HORIZON_LAUNCHER_HOME", root.path())
+                .env("HORIZON_HOME", root.path().join("home"))
+                .env("XDG_DATA_HOME", root.path().join("xdg-data"))
+                .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
+                .env("HORIZON_LAUNCHER_TRASH", root.path().join("trash"))
+                .env("HORIZON_LAUNCHER_CLIPBOARD", root.path().join("clipboard"))
+                .env("HORIZON_LAUNCHER_DESKTOP", root.path().join("desktop"))
+                .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+                .env("HORIZON_NO_AUDIO", "1")
+                .status()
+                .unwrap()
+                .success());
             return;
         };
         let root = PathBuf::from(root);
@@ -5919,11 +5913,9 @@ pub fn {f}("
 
         // An x64 launcher, on any Windows, never looks at the ARM64 build.
         let x64_only = game_releases_with(&listed(&list), Some(x64), None);
-        assert!(
-            x64_only[..2]
-                .iter()
-                .all(|r| r.asset.as_ref().unwrap().0.ends_with(x64))
-        );
+        assert!(x64_only[..2]
+            .iter()
+            .all(|r| r.asset.as_ref().unwrap().0.ends_with(x64)));
     }
 
     #[test]
@@ -6041,14 +6033,12 @@ pub fn {f}("
         assert_eq!(installed(&arm_choice[2], Some(arm), Some(x64)), None);
 
         let x64_choice = game_releases_with(&listed(&list), Some(x64), None);
-        assert!(
-            x64_choice.iter().take(2).all(|release| release
-                .asset
-                .as_ref()
-                .unwrap()
-                .0
-                .ends_with(x64))
-        );
+        assert!(x64_choice.iter().take(2).all(|release| release
+            .asset
+            .as_ref()
+            .unwrap()
+            .0
+            .ends_with(x64)));
         assert_eq!(
             installed(&arm_choice[0], Some(x64), None),
             Some(x64),
@@ -7541,11 +7531,9 @@ pub fn {f}("
             (picked.selected.as_deref(), picked.following.as_deref()),
             (Some(n18), None)
         );
-        assert!(
-            serde_json::to_string(&picked)
-                .unwrap()
-                .contains(r#""following":null"#)
-        );
+        assert!(serde_json::to_string(&picked)
+            .unwrap()
+            .contains(r#""following":null"#));
     }
 
     #[test]
@@ -7773,10 +7761,9 @@ pub fn {f}("
             "HORIZON_LAUNCHER_UPDATE_TARGET",
             "HORIZON_LAUNCHER_UPDATE_SHA256",
         ] {
-            assert!(
-                cmd.get_envs()
-                    .any(|(key, value)| key == name && value.is_none())
-            );
+            assert!(cmd
+                .get_envs()
+                .any(|(key, value)| key == name && value.is_none()));
         }
     }
 
@@ -8052,21 +8039,15 @@ pub fn {f}("
             Some("v2026.10.13".into())
         );
         assert!(is_prepared("v2026.10.13.1"));
-        assert!(
-            resources_at(&versions.join("v2026.10.13.1"))
-                .join("worldgen/biomes.json")
-                .exists()
-        );
-        assert!(
-            !resources_at(&versions.join("v2026.10.13.1"))
-                .join(data_file)
-                .exists()
-        );
-        assert!(
-            resources_at(&versions.join("v2026.10.13"))
-                .join(data_file)
-                .exists()
-        );
+        assert!(resources_at(&versions.join("v2026.10.13.1"))
+            .join("worldgen/biomes.json")
+            .exists());
+        assert!(!resources_at(&versions.join("v2026.10.13.1"))
+            .join(data_file)
+            .exists());
+        assert!(resources_at(&versions.join("v2026.10.13"))
+            .join(data_file)
+            .exists());
         let left: Vec<_> = fs::read_dir(versions.join("v2026.10.13.1/.local/horizon-client"))
             .unwrap()
             .flatten()
@@ -8380,11 +8361,9 @@ pub fn {f}("
             &log,
         );
         // Written before them, it would answer "missing" for what was just added.
-        assert!(
-            !resources_at(&versions.join("v0.2.1"))
-                .join(data_file)
-                .exists()
-        );
+        assert!(!resources_at(&versions.join("v0.2.1"))
+            .join(data_file)
+            .exists());
         assert_eq!(
             *lines.borrow(),
             [
@@ -8412,11 +8391,9 @@ pub fn {f}("
         complete_assets_in(&versions, "v0.2.2", || vec![empty.clone()], &log);
         complete_assets_in(&versions, "v0.2.2", || vec![empty.clone()], &log);
         // Nothing was added: its data file is still good.
-        assert!(
-            resources_at(&versions.join("v0.2.2"))
-                .join(data_file)
-                .exists()
-        );
+        assert!(resources_at(&versions.join("v0.2.2"))
+            .join(data_file)
+            .exists());
         let what = lines
             .borrow()
             .iter()
@@ -8432,11 +8409,9 @@ pub fn {f}("
                 "v0.2.2: The sounds",
             ]
         );
-        assert!(
-            resources_at(&versions.join("v0.2.2"))
-                .join(RESOURCES_MANIFEST)
-                .exists()
-        );
+        assert!(resources_at(&versions.join("v0.2.2"))
+            .join(RESOURCES_MANIFEST)
+            .exists());
         assert_eq!(
             asset("v0.2.2", &format!("{background}/panorama_0.png")).as_deref(),
             Some(&placeholder[..])
@@ -8835,24 +8810,22 @@ pub fn {f}("
     fn pruning_rechecks_candidates_after_an_instance_pins_one() {
         let Some(root) = std::env::var_os("PRUNE_INSTANCE_TEST_ROOT") else {
             let root = tempfile::tempdir().unwrap();
-            assert!(
-                Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--include-ignored",
-                        "--exact",
-                        "backend::tests::pruning_rechecks_candidates_after_an_instance_pins_one"
-                    ])
-                    .env("PRUNE_INSTANCE_TEST_ROOT", root.path())
-                    .env("HORIZON_LAUNCHER_HOME", root.path())
-                    .env("HORIZON_HOME", root.path().join("game"))
-                    .env(
-                        "HORIZON_LAUNCHER_LOCATION_FILE",
-                        root.path().join("location.json")
-                    )
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::pruning_rechecks_candidates_after_an_instance_pins_one"
+                ])
+                .env("PRUNE_INSTANCE_TEST_ROOT", root.path())
+                .env("HORIZON_LAUNCHER_HOME", root.path())
+                .env("HORIZON_HOME", root.path().join("game"))
+                .env(
+                    "HORIZON_LAUNCHER_LOCATION_FILE",
+                    root.path().join("location.json")
+                )
+                .status()
+                .unwrap()
+                .success());
             return;
         };
         let latest = "nightly-2026-11-22-aaaaaaa";
