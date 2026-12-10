@@ -844,6 +844,48 @@ fn native_nbt_full_chunk_gets_the_strict_export_checks() {
 }
 
 #[test]
+fn native_to_anvil_refuses_blocks_in_padding_sections() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let context = BackendContext {
+        shape: save::LevelShape::NETHER,
+        ..tables()
+    };
+    let backend = NativeBackend::open(
+        Arc::new(RealVfs::new(SyncMode::Fsync)),
+        &root.join(STORE_DIR),
+        context.shape,
+        Arc::default(),
+    )
+    .unwrap();
+    let mut chunk = horizon_client_lib::chunk::Chunk::with_layout(
+        TARGET.0,
+        TARGET.1,
+        context.shape.column(),
+    );
+    chunk.set(0, -16, 0, 1);
+    backend
+        .write(
+            "region",
+            &[(TARGET, BackendRecord::Chunk(&chunk, context, None))],
+        )
+        .unwrap();
+    drop(backend);
+
+    let error =
+        convert_dimension(root, Format::Anvil, &context, Options::default(), |_| {}).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("section Y -1: block state outside the dimension height"),
+        "{error}"
+    );
+    assert!(root.join(STORE_DIR).is_dir());
+    assert!(!root.join("region").exists());
+    assert!(!root.join("chunks.horizon.backup").exists());
+}
+
+#[test]
 fn obsolete_full_chunk_carving_mask_does_not_block_conversion() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
