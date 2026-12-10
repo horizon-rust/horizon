@@ -37,14 +37,21 @@ pub trait VFile: Send + Sync {
     /// Write all of `buf` at `offset`, growing the file as needed.
     fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()>;
     /// Count a write by purpose. For a coalesced sector payload write, `padding`
-    /// counts the zeros between records. Other writes pass zero.
+    /// counts the zeros between records. Other writes pass zero. Padding longer
+    /// than `buf` is `InvalidInput`, and nothing is written.
     fn write_classified(
         &self,
         buf: &[u8],
         offset: u64,
         _class: WriteClass,
-        _padding: usize,
+        padding: usize,
     ) -> io::Result<()> {
+        if padding > buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "padding longer than the write",
+            ));
+        }
         self.write_at(buf, offset)
     }
     fn len(&self) -> io::Result<u64>;
