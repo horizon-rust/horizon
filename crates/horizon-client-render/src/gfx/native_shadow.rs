@@ -986,7 +986,8 @@ mod tests {
             ticks: 100,
         };
         let view = [[1.0, 0.0, 0.0, 0.0]; 4];
-        let key = |scene: ShadowScene, view| ShadowKey::of(Some(scene), true, view, false, [0, 5, 2]);
+        let key =
+            |scene: ShadowScene, view| ShadowKey::of(Some(scene), true, view, false, [0, 5, 2]);
         let drawn = key(scene, view);
         assert!(ShadowKey::kept(drawn, key(scene, view)));
         // Off, or a pack's own vertex or displacement code: drawn every frame, nothing kept.
@@ -997,17 +998,38 @@ mod tests {
         assert!(!ShadowKey::kept(None, key(scene, view)));
         // Any change draws it again.
         let changed = [
-            ShadowScene { revision: (2, 2), ..scene },
-            ShadowScene { meshes: (4, 4), ..scene },
-            ShadowScene { camera: [8.5f64, 70.0, 0.5].map(f64::to_bits), ..scene },
-            ShadowScene { ticks: 101, ..scene },
+            ShadowScene {
+                revision: (2, 2),
+                ..scene
+            },
+            ShadowScene {
+                meshes: (4, 4),
+                ..scene
+            },
+            ShadowScene {
+                camera: [8.5f64, 70.0, 0.5].map(f64::to_bits),
+                ..scene
+            },
+            ShadowScene {
+                ticks: 101,
+                ..scene
+            },
         ];
         for other in changed {
             assert!(!ShadowKey::kept(drawn, key(other, view)));
         }
-        assert!(!ShadowKey::kept(drawn, key(scene, [[0.5, 0.0, 0.0, 0.0]; 4])));
-        assert!(!ShadowKey::kept(drawn, ShadowKey::of(Some(scene), true, view, true, [0, 5, 2])));
-        assert!(!ShadowKey::kept(drawn, ShadowKey::of(Some(scene), true, view, false, [0, 6, 2])));
+        assert!(!ShadowKey::kept(
+            drawn,
+            key(scene, [[0.5, 0.0, 0.0, 0.0]; 4])
+        ));
+        assert!(!ShadowKey::kept(
+            drawn,
+            ShadowKey::of(Some(scene), true, view, true, [0, 5, 2])
+        ));
+        assert!(!ShadowKey::kept(
+            drawn,
+            ShadowKey::of(Some(scene), true, view, false, [0, 6, 2])
+        ));
     }
 
     #[test]
