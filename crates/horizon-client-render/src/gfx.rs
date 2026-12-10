@@ -10497,6 +10497,15 @@ impl Renderer {
             frame.see_through,
             oit_on,
         );
+        // A Horizon pack's entity stage draws the additive glows too, in the same pass, where
+        // the stage has its targets.
+        if (self.external.as_deref())
+            .filter(|_| !frame.title)
+            .and_then(|n| n.entity_layers())
+            .is_some()
+        {
+            self.entity_batch.stage_glows();
+        }
         let pack_polygon_text = self
             .core_text
             .as_ref()
@@ -12725,6 +12734,16 @@ impl Renderer {
             }
             if additive_quads > 0 && !oit_on {
                 pass.stage(self.own_timing.as_mut(), "additive entities");
+                // The entity stage's glows (`EntityBatch::stage_glows`), the rays among them.
+                let glows = entity_stage.filter(|_| self.entity_batch.glows_staged);
+                if let Some(stage) = glows {
+                    pass.set_bind_group(horizon_shader_api::stages::GROUP, stage.frame, &[]);
+                    if stage.materials
+                        && let Some(quads) = self.entity_quads.group()
+                    {
+                        pass.set_bind_group(native_entity::QUADS_GROUP, quads, &[]);
+                    }
+                }
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
                 let mut first = 0;
@@ -12733,16 +12752,20 @@ impl Renderer {
                         == (b[0].layer & 0xffff == DRAGON_RAYS_OVERLAY)
                 }) {
                     let rays = run[0][0].layer & 0xffff == DRAGON_RAYS_OVERLAY;
-                    pass.set_pipeline(if rays {
-                        &self.dragon_rays_pipeline
-                    } else {
-                        &self.additive_pipeline
+                    pass.set_pipeline(match (rays, glows) {
+                        (true, Some(stage)) => stage.rays,
+                        (true, None) => &self.dragon_rays_pipeline,
+                        (false, Some(stage)) => stage.glows,
+                        (false, None) => &self.additive_pipeline,
                     });
                     let end = first + run.len() as u32;
                     pass.draw_indexed(first * 6..end * 6, (world_quads * 4) as i32, 0..1);
                     first = end;
                 }
                 pass.set_bind_group(0, &self.group, &[]);
+                if glows.is_some() {
+                    pack_frame(&mut pass);
+                }
             }
             if outline_edges > 0 && !frame.outline_after_terrain && !pack_draws_outline {
                 pass.stage(self.own_timing.as_mut(), "block outline");
@@ -13045,7 +13068,16 @@ impl Renderer {
             // or water behind them.
             if translucent_particle_quads > 0 && !oit_on {
                 pass.stage(self.own_timing.as_mut(), "translucent particles");
-                pass.set_pipeline(&self.entity_pipeline);
+                // The entity stage draws them too, blended as Horizon's own pipeline for them,
+                // writing the colour alone.
+                let translucent_stage = entity_stage.map(external::EntityLayers::colour_only);
+                external::set_entity_pipeline(
+                    &mut pass,
+                    translucent_stage,
+                    &self.entity_pipeline,
+                    false,
+                    self.entity_quads.group(),
+                );
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
@@ -13055,6 +13087,9 @@ impl Renderer {
                     0..1,
                 );
                 pass.set_bind_group(0, &self.group, &[]);
+                if translucent_stage.is_some() {
+                    pack_frame(&mut pass);
+                }
             }
             // Native world text is an ordinary depth-tested overlay, after
             // particles (also after the OIT composite) and before the hand.

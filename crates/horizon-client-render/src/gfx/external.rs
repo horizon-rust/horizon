@@ -409,6 +409,10 @@ pub struct EntityLayers<'a> {
     pub retained: &'a wgpu::RenderPipeline,
     /// `entities` writing the colour alone (the same pipeline without `[entity] surface`).
     pub colour: &'a wgpu::RenderPipeline,
+    /// The additive glows' (`native_entity::EntityKind::Glow`).
+    pub glows: &'a wgpu::RenderPipeline,
+    /// The dragon's death rays', glows that write depth.
+    pub rays: &'a wgpu::RenderPipeline,
     /// Their group 3: the pack's frame, with this frame's version of the kept resources the
     /// stage reads where it reads any.
     pub frame: &'a wgpu::BindGroup,
@@ -422,7 +426,7 @@ pub struct EntityLayers<'a> {
 
 impl EntityLayers<'_> {
     /// As drawn after the entities, where the pass has the colour target alone: the
-    /// translucent items.
+    /// translucent items and particles.
     pub fn colour_only(self) -> Self {
         Self {
             entities: self.colour,

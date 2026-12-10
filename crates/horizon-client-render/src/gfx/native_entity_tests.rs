@@ -364,6 +364,8 @@ fn a_kind_keeps_clear_of_the_layers_other_bits() {
         EntityKind::Entity,
         EntityKind::BlockEntity,
         EntityKind::Item,
+        EntityKind::Particle,
+        EntityKind::Glow,
     ];
     for kind in kinds {
         let bits = kind_bits(kind);
