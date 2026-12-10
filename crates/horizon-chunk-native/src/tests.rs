@@ -278,8 +278,9 @@ fn native_world_savedir_round_trip_and_simultaneous_open() {
     {
         let _lock = save::SessionLock::acquire(&world).unwrap();
         save::prepare_world_storage(&world, &mut level, true, true).unwrap();
-        guard = fs::read(world.join("level.dat")).unwrap();
+        assert!(!save::dedicated_world_needs_creation(&world).unwrap());
         let first = SaveDir::for_world(&world, dimension, SHAPE).unwrap();
+        guard = fs::read(world.join("level.dat")).unwrap();
         let other = SaveDir::for_world(&world, dimension, SHAPE).unwrap();
         first
             .save_later(&[Arc::clone(&expected)], context.registry, &biomes)
@@ -305,6 +306,9 @@ fn native_world_savedir_round_trip_and_simultaneous_open() {
     load(&reopened, &second);
     assert_eq!(fs::read(world.join("level.dat")).unwrap(), guard);
     assert!(!world.join("level.dat_old").exists());
+    drop(reopened);
+    fs::rename(root.join(STORE_DIR), directory.path().join("missing-store")).unwrap();
+    assert!(save::dedicated_world_needs_creation(&world).is_err());
 }
 
 fn install_once() {
