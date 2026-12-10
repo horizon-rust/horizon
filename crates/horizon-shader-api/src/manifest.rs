@@ -1136,11 +1136,10 @@ impl Manifest {
             if m.sprites.is_empty() && m.blocks.is_empty() || listed.clone().any(String::is_empty) {
                 return Err(err(format!("material {}: needs sprites or blocks", m.id)));
             }
-            if let Some(tag) = m
-                .blocks
-                .iter()
-                .find(|b| b.strip_prefix('#').is_some_and(|t| t.is_empty() || t.ends_with(':')))
-            {
+            if let Some(tag) = m.blocks.iter().find(|b| {
+                b.strip_prefix('#')
+                    .is_some_and(|t| t.is_empty() || t.ends_with(':'))
+            }) {
                 return Err(err(format!(
                     "material {}: the tag {tag:?} has no name",
                     m.id
