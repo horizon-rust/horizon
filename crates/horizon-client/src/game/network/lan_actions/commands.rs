@@ -39,12 +39,16 @@ impl Game<'_> {
         if self.guest_message_command(conn, command, signed.as_ref()) {
             return;
         }
-        // ListPlayersCommand needs no permission and lists every player.
+        // ListPlayersCommand needs no permission and lists every player. A mod that took `list`
+        // over (`replace_vanilla_commands`) answers it instead, as every other path asks.
         let words: Vec<&str> = command.split(' ').collect();
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        if words[0] == "list" && (words.len() == 1 || words[1..] == ["uuids"]) {
+        if words[0] == "list"
+            && (words.len() == 1 || words[1..] == ["uuids"])
+            && self.native_commands.taken("list").is_none()
+        {
             let content = host.hub.list_reply(words.len() == 2);
             host.hub.send_to(
                 conn,
@@ -55,14 +59,19 @@ impl Game<'_> {
             );
             return;
         }
-        // The chat filter's mute commands (game/interface/chat_filter.rs), on servers that filter.
-        if crate::game::chat_filter::MUTE_COMMANDS.contains(&words[0]) && host.hub.chat_filter_on()
+        // Horizon's mute commands (game/administration/mutes.rs), on dedicated servers.
+        // A mod that registers the root has it instead (`builtin_yields`).
+        if crate::game::mutes::MUTE_COMMANDS.contains(&words[0])
+            && host.hub.mutes.is_some()
+            && !self.native_commands.builtin_yields(words[0])
         {
             self.with_lan_lifted(|game, host| game.guest_mute_command(host, conn, &words));
             return;
         }
         // Horizon's `/tempban` (game/administration/tempban.rs), on dedicated servers.
-        if crate::game::tempban::TEMPBAN_COMMANDS.contains(&words[0]) && self.server_lists.is_some()
+        if crate::game::tempban::TEMPBAN_COMMANDS.contains(&words[0])
+            && self.server_lists.is_some()
+            && !self.native_commands.builtin_yields(words[0])
         {
             self.with_lan_lifted(|game, host| game.guest_tempban_command(host, conn, &words));
             return;

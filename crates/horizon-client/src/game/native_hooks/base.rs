@@ -1499,6 +1499,14 @@ impl Game<'_> {
         self.fire_menu_quick_move(pos, entity, container_slots, slot, stack, handled);
     }
     /// The commands native mods add to the session's tree: push the complete current set.
+    /// The vanilla roots dedicated-server mods take over, each named by the mod that pushed it.
+    /// Asked with `register_commands`, on a dedicated server only.
+    pub(in crate::game) fn native_replace_vanilla_commands(
+        &mut self,
+        roots: &mut Vec<mod_api::Answered<String>>,
+    ) {
+        self.fire_replace_vanilla_commands(roots);
+    }
     /// Asked at world open before functions compile, on each reload and data pack change,
     /// and after `native_refresh_commands`. No player or hub needs to exist yet; starting
     /// the hub reuses the session registration. Every player's chat box completes them
@@ -1668,12 +1676,12 @@ impl Game<'_> {
     }
     /// A player finished editing a sign: `ServerGamePacketListenerImpl.updateSignText`
     /// has taken their update packet and every check has passed (they were
-    /// editing that sign, within reach, the sign is not waxed, the chat filter
-    /// let the text through), right before the lines go on the sign. `pos` in
+    /// editing that sign, within reach, the sign is not
+    /// waxed), right before the lines go on the sign. `pos` in
     /// `dimension`, the `front` or back side, and the four `lines` as written,
     /// plain text with the formatting codes still in (vanilla strips them
     /// afterwards). Rewrite `lines` (made four lines again) and that is what
-    /// the sign gets, without a second look from the chat filter, or set
+    /// the sign gets, or set
     /// `cancel` and the sign keeps its old text. With the player's state
     /// swapped in, so `native_tell` and the helpers that act on the player
     /// reach them. Once for each update a player sends on a server. Not told:
