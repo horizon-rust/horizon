@@ -49,9 +49,9 @@ else
 fi
 codesign --verify --strict --verbose=2 "$app"
 # Still starts under the hardened runtime, where this Mac can run it: an Intel Mac can't run an arm64 binary
-# (launcher.yml's macos_arm64_on_intel).
-if [[ "$cpu" == arm64 && "$(uname -m)" != arm64 ]]; then
-  echo "an arm64 app on a $(uname -m) Mac: not started"
+# (launcher.yml's macos_on_intel). hw.optional.arm64 is the hardware's answer, also under Rosetta.
+if [[ "$cpu" == arm64 && "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]]; then
+  echo "an arm64 app on an Intel Mac: not started"
 else
   "$app/Contents/MacOS/horizon-launcher" --version
 fi
