@@ -2242,10 +2242,12 @@ mod tests {
 
     #[test]
     fn a_failed_take_does_not_make_a_status_request_fail() {
-        let mut snapshot = horizon_client::audio::CaptureSnapshot::default();
-        snapshot.error = Some("disk full".into());
-        snapshot.failed = true;
-        snapshot.frames_written = 44;
+        let snapshot = horizon_client::audio::CaptureSnapshot {
+            error: Some("disk full".into()),
+            failed: true,
+            frames_written: 44,
+            ..Default::default()
+        };
         let reply = record_status_json(&snapshot);
         assert_eq!(reply["ok"], true);
         assert_eq!(reply["failed"], true);

@@ -785,7 +785,7 @@ mod tests {
         };
         file.write_all(&wav_header(48_000, 1, 0)).unwrap();
         let producer = Producer::new(48_000, 1, 8192);
-        assert!(producer.push(&vec![1.0; 4200]));
+        assert!(producer.push(&[1.0; 4200]));
         producer.close();
         let result = write_capture(&mut file, &producer, MAX_DATA_BYTES);
         assert_eq!(result.frames_written, 4096);

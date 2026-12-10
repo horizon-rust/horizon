@@ -1911,7 +1911,8 @@ fn the_end_is_the_accepted_prefix_even_after_overflow_and_later_playback() {
         let mut m = audio.backend.mixer.lock().unwrap();
         let producer = m.capture.as_ref().unwrap();
         assert!(producer.push(&[0.5, -0.5, 0.25, -0.25]));
-        assert!(!producer.push(&vec![0.0; 1_048_576]));
+        let oversized = vec![0.0; 1_048_576];
+        assert!(!producer.push(&oversized));
         m.output_frames = 112;
     }
     let stopped = await_capture_stop(&mut audio).unwrap();
