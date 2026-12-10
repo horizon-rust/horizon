@@ -33,7 +33,8 @@ cleanup waits. After a reopen, the next base write to that position queues clean
 Only a durable write can seed the tracker. An encode failure writes nothing, forgets the
 batch's reservations and allows a later write.
 
-A native read, write, sync or maintenance error disables chunk, entity and point-of-interest
+An I/O or decode failure while reading, or an I/O failure during publication, sync or
+maintenance, disables chunk, entity and point-of-interest
 saves in every dimension until the world is reopened. Streaming can still generate chunks in
 memory, but cannot save replacements. Autosave and world exit also skip level metadata and
 player files (`save_game_metadata`, `save_game_if_storage_healthy`), whereas a player's own

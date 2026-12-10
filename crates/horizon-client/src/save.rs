@@ -2824,12 +2824,17 @@ pub fn prepare_world_storage(
     created: bool,
     native_requested: bool,
 ) -> Result<()> {
-    if !created || !native_requested {
+    if !created || (!native_requested && !native_creation_needs_metadata(world)?) {
         return Ok(());
     }
     if BACKEND_FACTORY.get().is_none() {
         return Err("This Horizon executable has no native chunk backend".into());
     }
+    require_empty_chunk_storage(world)?;
+    level.write_new_native(world)
+}
+
+fn require_empty_chunk_storage(world: &Path) -> Result<()> {
     for folder in [
         "dimensions",
         "region",
@@ -2847,7 +2852,7 @@ pub fn prepare_world_storage(
             .into());
         }
     }
-    level.write_new_native(world)
+    Ok(())
 }
 
 fn contains_chunk_records(path: &Path) -> std::io::Result<bool> {
@@ -3239,6 +3244,9 @@ impl SaveDir {
             }
             None => None,
         };
+        if backend.is_some() && root.join(NATIVE_STORE).is_dir() && is_native_world(world) {
+            finish_native_creation(world)?;
+        }
         Ok(Self::with_optional_backend(root, shape, backend))
     }
 
@@ -3958,6 +3966,7 @@ pub enum DatIssue {
 pub use horizon_world::world_storage::{NATIVE_LEVEL, NATIVE_STORE, is_native as is_native_world};
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
+const NATIVE_INITIALIZING: &str = "HorizonNativeInitializing";
 
 pub fn level_dat_path(world: &Path) -> PathBuf {
     world.join(if is_native_world(world) {
@@ -3991,13 +4000,15 @@ pub fn dedicated_world_needs_creation(world: &Path) -> Result<bool> {
             )
             .into());
         }
-        if !has_store {
+        if !has_store && !pending_native_guard(world) {
             return Err(format!(
                 "{}: native world has no native dimension store",
                 world.display()
             )
             .into());
         }
+    } else if native_creation_needs_metadata(world)? {
+        return Ok(true);
     } else if has_store
         || read_dat(&level_dat).as_ref().is_some_and(is_native_guard)
         || [world.to_owned(), world.join("DIM-1"), world.join("DIM1")]
@@ -4010,6 +4021,10 @@ pub fn dedicated_world_needs_creation(world: &Path) -> Result<bool> {
 }
 
 fn has_native_store(path: &Path) -> std::io::Result<bool> {
+    scan_dimension_storage(path, 0, false)
+}
+
+fn scan_dimension_storage(path: &Path, depth: usize, journals: bool) -> std::io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => (),
         Ok(_) => return Ok(false),
@@ -4020,19 +4035,65 @@ fn has_native_store(path: &Path) -> std::io::Result<bool> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        if entry.file_name() == NATIVE_STORE {
+        let name = entry.file_name();
+        let path = entry.path();
+        if depth >= 2
+            && journals
+            && matches!(
+                name.to_str(),
+                Some(".chunk-convert-to-native" | ".chunk-convert-to-anvil")
+            )
+        {
+            found = true;
+        } else if depth >= 2 && name == NATIVE_STORE {
             if !kind.is_dir() {
                 return Err(std::io::Error::other(format!(
                     "{} is not a native store directory",
-                    entry.path().display()
+                    path.display()
                 )));
             }
-            found = true;
-        } else if kind.is_dir() {
-            found |= has_native_store(&entry.path())?;
+            let anvil_dimension = ["region", "entities", "poi"]
+                .iter()
+                .any(|folder| path.join(folder).is_dir());
+            if anvil_dimension && !path.join("commit.sec").exists() {
+                found |= scan_dimension_storage(&path, depth + 1, journals)?;
+            } else {
+                found = true;
+            }
+        } else if kind.is_dir()
+            && !matches!(
+                name.to_str(),
+                Some("chunks.anvil.backup" | "chunks.horizon.backup")
+            )
+        {
+            found |= scan_dimension_storage(&path, depth + 1, journals)?;
         }
     }
     Ok(found)
+}
+
+pub(crate) fn require_anvil_upload(world: &Path) -> Result<()> {
+    horizon_world::world_storage::require_anvil(world, "upload to Realms")?;
+    if read_dat(&world.join("level.dat"))
+        .as_ref()
+        .is_some_and(is_native_guard)
+        || [world.to_owned(), world.join("DIM-1"), world.join("DIM1")]
+            .iter()
+            .any(|root| {
+                [
+                    NATIVE_STORE,
+                    ".chunk-convert-world",
+                    ".chunk-convert-to-native",
+                    ".chunk-convert-to-anvil",
+                ]
+                .iter()
+                .any(|name| fs::symlink_metadata(root.join(name)).is_ok())
+            })
+        || scan_dimension_storage(&world.join("dimensions"), 0, true)?
+    {
+        return Err(format!("Cannot upload to Realms: {} uses native Horizon chunk storage or has a pending conversion", world.display()).into());
+    }
+    Ok(())
 }
 
 fn is_native_guard(root: &Tag) -> bool {
@@ -4044,6 +4105,32 @@ fn is_native_guard(root: &Tag) -> bool {
                 .as_deref()
                 == Some(NATIVE_GUARD_SERIES)
     })
+}
+
+fn pending_native_guard(world: &Path) -> bool {
+    read_dat(&world.join("level.dat")).is_some_and(|root| {
+        is_native_guard(&root)
+            && root
+                .get("Data")
+                .and_then(|data| data.get(NATIVE_INITIALIZING))
+                == Some(&Tag::Byte(1))
+    })
+}
+
+pub fn native_creation_needs_metadata(world: &Path) -> Result<bool> {
+    if is_native_world(world) || !pending_native_guard(world) {
+        return Ok(false);
+    }
+    validate_native_guard(world)?;
+    require_empty_chunk_storage(world)?;
+    Ok(true)
+}
+
+fn finish_native_creation(world: &Path) -> Result<()> {
+    if pending_native_guard(world) {
+        write_dat_atomic(&world.join("level.dat"), native_guard(false))?;
+    }
+    Ok(())
 }
 
 /// Check the vanilla guard before opening a store. A vanilla recovery candidate is unsafe.
@@ -4077,11 +4164,18 @@ fn write_level_guard(world: &Path) -> Result<()> {
             Ok(_) => return Err(format!("{} already has {file}", world.display()).into()),
         }
     }
-    let root = Tag::compound([(
+    write_dat_atomic(&world.join("level.dat"), native_guard(true))?;
+    sync_folder(world)?;
+    Ok(())
+}
+
+fn native_guard(initializing: bool) -> Tag {
+    Tag::compound([(
         "Data",
         Tag::compound([
             ("version", Tag::Int(NATIVE_GUARD_VERSION)),
             ("DataVersion", Tag::Int(DATA_VERSION)),
+            (NATIVE_INITIALIZING, Tag::Byte(i8::from(initializing))),
             (
                 "Version",
                 Tag::compound([
@@ -4090,10 +4184,7 @@ fn write_level_guard(world: &Path) -> Result<()> {
                 ]),
             ),
         ]),
-    )]);
-    write_dat_atomic(&world.join("level.dat"), root)?;
-    sync_folder(world)?;
-    Ok(())
+    )])
 }
 
 pub fn write_level_dat(world: &Path, root: Tag) -> Result<()> {
@@ -5424,7 +5515,9 @@ impl Level {
 
     /// Initialize metadata before opening the first native dimension. Failure leaves no store.
     pub fn write_new_native(&mut self, dir: &Path) -> Result<()> {
-        write_level_guard(dir)?;
+        if !native_creation_needs_metadata(dir)? {
+            write_level_guard(dir)?;
+        }
         self.write_level_files(dir, true, false, false, true)
     }
     /// Dedicated servers save connected players separately.

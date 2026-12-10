@@ -27,7 +27,14 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     source, dest = Path(sys.argv[1]), Path(sys.argv[2])
-    if (source / 'level.horizon.dat').exists():
+    if (source / 'level.horizon.dat').exists() or any(
+        len(store.relative_to(source).parts) >= 4
+        and (not any((store / folder).is_dir() for folder in ('region', 'entities', 'poi'))
+             or (store / 'commit.sec').exists())
+        and not {'chunks.anvil.backup', 'chunks.horizon.backup'}.intersection(
+            store.relative_to(source).parts[:-1])
+        for store in (source / 'dimensions').rglob('chunks.horizon')
+    ):
         sys.exit(f'{source} uses native Horizon chunk storage; vanilla cannot upgrade it')
     if not (source / 'level.dat').is_file():
         sys.exit(f'{source} is not a world (no level.dat)')

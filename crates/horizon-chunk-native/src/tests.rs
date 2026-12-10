@@ -441,6 +441,18 @@ fn region_listing_uses_one_index_and_only_lists_base_records() {
 }
 
 #[test]
+fn invalid_read_folder_does_not_disable_saving() {
+    let backend = open(Arc::new(SimVfs::new()));
+    assert!(backend.read_tag("entity", TARGET.0, TARGET.1).is_err());
+    let chunk = chunk(TARGET, 7);
+    write_chunk(&backend, &chunk).unwrap();
+    assert_eq!(
+        read(&backend, TARGET),
+        Export::Native(bytes(&export(&chunk)))
+    );
+}
+
+#[test]
 fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
     let probe = Arc::new(Probe::default());
     let backend = open(probe.clone());
@@ -489,10 +501,7 @@ fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
         assert_eq!(other.unwrap(), Export::Native(bytes(&export(&anchor))));
         assert_eq!(listed.unwrap(), [anchor_position]);
         assert!(same_blocked, "same-position load escaped before durability");
-        assert_eq!(
-            same.recv().unwrap(),
-            Export::Native(bytes(&export(target)))
-        );
+        assert_eq!(same.recv().unwrap(), Export::Native(bytes(&export(target))));
         eprintln!("Unrelated load completed during paused sync in {elapsed:?}");
     });
 }

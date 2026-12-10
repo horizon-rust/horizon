@@ -293,11 +293,11 @@ impl Backend for NativeBackend {
     }
 
     fn read_tag(&self, folder: &str, x: i32, z: i32) -> Result<Option<NamedTag>> {
+        let kind = kind(folder)?;
         let _read = self.positions.read((x, z));
         self.read(
             || format!("read {folder} {x},{z}"),
             || {
-                let kind = kind(folder)?;
                 if kind == KIND_CHUNK {
                     let Some((base, delta)) = self.pair(x, z)? else {
                         return Ok(None);

@@ -283,12 +283,18 @@ fn synchronous_forceload_generates_after_a_native_read_error() {
         type Worker = ();
         fn worker(&self) {}
         fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
-            Box::new((x, z))
+            Box::new((x, z, false))
+        }
+        fn restore_proto(&self, proto: &mut Proto, saved: SavedProto) {
+            proto.downcast_mut::<(i32, i32, bool)>().unwrap().2 = saved.decorated;
         }
         fn finish(&self, proto: Proto) -> Chunk {
-            let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
+            let (x, z, restored) = *proto.downcast::<(i32, i32, bool)>().unwrap();
             let mut chunk = Chunk::empty(x, z);
             chunk.fresh = true;
+            if restored {
+                chunk.set(0, 64, 0, 1);
+            }
             chunk
         }
     }
@@ -333,19 +339,25 @@ fn synchronous_forceload_generates_after_a_native_read_error() {
     let full_key = (0, 0);
     let proto_key = (1, 0);
     let corrupt_key = (0, 1);
+    let valid_key = (1, 1);
     let terrain = |(x, z)| NamedTag {
         name: "".into(),
         tag: Tag::compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
-            ("Status", string("minecraft:terrain")),
+            ("Status", string("minecraft:features")),
             ("xPos", Tag::Int(x)),
             ("zPos", Tag::Int(z)),
+            (
+                "structures",
+                Tag::compound([("starts", Tag::Compound(Compound::new()))]),
+            ),
         ]),
     };
     let originals = [
         (full_key, terrain(full_key)),
         (proto_key, terrain(proto_key)),
         (corrupt_key, terrain((2, 0))),
+        (valid_key, terrain(valid_key)),
     ];
     let backend = Arc::new(MemoryBackend {
         fail_chunk_read: Some(full_key),
@@ -375,6 +387,8 @@ fn synchronous_forceload_generates_after_a_native_read_error() {
         assert!(streaming.set_forced_loaded(&mut world, x, z, true));
         assert!(world.chunks[&(x, z)].generated);
     }
+    assert_eq!(world.chunks[&valid_key].get(0, 64, 0), 1);
+    assert_eq!(world.chunks[&corrupt_key].get(0, 64, 0), 0);
 }
 
 #[test]
