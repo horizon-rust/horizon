@@ -116,25 +116,8 @@ fn check(root: &Path, seed: u32, ack: u32, expected_digest: u64, sent: u32) -> i
     } else {
         BTreeMap::new()
     };
-    let listed: BTreeSet<_> = store.keys(KIND_CHUNK)?.into_iter().collect();
-    keys.extend(listed.iter().chain(later.keys()).copied());
-    for key in keys {
-        let found = store.read(key)?;
-        let before = expected.get(&key);
-        let after = later.get(&key).map_or(before, Option::as_ref);
-        assert!(
-            found.as_ref() == before || found.as_ref() == after,
-            "key {key:?} after ACK {ack}: read {:?}, expected {:?} or {:?}",
-            found.as_deref().map(xxhash_rust::xxh3::xxh3_64),
-            before.map(|bytes| xxhash_rust::xxh3::xxh3_64(bytes)),
-            after.map(|bytes| xxhash_rust::xxh3::xxh3_64(bytes))
-        );
-        assert_eq!(
-            found.is_some(),
-            listed.contains(&key),
-            "keys/read disagree for {key:?}"
-        );
-    }
+    keys.extend(later.keys().copied());
+    verify_recovered(&store, &expected, &later, keys, ack)?;
     let probe = Key::chunk(-1, 0);
     store.write(&[(probe, Some(b"after recovery"))])?;
     store.sync()?;
@@ -145,6 +128,100 @@ fn check(root: &Path, seed: u32, ack: u32, expected_digest: u64, sent: u32) -> i
     );
     println!("CHECK {ack} OK");
     Ok(())
+}
+
+fn verify_recovered(
+    store: &dyn RecordStore,
+    expected: &Model,
+    later: &BTreeMap<Key, Option<Vec<u8>>>,
+    mut keys: BTreeSet<Key>,
+    ack: u32,
+) -> io::Result<()> {
+    let regions: BTreeSet<_> = keys.iter().map(|key| key.region()).collect();
+    for (rx, rz) in regions {
+        for dz in 0..32 {
+            for dx in 0..32 {
+                keys.insert(Key::chunk(rx * 32 + dx, rz * 32 + dz));
+            }
+        }
+    }
+    let listed: BTreeSet<_> = store.keys(KIND_CHUNK)?.into_iter().collect();
+    keys.extend(listed.iter().copied());
+    for key in keys {
+        let found = store.read(key)?;
+        let before = expected.get(&key);
+        let after = later.get(&key).map_or(before, Option::as_ref);
+        if found.as_ref() != before && found.as_ref() != after {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "key {key:?} after ACK {ack}: read {:?}, expected {:?} or {:?}",
+                    found.as_deref().map(xxhash_rust::xxh3::xxh3_64),
+                    before.map(|bytes| xxhash_rust::xxh3::xxh3_64(bytes)),
+                    after.map(|bytes| xxhash_rust::xxh3::xxh3_64(bytes))
+                ),
+            ));
+        }
+        assert_eq!(
+            found.is_some(),
+            listed.contains(&key),
+            "keys/read disagree for {key:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_check_rejects_an_unlisted_record_in_an_exercised_region() {
+    const WRITTEN: Key = Key::chunk(0, 32);
+    const PHANTOM: Key = Key::chunk(1, 33);
+
+    struct Recovered {
+        phantom: bool,
+    }
+
+    impl RecordStore for Recovered {
+        fn read(&self, key: Key) -> io::Result<Option<Vec<u8>>> {
+            Ok(if key == WRITTEN {
+                Some(b"written".to_vec())
+            } else if self.phantom && key == PHANTOM {
+                Some(b"phantom".to_vec())
+            } else {
+                None
+            })
+        }
+
+        fn keys(&self, _kind: u8) -> io::Result<Vec<Key>> {
+            Ok(vec![WRITTEN])
+        }
+
+        fn write(&self, _: &[horizon_chunk_store::Write<'_>]) -> io::Result<()> {
+            unreachable!()
+        }
+
+        fn sync(&self) -> io::Result<()> {
+            unreachable!()
+        }
+
+        fn stats(&self) -> io::Result<horizon_chunk_store::StoreStats> {
+            unreachable!()
+        }
+    }
+
+    let expected = Model::from([(WRITTEN, b"written".to_vec())]);
+    let checked = |phantom| {
+        verify_recovered(
+            &Recovered { phantom },
+            &expected,
+            &BTreeMap::new(),
+            BTreeSet::from([WRITTEN]),
+            1,
+        )
+    };
+    checked(false).unwrap();
+    let err = checked(true).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains(&format!("{PHANTOM:?}")), "{err}");
 }
 
 fn main() -> io::Result<()> {
