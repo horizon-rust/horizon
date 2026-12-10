@@ -104,5 +104,22 @@ jobs:
           HORIZON_NO_AUDIO = "1"
           HORIZON_TELEMETRY_URL = "off"
           EOF
+      # The CLI copies the session's changed and untracked files with their laptop dates (rsync -a). A file edited
+      # before main last built its crate would then look older than main's build, and Cargo would keep main's build of
+      # it. A `cargo` first in PATH (~/.local/bin, before ~/.cargo/bin) dates such files now, once: only files that
+      # differ from HEAD or are untracked, and only while their date is older than this step.
+      - name: Date the synced files now before each cargo command
+        run: |
+          touch "$HOME/.testbox-start"
+          mkdir -p "$HOME/.local/bin"
+          cat <<'EOF' > "$HOME/.local/bin/cargo"
+          #!/usr/bin/env bash
+          if top=$(git rev-parse --show-toplevel 2>/dev/null); then
+            (cd "$top" && { git diff -z --name-only HEAD --; git ls-files -z -o --exclude-standard; } \
+              | find -files0-from - -maxdepth 0 ! -newer "$HOME/.testbox-start" -exec touch -- {} + 2>/dev/null) || true
+          fi
+          exec "$HOME/.cargo/bin/cargo" "$@"
+          EOF
+          chmod +x "$HOME/.local/bin/cargo"
       - name: Run Testbox
         uses: useblacksmith/run-testbox@9b976c32aa3bcbffb348889673585a5deee1b2f3 # v2

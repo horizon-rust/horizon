@@ -145,7 +145,10 @@ are in the runner's `~/.cargo/config.toml`, so they reach only processes Cargo s
 sticky disk (`-verify-test-own`), mounted without saving: a session starts from what main's pushes and the merge queue
 last built, and nothing it builds reaches that disk or the next session. The settings match verify-test's (runner
 size, checkout path, toolchain, rustflags, no incremental compilation), so `cargo test --locked --workspace --lib --bins
---tests` rebuilds only the workspace crates the session's tree changed and those above them. A `-p` selection resolves
+--tests` rebuilds only the workspace crates the session's tree changed and those above them (plus
+`horizon-mod-host`, which embeds the commit). The CLI copies changed files with their laptop dates, so a `cargo` wrapper
+in `~/.local/bin` first dates files that differ from `HEAD` and predate the session now: an edit made before main's
+last build would otherwise look already built. A `-p` selection resolves
 other features for shared dependencies and rebuilds those once (`-p horizon-client-lib --lib`: ~170 crates, 2.5 min on
 2026-12-10). After the checkout the job refreshes Git's index, because the CLI's sync (`git reset --hard`) would
 otherwise rewrite, and so date now, every file whose restored date the index did not know.
