@@ -16,7 +16,7 @@ use horizon_client_lib::{
     Result,
     save::{Backend, BackendChunk, BackendContext, BackendRecord, LevelShape},
 };
-use horizon_core::nbt::NamedTag;
+use horizon_core::{nbt::NamedTag, provenance};
 use horizon_threads::sizing::{self, Pool};
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
 use std::{
@@ -203,8 +203,19 @@ impl NativeBackend {
         if plans.len() < MIN_PARALLEL_RECORDS {
             plans.into_iter().map(Planned::encode).collect()
         } else {
-            self.encoders
-                .install(|| plans.into_par_iter().map(Planned::encode).collect())
+            let disk_codec = provenance::in_disk_codec();
+            self.encoders.install(|| {
+                plans
+                    .into_par_iter()
+                    .map(|plan| {
+                        if disk_codec {
+                            provenance::with_disk_codec(|| plan.encode())
+                        } else {
+                            plan.encode()
+                        }
+                    })
+                    .collect()
+            })
         }
     }
 

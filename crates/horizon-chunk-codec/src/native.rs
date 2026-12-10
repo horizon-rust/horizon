@@ -11,6 +11,7 @@ use horizon_core::{
     nbt::{self, NamedTag, Tag},
     paletted::{PalettedContainer, Strategy},
     position::BlockPos,
+    provenance,
     ticks::{SavedTick, TickPriority, TickTypeId},
 };
 use horizon_world::{DATA_VERSION, chunk::legacy_entities, worldgen::blending::BlendingData};
@@ -142,9 +143,19 @@ impl ChunkCodec {
             tables.fluids.0,
             true,
         )?;
-        let tag = self
-            .block_entities
-            .encode_rest_saved(chunk, context, blending);
+        let tag = if provenance::in_disk_codec() {
+            save::encode_rest_saved(
+                chunk,
+                context.registry,
+                context.biomes,
+                context.tables,
+                context.shape,
+                blending,
+            )
+        } else {
+            self.block_entities
+                .encode_rest_saved(chunk, context, blending)
+        };
         let bytes = nbt::write_named(&tag, nbt_limits()).map_err(|err| invalid(err.to_string()))?;
         payload.extend((bytes.len() as u32).to_le_bytes());
         payload.extend(bytes);
