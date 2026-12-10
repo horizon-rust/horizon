@@ -1842,7 +1842,7 @@ pub fn frame_inputs(
         eye_in: pack.eye_in as u32,
         // Where the camera is, not which sky or lighting draws: a mod's dimension is 2, and the
         // End is 1 with Horizon's sky off.
-        dimension: frame.pack.dimension,
+        dimension: pack.dimension,
         frame_index: index,
         hide_gui: u32::from(pack.hide_gui),
         precipitation: pack.biome_precipitation.clamp(0, 2) as u32,
@@ -2146,6 +2146,9 @@ mod tests {
             (2, false, true),
             (1, false, false),
             (0, false, false),
+            (-1, false, true),
+            // The Nether with Horizon's lighting off is still the Nether.
+            (-1, false, false),
         ] {
             (frame.pack.dimension, frame.end_sky, frame.nether_lighting) =
                 (dimension, end_sky, nether_lighting);
