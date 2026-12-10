@@ -935,17 +935,7 @@ mod tests {
         assert!(queue.start("other", &url, 0, Some(&rule)).is_ok());
         // `other`'s answer can come first; only one of `busy`'s frees a place for it.
         while wait(&mut queue).owner != "busy" {}
-        // The request stays active until its I/O thread has exited too, which can trail its answer.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match queue.start("busy", &url, 0, Some(&rule)) {
-                Ok(_) => break,
-                Err(HttpRefusal::TooMany) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(refusal) => panic!("an answer did not free a place: {refusal:?}"),
-            }
-        }
+        assert!(queue.start("busy", &url, 0, Some(&rule)).is_ok());
     }
 
     /// The active limit holds across all mods, and a world closing does not free the places of requests still
