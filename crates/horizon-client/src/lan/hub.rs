@@ -5151,10 +5151,16 @@ impl Hub {
                             horizon_core::java_number::double_to_string(d[1]),
                             horizon_core::java_number::double_to_string(d[2])
                         )));
-                        let post_tp_lag = g.loading
-                            || (g.teleport_tick > 0
-                                && self.ticks.saturating_sub(g.teleport_tick) <= 400
-                                && g.pings.lock().is_ok_and(|p| p.len() >= 20));
+                        // A client this far behind the pings hears the server late and sends
+                        // its moves in a heap: vanilla still sends it back, but it is no
+                        // teleport, as long as the replay still has backlog ticks to excuse
+                        // ([`prediction::LAG_PINGS`], [`prediction::LAG_COST`]).
+                        use crate::lan::prediction::{LAG_COST, LAG_PINGS};
+                        let lagging = g.pings.lock().is_ok_and(|p| p.len() as u64 >= LAG_PINGS)
+                            && g.replay
+                                .as_deref()
+                                .is_some_and(|r| r.lag_credit >= LAG_COST);
+                        let post_tp_lag = g.loading || lagging;
                         // A Riptide launch the packets told of goes this far when its ticks
                         // are heard together: vanilla's limit still sends it back, but where it
                         // went the way the launch takes it, it is no jump that no one can make.
