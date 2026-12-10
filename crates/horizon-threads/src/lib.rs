@@ -574,7 +574,7 @@ fn windows_high_res_sleep(duration: std::time::Duration) -> bool {
     }
 
     thread_local! {
-        static TIMER: TimerHandle = TimerHandle(Cell::new(std::ptr::null_mut()));
+        static TIMER: TimerHandle = const { TimerHandle(Cell::new(std::ptr::null_mut())) };
     }
 
     TIMER.with(|cell| {

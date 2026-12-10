@@ -3390,6 +3390,7 @@ dependencies = [
  "log",
  "serde",
  "ureq",
+ "url",
  "windows-sys 0.61.2",
 ]
 
@@ -3427,6 +3428,9 @@ dependencies = [
 [[package]]
 name = "horizon-system"
 version = "0.1.0"
+dependencies = [
+ "horizon-threads",
+]
 
 [[package]]
 name = "horizon-telemetry"
