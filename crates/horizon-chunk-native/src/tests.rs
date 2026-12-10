@@ -445,6 +445,18 @@ fn region_listing_uses_one_index_and_only_lists_base_records() {
 }
 
 #[test]
+fn invalid_read_folder_does_not_disable_saving() {
+    let backend = open(Arc::new(SimVfs::new()));
+    assert!(backend.read_tag("entity", TARGET.0, TARGET.1).is_err());
+    let chunk = chunk(TARGET, 7);
+    write_chunk(&backend, &chunk).unwrap();
+    assert_eq!(
+        read(&backend, TARGET),
+        Export::Native(bytes(&export(&chunk)))
+    );
+}
+
+#[test]
 fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
     let probe = Arc::new(Probe::default());
     let backend = open(probe.clone());
@@ -456,17 +468,21 @@ fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
     let (at_sync, syncing) = mpsc::channel();
     let (resume, wait) = mpsc::channel();
     probe.on_next_sync(move || {
-        at_sync.send(()).unwrap();
-        wait.recv().unwrap();
+        if at_sync.send(()).is_ok() {
+            let _ = wait.recv();
+        }
     });
-    thread::scope(|scope| {
-        let write = scope.spawn(|| write_chunk(&backend, &target).unwrap());
+    let reference = &backend;
+    let target = &target;
+    let anchor = &anchor;
+    thread::scope(move |scope| {
+        let resume = resume;
+        let write = scope.spawn(move || write_chunk(reference, target).unwrap());
         syncing.recv_timeout(Duration::from_secs(10)).unwrap();
         let (same_tx, same) = mpsc::channel();
         let (other_tx, other) = mpsc::channel();
         let (list_tx, list) = mpsc::channel();
         let (start_tx, start) = mpsc::channel();
-        let reference = &backend;
         scope.spawn(move || {
             start_tx.send(()).unwrap();
             same_tx.send(read(reference, TARGET)).unwrap();
@@ -487,13 +503,10 @@ fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
         resume.send(()).unwrap();
         write.join().unwrap();
         started.unwrap();
-        assert_eq!(other.unwrap(), Export::Native(bytes(&export(&anchor))));
+        assert_eq!(other.unwrap(), Export::Native(bytes(&export(anchor))));
         assert_eq!(listed.unwrap(), [anchor_position]);
         assert!(same_blocked, "same-position load escaped before durability");
-        assert_eq!(
-            same.recv().unwrap(),
-            Export::Native(bytes(&export(&target)))
-        );
+        assert_eq!(same.recv().unwrap(), Export::Native(bytes(&export(target))));
         eprintln!("Unrelated load completed during paused sync in {elapsed:?}");
     });
 }

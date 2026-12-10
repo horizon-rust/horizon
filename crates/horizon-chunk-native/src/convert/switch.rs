@@ -1,4 +1,4 @@
-use super::{ANVIL_DIRS, Format, STORE_DIR};
+use super::{ANVIL_DIRS, Format, RegionFile, STORE_DIR};
 use horizon_chunk_store::vfs::{RealVfs, SyncMode, Vfs};
 use std::{fs, io, path::Path};
 
@@ -61,7 +61,7 @@ pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
     RealVfs::new(SyncMode::Full).sync_dir(path)
 }
 
-pub(super) fn start(
+pub(super) fn publish_journal(
     root: &Path,
     stage: &Path,
     into: Format,
@@ -74,7 +74,7 @@ pub(super) fn start(
     require_absent(&journal)?;
     fs::rename(stage, &journal)?;
     step();
-    finish(root, into, step)
+    Ok(())
 }
 
 pub(super) fn has_journal(root: &Path) -> io::Result<bool> {
@@ -107,7 +107,16 @@ pub(super) fn recover(root: &Path) -> io::Result<Option<Format>> {
     Ok(Some(into))
 }
 
-fn finish(root: &Path, into: Format, step: &mut impl FnMut()) -> io::Result<()> {
+pub(super) fn finish(root: &Path, into: Format, step: &mut impl FnMut()) -> io::Result<()> {
+    finish_with_cleanup_sync(root, into, step, sync_dir)
+}
+
+fn finish_with_cleanup_sync(
+    root: &Path,
+    into: Format,
+    step: &mut impl FnMut(),
+    cleanup_sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let journal = root.join(into.journal());
     let backup = root.join(into.backup());
     sync_dir(root)?;
@@ -119,9 +128,13 @@ fn finish(root: &Path, into: Format, step: &mut impl FnMut()) -> io::Result<()> 
     for &folder in into.dirs() {
         move_dir(&journal, folder, root, folder, true, step)?;
     }
+    RegionFile::forget_replaced_headers(root);
     fs::remove_dir(&journal)?;
     step();
-    sync_dir(root)?;
+    cleanup_sync(root).map_err(|error| io::Error::other(format!(
+        "conversion output and backup were installed, but syncing journal removal in {} failed: {error}",
+        root.display()
+    )))?;
     step();
     Ok(())
 }
@@ -156,4 +169,38 @@ fn move_dir(
     sync_dir(from_parent)?;
     step();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_sync_failure_reports_that_the_switch_was_installed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let stage = root.join("stage");
+        fs::create_dir_all(stage.join(STORE_DIR)).unwrap();
+        fs::create_dir(root.join("region")).unwrap();
+        fs::write(root.join("region/original.mca"), b"original").unwrap();
+        publish_journal(root, &stage, Format::Native, &mut || {}).unwrap();
+
+        let error = finish_with_cleanup_sync(root, Format::Native, &mut || {}, |_| {
+            Err(io::Error::other("injected sync failure"))
+        })
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("output and backup were installed")
+        );
+        assert!(error.to_string().contains("injected sync failure"));
+        assert!(root.join(STORE_DIR).is_dir());
+        assert!(!has_journal(root).unwrap());
+        assert_eq!(
+            fs::read(root.join("chunks.anvil.backup/region/original.mca")).unwrap(),
+            b"original"
+        );
+    }
 }

@@ -23,11 +23,31 @@ ROOT = Path(__file__).resolve().parent.parent
 SERVER = lab.GAME / 'jars' / 'server.jar'
 
 
+def uses_native_storage(source):
+    if (source / 'level.horizon.dat').exists() or any(
+        (root / 'chunks.horizon').exists()
+        for root in (source, source / 'DIM-1', source / 'DIM1')
+    ):
+        return True
+    for store in (source / 'dimensions').rglob('chunks.horizon'):
+        parents = store.relative_to(source).parts[:-1]
+        if len(parents) < 3 or any(
+            name in ('chunks.anvil.backup', 'chunks.horizon.backup')
+            or name.startswith('.chunk-convert-staging-') for name in parents
+        ):
+            continue
+        if (store / 'commit.sec').exists() or not any(
+            (store / folder).is_dir() for folder in ('region', 'entities', 'poi')
+        ):
+            return True
+    return False
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     source, dest = Path(sys.argv[1]), Path(sys.argv[2])
-    if (source / 'level.horizon.dat').exists():
+    if uses_native_storage(source):
         sys.exit(f'{source} uses native Horizon chunk storage; vanilla cannot upgrade it')
     if not (source / 'level.dat').is_file():
         sys.exit(f'{source} is not a world (no level.dat)')

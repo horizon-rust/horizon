@@ -221,7 +221,7 @@ impl Dimensions {
                         Entry::Converting { .. } => {
                             return Err("dimension is being converted".into());
                         }
-                        Entry::Open { backend, .. } if backend.upgrade().is_some() => {
+                        Entry::Open { backend, .. } if backend.strong_count() != 0 => {
                             return Err(format!(
                                 "{} is open as a native store without native world metadata",
                                 root.display()

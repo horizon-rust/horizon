@@ -302,6 +302,10 @@ fn legacy_chunk(pos: (i32, i32), status: &str, words: Option<Vec<i64>>) -> Named
                 ("zPos", Tag::Int(pos.1)),
                 ("Status", Tag::String(status.into())),
                 (
+                    "Structures",
+                    Tag::compound([("Starts", Tag::Compound(Default::default()))]),
+                ),
+                (
                     "Sections",
                     Tag::List(if status == "full" {
                         vec![Tag::compound(section)]
@@ -715,6 +719,100 @@ fn refuses_chest_lock_with_missing_item_tag_in_both_directions() {
 }
 
 #[test]
+fn refuses_to_discard_a_stale_chest_with_items() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for (items, has_items) in [
+        (
+            vec![Tag::compound([
+                ("Slot", Tag::Byte(0)),
+                ("id", Tag::String("minecraft:stone".into())),
+                ("count", Tag::Int(1)),
+            ])],
+            true,
+        ),
+        (Vec::new(), false),
+    ] {
+        let chest = block_entity_at("minecraft:chest", 0, [("Items", Tag::List(items))]);
+        entity_chunk(root, &["minecraft:stone"], vec![chest], false);
+        if has_items {
+            failure(root, Format::Native, "would change or be discarded");
+            assert!(root.join(FULL_FILE).is_file());
+            assert!(!root.join(STORE_DIR).exists());
+        } else {
+            run(root, Format::Native);
+        }
+    }
+}
+
+#[test]
+fn refuses_malformed_proto_headers_before_publishing() {
+    for (field, invalid, expected) in [
+        (
+            "Status",
+            Some(Tag::String("minecraft:unknown".into())),
+            "status",
+        ),
+        ("structures", None, "invalid saved structure starts"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let mut malformed = proto(chunk(PROTO, 1));
+        let Tag::Compound(fields) = &mut malformed.tag else {
+            panic!("expected a chunk compound");
+        };
+        if let Some(invalid) = invalid {
+            fields.insert(field.into(), invalid);
+        } else {
+            fields.retain(|key, _| key.to_string_lossy() != field);
+        }
+        write(root, PROTO_FILE, PROTO, &malformed);
+        failure(root, Format::Native, expected);
+        assert_eq!(read(root, PROTO_FILE, PROTO), malformed);
+        assert!(!root.join(STORE_DIR).exists());
+    }
+}
+
+#[test]
+fn native_nbt_full_chunk_gets_the_strict_export_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let backend = NativeBackend::open(
+        Arc::new(RealVfs::new(SyncMode::Fsync)),
+        &root.join(STORE_DIR),
+        SHAPE,
+        Arc::default(),
+    )
+    .unwrap();
+    let context = tables();
+    let mut full = save::encode_with(
+        &chunk(TARGET, 1),
+        context.registry,
+        context.biomes,
+        context.tables,
+        SHAPE,
+    );
+    let Tag::Compound(fields) = &mut full.tag else {
+        panic!("expected a chunk compound");
+    };
+    fields.insert(
+        "entities".into(),
+        Tag::List(vec![Tag::compound([(
+            "id",
+            Tag::String("minecraft:pig".into()),
+        )])]),
+    );
+    backend
+        .write("region", &[(TARGET, BackendRecord::Tag(&full))])
+        .unwrap();
+    drop(backend);
+
+    failure(root, Format::Anvil, "legacy inline entities");
+    assert!(root.join(STORE_DIR).is_dir());
+    assert!(!root.join("region").exists());
+}
+
+#[test]
 fn obsolete_full_chunk_carving_mask_does_not_block_conversion() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -1086,6 +1184,45 @@ fn verification_refuses_changed_nbt_in_either_direction() {
             into == Format::Anvil
         );
     }
+}
+
+#[test]
+fn keeps_staging_if_a_journal_cannot_be_published() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fixture(root);
+    let original = fs::read(root.join(FULL_FILE)).unwrap();
+    let error = convert::convert_inner(
+        root,
+        Format::Native,
+        &tables(),
+        Options { keep_staging: true },
+        |_| {},
+        |stage| {
+            fs::write(stage.join("backup"), b"obstruction")?;
+            Ok(())
+        },
+        || {},
+    )
+    .unwrap_err();
+    let retained = fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".chunk-convert-staging-")
+        })
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("staging retained at {}", retained.display()))
+    );
+    assert!(retained.join(STORE_DIR).is_dir());
+    assert_eq!(fs::read(root.join(FULL_FILE)).unwrap(), original);
+    assert!(!root.join(".chunk-convert-to-native").exists());
 }
 
 #[test]

@@ -101,7 +101,8 @@ pub enum Outcome {
     Recovered,
 }
 
-/// Convert a closed dimension in place. Work on a copy, and keep all game instances closed
+/// Convert a closed dimension in place without updating its world's storage policy. Work on a
+/// detached copy for standalone conversion, and keep all game instances closed
 /// until conversion (or recovery) returns. The old directories are moved into
 /// `chunks.anvil.backup` or `chunks.horizon.backup` inside `dimension` and never deleted.
 /// `context` must use the dimension's shape and its actual block, biome and fluid tables.
@@ -338,13 +339,17 @@ pub(super) fn convert_dimension_with_lock(
         }
         Ok(())
     })();
-    if let Err(error) = build {
+    let publish = build.and_then(|()| {
+        switch::publish_journal(&root, stage.path(), into, &mut switch_step)?;
+        Ok(())
+    });
+    if let Err(error) = publish {
         if options.keep_staging {
             return Err(format!("{error}; staging retained at {}", stage.keep().display()).into());
         }
         return Err(error);
     }
-    switch::start(&root, stage.path(), into, &mut switch_step)?;
+    switch::finish(&root, into, &mut switch_step)?;
     Ok(Outcome::Converted(report))
 }
 
@@ -730,17 +735,16 @@ impl Reader<'_> {
             check_legacy_palettes(&tag.tag, dimension_id)?;
         }
         upgrader.upgrade(self.folder.name(), &mut tag)?;
-        if self.folder == Folder::Chunk && matches!(self.input, Input::Anvil(_)) {
+        if self.folder == Folder::Chunk {
             if !matches!(tag.tag.get("DataVersion"), Some(Tag::Int(DATA_VERSION))) {
                 return Err("chunk data fix did not produce the current DataVersion".into());
             }
-            if matches!(tag.tag.get("Status"), Some(Tag::String(status)) if !matches!(status.to_string_lossy().as_str(), "full" | "minecraft:full"))
-            {
+            if !save::validate_saved_chunk_header(&tag)?.is_level_chunk() {
                 return Ok(Payload::Nbt(tag));
             }
             let chunk = save::decode_saved_full_strict(&tag, context)?;
             if (chunk.x, chunk.z) != (pos.x, pos.z) {
-                return Err("chunk coordinates disagree with the Anvil slot".into());
+                return Err("full chunk coordinates disagree with the storage slot".into());
             }
             return Ok(Payload::Full(Box::new(chunk)));
         }

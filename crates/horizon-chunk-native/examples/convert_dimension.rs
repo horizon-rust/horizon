@@ -93,15 +93,20 @@ fn main() -> Result<()> {
 
 fn dimension_shape(path: &Path, explicit: Option<LevelShape>) -> Result<LevelShape> {
     let id = dimension_id(path)?;
-    if let Some(shape) = explicit {
-        return Ok(shape);
+    let installed = match id.as_deref() {
+        Some("minecraft:overworld") => Some(LevelShape::OVERWORLD),
+        Some("minecraft:the_nether") => Some(LevelShape::NETHER),
+        Some("minecraft:the_end") => Some(LevelShape::END),
+        _ => None,
+    };
+    if let (Some(installed), Some(explicit)) = (installed, explicit)
+        && installed != explicit
+    {
+        return Err("--shape does not match the installed vanilla dimension".into());
     }
-    match id.as_deref() {
-        Some("minecraft:overworld") => Ok(LevelShape::OVERWORLD),
-        Some("minecraft:the_nether") => Ok(LevelShape::NETHER),
-        Some("minecraft:the_end") => Ok(LevelShape::END),
-        _ => Err("unknown dimension shape; pass --shape overworld|nether|end".into()),
-    }
+    installed
+        .or(explicit)
+        .ok_or_else(|| "unknown dimension shape; pass --shape overworld|nether|end".into())
 }
 
 fn load_conversion_assets(resources: &Path) -> Result<Assets> {
@@ -199,5 +204,18 @@ mod tests {
         fs::File::create(world.join("level.dat")).unwrap();
         std::os::unix::fs::symlink(nether, &alias).unwrap();
         assert_eq!(dimension_shape(&alias, None).unwrap(), LevelShape::NETHER);
+    }
+
+    #[test]
+    fn installed_nether_rejects_an_explicit_overworld_shape() {
+        let directory = tempfile::tempdir().unwrap();
+        let nether = directory.path().join("dimensions/minecraft/the_nether");
+        fs::create_dir_all(&nether).unwrap();
+        fs::File::create(directory.path().join("level.dat")).unwrap();
+        assert!(dimension_shape(&nether, Some(LevelShape::OVERWORLD)).is_err());
+        assert_eq!(
+            dimension_shape(&nether, Some(LevelShape::NETHER)).unwrap(),
+            LevelShape::NETHER
+        );
     }
 }

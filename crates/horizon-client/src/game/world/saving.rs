@@ -278,7 +278,7 @@ impl Game<'_> {
             && error.is::<horizon_client::save::StorageFailed>()
         {
             self.save.flush().ok();
-            result = Ok(true);
+            result = self.finish_player_autosaves(true);
         }
         match result {
             Ok(true) => {

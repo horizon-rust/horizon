@@ -1738,8 +1738,11 @@ impl Title {
     fn begin_optimize(&mut self, world: WorldEntry, erase_cache: bool) {
         let dir = self.saves.join(&world.folder);
         if let Err(error) = horizon_world::world_storage::require_anvil(&dir, "optimize world") {
-            eprintln!("{error}");
-            self.set_mode(Mode::Main);
+            self.set_mode(Mode::Error {
+                message: error.to_string(),
+                return_to: Box::new(Mode::Main),
+                alert: None,
+            });
             return;
         }
         // `getUnfixedDataTagWithFallback`: level.dat_old stands in for a level.dat that does not read.

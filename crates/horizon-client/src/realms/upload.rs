@@ -76,7 +76,7 @@ pub enum UploadError {
     Failed(String),
 }
 
-/// `RealmsWorldUpload.packAndUpload`'s worker: ask where to post, pack, post, save the slot.
+/// `RealmsWorldUpload.packAndUpload`'s worker: pack a closed world, post it, then save the slot.
 pub fn upload_world(
     client: &RealmsClient,
     realm_id: i64,
@@ -84,9 +84,18 @@ pub fn upload_world(
     world_dir: &Path,
     progress: &UploadProgress,
 ) -> Result<(), UploadError> {
-    check_world(world_dir)?;
-    let info = request_upload_info(client, realm_id, progress)?;
     let archive = pack_world(world_dir, progress)?;
+    upload_archive(client, realm_id, slot, archive, progress)
+}
+
+pub(super) fn upload_archive(
+    client: &RealmsClient,
+    realm_id: i64,
+    slot: &RealmSlot,
+    archive: Archive,
+    progress: &UploadProgress,
+) -> Result<(), UploadError> {
+    let info = request_upload_info(client, realm_id, progress)?;
     progress.set_total(archive.bytes());
     client
         .upload_world(
@@ -161,8 +170,18 @@ impl Drop for Archive {
 }
 
 /// `RealmsUploadWorldPacker.pack`: the folder as a gzip'd tar, `world/` at its root.
+/// A world open in the game or undergoing conversion cannot be packed.
 pub fn pack_world(world: &Path, progress: &UploadProgress) -> Result<Archive, UploadError> {
-    check_world(world)?;
+    if !world.is_dir() {
+        return Err(UploadError::Failed(format!(
+            "World folder {} does not exist",
+            world.display()
+        )));
+    }
+    let _session = crate::save::SessionLock::acquire(world)
+        .map_err(|error| UploadError::Failed(error.to_string()))?;
+    crate::save::require_anvil_upload(world)
+        .map_err(|error| UploadError::Failed(error.to_string()))?;
     let path = temp_archive_path();
     match write_archive(world, &path, progress) {
         Ok(len) => {
@@ -177,11 +196,6 @@ pub fn pack_world(world: &Path, progress: &UploadProgress) -> Result<Archive, Up
             Err(e)
         }
     }
-}
-
-pub(super) fn check_world(world: &Path) -> Result<(), UploadError> {
-    horizon_world::world_storage::require_anvil(world, "upload to Realms")
-        .map_err(|error| UploadError::Failed(error.to_string()))
 }
 
 fn temp_archive_path() -> PathBuf {
@@ -244,6 +258,9 @@ fn add_tree(
             let Some(file_name) = child.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            if name == "world" && file_name == "session.lock" {
+                continue;
+            }
             add_tree(tar, &child, &format!("{name}/{file_name}"), progress)?;
         }
     } else {
@@ -519,4 +536,34 @@ fn native_world_is_refused_before_realms_packing() {
         matches!(pack_world(world.path(), &progress), Err(UploadError::Failed(message)) if message.contains("native Horizon chunk storage"))
     );
     assert!(!progress.started());
+}
+
+#[test]
+fn realms_packing_refuses_active_stores_journals_and_open_worlds() {
+    let world = tempfile::tempdir().unwrap();
+    let dimension = crate::save::dimension_dir(world.path(), "minecraft:overworld");
+    let store = dimension.join("chunks.horizon");
+    std::fs::create_dir_all(&store).unwrap();
+    let progress = UploadProgress::default();
+    assert!(
+        matches!(pack_world(world.path(), &progress), Err(UploadError::Failed(message))
+        if message.contains("native Horizon chunk storage"))
+    );
+    let backup = dimension.join("chunks.horizon.backup");
+    std::fs::create_dir(&backup).unwrap();
+    std::fs::rename(store, backup.join("chunks.horizon")).unwrap();
+    let journal = dimension.join(".chunk-convert-to-anvil");
+    std::fs::create_dir(&journal).unwrap();
+    assert!(
+        matches!(pack_world(world.path(), &progress), Err(UploadError::Failed(message))
+        if message.contains("pending conversion"))
+    );
+    std::fs::remove_dir(journal).unwrap();
+    let session = crate::save::SessionLock::acquire(world.path()).unwrap();
+    assert!(
+        matches!(pack_world(world.path(), &progress), Err(UploadError::Failed(message))
+        if message.contains("already open"))
+    );
+    drop(session);
+    assert!(pack_world(world.path(), &progress).is_ok());
 }

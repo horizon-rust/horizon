@@ -270,6 +270,14 @@ fn check_block_entities(tag: &Tag, chunk: &Chunk, context: &BackendContext<'_>) 
             && matches!(entity.get("keepPacked"), None | Some(Tag::Byte(0)))
             && (pos.0 >> 4, pos.2 >> 4) == (chunk.x, chunk.z)
             && context.shape.has_section(pos.1 >> 4)
+            && matches!(entity, Tag::Compound(fields) if fields.iter().all(|(key, value)| {
+                match key.to_string_lossy().as_str() {
+                    "id" | "x" | "y" | "z" | "keepPacked" => true,
+                    "Items" => matches!(value, Tag::List(items) if items.is_empty()),
+                    "components" | ATTACHMENTS_KEY => matches!(value, Tag::Compound(map) if map.is_empty()),
+                    _ => false,
+                }
+            }))
         {
             let state = chunk.block(pos.0 & 15, pos.1, pos.2 & 15);
             if let Some(block) = context.registry.state(state)
