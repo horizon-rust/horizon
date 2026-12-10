@@ -43,7 +43,6 @@ mod activity;
 pub mod advancements;
 mod block_changes;
 pub mod chat;
-pub mod chat_filter;
 mod fake_kicks;
 pub(super) mod ghost_blocks;
 mod item_particles;
@@ -261,7 +260,7 @@ pub enum HostEvent {
         sender: u128,
         text: String,
     },
-    /// A chat message the sender's chain and the chat filter let through,
+    /// A chat message the sender's chain let through,
     /// not yet broadcast: with server mods loaded, the game tells them
     /// (`native_server_chat`, NeoForge's `ServerChatEvent`) and then
     /// broadcasts it with `Hub::broadcast_chat`.
@@ -274,17 +273,6 @@ pub enum HostEvent {
     /// INITIALIZE_CHAT) held behind a `ChatSubmitted` of the same tick: the
     /// game broadcasts it once it has relayed that message.
     ChatSessionStarted(Box<play::PlayerInfoUpdate>),
-    /// A player's text the chat filter refused (docs/chat-filter.md): relayed to nobody, for the
-    /// game to log and to carry out `action`.
-    ChatFiltered {
-        sender: u128,
-        name: String,
-        place: chat_filter::Place,
-        text: String,
-        /// The hit's number in the filter's window.
-        count: u32,
-        action: horizon_server_files::chat_guard::Action,
-    },
     /// A server log warning (ServerGamePacketListenerImpl's LOGGER.warn).
     Warn(String),
     /// A server log error (LOGGER.error).
@@ -433,7 +421,8 @@ pub struct Hub {
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
-    /// The chat filter, when `server.toml` turns it on (dedicated servers).
+    /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
+    /// nothing else asks it; chat is the chat-guard mod's.
     pub chat_filter: Option<Box<dyn horizon_server_files::chat_guard::ChatGuard>>,
     /// The far ring, when `server.toml`'s `max_view_distance` turns it on (dedicated servers).
     pub far: Option<super::far::Far>,
@@ -1518,6 +1507,18 @@ impl Hub {
         });
     }
 
+    /// [`Hub::sees`] for the viewer `viewer`: a player hidden by a permission node is seen by the
+    /// viewers the game found it grants (`Tracker::sees_hidden`).
+    pub fn sees_from(&self, viewer: &Guest, uuid: u128) -> bool {
+        self.sees(viewer.permission, uuid)
+            || (viewer.tracker.sees_hidden(uuid) && !self.is_refreshing(uuid))
+    }
+
+    /// Whether the player `uuid` is being sent again (`refresh_player`), out of everyone's sight.
+    pub fn is_refreshing(&self, uuid: u128) -> bool {
+        self.refreshing.iter().any(|r| r.0 == uuid)
+    }
+
     /// Whether a player of `permission` sees the player `uuid`: not one a
     /// native mod hid from players below a higher level.
     pub fn sees(&self, permission: u8, uuid: u128) -> bool {
@@ -1604,7 +1605,7 @@ impl Hub {
                 if i == j {
                     continue;
                 }
-                let hide = !self.sees(viewer.permission, other.uuid);
+                let hide = !self.sees_from(viewer, other.uuid);
                 if hide == viewer.tab_hidden.contains(&other.uuid) {
                     continue;
                 }
@@ -1731,6 +1732,13 @@ impl Hub {
 
     /// PlayerList.placeNewPlayer for a guest whose saved state is loaded.
     pub fn place_new_player(&mut self, conn: u32, ctx: &mut TickCtx) {
+        self.place_new_player_with(conn, ctx, true);
+    }
+
+    /// [`Self::place_new_player`], with the command tree left out when `send_tree` is false: the
+    /// game then asks the permission nodes with the player placed and sends the tree itself
+    /// (`send_commands`).
+    pub fn place_new_player_with(&mut self, conn: u32, ctx: &mut TickCtx, send_tree: bool) {
         let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
             return;
         };
@@ -1786,8 +1794,14 @@ impl Hub {
             super::recipes::send_content(g);
             super::recipes::advertise_viewer_channels(g);
         }
-        // PlayerList.sendPlayerPermissionLevel, then the recipe book.
-        self.send_permission_level(i);
+        // PlayerList.sendPlayerPermissionLevel, then the recipe book. A deferred tree follows once
+        // the player is placed: the game asks the permission nodes with the player there and
+        // sends it, so the first tree never rests on a lookup that missed.
+        if send_tree {
+            self.send_permission_level(i);
+        } else {
+            self.send_level_event(i);
+        }
         self.send_initial_recipe_book(i);
         // PlayerList.placeNewPlayer broadcasts the join line before
         // players.add: the others read it, the newcomer doesn't (nor those
@@ -1804,7 +1818,7 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.conn != conn && g.participates_online())
             {
-                if self.sees(g.permission, uuid) {
+                if self.sees_from(g, uuid) {
                     g.sender.send(joined.clone());
                 }
             }
@@ -1823,14 +1837,13 @@ impl Hub {
         let mut entries = Vec::new();
         // Players a native mod hid from the newcomer stay out of its list,
         // and a hidden newcomer out of theirs.
-        let permission = self.guests[i].permission;
         let mut hidden = Vec::new();
         for o in self
             .guests
             .iter()
             .filter(|o| o.conn != conn && o.placed && o.participates_online())
         {
-            if !self.sees(permission, o.uuid) {
+            if !self.sees_from(&self.guests[i], o.uuid) {
                 hidden.push(o.uuid);
                 continue;
             }
@@ -1858,7 +1871,7 @@ impl Hub {
             // adds a player only with its list entry).
             self.guests.update_all(|g| {
                 if (g.placed || g.held) && g.participates_online() {
-                    if level.is_some_and(|l| g.permission < l) {
+                    if level.is_some_and(|l| g.permission < l && !g.tracker.sees_hidden(uuid)) {
                         g.tab_hidden.insert(uuid);
                     } else {
                         g.sender.send(newcomer.clone());
@@ -1943,7 +1956,6 @@ impl Hub {
         // The login sent the book of this server's file; the import may have brought another
         // (`ServerRecipeBook.sendInitialRecipeBook` replaces what the client has).
         self.send_initial_recipe_book(i);
-        let permission = self.guests[i].permission;
         let entries: Vec<_> = self
             .guests
             .iter()
@@ -1951,7 +1963,7 @@ impl Hub {
                 o.conn != conn
                     && o.placed
                     && o.participates_online()
-                    && self.sees(permission, o.uuid)
+                    && self.sees_from(&self.guests[i], o.uuid)
             })
             .map(|o| {
                 self.player_info(
@@ -1989,7 +2001,7 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.participates_online() && g.conn != conn)
             {
-                if self.sees(g.permission, uuid) {
+                if self.sees_from(g, uuid) {
                     g.sender.send(joined.clone());
                 }
             }
@@ -2012,7 +2024,7 @@ impl Hub {
         let level = self.hidden.get(&uuid).copied();
         self.guests.update_all(|g| {
             if g.participates_online() && (g.placed || g.held) {
-                if level.is_some_and(|l| g.permission < l) {
+                if level.is_some_and(|l| g.permission < l && !g.tracker.sees_hidden(uuid)) {
                     g.tab_hidden.insert(uuid);
                 } else {
                     g.sender.send(newcomer.clone());
@@ -2187,20 +2199,28 @@ impl Hub {
     /// PlayerList.sendPlayerPermissionLevel: the op level as an entity event
     /// (24 + level), then the commands that level may use.
     fn send_permission_level(&self, i: usize) {
+        self.send_level_event(i);
+        self.send_commands(i);
+    }
+
+    /// The operator level entity event alone (`EntityEvent` 24 to 28), without the command tree.
+    fn send_level_event(&self, i: usize) {
         let g = &self.guests[i];
         g.send(&C::EntityEvent(play::EntityEvent {
             id: g.entity_id,
             event: 24 + g.permission.min(4) as i8,
         }));
-        self.send_commands(i);
     }
 
     /// The permissions changed: tell everyone their level and commands again.
     pub fn resend_commands(&mut self) {
         self.refresh_permissions();
+        // Players of one level with the same commands left out share one built tree.
+        let mut shared = selector_sync::SharedTrees::default();
         for i in 0..self.guests.len() {
             if self.guests[i].placed {
-                self.send_permission_level(i);
+                self.send_level_event(i);
+                self.send_commands_shared(i, &mut shared);
             }
         }
     }
@@ -2932,8 +2952,17 @@ impl Hub {
             overlay: false,
         })
         .encode();
+        // Those who see the player as it leaves are told, as the hide or the node grant stands now,
+        // not as the last list sync left it; each viewer's record of it hidden goes either way.
+        let told: Vec<u32> = self
+            .guests
+            .iter()
+            .filter(|o| o.placed && self.sees_from(o, g.uuid))
+            .map(|o| o.conn)
+            .collect();
         self.guests.update_all(|o| {
-            if o.placed && !o.tab_hidden.remove(&g.uuid) && !g.quiet_leave {
+            o.tab_hidden.remove(&g.uuid);
+            if told.contains(&o.conn) && !g.quiet_leave {
                 o.sender.send(left.clone());
             }
         });
@@ -5269,12 +5298,20 @@ impl Hub {
         self.refreshing.push((uuid, self.ticks));
     }
 
+    /// The level `tracker_hidden` gives a player being sent again (`refresh_player`): out of every
+    /// viewer's world, a viewer a permission node grants included.
+    pub const REFRESH_HIDDEN: u8 = u8::MAX;
+
+    /// The level a player hidden by a permission node is hidden at (the game's `player_hide_node`):
+    /// no operator level reaches it, and each viewer the node grants sees the player anyway.
+    pub const NODE_HIDDEN: u8 = u8::MAX - 1;
+
     /// The permission level the entity tracker hides a player from: everyone's while the player is
     /// being sent again (`refresh_player`, so watching clients get the removal and the respawn around the
     /// profile update), else the level a mod hid them at.
     pub fn tracker_hidden(&self, uuid: u128) -> Option<u8> {
         if self.refreshing.iter().any(|r| r.0 == uuid) {
-            return Some(u8::MAX);
+            return Some(Self::REFRESH_HIDDEN);
         }
         self.hidden.get(&uuid).copied()
     }
@@ -5437,7 +5474,7 @@ impl Hub {
                 g.participates_online()
                     && (g.placed || g.held)
                     && (g.uuid == uuid
-                        || (self.sees(g.permission, uuid) && !g.tab_hidden.contains(&uuid)))
+                        || (self.sees_from(g, uuid) && !g.tab_hidden.contains(&uuid)))
             }),
         );
     }
@@ -5498,6 +5535,20 @@ impl Hub {
     /// `rotation` is the facing a mod's `player_respawn_position` chose; none
     /// is the level's respawn direction.
     pub fn respawn(&mut self, i: usize, at: [f64; 3], rotation: Option<[f32; 2]>, ctx: &TickCtx) {
+        self.respawn_with(i, at, rotation, ctx, true);
+    }
+
+    /// [`Self::respawn`], with the command tree left out when `send_tree` is false: the game
+    /// then asks the permission nodes with the player in the respawn level and sends the tree
+    /// itself (`send_commands`).
+    pub fn respawn_with(
+        &mut self,
+        i: usize,
+        at: [f64; 3],
+        rotation: Option<[f32; 2]>,
+        ctx: &TickCtx,
+        send_tree: bool,
+    ) {
         let info = self.spawn_info(i, 0, ctx.sea_level);
         self.close_container_for(i);
         let id = self.guests.update(i, |g| {
@@ -5602,7 +5653,11 @@ impl Hub {
             g.send(&C::PostEffects(play::PostEffects { effects: list }));
         });
         self.send_level_info(i, ctx, true);
-        self.send_permission_level(i);
+        if send_tree {
+            self.send_permission_level(i);
+        } else {
+            self.send_level_event(i);
+        }
         // ServerLevel.addRespawnedPlayer: the chunk tracking starts again at the player; a mod's
         // view centre ends with the player it was set for.
         self.guests.update(i, |g| {
@@ -5677,6 +5732,23 @@ impl Hub {
         portal_cooldown: i32,
         ctx: &TickCtx,
     ) {
+        self.change_level_with(i, at, yaw, pitch, portal, portal_cooldown, ctx, true);
+    }
+
+    /// [`Self::change_level`], with the command tree left out when `send_tree` is false: the
+    /// game then asks the permission nodes with the player in the new level and sends the tree
+    /// itself (`send_commands`).
+    pub fn change_level_with(
+        &mut self,
+        i: usize,
+        at: [f64; 3],
+        yaw: f32,
+        pitch: Option<f32>,
+        portal: bool,
+        portal_cooldown: i32,
+        ctx: &TickCtx,
+        send_tree: bool,
+    ) {
         let info = self.spawn_info(i, portal_cooldown, ctx.sea_level);
         self.close_container_for(i);
         self.before_travel(i);
@@ -5715,7 +5787,11 @@ impl Hub {
             difficulty: ctx.difficulty,
             locked: ctx.difficulty_locked,
         }));
-        self.send_permission_level(i);
+        if send_tree {
+            self.send_permission_level(i);
+        } else {
+            self.send_level_event(i);
+        }
         if portal {
             // A teleport still pending from the old level is void: its late
             // acceptance must not move the player back there.

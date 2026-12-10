@@ -2333,6 +2333,7 @@ dependencies = [
 name = "horizon-chunk-codec"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "horizon-assets",
  "horizon-client-lib",
  "horizon-client-render",
@@ -2418,6 +2419,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2 0.5.10",
  "tempfile",
  "toml",
  "ureq",
@@ -2535,6 +2537,7 @@ dependencies = [
  "sha2 0.10.9",
  "shlex",
  "smallvec",
+ "socket2 0.5.10",
  "tempfile",
  "unicode-bidi",
  "ureq",
@@ -3277,7 +3280,6 @@ dependencies = [
  "getrandom 0.3.4",
  "horizon-addresses",
  "horizon-anticheat",
- "horizon-chat-filter",
  "horizon-mcp",
  "horizon-platform",
  "horizon-release-sign",
@@ -3321,7 +3323,6 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "horizon-anticheat",
- "horizon-chat-filter",
  "horizon-core",
  "horizon-platform",
  "horizon-server-files",
