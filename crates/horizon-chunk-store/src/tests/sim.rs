@@ -49,7 +49,7 @@ struct FileState {
 
 impl FileState {
     fn crash(&self, how: Crash, rng: &mut Rng) -> Vec<u8> {
-        let mut image = match how {
+        match how {
             Crash::LoseAll => return self.durable.clone(),
             Crash::KeepAll => {
                 let mut image = self.durable.clone();
@@ -61,8 +61,13 @@ impl FileState {
                 }
                 return image;
             }
-            Crash::Random => self.durable.clone(),
-        };
+            Crash::Random => {}
+        }
+        self.resolve_pending(|versions| rng.below(versions) == 0)
+    }
+
+    fn resolve_pending(&self, mut lands: impl FnMut(u64) -> bool) -> Vec<u8> {
+        let mut image = self.durable.clone();
         if self.pending.is_empty() {
             return image;
         }
@@ -76,7 +81,7 @@ impl FileState {
             };
             if next != len {
                 lengths_seen += 1;
-                if rng.below(lengths_seen) == 0 {
+                if lands(lengths_seen) {
                     crash_len = next;
                 }
                 len = next;
@@ -109,7 +114,7 @@ impl FileState {
                 .skip(range.start / SECTOR)
             {
                 *versions += 1;
-                if rng.below(*versions) != 0 {
+                if !lands(*versions) {
                     continue;
                 }
                 let start = sector * SECTOR;
@@ -248,22 +253,8 @@ impl VFile for SimFile {
                 return Err(fault);
             }
             // Resolved changes are no longer pending, so the next sync has nothing to retry.
-            let mut latest = state.crash(Crash::KeepAll, &mut Rng::new(0));
+            state.durable = state.resolve_pending(|_| self.faults.lands());
             state.pending.clear();
-            let old_len = state.durable.len();
-            let new_len = latest.len();
-            let resolved_len = if old_len != new_len && self.faults.lands() {
-                new_len
-            } else {
-                old_len
-            };
-            latest.resize(resolved_len, 0);
-            state.durable.resize(resolved_len, 0);
-            for (old, new) in state.durable.chunks_mut(SECTOR).zip(latest.chunks(SECTOR)) {
-                if old != new && self.faults.lands() {
-                    old.copy_from_slice(new);
-                }
-            }
             if self.faults.evicts() {
                 let old = state.current.len() as u64;
                 state.current = state.durable.clone();
@@ -845,6 +836,7 @@ impl Vfs for SimVfs {
                 self.power.spend()?;
                 self.faults.check(Op::Create, 0)?;
                 names.pending.push(NameOp::Mkdir(name.to_owned()));
+                names.unresolved.remove(name);
             }
         }
         self.sync_names(parent_dir(name), Some(name))
@@ -895,13 +887,12 @@ impl SimVfs {
                     apply_name(&mut names.durable, &mut names.durable_dirs, &op);
                 } else {
                     match op {
-                        NameOp::Create(path, _) | NameOp::Remove(path) => {
+                        NameOp::Mkdir(path) | NameOp::Create(path, _) | NameOp::Remove(path) => {
                             lost.insert(path);
                         }
                         NameOp::Rename(from, to, _) => {
                             lost.extend([from, to]);
                         }
-                        NameOp::Mkdir(_) => {}
                     }
                 }
             } else {
@@ -910,6 +901,9 @@ impl SimVfs {
         }
         names.pending = rest;
         names.unresolved.extend(lost.into_iter().filter(|path| {
+            if names.dirs.contains(path) && !names.durable_dirs.contains(path) {
+                return true;
+            }
             match (names.current.get(path), names.durable.get(path)) {
                 (Some(current), Some(durable)) => !Arc::ptr_eq(current, durable),
                 (None, None) => false,
@@ -1609,9 +1603,12 @@ mod tests {
 
     #[test]
     fn failed_sync_cannot_recover_an_impossible_sector_image() {
+        let mut saw_intermediate = false;
         for seed in 0..32 {
             let vfs = with_world();
-            let file = vfs.open(Path::new("/w/sector"), true).unwrap();
+            let path = Path::new("/w/sector");
+            let file = vfs.open(path, true).unwrap();
+            vfs.sync_dir(Path::new("/w")).unwrap();
             file.write_at(&[0, 0], 0).unwrap();
             file.sync().unwrap();
             file.write_at(&[1], 0).unwrap();
@@ -1631,7 +1628,42 @@ mod tests {
                 matches!(bytes, [0, 0] | [1, 0] | [1, 2]),
                 "seed {seed}: {bytes:?}"
             );
+            saw_intermediate |= bytes == [1, 0];
+            vfs.set_faults(FaultPlan::NONE);
+            file.sync().unwrap();
+            let mut retried = [0; 2];
+            let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
+            reboot
+                .open(path, false)
+                .unwrap()
+                .read_at(&mut retried, 0)
+                .unwrap();
+            assert_eq!(retried, bytes, "seed {seed}");
         }
+        assert!(saw_intermediate, "no intermediate version reached disk");
+    }
+
+    #[test]
+    fn lost_mkdir_cannot_be_synced_without_reissuing_it() {
+        let vfs = with_world();
+        let parent = Path::new("/w");
+        let child = Path::new("/w/sub");
+        vfs.create_dir_all(child).unwrap();
+        vfs.set_faults(FaultPlan {
+            ops: Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 1,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(vfs.sync_dir(parent).is_err());
+        vfs.set_faults(FaultPlan::NONE);
+        assert!(vfs.sync_dir(parent).is_err());
+        let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
+        assert!(reboot.list(child).is_err());
+        vfs.sync_dir_entry(child, false).unwrap();
+        let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
+        assert!(reboot.list(child).is_ok());
     }
 
     #[test]

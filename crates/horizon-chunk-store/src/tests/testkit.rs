@@ -232,6 +232,7 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
     let versions = Mutex::new((initial, vec![0; keys.len()]));
     let stop = AtomicBool::new(false);
     let result: Result<(), String> = std::thread::scope(|scope| {
+        let stop_on_exit = StopReaders(&stop);
         let readers: Vec<_> = (0..4)
             .map(|t| {
                 let (store, keys, versions, stop) = (&store, &keys, &versions, &stop);
@@ -271,7 +272,6 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
                 })
             })
             .collect();
-        let stop_on_exit = StopReaders(&stop);
         let mut rng = Rng::new(7);
         let mut written = Ok(());
         for version in 1..300u32 {
@@ -829,6 +829,7 @@ pub(crate) fn verify(
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CorruptionReport {
+    pub setup_failures: u64,
     pub flipped: u64,
     pub rejected_reopens: u64,
     pub checked_reopens: u64,
@@ -844,10 +845,11 @@ pub fn corruption_check(
 ) -> CorruptionReport {
     let root = Path::new("/world");
     let mut report = CorruptionReport::default();
-    for seed in seeds {
+    'seeds: for seed in seeds {
         let mut rng = Rng::new(seed);
         let vfs: Arc<SimVfs> = Arc::new(SimVfs::new());
         let Ok(store) = factory(vfs.clone(), root) else {
+            report.setup_failures += 1;
             continue;
         };
         let mut model = BTreeMap::new();
@@ -855,11 +857,13 @@ pub fn corruption_check(
             let key = Key::new(kind, i % 40, i / 40);
             let value = record(key, i as u32, 300 + rng.below(6000) as usize);
             if store.write(&[(key, Some(&value))]).is_err() {
-                continue;
+                report.setup_failures += 1;
+                continue 'seeds;
             }
             model.insert(key, value);
         }
-        if model.is_empty() || store.sync().is_err() {
+        if store.sync().is_err() {
+            report.setup_failures += 1;
             continue;
         }
         drop(store);
@@ -905,10 +909,22 @@ fn review_corruption_campaign_does_not_count_refused_reopens_as_checked() {
     assert_eq!(
         report,
         CorruptionReport {
+            setup_failures: 0,
             flipped: 2,
             rejected_reopens: 2,
             checked_reopens: 0,
             silent: 0
         }
     );
+}
+
+#[cfg(test)]
+#[test]
+fn corruption_campaign_reports_healthy_setup_write_rejection() {
+    use crate::tests::{Defect, reference_factory};
+
+    let broken = reference_factory(Defect::RejectHealthyWrite);
+    let report = corruption_check(&broken, crate::KIND_CHUNK, 0..2);
+    assert_eq!(report.setup_failures, 2);
+    assert_eq!(report.flipped, 0);
 }

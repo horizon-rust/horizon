@@ -650,9 +650,9 @@ impl Run<'_> {
                     for &key in &self.acknowledged {
                         history.synced.insert(key, history.versions[&key].len() - 1);
                     }
-                    let keys: Vec<_> = history.versions.keys().copied().collect();
-                    self.observe_values(store, history, &keys, "at a sync", Some(allow_rollback));
                 }
+                let keys: Vec<_> = history.versions.keys().copied().collect();
+                self.observe_values(store, history, &keys, "at a sync", Some(allow_rollback));
                 history.synced_live();
                 self.acknowledged.clear();
             }
@@ -689,6 +689,51 @@ impl Run<'_> {
         self.observe(store, history, &keys, what);
         outcome
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fault_oracle_rejects_live_rollback_after_clean_sync() {
+    use crate::tests::{Defect, reference_factory};
+
+    let root = Path::new("/world");
+    let disk = Arc::new(SimVfs::new());
+    let mut report = FaultReport::default();
+    let mut run = Run {
+        seed: 0,
+        report: &mut report,
+        vfs: disk.clone(),
+        acknowledged: BTreeSet::new(),
+    };
+    let factory = reference_factory(Defect::StaleAfterCleanSync);
+    let mut inst = Instance::default();
+    let mut history = History::default();
+    let store = run.open(&factory, root, &mut inst).unwrap();
+    let key = Key::chunk(0, 0);
+    for value in [b"old", b"new"] {
+        assert!(matches!(
+            run.write(
+                &*store,
+                &mut history,
+                &mut inst,
+                vec![(key, Some(value.to_vec()))]
+            ),
+            Outcome::Ok(())
+        ));
+        assert!(matches!(
+            run.sync(&*store, &mut history, &mut inst),
+            Outcome::Ok(())
+        ));
+    }
+    assert_eq!(store.read(key).unwrap().as_deref(), Some(b"old".as_slice()));
+    let reboot = crate::testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
+    let recovered = factory(reboot, root).unwrap();
+    assert_eq!(
+        recovered.read(key).unwrap().as_deref(),
+        Some(b"new".as_slice())
+    );
+    assert!(!inst.faulted);
+    assert!(!report.safe(), "{report}");
 }
 
 #[test]

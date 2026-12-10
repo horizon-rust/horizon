@@ -32,6 +32,8 @@ pub(crate) enum Defect {
     PanicOnConcurrentWrite,
     UnreadableRecord,
     RejectCleanup,
+    RejectHealthyWrite,
+    StaleAfterCleanSync,
     PhantomEntity,
 }
 
@@ -188,6 +190,9 @@ impl RecordStore for ReferenceStore {
         if self.defect == Defect::RejectCleanup && batch.iter().any(|(_, value)| value.is_none()) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        if self.defect == Defect::RejectHealthyWrite && batch.iter().any(|(key, _)| key.x == 0) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let mut dirty = self.boot.dirty.lock().unwrap();
         let mut records = self.boot.records.write().unwrap();
         if matches!(
@@ -235,6 +240,17 @@ impl RecordStore for ReferenceStore {
     }
 
     fn sync(&self) -> io::Result<()> {
+        if self.defect == Defect::StaleAfterCleanSync {
+            let previous = ReferenceBoot::load(&*self.vfs, &self.root)?
+                .records
+                .into_inner()
+                .unwrap();
+            self.flush()?;
+            if !previous.is_empty() {
+                *self.boot.records.write().unwrap() = previous;
+            }
+            return Ok(());
+        }
         if self.defect == Defect::SyncOnlyOnDrop {
             return Ok(());
         }
@@ -412,28 +428,6 @@ fn review_crash_campaign_rejects_rollback_at_a_same_boot_reopen() {
         "{report}: {:?}",
         report.examples
     );
-}
-
-#[test]
-fn crash_campaign_detects_lost_synced_records() {
-    let good = reference_factory(Defect::None);
-    let broken = reference_factory(Defect::SyncOnlyOnDrop);
-    let kinds = [KIND_CHUNK, KIND_ENTITIES];
-    conformance(&good, &kinds).unwrap();
-    let plan = CrashPlan {
-        how: Crash::LoseAll,
-        mid_operation: false,
-        ..CrashPlan::HARSH
-    };
-    let report = crash_check(&good, &kinds, 0..4, plan);
-    assert!(
-        report.safe() && report.crashes > 0,
-        "{report}: {:?}",
-        report.examples
-    );
-    let report = crash_check(&broken, &kinds, 0..4, plan);
-    eprintln!("sync only on Drop: {report}");
-    assert!(!report.safe() && report.lost_durable > 0, "{report}");
 }
 
 #[test]

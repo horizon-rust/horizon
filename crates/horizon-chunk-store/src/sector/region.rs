@@ -712,14 +712,14 @@ impl Region {
                 padding,
             )?;
         }
-        if let Some(empty_offset) = placed
+        if let Some(empty_end) = placed
             .iter()
             .filter(|&&(_, _, index)| writes[index].1.is_some_and(<[u8]>::is_empty))
-            .map(|&(unit, _, _)| (unit as u64) << shift)
+            .map(|&(unit, units, _)| (u64::from(unit) + u64::from(units)) << shift)
             .max()
-            && self.file.len()? < empty_offset
+            && self.file.len()? < empty_end
         {
-            self.file.set_len(empty_offset)?;
+            self.file.set_len(empty_end)?;
         }
         if let Some(end) = placed
             .iter()

@@ -108,14 +108,20 @@ fn empty_replacement_past_eof_survives_clean_reopen() {
     let vfs = Arc::new(SimVfs::new());
     let root = Path::new("/w");
     let options = SectorOptions::default();
-    let key = Key::chunk(0, 0);
+    let replaced = Key::chunk(0, 0);
+    let empty = Key::chunk(1, 0);
     let store = SectorStore::open(vfs.clone(), root, options).unwrap();
-    store.write(&[(key, Some(b"x"))]).unwrap();
-    store.write(&[(key, Some(b""))]).unwrap();
+    store.write(&[(replaced, Some(b"x"))]).unwrap();
+    store
+        .write(&[(replaced, None), (empty, Some(b""))])
+        .unwrap();
     store.sync().unwrap();
+    let region = vfs.open(&store.region_path(empty.region()), false).unwrap();
+    assert!(region.len().unwrap() >= 11 * 256);
     drop(store);
     let store = SectorStore::open(vfs, root, options).unwrap();
-    assert_eq!(store.read(key).unwrap(), Some(Vec::new()));
+    assert_eq!(store.read(replaced).unwrap(), None);
+    assert_eq!(store.read(empty).unwrap(), Some(Vec::new()));
 }
 
 #[test]
@@ -597,6 +603,7 @@ fn survives_harsh_crashes() {
     );
     eprintln!("({:.1} s)", started.elapsed().as_secs_f64());
     eprintln!("sector-256, HARSH, seeds 0..{seeds}: {total}");
+    assert!(total.crashes > 0, "no crashes exercised");
     assert!(total.safe(), "{total}\n{:#?}", total.examples);
 }
 
@@ -624,6 +631,7 @@ fn survives_harsh_crashes_at_other_units_and_with_commit_each_flush() {
 fn detects_every_flipped_bit() {
     let report = testkit::corruption_check(&factory(SectorOptions::default()), KIND_CHUNK, 0..2000);
     eprintln!("corruption_check: {report:?}");
+    assert_eq!(report.setup_failures, 0);
     assert!(report.checked_reopens > 1500);
     assert_eq!(
         report.flipped,
@@ -797,7 +805,7 @@ fn works_on_the_real_filesystem() {
     assert_eq!(store.stats().unwrap().records, model.len() as u64);
 }
 
-// Faults other than power loss (`docs/store-contract.md`).
+// Non-crash faults under the RecordStore contract in src/lib.rs.
 
 mod faults {
     use super::*;
@@ -840,6 +848,39 @@ mod faults {
             drop(store);
             let store = SectorStore::open(reboot, root, options).unwrap();
             assert_eq!(store.read(key).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn writes_since_the_last_flush_can_be_replayed_after_a_fault() {
+        let disk = Arc::new(SimVfs::new());
+        let root = Path::new("/w");
+        let options = SectorOptions::default();
+        let first = Key::chunk(0, 0);
+        let second = Key::chunk(32, 0);
+        let store = SectorStore::open(disk.clone(), root, options).unwrap();
+        store.write(&[(first, Some(b"synced"))]).unwrap();
+        store.sync().unwrap();
+        let replay = [
+            (first, Some(b"staged".as_slice())),
+            (second, Some(b"new".as_slice())),
+        ];
+        store.write(&replay[..1]).unwrap();
+        fail(&disk, Op::Write, 1, 0);
+        assert!(store.write(&replay[1..]).is_err());
+        disk.set_faults(FaultPlan::NONE);
+        assert_eq!(
+            store.read(first).unwrap().as_deref(),
+            Some(b"synced".as_slice())
+        );
+        assert_eq!(store.read(second).unwrap(), None);
+        store.write(&replay).unwrap();
+        store.sync().unwrap();
+        let reboot = testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
+        drop(store);
+        let store = SectorStore::open(reboot, root, options).unwrap();
+        for (key, value) in replay {
+            assert_eq!(store.read(key).unwrap().as_deref(), value);
         }
     }
 
@@ -1277,7 +1318,7 @@ mod faults {
         let key = Key::chunk(0, 0);
         let other = Key::chunk(32, 0);
         let (opened, wait_opened) = mpsc::channel();
-        let (replaced, wait_replaced) = mpsc::channel();
+        let (replaced, wait_replaced) = mpsc::channel::<()>();
         store.write(&[(key, Some(b"stable"))]).unwrap();
         store.sync().unwrap();
         assert_eq!(store.read(other).unwrap(), None);
@@ -1297,17 +1338,17 @@ mod faults {
             });
             let release = replaced;
             wait_opened.recv().unwrap();
-            let replace = || -> io::Result<()> {
+            let replace = || -> io::Result<io::Result<()>> {
                 store.write(&[(key, Some(b"failed"))])?;
                 fail(&disk, Op::Sync, 1, 0);
                 let failed = store.sync();
                 disk.set_faults(FaultPlan::NONE);
-                assert!(failed.is_err());
-                store.write(&[(key, Some(b"reused"))])
+                store.write(&[(key, Some(b"reused"))])?;
+                Ok(failed)
             };
             let result = replace();
             drop(release);
-            result.unwrap();
+            assert!(result.unwrap().is_err());
             assert_eq!(store.read(key).unwrap().as_deref(), Some(&b"reused"[..]));
             assert_eq!(
                 reader.join().unwrap().unwrap().as_deref(),
