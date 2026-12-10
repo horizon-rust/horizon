@@ -9,6 +9,68 @@ use crate::{
 };
 use std::{cell::RefCell, sync::Arc};
 
+/// `ActiveTextCollector.findElementUnderCursor`: passes the style of each
+/// glyph or empty area under `cursor` to `visit`, in the same visual order and
+/// advances as rendering (`Font.PreparedTextBuilder.visit`: drawn glyphs first,
+/// then empty areas). A drawn glyph is hit where it is drawn
+/// (`BakedSheetGlyph.GlyphInstance`), even far below the line when its font's
+/// `ascent` moves it; an empty one covers the line's 9 pixels (`EmptyArea`).
+pub fn visit_line_styles_at(
+    font: &Font,
+    text: &Text,
+    x: f32,
+    y: f32,
+    cursor: (f32, f32),
+    mut visit: impl FnMut(&Style),
+) {
+    let text = text.resolved();
+    let visual = crate::bidi::visual(&text);
+    let mut pen = x;
+    let mut empty_hits = Vec::new();
+    for (c, style) in visual.chars() {
+        let advance = font.advance(c, style);
+        let object = c == '\u{fffc}' && style.inline_object.is_some();
+        let glyph = (!object).then(|| font.glyph_styled(c, style));
+        match glyph {
+            Some(g) if g.rect.is_some() => {
+                let thick = if style.is_bold() { 0.1 } else { 0.0 };
+                let shear = if style.is_italic() {
+                    1.0 - 0.25 * g.bottom
+                } else {
+                    0.0
+                };
+                // Dialog text is drawn with a shadow unless `shadow_color` is 0
+                // (`BakedSheetGlyph.GlyphInstance.hasShadow`).
+                let shadow = if style.shadow_color == Some(0) {
+                    0.0
+                } else {
+                    g.offset
+                };
+                let left = pen + g.left + shear - thick;
+                let top = y + g.top - thick;
+                let bottom = y + g.bottom + shadow + thick;
+                if (left..pen + advance).contains(&cursor.0) && (top..bottom).contains(&cursor.1) {
+                    visit(style);
+                }
+            }
+            _ if object => {
+                if (pen..pen + advance).contains(&cursor.0) && (y..y + 9.0).contains(&cursor.1) {
+                    visit(style);
+                }
+            }
+            _ => {
+                if (pen..pen + advance).contains(&cursor.0) && (y..y + 9.0).contains(&cursor.1) {
+                    empty_hits.push(style);
+                }
+            }
+        }
+        pen += advance;
+    }
+    for style in empty_hits {
+        visit(style);
+    }
+}
+
 /// `ActiveTextCollector.ClickableStyleFinder.accept`: the last style `wanted`
 /// under the cursor, in the same visual order and advances as rendering.
 /// A drawn glyph is hit where it is drawn (`BakedSheetGlyph.GlyphInstance`),
@@ -22,38 +84,38 @@ pub fn line_style_at(
     cursor: (f32, f32),
     wanted: impl Fn(&Style) -> bool,
 ) -> Option<Style> {
-    let text = text.resolved();
-    let visual = crate::bidi::visual(&text);
-    let mut pen = x;
     let mut found = None;
-    for (c, style) in visual.chars() {
-        let advance = font.advance(c, style);
-        let object = c == '\u{fffc}' && style.inline_object.is_some();
-        let glyph = (!object).then(|| font.glyph_styled(c, style));
-        let (left, top, bottom) = match glyph {
-            Some(g) if g.rect.is_some() => {
-                let thick = if style.is_bold() { 0.1 } else { 0.0 };
-                let shear = if style.is_italic() {
-                    1.0 - 0.25 * g.bottom
-                } else {
-                    0.0
-                };
-                // Dialog text is drawn with a shadow, which extends the bottom.
-                (
-                    pen + g.left + shear - thick,
-                    y + g.top - thick,
-                    y + g.bottom + g.offset + thick,
-                )
-            }
-            _ => (pen, y, y + 9.0),
-        };
-        let inside = (left..pen + advance).contains(&cursor.0) && (top..bottom).contains(&cursor.1);
-        if inside && wanted(style) {
+    visit_line_styles_at(font, text, x, y, cursor, |style| {
+        if wanted(style) {
             found = Some(style.clone());
         }
-        pen += advance;
-    }
+    });
     found
+}
+
+/// `GuiGraphicsExtractor.RenderingTextCollector`: tracks the last hoverable
+/// style (tooltip) and whether any clickable style (pointing-hand cursor) lies
+/// under the pointer across a dialog's text lines. Plain glyphs drawn over an
+/// active glyph never clear an earlier match.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextHover {
+    pub hovered: Option<Style>,
+    pub clickable: bool,
+}
+
+impl TextHover {
+    /// `GuiGraphicsExtractor.RenderingTextCollector.accept`: folds every glyph
+    /// or empty area of one line under `cursor` into this hover state.
+    pub fn visit_line(&mut self, font: &Font, text: &Text, x: f32, y: f32, cursor: (f32, f32)) {
+        visit_line_styles_at(font, text, x, y, cursor, |style| {
+            if style.hover.is_some() || style.hover_item.is_some() || style.hover_entity.is_some() {
+                self.hovered = Some(style.clone());
+            }
+            if style.click.is_some() {
+                self.clickable = true;
+            }
+        });
+    }
 }
 
 /// `HeaderAndFooterLayout.DEFAULT_HEADER_AND_FOOTER_HEIGHT`.
@@ -856,6 +918,184 @@ mod tests {
         // Never over 512; a height wins over the lines.
         assert_eq!(text_height(Some((Some(100), None))), 512.0);
         assert_eq!(text_height(Some((Some(2), Some(70)))), 70.0);
+    }
+
+    #[test]
+    fn overlaid_plain_glyphs_keep_hover_and_cursor_and_no_shadow_avoids_bleed() {
+        use crate::{component, hud::Rect};
+        let root =
+            std::env::temp_dir().join(format!("horizon-dialog-hover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let encode_rgba = |w: u32, h: u32| {
+            let mut png_bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png_bytes, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&vec![255; (w * h * 4) as usize])
+                .unwrap();
+            png_bytes
+        };
+        let font_json = br#"{
+            "providers": [
+                {"type":"bitmap","file":"custom:font/row.png","height":9,"ascent":8,"chars":["a"]},
+                {"type":"bitmap","file":"custom:font/tall.png","height":20,"ascent":8,"chars":["b"]},
+                {"type":"space","advances":{"\uE001":-9.0,"\uE002":9.0}}
+            ]
+        }"#;
+        for (path, bytes) in [
+            ("assets/custom/font/strip.json", font_json.as_slice()),
+            (
+                "assets/custom/textures/font/row.png",
+                encode_rgba(8, 9).as_slice(),
+            ),
+            (
+                "assets/custom/textures/font/tall.png",
+                encode_rgba(8, 20).as_slice(),
+            ),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let font = Font::load(
+            &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
+            &std::collections::HashMap::new(),
+            &[],
+            (4096, 1024),
+            (512, 512),
+            Rect {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                w: 1,
+                h: 1,
+            },
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Row 0: a 9px strip (`ascent: 8`, `shadow_color: 0` -> y - 1..y + 8) with hover
+        // and click, shifted back by -9px and covered by a plain glyph (`hover: None,
+        // click: None`) and a positive space shift.
+        let row0 = component::to_text(
+            &serde_json::json!([
+                "",
+                {
+                    "text": "a\u{E001}",
+                    "font": "custom:strip",
+                    "shadow_color": 0,
+                    "click_event": {"action": "custom", "id": "test:row0"},
+                    "hover_event": {"action": "show_text", "value": "Row 0"}
+                },
+                {"text": "a", "font": "custom:strip", "shadow_color": 0}
+            ]),
+            &mut |_| Text::empty(),
+        );
+        // Confirm the overlaid plain glyph really has no hover/click of its own.
+        assert_eq!(row0.spans.last().unwrap().style.hover, None);
+        assert_eq!(row0.spans.last().unwrap().style.click, None);
+        // Row 1 starts 9px below row 0 (`y + 9`), covering `y + 8..y + 17`.
+        let row1 = component::to_text(
+            &serde_json::json!([
+                {
+                    "text": "a",
+                    "font": "custom:strip",
+                    "shadow_color": 0,
+                    "click_event": {"action": "custom", "id": "test:row1"},
+                    "hover_event": {"action": "show_text", "value": "Row 1"}
+                }
+            ]),
+            &mut |_| Text::empty(),
+        );
+
+        // Inside row 0's body where the plain overlay covers the strip: both hover and
+        // click stay active (not only in the 1px band at y - 1..y).
+        let mut hover = TextHover::default();
+        hover.visit_line(&font, &row0, 10.0, 20.0, (14.0, 24.0));
+        assert!(hover.clickable);
+        assert_eq!(
+            hover.hovered.as_ref().and_then(|s| s.hover.as_deref()),
+            Some(&Text::literal("Row 0"))
+        );
+
+        // `shadow_color: 0` disables the +1 shadow drop, so row 0 ends at y + 8 (28.0)
+        // and does not bleed into row 1's top pixel (28.5).
+        assert!(
+            line_style_at(&font, &row0, 10.0, 20.0, (14.0, 28.5), |s| {
+                s.click.is_some()
+            })
+            .is_none(),
+            "a shadowless glyph does not bleed 1px below its bottom"
+        );
+        let mut boundary = TextHover::default();
+        boundary.visit_line(&font, &row0, 10.0, 20.0, (14.0, 28.5));
+        boundary.visit_line(&font, &row1, 10.0, 29.0, (14.0, 28.5));
+        assert!(boundary.clickable);
+        assert_eq!(
+            boundary.hovered.as_ref().and_then(|s| s.hover.as_deref()),
+            Some(&Text::literal("Row 1"))
+        );
+
+        // A tall hoverable strip spanning into an empty padding line below keeps its
+        // hover and cursor even when the padding line's empty area lies under the cursor.
+        let tall = component::to_text(
+            &serde_json::json!([
+                {
+                    "text": "b",
+                    "font": "custom:strip",
+                    "shadow_color": 0,
+                    "click_event": {"action": "custom", "id": "test:tall"},
+                    "hover_event": {"action": "show_text", "value": "Tall"}
+                }
+            ]),
+            &mut |_| Text::empty(),
+        );
+        let padding = component::to_text(
+            &serde_json::json!({"text": "\u{E002}", "font": "custom:strip"}),
+            &mut |_| Text::empty(),
+        );
+        let mut multi = TextHover::default();
+        multi.visit_line(&font, &tall, 10.0, 20.0, (14.0, 32.0));
+        multi.visit_line(&font, &padding, 10.0, 29.0, (14.0, 32.0));
+        assert!(multi.clickable);
+        assert_eq!(
+            multi.hovered.as_ref().and_then(|s| s.hover.as_deref()),
+            Some(&Text::literal("Tall"))
+        );
+
+        // Independent hover (`show_item`) and click styles on overlapping glyphs both survive.
+        let split = component::to_text(
+            &serde_json::json!([
+                "",
+                {
+                    "text": "a\u{E001}",
+                    "font": "custom:strip",
+                    "shadow_color": 0,
+                    "hover_event": {"action": "show_item", "id": "minecraft:stone"}
+                },
+                {
+                    "text": "a",
+                    "font": "custom:strip",
+                    "shadow_color": 0,
+                    "click_event": {"action": "custom", "id": "test:only_click"}
+                }
+            ]),
+            &mut |_| Text::empty(),
+        );
+        assert_eq!(split.spans.last().unwrap().style.hover_item, None);
+        let mut split_hover = TextHover::default();
+        split_hover.visit_line(&font, &split, 10.0, 20.0, (14.0, 24.0));
+        assert!(split_hover.clickable);
+        assert!(
+            split_hover
+                .hovered
+                .as_ref()
+                .and_then(|s| s.hover_item.as_ref())
+                .is_some()
+        );
     }
 
     #[test]
