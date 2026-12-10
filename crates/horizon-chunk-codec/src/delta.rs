@@ -340,4 +340,9 @@ impl<'a> DeltaCodec<'a> {
                     .any(|section| section.strong_count() != 0)
         });
     }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_positions(&self) -> usize {
+        self.entries.len()
+    }
 }

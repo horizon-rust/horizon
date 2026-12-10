@@ -528,16 +528,14 @@ fn forget_invalidates_failed_writes() {
 
 #[test]
 fn sweep_discards_a_baseline_with_no_live_sections() {
-    let shape = LevelShape::new(0, 16, 16, true, false).unwrap();
-    let mut tracker = DeltaCodec::new(BackendContext { shape, ..context() }, Codec::None).unwrap();
-    let mut chunk = Chunk::with_layout(3, -2, shape.column());
-    chunk.set(3, 0, 3, 1);
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let chunk = dense_chunk();
     save_base(&mut tracker, &chunk);
+    assert_eq!(tracker.tracked_positions(), 1);
     let weak = Arc::downgrade(&chunk.sections[0]);
     drop(chunk);
     assert!(weak.upgrade().is_none());
 
     tracker.sweep();
-    let replacement = Chunk::with_layout(3, -2, shape.column());
-    take_full(&tracker.encode(&replacement, None).unwrap());
+    assert_eq!(tracker.tracked_positions(), 0);
 }
