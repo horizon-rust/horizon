@@ -228,7 +228,7 @@ fn anvil_record_is_decoded_without_the_region_lock() {
 }
 
 #[test]
-fn strict_import_accepts_only_known_unpacked_entities_discarded_at_non_entity_blocks() {
+fn strict_import_accepts_only_empty_known_unpacked_entities_at_non_entity_blocks() {
     use super::*;
     let directory = tempfile::tempdir().unwrap();
     let biomes = directory.path().join("data/minecraft/worldgen/biome");
@@ -252,13 +252,14 @@ fn strict_import_accepts_only_known_unpacked_entities_discarded_at_non_entity_bl
         tables: Some(&tables),
         shape: LevelShape::OVERWORLD,
     };
-    for (id, packed, valid) in [
-        ("minecraft:comparator", 0, true),
-        ("minecraft:comparator", 1, false),
-        ("test:unknown", 0, false),
+    for (id, packed, payload, valid) in [
+        ("minecraft:comparator", 0, "", true),
+        ("minecraft:comparator", 0, ",OutputSignal:0", false),
+        ("minecraft:comparator", 1, "", false),
+        ("test:unknown", 0, "", false),
     ] {
         let tag = horizon_core::nbt::parse_snbt(&format!(
-            r#"{{xPos:0,zPos:0,sections:[],block_entities:[{{id:"{id}",x:1,y:2,z:3,keepPacked:{packed}b,OutputSignal:0}}]}}"#,
+            r#"{{xPos:0,zPos:0,sections:[],block_entities:[{{id:"{id}",x:1,y:2,z:3,keepPacked:{packed}b{payload}}}]}}"#,
         ))
         .unwrap()
         .0;
@@ -269,7 +270,7 @@ fn strict_import_accepts_only_known_unpacked_entities_discarded_at_non_entity_bl
             },
             &context,
         );
-        assert_eq!(result.is_ok(), valid, "{id}, keepPacked={packed}");
+        assert_eq!(result.is_ok(), valid, "{id}, keepPacked={packed}{payload}");
     }
 }
 
