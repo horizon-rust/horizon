@@ -109,7 +109,12 @@ fn check(root: &Path, seed: u32, ack: u32, expected_digest: u64, sent: u32) -> i
         expected_digest,
         "ACK disagrees with model"
     );
-    assert!(root.is_dir(), "store directory missing after ACK {ack}");
+    if ack > 0 && !root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("store directory missing after ACK {ack}"),
+        ));
+    }
     let store = open(root)?;
     let later: BTreeMap<_, _> = if sent > ack {
         batch(seed, sent).into_iter().collect()
@@ -222,6 +227,19 @@ fn recovery_check_rejects_an_unlisted_record_in_an_exercised_region() {
     let err = checked(true).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert!(err.to_string().contains(&format!("{PHANTOM:?}")), "{err}");
+}
+
+#[test]
+fn checker_accepts_a_missing_root_only_before_the_first_ack() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("not-created");
+    let seed = 7;
+    let mut model = Model::new();
+    check(&missing, seed, 0, digest(&model), 1).unwrap();
+
+    advance(&mut model, batch(seed, 1));
+    let err = check(&temp.path().join("lost"), seed, 1, digest(&model), 1).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
 }
 
 fn main() -> io::Result<()> {
