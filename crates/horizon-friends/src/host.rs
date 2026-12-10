@@ -34,6 +34,17 @@ pub const MAX_WRONG: u32 = 5;
 /// relay for good (the full code keeps working directly). Each short code
 /// has a fresh 20-bit secret, so this caps a relay's chance of guessing one
 /// at 50 / 2^20 per session.
+///
+/// The residual griefing: whoever knows the current short code can force
+/// the host to retire it after 5 wrong secrets (friends must be told the
+/// new code), and to leave the relay after 50 over the session, by spending
+/// the guess budget with wrong secrets of their own. That is accepted,
+/// because the alternative -- keeping one code and secret valid through
+/// unlimited wrong guesses -- would let the same peer keep guessing online
+/// until the 20-bit secret falls (about 2^20 tries), where retirement
+/// bounds the session at 50 tries and the growing [`retire_delay`] between
+/// codes bounds their rate. The full invite code, whose secret is not
+/// 20 bits, keeps working directly throughout.
 pub const MAX_WRONG_TOTAL: u32 = 50;
 /// The longest wait before registering again after a retired short code.
 const MAX_RETIRE_DELAY: Duration = Duration::from_secs(300);
@@ -103,6 +114,9 @@ pub enum HostEvent {
 
 /// How long to wait before registering again after the `retired`th short
 /// code was retired for wrong secrets: 1 s, 2 s, 4 s ... up to 5 minutes.
+/// The waits also pace an attacker who knows the code: reaching
+/// [`MAX_WRONG_TOTAL`] takes the sum of the waits before it (over eight
+/// minutes of them), not 50 instant guesses.
 pub fn retire_delay(retired: u32) -> Duration {
     let doubling = retired.saturating_sub(1).min(16);
     Duration::from_secs(1 << doubling).min(MAX_RETIRE_DELAY)
