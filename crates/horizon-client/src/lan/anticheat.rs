@@ -30,8 +30,6 @@ pub struct Anticheat {
     /// Recent kicks per player UUID: `(kicks_in_window, last_kick, blocked_until)`. Shared with the
     /// regions' anticheats, as `strikes` is: a kick in a region counts at their next login.
     kick_cooldowns: Arc<Mutex<HashMap<u128, (u32, Instant, Instant)>>>,
-    /// When the previous server tick started, for the timer's balance.
-    last_tick: Option<Instant>,
     tick_rate: f32,
 }
 
@@ -42,7 +40,6 @@ impl Anticheat {
             log: Arc::default(),
             strikes: Arc::default(),
             kick_cooldowns: Arc::default(),
-            last_tick: None,
             tick_rate: 20.0,
         }
     }
@@ -56,7 +53,6 @@ impl Anticheat {
             strikes: Arc::clone(&self.strikes),
             tick_rate: self.tick_rate,
             kick_cooldowns: Arc::clone(&self.kick_cooldowns),
-            last_tick: None,
         }
     }
 
