@@ -901,8 +901,7 @@ mod deadline_tests {
         let err = connection
             .reader
             .recv()
-            .err()
-            .expect("no frame within the deadline");
+            .expect_err("no frame within the deadline");
         assert_eq!(err.to_string(), Error::timed_out().to_string());
         assert!(
             start.elapsed() < Duration::from_secs(2),
