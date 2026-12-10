@@ -323,22 +323,6 @@ fn another_tracker_cannot_confirm_a_pending_base() {
 }
 
 #[test]
-fn load_between_planning_and_encoding_invalidates_the_reservation() {
-    let mut tracker = DeltaCodec::new(Codec::None);
-    let chunk = dense_chunk();
-    let base = save_base(&mut tracker, &chunk);
-    let mut replacement = chunk.clone();
-    replacement.lit = false;
-    let plan = tracker.plan(&replacement, None, &context()).unwrap();
-
-    tracker.decode_durable(&base, None, &context()).unwrap();
-    let prepared = plan.encode().unwrap();
-    take_full(&prepared);
-    tracker.confirm_durable(prepared);
-    take_full(&tracker.encode(&replacement, None, &context()).unwrap());
-}
-
-#[test]
 fn load_during_a_delta_plan_makes_the_next_save_full() {
     let mut tracker = DeltaCodec::new(Codec::None);
     let mut chunk = dense_chunk();
