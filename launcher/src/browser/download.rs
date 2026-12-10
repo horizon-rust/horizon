@@ -45,7 +45,14 @@ const MAX: u64 = 1 << 30;
 /// be a handshake per file, and a modpack brings hundreds.
 pub(super) fn agent(url: &str) -> ureq::Agent {
     let spec = crate::proxy::spec_for(url);
-    horizon_port_pack::net::keep("browser", spec.as_deref(), |proxy| {
+    // Kept agents are reused by slot and proxy, so loopback http gets its own slot: an agent
+    // built without `https_only` for a loopback fixture must never serve a remote address.
+    let slot = if crate::proxy::loopback(url) {
+        "browser-loopback"
+    } else {
+        "browser"
+    };
+    horizon_port_pack::net::keep(slot, spec.as_deref(), |proxy| {
         let builder = ureq::AgentBuilder::new()
             .user_agent(&format!(
                 "{} horizon-launcher/{} (github.com/{})",
@@ -53,6 +60,7 @@ pub(super) fn agent(url: &str) -> ureq::Agent {
                 crate::backend::VERSION,
                 crate::backend::REPO
             ))
+            .https_only(!crate::proxy::loopback(url))
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout_read(std::time::Duration::from_secs(60));
         match proxy {
@@ -212,6 +220,9 @@ pub(super) fn fetch_from(
     if let Some(why) = refuse_from(file, listed) {
         return Err(why);
     }
+    if !crate::proxy::secure_url(&file.url) {
+        return Err(format!("{} must use HTTPS.", file.url));
+    }
     let response = agent(&file.url)
         .get(&file.url)
         .call()
@@ -220,4 +231,26 @@ pub(super) fn fetch_from(
             ureq::Error::Transport(t) => format!("No connection: {t}"),
         })?;
     save_from_anywhere(file, response.into_reader(), folder, progress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Even where a signed list allows an address, a plain-http one off the loopback is refused
+    /// before any request: the checksum it is checked against travels the same clear channel.
+    #[test]
+    fn a_listed_plain_http_address_is_still_refused() {
+        let file = FileRef {
+            url: "http://cdn.example/mod.jar".into(),
+            name: "mod.jar".into(),
+            size: 3,
+            sha512: None,
+            sha256: None,
+            sha1: Some("a94a8fe5ccb19ba61c4c0873d391e987982fbbd3".into()),
+            primary: true,
+        };
+        let error = fetch_from(&file, Path::new("unused"), &|_| true, &|_| {}).unwrap_err();
+        assert!(error.contains("HTTPS"), "{error}");
+    }
 }

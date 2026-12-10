@@ -37,6 +37,35 @@ pub fn for_url(url: &str) -> Option<ureq::Proxy> {
     spec_for(url).and_then(|spec| horizon_port_pack::net::parse(&spec))
 }
 
+/// Whether `url` is on this computer: `localhost` (or a name under it), a loopback IP, as the
+/// test fixtures serve plain http on the loopback. A DNS name that merely looks like one is not.
+pub(crate) fn loopback(url: &str) -> bool {
+    let Some(host) = horizon_port_pack::net::host_of(url) else {
+        return false;
+    };
+    let host = host
+        .trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether a fetch may start at `url`: https anywhere, or http on the loopback only. A profile
+/// or manifest naming an http repository must not be able to make the launcher fetch its jars
+/// (and the `.sha1` files that vouch for them) in the clear.
+pub(crate) fn secure_url(url: &str) -> bool {
+    match horizon_port_pack::net::scheme_of(url) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("https") => true,
+        Some(scheme) if scheme.eq_ignore_ascii_case("http") => loopback(url),
+        _ => false,
+    }
+}
+
 /// `builder`, reaching `url` through the proxy when one is set. For the parts that ask for a few
 /// addresses; the ones that fetch file after file keep their agent instead (`keep`).
 pub fn agent(builder: ureq::AgentBuilder, url: &str) -> ureq::AgentBuilder {
@@ -128,6 +157,39 @@ mod tests {
     fn a_local_address_takes_no_proxy() {
         assert_eq!(spec_for("http://127.0.0.1:8130/api/v1/status"), None);
         assert_eq!(spec_for("http://localhost/api/v1/status"), None);
+    }
+
+    #[test]
+    fn a_fetch_must_be_https_except_on_the_loopback() {
+        for url in [
+            "https://repo1.maven.org/maven2/org/x.jar",
+            "https://127.0.0.1:8443/x.jar",
+            "http://127.0.0.1:8130/api/v1/status",
+            "http://127.34.0.9/x.jar",
+            "http://localhost:8000/sdk.tar.gz",
+            "http://sub.localhost/x",
+            "http://[::1]:9000/x",
+            "https://user@maven.example/x",
+        ] {
+            assert!(secure_url(url), "{url}");
+        }
+        for url in [
+            "http://repo1.maven.org/maven2/org/x.jar",
+            "http://maven.fabricmc.net/org/x.jar.sha1",
+            "http://127.example.com/x",
+            "http://127.0.0.1.evil.example/x",
+            "http://example.localhost.evil.example/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://0.0.0.0/x",
+            "ftp://maven.example/x",
+            "file:///tmp/x.jar",
+            "data/a.jar",
+            "http://user@evil.example/x",
+        ] {
+            assert!(!secure_url(url), "{url}");
+        }
+        assert!(loopback("http://user@[::1]:9000/x"));
+        assert!(!loopback("https://example.com/x"));
     }
 
     /// An address the launcher knows nothing about is one nothing is written for either.

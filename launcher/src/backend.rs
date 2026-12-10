@@ -467,11 +467,12 @@ pub(crate) const CLIENT: &str = if cfg!(windows) {
 };
 
 /// The agent `url` is fetched with: the launcher's own user agent, through the player's proxy when
-/// one is set (`proxy`).
+/// one is set (`proxy`), over https only (plain http only on the loopback, for test fixtures).
 pub(crate) fn agent(url: &str) -> ureq::Agent {
     crate::proxy::agent(
         ureq::AgentBuilder::new()
             .user_agent(&format!("horizon-launcher/{VERSION}"))
+            .https_only(!crate::proxy::loopback(url))
             // A connection that goes quiet fails instead of waiting for ever.
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout_read(std::time::Duration::from_secs(60)),
@@ -496,6 +497,9 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
 
 /// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
 pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, String> {
+    if !crate::proxy::secure_url(url) {
+        return Err(format!("{url} must use HTTPS"));
+    }
     let mut request = agent(url).get(url);
     // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
     if let Some(token) = std::env::var("HORIZON_GITHUB_TOKEN")
@@ -5044,6 +5048,20 @@ mod tests {
             objects: Default::default(),
             links: serde_json::Value::Null,
             bases: vec!["https://dl.example/{tag}/{file}".to_owned()],
+        }
+    }
+
+    /// A plain-http address off the loopback is refused before any request: a loader profile
+    /// naming such a repository (for its jars and their `.sha1` files) gets no download.
+    #[test]
+    fn a_plain_http_fetch_off_the_loopback_is_refused() {
+        for url in [
+            "http://maven.fabricmc.net/org/ow2/asm/asm/9.7/asm-9.7.jar",
+            "http://maven.fabricmc.net/org/ow2/asm/asm/9.7/asm-9.7.jar.sha1",
+            "ftp://maven.example/x.jar",
+        ] {
+            let error = get_bytes(url).unwrap_err();
+            assert!(error.contains("HTTPS"), "{url}: {error}");
         }
     }
 
