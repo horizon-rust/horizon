@@ -730,7 +730,13 @@ fn refuses_to_discard_a_stale_chest_with_items() {
     .unwrap();
     fs::write(
         resources.join("block-behaviours.json"),
-        br#"{"states":[[0,0],[0,0],[0,0],[0,0],[0,0]],"blocks":[]}"#,
+        br#"{"states":[[0,0],[0,0],[0,0],[0,0],[0,0]],"blocks":[
+            {"name":"minecraft:air","class":["AirBlock"]},
+            {"name":"minecraft:stone","class":["Block"]},
+            {"name":"minecraft:chest","class":["ChestBlock"]},
+            {"name":"minecraft:comparator","class":["ComparatorBlock"]},
+            {"name":"minecraft:trial_spawner","class":["TrialSpawnerBlock"]}
+        ]}"#,
     )
     .unwrap();
     let fixture = context();
