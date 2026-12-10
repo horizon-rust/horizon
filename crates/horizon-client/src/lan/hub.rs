@@ -2950,8 +2950,9 @@ impl Hub {
             if let Some(j) = self.guests.iter().position(|o| o.uuid == g.uuid) {
                 let lag =
                     super::prediction::LagCredit::of(g.replay.as_deref(), g.record.as_deref());
-                self.guests
-                    .update(j, |o| super::prediction::LagCredit::at_most(o, lag));
+                self.guests.update(j, |o| {
+                    super::prediction::LagCredit::at_most(o, lag, self.ticks)
+                });
             } else {
                 ac.keep_lag_credit(&g, self.ticks);
             }

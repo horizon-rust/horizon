@@ -97,14 +97,32 @@ fn a_reconnect_within_ten_minutes_comes_back_with_the_credit_it_left_with() {
 }
 
 #[test]
-fn a_second_login_goes_on_with_the_lower_credit() {
+fn a_second_login_goes_on_with_the_lower_credit_and_the_last_top_up() {
     let (mut hub, _rx) = hub_with_a_guest();
     hub.set_anticheat(horizon_anticheat::Config::default());
+    hub.ticks = 50_000;
     let uuid = hub.guests[0].uuid;
-    spent(&mut hub);
+    // Topped up a minute ago and spent since.
+    hub.guests.update(0, |g| {
+        g.record.get_or_insert_default().lag = LagCredit {
+            left: Some(0),
+            topped_up: Some(50_000 - 1_200),
+        };
+    });
     // The same player logs in again before the first connection is gone.
     with_input_context(|ctx| hub.admit(joined(uuid, 2), ctx));
     hub.remove_guest(0, "logged in from another location");
     assert_eq!(hub.guests[0].conn, 2);
     assert_eq!(left(&hub), Some(0));
+    // Nor does a respawn right after it top the credit up again within the 10 minutes.
+    with_input_context(|ctx| hub.respawn(0, [0.5, 64.0, 0.5], None, ctx));
+    assert_eq!(left(&hub), Some(0));
+    // A second login of a player whose last top-up is older gets the floor, as a reconnect does.
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.set_anticheat(horizon_anticheat::Config::default());
+    hub.ticks = 50_000;
+    spent(&mut hub);
+    with_input_context(|ctx| hub.admit(joined(uuid, 2), ctx));
+    hub.remove_guest(0, "logged in from another location");
+    assert_eq!(left(&hub), Some(FLOOR));
 }
