@@ -2261,10 +2261,8 @@ pub fn ping(
     c.send(&status::Serverbound::StatusRequest(Empty).encode())?;
     let (id, payload) = c.recv()?;
     let json = match status::Clientbound::decode(id, &payload)? {
-        status::Clientbound::StatusResponse(s) => {
-            serde_json::from_str(&s.json)
-                .map_err(|e| horizon_protocol::Error::new(e.to_string()))?
-        }
+        status::Clientbound::StatusResponse(s) => serde_json::from_str(&s.json)
+            .map_err(|e| horizon_protocol::Error::new(e.to_string()))?,
         _ => return Err(horizon_protocol::Error::new("unexpected status reply")),
     };
     let start = std::time::Instant::now();
