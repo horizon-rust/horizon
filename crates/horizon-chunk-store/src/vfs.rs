@@ -462,8 +462,7 @@ impl VFile for RealFile {
             io::Error::new(io::ErrorKind::InvalidInput, "padding longer than the write")
         })?;
         self.write_at(buf, offset)?;
-        self.counters.classified_bytes[class as usize]
-            .fetch_add(payload as u64, Ordering::Relaxed);
+        self.counters.classified_bytes[class as usize].fetch_add(payload as u64, Ordering::Relaxed);
         if padding > 0 {
             self.counters.classified_bytes[WriteClass::SectorPadding as usize]
                 .fetch_add(padding as u64, Ordering::Relaxed);
