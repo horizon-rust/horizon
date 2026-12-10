@@ -2941,6 +2941,9 @@ impl Hub {
         if std::env::var_os("HORIZON_NET_DEBUG").is_some() {
             log::info!("[lan] {} left: {reason}", g.name);
         }
+        if let Some(ac) = self.anticheat.as_deref_mut() {
+            ac.keep_lag_credit(&g, self.ticks);
+        }
         if !g.placed {
             return g;
         }
@@ -5716,8 +5719,8 @@ impl Hub {
             // charge, its launch and the use the hub heard were the dead one's.
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
             // Nor does it spin: the replay starts anew at the teleport that places it, without
-            // the old player's launch or the old ticks still unplayed.
-            g.replay = None;
+            // the old player's launch or the old ticks still unplayed. Its backlog credit goes on.
+            super::prediction::LagCredit::park(g, self.ticks);
             // ServerLevel.removePlayerImmediately: the dead player's
             // Entity.setRemoved (KILLED) stops its riding; the new player rides
             // nothing.
@@ -5920,8 +5923,8 @@ impl Hub {
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
             // Nor does it spin: the replay starts anew at the teleport that places it, without
             // the old player's launch or the old ticks still unplayed (the recorder's keyframe in
-            // the new level has none).
-            g.replay = None;
+            // the new level has none). Its backlog credit goes on.
+            super::prediction::LagCredit::park(g, self.ticks);
             g.yaw = yaw;
             if let Some(pitch) = pitch {
                 g.pitch = pitch;

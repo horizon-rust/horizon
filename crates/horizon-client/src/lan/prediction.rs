@@ -109,6 +109,64 @@ pub(crate) const LAG_PINGS: u64 = 20;
 pub(crate) const LAG_COST: u32 = 68;
 const LAG_CREDIT: u32 = 200 * LAG_COST;
 
+/// What a respawn, a level change or a reconnect tops a player's backlog credit up to, at most
+/// once in [`LAG_FLOOR_EVERY`]: one honest lag burst where clients lag most, 100 pings behind
+/// (the most the replay waits for before it flags the pings left unanswered) and the 40 ticks of
+/// drift after it. Riding and sleeping, which a client can repeat at will, top nothing up.
+pub(crate) const LAG_FLOOR: u32 = 140 * LAG_COST;
+/// Hub ticks between two top-ups to [`LAG_FLOOR`] (10 minutes at 20 a second), and how long a
+/// player who left keeps its credit for a reconnect. A client that dies, changes level or
+/// reconnects on purpose gets at most 140 excused ticks in 12,000: one in 86, no more than the
+/// credit's own rate of one in 68.
+pub(crate) const LAG_FLOOR_EVERY: u64 = 12_000;
+
+/// A player's backlog credit while no replay plays: kept on its [`Record`] through riding,
+/// sleeping, a respawn and a level change, and by the anticheat through a reconnect, so dropping
+/// the replay never hands a client a new one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LagCredit {
+    /// What the last replay had left; None: no replay has spent any (the full credit).
+    pub left: Option<u32>,
+    /// The hub tick of the last top-up to [`LAG_FLOOR`].
+    pub topped_up: Option<u64>,
+}
+
+impl LagCredit {
+    /// A respawn, a level change or a reconnect at hub tick `now`: a credit below [`LAG_FLOOR`]
+    /// rises to it, unless it already did within [`LAG_FLOOR_EVERY`].
+    pub fn top_up(&mut self, now: u64) {
+        let left = self.left.unwrap_or(LAG_CREDIT);
+        if left < LAG_FLOOR
+            && self
+                .topped_up
+                .is_none_or(|at| now.saturating_sub(at) >= LAG_FLOOR_EVERY)
+        {
+            self.left = Some(LAG_FLOOR);
+            self.topped_up = Some(now);
+        }
+    }
+
+    /// A guest's credit as it stands: its replay's, or the one its record keeps.
+    pub fn of(replay: Option<&Replay>, record: Option<&Record>) -> Self {
+        let kept = record.map(|r| r.lag).unwrap_or_default();
+        Self {
+            left: replay.map(|r| r.lag_credit).or(kept.left),
+            topped_up: kept.topped_up,
+        }
+    }
+
+    /// Drops guest `g`'s replay for a respawn or a level change at hub tick `now`, its credit
+    /// kept on the record and topped up.
+    pub fn park(g: &mut Guest, now: u64) {
+        let replay = g.replay.take();
+        if let Some(record) = g.record.as_deref_mut() {
+            let mut lag = Self::of(replay.as_deref(), Some(record));
+            lag.top_up(now);
+            record.lag = lag;
+        }
+    }
+}
+
 /// What a tick that lands `offset` blocks off the replay weighs: its offset in tolerances, at most
 /// [`MOST_WEIGHT`].
 fn weight(offset: f64, tolerance: f64) -> f32 {
@@ -1298,6 +1356,7 @@ mod tests {
 
     mod corpus;
     mod fuzz;
+    mod lag_credit;
     mod rejoin;
     mod stealth;
     mod windows;
