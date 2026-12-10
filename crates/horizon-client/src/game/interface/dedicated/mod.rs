@@ -2813,6 +2813,22 @@ mod tests {
         assert_eq!(super::streaming_radius(false, true, 56), 56);
         assert_eq!(super::streaming_radius(false, false, 56), 56);
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn integrated_server_streaming_radius_follows_view_distance_changes() {
+        use crate::game::execution_role::ExecutionRole;
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        game.options.dedicated = None;
+        game.options.execution_role = ExecutionRole::IntegratedServer;
+
+        for radius in [32, 8, 16] {
+            game.settings.render_distance = radius;
+            game.update_dedicated_streaming();
+            assert_eq!(game.streaming.radius, radius);
+        }
+    }
     #[test]
     #[ignore = "daily"]
     fn broadcast_console_destination_follows_role_not_launch_marker() {
