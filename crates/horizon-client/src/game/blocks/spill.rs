@@ -160,7 +160,7 @@ impl Pending {
             let contents = stack
                 .extra
                 .as_mut()
-                .map(|data| std::mem::take(&mut data.container));
+                .map(|data| std::mem::take(&mut std::sync::Arc::make_mut(data).container));
             let mut patch = match item_data::encode_components(stack) {
                 Some(Tag::Compound(c)) => c,
                 _ => Default::default(),

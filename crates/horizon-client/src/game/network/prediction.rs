@@ -566,6 +566,7 @@ mod tests {
     fn a_landed_glide_excuses_the_moves_for_a_while() {
         use horizon_client::lan::prediction::Over;
         use horizon_client::lan::prediction::excuse::{Live, judge};
+        use horizon_client::world::World;
         let world = World::new(horizon_world::registry::BlockStateId(0), 0);
         let mut g = guest(1, [0.5, 64.0, 0.5]);
         g.sent_chunks

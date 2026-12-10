@@ -53,7 +53,12 @@ pub(in crate::game) fn register(tree: &mut Dispatcher, level: u8, quarantine: bo
 
 fn clear_copied_ids(stack: &mut horizon_client::items::ItemStack) {
     stack.stack_id = StackId::NONE;
-    if let Some(data) = stack.extra.as_deref_mut() {
+    // Components are shared between clones: copied out only for a stack that holds stacks.
+    let nested = stack
+        .extra
+        .as_deref()
+        .is_some_and(|d| !d.container.is_empty() || !d.bundle_contents.is_empty());
+    if nested && let Some(data) = stack.extra.as_mut().map(std::sync::Arc::make_mut) {
         for (_, child) in &mut data.container {
             clear_copied_ids(child);
         }
