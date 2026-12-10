@@ -365,10 +365,8 @@ impl Game<'_> {
         uncertainty: f32,
         owner: Option<[i32; 4]>,
     ) {
-        let one = ItemStack {
-            count: 1,
-            ..stack.clone()
-        };
+        // Only a whole stack takes its ID along, as one item a dispenser ejects.
+        let one = Self::one_of(stack);
         let mut t = ThrownTrident::remote(self.take_entity_id(), at, 0.0, 0.0);
         // The constructor's `getLoyaltyFromItem` draws from the level's random.
         t.loyalty = loyalty_from_item(
@@ -496,9 +494,11 @@ impl Game<'_> {
             if t.pickup != Pickup::Allowed && !returning_to_owner {
                 return false;
             }
+            let mut observation = None;
             let rest = match by.guest {
                 None => self.add_stack_to_inventory(t.stack.clone()),
                 Some(conn) => {
+                    observation = self.provenance_trident_pickup_before(conn, t.id, &t.stack);
                     let rest = self.as_guest(conn, |g| g.add_stack_to_inventory(t.stack.clone()));
                     let Some(rest) = rest else {
                         return false;
@@ -508,6 +508,13 @@ impl Game<'_> {
             };
             if let Some(rest) = rest {
                 self.spawn_item(rest, [by.feet.x, by.feet.y, by.feet.z], [0.0; 3], 0);
+            }
+            if let Some(observation) = observation {
+                self.provenance_player_after(
+                    observation,
+                    horizon_core::provenance::Cause::Pickup,
+                    None,
+                );
             }
         }
         // Player.take, for a creative thrower's trident too: the clients near
@@ -1433,6 +1440,76 @@ mod tests {
                 .filter(|p| matches!(p, C::PlayerPosition(_)))
                 .count();
             assert_eq!(teleports, 0, "the lift was sent back as a teleport");
+        });
+    }
+
+    /// A dispenser's trident is one item that keeps the dispenser stack's ID. A guest who takes
+    /// it is seen taking it: the ledger moves the ID to the guest's inventory at once, and no
+    /// census of the dispenser's chunk raises an alert.
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_a_dispensed_trident_a_guest_takes_moves_its_id_to_the_guest() {
+        use crate::game::native_guest_turn_tests::with_guests;
+        use horizon_client::items::ItemStack;
+        use horizon_core::position::BlockPos;
+        use horizon_core::provenance::{Actor, Loaded, Pass, Query, StackId};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        with_guests(|game| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+                "[antidupe]\nenabled=true\ntrack='all'\nlog=''",
+                dir.path(),
+            ) else {
+                panic!("ledger did not open");
+            };
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.set_provenance(Some(sink.clone()));
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            game.block_ticks
+                .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
+                .unwrap();
+            assert!(game.run_command("fill 0 63 0 9 63 9 stone"));
+            assert!(game.run_command("setblock 2 64 6 dispenser[facing=east]"));
+            let id = StackId::from_raw(sink.reserve(1).start);
+            let mut trident = ItemStack::new("minecraft:trident", 1);
+            trident.stack_id = id;
+            let dispenser = (2, 64, 6);
+            game.world.block_entities.get_mut(&dispenser).unwrap().slots_mut()[4] = Some(trident);
+            let census = game.collect_chunk_provenance([(0, 0)]).unwrap();
+            game.publish_provenance_census(Pass::Load, &census);
+
+            let state = game.world.block(2, 64, 6);
+            game.dispense_from(BlockPos::new(2, 64, 6), state).unwrap();
+            assert!(game.world.block_entities[&dispenser].slots()[4].is_none());
+            assert_eq!(game.tridents.len(), 1);
+            assert!(game.tridents[0].stack.stack_id.same_id(id));
+
+            // As `tick_tridents` does: the trident leaves the list, then the guest takes it.
+            let catchers = game.trident_catchers();
+            let by = catchers.iter().find(|c| c.guest == Some(12)).unwrap();
+            let t = game.tridents.remove(0);
+            assert!(game.trident_taken(&t, by));
+            let hub = &game.lan.as_ref().unwrap().hub;
+            let held = hub.guest(12).unwrap().inventory.iter().flatten();
+            assert_eq!(held.filter(|s| s.stack_id.same_id(id)).count(), 1);
+            let trace = sink.query_as(0, &Query::Trace(id), 1, Actor::Server).lines;
+            assert!(
+                trace
+                    .iter()
+                    .any(|l| l.contains(" home=PlayerSlot(12, ") && l.contains(" missing=None ")),
+                "{trace:#?}"
+            );
+
+            let census = game.collect_chunk_provenance([(0, 0)]).unwrap();
+            game.publish_provenance_census(Pass::Save, &census);
+            let mut alerts = Vec::new();
+            sink.alerts(&mut alerts);
+            assert!(alerts.is_empty(), "{alerts:?}");
         });
     }
 }
