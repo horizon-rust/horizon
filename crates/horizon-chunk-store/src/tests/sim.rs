@@ -581,7 +581,7 @@ impl SimVfs {
     }
     pub(crate) fn restore_power(&self) {
         debug_assert!(!self.power_lost());
-        self.lose_power_after(Power::ALWAYS as u64);
+        *self.power.0.lock().unwrap() = None;
     }
     /// Whether the machine has stopped.
     pub fn power_lost(&self) -> bool {
