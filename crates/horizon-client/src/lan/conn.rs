@@ -1938,7 +1938,6 @@ fn configure(
     let mut info = ClientInformation::new(10);
     // Empty until the client names itself, as `PlayerRef::client_brand` says.
     let mut brand = String::new();
-    let mut automatic = CONFIGURATION_LIMIT;
     let known_pack = loop {
         let (id, payload) = recv_within(c, &mut automatic)?;
         let Some(packet) = receive_configuration(
