@@ -613,18 +613,35 @@ fn ticks_outside_the_chunk_are_dropped() {
     assert_eq!(nbt_bytes(&export(&full(&codec, &record))), expected);
 }
 
-#[test]
-fn rest_nbt_that_is_not_a_full_chunk_rejected() {
-    let codec = ChunkCodec::new(Codec::None);
+fn record_with_rest_status(codec: &ChunkCodec, status: Tag) -> Vec<u8> {
     let record = codec.encode_chunk(&empty(), None, &context()).unwrap();
     let mut rest = read_tag(&record).unwrap();
     let old = nbt_bytes(&rest);
     let start = record.len() - 8 - old.len();
     assert_eq!(&record[start..record.len() - 8], old);
-    *rest.tag.get_mut("Status").unwrap() = Tag::String("minecraft:features".into());
+    *rest.tag.get_mut("Status").unwrap() = status;
     let new = nbt_bytes(&rest);
     let mut damaged = record[..start - 4].to_vec();
     damaged.extend((new.len() as u32).to_le_bytes());
     damaged.extend(new);
-    assert_error(&codec, &with_checksum(damaged), "not a full chunk");
+    with_checksum(damaged)
+}
+
+#[test]
+fn rest_nbt_that_is_not_a_full_chunk_rejected() {
+    let codec = ChunkCodec::new(Codec::None);
+    let record = record_with_rest_status(&codec, Tag::String("minecraft:features".into()));
+    assert_error(&codec, &record, "not a full chunk");
+}
+
+#[test]
+fn strict_decode_rejects_non_string_rest_status() {
+    let codec = ChunkCodec::new(Codec::None);
+    let record = record_with_rest_status(&codec, Tag::Int(1));
+    let error = codec
+        .decode_with_delta_strict(&record, None, &context())
+        .err()
+        .expect("strict decoding should reject a numeric Status");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("Status must be a string"));
 }

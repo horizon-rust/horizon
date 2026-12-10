@@ -264,8 +264,11 @@ impl ChunkCodec {
         {
             return Err(invalid("native rest NBT disagrees with the chunk position"));
         }
-        if save::text(rest.tag.get("Status")).is_some_and(|s| s != "minecraft:full" && s != "full")
-        {
+        let status = rest.tag.get("Status");
+        if strict && status.is_some_and(|tag| !matches!(tag, Tag::String(_))) {
+            return Err(invalid("native rest NBT Status must be a string"));
+        }
+        if save::text(status).is_some_and(|s| s != "minecraft:full" && s != "full") {
             return Err(invalid("native rest NBT is not a full chunk"));
         }
         if strict {
