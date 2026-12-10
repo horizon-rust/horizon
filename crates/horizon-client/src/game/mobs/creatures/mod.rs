@@ -530,7 +530,13 @@ impl Game<'_> {
         let Some(id) = self.zoomed_biome_id([x, y, z]) else {
             return BiomeFacts::default();
         };
-        biome_facts::biome_facts_of(&self.world, world_biomes!(self), self.res.mob_data(), id)
+        biome_facts::biome_facts_of(
+            &self.world,
+            world_biomes!(self),
+            self.res.mob_data(),
+            self.dimension_type(),
+            id,
+        )
     }
     /// Create a mob of `kind` at a position, finalized like a natural spawn.
     pub(super) fn spawn_mob(
@@ -1191,7 +1197,7 @@ impl Game<'_> {
     }
     /// `ServerLevel.getCurrentDifficultyAt` in the level in place.
     pub(super) fn local_difficulty(&self, at: [f64; 3]) -> spawning::LocalDifficulty {
-        local_difficulty_in(&self.world, at)
+        local_difficulty_in(&self.world, self.dimension_type(), at)
     }
     /// Generation's animals for the chunks generated since, once lit: chunk
     /// generation places them whether the level ticks or not.
@@ -2254,6 +2260,14 @@ impl Game<'_> {
                 }
                 return Ok(());
             };
+            // The block changes the event makes are its mob's (`block_changed_by`).
+            let _cause = if horizon_world::level::change_cause::active() {
+                super::block_change_cause::mob_event_mob(&e)
+                    .and_then(|id| self.mob_change_cause(id))
+                    .map(horizon_world::level::change_cause::enter)
+            } else {
+                None
+            };
             let actor = frame.actor;
             let broke = &mut frame.broke;
             match e {
@@ -3136,6 +3150,7 @@ impl Game<'_> {
                     // land apart.
                     self.spawn_item_own(
                         ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
                             item,
                             count,
                             damage: 0,
@@ -4727,8 +4742,13 @@ impl Game<'_> {
                             })
                         }
                     };
-                    if (p.is_thrown() && !matches!(p.kind, ProjectileKind::LlamaSpit))
-                        || p.is_arrow() && p.arrow.as_ref().is_none_or(|a| !a.no_physics)
+                    // A contact of a projectile without horizontal motion makes nothing (`powder_snow_particle`:
+                    // `particle_velocity` refuses it before any draw), so its sweep is skipped: every arrow stuck in
+                    // the ground swept its cells each tick.
+                    let snow_moot = p.velocity.x == 0.0 && p.velocity.z == 0.0;
+                    if !snow_moot
+                        && ((p.is_thrown() && !matches!(p.kind, ProjectileKind::LlamaSpit))
+                            || p.is_arrow() && p.arrow.as_ref().is_none_or(|a| !a.no_physics))
                     {
                         for block in horizon_client::powder_snow::contacts(
                             p.previous,
@@ -5103,8 +5123,12 @@ impl Game<'_> {
             return;
         };
         let block = BlockPos::new(pos[0], pos[1], pos[2]);
-        let rang = self
-            .with_level(|b, level, ticks| b.bell_projectile_hit(level, ticks, block, face, at.y));
+        // The level is built only for a bell.
+        let rang = self.with_level_at_class(
+            pos,
+            horizon_world::level::classes::Class::Bell,
+            |b, level, ticks| b.bell_projectile_hit(level, ticks, block, face, at.y),
+        );
         if rang {
             let _ = self.process_level_events();
             if p.owner == Some(Who::Player) {
@@ -6700,9 +6724,9 @@ impl Game<'_> {
             && let Some((bucket, sound)) = bucketable(self.mobs[index].species())
         {
             let mut filled = ItemStack::new(bucket, 1);
-            filled.extra = Some(Box::new(horizon_client::entity_nbt::bucket_components(
-                &self.mobs[index],
-            )));
+            filled.extra = Some(std::sync::Arc::new(
+                horizon_client::entity_nbt::bucket_components(&self.mobs[index]),
+            ));
             // `pickupEntity.playSound(getPickupSound(), 1, 1)`: the mob's own
             // `Entity.playSound`, at its feet on its own source, and nothing
             // from a silent one.
@@ -7531,6 +7555,7 @@ impl Game<'_> {
         }
         if let Some(g) = give {
             let mut stack = ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: g.into(),
                 count: 1,
                 damage: 0,
@@ -8248,13 +8273,9 @@ impl Game<'_> {
         self.rendered_mobs.set(0);
         let (skinning, hooks) = (self.skinning(), self.mob_render_listened());
         let mob_data = self.res.mob_data();
+        let mob_packs = horizon_client::mobs::render::packs(mob_data);
         // What custom entity model animations read of the frame (only when CEM packs are loaded).
-        if !mob_data
-            .cem
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-        {
+        if mob_packs.has_cem() {
             horizon_client::mobs::cem_anim::set_frame(horizon_client::mobs::cem_anim::Frame {
                 time: self.world.game_time as f64 + alpha,
                 day_time: self.world.day_time as f64 + alpha,
@@ -8300,7 +8321,8 @@ impl Game<'_> {
                 rays: false,
             };
             if beam.is_none() {
-                let (lo, hi) = super::entity_culling::cull_box(mob, alpha);
+                let (lo, hi) =
+                    horizon_client_gameplay::entity_occlusion::cull_box_with_dims(mob, alpha, w, h);
                 let (lo, hi) = (
                     (lo - camera - glam::DVec3::splat(0.5)).as_vec3(),
                     (hi - camera + glam::DVec3::splat(0.5)).as_vec3(),
@@ -8459,13 +8481,14 @@ impl Game<'_> {
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                horizon_client::mobs::render::render_skinned(
+                horizon_client::mobs::render::render_skinned_with_packs(
                     mob,
                     alpha as f32,
                     camera,
                     &lookup,
                     packed,
-                    self.res.mob_data(),
+                    mob_data,
+                    &mob_packs,
                     &worn,
                     hidden,
                     want_parts.then_some(&mut parts),
@@ -9057,6 +9080,7 @@ fn to_loot(stack: &ItemStack) -> horizon_world::loot::LootStack {
 /// A generated loot stack as a Horizon item stack.
 pub(super) fn from_loot(stack: &horizon_world::loot::LootStack) -> ItemStack {
     let mut item = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from(stack.item.as_str()),
         count: stack.count.max(1) as u32,
         damage: stack.damage.max(0) as u32,
@@ -11017,6 +11041,7 @@ mod h169_glide_travel_tests;
 /// the inhabited time and moon of the chunk at `at` (both 0 when it isn't loaded).
 pub(in crate::game) fn local_difficulty_in(
     world: &horizon_client::world::World,
+    dimension: &horizon_world::dimension_type::DimensionFacts,
     at: [f64; 3],
 ) -> spawning::LocalDifficulty {
     use horizon_world::food::Difficulty;
@@ -11028,10 +11053,9 @@ pub(in crate::game) fn local_difficulty_in(
     };
     let key = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
     let (inhabited, moon) = if world.chunks.contains_key(&key) {
-        let phase = world.day_time.div_euclid(24000).rem_euclid(8) as usize;
         (
             world.inhabited.get(&key).copied().unwrap_or(0),
-            spawning::MOON_BRIGHTNESS[phase],
+            dimension.moon_brightness(world.day_time),
         )
     } else {
         (0, 0.0)
