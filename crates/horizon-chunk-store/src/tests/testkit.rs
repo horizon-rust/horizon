@@ -301,12 +301,14 @@ pub struct CrashReport {
     pub unrecoverable: u64,
     /// A record that had been synced came back as an older version, or was gone.
     pub lost_durable: u64,
-    /// A read returned unwritten bytes, or the store listed a key that could not survive.
+    /// A read returned an invalid version, or the store listed a key that could not survive.
     pub garbage: u64,
     /// A read failed for a synced record or a deletion that cannot have been superseded.
     pub unreadable_durable: u64,
     /// A read failed for a record that was never synced: detected damage in the tail.
     pub unreadable_unsynced: u64,
+    /// Recovery could not delete an unreadable unsynced record.
+    pub cleanup_failures: u64,
     /// The first few failures, with the seed that replays them.
     pub examples: Vec<String>,
 }
@@ -331,7 +333,7 @@ impl std::fmt::Display for CrashReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} runs, {} crashes ({} recovery cuts): {} unrecoverable, {} lost durable, {} garbage, {} unreadable durable, {} unreadable unsynced",
+            "{} runs, {} crashes ({} recovery cuts): {} unrecoverable, {} lost durable, {} garbage, {} unreadable durable, {} unreadable unsynced, {} cleanup failures",
             self.runs,
             self.crashes,
             self.recovery_cuts,
@@ -339,7 +341,8 @@ impl std::fmt::Display for CrashReport {
             self.lost_durable,
             self.garbage,
             self.unreadable_durable,
-            self.unreadable_unsynced
+            self.unreadable_unsynced,
+            self.cleanup_failures
         )
     }
 }
@@ -368,6 +371,7 @@ impl History {
     pub(crate) fn wrote_batch(&mut self, values: Vec<(Key, Option<Vec<u8>>)>, completed: bool) {
         if completed {
             for (key, value) in values.into_iter().collect::<BTreeMap<_, _>>() {
+                self.live.insert(key, value.clone());
                 self.wrote(key, value);
             }
         } else {
@@ -376,9 +380,20 @@ impl History {
             }
         }
     }
+    #[cfg(test)]
     pub(crate) fn synced_all(&mut self) {
         for (key, versions) in &self.versions {
             self.synced.insert(*key, versions.len() - 1);
+        }
+    }
+    pub(crate) fn synced_live(&mut self) {
+        for (key, live) in &self.live {
+            if let Some(version) = self.versions[key].iter().rposition(|value| value == live) {
+                self.synced
+                    .entry(*key)
+                    .and_modify(|floor| *floor = (*floor).max(version))
+                    .or_insert(version);
+            }
         }
     }
     /// After a crash the surviving version of each key is unknown: whatever a read
@@ -482,7 +497,7 @@ pub fn crash_check(
                         }
                         if plan.sync_each_write {
                             match store.sync() {
-                                Ok(()) => history.synced_all(),
+                                Ok(()) => history.synced_live(),
                                 Err(e) => {
                                     if failed(&vfs, "sync", e, &mut report, seed) {
                                         break 'steps;
@@ -493,7 +508,7 @@ pub fn crash_check(
                         }
                     }
                     70..=84 => match store.sync() {
-                        Ok(()) => history.synced_all(),
+                        Ok(()) => history.synced_live(),
                         Err(e) => {
                             if failed(&vfs, "sync", e, &mut report, seed) {
                                 break 'steps;
@@ -514,7 +529,10 @@ pub fn crash_check(
                         // while the machine stays up.
                         drop(store);
                         store = match factory(vfs.clone(), root) {
-                            Ok(store) => store,
+                            Ok(store) => {
+                                verify_live_reopen(&*store, &history, &mut report, seed);
+                                store
+                            }
                             Err(e) => {
                                 if !failed(&vfs, "reopen", e, &mut report, seed) {
                                     break 'run;
@@ -578,6 +596,33 @@ fn failed(vfs: &SimVfs, what: &str, e: io::Error, report: &mut CrashReport, seed
     false
 }
 
+fn verify_live_reopen(
+    store: &dyn RecordStore,
+    history: &History,
+    report: &mut CrashReport,
+    seed: u64,
+) {
+    for (&key, expected) in &history.live {
+        match store.read(key) {
+            Ok(got) if got == *expected => {}
+            Ok(_) => {
+                report.garbage += 1;
+                report.note(
+                    seed,
+                    format!("{key:?}: read changed after a reopen in the same boot"),
+                );
+            }
+            Err(error) => {
+                report.unrecoverable += 1;
+                report.note(
+                    seed,
+                    format!("{key:?}: unreadable after a reopen in the same boot: {error}"),
+                );
+            }
+        }
+    }
+}
+
 fn reopen_after_crash(
     factory: Factory,
     vfs: &mut Arc<SimVfs>,
@@ -604,6 +649,42 @@ fn reopen_after_crash(
 pub(crate) fn cut_power(vfs: &SimVfs, how: Crash, rng: &mut Rng) -> Arc<SimVfs> {
     vfs.lose_power_after(0);
     Arc::new(vfs.crash(how, rng))
+}
+
+#[cfg(test)]
+#[test]
+fn review_recovery_cleanup_does_not_advance_the_durable_floor() {
+    use crate::tests::{Defect, reference_factory};
+
+    let root = Path::new("/world");
+    let key = Key::chunk(0, 0);
+    for defect in [Defect::UnreadableRecord, Defect::RejectCleanup] {
+        let factory = reference_factory(defect);
+        let mut vfs = Arc::new(SimVfs::new());
+        let store = factory(vfs.clone(), root).unwrap();
+        store.write(&[(key, Some(b"unsynced"))]).unwrap();
+        store.sync().unwrap();
+        drop(store);
+        let mut history = History::default();
+        history.wrote(key, Some(b"unsynced".to_vec()));
+        let mut report = CrashReport::default();
+        let mut rng = Rng::new(0);
+        for _ in 0..2 {
+            vfs = cut_power(&vfs, Crash::LoseAll, &mut rng);
+            let store = factory(vfs.clone(), root).unwrap();
+            verify(&*store, &[key.kind], &mut history, &mut report, 0);
+        }
+        assert_eq!(report.unreadable_unsynced, 2, "{report}");
+        assert_eq!(report.unreadable_durable, 0, "{report}");
+        assert_eq!(
+            report.cleanup_failures,
+            if defect == Defect::RejectCleanup {
+                2
+            } else {
+                0
+            }
+        );
+    }
 }
 
 /// Check recovered keys and read the exercised regions before advancing the history.
@@ -661,10 +742,15 @@ pub(crate) fn verify(
                     report.note(seed, format!("{key:?}: synced version unreadable: {e}"));
                 } else {
                     report.unreadable_unsynced += 1;
+                    match store.write(&[(key, None)]) {
+                        Ok(()) => history.wrote_batch(vec![(key, None)], true),
+                        Err(error) => {
+                            report.cleanup_failures += 1;
+                            report.note(seed, format!("{key:?}: recovery cleanup failed: {error}"));
+                            history.live.remove(&key);
+                        }
+                    }
                 }
-                // The record is damaged for good: a server would drop it.
-                let _ = store.write(&[(key, None)]);
-                history.restart(key, None);
             }
             Ok(got) => {
                 if let Some(listed) = listings.get(&key.kind)
@@ -729,11 +815,23 @@ pub(crate) fn verify(
     }
 }
 
-/// Damage a random bit of the store's files, then read everything: each record is either
-/// intact or an error, and the store still opens. Returns `(bits flipped, silent damage)`.
-pub fn corruption_check(factory: Factory, kind: u8, seeds: std::ops::Range<u64>) -> (u64, u64) {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CorruptionReport {
+    pub flipped: u64,
+    pub rejected_reopens: u64,
+    pub checked_reopens: u64,
+    pub silent: u64,
+}
+
+/// Damage a random bit of the store's files. A reopen may reject the damage; when it
+/// succeeds, every record must be intact or return an error.
+pub fn corruption_check(
+    factory: Factory,
+    kind: u8,
+    seeds: std::ops::Range<u64>,
+) -> CorruptionReport {
     let root = Path::new("/world");
-    let (mut flipped, mut silent) = (0, 0);
+    let mut report = CorruptionReport::default();
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let vfs: Arc<SimVfs> = Arc::new(SimVfs::new());
@@ -749,7 +847,7 @@ pub fn corruption_check(factory: Factory, kind: u8, seeds: std::ops::Range<u64>)
             }
             model.insert(key, value);
         }
-        if store.sync().is_err() {
+        if model.is_empty() || store.sync().is_err() {
             continue;
         }
         drop(store);
@@ -761,19 +859,44 @@ pub fn corruption_check(factory: Factory, kind: u8, seeds: std::ops::Range<u64>)
         if !vfs.corrupt_bit(path, rng.next_u64()) {
             continue;
         }
-        flipped += 1;
+        report.flipped += 1;
         let Ok(store) = factory(vfs.clone(), root) else {
-            // Refusing to open a damaged store is detection, not silent damage.
+            report.rejected_reopens += 1;
             continue;
         };
+        report.checked_reopens += 1;
         for (key, value) in &model {
             if let Ok(got) = store.read(*key)
                 && got.as_deref() != Some(value.as_slice())
             {
-                silent += 1;
+                report.silent += 1;
                 break;
             }
         }
     }
-    (flipped, silent)
+    report
+}
+
+#[cfg(test)]
+#[test]
+fn review_corruption_campaign_does_not_count_refused_reopens_as_checked() {
+    use crate::tests::{Defect, reference_factory};
+
+    let factory = reference_factory(Defect::None);
+    let broken = |vfs: Arc<dyn Vfs>, root: &Path| {
+        if !vfs.list(root)?.is_empty() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        factory(vfs, root)
+    };
+    let report = corruption_check(&broken, crate::KIND_CHUNK, 0..2);
+    assert_eq!(
+        report,
+        CorruptionReport {
+            flipped: 2,
+            rejected_reopens: 2,
+            checked_reopens: 0,
+            silent: 0
+        }
+    );
 }

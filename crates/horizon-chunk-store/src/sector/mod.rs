@@ -292,7 +292,7 @@ impl SectorStore {
                 .cloned()
                 .flatten();
             if let Some(region) = region {
-                region.rebuild_free_space();
+                region.rebuild_free_space()?;
             }
         }
         Ok(())
