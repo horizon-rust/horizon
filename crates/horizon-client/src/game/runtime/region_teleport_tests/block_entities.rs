@@ -62,6 +62,17 @@ fn furnaces_set_by_commands_in_regions_smelt_before_and_after_a_restart() {
                 w.world.chunks.contains_key(&(at_b[0] >> 4, at_b[2] >> 4))
             }) == Some(true)
         });
+        // Alpha's ground too, lit in its region (as the redstone border test waits for its lamp's
+        // ground): under load its chunk can still be coming up when Bravo's is ready, and a
+        // `/setblock` into an unloaded chunk fails with `argument.pos.unloaded`.
+        until(&mut game, "Alpha's ground in its region", 120, |g| {
+            in_region(g, "Alpha", |w| {
+                w.world
+                    .chunks
+                    .get(&(at_a[0] >> 4, at_a[2] >> 4))
+                    .is_some_and(|c| c.lit)
+            }) == Some(true)
+        });
         alpha.command(&furnace_line(at_a));
         bravo.command(&furnace_line(at_b));
         until(&mut game, "an ingot in each region's furnace", 120, |g| {
