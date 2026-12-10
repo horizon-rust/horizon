@@ -610,9 +610,9 @@ fn each_system_has_its_launcher_folders() {
         got.contains(&"Prism Launcher: /Users/r/Library/Application Support/PrismLauncher".into())
     );
     assert!(got.contains(&"Dawn Client: /Users/r/Library/Application Support/.dawn".into()));
-    assert!(got.contains(
-        &"the CurseForge app: /Users/r/Documents/curseforge/minecraft/Install".into()
-    ));
+    assert!(
+        got.contains(&"the CurseForge app: /Users/r/Documents/curseforge/minecraft/Install".into())
+    );
     let windows = Folders {
         home: "C:/Users/r".into(),
         data: "C:/Users/r/AppData/Roaming".into(),
@@ -875,9 +875,11 @@ fn a_pinned_linked_folder_missing_a_library_is_the_fallback() {
     assert_eq!(resolve_with(&[]), Resolved::Folder(linked.clone()));
     assert_eq!(*urls.lock().unwrap(), [freetype_url()]);
     let copy = imported.join("libraries/client").join(FREETYPE_PATH);
-    assert!(import_libraries(&linked, &manifest, &imported)
-        .unwrap()
-        .contains(&copy));
+    assert!(
+        import_libraries(&linked, &manifest, &imported)
+            .unwrap()
+            .contains(&copy)
+    );
 }
 
 /// The download plan comes only from a version file that is the pinned one: a file swapped in
