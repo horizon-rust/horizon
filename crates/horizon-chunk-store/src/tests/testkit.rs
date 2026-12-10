@@ -10,11 +10,22 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// Opens (or creates) a store in a folder of a filesystem.
 pub type Factory<'a> = &'a (dyn Fn(Arc<dyn Vfs>, &Path) -> io::Result<Box<dyn RecordStore>> + Sync);
+
+pub(crate) struct StopReaders<'a>(pub(crate) &'a AtomicBool);
+
+impl Drop for StopReaders<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 /// A record that says what it is: key, version and length up front, then bytes that
 /// follow from them. Any bytes a store returns can be checked against the versions
@@ -219,7 +230,7 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
         initial.push(vec![value]);
     }
     let versions = Mutex::new((initial, vec![0; keys.len()]));
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = AtomicBool::new(false);
     let result: Result<(), String> = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..4)
             .map(|t| {
@@ -244,7 +255,7 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
                                 "{key:?}: a reader got a version older than a completed write"
                             ));
                         }
-                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        if stop.load(Ordering::Relaxed) {
                             for (index, &key) in keys.iter().enumerate() {
                                 let newest = versions.1[index];
                                 expect_read(
@@ -260,6 +271,7 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
                 })
             })
             .collect();
+        let stop_on_exit = StopReaders(&stop);
         let mut rng = Rng::new(7);
         let mut written = Ok(());
         for version in 1..300u32 {
@@ -279,7 +291,7 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
                 break;
             }
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(stop_on_exit);
         for reader in readers {
             reader
                 .join()

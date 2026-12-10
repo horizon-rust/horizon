@@ -712,6 +712,15 @@ impl Region {
                 padding,
             )?;
         }
+        if let Some(empty_offset) = placed
+            .iter()
+            .filter(|&&(_, _, index)| writes[index].1.is_some_and(<[u8]>::is_empty))
+            .map(|&(unit, _, _)| (unit as u64) << shift)
+            .max()
+            && self.file.len()? < empty_offset
+        {
+            self.file.set_len(empty_offset)?;
+        }
         if let Some(end) = placed
             .iter()
             .map(|p| (p.0 as u64 + p.1 as u64) << shift)
@@ -840,6 +849,9 @@ impl Region {
             WriteClass::SectorIndex,
             0,
         )?;
+        if w.displaced.is_some() {
+            self.file.sync()?;
+        }
         let slot = w.durable_slot.map_or(0, |s| 1 - s);
         w.root_written = true;
         let root = Root {
