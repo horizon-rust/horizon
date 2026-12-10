@@ -1660,10 +1660,10 @@ mod tests {
         vfs.set_faults(FaultPlan::NONE);
         assert!(vfs.sync_dir(parent).is_err());
         let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
-        assert!(reboot.list(child).is_err());
+        assert!(!reboot.exists(child));
         vfs.sync_dir_entry(child, false).unwrap();
         let reboot = vfs.crash(Crash::LoseAll, &mut Rng::new(0));
-        assert!(reboot.list(child).is_ok());
+        assert!(reboot.exists(child));
     }
 
     #[test]
