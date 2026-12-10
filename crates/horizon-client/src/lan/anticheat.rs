@@ -66,6 +66,10 @@ impl Anticheat {
             strikes: Arc::clone(&self.strikes),
             tick_rate: self.tick_rate,
             kick_cooldowns: Arc::clone(&self.kick_cooldowns),
+            // One recorder per server, in the server hub's anticheat (main's AC-4): a region's
+            // flags are not windowed, and its turns fall back to each guest's own record
+            // (`lan::recorder::play_turn`), so prediction checks still run there.
+            recorder: None,
         }
     }
 

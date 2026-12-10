@@ -3073,6 +3073,16 @@ impl Game<'_> {
         let result = self.finish_server_save(crashed);
         if result.is_ok() {
             self.log_saved_levels();
+            // The world's last save is on disk: the item ledger (one host, shared with every
+            // region's shell) shuts down clean here, not only when its last `Arc` drops, which
+            // a watchdog-forgotten region game could hold past this stop.
+            if let Some(sink) = self
+                .lan
+                .as_ref()
+                .and_then(|h| h.hub.provenance_sink())
+            {
+                sink.flush(horizon_core::provenance::Flush::Shutdown);
+            }
         }
         result
     }

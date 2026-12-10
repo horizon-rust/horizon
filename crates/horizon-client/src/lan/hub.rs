@@ -423,7 +423,11 @@ pub struct Hub {
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
-    pub(super) provenance: Option<Box<super::provenance::ProvenanceHost>>,
+    /// The item ledger's host, one for the whole server: the server's hub and every resident
+    /// region's hold the same `Arc` ([`Hub::copy_region_settings`]), so a region's clicks and
+    /// turns are booked in the server's ledger and its mints come from the server's counter,
+    /// never an independent per-region one. Locked only for a booking, never across a tick.
+    pub(super) provenance: Option<Arc<Mutex<super::provenance::ProvenanceHost>>>,
     /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
     /// nothing else asks it; chat is the chat-guard mod's. One for the whole server: the server's hub
     /// and every resident region's hold the same one ([`SharedChatGuard`]).
@@ -995,6 +999,9 @@ impl Hub {
         {
             self.chat_filter = from.chat_filter.clone();
         }
+        // The item ledger is the server's, shared: a region books its clicks and turns in it and
+        // mints from its counter, exactly as the server hub does (main's antidupe host).
+        self.provenance.clone_from(&from.provenance);
         // The region's players are checked on its thread, with the server's settings, flag log and kicks.
         if self.anticheat.is_some() != from.anticheat.is_some() {
             self.anticheat = from.anticheat.as_ref().map(|a| Box::new(a.for_region()));
