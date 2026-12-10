@@ -5192,10 +5192,7 @@ impl Hub {
         // One it dropped again without a flag (standing still where one was dropped) counts.
         let hovers = !corrected && ctx.collision.is_some() && {
             let g = &self.guests[i];
-            let chunk = ((to[0].floor() as i32) >> 4, (to[2].floor() as i32) >> 4);
-            !g.loading
-                && (g.sent_chunks.is_empty() || g.sent_chunks.contains(&chunk))
-                && to[1] - g.position[1] >= -0.03125
+            to[1] - g.position[1] >= -0.03125
                 && !stands
                 && !g.spectator()
                 && !self.config.allow_flight

@@ -27,12 +27,7 @@ impl Hub {
                 g.hover_excused = false;
                 g.client_is_floating = true;
             }
-            if g.client_is_floating
-                && !g.sleeping
-                && g.vehicle.is_none()
-                && !g.dead
-                && g.awaiting_teleport.is_none()
-            {
+            if g.client_is_floating && !g.sleeping && g.vehicle.is_none() && !g.dead {
                 g.above_ground_ticks += 1;
                 // `getMaximumFlyingTicks(this.player)`: `Entity.getGravity` is
                 // `LivingEntity.getDefaultGravity`, the body's live `minecraft:gravity`

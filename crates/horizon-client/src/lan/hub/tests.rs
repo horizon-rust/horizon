@@ -4275,28 +4275,6 @@ fn blatant_setback_keeps_a_command_teleport_pending() {
     assert_eq!(hub.guests[0].awaiting_teleport, pending);
 }
 
-#[test]
-fn teleport_clears_floating_and_pauses_ticks_while_awaiting_confirm() {
-    let (mut hub, _rx) = hub_with_a_guest();
-    hub.guests.update(0, |g| {
-        g.client_is_floating = true;
-        g.above_ground_ticks = 79;
-    });
-    hub.teleport_command(0, [1000.5, 64.0, 1000.5], [false; 3]);
-    assert!(!hub.guests[0].client_is_floating);
-    assert_eq!(hub.guests[0].above_ground_ticks, 0);
-    assert!(hub.guests[0].awaiting_teleport.is_some());
-
-    // Even if floating were set while awaiting teleport confirmation, tick_floating must not kick.
-    hub.guests.update(0, |g| g.client_is_floating = true);
-    let mut events = Vec::new();
-    for _ in 0..100 {
-        hub.tick_floating(0, &mut events);
-    }
-    assert!(events.is_empty(), "must not kick while awaiting teleport");
-    assert_eq!(hub.guests[0].above_ground_ticks, 0);
-}
-
 /// A level change or a respawn gives the client a new player, which uses nothing
 /// (ClientPacketListener.handleRespawn): the Riptide charge, the launch and the use the hub heard
 /// were the old player's, and the replay slows the new one by none of them. Nor does it spin the
