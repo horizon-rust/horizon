@@ -10007,13 +10007,16 @@ impl Renderer {
         let culling = cull.is_some();
         // The water mirror cuts away what lies below the water plane, so a section wholly under
         // it has nothing to show there: by a draw's first instance, its place in `visible`
-        // (distant terrain tiles, after the sections, are kept).
+        // (distant terrain tiles, after the sections, are kept). Wholly by its mesh's top, which
+        // a model reaching out of its cell puts above the section; one without bounds is kept.
         let water = mirror_plane.map(|p| p - camera.y as f32);
+        let sections = &self.sections;
         let above_water = |index: u32| {
             water.is_none_or(|w| {
-                visible
-                    .get(index as usize)
-                    .is_none_or(|v| v.origin[1] + 16.0 >= w)
+                visible.get(index as usize).is_none_or(|v| {
+                    let top = sections.bounds(v.slot).map_or(f32::INFINITY, |b| b[1].y);
+                    v.origin[1] + top >= w
+                })
             })
         };
         let solid_draws = self.draws.len() as u32;
