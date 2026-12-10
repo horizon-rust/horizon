@@ -1340,10 +1340,11 @@ impl Game<'_> {
     /// TeleportTransition.missingRespawnBlock: the world spawn, in the
     /// Overworld.
     fn respawn_at_world_spawn(&mut self, conn: u32, missing: RespawnConfig) {
-        let at = self.level.world_spawn.map_or(
-            self.spawn.map_or([0.5, 80.0, 0.5], |s| [s.x, s.y, s.z]),
-            |[x, y, z]| [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
-        );
+        // The shared spawn, with the End exit's one fallback (`fallback_spawn`): neither set
+        // lands at the same origin column a vehicle out of the End lands at, never a second
+        // default of its own.
+        let s = super::end::fallback_spawn(self.spawn, self.level.world_spawn);
+        let at = [s.x, s.y, s.z];
         self.level_teleports.push(LevelTeleport {
             conn,
             dim: Dim::Overworld,

@@ -115,9 +115,17 @@ fn chunks_around(around: [i32; 3], reach: i32) -> impl Iterator<Item = (i32, i32
     span(around[2]).flat_map(move |cz| span(around[0]).map(move |cx| (cx, cz)))
 }
 
-fn fallback_spawn(own: Option<Vec3>, world: Option<[i32; 3]>) -> Vec3 {
+/// The one fallback when neither a level's own spawn nor the world spawn is set. Vanilla's
+/// `LevelData.RespawnData.DEFAULT` names the Overworld's `BlockPos.ZERO`; the spawn finder
+/// then raises that to a standing spot on the surface. Horizon's finders and column landings
+/// override this block's height whenever the column is loaded, so the pre-finder default is
+/// sea level at the origin column, the same for an End exit, a death with no respawn block
+/// and a rider's vehicle (`respawn_at_world_spawn`): one helper, no second default.
+const DEFAULT_SHARED_SPAWN: [i32; 3] = [0, 64, 0];
+
+pub(super) fn fallback_spawn(own: Option<Vec3>, world: Option<[i32; 3]>) -> Vec3 {
     let s = own.unwrap_or_else(|| {
-        let [x, y, z] = world.unwrap_or([0, 64, 0]);
+        let [x, y, z] = world.unwrap_or(DEFAULT_SHARED_SPAWN);
         Vec3::new(f64::from(x), f64::from(y), f64::from(z))
     });
     Vec3::new(s.x.floor() + 0.5, s.y, s.z.floor() + 0.5)
@@ -2150,6 +2158,10 @@ mod tests {
         assert_eq!(fallback_spawn(None, world), Vec3::new(220.5, 63.0, -40.5));
         assert_eq!(
             fallback_spawn(Some(Vec3::new(10.5, 70.0, 12.5)), world),
+            Vec3::new(10.5, 70.0, 12.5)
+        );
+        assert_eq!(
+            fallback_spawn(Some(Vec3::new(10.5, 70.0, 12.5)), None),
             Vec3::new(10.5, 70.0, 12.5)
         );
         assert_eq!(fallback_spawn(None, None), Vec3::new(0.5, 64.0, 0.5));
