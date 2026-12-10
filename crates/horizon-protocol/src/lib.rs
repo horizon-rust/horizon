@@ -53,21 +53,20 @@ pub enum Direction {
     Serverbound,
 }
 
-/// A malformed or unsupported packet.
+/// A malformed or unsupported packet. The third field: the server's host name has no addresses
+/// (`ServerNameResolver.resolveAddress` empty).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(pub String, Option<Detail>);
+pub struct Error(pub String, Option<SizeRefusal>, bool);
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Detail {
+enum SizeRefusal {
     Payload(packets::custom_payload::PayloadTooLarge),
     Frame(frame::FrameTooLarge),
-    /// The server's host name has no addresses (`ServerNameResolver.resolveAddress` empty).
-    UnknownHost,
 }
 impl Error {
     const TIMED_OUT: &str = "Timed out";
     const END_OF_STREAM: &str = "Connection closed by the server";
     pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into(), None)
+        Self(message.into(), None, false)
     }
     /// A directional custom payload exceeded its body capacity.
     pub fn payload_too_large(id: &str, size: usize, limit: usize) -> Self {
@@ -78,13 +77,14 @@ impl Error {
         };
         Self(
             format!("PayloadTooLarge {{ id: {id}, size: {size}, limit: {limit} }}"),
-            Some(Detail::Payload(detail)),
+            Some(SizeRefusal::Payload(detail)),
+            false,
         )
     }
     /// Structured size refusal, retained for callers that expose their own error vocabulary.
     pub fn payload_limit(&self) -> Option<&packets::custom_payload::PayloadTooLarge> {
         match &self.1 {
-            Some(Detail::Payload(detail)) => Some(detail),
+            Some(SizeRefusal::Payload(detail)) => Some(detail),
             _ => None,
         }
     }
@@ -92,13 +92,14 @@ impl Error {
     pub fn frame_too_large(detail: frame::FrameTooLarge) -> Self {
         Self(
             format!("FrameTooLarge {detail:?}"),
-            Some(Detail::Frame(detail)),
+            Some(SizeRefusal::Frame(detail)),
+            false,
         )
     }
     /// Structured whole-packet refusal, before any bytes are written.
     pub fn frame_limit(&self) -> Option<&frame::FrameTooLarge> {
         match &self.1 {
-            Some(Detail::Frame(detail)) => Some(detail),
+            Some(SizeRefusal::Frame(detail)) => Some(detail),
             _ => None,
         }
     }
@@ -126,10 +127,10 @@ impl Error {
             Some(detail) => format!("Unknown host {host}: {detail}"),
             None => format!("Unknown host {host}"),
         };
-        Self(text, Some(Detail::UnknownHost))
+        Self(text, None, true)
     }
     pub fn is_unknown_host(&self) -> bool {
-        self.1 == Some(Detail::UnknownHost)
+        self.2
     }
 }
 impl std::fmt::Display for Error {
