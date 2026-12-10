@@ -3553,6 +3553,7 @@ api = \"0.2\"
     /// at alpha 0 and opaque terrain texels at alpha 1, while `Decoder::new` forces alpha 1.
     #[test]
     fn mirror_decoder_keeps_transparent_sky_alpha() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device(true) else {
             return;
         };
