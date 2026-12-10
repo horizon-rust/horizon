@@ -848,29 +848,27 @@ fn native_nbt_full_chunk_gets_the_strict_export_checks() {
 fn native_to_anvil_refuses_blocks_in_padding_sections() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let context = BackendContext {
-        shape: save::LevelShape::NETHER,
-        ..tables()
-    };
+    let shape = save::LevelShape::NETHER;
+    let context = || BackendContext { shape, ..tables() };
     let backend = NativeBackend::open(
         Arc::new(RealVfs::new(SyncMode::Fsync)),
         &root.join(STORE_DIR),
-        context.shape,
+        shape,
         Arc::default(),
     )
     .unwrap();
-    let mut chunk = Chunk::with_layout(TARGET.0, TARGET.1, context.shape.column());
+    let mut chunk = Chunk::with_layout(TARGET.0, TARGET.1, shape.column());
     chunk.set(0, -16, 0, 1);
     backend
         .write(
             "region",
-            &[(TARGET, BackendRecord::Chunk(&chunk, context, None))],
+            &[(TARGET, BackendRecord::Chunk(&chunk, context(), None))],
         )
         .unwrap();
     drop(backend);
 
     let error =
-        convert_dimension(root, Format::Anvil, &context, Options::default(), |_| {}).unwrap_err();
+        convert_dimension(root, Format::Anvil, &context(), Options::default(), |_| {}).unwrap_err();
     assert!(
         error
             .to_string()
