@@ -6467,7 +6467,7 @@ pub fn {f}("
         // Manual graphicsApi:opengl keeps the setting and returns Manual guidance.
         fs::write(root.join(GRAPHICS_FILE), "graphicsApi:opengl\n").unwrap();
         assert_eq!(
-            start_crash_action_with_env(&gl_log, "windows", &root, &root, "", None, false),
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", None, false),
             Some(StartCrashAction::Manual {
                 crashed: "OpenGL",
                 chosen: "OpenGL",
@@ -6483,7 +6483,7 @@ pub fn {f}("
         // Chosen API differs from crashed adapter: graphicsApi:opengl on Linux, OpenGL fails cleanly,
         // fallback Vulkan crashes -> reports OpenGL as chosen, Vulkan as crashed, no OpenGL loop.
         assert_eq!(
-            start_crash_action_with_env(&vk_log, "linux", &root, &root, "", None, false),
+            start_crash_action_with_env(vk_log, "linux", &root, &root, "", None, false),
             Some(StartCrashAction::Manual {
                 crashed: "Vulkan",
                 chosen: "OpenGL",
@@ -6494,7 +6494,7 @@ pub fn {f}("
 
         // Manual OpenGL on Linux guides the player to Vulkan, while Auto OpenGL stays None.
         assert_eq!(
-            start_crash_action_with_env(&gl_log, "linux", &root, &root, "", None, false),
+            start_crash_action_with_env(gl_log, "linux", &root, &root, "", None, false),
             Some(StartCrashAction::Manual {
                 crashed: "OpenGL",
                 chosen: "OpenGL",
@@ -6511,7 +6511,7 @@ pub fn {f}("
         )
         .unwrap();
         assert_eq!(
-            start_crash_action_with_env(&gl_log, "windows", &root, &root, "", None, false),
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", None, false),
             Some(StartCrashAction::Manual {
                 crashed: "OpenGL",
                 chosen: "OpenGL",
@@ -6534,29 +6534,21 @@ pub fn {f}("
         // Inherited environment override (single and both variables) leaves files untouched and names them.
         fs::remove_file(root.join("options.txt")).unwrap();
         assert_eq!(
-            start_crash_action_with_env(
-                &gl_log,
-                "windows",
-                &root,
-                &root,
-                "",
-                Some("opengl"),
-                false
-            ),
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", Some("opengl"), false),
             Some(StartCrashAction::EnvOverride {
                 crashed: "OpenGL",
                 var_name: "HORIZON_GRAPHICS_API",
             })
         );
         assert_eq!(
-            start_crash_action_with_env(&gl_log, "windows", &root, &root, "", None, true),
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", None, true),
             Some(StartCrashAction::EnvOverride {
                 crashed: "OpenGL",
                 var_name: "WGPU_BACKEND",
             })
         );
         assert_eq!(
-            start_crash_action_with_env(&gl_log, "windows", &root, &root, "", Some("vulkan"), true),
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", Some("vulkan"), true),
             Some(StartCrashAction::EnvOverride {
                 crashed: "OpenGL",
                 var_name: "WGPU_BACKEND and HORIZON_GRAPHICS_API",
@@ -6569,7 +6561,7 @@ pub fn {f}("
 
         // Auto (case-insensitive) switches to DirectX 12 on Windows and returns Switched.
         assert_eq!(
-            start_crash_action_with_env(&gl_log, "windows", &root, &root, "", None, false),
+            start_crash_action_with_env(gl_log, "windows", &root, &root, "", None, false),
             Some(StartCrashAction::Switched {
                 crashed: "OpenGL",
                 api_label: "DirectX 12",
@@ -6583,7 +6575,7 @@ pub fn {f}("
         // Auto OpenGL on Linux keeps one-way fallback (None).
         fs::write(root.join(GRAPHICS_FILE), "graphicsApi:auto\n").unwrap();
         assert_eq!(
-            start_crash_action_with_env(&gl_log, "linux", &root, &root, "", None, false),
+            start_crash_action_with_env(gl_log, "linux", &root, &root, "", None, false),
             None
         );
 
