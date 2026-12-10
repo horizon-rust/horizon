@@ -473,8 +473,16 @@ mod tests {
     /// Waits for one owner's answer without assuming which request's network reply wins the race.
     fn wait_for_owner(queue: &mut HttpQueue, owner: &'static str) -> Done {
         let mut later = VecDeque::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let done = queue.receive.recv().unwrap();
+            let done = match queue
+                .receive
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(done) => done,
+                Err(RecvTimeoutError::Timeout) => panic!("no {owner} answer in 10 s"),
+                Err(RecvTimeoutError::Disconnected) => panic!("HTTP answer channel closed"),
+            };
             if done.owner == owner {
                 queue.ready.push_back(done);
                 queue.ready.extend(later);
