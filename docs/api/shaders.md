@@ -311,6 +311,12 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-09: API 0.2 (change, experimental): a pack's `[entity]` stage now lights the first-person hand and what it
+  holds (`kind` 3), each held item with its `[[entity_materials]] items` id and the arm with 0. The hand is drawn
+  last in the world pass, before the post stages, with its depth in the nearest half of the range, so `scene_depth`
+  and the post stages see it within a tenth of a block; under `[entity] surface = true` it writes the colour alone.
+  With frame generation or a native mod's hook after the world it is drawn over the finished frame as before. A pack
+  without `[entity]` is drawn as before.
 - 2026-12-09: API 0.2 (change, experimental): a pack's `[entity]` stage now lights particles (`kind` 4), opaque and
   translucent, and the glows added onto the picture (`kind` 5): a resource pack's glowing particles and the ender
   dragon's eyes and death rays, added on as Horizon adds them (the rays alone write depth). Fog fades a glow out, as

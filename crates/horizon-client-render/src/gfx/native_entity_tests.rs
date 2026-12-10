@@ -364,6 +364,7 @@ fn a_kind_keeps_clear_of_the_layers_other_bits() {
         EntityKind::Entity,
         EntityKind::BlockEntity,
         EntityKind::Item,
+        EntityKind::Hand,
         EntityKind::Particle,
         EntityKind::Glow,
     ];

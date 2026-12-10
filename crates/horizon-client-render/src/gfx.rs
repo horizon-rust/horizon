@@ -1982,6 +1982,8 @@ pub struct Renderer {
     entity_skin: Option<entity_skin::EntitySkin>,
     /// The entity buffer's per-quad `[[entity_materials]]` ids, for an entity stage that reads them.
     entity_quads: native_entity::EntityQuads,
+    /// The held items' ids in the next frame's hand (`take_hand_materials`).
+    hand_materials: Vec<(u32, u32)>,
     group: wgpu::BindGroup,
     fluid_group: wgpu::BindGroup,
     fluid_sampler: wgpu::Sampler,
@@ -5254,6 +5256,7 @@ impl Renderer {
             entity_batch: EntityBatch::default(),
             entity_skin,
             entity_quads: Default::default(),
+            hand_materials: Vec::new(),
             group,
             fluid_group,
             fluid_sampler,
@@ -10497,6 +10500,20 @@ impl Renderer {
             frame.see_through,
             oit_on,
         );
+        // A Horizon pack's entity stage lights the first-person hand: the world pass draws it
+        // last, before the pack's post, where nothing runs between them (as `hand_in_world`),
+        // with the stage's colour-only pipeline under `[entity] surface`.
+        let stage_hand = frame.hand.len() >= 4
+            && !pack_draws_hand
+            && fg_frames.is_none()
+            && !native_render::world_drawn_hooked()
+            && (self.external.as_deref())
+                .filter(|_| !frame.title)
+                .and_then(|n| n.entity_layers())
+                .is_some();
+        if stage_hand {
+            self.entity_batch.stage_hand(&self.hand_materials);
+        }
         // A Horizon pack's entity stage draws the additive glows too, in the same pass, where
         // the stage has its targets.
         if (self.external.as_deref())
@@ -11386,6 +11403,7 @@ impl Renderer {
         // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
         let hand_in_world = (frame.hand.len() / 4) > 0
             && !pack_draws_hand
+            && !stage_hand
             && scaled.is_none()
             && self.hdr.is_none()
             // Frame generation draws the hand over the real and the made frame after the world.
@@ -13222,6 +13240,26 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
                 self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
             }
+            if stage_hand && let Some(stage) = entity_stage {
+                pass.stage(self.own_timing.as_mut(), "hand");
+                // In the nearest half of the (reversed) depth range: in front of all the world
+                // past a tenth of a block (the near plane's 0.05 over 0.5), whose depth stays for
+                // the post stages, which read the hand as that close; no depth reset.
+                let size = world_depth.texture().size();
+                pass.set_viewport(0.0, 0.0, size.width as f32, size.height as f32, 0.5, 1.0);
+                external::set_entity_pipeline(
+                    &mut pass,
+                    Some(stage.colour_only()),
+                    &self.entity_pipeline,
+                    false,
+                    self.entity_quads.group(),
+                );
+                pass.set_bind_group(0, &self.hand_group, &[]);
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
+                let first = ((world_quads + additive_quads) * 4) as i32;
+                pass.draw_indexed(0..hand_quads * 6, first, 0..1);
+            }
         }
         if let Some((color, depth)) = &scaled
             && pack_post
@@ -13527,7 +13565,7 @@ impl Renderer {
             }
         }
         let overlay = Overlay {
-            hand_quads: hand_quads * u32::from(!pack_draws_hand && !hand_in_world),
+            hand_quads: hand_quads * u32::from(!pack_draws_hand && !hand_in_world && !stage_hand),
             first_hand_vertex: match fg_made && frame_gen::generated_only() && self.hdr.is_some() {
                 true => made_hand_vertex,
                 false => ((world_quads + additive_quads) * 4) as i32,

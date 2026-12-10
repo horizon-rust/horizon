@@ -25,8 +25,7 @@ use super::native_post::kept::StageReads;
 use super::native_post::trace::{StageTrace, TraceShape};
 use super::native_post::{NativeFrame, present_constants};
 
-/// What a run of the entity geometry is to the stage, as `EntityInput.kind` numbers it. The
-/// hand has a kind too (3), and reaches the stage once it is drawn through it.
+/// What a run of the entity geometry is to the stage, as `EntityInput.kind` numbers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum EntityKind {
@@ -36,6 +35,8 @@ pub enum EntityKind {
     BlockEntity = 1,
     /// Dropped items, those in item frames and item displays.
     Item = 2,
+    /// The first-person hand and what it holds (`EntityBatch::stage_hand`).
+    Hand = 3,
     /// The particles (`ParticleEngine.extract`'s camera-facing quads), opaque and translucent.
     Particle = 4,
     /// Glows added onto the picture (`EntityBatch::stage_glows`): a resource pack's glowing
@@ -834,6 +835,13 @@ impl super::Renderer {
     /// stage lights them, or its rays read them (`traces_entities`).
     pub fn names_entity_runs(&self) -> bool {
         self.draws_entity_stage() || self.traces_entities()
+    }
+
+    /// Takes where each held item starts in the next frame's hand (`Frame::hand`, first vertex)
+    /// with its `[[entity_materials]]` id, rising; `marks` is left empty.
+    pub fn take_hand_materials(&mut self, marks: &mut Vec<(u32, u32)>) {
+        std::mem::swap(&mut self.hand_materials, marks);
+        marks.clear();
     }
 
     /// Takes the runs of the next frame's entities (`Frame::entities`) that the stage lights,
