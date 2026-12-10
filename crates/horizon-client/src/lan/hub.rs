@@ -5230,6 +5230,12 @@ impl Hub {
         // levitation, gliding, riptide). A move whose ground claim the anticheat dropped never counts:
         // a false claim ends in the anticheat's own kick, logged and told to the operators, or not at all.
         // One it dropped again without a flag (standing still where one was dropped) counts.
+        // `[anticheat] lenient_floating` (off by default): the Season 3 server's wider supports.
+        let on_solid_entity = self
+            .anticheat
+            .as_ref()
+            .is_some_and(|ac| ac.config.lenient_floating)
+            && Self::stands_on_solid_entity(to, self.guests[i].dimensions().width, ctx.entities);
         let hovers = !corrected && ctx.collision.is_some() && {
             let g = &self.guests[i];
             to[1] - g.position[1] >= -0.03125
@@ -5244,7 +5250,7 @@ impl Hub {
                     .motion
                     .as_ref()
                     .is_some_and(|m| m.auto_spin_attack_ticks > 0)
-                && !Self::stands_on_solid_entity(to, g.dimensions().width, ctx.entities)
+                && !on_solid_entity
                 && self.no_blocks_around(i, to, ctx.world)
         };
         // Nor does one made where the client can't fall yet (`hover_excused`): it hovers until its
@@ -5303,10 +5309,10 @@ impl Hub {
     }
 
     /// Whether any solid stand-on entity (`canBeCollidedWith`: adult happy ghast, shulker,
-    /// boat or raft) supports a player whose feet are at `at`. Vanilla's `Entity.move`
-    /// collides with `getEntityCollisions` before `clientIsFloating` is evaluated;
-    /// `Hub::collide` checks blocks only, so standing on these entities in mid-air would
-    /// otherwise accumulate `above_ground_ticks` and kick for floating.
+    /// boat or raft) supports a player whose feet are at `at`, for `[anticheat] lenient_floating`.
+    /// Vanilla's `Entity.move` collides with `getEntityCollisions` before `clientIsFloating` is
+    /// evaluated; `Hub::collide` checks blocks only. The reach here is wider than those boxes,
+    /// which is why the option is off by default.
     fn stands_on_solid_entity(at: [f64; 3], player_width: f32, entities: &[EntityState]) -> bool {
         entities
             .iter()
