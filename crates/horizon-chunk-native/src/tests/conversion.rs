@@ -5,6 +5,7 @@ use horizon_chunk_store::vfs::{RealVfs, SyncMode};
 use horizon_client_lib::{
     assets::{Assets, Properties},
     biome::Biomes,
+    chunk::Chunk,
     containers::BlockEntity,
     save::{self, Backend, BackendContext, BackendRecord, SaveTables, SessionLock},
 };
@@ -858,11 +859,7 @@ fn native_to_anvil_refuses_blocks_in_padding_sections() {
         Arc::default(),
     )
     .unwrap();
-    let mut chunk = horizon_client_lib::chunk::Chunk::with_layout(
-        TARGET.0,
-        TARGET.1,
-        context.shape.column(),
-    );
+    let mut chunk = Chunk::with_layout(TARGET.0, TARGET.1, context.shape.column());
     chunk.set(0, -16, 0, 1);
     backend
         .write(
