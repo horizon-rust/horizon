@@ -73,18 +73,7 @@ pub trait Vfs: Send + Sync {
     /// Establish each name in the directory chain before creating its descendants.
     /// An existing name may still be volatile, for example after an interrupted open.
     fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
-        static CREATE: Mutex<()> = Mutex::new(());
-        let _guard = CREATE.lock().unwrap_or_else(|err| err.into_inner());
-        let names: Vec<_> = dir
-            .ancestors()
-            .filter(|path| path.parent().is_some() && !path.as_os_str().is_empty())
-            .filter(|path| *path != Path::new("."))
-            .collect();
-        for name in names.into_iter().rev() {
-            let created = self.create_dir_all(name)?;
-            self.sync_dir_entry(name, !created.is_empty())?;
-        }
-        Ok(())
+        create_dir_chain(self, dir)
     }
     /// Make a directory's name durable, or fail if an earlier sync may have discarded
     /// the update and it cannot be safely reissued. `created` identifies a fresh name.
@@ -98,6 +87,21 @@ pub trait Vfs: Send + Sync {
     }
     /// Make the creations, renames and removals in `dir` durable.
     fn sync_dir(&self, dir: &Path) -> io::Result<()>;
+}
+
+fn create_dir_chain(vfs: &(impl Vfs + ?Sized), dir: &Path) -> io::Result<()> {
+    static CREATE: Mutex<()> = Mutex::new(());
+    let _guard = CREATE.lock().unwrap_or_else(|err| err.into_inner());
+    let names: Vec<_> = dir
+        .ancestors()
+        .filter(|path| path.parent().is_some() && !path.as_os_str().is_empty())
+        .filter(|path| *path != Path::new("."))
+        .collect();
+    for name in names.into_iter().rev() {
+        let created = vfs.create_dir_all(name)?;
+        vfs.sync_dir_entry(name, !created.is_empty())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn parent_dir(path: &Path) -> &Path {
@@ -499,6 +503,13 @@ impl Vfs for RealVfs {
         }
         Ok(created)
     }
+    fn create_dir_all_durable(&self, dir: &Path) -> io::Result<()> {
+        if self.tracks_names() && !dir.is_absolute() && !dir.as_os_str().is_empty() {
+            create_dir_chain(self, &std::path::absolute(dir)?)
+        } else {
+            create_dir_chain(self, dir)
+        }
+    }
     fn sync_dir_entry(&self, name: &Path, _created: bool) -> io::Result<()> {
         if !self.tracks_names() {
             if self.mode != SyncMode::None {
@@ -540,6 +551,37 @@ impl Vfs for RealVfs {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn relative_durable_mkdir_syncs_the_working_directory_name() -> io::Result<()> {
+    const CHILD: &str = "HORIZON_TEST_RELATIVE_DURABLE_MKDIR_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let cwd = std::env::current_dir()?.canonicalize()?;
+        let mut vfs = RealVfs::new(SyncMode::Full);
+        vfs.fail_dir_sync = Some(parent_dir(&cwd).to_owned());
+        assert!(vfs.create_dir_all_durable(Path::new("world")).is_err());
+        assert!(!Path::new("world").exists());
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let cwd = temp.path().join("parent/cwd");
+    std::fs::create_dir_all(&cwd)?;
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "vfs::relative_durable_mkdir_syncs_the_working_directory_name",
+        ])
+        .env(CHILD, "1")
+        .current_dir(cwd)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.contains("1 passed"),
+        "{stdout}"
+    );
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
