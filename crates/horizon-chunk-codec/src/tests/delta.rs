@@ -485,15 +485,16 @@ fn durable_load_can_seed_a_delta_only_after_evicted_writes_drain() {
     use crate::delta::MAX_TRACKED_POSITIONS;
 
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
-    let mut chunk = dense_chunk();
+    let chunk = dense_chunk();
     let position = (chunk.x, chunk.z);
     let base = save_base(&mut tracker, &chunk);
     tracker.forget(position);
 
+    let mut filler = empty();
     let mut pending = Vec::new();
     for offset in 1..=MAX_TRACKED_POSITIONS as i32 + 1 {
-        chunk.x = position.0 + offset;
-        pending.push(tracker.encode(&chunk, None).unwrap());
+        filler.x = position.0 + offset;
+        pending.push(tracker.encode(&filler, None).unwrap());
     }
 
     let loaded = tracker.decode_durable(&base, None).unwrap();
