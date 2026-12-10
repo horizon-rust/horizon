@@ -120,6 +120,7 @@ id = "noise"
 file = "noise.png"
 filter = "linear"          # optional: linear (default) or nearest
 wrap = "repeat"            # optional: repeat (default) or clamp
+# depth = 32               # optional: a texture_3d<f32> of 32 slices stacked top to bottom in the PNG
 
 [[lights]]                 # 256 at most: block_light_color's colour, the first entry that matches
 color = [0.3, 0.7, 1.0]    # each channel 0 to 4
@@ -311,6 +312,11 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-09: API 0.2 (addition, experimental): `[[textures]] depth = N` (2 to 256) makes the entry a
+  `texture_3d<f32>` of N slices, its PNG holding them stacked top to bottom, slice 0 first, so its height is N slices
+  of equal height. Its width and slice height are each at most 256 and its texels at most 16 MiB of RGBA8;
+  `horizon-shader check` refuses one that is not. The sampler wraps or clamps all three coordinates. Without `depth`
+  an entry is a `texture_2d<f32>` as before.
 - 2026-11-24: API 0.2 (addition, experimental): `[frame] jitter` (off by default), `true` or an option's id: under
   the pack's own `[[post]]` chain the world moves by TAA's sub-pixel offset every frame, read in `frame.jitter` and
   `frame.previous_jitter`, so a temporal pass has sub-pixel detail to gather (#20296). A pack without the key is
