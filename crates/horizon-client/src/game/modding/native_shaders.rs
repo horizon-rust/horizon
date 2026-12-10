@@ -478,7 +478,7 @@ impl Game<'_> {
                     // The first entry that matches, a tag's members where the tag stands.
                     let ids = horizon_shaders::BlockIds::parse(&properties)
                         .with_block_tags(&block_tags)
-                        .tags_as_written();
+                        .first_match();
                     let table = super::shader_packs::block_id_table_from(
                         &render,
                         &assets,

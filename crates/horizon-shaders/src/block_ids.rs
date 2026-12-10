@@ -24,6 +24,8 @@ pub struct BlockIds {
     tags: Vec<Rule>,
     /// Lines skipped and why.
     pub notes: Vec<String>,
+    /// `id` takes the first matching rule in the file (`first_match`).
+    first_match: bool,
 }
 
 impl BlockIds {
@@ -105,19 +107,17 @@ impl BlockIds {
             }
         }
         // In the file's order, a tag's members where it stands: `id` ranks them after the
-        // individual assignments all the same (`tags_as_written` doesn't).
+        // individual assignments all the same (`first_match` doesn't).
         out.rules.sort_by_key(|r| r.order);
         out
     }
 
-    /// The same with a tag's members ranked as the blocks written in its place, for a Horizon
-    /// pack's `[[materials]] blocks`, where the first entry that matches wins
-    /// (`docs/api/shaders.md`): an earlier `#logs` over a later `oak_log`. After
-    /// `with_block_tags`; `block.properties` keeps individual assignments first.
-    pub fn tags_as_written(mut self) -> Self {
-        for rule in &mut self.rules {
-            rule.from_tag = false;
-        }
+    /// The same where the first entry that matches wins, filters or not, a tag's members where
+    /// the tag stands: a Horizon pack's `[[materials]] blocks` (`docs/api/shaders.md`), so an
+    /// earlier `#logs` beats a later `oak_log:axis=y`. `block.properties` keeps individual
+    /// assignments first, then the most filters.
+    pub fn first_match(mut self) -> Self {
+        self.first_match = true;
         self
     }
 
@@ -127,16 +127,18 @@ impl BlockIds {
 
     /// The id of block `name` (`minecraft:stone`) in the state with `properties`. The rule with
     /// the most filters that all match wins, then the first in the file. Matching individual
-    /// assignments take priority over tag assignments, regardless of filter count.
+    /// assignments take priority over tag assignments, regardless of filter count. Under
+    /// `first_match`, the first matching rule in the file.
     pub fn id<'a>(&self, name: &str, properties: impl Fn(&str) -> Option<&'a str>) -> Option<i32> {
-        self.rules
-            .iter()
-            .filter(|r| r.name == name)
-            .filter(|r| {
-                r.filters
-                    .iter()
-                    .all(|(k, vs)| properties(k).is_some_and(|v| vs.iter().any(|x| x == v)))
-            })
+        let mut matching = self.rules.iter().filter(|r| r.name == name).filter(|r| {
+            r.filters
+                .iter()
+                .all(|(k, vs)| properties(k).is_some_and(|v| vs.iter().any(|x| x == v)))
+        });
+        if self.first_match {
+            return matching.next().map(|r| r.id);
+        }
+        matching
             .min_by_key(|r| (r.from_tag, std::cmp::Reverse(r.filters.len())))
             .map(|r| r.id)
     }
@@ -253,12 +255,14 @@ mod tests {
         assert_eq!(declared.id("minecraft:spruce_log", state("y")), None);
     }
 
-    /// A Horizon pack's `[[materials]] blocks` take the first entry that matches, a tag's
-    /// members as if written in its place; `block.properties` keeps the individual first.
+    /// A Horizon pack's `[[materials]] blocks` take the first entry that matches, filters or
+    /// not, a tag's members as if written in its place; `block.properties` keeps the individual
+    /// first, then the most filters.
     #[test]
-    fn tags_as_written_rank_by_the_file() {
+    fn first_match_ranks_by_the_file() {
         use std::collections::{HashMap, HashSet};
-        let text = "block.3=%logs\nblock.4=oak_log\nblock.5=birch_log\nblock.6=%logs\n";
+        let text = "block.3=%logs\nblock.4=oak_log\nblock.5=birch_log\nblock.6=%logs\n\
+                    block.7=birch_log:axis=y\n";
         let ids = BlockIds::parse(&Properties::parse(text, &Macros::standard()));
         let tags: HashMap<String, HashSet<String>> = HashMap::from([(
             "minecraft:logs".into(),
@@ -267,10 +271,15 @@ mod tests {
         let classic = ids.with_block_tags(&tags);
         assert_eq!(classic.id("minecraft:oak_log", |_| None), Some(4));
         assert_eq!(classic.id("minecraft:spruce_log", |_| None), Some(3));
-        let native = classic.tags_as_written();
+        let axis_y = |k: &str| (k == "axis").then_some("y");
+        assert_eq!(classic.id("minecraft:birch_log", axis_y), Some(7));
+        let native = classic.first_match();
         assert_eq!(native.id("minecraft:oak_log", |_| None), Some(3));
         assert_eq!(native.id("minecraft:spruce_log", |_| None), Some(3));
         assert_eq!(native.id("minecraft:birch_log", |_| None), Some(5));
+        // A filtered entry after a matching one doesn't win by its filters.
+        assert_eq!(native.id("minecraft:birch_log", axis_y), Some(5));
+        assert_eq!(native.id("minecraft:oak_log", axis_y), Some(3));
     }
 
     #[test]
