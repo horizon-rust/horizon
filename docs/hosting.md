@@ -915,7 +915,17 @@ A watchdog looks after each region alone. A region whose tick panics, or runs fo
 (`HORIZON_REGION_WATCHDOG_MS`), is let go: its players are disconnected (their files stay as the last save left
 them), its part of the level is freed, and its chunks and entities are read again from disk by the next region or
 the server thread that needs them, so what changed there since the last save is lost. The other regions tick on,
-and the log tells which region it was and why.
+and the log tells which region it was and why. "Last save" for a player means exactly that: their player file
+and every chunk of the region as last written by an autosave, a `/save-all`, the exit save or the region's own
+periodic save, whichever wrote last; anything done after it (broken blocks, picked-up items, a thrown pearl
+still in flight or waiting for its chunk in the dead region's shell) is gone or, for a pearl still held by a
+game that could hand it back, filed away as on a normal leave. Maps are the exception that proves the rule: a
+map a player of the let-go region made is in the server's shared map table at once and its id is already spent
+in the shared counter, so the map and the counter come back with the region's ids synced even though its
+chunks do not. A raid the region held is recovered into the server's game and stays there until a region owns
+the ground at its centre again, when that region takes it over; the End's dragon fight comes back from its
+last recovered state (the state the server game last took in for the level, as saved), so fight progress
+since that state, like the blocks around it, is as the last save left it.
 
 A region stays on its thread. It owns the part of the level its players are in, and it splits and merges by itself:
 when its players walk apart, it hands the far ones' chunks, entities and players to a region of its own at the end of
@@ -977,6 +987,14 @@ ticks as a vanilla server or as with regions off.
   at most a tick old. A Nether or End portal in a region hands the player to the server thread for the trip, and the
   level they arrive in hands them on. A pearl that lands in another region takes its thrower there, with its damage
   and endermite chance.
+- **Entity identity across a handoff.** An entity that crosses a region border in play (walked, pushed or carried
+  over a section line) moves as the same live object and keeps its runtime entity id. An entity that arrives
+  through a portal from another region travels as saved NBT and is spawned again where it lands: its **UUID is
+  the stable identity across that arrival, its runtime id is not** (a fresh one is handed out, as on a fresh
+  chunk load). Mods and internal code must therefore never carry a runtime id across a portal hand-off expecting
+  the same entity afterwards; re-resolve by UUID on arrival, as the rider/mount bookkeeping already does with a
+  mount's UUID. (With regions off, a portal trip inside the one server process moves the live vehicle object
+  between levels and keeps its id, as vanilla does in-process.)
 - **Chat, the Tab list and names.** A line is relayed by the speaker's region to its own players and carried by the
   server thread to everyone else; the word list behind `text_allowed` is shared. Every region shows every player in the Tab list,
   with their skin parts, team prefix and colour, and a mod's nickname, Tab name or hide.
