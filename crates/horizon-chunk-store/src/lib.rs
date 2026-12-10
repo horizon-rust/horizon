@@ -61,16 +61,20 @@ pub struct StoreStats {
 
 /// Reads may run concurrently with the writer and must not wait for a sync.
 /// An unsynced record may be lost after a crash, but must never return mixed bytes.
-/// An I/O error does not undo earlier changes in the same batch or sync.
+/// A failed mutation may leave partial changes or discard writes since the last
+/// successful sync. Reads and queries do not invalidate writes.
 pub trait RecordStore: Send + Sync {
     /// The newest record written for `key`, durable or not. A record the store cannot
     /// deliver intact (failed checksum, damaged index) is an error, never wrong bytes.
     fn read(&self, key: Key) -> io::Result<Option<Vec<u8>>>;
     /// Apply `batch`. Later entries for one key win. The writes are visible to `read`
-    /// when this returns, and durable after the next `sync`.
+    /// when this returns successfully, and durable after the next `sync` unless an
+    /// intervening mutation fails.
     fn write(&self, batch: &[Write<'_>]) -> io::Result<()>;
-    /// Make every completed `write` durable. After a crash the store holds, for each
-    /// key, a version at least as new as the last one synced.
+    /// Make completed writes durable. After a crash the store holds, for each key,
+    /// a version at least as new as the last one synced. After a failed `write`,
+    /// `sync`, or maintenance operation, replay all intended changes since the last
+    /// successful sync before relying on a retry for durability.
     fn sync(&self) -> io::Result<()>;
     /// The keys of `kind` the store holds.
     fn keys(&self, kind: u8) -> io::Result<Vec<Key>>;
