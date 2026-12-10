@@ -470,7 +470,9 @@ impl Game<'_> {
                     if path.is_empty() {
                         return Err(USAGE.into());
                     }
-                    let snapshot = self.audio.start_capture(std::path::Path::new(&path), self.ticks)?;
+                    let snapshot = self
+                        .audio
+                        .start_capture(std::path::Path::new(&path), self.ticks)?;
                     let mut value = capture_json(&snapshot);
                     value["ok"] = true.into();
                     Ok(value)
