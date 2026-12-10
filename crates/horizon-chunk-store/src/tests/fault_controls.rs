@@ -29,6 +29,7 @@ pub(crate) enum Defect {
     PublishFailedWriteOnSync,
     LoseUnsyncedOnReopen,
     PanicOnRecoveredDrop,
+    PanicOnConcurrentWrite,
     UnreadableRecord,
     RejectCleanup,
     PhantomEntity,
@@ -177,6 +178,13 @@ impl RecordStore for ReferenceStore {
     }
 
     fn write(&self, batch: &[Write<'_>]) -> io::Result<()> {
+        assert!(
+            self.defect != Defect::PanicOnConcurrentWrite
+                || !batch.iter().any(|(key, value)| {
+                    key.z == 200 && value.is_some_and(|bytes| bytes[9..13] != [0; 4])
+                }),
+            "injected concurrent writer panic"
+        );
         if self.defect == Defect::RejectCleanup && batch.iter().any(|(_, value)| value.is_none()) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -297,6 +305,19 @@ impl RecordStore for ReferenceStore {
             file_bytes,
         })
     }
+}
+
+#[test]
+fn conformance_joins_readers_after_a_writer_panic() {
+    let broken = reference_factory(Defect::PanicOnConcurrentWrite);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        conformance(&broken, &[KIND_CHUNK])
+    }));
+    let panic = result.unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"injected concurrent writer panic")
+    );
 }
 
 impl ReferenceStore {

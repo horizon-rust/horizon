@@ -240,9 +240,12 @@ fn draw_plan(rng: &mut Rng, campaign: &FaultCampaign, used: u64) -> Option<Fault
 
 /// A plan for the open after a power loss: reads, syncs and repairs may fail.
 fn draw_recovery_plan(rng: &mut Rng, campaign: &FaultCampaign) -> FaultPlan {
-    let mut ops = Op::Read.bit() | Op::Sync.bit();
+    let mut ops = Op::Sync.bit();
+    if campaign.reads {
+        ops |= Op::Read.bit();
+    }
     for op in Op::ALL {
-        if rng.chance(30) {
+        if rng.chance(30) && (campaign.reads || op != Op::Read) {
             ops |= op.bit();
         }
     }
@@ -261,6 +264,25 @@ fn draw_recovery_plan(rng: &mut Rng, campaign: &FaultCampaign) -> FaultPlan {
         sync_keeps_pending: !campaign.sync_loses,
         seed: rng.next_u64(),
         ..FaultPlan::NONE
+    }
+}
+
+#[test]
+fn recovery_faults_respect_the_read_switch() {
+    let without_reads = FaultCampaign {
+        reads: false,
+        ..FaultCampaign::ALL
+    };
+    for seed in 0..32 {
+        let mut rng = Rng::new(seed);
+        assert_eq!(
+            draw_recovery_plan(&mut rng, &without_reads).ops & Op::Read.bit(),
+            0
+        );
+        assert_ne!(
+            draw_recovery_plan(&mut rng, &FaultCampaign::ALL).ops & Op::Read.bit(),
+            0
+        );
     }
 }
 

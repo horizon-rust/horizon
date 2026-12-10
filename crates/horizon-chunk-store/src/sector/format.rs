@@ -173,7 +173,7 @@ pub fn index_hash(bytes: &[u8], rx: i32, rz: i32) -> u64 {
     xxh3_64_with_seed(bytes, (rx as u32 as u64) << 32 | rz as u32 as u64)
 }
 
-/// A record's checksum, seeded with its key so a record never verifies under another key.
+/// A record's corruption check, seeded with its key to distinguish slots in one region.
 pub fn record_hash(key: Key, bytes: &[u8]) -> u64 {
     let seed = (key.kind as u64) << 56 ^ (key.x as u32 as u64) << 28 ^ key.z as u32 as u64;
     xxh3_64_with_seed(bytes, seed)
