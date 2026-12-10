@@ -96,6 +96,8 @@ pub trait RecordStore: Send + Sync {
     }
 
     /// Run maintenance over the whole store. Returns the bytes rewritten.
+    /// This loops until `maintain` returns 0, so a `maintain` that returns more than 0
+    /// must make progress.
     /// Stores whose `maintain` only visits records touched this session must override this.
     fn maintain_all(&self) -> io::Result<u64> {
         let mut total = 0;
