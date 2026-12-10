@@ -733,10 +733,13 @@ fn refuses_to_discard_a_stale_chest_with_items() {
         br#"{"states":[[0,0],[0,0],[0,0],[0,0],[0,0]],"blocks":[]}"#,
     )
     .unwrap();
-    let mut context = tables();
-    let facts = horizon_client_lib::blocks::BlockFacts::load(&resources, context.registry).unwrap();
-    let tables = save_tables(context.registry).with_block_entities(&facts);
-    context.tables = Some(&tables);
+    let fixture = context();
+    let facts = horizon_client_lib::blocks::BlockFacts::load(&resources, fixture.registry).unwrap();
+    let tables = save_tables(fixture.registry).with_block_entities(&facts);
+    let context = BackendContext {
+        tables: Some(&tables),
+        ..fixture
+    };
     for (name, items, has_items) in [
         (
             "populated",
