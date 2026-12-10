@@ -492,7 +492,7 @@ mod reflection_size_tests {
     use super::reflection_size;
 
     #[test]
-    fn the_mirror_is_half_the_world_up_to_1920_wide() {
+    fn the_mirror_is_half_the_world_up_to_1920_on_its_long_side() {
         assert_eq!(reflection_size([3840, 2160]), [1920, 1080]);
         assert_eq!(reflection_size([1921, 1081]), [961, 541]);
         // a world at 200% of a 4K window: the mirror stays at half of 4K
