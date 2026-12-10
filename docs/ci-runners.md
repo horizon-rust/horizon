@@ -68,7 +68,8 @@ per part, side by side, each on a size that fits it:
 
 Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
-fresh GitHub runner without a build cache. `verify` accepts a skipped part when `verify-scope` answers exactly `false`
+fresh GitHub runner without a build cache. The chunk-store step runs all its tests with `CARGO_PROFILE_TEST_OPT_LEVEL=2`
+so the crash and fault campaigns fit the job's budget. `verify` accepts a skipped part when `verify-scope` answers exactly `false`
 or the event excludes that part. A failed or cancelled `verify-scope` fails `verify`. The Linux build parts end with a
 `load probe:` line (`tools/ci/load_probe.sh`: cores, load, CPU and memory use, seconds) for choosing runner sizes; its
 `peak` is the job's cgroup peak, file cache included, so it reads higher than the memory the processes held.
