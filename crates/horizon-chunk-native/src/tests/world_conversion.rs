@@ -26,7 +26,7 @@ use horizon_core::{
     version::DATA_VERSION,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -303,6 +303,61 @@ fn convert_world_round_trip_preserves_all_dimensions_and_metadata_bytes() {
         assert!(dim.join("region").is_dir());
     }
     verify_anvil_records(world, &expected);
+}
+
+#[test]
+fn repeated_world_conversion_preserves_backups_until_they_are_moved() {
+    fn snapshot(root: &Path, relative: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        for entry in fs::read_dir(root.join(relative)).unwrap() {
+            let entry = entry.unwrap();
+            let path = relative.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                entries.insert(path.clone(), None);
+                snapshot(root, &path, entries);
+            } else {
+                entries.insert(path, Some(fs::read(entry.path()).unwrap()));
+            }
+        }
+    }
+
+    install_once();
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path().join("world");
+    let archive = directory.path().join("archive");
+    fs::create_dir(&world).unwrap();
+    fs::create_dir(&archive).unwrap();
+    fixture_world(&world);
+    run_world(&world, Format::Native);
+    run_world(&world, Format::Anvil);
+
+    let assert_unchanged_on_refusal = |backup: &Path| {
+        let mut before = BTreeMap::new();
+        snapshot(&world, Path::new(""), &mut before);
+        let (context, _) = world_context();
+        let error = convert_world(&world, Format::Native, &context, Options::default(), |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&backup.display().to_string()), "{error}");
+        assert!(error.contains("move it aside before retrying"), "{error}");
+        let mut after = BTreeMap::new();
+        snapshot(&world, Path::new(""), &mut after);
+        assert!(before == after, "refused conversion changed the world tree");
+    };
+
+    let lock = world.join("session.lock");
+    fs::write(&lock, b"existing lock contents").unwrap();
+    let level_backup = world.join(LEVEL_ANVIL_BACKUP);
+    assert_unchanged_on_refusal(&level_backup);
+    fs::rename(&level_backup, archive.join(LEVEL_ANVIL_BACKUP)).unwrap();
+
+    fs::remove_file(lock).unwrap();
+    let dim_backup = |id| save::dimension_dir(&world, id).join("chunks.anvil.backup");
+    assert_unchanged_on_refusal(&dim_backup("minecraft:overworld"));
+    for (index, (id, _)) in DIMS.iter().enumerate() {
+        fs::rename(dim_backup(id), archive.join(format!("chunks-{index}"))).unwrap();
+    }
+    assert_eq!(run_world(&world, Format::Native).verified(), 12);
+    assert!(save::validate_native_guard(&world).is_ok());
 }
 
 #[test]

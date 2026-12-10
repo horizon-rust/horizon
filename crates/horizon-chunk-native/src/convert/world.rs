@@ -203,7 +203,22 @@ pub(crate) fn convert_world_inner(
         )
         .into());
     }
-    let _session = SessionLock::acquire(&world)?;
+    let _session = match SessionLock::acquire_existing(&world)? {
+        Some(lock) => lock,
+        None => {
+            if save::conversion_journal_target(&world)?.is_none() {
+                let level_backup = match into {
+                    Format::Native => LEVEL_ANVIL_BACKUP,
+                    Format::Anvil => LEVEL_NATIVE_BACKUP,
+                };
+                require_backup_absent(&world.join(level_backup))?;
+                for dim in discover_dimensions(&world)? {
+                    require_backup_absent(&dim.path.join(into.backup()))?;
+                }
+            }
+            SessionLock::acquire(&world)?
+        }
+    };
 
     check_no_legacy_layout(&world)?;
     check_root_file_types(&world)?;
@@ -274,7 +289,7 @@ pub(crate) fn convert_world_inner(
                 .into());
             }
             let bytes = validate_real_metadata(&level_dat_path)?;
-            require_absent(&world.join(LEVEL_ANVIL_BACKUP))?;
+            require_backup_absent(&world.join(LEVEL_ANVIL_BACKUP))?;
             let plan = plan_fresh_dimensions(&world, &discovered, Format::Native)?;
             (bytes, plan)
         }
@@ -292,7 +307,7 @@ pub(crate) fn convert_world_inner(
             }
             save::validate_native_guard(&world)?;
             let bytes = validate_real_metadata(&native_level_path)?;
-            require_absent(&world.join(LEVEL_NATIVE_BACKUP))?;
+            require_backup_absent(&world.join(LEVEL_NATIVE_BACKUP))?;
             let plan = plan_fresh_dimensions(&world, &discovered, Format::Anvil)?;
             (bytes, plan)
         }
@@ -495,6 +510,19 @@ fn run_dimension_action(
     })
 }
 
+fn require_backup_absent(path: &Path) -> io::Result<()> {
+    if entry_exists(path)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "conversion backup already exists: {}; move it aside before retrying",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn plan_fresh_dimensions(
     world: &Path,
     discovered: &[DiscoveredDimension],
@@ -541,7 +569,7 @@ fn plan_fresh_dimensions(
                 }
             }
         }
-        require_absent(&dim.path.join(into.backup()))?;
+        require_backup_absent(&dim.path.join(into.backup()))?;
         plan.push(PlannedDimension {
             id: dim.id.clone(),
             path: dim.path.clone(),

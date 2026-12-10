@@ -82,8 +82,11 @@ open the world and ask you to re-run the conversion.
   Vanilla and older Horizon refuse the world until every dimension is Anvil.
 
 Existing backups (`level.dat.anvil.backup`, `level.horizon.dat.backup`, and per-dimension
-`chunks.anvil.backup` / `chunks.horizon.backup`) are kept and never overwritten. Re-running the
-same command after a crash resumes and finishes cleanly.
+`chunks.anvil.backup` / `chunks.horizon.backup`) are kept and never overwritten. Before starting
+another conversion in a direction you have already used, move that direction's metadata backup
+and each dimension's matching `chunks.*.backup` directory outside the world. The converter
+refuses to start if a backup path it needs is occupied and tells you which path to move. Do not
+move backups when resuming an interrupted conversion; re-run the same command to finish it.
 
 ## Converting a dimension
 
