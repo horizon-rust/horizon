@@ -63,7 +63,7 @@
 
 <p align="center">
   <sub>and everyone who has contributed</sub><br><br>
-  <a href="https://gitlab.com/horizon-rust/horizon/-/graphs/main">Everyone who has contributed to Horizon</a>
+  <a href="https://github.com/horizon-rust/horizon/graphs/contributors">Everyone who has contributed to Horizon</a>
 </p>
 
 <p align="center">

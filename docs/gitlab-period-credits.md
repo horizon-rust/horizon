@@ -7,9 +7,11 @@ account has verified, so GitHub does not show who wrote them. `main` is not rewr
 because tags, signed catalog pins and mirrors point at these commits.
 
 This table records the authors. Every account is matched on evidence: a commit email verified on
-the GitHub account, a GitHub link on the GitLab profile, or GitLab's import record that the merge
-request came from that account's GitHub pull request of the same number. The commit that adds this
-file names the authors of the unlinked commits as co-authors.
+the GitHub account, a GitHub link on the GitLab profile, GitLab's import reassigning that account's
+GitHub pull requests to the GitLab user, or GitLab's import record that the merge request came from
+that account's GitHub pull request of the same number. The commit that adds this
+file names the authors of the unlinked commits as co-authors; GitHub's contributors graph still
+counts only commit authors, so it does not include these commits.
 
 | GitHub account | Commits | Of which merges | Landed as |
 | --- | ---: | ---: | --- |
