@@ -10014,15 +10014,17 @@ impl Renderer {
         let tops: Vec<f32> = match water {
             Some(_) => (visible.iter())
                 .map(|v| {
-                    let top = self.sections.bounds(v.slot).map_or(f32::INFINITY, |b| b[1].y);
+                    let top = self
+                        .sections
+                        .bounds(v.slot)
+                        .map_or(f32::INFINITY, |b| b[1].y);
                     v.origin[1] + top
                 })
                 .collect(),
             None => Vec::new(),
         };
-        let above_water = |index: u32| {
-            water.is_none_or(|w| tops.get(index as usize).is_none_or(|&top| top >= w))
-        };
+        let above_water =
+            |index: u32| water.is_none_or(|w| tops.get(index as usize).is_none_or(|&top| top >= w));
         let solid_draws = self.draws.len() as u32;
         // Phase 2's draws `[phase1_draws..phase2_cutout]` hold opaque quads, the rest
         // cutout ones (without the split, all of them go through one pipeline).
