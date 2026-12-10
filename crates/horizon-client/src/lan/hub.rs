@@ -2641,8 +2641,12 @@ impl Hub {
             let silent: Vec<u32> = self
                 .guests
                 .iter()
+                // keepConnectionAlive never times out the singleplayer owner (`!isSingleplayerOwner()`).
                 .filter(|g| {
-                    g.participates_online() && g.left_reason.is_empty() && g.sender.timed_out()
+                    g.participates_online()
+                        && g.left_reason.is_empty()
+                        && self.singleplayer_owner != Some(g.uuid)
+                        && g.sender.timed_out()
                 })
                 .map(|g| g.conn)
                 .collect();
