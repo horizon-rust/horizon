@@ -8472,6 +8472,9 @@ impl Renderer {
             );
             return arrays.first().cloned();
         }
+        // Made on this thread, outside the pack loader's containment: a device out of room
+        // keeps the first array, as one too small does.
+        let checks = GpuChecks::push(&self.device);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -8523,6 +8526,12 @@ impl Renderer {
             texture
         });
         self.queue.submit([encoder.finish()]);
+        if let Some(e) = checks.pop() {
+            log::warn!(
+                "Horizon: the LabPBR maps' {n} arrays of {size} px didn't stack on this device ({e}); native shader packs see the first {layers} layers' maps"
+            );
+            return arrays.first().cloned();
+        }
         log::info!(
             "Horizon: LabPBR maps stacked for native shader packs: {n} arrays of {layers} layers at {size} px"
         );

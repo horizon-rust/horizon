@@ -2573,6 +2573,7 @@ struct TestOut {{
     #[test]
     fn the_block_pbr_reader_finds_layers_past_the_first_array() {
         use wgpu::util::DeviceExt;
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((_adapter, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             eprintln!("no GPU: skipped");
             return;

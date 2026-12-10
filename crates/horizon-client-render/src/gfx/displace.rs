@@ -1079,6 +1079,7 @@ mod tests {
     #[test]
     fn the_pick_reads_heights_past_the_first_array() {
         use wgpu::util::DeviceExt;
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((_adapter, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             eprintln!("no GPU: skipped");
             return;

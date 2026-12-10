@@ -730,10 +730,10 @@ fn horizon_block_pbr(uv: vec2<f32>, layer: u32, lod: f32, map: u32) -> vec4<f32>
     var at = uv;
     if stack > 1u {
         // Within the sprite's row, half a texel of the level read from its edges, so the
-        // filter never reaches the row next to it.
-        let v = select(at.y - floor(at.y), at.y, at.y >= 0.0 && at.y <= 1.0);
+        // filter never reaches the row next to it: clamped there, as the sampler's
+        // ClampToEdge clamps one array.
         let h = 0.5 / max(f32(dims.x) * exp2(-ceil(l)), 1.0);
-        at.y = (f32(array) + clamp(v, h, 1.0 - h)) / f32(stack);
+        at.y = (f32(array) + clamp(at.y, h, 1.0 - h)) / f32(stack);
     }
     let i = i32(layer % per);
     if map == 0u {
