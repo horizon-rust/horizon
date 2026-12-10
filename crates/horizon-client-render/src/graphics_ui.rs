@@ -1292,10 +1292,14 @@ pub fn set_key(s: &mut Settings, key: &str, value: &str) -> Result<(), String> {
             "unknown option {key}, or a value horizon-graphics.txt doesn't take; options-get lists options.txt's"
         )
     };
-    if matches!(
-        key,
-        "hdrFailedStart" | "safeStart" | "watchdogApi" | "watchdogDriver" | "pickedShaderPack"
-    ) {
+    // A `:` or a line break would make the line below another key's (`safeStart:x y` sets
+    // `safeStart`), past these names.
+    if key.contains([':', '\n', '\r'])
+        || matches!(
+            key,
+            "hdrFailedStart" | "safeStart" | "watchdogApi" | "watchdogDriver" | "pickedShaderPack"
+        )
+    {
         return Err(invalid());
     }
     let line = format!("{key}:{value}");
@@ -1342,7 +1346,17 @@ pub fn set_key(s: &mut Settings, key: &str, value: &str) -> Result<(), String> {
         "upscaling" => set_upscaling(&mut s.horizon, parsed.upscaling),
         "hdr" => set_hdr(&mut s.horizon, parsed.hdr),
         "graphicsApi" => set_graphics_api(s, parsed.api),
-        _ => s.horizon = parsed,
+        _ => {
+            // The screen's Workers slider goes past what the file takes (`max_workers` over
+            // `Graphics::parse`'s 64): one option set leaves it as it is.
+            // shortcut: workers is the one field the screen sets past parse's range; another
+            // such field needs the same.
+            let workers = s.horizon.workers;
+            s.horizon = parsed;
+            if key != "workers" {
+                s.horizon.workers = workers;
+            }
+        }
     }
     if let Some(h) = graphics_key_item(key) {
         Item::Horizon(h).touched(s);
@@ -3397,6 +3411,17 @@ mod tests {
         assert!(set_key(&mut s, "fog", "maybe").is_err());
         assert!(set_key(&mut s, "watchdogApi", "vulkan").is_err());
         assert!(set_key(&mut s, "pickedShaderPack", "pack.zip").is_err());
+        // Nor through a `:` in the key, which would make the line another key's.
+        assert!(set_key(&mut s, "safeStart:x", "y").is_err());
+        assert!(set_key(&mut s, "pickedShaderPack:horizon", "x").is_err());
+        assert!(s.horizon.safe_start.is_none());
+
+        // One option set leaves the others as they are, a Workers value past the file's 64
+        // (the screen's slider goes to the machine's threads) too.
+        s.horizon.workers = 128;
+        set_key(&mut s, "fog", "true").unwrap();
+        assert!(s.horizon.fog);
+        assert_eq!(s.horizon.workers, 128);
     }
 }
 

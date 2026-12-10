@@ -60,7 +60,13 @@ impl Game<'_> {
             // The picked shader pack is horizon-graphics.txt's, not options.txt's: set it through
             // the Shader Packs screen's path (a file in shaderpacks/, a pack id, or empty for none).
             "options-set" if words.get(1) == Some(&"pickedShaderPack") => {
-                let picked = words.get(2..).map(|w| w.join(" ")).unwrap_or_default();
+                // From the line, as the value below: a file's name keeps its spaces.
+                let picked = line
+                    .trim_start()
+                    .strip_prefix("options-set")
+                    .and_then(|rest| rest.trim_start().strip_prefix("pickedShaderPack"))
+                    .map_or("", str::trim)
+                    .to_owned();
                 let (key, _) =
                     horizon_client::shader_pack_list::resolve(&Self::shader_packs_dir(), &picked);
                 let events = self

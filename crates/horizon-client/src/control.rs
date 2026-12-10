@@ -479,21 +479,47 @@ const MAX_LINE: u64 = 16 << 20;
 /// its connection.
 const DISCONNECT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Whether the client has closed the connection, without consuming any buffered input.
-fn peer_closed(reader: &mut BufReader<Stream>) -> bool {
-    if !reader.buffer().is_empty() {
+/// A connection's input: what `peer_closed` took off the socket to look past it, then the
+/// socket.
+struct Input {
+    taken: Vec<u8>,
+    stream: Stream,
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.taken.is_empty() {
+            return self.stream.read(buf);
+        }
+        let n = buf.len().min(self.taken.len());
+        buf[..n].copy_from_slice(&self.taken[..n]);
+        self.taken.drain(..n);
+        Ok(n)
+    }
+}
+
+/// Whether the client has closed the connection. What it sent after the command (a blank
+/// line, the next commands) is read off the socket to see whether the close comes after it,
+/// and kept for the commands that follow.
+fn peer_closed(reader: &mut BufReader<Input>) -> bool {
+    let input = reader.get_mut();
+    if input.stream.set_nonblocking(true).is_err() {
         return false;
     }
-    if reader.get_ref().set_nonblocking(true).is_err() {
-        return false;
-    }
-    let closed = match reader.fill_buf() {
-        Ok(&[]) => true,
-        Ok(_) => false,
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => false,
-        Err(_) => true,
+    let mut chunk = [0; 4096];
+    let closed = loop {
+        if input.taken.len() as u64 > MAX_LINE {
+            break false;
+        }
+        match input.stream.read(&mut chunk) {
+            Ok(0) => break true,
+            Ok(n) => input.taken.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break false,
+            Err(_) => break true,
+        }
     };
-    let _ = reader.get_ref().set_nonblocking(false);
+    let _ = input.stream.set_nonblocking(false);
     closed
 }
 
@@ -501,7 +527,10 @@ fn serve(stream: Stream, sender: &mpsc::Sender<Request>) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(Input {
+        taken: Vec::new(),
+        stream,
+    });
     loop {
         let mut bytes = Vec::new();
         match (&mut reader)
@@ -840,6 +869,46 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+
+        // So does one that sent more after the command (a blank line) before it closed.
+        let mut trailing = connect(&path).unwrap();
+        write!(trailing, "bench 30\n\n").unwrap();
+        let req_trailing = loop {
+            if let Some(req) = server.try_recv() {
+                break req;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        drop(trailing);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !req_trailing.cancelled.load(Ordering::Relaxed) {
+            assert!(
+                Instant::now() < deadline,
+                "a client that closed after trailing input was not marked cancelled"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // A live client's next command, sent while the first runs, still arrives after it.
+        let mut piped = connect(&path).unwrap();
+        write!(piped, "bench 30\nstatus\n").unwrap();
+        let first = loop {
+            if let Some(req) = server.try_recv() {
+                break req;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        thread::sleep(DISCONNECT_POLL * 2);
+        assert!(!first.cancelled.load(Ordering::Relaxed));
+        first.reply.send(r#"{"ok":true}"#.to_owned()).unwrap();
+        let second = loop {
+            if let Some(req) = server.try_recv() {
+                break req;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(second.line, "status");
+        drop(piped);
         drop(server);
     }
 
