@@ -76,6 +76,7 @@ pub struct PartRegistrar {
     pub(crate) controllers: Vec<ControllerInfo>,
     pub(crate) arm_poses: Vec<PoseInfo>,
     pub(crate) structure_types: Vec<StructureTypeInfo>,
+    pub(crate) structure_candidates: Vec<StructureCandidateInfo>,
     pub(crate) dimensions: Vec<DimensionInfo>,
     pub(crate) dimension_shape: fn(&crate::DimensionSettings) -> bool,
     pub(crate) chunk_generators: Vec<ChunkGeneratorInfo>,
@@ -125,6 +126,7 @@ impl PartRegistrar {
             controllers: Vec::new(),
             arm_poses: Vec::new(),
             structure_types: Vec::new(),
+            structure_candidates: Vec::new(),
             dimensions: Vec::new(),
             dimension_shape: |_| false,
             chunk_generators: Vec::new(),
@@ -320,6 +322,7 @@ pub(crate) fn install_registrar(
         controllers: registrar.controllers,
         arm_poses: registrar.arm_poses,
         structure_types: registrar.structure_types,
+        structure_candidates: registrar.structure_candidates,
         dimensions: registrar.dimensions,
         chunk_generators: registrar.chunk_generators,
         level_generators: registrar
