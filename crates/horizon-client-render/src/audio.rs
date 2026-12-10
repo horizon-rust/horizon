@@ -1910,9 +1910,7 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
                 mix(&mut m, &mut scratch, channels, rate);
                 // Tap the finished mix (spatialized, muffled, limited) for a
                 // capture: a lock-free push into its ring, before conversion.
-                if channels > 0 {
-                    m.output_frames += (scratch.len() / channels) as u64;
-                }
+                m.output_frames += scratch.len().checked_div(channels).unwrap_or(0) as u64;
                 if let Some(producer) = &m.capture {
                     producer.push(&scratch);
                 }
