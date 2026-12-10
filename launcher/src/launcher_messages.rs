@@ -355,7 +355,10 @@ impl Launcher {
                     // A build attempt ended: an open panel reads the log it left.
                     self.native_log.stale = true;
                     // No permission: the question is the answer, not the refusal's words.
-                    let no_consent = matches!(result, Err(native_mods::Failed::NoConsent));
+                    let no_consent = matches!(
+                        result,
+                        Err(native_mods::Failed::NoConsent | native_mods::Failed::Unconsented(_))
+                    );
                     if no_consent {
                         self.request_native_build_consent();
                     }

@@ -26,11 +26,14 @@ impl Launcher {
         if self.native_step.is_some() {
             return;
         }
-        // Every way to a build asks first while native mods aren't allowed (permission taken
-        // back in Storage, say, with a card still open): the question, never a refusal.
-        // The card stays under the question: Cancel goes back to it.
-        if self.settings.native_mods_allowed_at.is_none() {
-            self.request_native_build_consent();
+        let instance = instances::selected();
+        // Consent binds to each native mod as it now stands: a mod never consented to (a
+        // new one, say one a modpack turned on, or one whose files changed since) asks by
+        // name first, even when native mods were allowed before. The card stays under the
+        // question: Cancel goes back to it and turns just those mods off.
+        let unconsented = native_status::unconsented_enabled(&self.settings, &instance.home);
+        if !unconsented.is_empty() {
+            self.pending_consent = Some(PendingConsent::Build(unconsented));
             self.native_consent_build = Some((base, back_up));
             return;
         }
@@ -42,7 +45,6 @@ impl Launcher {
         // This attempt's own log, starting empty: an open panel shows it rather than the last
         // attempt's (`native_log_page`).
         self.native_log_reset();
-        let instance = instances::selected();
         self.native_for = Some(instance.id.clone());
         let plays = self.version_of(&instance).cloned();
         let base = base.or_else(|| native_mods::base_for(plays.as_deref(), &self.installed, false));
@@ -133,7 +135,7 @@ impl Launcher {
         back_up: bool,
     ) -> Snapshot {
         let plays = self.version_of(instance).cloned();
-        let consent = self.settings.native_mods_allowed_at.is_some();
+        let consent = native_status::unconsented_enabled(&self.settings, &instance.home).is_empty();
         Snapshot::of(instance, plays, base, back_up, consent)
     }
 

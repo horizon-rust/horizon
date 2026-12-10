@@ -306,12 +306,18 @@ impl Launcher {
 
     pub(crate) fn request_native_build_consent(&mut self) {
         self.native_consent_build = None;
-        self.pending_consent = Some(PendingConsent::Build(
-            native_status::enabled(&self.mods.home())
+        // Name the mods never consented to as they now stand; a build refused for having
+        // no permission at all has every enabled mod in that set. None left (a stale call)
+        // names them all, as before.
+        let home = self.mods.home();
+        let mut ids = native_status::unconsented_enabled(&self.settings, &home);
+        if ids.is_empty() {
+            ids = native_status::enabled(&home)
                 .into_iter()
                 .map(|(id, _, _)| id)
-                .collect(),
-        ));
+                .collect();
+        }
+        self.pending_consent = Some(PendingConsent::Build(ids));
     }
 
     /// Cancel and Escape share the transition; neither can execute a pending action.

@@ -42,7 +42,39 @@ pub(super) fn resolve(
         if !supported {
             return Err(crate::i18n::tr("Unavailable on this platform").into());
         }
-        settings.allow_native_mods()?;
+        // Consent binds to the named mods as they now stand, where their files can be read
+        // here: a build's mods, a turned-on mod. An install being consented to is recorded
+        // when its build is asked about, once it is on disk.
+        let consented = pending
+            .as_ref()
+            .map_or_else(Vec::new, |action| match action {
+                PendingConsent::Build(ids) => {
+                    horizon_launcher::native_status::enabled_consents(home)
+                        .into_iter()
+                        .filter(|(id, digest)| ids.contains(id) && digest.is_some())
+                        .map(|(id, digest)| (id, digest.expect("filtered above")))
+                        .collect()
+                }
+                PendingConsent::Toggle(entry) => horizon_launcher::browser::horizon::mod_id(entry)
+                    .and_then(|id| {
+                        horizon_launcher::native_status::digest_of_archive(&home.join(&entry.file))
+                            .map(|digest| (id.to_owned(), digest))
+                    })
+                    .into_iter()
+                    .collect(),
+                PendingConsent::Local(id) => {
+                    horizon_launcher::native_status::digest_of_mod(home, id)
+                        .map(|digest| (id.clone(), digest))
+                        .into_iter()
+                        .collect()
+                }
+                PendingConsent::Install(..) | PendingConsent::Github(..) => Vec::new(),
+            });
+        if consented.is_empty() {
+            settings.allow_native_mods()?;
+        } else {
+            settings.record_native_mod_consents(&consented)?;
+        }
         return Ok(pending.take());
     }
     if let Some(action) = pending.take() {
