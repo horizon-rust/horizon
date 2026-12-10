@@ -662,6 +662,11 @@ impl NativeFrame {
         self.moon_period = days;
     }
 
+    /// The pack's moon's sky angle this frame, on its own orbit while it has one.
+    pub fn moon_angle(&self, frame: &Frame) -> f32 {
+        moon_angle(frame, self.moon_period)
+    }
+
     /// What the shadow camera sees this frame, for the renderer's shadow lists.
     pub fn shadow_view(&self, frame: &Frame) -> Option<super::external::ShadowView> {
         let camera = self.shadow_camera.as_ref()?;
