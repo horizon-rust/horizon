@@ -737,9 +737,9 @@ fn refuses_to_discard_a_stale_chest_with_items() {
     let facts = horizon_client_lib::blocks::BlockFacts::load(&resources, context.registry).unwrap();
     let tables = save_tables(context.registry).with_block_entities(&facts);
     context.tables = Some(&tables);
-    let root = &directory.path().join("dimension");
-    for (items, has_items) in [
+    for (name, items, has_items) in [
         (
+            "populated",
             vec![Tag::compound([
                 ("Slot", Tag::Byte(0)),
                 ("id", Tag::String("minecraft:stone".into())),
@@ -747,8 +747,9 @@ fn refuses_to_discard_a_stale_chest_with_items() {
             ])],
             true,
         ),
-        (Vec::new(), false),
+        ("empty", Vec::new(), false),
     ] {
+        let root = &directory.path().join(name);
         let chest = block_entity_at("minecraft:chest", 0, [("Items", Tag::List(items))]);
         entity_chunk(root, &["minecraft:stone"], vec![chest], false);
         let result = convert_dimension(root, Format::Native, &context, Options::default(), |_| {});
