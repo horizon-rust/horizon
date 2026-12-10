@@ -875,11 +875,9 @@ fn a_pinned_linked_folder_missing_a_library_is_the_fallback() {
     assert_eq!(resolve_with(&[]), Resolved::Folder(linked.clone()));
     assert_eq!(*urls.lock().unwrap(), [freetype_url()]);
     let copy = imported.join("libraries/client").join(FREETYPE_PATH);
-    assert!(
-        import_libraries(&linked, &manifest, &imported)
-            .unwrap()
-            .contains(&copy)
-    );
+    assert!(import_libraries(&linked, &manifest, &imported)
+        .unwrap()
+        .contains(&copy));
 }
 
 /// The download plan comes only from a version file that is the pinned one: a file swapped in
