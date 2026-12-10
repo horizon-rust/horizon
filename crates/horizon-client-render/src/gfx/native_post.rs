@@ -46,8 +46,9 @@ fn horizon_line_out(c: vec3<f32>) -> vec3<f32> {
 }
 
 /// The decoding copy: a picture of the frame into linear light in `INTERMEDIATE`, of the same
-/// size, alpha 1 (`scene_color`, `opaque_color`, the mirror). A frame of vanilla's gamma is
-/// decoded; one that holds linear light (`linear`) is copied as it is.
+/// size, alpha 1 (`scene_color`, `opaque_color`; the water mirror keeps its alpha, `with_alpha`).
+/// A frame of vanilla's gamma is decoded; one that holds linear light (`linear`) is copied as it
+/// is.
 #[derive(Clone)]
 pub struct Decoder(wgpu::RenderPipeline);
 
