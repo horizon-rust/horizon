@@ -324,6 +324,9 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
       HORIZON_VERSION: ${{ inputs.version }}
       HORIZON_NIGHTLY: ${{ inputs.nightly }}
+      # The release profile's single codegen unit makes the whole test crate one LLVM module, which ran rustc out of
+      # memory on windows-latest (run 48625868342, both attempts). The tests check how paths join, not codegen.
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     defaults:
       run:
         shell: bash
