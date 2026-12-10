@@ -826,6 +826,37 @@ mod faults {
     }
 
     #[test]
+    fn maintenance_reports_sync_failure_for_an_empty_relocation() {
+        let vfs = Arc::new(SimVfs::new());
+        let root = Path::new("/w");
+        let options = SectorOptions::default();
+        let old = Key::chunk(0, 0);
+        let empty = Key::chunk(1, 0);
+        let store = SectorStore::open(vfs.clone(), root, options).unwrap();
+        let large = vec![7; 1 << 20];
+        store
+            .write(&[(old, Some(&large)), (empty, Some(b""))])
+            .unwrap();
+        store.sync().unwrap();
+        store.write(&[(old, None)]).unwrap();
+        store.sync().unwrap();
+
+        fail(&vfs, Op::Sync, 1, 0);
+        assert_eq!(
+            store.maintain_all().unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        vfs.set_faults(FaultPlan::NONE);
+        assert_eq!(store.maintain_all().unwrap(), 0);
+        let reboot = testkit::cut_power(&vfs, Crash::LoseAll, &mut Rng::new(0));
+        drop(store);
+
+        let store = SectorStore::open(reboot, root, options).unwrap();
+        assert_eq!(store.read(old).unwrap(), None);
+        assert_eq!(store.read(empty).unwrap(), Some(Vec::new()));
+    }
+
+    #[test]
     fn rollback_unlinks_a_published_region_before_sync_can_succeed() {
         for fail_cleanup_sync in [false, true] {
             let vfs = Arc::new(SimVfs::new());
