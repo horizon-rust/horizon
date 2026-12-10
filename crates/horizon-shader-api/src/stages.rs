@@ -1770,8 +1770,8 @@ impl StageKind {
     /// name it. `lit`: `LIT_TINT` in `MaterialInput`, for a pack whose files name it.
     /// `moon_phase`: the frame's `moon_phase`, for a pack whose files name it.
     /// `light_source`: the input's `inputs::light_source` fields, for a pack whose files name
-    /// one of them (`names_light_source`). `full_lightmap`: the frame's `full_lightmap`, for a
-    /// pack whose files name it. `jitter`: the frame's `jitter` and `previous_jitter`, for a pack
+    /// one of them (`names_light_source`). `full_lightmap`: the frame's `full_lightmap` and
+    /// `darkness_factor`, for a pack whose files name one of them (`names_full_lightmap`). `jitter`: the frame's `jitter` and `previous_jitter`, for a pack
     /// whose files name one of them (`names_jitter`). `world`: the frame's `WORLD_FIELDS` (the
     /// camera's block, the world's heights, skylight and ceiling), for a pack whose files name
     /// one of them (`names_world`).
