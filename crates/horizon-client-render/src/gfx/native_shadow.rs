@@ -301,6 +301,12 @@ impl ShadowMap {
         }
     }
 
+    /// Forgets the kept terrain map, after a frame whose commands never reached the GPU (the
+    /// map may not hold what `cached` says): the next frame draws it again.
+    pub fn forget(&mut self) {
+        self.cached = None;
+    }
+
     /// Copies the map from `from` into `to`, both of its size.
     fn copy(encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, to: &wgpu::Texture) {
         encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
@@ -800,8 +806,8 @@ impl NativeShadow {
 struct ShadowKey {
     /// `frame.shadow_view_proj`, to the bit.
     view: [[u32; 4]; 4],
-    /// The frame's `shadow_scene_revision`.
-    scene: (u64, u64),
+    /// The scene, the camera and the tick it was drawn at.
+    scene: super::external::ShadowScene,
     flat: bool,
     draws: [u32; 3],
 }

@@ -98,6 +98,9 @@ pub trait ExternalPipeline: Send + std::any::Any {
     }
     /// Its shadow passes, from the lists of what the light sees.
     fn draw_shadow(&mut self, _draws: ShadowDraws<'_>) {}
+    /// A frame's commands never reached the GPU (#13624): what it kept from frame to frame
+    /// for its shadow is drawn again.
+    fn forget_kept_shadow(&mut self) {}
     /// Its passes before the world, after the shadow map.
     fn before_world(
         &mut self,
@@ -303,6 +306,22 @@ pub struct ShadowDraws<'a> {
     pub lists: Option<ShadowLists<'a>>,
 }
 
+/// What a native pack's kept terrain shadow was drawn from (`ShadowLists::cache`), as the
+/// `shaders/` packs' cache keys theirs (`pack_post.rs` `ShadowCacheKey`).
+#[derive(Clone, Copy, PartialEq)]
+pub struct ShadowScene {
+    /// The frame's `shadow_scene_revision`.
+    pub revision: (u64, u64),
+    /// The resident sections' insertions and removals: a mesh can land after the revision
+    /// that asked for it (`Resident::insertions`).
+    pub meshes: (u64, u64),
+    /// The camera, to the bit: the terrain is drawn camera-relative, and the light's view is
+    /// the same again 8 blocks on.
+    pub camera: [u64; 3],
+    /// The tick, which animated sprites (the shadow's cutouts and translucent colour) move on.
+    pub ticks: u64,
+}
+
 /// The renderer's lists of what the light sees, and what they draw from.
 pub struct ShadowLists<'a> {
     /// The world's group 0.
@@ -310,9 +329,9 @@ pub struct ShadowLists<'a> {
     pub sections: SectionLists<'a>,
     /// The frame draws its terrain flat (`sections.flat`'s shadow calls).
     pub flat_frame: bool,
-    /// The frame's `shadow_scene_revision` while the Shadow Cache is on (`shadowCache`): the
-    /// pack may keep its terrain's map while that and the light's view stay as they were.
-    pub cache: Option<(u64, u64)>,
+    /// What the light's terrain is drawn from, while the Shadow Cache is on (`shadowCache`):
+    /// the pack may keep its terrain's map while that and the light's view stay as they were.
+    pub cache: Option<ShadowScene>,
     pub instances: &'a wgpu::Buffer,
     pub indirect: &'a wgpu::Buffer,
     /// The light's first draw, its solid draws and its translucent draws after them.
