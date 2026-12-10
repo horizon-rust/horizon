@@ -751,13 +751,7 @@ impl Game<'_> {
             .and_then(|host| host.menus.get(&conn))
             .and_then(|p| p.station.as_ref())
             .is_some_and(|s| s.kind == StationKind::Anvil);
-        if anvil
-            && self.chat_filter_text(
-                conn,
-                &[name],
-                horizon_client::lan::hub::chat_filter::Place::Anvil,
-            )
-        {
+        if anvil {
             self.lan_station_op(conn, None, |menu, env| {
                 menu.rename(env, name);
             });
@@ -1292,8 +1286,8 @@ pub(super) fn station_inputs(gs: &GuestStation) -> Vec<ItemStack> {
 #[path = "lan_stations/portable_anvil_tests.rs"]
 mod portable_anvil_tests;
 #[cfg(test)]
-#[path = "lan_stations/take_sound_tests.rs"]
-mod take_sound_tests;
-#[cfg(test)]
 #[path = "lan_stations/stonecutter_stand_in_tests.rs"]
 mod stonecutter_stand_in_tests;
+#[cfg(test)]
+#[path = "lan_stations/take_sound_tests.rs"]
+mod take_sound_tests;

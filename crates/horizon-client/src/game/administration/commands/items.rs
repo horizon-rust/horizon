@@ -520,6 +520,7 @@ impl Game<'_> {
             return true;
         };
         let air = ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: "minecraft:air".into(),
             count: 0,
             damage: 0,
@@ -918,6 +919,7 @@ impl Game<'_> {
             None => (0, None),
         };
         let mut stack = ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: id.as_str().into(),
             count,
             damage,
@@ -1145,7 +1147,9 @@ impl Game<'_> {
                     }
                     "minecraft:set_enchantments" => {
                         let add = m["add"].as_bool() == Some(true);
-                        let d = stack.extra.get_or_insert_with(Default::default);
+                        let d = std::sync::Arc::make_mut(
+                            stack.extra.get_or_insert_with(Default::default),
+                        );
                         let target = if &*stack.item == "minecraft:enchanted_book" {
                             &mut d.stored_enchantments
                         } else {
@@ -1167,8 +1171,10 @@ impl Game<'_> {
                     }
                     "minecraft:set_potion" => {
                         if let Some(p) = m["id"].as_str() {
-                            stack.extra.get_or_insert_with(Default::default).potion =
-                                Some(p.into());
+                            std::sync::Arc::make_mut(
+                                stack.extra.get_or_insert_with(Default::default),
+                            )
+                            .potion = Some(p.into());
                         }
                     }
                     "minecraft:set_lore" => {
