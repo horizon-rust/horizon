@@ -51,15 +51,13 @@ fn assets(extra: &str) -> Assets {
 }
 
 fn load_biomes(other: &str) -> Biomes {
-    let dir = std::env::temp_dir().join(format!("horizon-codec-{}-{other}", std::process::id()));
-    let path = dir.join("data/minecraft/worldgen/biome");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data/minecraft/worldgen/biome");
     fs::create_dir_all(&path).unwrap();
     for name in ["plains", other] {
         fs::write(path.join(format!("{name}.json")), "{}").unwrap();
     }
-    let biomes = Biomes::load_for_server(&ResourceRoot::directory(dir.clone())).unwrap();
-    fs::remove_dir_all(dir).unwrap();
-    biomes
+    Biomes::load_for_server(&ResourceRoot::directory(dir.path().to_path_buf())).unwrap()
 }
 
 fn context() -> BackendContext<'static> {
