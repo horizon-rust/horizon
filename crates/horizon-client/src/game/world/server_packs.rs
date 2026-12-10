@@ -340,10 +340,8 @@ impl Game<'_> {
             prompt: None,
         });
         open.requests.push((p.id, p.url, p.hash));
-        open.required |= p.required;
-        if text.is_some() {
-            open.prompt = text;
-        }
+        open.required = p.required;
+        open.prompt = text;
         // Gui.setScreen: KeyMapping.releaseAll, so no walking behind the prompt.
         self.keys.clear();
         self.capture(false);
@@ -354,17 +352,6 @@ impl Game<'_> {
             Some(id) => self.server_packs.packs.pop(id),
             None => self.server_packs.packs.pop_all(),
         }
-    }
-    /// The joined server's entry in the server list: its `acceptTextures`.
-    #[allow(dead_code)]
-    fn server_setting(&self) -> Option<bool> {
-        let address = self.server_packs.address.as_deref()?;
-        let (shown, hidden) = servers::load_all(&multiplayer::servers_file(&saves()));
-        shown
-            .into_iter()
-            .chain(hidden)
-            .find(|s| s.ip == address)?
-            .accept_textures
     }
     fn send_pack_status(&self, id: u128, status: i32) {
         if let Some(r) = &self.remote {
@@ -903,7 +890,8 @@ mod tests {
             game.server_packs_connect_for(Some("127.0.0.1:25565"), ("Player".into(), 1), false);
             assert!(game.server_packs.address.is_none());
 
-            // Pushing a required pack followed by an optional pack keeps `required = true`.
+            // Pushing a replacement pack updates `required` and `prompt` from the latest push
+            // (matching vanilla's `PackConfirmScreen.update`).
             game.handle_pack_push(ResourcePackPush {
                 id: 1,
                 url: "https://example.com/a.zip".into(),
@@ -919,8 +907,8 @@ mod tests {
                 prompt: None,
             });
             let open = game.server_packs.prompt.as_ref().unwrap();
-            assert!(open.required);
-            assert!(open.prompt.is_some());
+            assert!(!open.required);
+            assert!(open.prompt.is_none());
 
             // Accepting once sets session prompt to Allowed; a subsequent push auto-accepts
             // even when `address` is None.
