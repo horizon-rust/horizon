@@ -33,6 +33,7 @@ mod terrain_cmds;
 mod test_locate;
 mod test_runs;
 mod text_commands;
+mod tp_motion;
 mod world_cmds;
 
 use super::{Dim, Game, Screen, chat::PLAYER_NAME, vehicle_teleport::TeleportMotion};
@@ -1290,6 +1291,7 @@ impl Game<'_> {
     /// ItemStack.getDisplayName of one `item` with no components.
     pub(super) fn item_display_name(&self, item: &str) -> Text {
         self.stack_display_name(&ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: item.into(),
             count: 1,
             damage: 0,
@@ -1421,6 +1423,7 @@ impl Game<'_> {
                     remaining -= size;
                     g.give_acting_stack(
                         ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
                             item: id.as_str().into(),
                             count: size as u32,
                             damage,
@@ -1438,6 +1441,7 @@ impl Game<'_> {
         }
         // The prototype stack: one item.
         let name = self.stack_display_name(&ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: id.as_str().into(),
             count: 1,
             damage,
@@ -1591,6 +1595,17 @@ impl Game<'_> {
                 });
             }
             Target::Player => {
+                let from = self
+                    .player
+                    .as_ref()
+                    .map(|p| [p.position.x, p.position.y, p.position.z]);
+                // ServerPlayer.teleportTo wakes a sleeper before the move
+                // (`stopSleepInBed(true, true)`), which stands them beside the bed
+                // and tells their client where they are before the teleport does.
+                // A relative destination then moves from where they got up:
+                // `Entity.teleportSetPosition` reads `PositionMoveRotation.of(this)`
+                // after the wake.
+                let v = self.tp_wake(v, relative);
                 // ServerPlayer.teleport: removeVehicle before placing the player.
                 self.stop_riding();
                 // A server's player teleported within their level is placed at once;
@@ -1598,10 +1613,6 @@ impl Game<'_> {
                 if let Some(conn) = self.lan_acting {
                     self.hold_for_chunks(conn, v);
                 }
-                let from = self
-                    .player
-                    .as_ref()
-                    .map(|p| [p.position.x, p.position.y, p.position.z]);
                 if let Some(p) = self.player.as_mut() {
                     p.position = v;
                     p.velocity = teleport_velocity(p.velocity, relative, p.fall_flying);
@@ -1636,7 +1647,9 @@ impl Game<'_> {
                             uuid,
                             name,
                             from,
-                            to: pos,
+                            // Where the teleport placed them: a wake moves a
+                            // relative destination off the command's own.
+                            to: [v.x, v.y, v.z],
                             dimension: self.dim.id().to_owned(),
                         });
                 }
@@ -2132,13 +2145,16 @@ impl Game<'_> {
                     }
                 }))
             });
+            // `TeleportCommand.getRelatives` keeps the direction bits across
+            // levels (`Relative.direction`; only `Relative.position` is dropped
+            // there), so a relative destination carries the motion of its axes.
             if self.teleport_across(
                 t,
                 source_level,
                 pos,
                 rotation,
                 turn_riders,
-                TeleportMotion::Stop,
+                TeleportMotion::KeepAxes(relative),
             )? {
                 continue;
             }
@@ -2590,8 +2606,42 @@ impl Game<'_> {
         let key = (pos[0], pos[1], pos[2]);
         if old != new {
             self.jukebox_removed(pos);
+            // `block_changed_by` hears what the write takes away, though it's cleared first.
+            if super::block_change_cause::heard()
+                && let Some(entity) = self.world.block_entities.get(&key)
+            {
+                let data = super::native_block_entity_refs::save_without_metadata(
+                    &self.world,
+                    key,
+                    entity,
+                    &old,
+                );
+                super::block_change_cause::stash_cleared(key, data);
+            }
             self.world.block_entities.remove(&key);
         }
+        let written = self.place_state_written(pos, state, strict, command);
+        // A write that didn't happen leaves nothing for the next one.
+        super::block_change_cause::stash_cleared(key, None);
+        written
+    }
+
+    fn place_state_written(
+        &mut self,
+        pos: [i32; 3],
+        state: BlockStateId,
+        strict: bool,
+        command: bool,
+    ) -> R<bool> {
+        let (old, new) = (
+            self.res
+                .facts()
+                .get(self.world.block(pos[0], pos[1], pos[2]))
+                .name
+                .clone(),
+            self.res.facts().get(state).name.clone(),
+        );
+        let key = (pos[0], pos[1], pos[2]);
         if strict {
             self.with_level(|b, level, ticks| {
                 b.set_block(

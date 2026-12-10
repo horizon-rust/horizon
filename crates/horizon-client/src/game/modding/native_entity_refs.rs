@@ -518,7 +518,9 @@ impl Game<'_> {
             return false;
         }
         let changed =
-            self.with_level(|_, level, ticks| level.remove_block_write(ticks, pos, moved));
+            horizon_world::level::change_cause::scope(super::block_change_cause::mod_cause, || {
+                self.with_level(|_, level, ticks| level.remove_block_write(ticks, pos, moved))
+            });
         let _ = self.process_level_events();
         changed
     }
@@ -564,6 +566,50 @@ impl Game<'_> {
         self.with_level(|b, level, ticks| b.neighbor_changed_at(level, ticks, at, b.block(source)));
         let _ = self.process_level_events();
         Ok(true)
+    }
+    /// `level_update_shape`: the state `BlockState.updateShape` gives the block at `pos` for a
+    /// neighbour in `direction` that became `neighbour`. Writes nothing; ticks it asks for queue.
+    /// None off the level in place, for a position that isn't loaded and for a `neighbour` that is
+    /// no block state.
+    pub(super) fn level_update_shape(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        direction: horizon_core::geometry::Direction,
+        neighbour: BlockStateId,
+    ) -> Option<BlockStateId> {
+        if !self.native_level_write_allowed(level, pos)
+            || self.dim.key() != level.dimension()
+            || self.pack.assets.registry.state(neighbour).is_none()
+        {
+            return None;
+        }
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        let [dx, dy, dz] = direction.normal();
+        let beside = at.offset(dx, dy, dz);
+        let shaped = self.with_level(|b, level, ticks| {
+            b.update_shape(level, ticks, state, at, direction, beside, neighbour)
+        });
+        let _ = self.process_level_events();
+        Some(shaped)
+    }
+    /// `level_update_from_neighbour_shapes`: the state `Block.updateFromNeighbourShapes` gives the
+    /// block at `pos`. Writes nothing. None as for `level_update_shape`.
+    pub(super) fn level_update_from_neighbour_shapes(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<BlockStateId> {
+        if !self.native_level_write_allowed(level, pos) || self.dim.key() != level.dimension() {
+            return None;
+        }
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        let shaped = self
+            .with_level(|b, level, ticks| b.update_from_neighbour_shapes(level, ticks, at, state));
+        let _ = self.process_level_events();
+        Some(shaped)
     }
     /// Destroy a block in the level in place (`Level.destroyBlock`), optionally dropping
     /// resources with `tool` (None is an empty hand). With `collect`, return the dropped
@@ -4428,6 +4474,7 @@ pub(super) mod tests {
                 .unwrap()
         };
         game.inventory[game.selected] = Some(horizon_client::items::ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: "minecraft:light".into(),
             count: 1,
             damage: 0,
@@ -4737,6 +4784,7 @@ pub(super) mod tests {
                 panic!("chest block entity missing")
             };
             items[0] = Some(horizon_client::items::ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: "minecraft:diamond".into(),
                 count: 3,
                 damage: 0,
