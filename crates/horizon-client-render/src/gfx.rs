@@ -8864,31 +8864,30 @@ impl Renderer {
         // Why frame generation stayed off while the player asked for it, once per
         // condition change: a wrong-looking refusal is otherwise invisible.
         if !fg && self.frame_gen.on && self.frame_export.is_none() && !frame.title {
-            let reason =
-                if !self.frame_gen.supported {
-                    Some("this GPU/backend does not support frame generation compute")
-                } else if self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room {
-                    None // Its own state; it said so when it changed.
-                } else if self.hdr.as_ref().is_some_and(|h| !h.layered()) {
-                    Some("HDR output without the HUD's layer")
-                } else if self.hdr.is_none()
-                    && self.executor.is_none()
-                    && self.output.frame.format != self.config.format.remove_srgb_suffix()
-                {
-                    Some("the float frame HDR was started with")
-                } else if frame.menu_blur.is_some() {
-                    None // Transient: the pause menu's blur.
-                } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
-                    Some("a shaders/ pack's own post passes")
-                } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
-                    Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
-                } else if !(self.surface.is_none()
-                    || self.config.usage.contains(wgpu::TextureUsages::COPY_DST))
-                {
-                    Some("the surface cannot be copied to")
-                } else {
-                    None
-                };
+            let reason = if !self.frame_gen.supported {
+                Some("this GPU/backend does not support frame generation compute")
+            } else if self.frame_gen.paused || self.frame_gen.refused || self.frame_gen.no_room {
+                None // Its own state; it said so when it changed.
+            } else if self.hdr.as_ref().is_some_and(|h| !h.layered()) {
+                Some("HDR output without the HUD's layer")
+            } else if self.hdr.is_none()
+                && self.executor.is_none()
+                && self.output.frame.format != self.config.format.remove_srgb_suffix()
+            {
+                Some("the float frame HDR was started with")
+            } else if frame.menu_blur.is_some() {
+                None // Transient: the pause menu's blur.
+            } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
+                Some("a shaders/ pack's own post passes")
+            } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
+                Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
+            } else if !(self.surface.is_none()
+                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST))
+            {
+                Some("the surface cannot be copied to")
+            } else {
+                None
+            };
             if let Some(reason) = reason
                 && self.frame_gen.logged_refusal.as_deref() != Some(reason)
             {
