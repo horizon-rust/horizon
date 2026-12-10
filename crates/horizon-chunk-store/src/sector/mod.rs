@@ -635,12 +635,12 @@ impl SectorStore {
             self.dir_dirty.store(true, SeqCst);
             self.remove_if_present(&self.region_path(rk))?;
             self.remove_if_present(&self.pending_region_path(rk))?;
-            self.created.lock().unwrap().remove(&rk);
         }
         if self.dir_dirty.load(SeqCst) {
             self.vfs.sync_dir(&self.root)?;
             self.dir_dirty.store(false, SeqCst);
         }
+        self.created.lock().unwrap().clear();
         for rk in writer.dirty.keys() {
             self.forget(*rk);
         }

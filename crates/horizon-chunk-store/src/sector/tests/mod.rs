@@ -884,6 +884,38 @@ mod faults {
         }
     }
 
+    #[test]
+    fn rollback_retries_a_lost_removal_of_a_pending_name() {
+        let disk = Arc::new(SimVfs::new());
+        let root = Path::new("/w");
+        let options = SectorOptions::default();
+        let store = SectorStore::open(disk.clone(), root, options).unwrap();
+        let key = Key::chunk(0, 0);
+        store.write(&[(key, Some(b"discarded"))]).unwrap();
+        let pending = store.pending_region_path(key.region());
+        disk.sync_dir(root).unwrap();
+        disk.set_faults(FaultPlan {
+            ops: Op::Sync.bit() | Op::SyncDir.bit(),
+            nth: 1,
+            repeat: 2,
+            sync_lands: 0,
+            ..FaultPlan::NONE
+        });
+        assert!(store.sync().is_err());
+        assert!(!disk.exists(&pending));
+        assert!(
+            disk.crash(Crash::LoseAll, &mut Rng::new(0))
+                .exists(&pending)
+        );
+        disk.set_faults(FaultPlan::NONE);
+        store.sync().unwrap();
+        let reboot = testkit::cut_power(&disk, Crash::LoseAll, &mut Rng::new(0));
+        drop(store);
+        assert!(!reboot.exists(&pending));
+        let recovered = SectorStore::open(reboot, root, options).unwrap();
+        assert_eq!(recovered.read(key).unwrap(), None);
+    }
+
     /// The index or root write of a batch fails after its records were placed. A later
     /// sync must not report success unless what reads return then survives a power
     /// loss. (The region used to be left out of the next flush: the sync succeeded,
