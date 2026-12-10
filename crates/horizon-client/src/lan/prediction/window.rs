@@ -54,6 +54,8 @@ pub enum Op {
     Clear,
     /// More calls came between two turns than the log keeps: the ones after it are gone.
     Lost,
+    /// The backlog credit kept while no replay plays, set outside a turn (a respawn's top-up).
+    Lag(super::LagCredit),
 }
 
 /// The most calls a record logs between two turns (a client sending a burst of a few seconds of
@@ -85,6 +87,7 @@ impl Op {
             Self::Teleported(at, kept) => record.teleported(*at, *kept),
             Self::Clear => record.clear(),
             Self::Lost => {}
+            Self::Lag(lag) => record.set_lag(*lag),
         }
     }
 
@@ -161,6 +164,11 @@ impl Op {
                     w.bool(slows);
                 });
             }
+            Self::Lag(lag) => {
+                w.u8(17);
+                w.opt(lag.left, W::u32);
+                w.opt(lag.topped_up, W::u64);
+            }
         }
     }
 
@@ -187,6 +195,10 @@ impl Op {
             14 => Self::Launched(r.u8()?, r.bool()?),
             15 => Self::Released,
             16 => Self::Judged(r.i32()?, r.opt(|r| Ok((r.f32()?, r.bool()?)))?),
+            17 => Self::Lag(super::LagCredit {
+                left: r.opt(R::u32)?,
+                topped_up: r.opt(R::u64)?,
+            }),
             o => return Err(format!("no record call {o}")),
         })
     }

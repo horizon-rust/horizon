@@ -116,8 +116,8 @@ const LAG_CREDIT: u32 = 200 * LAG_COST;
 pub(crate) const LAG_FLOOR: u32 = 140 * LAG_COST;
 /// Hub ticks between two top-ups to [`LAG_FLOOR`] (10 minutes at 20 a second), and how long a
 /// player who left keeps its credit for a reconnect. A client that dies, changes level or
-/// reconnects on purpose gets at most 140 excused ticks in 12,000: one in 86, no more than the
-/// credit's own rate of one in 68.
+/// reconnects on purpose gets at most 140 more excused ticks in 12,000 (one in 86), in addition
+/// to the one in 68 that agreeing ticks earn back; one away for longer comes back as a new player.
 pub(crate) const LAG_FLOOR_EVERY: u64 = 12_000;
 
 /// A player's backlog credit while no replay plays: kept on its [`Record`] through riding,
@@ -155,6 +155,22 @@ impl LagCredit {
         }
     }
 
+    /// Lowers guest `g`'s credit to `lag`'s where that is less (the same player's other
+    /// connection, which left).
+    pub fn at_most(g: &mut Guest, lag: Self) {
+        let Some(left) = lag.left else {
+            return;
+        };
+        if let Some(replay) = g.replay.as_deref_mut() {
+            replay.lag_credit = replay.lag_credit.min(left);
+        } else {
+            let record = g.record.get_or_insert_default();
+            let mut kept = record.lag;
+            kept.left = Some(kept.left.map_or(left, |k| k.min(left)));
+            record.set_lag(kept);
+        }
+    }
+
     /// Drops guest `g`'s replay for a respawn or a level change at hub tick `now`, its credit
     /// kept on the record and topped up.
     pub fn park(g: &mut Guest, now: u64) {
@@ -162,7 +178,7 @@ impl LagCredit {
         if let Some(record) = g.record.as_deref_mut() {
             let mut lag = Self::of(replay.as_deref(), Some(record));
             lag.top_up(now);
-            record.lag = lag;
+            record.set_lag(lag);
         }
     }
 }
