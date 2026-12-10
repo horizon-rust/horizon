@@ -752,6 +752,64 @@ impl ScoreEntry {
     }
 }
 
+/// The most objectives one scoreboard keeps through [`Scoreboard::add_objective`].
+/// Vanilla servers use a handful (a sidebar, a list, below-name slots);
+/// plugin-heavy servers stay in the low hundreds, so 1024 is generous. The
+/// cap also bounds the scan-and-sort each add performs.
+pub const MAX_OBJECTIVES: usize = 1024;
+/// The most teams one scoreboard keeps through [`Scoreboard::try_add_team`]
+/// (the peer-facing add; see its docs). Same reasoning as
+/// [`MAX_OBJECTIVES`]: real servers use handfuls of named teams.
+pub const MAX_TEAMS: usize = 1024;
+/// The most charged bytes of objectives plus teams (names, criteria, display
+/// components and team members; see [`Scoreboard::state_bytes`]). Names alone
+/// may be 32767 bytes each on the wire, so a count cap by itself would still
+/// let a server retain tens of megabytes here; 4 MiB is orders of magnitude
+/// over a normal board's few kilobytes.
+pub const MAX_SCOREBOARD_BYTES: usize = 4 * 1024 * 1024;
+
+/// Charged size of a text component: string bytes plus a fixed overhead per
+/// node, so a deeply nested component cannot hide its size.
+fn comp_charge(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.len().saturating_add(16),
+        Value::Array(items) => items
+            .iter()
+            .fold(16usize, |sum, i| sum.saturating_add(comp_charge(i))),
+        Value::Object(map) => map.iter().fold(16usize, |sum, (k, val)| {
+            sum.saturating_add(k.len().saturating_add(comp_charge(val)))
+        }),
+        _ => 16,
+    }
+}
+fn number_format_charge(format: &Option<NumberFormat>) -> usize {
+    match format {
+        Some(NumberFormat::Fixed(c) | NumberFormat::Styled(c)) => comp_charge(c),
+        _ => 0,
+    }
+}
+fn objective_charge(objective: &Objective) -> usize {
+    objective
+        .name
+        .len()
+        .saturating_add(objective.criteria.len())
+        .saturating_add(comp_charge(&objective.display_name))
+        .saturating_add(number_format_charge(&objective.number_format))
+        .saturating_add(64)
+}
+fn team_charge(team: &Team) -> usize {
+    team.name
+        .len()
+        .saturating_add(comp_charge(&team.display_name))
+        .saturating_add(comp_charge(&team.prefix))
+        .saturating_add(comp_charge(&team.suffix))
+        .saturating_add(team.color.as_ref().map_or(0, String::len))
+        .saturating_add(team.players.iter().fold(0usize, |sum, p| {
+            sum.saturating_add(p.len().saturating_add(16))
+        }))
+        .saturating_add(64)
+}
+
 /// `Scoreboard`: objectives, scores, display slots and teams, kept in the
 /// iteration orders of vanilla's hash maps.
 #[derive(Clone, Debug, PartialEq)]
@@ -795,6 +853,19 @@ impl Scoreboard {
         ranked(&mut self.objectives, &self.objective_order, |o| &o.name);
         ranked(&mut self.teams, &self.team_order, |t| &t.name);
     }
+    /// Charged bytes of the objectives and teams kept ([`MAX_SCOREBOARD_BYTES`]).
+    /// Scores are not charged: they are bounded per objective by the board
+    /// the server can build here, and holder churn is the ingress budget's.
+    pub fn state_bytes(&self) -> usize {
+        self.objectives
+            .iter()
+            .fold(0usize, |sum, o| sum.saturating_add(objective_charge(o)))
+            .saturating_add(
+                self.teams
+                    .iter()
+                    .fold(0usize, |sum, t| sum.saturating_add(team_charge(t))),
+            )
+    }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
     }
@@ -817,17 +888,25 @@ impl Scoreboard {
         display_auto_update: bool,
         number_format: Option<NumberFormat>,
     ) -> bool {
-        if self.objective(name).is_some() {
+        if self.objective(name).is_some() || self.objectives.len() >= MAX_OBJECTIVES {
             return false;
         }
-        self.objectives.push(Objective {
+        let objective = Objective {
             name: name.to_owned(),
             criteria: criteria.to_owned(),
             display_name,
             render_type,
             display_auto_update,
             number_format,
-        });
+        };
+        if self
+            .state_bytes()
+            .saturating_add(objective_charge(&objective))
+            > MAX_SCOREBOARD_BYTES
+        {
+            return false;
+        }
+        self.objectives.push(objective);
         self.objective_order.insert(name);
         self.by_criteria
             .entry(criteria.to_owned())
@@ -991,6 +1070,28 @@ impl Scoreboard {
             self.reorder();
         }
         self.team_mut(name).expect("just added")
+    }
+    /// [`Self::add_team`] for state a peer builds: `None` past
+    /// [`MAX_TEAMS`] teams or [`MAX_SCOREBOARD_BYTES`] charged bytes, so the
+    /// caller can refuse the connection instead of growing without bound.
+    /// `add_team` itself stays uncapped for the local simulation (commands,
+    /// mods), whose boards are the operator's own.
+    pub fn try_add_team(&mut self, name: &str) -> Option<&mut Team> {
+        if self.team(name).is_some() {
+            return self.team_mut(name);
+        }
+        if self.teams.len() >= MAX_TEAMS
+            || self
+                .state_bytes()
+                .saturating_add(team_charge(&Team::new(name)))
+                > MAX_SCOREBOARD_BYTES
+        {
+            return None;
+        }
+        self.teams.push(Team::new(name));
+        self.team_order.insert(name);
+        self.reorder();
+        self.team_mut(name)
     }
     /// `getPlayerTeams().stream()` (what saving uses).
     pub fn teams_streamed(&self) -> Vec<&Team> {
@@ -1324,6 +1425,54 @@ mod tests {
         // `{"text":"reds"}` or its short form `"reds"`: the same component.
         let value = &inner["hover_event"]["value"];
         assert!(value == "reds" || value["text"] == "reds", "{value}");
+    }
+
+    #[test]
+    fn objectives_and_teams_are_capped_by_count_and_bytes() {
+        let mut sb = Scoreboard::default();
+        for i in 0..MAX_OBJECTIVES {
+            assert!(sb.add_objective(
+                &format!("o{i}"),
+                "dummy",
+                literal("x"),
+                RenderType::Integer,
+                false,
+                None,
+            ));
+        }
+        assert!(!sb.add_objective(
+            "one-too-many",
+            "dummy",
+            literal("x"),
+            RenderType::Integer,
+            false,
+            None,
+        ));
+        assert_eq!(sb.objectives.len(), MAX_OBJECTIVES);
+
+        let mut sb = Scoreboard::default();
+        for i in 0..MAX_TEAMS {
+            assert!(sb.try_add_team(&format!("t{i}")).is_some());
+        }
+        assert!(sb.try_add_team("one-too-many").is_none());
+        // A kept team still resolves at the cap.
+        assert!(sb.try_add_team("t0").is_some());
+
+        let mut sb = Scoreboard::default();
+        assert!(!sb.add_objective(
+            "big",
+            "dummy",
+            literal(&"x".repeat(MAX_SCOREBOARD_BYTES + 1)),
+            RenderType::Integer,
+            false,
+            None,
+        ));
+        assert!(sb.objectives.is_empty());
+        assert!(
+            sb.try_add_team(&"t".repeat(MAX_SCOREBOARD_BYTES + 1))
+                .is_none()
+        );
+        assert!(sb.teams.is_empty());
     }
 
     fn board() -> Scoreboard {
