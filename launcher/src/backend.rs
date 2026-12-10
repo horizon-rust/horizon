@@ -794,8 +794,13 @@ fn game_releases_with(
             r.nightly = Some(std::mem::replace(&mut r.tag, version));
         }
     }
-    // Stable: Nightlies of one day keep the list's order.
-    out.sort_by(|a, b| compare_versions(&b.tag, &a.tag));
+    // Nightlies of one day keep the list's order. `parse_releases` sorted the `nightly` alias by
+    // its tag, which has no date, so ties go back to the list's order, not the stable one.
+    let rank = |r: &Release| {
+        let tag = r.nightly.as_deref().unwrap_or(&r.tag);
+        list.tags.iter().position(|t| t.tag == tag)
+    };
+    out.sort_by(|a, b| compare_versions(&b.tag, &a.tag).then_with(|| rank(a).cmp(&rank(b))));
     let mut current = true;
     for r in out.iter_mut().filter(|r| r.nightly.is_some()) {
         r.prerelease = r.asset.is_none() || !std::mem::take(&mut current);
@@ -5074,6 +5079,36 @@ mod tests {
         assert_eq!(unavailable.len(), 3);
         assert!(unavailable.iter().all(|release| release.asset.is_none()));
         assert!(installable_updates(&unavailable).is_empty());
+    }
+
+    /// The `nightly` alias tag keeps its catalog place among Nightlies of its day: installed
+    /// through the alias, its build is never "updated" to an older build of the same day.
+    #[test]
+    fn the_nightly_alias_keeps_its_catalog_order_within_a_day() {
+        let asset = "horizon-linux-x86_64.tar.gz";
+        let (alias, earlier) = ("nightly-2026-12-06-bbbbbbb", "nightly-2026-12-06-aaaaaaa");
+        let tag = |tag: &str, title: &str| serde_json::json!({"tag_name": tag, "name": title, "assets": [{"name": asset, "size": 1}]});
+        let list = listed(&serde_json::json!([
+            tag("nightly", "Nightly 2026-12-06 · bbbbbbb"),
+            tag(earlier, "Nightly 2026-12-06 · aaaaaaa"),
+        ]));
+        let releases = game_releases_with(&list, Some(asset), None);
+        assert_eq!(
+            releases.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+            [alias, earlier]
+        );
+        assert_eq!(
+            release_selection::by_tag(&releases, "nightly").unwrap().tag,
+            alias
+        );
+        assert_eq!(horizon_update(&releases, &[]).unwrap().tag, alias);
+        assert!(horizon_update(&releases, &[alias.into()]).is_none());
+        assert_eq!(
+            horizon_update(&releases, &[earlier.into()]).unwrap().tag,
+            alias
+        );
+        assert!(nightly_downgrade(&releases[1], &releases, &[alias.into()]).is_some());
+        assert!(nightly_downgrade(&releases[0], &releases, &[earlier.into()]).is_none());
     }
 
     use std::cmp::Ordering::*;
