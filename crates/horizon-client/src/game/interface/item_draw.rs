@@ -4,6 +4,7 @@
 //! frames, armour stands). This binds the resolver's host services
 //! (`ItemEnv`) and the special renderers' registries to the game.
 use super::api_values::TryIntoApi;
+use horizon_client::gfx::native_entity::EntityKind;
 use super::{Dim, Game, entity_culling::EntityCullDecision};
 use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 use horizon_assets::item_model::{
@@ -1090,6 +1091,9 @@ impl Game<'_> {
                 }
                 continue;
             }
+            // Past every `continue`: a skipped item's mark would name the next run's start.
+            self.mark_material(entity_start, &item.stack.item, EntityKind::Item);
+            let posed = self.posed_vertices();
             let outline = self.thing_outline(item.id, "minecraft:item");
             // Posed on the GPU when every layer can be, its silhouette too when it glows.
             let skinned = skinning
@@ -1111,6 +1115,7 @@ impl Game<'_> {
             } else {
                 self.cull_skinned(out, entity_start, skinned);
             }
+            self.lit_item(entity_start..out.len(), posed);
             if let Some(owned) = dynamic_state {
                 scratch_layers = owned.layers;
             }

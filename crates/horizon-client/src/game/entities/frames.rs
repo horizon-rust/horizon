@@ -3,6 +3,7 @@
 //! `hurtServer` (take the item out, then break the frame) and
 //! `ItemFrameRenderer` (the frame model and the item at a 45 degree step).
 use super::{Game, Hit, InteractTarget};
+use horizon_client::gfx::native_entity::EntityKind;
 use horizon_assets::{
     bake::bake_model, item_model::OwnerState, model::CuboidModel, resolve::ModelLibrary,
 };
@@ -1066,6 +1067,8 @@ impl Game<'_> {
                 let entity_start = out.len();
                 self.mark_entity(entity_start, item.kind);
                 self.mark_motion(entity_start, Self::MOTION_FRAME_ITEM | u64::from(item.id));
+                self.mark_material(entity_start, &stack.item, EntityKind::Item);
+                let posed = self.posed_vertices();
                 let light = horizon_client::block_entity_render::vertex_light(item.light);
                 let mut dynamic_state: Option<horizon_client::item_render::ItemRenderState> = None;
                 let (state, hdr) = if item.owner.is_none()
@@ -1100,6 +1103,7 @@ impl Game<'_> {
                 if item.cull {
                     self.cull_skinned(out, entity_start, skinned);
                 }
+                self.lit_item(entity_start..out.len(), posed);
                 if let Some(owned) = dynamic_state {
                     scratch_layers = owned.layers;
                 }

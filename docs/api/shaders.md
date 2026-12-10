@@ -311,6 +311,11 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-09: API 0.2 (change, experimental): a pack's `[entity]` stage now lights items too (`kind` 2): dropped
+  items, those in item frames and item displays, and translucent items (stained glass, ice, a slime block, also one a
+  mob holds, with the mob's `kind`) blended as before. `[[entity_materials]] items` names reach them. Under
+  `[entity] surface = true` the translucent items write the colour alone. Items stay out of the ray scene's entity
+  layer. A pack without `[entity]` is drawn as before.
 - 2026-11-24: API 0.2 (addition, experimental): `[frame] jitter` (off by default), `true` or an option's id: under
   the pack's own `[[post]]` chain the world moves by TAA's sub-pixel offset every frame, read in `frame.jitter` and
   `frame.previous_jitter`, so a temporal pass has sub-pixel detail to gather (#20296). A pack without the key is
