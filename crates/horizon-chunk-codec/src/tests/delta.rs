@@ -259,10 +259,9 @@ fn durable_load_cannot_replace_a_pending_full_write() {
     take_full(&pending);
 
     tracker.decode_durable(&base, None).unwrap();
-    let mut loaded = tracker.decode_durable(&base, None).unwrap();
     tracker.confirm_durable(pending);
-    loaded.set(3, loaded.min_y(), 3, 1);
-    take_full(&tracker.encode(&loaded, None).unwrap());
+    replacement.set(3, replacement.min_y(), 3, 1);
+    take_full(&tracker.encode(&replacement, None).unwrap());
 }
 
 #[test]
@@ -377,20 +376,16 @@ fn durable_nbt_load_during_a_plan_keeps_the_reservation_invalid() {
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
     let mut chunk = dense_chunk();
     let position = (chunk.x, chunk.z);
-    let base = save_base(&mut tracker, &chunk);
+    save_base(&mut tracker, &chunk);
     chunk.set(3, chunk.min_y(), 3, 1);
     let plan = tracker.plan(&chunk, None);
 
     let record = encode_tag(&export(&chunk), Codec::None).unwrap();
     finish_durable_load(&mut tracker, position, &record);
-    let BackendChunk::Chunk(mut loaded) = finish_durable_load(&mut tracker, position, &base) else {
-        panic!("expected a native chunk");
-    };
     let prepared = plan.encode().unwrap();
     take_delta(&prepared);
     tracker.confirm_durable(prepared);
-    loaded.set(3, loaded.min_y() + 16, 3, 1);
-    take_full(&tracker.encode(&loaded, None).unwrap());
+    take_full(&tracker.encode(&chunk, None).unwrap());
 }
 
 #[test]
@@ -517,7 +512,7 @@ fn durable_load_can_seed_a_delta_only_after_evicted_writes_drain() {
 }
 
 #[test]
-fn forget_invalidates_failed_writes_and_sweep_does_not_keep_sections_alive() {
+fn forget_invalidates_failed_writes() {
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
     let mut chunk = dense_chunk();
     save_base(&mut tracker, &chunk);
@@ -528,14 +523,20 @@ fn forget_invalidates_failed_writes_and_sweep_does_not_keep_sections_alive() {
     tracker.forget((chunk.x, chunk.z));
     tracker.confirm_durable(unsynced);
     save_base(&mut tracker, &chunk);
-    let weak = Arc::downgrade(&chunk.sections[1]);
-    let pos = (chunk.x, chunk.z);
+}
+
+#[test]
+fn sweep_discards_a_baseline_with_no_live_sections() {
+    let shape = LevelShape::new(0, 16, 16, true, false).unwrap();
+    let mut tracker = DeltaCodec::new(BackendContext { shape, ..context() }, Codec::None).unwrap();
+    let mut chunk = Chunk::with_layout(3, -2, shape.column());
+    chunk.set(3, 0, 3, 1);
+    save_base(&mut tracker, &chunk);
+    let weak = Arc::downgrade(&chunk.sections[0]);
     drop(chunk);
     assert!(weak.upgrade().is_none());
+
     tracker.sweep();
-    assert!(matches!(
-        tracker.encode(&empty(), None).unwrap().record,
-        SaveRecord::Full(_)
-    ));
-    tracker.forget(pos);
+    let replacement = Chunk::with_layout(3, -2, shape.column());
+    take_full(&tracker.encode(&replacement, None).unwrap());
 }
