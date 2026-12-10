@@ -1185,8 +1185,10 @@ mod tests {
         else {
             return;
         };
-        let mut settings = Settings::default();
-        settings.resolution = 64;
+        let settings = Settings {
+            resolution: 64,
+            ..Default::default()
+        };
         let map = ShadowMap::new(&device, Some(&settings));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
