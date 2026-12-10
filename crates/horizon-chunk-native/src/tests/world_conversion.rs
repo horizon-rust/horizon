@@ -337,6 +337,7 @@ fn repeated_world_conversion_preserves_backups_until_they_are_moved() {
         let error = convert_world(&world, Format::Native, &context, Options::default(), |_| {})
             .unwrap_err()
             .to_string();
+        let backup = backup.canonicalize().unwrap();
         assert!(error.contains(&backup.display().to_string()), "{error}");
         assert!(error.contains("move it aside before retrying"), "{error}");
         let mut after = BTreeMap::new();
