@@ -58,11 +58,13 @@ impl WaypointStyle {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        (!sprites.is_empty() && near_distance >= 0 && near_distance < far_distance).then_some(Self {
-            near_distance,
-            far_distance,
-            sprites,
-        })
+        (!sprites.is_empty() && near_distance >= 0 && near_distance < far_distance).then_some(
+            Self {
+                near_distance,
+                far_distance,
+                sprites,
+            },
+        )
     }
     /// `WaypointStyle.sprite`.
     pub fn sprite(&self, distance: f32) -> &str {
@@ -149,7 +151,8 @@ impl WaypointStyles {
         }
         let mut out = HashMap::new();
         for namespace in root.namespaces("assets") {
-            let dots_prefix = format!("assets/{namespace}/textures/gui/sprites/hud/locator_bar_dot/");
+            let dots_prefix =
+                format!("assets/{namespace}/textures/gui/sprites/hud/locator_bar_dot/");
             for png in root.list(&dots_prefix) {
                 let Some(name) = png
                     .strip_prefix(&dots_prefix)

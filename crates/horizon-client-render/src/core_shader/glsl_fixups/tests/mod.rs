@@ -368,7 +368,10 @@ fn specialize_continues_past_unfollowable_function() {
         }\n";
     let out = specialize_sampler_params(text);
     assert!(out.contains("sample_lightmap_hz_Sampler2("), "{out}");
-    assert!(out.contains("vec4 unfollowable(sampler2D s, vec2 uv)"), "{out}");
+    assert!(
+        out.contains("vec4 unfollowable(sampler2D s, vec2 uv)"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -381,7 +384,10 @@ fn fixups_handles_shaders_larger_than_64_kib() {
     );
     assert!(text.len() > 64 * 1024);
     let out = fixups(&text);
-    assert!(out.contains("tap_hz_Sampler0("), "expected >64 KiB shader to be specialized");
+    assert!(
+        out.contains("tap_hz_Sampler0("),
+        "expected >64 KiB shader to be specialized"
+    );
 }
 
 #[test]
@@ -395,7 +401,8 @@ fn moved_duplicate_sampler_definitions_are_deduplicated() {
         void main() { vec4 c = sample_lightmap(Sampler2, ivec2(0)); }\n";
     let out = specialize_sampler_params(text);
     assert_eq!(
-        out.matches("vec4 sample_lightmap_hz_Sampler2(ivec2 uv)").count(),
+        out.matches("vec4 sample_lightmap_hz_Sampler2(ivec2 uv)")
+            .count(),
         1,
         "expected deduplicated moved definition, got:\n{out}"
     );

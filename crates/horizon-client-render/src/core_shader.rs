@@ -1138,7 +1138,8 @@ mod tests {
             "#version 330\n\n\nvoid main() {\n\n}\n"
         );
         let fsh = "#version 330\n#\nout vec4 fragColor;\nvoid main() {\n    #\n    fragColor = vec4(1.0);\n}\n";
-        let vsh = "#version 330\nin vec3 Position;\nvoid main() { gl_Position = vec4(Position, 1.0); }\n";
+        let vsh =
+            "#version 330\nin vec3 Position;\nvoid main() { gl_Position = vec4(Position, 1.0); }\n";
         let glue = Glue {
             inputs: &[("Position", "vec3")],
             prelude: "layout(location = 0) in vec3 hz_position;",
@@ -1153,8 +1154,14 @@ mod tests {
     fn compile_truncates_errors_beyond_five() {
         let bad_lines = "#unknown\n".repeat(10);
         let code = format!("#version 330 core\nvoid main() {{\n{bad_lines}}}\n");
-        let err = compile(ShaderStage::Fragment, &code, &[], &Names::default(), &|_| true)
-            .unwrap_err();
+        let err = compile(
+            ShaderStage::Fragment,
+            &code,
+            &[],
+            &Names::default(),
+            &|_| true,
+        )
+        .unwrap_err();
         assert!(err.contains("; ... (+"), "{err}");
         assert_eq!(err.matches("line ").count(), 5, "{err}");
     }

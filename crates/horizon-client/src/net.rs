@@ -1412,7 +1412,8 @@ fn decode_legacy_player_position(payload: &[u8]) -> Option<play::PlayerPosition>
     if r.remaining() != 0 {
         return None;
     }
-    if !x.is_finite() || !y.is_finite() || !z.is_finite() || !yaw.is_finite() || !pitch.is_finite() {
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() || !yaw.is_finite() || !pitch.is_finite()
+    {
         return None;
     }
     let f = i32::from(flags);
