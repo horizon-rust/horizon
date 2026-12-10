@@ -349,6 +349,15 @@ fn durable_native_load_seeds_a_delta() {
 }
 
 #[test]
+fn durable_native_load_rejects_a_mismatched_store_key() {
+    let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
+    let chunk = dense_chunk();
+    let base = save_base(&mut tracker, &chunk);
+    let result = DurableLoad::decode(&tracker.codec(), (chunk.x + 1, chunk.z), &base, None);
+    assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::InvalidData));
+}
+
+#[test]
 fn durable_nbt_load_forgets_a_native_baseline() {
     let mut tracker = DeltaCodec::new(context(), Codec::None).unwrap();
     let mut chunk = dense_chunk();
