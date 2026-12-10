@@ -164,6 +164,7 @@ pub(crate) fn pushing_flow<W: horizon_world::fluid_flow::FluidFlowWorld>(
 mod auto_jump;
 pub(crate) mod environment;
 use environment::fly_into_wall_damage;
+pub mod closest_space;
 mod fluids;
 pub mod ladder;
 pub mod surface;
@@ -177,6 +178,17 @@ pub use surface::{
     block_friction, native_block_jump_factor, native_block_speed_factor, native_friction,
     native_is_ladder,
 };
+
+/// Blocks whose Java class hierarchy includes `TrapDoorBlock` (`LivingEntity.onClimbable`).
+pub fn trapdoor_blocks(facts: &crate::blocks::BlockFacts) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for state in &facts.states {
+        if state.has_class("TrapDoorBlock") && !out.contains(state.name.as_ref()) {
+            out.insert(state.name.as_ref().to_owned());
+        }
+    }
+    out
+}
 
 pub struct MotionResources {
     pub attributes: Arc<Catalog>,
@@ -257,7 +269,7 @@ impl MotionResources {
         };
         let climbing = ClimbingRegistry::new(
             assets.registry,
-            &tag("minecraft:trapdoors")?,
+            &trapdoor_blocks(facts),
             &tag("minecraft:climbable")?,
             &tag("minecraft:can_glide_through")?,
         )?;
@@ -766,6 +778,11 @@ impl PlayerMotion {
     pub fn bounds(&self) -> Aabb {
         self.dimensions.bounds(self.position)
     }
+    /// [`Self::attribute`] without the error and without `&mut`: the computed value, None when the
+    /// body has no such attribute.
+    pub fn attribute_value(&self, name: &str) -> Option<f64> {
+        self.attributes.value_of(name, ValueKind::Computed).ok()
+    }
     pub fn attribute(&mut self, name: &str) -> Result<f64> {
         let key = self
             .attributes
@@ -1044,6 +1061,13 @@ enum TickInput {
     Living([f32; 3]),
     PreparedLocal { direction: [f32; 2], jumping: bool },
 }
+#[cfg(test)]
+thread_local! {
+    /// A test sets this to make the server's two block passes sweep the cells each, the reference the
+    /// shared pass is compared with.
+    static SHARE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl MotionWorld<'_, '_, '_> {
     fn context(&self) -> CollisionContext<'static> {
         CollisionContext::for_entity(
@@ -1317,12 +1341,25 @@ impl MotionWorld<'_, '_, '_> {
         self.player.replaying = true;
         let result = match self.try_fast_stationary_replayed_tick(keys, sprinting) {
             Ok(true) => Ok(()),
-            Ok(false) => self.local_tick(keys, false, |world, _, _| {
-                if world.player.sprinting == sprinting {
-                    Ok(())
-                } else {
-                    world.player.set_sprinting(sprinting)
+            Ok(false) => self.local_tick(keys, false, |world, keys, in_water| {
+                if world.player.sprinting != sprinting {
+                    return world.player.set_sprinting(sprinting);
                 }
+                // LocalPlayer.aiStep with the sprint key held: a client that may start a sprint
+                // does, and one that must stop it (against a wall) stops it again in the same
+                // tick. It says nothing of either, but the stop takes the movement speed's sprint
+                // modifier, which the server's attributes may have left it with after its sprint
+                // ended (ClientPacketListener.handleUpdateAttributes takes them as sent).
+                if !sprinting && keys.sprint && world.player.has_sprint_modifier() {
+                    let under_water = world.eyes_in_swimmable_fluid();
+                    let conditions = world
+                        .player
+                        .sprint_conditions_for_swim(in_water, under_water);
+                    if conditions.can_start(keys.direction()[1] > 1.0e-5) {
+                        world.player.set_sprint_modifier(false)?;
+                    }
+                }
+                Ok(())
             }),
             Err(err) => Err(err),
         };
@@ -2092,19 +2129,69 @@ impl MotionWorld<'_, '_, '_> {
         }
         visited.clear();
         let _ = effects.take_planned();
+        // The server's early pass keeps the cells its sweep found; the damage pass over
+        // the same moves takes them while the box, the moves and the blocks are the same (`block_contact::Share`).
+        thread_local! {
+            static KEPT_WALKS: std::cell::RefCell<Vec<crate::block_contact::KeptWalk>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        #[cfg(test)]
+        let shared = !SHARE_OFF.get();
+        #[cfg(not(test))]
+        let shared = true;
+        let share_on = pass != BlockPass::Client && shared;
+        let mut kept = if share_on && pass == BlockPass::ServerDamage {
+            KEPT_WALKS.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
+        } else {
+            Vec::new()
+        };
+        // The early pass records into the buffer the last damage pass handed back (its allocation is kept from tick
+        // to tick: a body that finds nothing would otherwise pay an allocation for the cells it keeps).
+        let mut recorded = if share_on && pass == BlockPass::ServerStuck {
+            KEPT_WALKS.with(|cell| {
+                let mut walks = std::mem::take(&mut *cell.borrow_mut());
+                walks.clear();
+                walks
+            })
+        } else {
+            Vec::new()
+        };
         let sweep_result = {
             let mut inside = PlayerInside {
                 m: self,
                 pass,
                 melt_step: None,
             };
-            crate::block_contact::sweep_movements(
+            let mut share = match pass {
+                BlockPass::ServerStuck if share_on => {
+                    crate::block_contact::Share::Record(&mut recorded)
+                }
+                BlockPass::ServerDamage if share_on => crate::block_contact::Share::Replay {
+                    kept: &mut kept,
+                    next: 0,
+                },
+                _ => crate::block_contact::Share::Off,
+            };
+            crate::block_contact::sweep_movements_shared(
                 &mut inside,
                 &movements,
                 &mut visited,
                 &mut effects,
+                &mut share,
             )
         };
+        if share_on && pass == BlockPass::ServerStuck {
+            KEPT_WALKS.with(|cell| *cell.borrow_mut() = recorded);
+        } else if share_on && pass == BlockPass::ServerDamage {
+            // Taken (or never kept): what is left is dropped, the buffer goes back empty for the next early pass.
+            kept.clear();
+            KEPT_WALKS.with(|cell| {
+                let mut walks = cell.borrow_mut();
+                if walks.capacity() < kept.capacity() {
+                    *walks = std::mem::take(&mut kept);
+                }
+            });
+        }
         let planned_list = effects.take_planned();
         drop(Restore(movements, visited, effects));
         sweep_result?;
@@ -3418,6 +3505,14 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
     }
     fn is_alive(&self) -> bool {
         !self.m.player.health.dead_or_dying()
+    }
+    /// The block table and the chunk map's write cursor: the blocks the walk reads
+    /// are the same while both are.
+    fn world_stamp(&self) -> Option<(usize, (u64, u64))> {
+        Some((
+            std::ptr::from_ref(self.m.assets.registry) as usize,
+            self.m.scene.chunks.touch_cursor(),
+        ))
     }
     fn block(&self, at: BlockPos) -> BlockStateId {
         self.m.scene.block(at.x, at.y, at.z)

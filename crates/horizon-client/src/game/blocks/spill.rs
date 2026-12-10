@@ -209,6 +209,7 @@ impl Pending {
         let sherds = tag.get("sherds");
         let side = |name: &str| match sherds.and_then(|s| s.get(name)) {
             Some(Tag::String(id)) => Some(ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: std::sync::Arc::from(id.to_string_lossy().as_str()),
                 count: 1,
                 damage: 0,
@@ -2029,7 +2030,7 @@ mod saved_sherd_tests {
         pending.attach([0, 0, 0], &mut pot);
         let sides = pot
             .extra
-            .and_then(|d| d.pot_decorations)
+            .and_then(|d| std::sync::Arc::unwrap_or_clone(d).pot_decorations)
             .expect("pot decorations");
         assert_eq!(sides[3], template, "an intact pot keeps the sherd as saved");
     }
