@@ -161,6 +161,10 @@ pub struct Extras {
     /// The wheel over a cycle button in the settings changes it (`CycleButton.mouseScrolled`,
     /// on by default as vanilla); off, the wheel only scrolls the list.
     pub wheel_cycles_settings: bool,
+    /// After a minute idle on the title screen, the 3D `"RUST EDITION"` banner smoothly tilts
+    /// toward the cursor (`titleBannerParallax`). Off by default: vanilla's title banner is
+    /// static.
+    pub title_banner_parallax: bool,
     /// The built-in music tracks the Music page turned off (sound ids): they
     /// leave every pool they play in (`musicOff`, empty by default: vanilla's
     /// random selection).
@@ -223,6 +227,7 @@ impl Default for Extras {
             splitscreen_three: 0,
             splitscreen_names: true,
             wheel_cycles_settings: false,
+            title_banner_parallax: false,
             music_off: Vec::new(),
             music_page: false,
             three_d_skin_layers: false,
@@ -384,6 +389,7 @@ impl Extras {
                 "wheelCyclesListSettings" => {
                     e.wheel_cycles_settings = flag(e.wheel_cycles_settings)
                 }
+                "titleBannerParallax" => e.title_banner_parallax = flag(e.title_banner_parallax),
                 "musicOff" => {
                     e.music_off = value
                         .split(',')
@@ -403,7 +409,7 @@ impl Extras {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "packBrowser:{}\npregen:{}\nfullbright:{}\ndynamicLights:{}\nzoom:{}\nzoomKey:{}\nzoomLevel:{}\nzoomSmooth:{}\nzoomSensitivity:{}\nlodZoomDetail:{}\nfps:{}\nfpsCorner:{}\nfpsLows:{}\nkeystrokes:{}\nkeystrokesCorner:{}\nkeystrokesCps:{}\nmovedToMods:{}\nminimap:{}\nminimapCorner:{}\nminimapSize:{}\nminimapShape:{}\nminimapZoom:{}\nminimapRotate:{}\nautoReconnect:{}\nuiSoundReserve:{}\nskipModdedSplashesIfVanillaModified:{}\nhideBlockParticles:{}\nmouseTweaks:{}\nmouseTweaksWheel:{}\nsort:{}\nsortKey:{}\nchatAnimation:{}\nchatIndicator:{}\n{}:{}\nagentControl:{}\nreproKeys:{}\nsplitscreen:{}\nsplitscreenTwo:{}\nsplitscreenThree:{}\nsplitscreenNames:{}\nwheelCyclesListSettings:{}\nmusicOff:{}\nmusicPage:{}\n{}:{}\nspyglassPolarLook:{}\n",
+            "packBrowser:{}\npregen:{}\nfullbright:{}\ndynamicLights:{}\nzoom:{}\nzoomKey:{}\nzoomLevel:{}\nzoomSmooth:{}\nzoomSensitivity:{}\nlodZoomDetail:{}\nfps:{}\nfpsCorner:{}\nfpsLows:{}\nkeystrokes:{}\nkeystrokesCorner:{}\nkeystrokesCps:{}\nmovedToMods:{}\nminimap:{}\nminimapCorner:{}\nminimapSize:{}\nminimapShape:{}\nminimapZoom:{}\nminimapRotate:{}\nautoReconnect:{}\nuiSoundReserve:{}\nskipModdedSplashesIfVanillaModified:{}\nhideBlockParticles:{}\nmouseTweaks:{}\nmouseTweaksWheel:{}\nsort:{}\nsortKey:{}\nchatAnimation:{}\nchatIndicator:{}\n{}:{}\nagentControl:{}\nreproKeys:{}\nsplitscreen:{}\nsplitscreenTwo:{}\nsplitscreenThree:{}\nsplitscreenNames:{}\nwheelCyclesListSettings:{}\nmusicOff:{}\nmusicPage:{}\n{}:{}\nspyglassPolarLook:{}\ntitleBannerParallax:{}\n",
             bool_text(self.pack_browser),
             bool_text(self.pregen),
             bool_text(self.fullbright),
@@ -455,6 +461,7 @@ impl Extras {
             SKIN_LAYERS_KEY,
             bool_text(self.three_d_skin_layers),
             bool_text(self.spyglass_polar_look),
+            bool_text(self.title_banner_parallax),
         );
         text.push_str(&format!("{EMOTE_KEY}:{}\n", self.emote_key));
         text.push_str(&format!("{FULLBRIGHT_KEY}:{}\n", self.fullbright_key));
@@ -640,6 +647,8 @@ pub enum Item {
     WheelCyclesSettings,
     /// The Select Resource Packs screen's Add button (Modrinth).
     PackBrowser,
+    /// After a minute idle on the title screen, the 3D banner tilts toward the cursor.
+    TitleBannerParallax,
     Pregen,
     /// On the PvP & HUD page (`pvp::rows`).
     Pvp(crate::pvp::Opt),
@@ -674,6 +683,7 @@ pub fn rows() -> Vec<Result<Item, &'static str>> {
         Err("horizon.extras.header.menus"),
         Ok(WheelCyclesSettings),
         Ok(PackBrowser),
+        Ok(TitleBannerParallax),
     ]
 }
 impl Item {
@@ -699,6 +709,7 @@ impl Item {
             Item::ChatIndicator => "horizon.extras.chat_indicator",
             Item::WheelCyclesSettings => "horizon.extras.wheel_cycles_settings",
             Item::PackBrowser => "horizon.extras.pack_browser",
+            Item::TitleBannerParallax => "horizon.extras.title_banner_parallax",
             Item::Pregen => "horizon.extras.pregen",
             Item::Pvp(o) => o.caption_key(),
         }
@@ -725,6 +736,7 @@ impl Item {
             Item::ChatIndicator => "horizon.extras.chat_indicator.tooltip",
             Item::WheelCyclesSettings => "horizon.extras.wheel_cycles_list_settings.tooltip",
             Item::PackBrowser => "horizon.extras.pack_browser.tooltip",
+            Item::TitleBannerParallax => "horizon.extras.title_banner_parallax.tooltip",
             Item::Pregen => "horizon.extras.pregen.tooltip",
             Item::Pvp(o) => o.description_key(),
         }
@@ -760,6 +772,7 @@ impl Item {
             Item::Splitscreen => "Splitscreen",
             Item::WheelCyclesSettings => "Scroll wheel changes settings",
             Item::PackBrowser => "Resource pack browser",
+            Item::TitleBannerParallax => "3D title banner parallax",
             Item::Pregen => "Chunk pregeneration",
             Item::Pvp(o) => o.caption(),
         }
@@ -775,7 +788,8 @@ impl Item {
             Pvp(o) => return o.parent().map(Pvp),
             Fullbright | DynamicLights | HideBlockParticles | MouseTweaks | Sort
             | AutoReconnect | NoAi | AgentControl | ReproKeys | Splitscreen | ChatAnimation
-            | WheelCyclesSettings | MusicPage | PackBrowser | Pregen | SpyglassPolarLook => {
+            | WheelCyclesSettings | MusicPage | PackBrowser | TitleBannerParallax | Pregen
+            | SpyglassPolarLook => {
                 return None;
             }
         })
@@ -840,6 +854,9 @@ impl Item {
             Item::PackBrowser => {
                 "Select Resource Packs gets an Add button that searches Modrinth and installs a pack into your packs folder. Off, the game never contacts Modrinth."
             }
+            Item::TitleBannerParallax => {
+                "After a minute idle on the title screen, the 3D \"RUST EDITION\" banner smoothly tilts toward the cursor. Off, the banner stays static."
+            }
         }
     }
     /// The frame-time cost the main switch of an extra shows.
@@ -858,7 +875,8 @@ impl Item {
             | Item::Splitscreen
             | Item::WheelCyclesSettings
             | Item::SpyglassPolarLook
-            | Item::PackBrowser => Some(Cost::None),
+            | Item::PackBrowser
+            | Item::TitleBannerParallax => Some(Cost::None),
             _ => None,
         }
     }
@@ -883,6 +901,7 @@ impl Item {
             Item::Splitscreen => e.splitscreen,
             Item::WheelCyclesSettings => e.wheel_cycles_settings,
             Item::PackBrowser => e.pack_browser,
+            Item::TitleBannerParallax => e.title_banner_parallax,
             Item::Pregen => e.pregen,
             Item::Pvp(o) => return o.switch(&e.pvp),
             _ => return None,
@@ -921,6 +940,7 @@ impl Item {
             Item::Splitscreen => e.splitscreen = !e.splitscreen,
             Item::WheelCyclesSettings => e.wheel_cycles_settings = !e.wheel_cycles_settings,
             Item::PackBrowser => e.pack_browser = !e.pack_browser,
+            Item::TitleBannerParallax => e.title_banner_parallax = !e.title_banner_parallax,
             Item::Pregen => e.pregen = !e.pregen,
             Item::Pvp(o) => o.cycle(&mut e.pvp, back),
             Item::SortKey => {}
@@ -1058,6 +1078,10 @@ mod tests {
         assert!(!e.music_page);
         Item::MusicPage.cycle(&mut e, false);
         assert_eq!(Item::MusicPage.switch(&e), Some(true));
+        assert!(!d.title_banner_parallax);
+        assert!(!e.title_banner_parallax);
+        Item::TitleBannerParallax.cycle(&mut e, false);
+        assert_eq!(Item::TitleBannerParallax.switch(&e), Some(true));
         assert_eq!(Extras::parse(&e.serialize()), e);
     }
 
