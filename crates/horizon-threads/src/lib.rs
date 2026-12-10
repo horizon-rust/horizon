@@ -274,7 +274,13 @@ fn performance_cores() -> Option<usize> {
     let mut length = 0u32;
     // SAFETY: probing the required buffer size with a null pointer is documented.
     unsafe {
-        GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut length, std::ptr::null_mut(), 0)
+        GetSystemCpuSetInformation(
+            std::ptr::null_mut(),
+            0,
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if length == 0 {
         return None;
@@ -520,7 +526,12 @@ fn behind() -> bool {
     far()
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+)))]
 fn behind() -> bool {
     false
 }
@@ -547,8 +558,8 @@ fn windows_high_res_sleep(duration: std::time::Duration) -> bool {
     use std::cell::Cell;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{
-        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE,
-        SetWaitableTimer, TIMER_ALL_ACCESS, WaitForSingleObject,
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
+        TIMER_ALL_ACCESS, WaitForSingleObject,
     };
 
     struct TimerHandle(Cell<HANDLE>);
@@ -629,11 +640,7 @@ pub fn physical_core_count() -> Option<u16> {
     let mut length = 0u32;
     // SAFETY: probing required buffer size with null pointer is documented.
     unsafe {
-        GetLogicalProcessorInformationEx(
-            RelationProcessorCore,
-            std::ptr::null_mut(),
-            &mut length,
-        )
+        GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut length)
     };
     if length == 0 {
         return None;
@@ -644,7 +651,8 @@ pub fn physical_core_count() -> Option<u16> {
     let ok = unsafe {
         GetLogicalProcessorInformationEx(
             RelationProcessorCore,
-            buf.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
+            buf.as_mut_ptr()
+                .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
             &mut length,
         )
     };
@@ -1318,7 +1326,12 @@ mod tests {
         .unwrap();
         #[cfg(any(target_vendor = "apple", windows))]
         assert!(std::thread::spawn(super::behind_server).join().unwrap());
-        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple", windows)))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            windows
+        )))]
         assert!(!std::thread::spawn(super::behind_server).join().unwrap());
     }
 

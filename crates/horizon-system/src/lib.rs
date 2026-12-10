@@ -1211,7 +1211,10 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(ram.is_some_and(|b| b > 0));
         assert!(c.is_some_and(|n| n > 0));
-        assert!(elapsed < std::time::Duration::from_millis(100), "took {elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "took {elapsed:?}"
+        );
         assert_eq!(ram_bytes(), ram);
         assert_eq!(cores(), c);
     }
