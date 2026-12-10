@@ -323,6 +323,8 @@ class GameBuildDataTests(unittest.TestCase):
                 self.assertEqual(named(self.game, job, name), named(self.hosted, "run", name), (job, name))
             self.assertEqual(named(self.game, job, "The plan's JDK is a number"),
                              named(self.fuzz, "fuzz", "The plan's JDK is a number"), job)
+            # A version port that misses one job leaves it without an imported Minecraft.
+            self.assertEqual(self.game["jobs"][job]["env"]["DATASET"], self.hosted["jobs"]["run"]["env"]["DATASET"], job)
 
     def test_only_the_fetch_steps_hold_a_secret_and_only_the_two_are_passed(self):
         holders = {}

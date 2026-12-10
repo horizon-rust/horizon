@@ -35,7 +35,8 @@ on:
       developer_id:
         description: Sign the macOS programs with Developer ID and notarize the zip (the runner's keychain)
         type: boolean
-        default: true
+        # Hosted Macs have no keychain with the identity, so a caller has to ask for it.
+        default: false
     secrets:
       # The maintainers' vanilla data (docs/ci-runners.md#hosted-parity), for `exporters` and `smoke` only.
       VANILLA_DATA_DEPLOY_KEY:
@@ -298,7 +299,7 @@ jobs:
           mkdir -p exporters
           cp -R "$bundle/server" "$bundle/client" "$bundle/manifest.json" exporters/
           # Only our classes and their manifest leave this runner.
-          stray=$(find exporters -type f ! -path exporters/manifest.json \
+          stray=$(find exporters ! -type d ! -path exporters/manifest.json \
             ! \( -name '*.class' \( -path 'exporters/server/dev/horizonlab/parity/*' -o -path 'exporters/client/dev/horizonlab/parity/*' \) \))
           [ -z "$stray" ] || { echo "::error::not one of our classes: $stray"; exit 1; }
           python3 tools/check_prepare_exporters.py --binary "$preparer"
