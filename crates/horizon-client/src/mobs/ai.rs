@@ -2611,7 +2611,10 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
     if matches!(m.species(), Species::Piglin | Species::Hoglin) && m.alive() {
         super::piglin::before_goals(m, w, level.random(), events);
     }
-    if m.alive() && !immobile {
+    // `LivingEntity.applyInput` runs before the `isImmobile` zeroing, and a
+    // controlled mount's step only takes its rider's input (`serverAiStep`
+    // returns there), so it still steps while eating or rearing.
+    if m.alive() && (!immobile || super::equine::controlled(m)) {
         super::dab::step(m, w, level, events);
     } else {
         m.ai.jumping = false;
