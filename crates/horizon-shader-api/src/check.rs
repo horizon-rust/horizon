@@ -422,7 +422,7 @@ pub struct Image {
 /// Decodes the PNG `bytes` into RGBA8.
 pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     let max = crate::manifest::MAX_TEXTURE_SIZE;
-    decode_png_within(bytes, [max, max], u64::MAX)
+    decode_png_within(bytes, [max, max], u64::MAX, 1)
 }
 
 /// The PNG `bytes` of a `[[textures]]` entry with `depth` slices, stacked top to bottom: its
@@ -431,22 +431,16 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
 pub fn texture_3d(bytes: &[u8], depth: u32) -> Result<Image, String> {
     use crate::manifest::{MAX_TEXTURE_3D_BYTES, MAX_TEXTURE_3D_SIZE};
     let max = MAX_TEXTURE_3D_SIZE;
-    let image = decode_png_within(bytes, [max, max * depth], MAX_TEXTURE_3D_BYTES)?;
-    if image.height % depth != 0 {
-        return Err(format!(
-            "{}×{} is not {depth} slices of equal height stacked top to bottom",
-            image.width, image.height
-        ));
-    }
-    Ok(image)
+    decode_png_within(bytes, [max, max * depth], MAX_TEXTURE_3D_BYTES, depth)
 }
 
-/// `decode_png` of an image at most `max_width`×`max_height` and `max_bytes` of RGBA8, checked
-/// before its pixels are decoded.
+/// `decode_png` of an image at most `max_width`×`max_height` and `max_bytes` of RGBA8, its height
+/// `slices` of equal height, checked before its pixels are decoded.
 fn decode_png_within(
     bytes: &[u8],
     [max_width, max_height]: [u32; 2],
     max_bytes: u64,
+    slices: u32,
 ) -> Result<Image, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -461,6 +455,11 @@ fn decode_png_within(
     if size > max_bytes {
         return Err(format!(
             "{width}×{height} is {size} bytes of RGBA; at most {max_bytes}"
+        ));
+    }
+    if height % slices != 0 {
+        return Err(format!(
+            "{width}×{height} is not {slices} slices of equal height stacked top to bottom"
         ));
     }
     let mut buffer = vec![0; reader.output_buffer_size().ok_or("too large")?];
