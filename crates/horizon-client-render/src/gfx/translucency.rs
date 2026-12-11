@@ -535,8 +535,7 @@ mod tests {
         );
 
         // Centers alone cannot prove disjointness, so `new` never selects Coplanar either.
-        let mut centers_state =
-            SortState::new(vec![[0.5, 1.0, 0.5], [1.5, 1.0, 0.5]]);
+        let mut centers_state = SortState::new(vec![[0.5, 1.0, 0.5], [1.5, 1.0, 0.5]]);
         assert!(matches!(centers_state.centers, Centers::Compact(_)));
         assert_eq!(
             centers_state
