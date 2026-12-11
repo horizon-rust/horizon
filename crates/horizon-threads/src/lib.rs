@@ -484,12 +484,14 @@ pub fn put_helpers_behind() {
 
 /// Called by a helper thread as it starts (world generation, lighting and
 /// meshing, a connection's packet writer): work no tick or frame waits for.
-/// Once `put_helpers_behind` was called, on Linux and Android, where the server and
-/// render threads can't be raised (`favour_current`), the helper lowers
-/// itself instead, which an unprivileged thread may: 10 nice levels below
+/// Once `put_helpers_behind` was called, the helper lowers itself instead,
+/// which an unprivileged thread may: on Linux and Android, where the server and
+/// render threads can't be raised (`favour_current`), 10 nice levels below
 /// the process, or, where nice runs out (a game started under nice 10 or
 /// more), the idle class, which runs the thread only when no ordinary thread
-/// wants its core. A tick or a frame then gets a core when it starts instead
+/// wants its core; on macOS and Windows the same one-step lowering as
+/// [`far_terrain_current`] (utility quality of service, below-normal priority).
+/// A tick or a frame then gets a core when it starts instead
 /// of waiting behind them. Nothing elsewhere. Whether the OS took it.
 pub fn behind_server() -> bool {
     // Avoid the server core when this thread's existing selection permits it.
@@ -683,8 +685,9 @@ pub fn physical_core_count() -> Option<u16> {
 /// Called by a far terrain thread as it starts (sampling, meshing and decorating
 /// distant tiles): work the near chunks, the ticks and the frames must never
 /// wait behind. On Linux and Android that is `behind_server`. On macOS and
-/// Windows, where `behind_server` changes nothing, the thread lowers itself one
-/// step: utility quality of service on macOS (background would throttle it to a
+/// Windows the thread lowers itself one step, unconditionally (whereas
+/// `behind_server` does the same only once `put_helpers_behind` was called):
+/// utility quality of service on macOS (background would throttle it to a
 /// crawl on battery) and below-normal priority on Windows, so the helpers that
 /// mesh and light the chunks around the player go first. Whether the OS took it.
 pub fn far_terrain_current() -> bool {
@@ -1375,11 +1378,12 @@ mod tests {
         assert_eq!(workers_for(2, || Some(1)), 1);
     }
 
-    /// Platforms without asymmetric core detection (Windows, etc.) are unchanged: the count is the one the pool always had.
+    /// Platforms without asymmetric core detection are unchanged: the count is the one the pool always had.
+    /// Windows has detection too (hybrid CPUs report `Some`), so it goes with Apple/Linux above.
     #[test]
     fn default_workers_are_unchanged_on_uniform_systems() {
         let before = super::worker_count().saturating_sub(1).max(1);
-        if cfg!(any(target_vendor = "apple", target_os = "linux")) {
+        if cfg!(any(target_vendor = "apple", target_os = "linux", windows)) {
             assert!((1..=before).contains(&super::default_workers()));
         } else {
             assert_eq!(super::performance_cores(), None);

@@ -286,6 +286,26 @@ fn processor_name_from_reg_query(query: &str) -> Option<String> {
     })
 }
 
+#[cfg(windows)]
+fn windows_ram_bytes() -> Option<u64> {
+    horizon_threads::physical_ram_bytes()
+}
+
+#[cfg(not(windows))]
+fn windows_ram_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg(windows)]
+fn windows_cores() -> Option<u16> {
+    horizon_threads::physical_core_count()
+}
+
+#[cfg(not(windows))]
+fn windows_cores() -> Option<u16> {
+    None
+}
+
 /// Installed memory, in bytes.
 pub fn ram_bytes() -> Option<u64> {
     static RAM_BYTES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -302,7 +322,7 @@ pub fn ram_bytes() -> Option<u64> {
                 .parse()
                 .ok()
         } else if cfg!(windows) {
-            horizon_threads::physical_ram_bytes()
+            windows_ram_bytes()
         } else {
             None
         }
@@ -339,7 +359,7 @@ fn cores() -> Option<u16> {
                 .parse()
                 .ok()
         } else if cfg!(windows) {
-            horizon_threads::physical_core_count()
+            windows_cores()
         } else {
             None
         }
