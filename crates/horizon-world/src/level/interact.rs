@@ -567,7 +567,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             PlayerEffect::DropItem("minecraft:bone_meal".into()),
         );
         self.set_block_and_update(pos, next);
-        self.game_event(pos, "minecraft:block_change");
+        self.game_event_state(pos, "minecraft:block_change", next);
         self.emit(LevelEvent::Sound {
             pos,
             sound: "minecraft:block.composter.empty".into(),

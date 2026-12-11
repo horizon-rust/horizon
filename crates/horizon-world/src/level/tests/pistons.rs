@@ -730,3 +730,45 @@ fn a_piston_pops_a_fragile_block_at_the_build_limit() {
             .any(|e| matches!(e, LevelEvent::DropResources { state, .. } if *state == torch))
     );
 }
+
+/// A piston's extension reports the destroyed block and the extended base;
+/// its retraction reports the retracted base.
+#[test]
+fn a_piston_reports_the_states_it_affects() {
+    let mut w = world!();
+    let at = BlockPos::new(0, 1, 0);
+    let front = BlockPos::new(1, 1, 0);
+    let source = BlockPos::new(-1, 1, 0);
+    let retracted = w.id("piston", &[("facing", "east"), ("extended", "false")]);
+    let extended = w.id("piston", &[("facing", "east"), ("extended", "true")]);
+    let torch = w.id("torch", &[]);
+    w.set(at, retracted);
+    w.set(front, torch);
+    w.level.events.clear();
+    w.set(source, w.id("redstone_block", &[]));
+    for _ in 0..4 {
+        w.full_tick();
+    }
+    assert_eq!(w.prop(at, "extended"), "true");
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_destroy", state: Some(s), pos: p, .. }
+        if *s == torch && *p == front
+    )));
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_activate", state: Some(s), pos: p, .. }
+        if *s == extended && *p == at
+    )));
+    w.level.events.clear();
+    w.set(source, w.b().air());
+    for _ in 0..4 {
+        w.full_tick();
+    }
+    assert_eq!(w.prop(at, "extended"), "false");
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_deactivate", state: Some(s), pos: p, .. }
+        if *s == retracted && *p == at
+    )));
+}

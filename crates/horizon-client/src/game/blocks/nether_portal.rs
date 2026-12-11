@@ -66,10 +66,16 @@ pub(super) struct Plan {
 impl Plan {
     /// `EndPortalBlock.getPortalDestination` for an entity other than a
     /// player in `from`: the End's spawn point, or out of the End the
-    /// Overworld's shared spawn `world_spawn`.
-    fn end_portal(from: Dim, world_spawn: BlockPos, width: f32, height: f32) -> Self {
+    /// shared spawn's level (`respawnData.dimension()`) at `world_spawn`.
+    fn end_portal(
+        from: Dim,
+        spawn_dim: Dim,
+        world_spawn: BlockPos,
+        width: f32,
+        height: f32,
+    ) -> Self {
         let (dim, approximate) = if from == Dim::End {
-            (Dim::Overworld, world_spawn)
+            (spawn_dim, world_spawn)
         } else {
             let [x, y, z] = super::end::END_SPAWN;
             (Dim::End, BlockPos::new(x, y, z))
@@ -539,6 +545,7 @@ impl Game<'_> {
         });
         Plan::end_portal(
             self.dim,
+            Dim::from_id(self.level.spawn_dimension()),
             BlockPos::new(spawn[0], spawn[1], spawn[2]),
             width,
             height,
@@ -2184,8 +2191,13 @@ mod tests {
             assert!(game.mob_object(child).is_none());
             assert!(game.mob_object(leaf).is_none());
             // Land the queued payload through the real arrival transform/adoption path.
-            game.portals.arrivals[0].plan =
-                Plan::end_portal(Dim::Overworld, BlockPos::new(0, 64, 0), 0.9, 0.9);
+            game.portals.arrivals[0].plan = Plan::end_portal(
+                Dim::Overworld,
+                Dim::Overworld,
+                BlockPos::new(0, 64, 0),
+                0.9,
+                0.9,
+            );
             assert_eq!(game.dim, Dim::Overworld);
             game.enter_level(Dim::End).unwrap();
             assert_eq!(game.dim, Dim::End);
@@ -2639,7 +2651,13 @@ mod tests {
     #[test]
     fn portal_transfer_pending_arrival_does_not_save_transient_tnt_immunity() {
         let arrival = Arrival {
-            plan: Plan::end_portal(Dim::End, BlockPos::new(0, 64, 0), 0.98, 0.98),
+            plan: Plan::end_portal(
+                Dim::End,
+                Dim::Overworld,
+                BlockPos::new(0, 64, 0),
+                0.98,
+                0.98,
+            ),
             tag: Tag::compound([("id", Tag::String("minecraft:tnt".into()))]),
             tnt_used_portal: true,
             transferred: None,
@@ -2655,13 +2673,17 @@ mod tests {
     fn end_portals_lead_to_the_end_spawn_and_back_to_the_world_spawn() {
         let spawn = BlockPos::new(-7, 70, 12);
         for from in [Dim::Overworld, Dim::Nether] {
-            let plan = Plan::end_portal(from, spawn, 0.9, 1.4);
+            let plan = Plan::end_portal(from, Dim::Overworld, spawn, 0.9, 1.4);
             assert_eq!(plan.dim, Dim::End);
             assert_eq!(plan.approximate, BlockPos::new(100, 50, 0));
             assert!(plan.end);
         }
-        let plan = Plan::end_portal(Dim::End, spawn, 0.25, 0.25);
+        let plan = Plan::end_portal(Dim::End, Dim::Overworld, spawn, 0.25, 0.25);
         assert_eq!(plan.dim, Dim::Overworld);
+        assert_eq!(plan.approximate, spawn);
+        // Out of the End the destination is the shared spawn's own level.
+        let plan = Plan::end_portal(Dim::End, Dim::Nether, spawn, 0.25, 0.25);
+        assert_eq!(plan.dim, Dim::Nether);
         assert_eq!(plan.approximate, spawn);
     }
 
@@ -2748,7 +2770,13 @@ mod tests {
             preserve_arrival_cooldown(&mut tag);
             let arrival = Arrival {
                 transferred: None,
-                plan: Plan::end_portal(Dim::Overworld, BlockPos::new(0, 64, 0), 1.375, 0.5625),
+                plan: Plan::end_portal(
+                    Dim::Overworld,
+                    Dim::Overworld,
+                    BlockPos::new(0, 64, 0),
+                    1.375,
+                    0.5625,
+                ),
                 tag,
                 tnt_used_portal: false,
             };
@@ -2768,7 +2796,7 @@ mod tests {
             let arrival = Arrival {
                 tnt_used_portal: false,
                 transferred: None,
-                plan: Plan::end_portal(from, BlockPos::new(3, 64, -5), 0.9, 1.4),
+                plan: Plan::end_portal(from, Dim::Overworld, BlockPos::new(3, 64, -5), 0.9, 1.4),
                 tag: tag.clone(),
             };
             let back = arrival_from_tag(&arrival_tag(&arrival)).unwrap();
@@ -2781,7 +2809,13 @@ mod tests {
         let mut old = arrival_tag(&Arrival {
             tnt_used_portal: false,
             transferred: None,
-            plan: Plan::end_portal(Dim::End, BlockPos::new(0, 64, 0), 0.25, 0.25),
+            plan: Plan::end_portal(
+                Dim::End,
+                Dim::Overworld,
+                BlockPos::new(0, 64, 0),
+                0.25,
+                0.25,
+            ),
             tag,
         });
         if let Tag::Compound(c) = &mut old {
