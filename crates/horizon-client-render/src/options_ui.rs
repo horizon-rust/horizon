@@ -1649,6 +1649,13 @@ enum WKind {
         color: u32,
         centered: bool,
     },
+    /// `OptionsList.HeaderEntry`'s `FocusableTextWidget` (also
+    /// `KeyBindsList.CategoryEntry`): centred bold-underlined text in a
+    /// focusable widget — Tab lands on it, and focused it fills black with
+    /// a white border (`BackgroundFill.ON_FOCUS`, no border unfocused).
+    Header {
+        text: Text,
+    },
     LanguageRow {
         label: Text,
         selected: bool,
@@ -3085,7 +3092,9 @@ impl OptionsUi {
             }
         }
     }
-    /// A section heading of a list (`Row::Header`, `Row::Heading`), at `y`.
+    /// `OptionsList.addHeader` (and `KeyBindsList.CategoryEntry`): a section
+    /// heading of a list (`Row::Header`, `Row::Heading`), at `y` — a
+    /// focusable text widget, centred, 18 tall with its top padding.
     fn heading_row(&self, out: &mut Vec<Widget>, label: Text, y: &mut f32, w: f32, top: f32) {
         let padding = if *y + self.scroll <= top + 2.0 {
             0.0
@@ -3099,14 +3108,11 @@ impl OptionsUi {
         });
         out.push(Widget {
             x: 0.0,
-            y: *y + 2.0 + padding + 4.0,
+            y: *y + 2.0 + padding,
             w,
-            h: 9.0,
-            kind: WKind::Text {
-                text: label,
-                color: u32::MAX,
-                centered: true,
-            },
+            // The widget's rect: 4 pixels of padding round the 9-tall text.
+            h: 17.0,
+            kind: WKind::Header { text: label },
             list: false,
             row: 0,
         });
@@ -4393,6 +4399,7 @@ impl OptionsUi {
             match &wd.kind {
                 WKind::Button { active: true, .. }
                 | WKind::Slider { .. }
+                | WKind::Header { .. }
                 | WKind::LanguageRow { .. } => {
                     focusables.push((focus_id(i, wd), [wd.x, wd.y, wd.w, wd.h], wd.list));
                 }
@@ -5377,7 +5384,8 @@ mod tests {
                     match w.kind {
                         WKind::Button { label: t, .. }
                         | WKind::Slider { label: t, .. }
-                        | WKind::Text { text: t, .. } => texts.push(t.plain()),
+                        | WKind::Text { text: t, .. }
+                        | WKind::Header { text: t } => texts.push(t.plain()),
                         _ => {}
                     }
                 }
@@ -7642,6 +7650,69 @@ mod tests {
             ui.settings_search.value.clear();
         }
         assert_eq!(rows.len(), keybinds::all_mappings().count());
+    }
+
+    #[test]
+    fn reset_all_is_active_only_after_a_binding_moves() {
+        // `KeyBindsScreen.extractRenderState`: Reset All is active only while
+        // a mapping differs from its default.
+        let mut s = Settings::default();
+        let mut ui = OptionsUi::default();
+        ui.show(Page::KeyBinds);
+        let reset_all_active = |ui: &mut OptionsUi, s: &Settings| {
+            let (widgets, ..) = ui.layout(s, 480.0, 800.0);
+            widgets.iter().any(|w| {
+                matches!(
+                    &w.kind,
+                    WKind::Button {
+                        act: Act::ResetKeys,
+                        active: true,
+                        ..
+                    }
+                )
+            })
+        };
+        assert!(!reset_all_active(&mut ui, &s), "at the defaults, inactive");
+        s.keys.set("key.jump", "key.keyboard.z");
+        assert!(
+            reset_all_active(&mut ui, &s),
+            "a moved binding activates it"
+        );
+        s.reset_bindings();
+        assert!(
+            !reset_all_active(&mut ui, &s),
+            "back at the defaults, inactive"
+        );
+    }
+
+    #[test]
+    fn tab_reaches_a_section_header() {
+        // `OptionsList.addHeader`'s `FocusableTextWidget` is a child of the
+        // list entry: keyboard focus lands on it between the options.
+        use winit::keyboard::KeyCode;
+        let atlas = atlas();
+        let mut s = Settings::default();
+        let mut ui = OptionsUi::default();
+        ui.show(Page::Video);
+        let (widgets, ..) = ui.layout(&s, 480.0, 800.0);
+        assert!(
+            widgets
+                .iter()
+                .any(|w| matches!(w.kind, WKind::Header { .. })),
+            "the Video page has headers"
+        );
+        let mut saw_header = false;
+        for _ in 0..60 {
+            ui.key(&mut s, &atlas, KeyCode::Tab, None);
+            let (widgets, ..) = ui.layout(&s, 480.0, 800.0);
+            if let Some(FocusId::Index(i)) = ui.focus
+                && matches!(widgets.get(i).map(|w| &w.kind), Some(WKind::Header { .. }))
+            {
+                saw_header = true;
+                break;
+            }
+        }
+        assert!(saw_header, "Tab focus reaches a header widget");
     }
 
     #[test]

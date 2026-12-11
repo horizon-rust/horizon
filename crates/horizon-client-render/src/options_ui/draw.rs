@@ -457,6 +457,31 @@ impl OptionsUi {
                         batch.text_styled(atlas, text, wd.x, wd.y, *color, true);
                     }
                 }
+                WKind::Header { text } => {
+                    // `FocusableTextWidget`: the text centred in a widget
+                    // padded by 4; focused, a black fill with a white border
+                    // (`BackgroundFill.ON_FOCUS`, `alwaysShowBorder(false)`).
+                    let tw = atlas.font.width_text(text);
+                    let tx = wd.x + ((wd.w - tw) / 2.0).floor();
+                    let rect = [tx - 4.0, wd.y, tw + 8.0, wd.h];
+                    crate::widgets::narratable(|| {
+                        crate::widgets::Narratable::text(text.plain(), rect)
+                            .key(crate::widgets::key_of(&(list_key, wd.row)))
+                            .child_of(list_key, wd.row)
+                    });
+                    if is_focused {
+                        batch.fill(atlas, rect[0], rect[1], rect[2], rect[3], u32::MAX);
+                        batch.fill(
+                            atlas,
+                            rect[0] + 1.0,
+                            rect[1] + 1.0,
+                            rect[2] - 2.0,
+                            rect[3] - 2.0,
+                            rgba(0, 0, 0, 255),
+                        );
+                    }
+                    batch.text_styled(atlas, text, tx, wd.y + 4.0, u32::MAX, true);
+                }
                 WKind::LanguageRow {
                     label, selected, ..
                 } => {
