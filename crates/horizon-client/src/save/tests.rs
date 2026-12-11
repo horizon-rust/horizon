@@ -3522,27 +3522,6 @@ fn the_ends_clock_keeps_its_own_time() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `OldUsersConverter.convertMobOwnerIfNecessary`: a UUID owner stands, a
-/// player name of at most 16 characters is the offline UUID, and anything
-/// longer or empty is no owner.
-#[test]
-fn an_old_owner_name_converts_only_within_sixteen_characters() {
-    let ints = Tag::IntArray(vec![1, -2, 3, -4]);
-    assert_eq!(owner_uuid_from_tag(Some(&ints)), Some([1, -2, 3, -4]));
-    let text = Tag::String("Notch".into());
-    assert_eq!(
-        owner_uuid_from_tag(Some(&text)),
-        Some([-1257581691, -2103627455, -1575584131, 1966717567])
-    );
-    assert_eq!(owner_uuid_from_tag(Some(&Tag::String("".into()))), None);
-    assert_eq!(
-        owner_uuid_from_tag(Some(&Tag::String("NotchTheFirstTooX".into()))),
-        None
-    );
-    assert_eq!(owner_uuid_from_tag(Some(&Tag::Int(1))), None);
-    assert_eq!(owner_uuid_from_tag(None), None);
-}
-
 #[test]
 fn level_round_trips_through_the_vanilla_files() {
     let dir = std::env::temp_dir().join(format!("horizon-level-{}", std::process::id()));

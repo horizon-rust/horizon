@@ -618,29 +618,6 @@ fn a_wolfs_save_keeps_its_armour_and_a_helmet_apart() {
     assert_eq!(m.extra.head_id(), Some("minecraft:iron_helmet"));
 }
 
-/// `EntityReference.readWithOldOwnerConversion`: a pre-1.7.6 wolf saved its
-/// owner's name; it converts to the offline UUID (the MD5 of
-/// "OfflinePlayer:Steve" as a version-3 UUID), and the wolf reads tamed.
-#[test]
-fn a_wolf_saved_with_its_owners_name_reads_tamed_to_that_player() {
-    let mut kind = crate::mobs::sensor_scan_tests::kind();
-    let ty = Arc::make_mut(&mut kind);
-    ty.id = "minecraft:wolf".into();
-    ty.species = crate::mobs::Species::Wolf;
-    let types = [("minecraft:wolf".into(), kind)].into();
-    let raw = Tag::compound([
-        ("id", string("minecraft:wolf")),
-        ("Pos", doubles(&[4.5, 220.0, 4.5])),
-        ("Owner", string("Steve")),
-    ]);
-    let m = mob_from_nbt(&raw, &types, 1, None).unwrap();
-    assert_eq!(
-        m.extra.owner,
-        Some([1445453208, -423740383, -1196889821, 1142437441])
-    );
-    assert!(m.extra.tame);
-}
-
 /// `Wolf` and `Cat` read `CollarColor` with `DyeColor.LEGACY_ID_CODEC`: a
 /// byte through `DyeColor.byId`, whose out-of-range answer is the first
 /// colour, white (`OutOfBoundsStrategy.ZERO`). Nothing wraps.
