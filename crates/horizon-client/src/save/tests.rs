@@ -8,6 +8,23 @@ fn a_bare_file_name_syncs_the_working_directory() {
 }
 
 #[test]
+fn a_dat_file_past_the_cap_is_refused_unread() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("level.dat");
+    std::fs::write(&path, [0u8; 9]).unwrap();
+    assert_eq!(super::read_dat_bytes(&path, 9).unwrap(), vec![0; 9]);
+    assert_eq!(
+        super::read_dat_bytes(&path, 8).unwrap_err(),
+        DatIssue::Unreadable("file too large".into())
+    );
+    assert_eq!(
+        super::read_dat_bytes(&dir.path().join("missing.dat"), 8).unwrap_err(),
+        DatIssue::Missing
+    );
+}
+
+#[test]
 fn transient_mod_tickets_hold_chunks_without_reopening_them_on_restart() {
     use super::*;
     let root = tempfile::tempdir().unwrap();
@@ -1053,7 +1070,7 @@ fn unopened_pending_containers_save_their_loot_table() {
     };
     chunk.block_entities[0].1.slots_mut().fill(None);
     chunk.saved = Some(Arc::new(ChunkExtras {
-        pending_loot: [((1, 64, 2), pending)].into(),
+        pending_loot: [((1, 64, 2), pending)].into_iter().collect(),
         ..ChunkExtras::default()
     }));
     let saved_chest = |chunk: &Chunk| -> Tag {
@@ -1899,13 +1916,17 @@ fn older_worlds_are_upgraded_on_opening() {
     };
     for &old in olds {
         super::write_dat(&dir.join("level.dat"), level(old)).unwrap();
+        assert!(super::needs_world_upgrade(&dir));
         super::upgrade_older_world(&dir).unwrap();
         assert_eq!(version(&dir), Some(i64::from(super::DATA_VERSION)));
+        assert!(!super::needs_world_upgrade(&dir));
     }
     // 1.21.1: upgraded to the current version.
     super::write_dat(&dir.join("level.dat"), level(3955)).unwrap();
+    assert!(super::needs_world_upgrade(&dir));
     super::upgrade_older_world(&dir).unwrap();
     assert_eq!(version(&dir), Some(i64::from(super::DATA_VERSION)));
+    assert!(!super::needs_world_upgrade(&dir));
     super::upgrade_older_world(&dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2083,6 +2104,61 @@ fn session_lock_releases_while_a_descriptor_copy_lives() {
     drop(lock);
     assert!(super::SessionLock::acquire(&dir).is_ok());
     drop(copy);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+/// #20841: vanilla's `DirectoryLock` takes Java's `FileChannel.tryLock()`, a POSIX
+/// record lock (`fcntl` `F_SETLK` over the whole file). A world it holds is locked
+/// for Horizon, and a world Horizon holds is locked for it. A POSIX lock is the
+/// process's, and closing any descriptor of the file in the process drops it, so
+/// it is taken again after each of Horizon's probes; Java, another process, keeps it.
+#[cfg(target_os = "linux")]
+#[test]
+fn session_lock_and_javas_file_lock_exclude_each_other() {
+    use rustix::fs::{FlockOperation, fcntl_lock};
+    let dir = std::env::temp_dir().join(format!("horizon-lock-java-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let java = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("session.lock"))
+        .unwrap();
+    let java_lock = || fcntl_lock(&java, FlockOperation::NonBlockingLockExclusive);
+    java_lock().unwrap();
+    assert!(super::SessionLock::acquire(&dir).is_err());
+    java_lock().unwrap();
+    assert!(super::SessionLock::is_locked(&dir));
+    fcntl_lock(&java, FlockOperation::Unlock).unwrap();
+    let horizon = super::SessionLock::acquire(&dir).expect("unlocked world");
+    assert!(java_lock().is_err());
+    drop(horizon);
+    assert!(java_lock().is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+/// A Horizon built before #20841 takes only `flock`, which Linux keeps apart from
+/// the OFD lock: an older and a newer build still exclude each other, in either order.
+#[cfg(target_os = "linux")]
+#[test]
+fn session_lock_and_an_older_horizons_flock_exclude_each_other() {
+    let dir = std::env::temp_dir().join(format!("horizon-lock-flock-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let older = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("session.lock"))
+        .unwrap();
+    older.try_lock().unwrap();
+    assert!(super::SessionLock::acquire(&dir).is_err());
+    assert!(super::SessionLock::is_locked(&dir));
+    older.unlock().unwrap();
+    let newer = super::SessionLock::acquire(&dir).expect("unlocked world");
+    assert!(matches!(
+        older.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(newer);
+    assert!(older.try_lock().is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]
@@ -3976,7 +4052,7 @@ fn level_save_rule_files_round_trip_without_byte_changes() {
         if absent_mod {
             let mut data = super::read_saved_data(&dir, "game_rules").unwrap();
             super::put(&mut data, "absent:rule", super::Tag::Long(42));
-            super::write_saved_data(&dir, "game_rules", data).unwrap();
+            super::write_saved_data(&dir, "game_rules", data);
         }
         let mut before_level = super::read_dat(&dir.join("level.dat")).unwrap();
         let path = super::saved_data_path(&dir, "game_rules");
@@ -4070,8 +4146,7 @@ fn legacy_bare_saved_rules_load_under_canonical_keys() {
             ("keep_inventory", super::Tag::Byte(1)),
             ("random_tick_speed", super::Tag::Int(7)),
         ]),
-    )
-    .unwrap();
+    );
     let level = super::Level::read(&dir).unwrap();
     assert_eq!(level.game_rules.get("minecraft:keep_inventory"), Some(&1));
     assert_eq!(
@@ -4093,8 +4168,7 @@ fn level_save_preserves_absent_mod_rules() {
         &dir,
         "game_rules",
         super::Tag::compound([("absent:rule", super::Tag::Long(42))]),
-    )
-    .unwrap();
+    );
     level.game_rules.insert("minecraft:advance_time".into(), 0);
     level.write(&dir).unwrap();
     assert_eq!(
@@ -4220,7 +4294,7 @@ fn world_stem_compatibility_flags_unstable_and_customized_worlds() {
     let edit = |change: &dyn Fn(&mut Tag)| {
         let mut tag = settings.clone();
         change(&mut tag);
-        write_saved_data(&dir, "world_gen_settings", tag).unwrap();
+        write_saved_data(&dir, "world_gen_settings", tag);
     };
     fn dimension<'a>(tag: &'a mut Tag, key: &str) -> &'a mut Tag {
         tag.get_mut("dimensions").unwrap().get_mut(key).unwrap()
@@ -4469,7 +4543,7 @@ fn forced_chunks_survive_dimension_restarts_and_removals() {
             );
             tickets.push(other.clone());
         }
-        write_saved_data(&path, "chunk_tickets", data).unwrap();
+        write_saved_data(&path, "chunk_tickets", data);
         forced.remove(&(-1, -1));
         save.save_chunk_tickets(&forced, &[]).unwrap();
         drop(save);
@@ -4549,7 +4623,7 @@ fn write_old_record(save: &SaveDir, folder: &str, tag: Tag) {
         Folder::Entities => &save.entity_regions,
         Folder::Poi => &save.poi_regions,
     };
-    super::write_region_records(&save.root, cache, folder, &[((0, 0), &record)]).unwrap();
+    super::write_region_records(&save.root, cache, folder, None, &[((0, 0), &record)]).unwrap();
 }
 
 #[test]
@@ -4692,6 +4766,7 @@ fn old_chunks_are_found_in_the_saved_records_and_old_poi_upgrade() {
         &nether.root,
         &nether.regions,
         "region",
+        None,
         &[((1, 0), &current)],
     )
     .unwrap();

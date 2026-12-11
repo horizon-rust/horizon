@@ -96,9 +96,12 @@ pub fn piglin_can_add<L: PiglinLevel + ?Sized>(l: &L, m: &Mob, stack: &ItemStack
 pub fn piglin_max_stack<L: PiglinLevel + ?Sized>(l: &L, item: &str) -> u32 {
     l.world_items().get(item).map_or(64, |i| i.max_stack)
 }
-/// `PiglinAi.wantsToPickup`: babies ignore their own item tag, but can
-/// pick up currency and other loved items just like adults.
+/// `Piglin.wantsToPickUp` (`canPickUpLoot`) and `PiglinAi.wantsToPickup`: babies ignore
+/// their own item tag, but can pick up currency and other loved items just like adults.
 pub fn piglin_wants<L: PiglinLevel + ?Sized>(l: &L, m: &Mob, stack: &ItemStack) -> bool {
+    if !m.can_pick_up_loot() {
+        return false;
+    }
     let item = &*stack.item;
     if m.is_baby() && l.item_in_tag("minecraft:ignored_by_piglin_babies", item)
         || l.item_in_tag("minecraft:piglin_repellents", item)
@@ -278,9 +281,12 @@ pub fn piglin_pickups<L: PiglinLevel + ?Sized>(l: &mut L) {
             .filter(|&(j, _)| l.piglin_wants(m, &dropped[j].stack))
             .filter(|&(j, _)| {
                 // ItemEntity's eye height is 0.2125.
+                // Pass the piglin's feet Y so `CollisionContext.of(piglin)` treats
+                // scaffolding occupied by the piglin as open rather than its stable top slab.
+                // Position-only context is sufficient because piglins never hold scaffolding.
                 let e = &dropped[j];
                 let at = Vec3::new(e.position.x, e.position.y + 0.2125, e.position.z);
-                w.line_of_sight(eye, at)
+                w.line_of_sight_for(Some(pos.y), eye, at)
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));
         let loved = nearest.is_some_and(|(j, _)| l.piglin_loved(&dropped[j].stack.item));
