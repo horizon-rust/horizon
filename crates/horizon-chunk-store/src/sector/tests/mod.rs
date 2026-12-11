@@ -795,6 +795,24 @@ fn maintenance_durably_truncates_a_tail_without_moving_records() {
     assert_eq!(reopened.read(key).unwrap().as_deref(), Some(&b"first"[..]));
 }
 
+#[test]
+fn maintenance_defers_an_oversized_move_to_full_maintenance() {
+    let vfs = Arc::new(SimVfs::new());
+    let store = SectorStore::open(vfs, Path::new("/w"), SectorOptions::default()).unwrap();
+    let hole = Key::chunk(0, 0);
+    let live = Key::chunk(1, 0);
+    let bytes = vec![7; 4096];
+    store
+        .write(&[(hole, Some(&bytes)), (live, Some(&bytes))])
+        .unwrap();
+    store.sync().unwrap();
+    store.write(&[(hole, None)]).unwrap();
+    store.sync().unwrap();
+    assert_eq!(store.maintain(4095).unwrap(), 0);
+    assert_eq!(store.maintain_all().unwrap(), 4096);
+    assert_eq!(store.read(live).unwrap(), Some(bytes));
+}
+
 /// The same store code on the real filesystem, single-threaded and small: write, sync,
 /// close, reopen, maintain, read back.
 #[test]
@@ -1722,6 +1740,35 @@ mod open_limit {
             }),
             handles,
         )
+    }
+
+    #[test]
+    fn concurrent_cold_reads_trim_clean_handles_after_use() {
+        let vfs = Arc::new(SimVfs::new());
+        let root = Path::new("/w");
+        let keys = [Key::chunk(0, 0), Key::chunk(32, 0)];
+        let store = SectorStore::open(vfs.clone(), root, capped(1)).unwrap();
+        store
+            .write(&keys.map(|key| (key, Some(&b"value"[..]))))
+            .unwrap();
+        store.close().unwrap();
+        drop(store);
+        let store = SectorStore::open(vfs, root, capped(1)).unwrap();
+        let opened = std::sync::Barrier::new(keys.len());
+        std::thread::scope(|scope| {
+            for key in keys {
+                let (store, opened) = (&store, &opened);
+                scope.spawn(move || {
+                    let value = store
+                        .read_with_cold_lookup(key, || {
+                            opened.wait();
+                        })
+                        .unwrap();
+                    assert_eq!(value.as_deref(), Some(&b"value"[..]));
+                });
+            }
+        });
+        assert_eq!(store.open_regions(), 1);
     }
 
     const CAP: usize = 4;
