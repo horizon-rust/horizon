@@ -421,6 +421,7 @@ pub struct Hub {
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
+    pub(super) provenance: Option<Box<super::provenance::ProvenanceHost>>,
     /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
     /// nothing else asks it; chat is the chat-guard mod's.
     pub chat_filter: Option<Box<dyn horizon_server_files::chat_guard::ChatGuard>>,
@@ -857,6 +858,7 @@ impl Hub {
             movement_checks: (true, true),
             entity_colliders: Vec::new(),
             anticheat: None,
+            provenance: None,
             chat_filter: None,
             far: None,
             singleplayer_owner: None,
@@ -1010,8 +1012,8 @@ impl Hub {
             if let C::RemoveEntities(p) = packet {
                 self.send_ordered_removal(g, &p.ids);
             } else {
-                g.sender
-                    .send(body.get_or_insert_with(|| packet.encode()).clone());
+                let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+                g.sender.send_many([body.clone()]);
             }
         }
     }
@@ -1162,8 +1164,8 @@ impl Hub {
     pub fn broadcast_level(&self, packet: &C) {
         let mut body = None;
         for g in self.guests.simulation_iter().filter(|g| self.watches(g)) {
-            g.sender
-                .send(body.get_or_insert_with(|| packet.encode()).clone());
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+            g.sender.send_many([body.clone()]);
         }
     }
     /// [`Self::broadcast_level`] of a weather change, except to the players a mod gave a weather
@@ -1175,8 +1177,8 @@ impl Hub {
             .simulation_iter()
             .filter(|g| self.watches(g) && g.weather_override.is_none())
         {
-            g.sender
-                .send(body.get_or_insert_with(|| packet.encode()).clone());
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+            g.sender.send_many([body.clone()]);
         }
     }
     /// [`Self::broadcast_level`] of a clock change (`packet`, a jump or a new `rate` of the level's
@@ -1186,9 +1188,10 @@ impl Hub {
         let mut body = None;
         for g in self.guests.simulation_iter().filter(|g| self.watches(g)) {
             match g.time_override {
-                None => g
-                    .sender
-                    .send(body.get_or_insert_with(|| packet.encode()).clone()),
+                None => {
+                    let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+                    g.sender.send_many([body.clone()]);
+                }
                 Some((_, true)) => g
                     .sender
                     .send(self.time_packet_for(world, rate, g.time_override).encode()),
@@ -1243,9 +1246,10 @@ impl Hub {
     /// `DedicatedServer.sendLowDiskSpaceWarning`: the players with
     /// `PermissionLevel.ADMINS` (3) or more get `ClientboundLowDiskSpaceWarningPacket`.
     pub fn send_low_disk_space_warning(&self) {
-        let body = C::LowDiskSpaceWarning(horizon_protocol::packets::Empty).encode();
+        let body =
+            super::Body::shared(C::LowDiskSpaceWarning(horizon_protocol::packets::Empty).encode());
         for g in self.guests.iter().filter(|g| g.placed && g.permission >= 3) {
-            g.sender.send(body.clone());
+            g.sender.send_many([body.clone()]);
         }
     }
     pub fn broadcast_except(&self, conn: u32, packet: &C) {
@@ -1255,8 +1259,8 @@ impl Hub {
             .simulation_iter()
             .filter(|g| g.placed && g.conn != conn && g.participates_online())
         {
-            g.sender
-                .send(body.get_or_insert_with(|| packet.encode()).clone());
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+            g.sender.send_many([body.clone()]);
         }
     }
     /// PlayerList.broadcastSystemMessage.
@@ -1275,17 +1279,19 @@ impl Hub {
     /// `ServerPlayer.sendSystemMessage(Component, false)` to the placed guests `to` picks: not to one whose
     /// chat is hidden (`acceptsSystemMessages`: HIDDEN, 2, takes only an overlay).
     fn send_system(&self, content: Tag, to: impl Fn(&Guest) -> bool) {
-        let body = C::SystemChat(play::SystemChat {
-            content,
-            overlay: false,
-        })
-        .encode();
+        let body = super::Body::shared(
+            C::SystemChat(play::SystemChat {
+                content,
+                overlay: false,
+            })
+            .encode(),
+        );
         for g in self
             .guests
             .iter()
             .filter(|g| g.placed && g.info.chat_visibility != 2 && to(g))
         {
-            g.sender.send(body.clone());
+            g.sender.send_many([body.clone()]);
         }
     }
     /// `ServerPlayer.sendOverlayMessage` to every guest (the action bar).
@@ -1712,6 +1718,9 @@ impl Hub {
         guest.position = ctx.spawn;
         guest.previous_position = ctx.spawn;
         guest.dimension = self.config.dimension.clone();
+        if let Some(ac) = self.anticheat.as_deref_mut() {
+            ac.admitted(&mut guest, self.ticks);
+        }
         self.guests.push(guest);
         conn
     }
@@ -2259,6 +2268,7 @@ impl Hub {
     /// Whether vanilla's command tree has a command of this name.
     pub fn vanilla_command(&self, name: &str) -> bool {
         self.sync.commands.as_ref().is_some_and(|t| t.has(name))
+            || (name == "antidupe" && self.provenance_on())
     }
 
     /// The key [`Hub::set_mod_commands`] last had: the game compares it
@@ -2292,11 +2302,19 @@ impl Hub {
         match &self.sync.commands {
             Some(tree) => {
                 let dedicated = !self.config.integrated;
+                let mut extra = super::commands::with_session_tools(&self.mod_commands.0);
+                if let Some(sink) = self.provenance() {
+                    super::commands::with_provenance_tools(
+                        &mut extra,
+                        sink.alert_level().max(1),
+                        self.quarantine_enabled(),
+                    );
+                }
                 tree.packet_with_features(
                     permission,
                     dedicated,
                     &self.sync.builtin,
-                    &super::commands::with_session_tools(&self.mod_commands.0),
+                    &extra,
                     &self.sync.features,
                     &self.rule_registry,
                 )
@@ -2929,6 +2947,19 @@ impl Hub {
         }
         if std::env::var_os("HORIZON_NET_DEBUG").is_some() {
             log::info!("[lan] {} left: {reason}", g.name);
+        }
+        if let Some(ac) = self.anticheat.as_deref_mut() {
+            // The same player already in again (a second login took over): it goes on with the
+            // lower of the two credits; otherwise the credit waits for a reconnect.
+            if let Some(j) = self.guests.iter().position(|o| o.uuid == g.uuid) {
+                let lag =
+                    super::prediction::LagCredit::of(g.replay.as_deref(), g.record.as_deref());
+                self.guests.update(j, |o| {
+                    super::prediction::LagCredit::at_most(o, lag, self.ticks)
+                });
+            } else {
+                ac.keep_lag_credit(&g, self.ticks);
+            }
         }
         if !g.placed {
             return g;
@@ -5136,10 +5167,16 @@ impl Hub {
                             horizon_core::java_number::double_to_string(d[1]),
                             horizon_core::java_number::double_to_string(d[2])
                         )));
-                        let post_tp_lag = g.loading
-                            || (g.teleport_tick > 0
-                                && self.ticks.saturating_sub(g.teleport_tick) <= 400
-                                && g.pings.lock().is_ok_and(|p| p.len() >= 20));
+                        // A client this far behind the pings hears the server late and sends
+                        // its moves in a heap: vanilla still sends it back, but it is no
+                        // teleport, as long as the replay still has backlog ticks to excuse
+                        // ([`prediction::LAG_PINGS`], [`prediction::LAG_COST`]).
+                        use crate::lan::prediction::{LAG_COST, LAG_PINGS};
+                        let lagging = g.pings.lock().is_ok_and(|p| p.len() as u64 >= LAG_PINGS)
+                            && g.replay
+                                .as_deref()
+                                .is_some_and(|r| r.lag_credit >= LAG_COST);
+                        let post_tp_lag = g.loading || lagging;
                         // A Riptide launch the packets told of goes this far when its ticks
                         // are heard together: vanilla's limit still sends it back, but where it
                         // went the way the launch takes it, it is no jump that no one can make.
@@ -5168,7 +5205,11 @@ impl Hub {
                             .is_some_and(|ac| ac.config.runs(horizon_anticheat::Check::Blatant))
                     })
                     .is_some_and(|detail| {
-                        self.flag(i, horizon_anticheat::Check::Blatant, 15.0, &detail, events)
+                        let handled =
+                            self.flag(i, horizon_anticheat::Check::Blatant, 15.0, &detail, events);
+                        // A refused move weighs the most a gross tick does.
+                        self.blatant_shadow(i, 1, 5.0);
+                        handled
                     });
                 if resend && !handled {
                     self.resend_teleport(i, None);
@@ -5627,6 +5668,19 @@ impl Hub {
         );
     }
 
+    /// The game dropped guest `i`'s replay for a new player: the recorder's window on the old one
+    /// ends there.
+    fn replay_dropped(&mut self, i: usize) {
+        let conn = self.guests[i].conn;
+        if let Some(r) = self
+            .anticheat
+            .as_deref_mut()
+            .and_then(|ac| ac.recorder.as_deref_mut())
+        {
+            r.replay_dropped(conn);
+        }
+    }
+
     /// PlayerList.respawn: back to `at` with a fresh start. The vanilla client waits on its
     /// level loading screen from the Respawn packet until the level info's "level chunks load
     /// start" event and the chunk under the player, so the packets follow vanilla's order.
@@ -5649,6 +5703,9 @@ impl Hub {
     ) {
         let info = self.spawn_info(i, 0, ctx.sea_level);
         self.close_container_for(i);
+        if self.guests[i].replay.is_some() {
+            self.replay_dropped(i);
+        }
         let id = self.guests.update(i, |g| {
             // The old player leaves its level with its chunks (ChunkMap.removeEntity).
             super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
@@ -5679,8 +5736,8 @@ impl Hub {
             // charge, its launch and the use the hub heard were the dead one's.
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
             // Nor does it spin: the replay starts anew at the teleport that places it, without
-            // the old player's launch or the old ticks still unplayed.
-            g.replay = None;
+            // the old player's launch or the old ticks still unplayed. Its backlog credit goes on.
+            super::prediction::LagCredit::park(g, self.ticks);
             // ServerLevel.removePlayerImmediately: the dead player's
             // Entity.setRemoved (KILLED) stops its riding; the new player rides
             // nothing.
@@ -5856,6 +5913,9 @@ impl Hub {
         let info = self.spawn_info(i, portal_cooldown, ctx.sea_level);
         self.close_container_for(i);
         self.before_travel(i);
+        if self.guests[i].replay.is_some() {
+            self.replay_dropped(i);
+        }
         let left = self.guests[i].dimension.clone();
         self.guests.update(i, |g| {
             // Out of the old level with its chunks (ChunkMap.removeEntity).
@@ -5880,8 +5940,8 @@ impl Hub {
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
             // Nor does it spin: the replay starts anew at the teleport that places it, without
             // the old player's launch or the old ticks still unplayed (the recorder's keyframe in
-            // the new level has none).
-            g.replay = None;
+            // the new level has none). Its backlog credit goes on.
+            super::prediction::LagCredit::park(g, self.ticks);
             g.yaw = yaw;
             if let Some(pitch) = pitch {
                 g.pitch = pitch;
