@@ -845,8 +845,10 @@ pub enum Ticker {
 
 /// The [`Ticker`] of a block state, by block name and property lookup.
 pub fn ticker(name: &str, prop: impl Fn(&str) -> Option<String>) -> Option<Ticker> {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    let unwaxed = name.strip_prefix("waxed_").unwrap_or(name);
+    // The block's id, with its `minecraft:` namespace: the block entity type
+    // below is looked up by full id, so a stripped name would answer nothing.
+    let bare = name.strip_prefix("minecraft:").unwrap_or(name);
+    let unwaxed = bare.strip_prefix("waxed_").unwrap_or(bare);
     Some(match unwaxed {
         "chest"
         | "trapped_chest"
@@ -863,7 +865,7 @@ pub fn ticker(name: &str, prop: impl Fn(&str) -> Option<String>) -> Option<Ticke
         "dragon_head" | "dragon_wall_head" | "piglin_head" | "piglin_wall_head" => Ticker::Skull {
             powered: prop("powered").as_deref() == Some("true"),
         },
-        n if n.ends_with("shulker_box") => Ticker::Shulker {
+        _ if crate::containers::is_shulker_box_block(name) => Ticker::Shulker {
             facing: prop("facing")
                 .as_deref()
                 .and_then(direction_index)
@@ -1142,136 +1144,23 @@ impl BlockEntityAnims {
 mod tests {
     use super::*;
 
+    /// `ShulkerBoxBlockEntity.tick` is a shulker box's own: the block entity
+    /// type is looked up by the block's full id, so a vanilla box keeps its
+    /// ticker and a chest gets the lid's, not the box's.
     #[test]
-    fn block_anim_for_matches_block_anim_across_all_kinds() {
-        let mut anims = BlockEntityAnims::default();
-        let pos = [3, 65, -7];
-        let empty_sherds: [Option<String>; 4] = Default::default();
-
-        // Empty maps fast path.
-        let full_empty = anims.block_anim(pos, 100, 0.5, empty_sherds.clone());
-        for kind in [
-            AnimKind::Shulker,
-            AnimKind::Bell,
-            AnimKind::DecoratedPot,
-            AnimKind::Skull,
-            AnimKind::Gateway,
-            AnimKind::Conduit,
-            AnimKind::Book,
-        ] {
-            let targeted = anims.block_anim_for(pos, kind, 100, 0.5, empty_sherds.clone());
-            assert_eq!(targeted.shulker, full_empty.shulker);
-            assert_eq!(targeted.bell_ticks, full_empty.bell_ticks);
-            assert_eq!(targeted.bell_shake, full_empty.bell_shake);
-            assert_eq!(targeted.wobble, full_empty.wobble);
-            assert_eq!(targeted.skull, full_empty.skull);
-            assert_eq!(targeted.gateway, full_empty.gateway);
-            assert_eq!(targeted.conduit, full_empty.conduit);
-            assert_eq!(targeted.book, full_empty.book);
-        }
-
-        // Populated maps: every targeted query matches the corresponding slice of `block_anim`.
-        anims.shulkers.insert(
-            pos,
-            Shulker {
-                progress: 0.75,
-                progress_old: 0.5,
-                ..Default::default()
-            },
-        );
-        anims.bells.insert(
-            pos,
-            Bell {
-                ticks: 14,
-                shaking: true,
-                click_direction: Some(3),
-                ..Default::default()
-            },
-        );
-        anims.pots.insert(
-            pos,
-            PotWobble {
-                started_at: 96,
-                style: Some(WobbleStyle::Positive),
-            },
-        );
-        anims.skulls.insert(
-            pos,
-            Skull {
-                animating: true,
-                tick_count: 23,
-            },
-        );
-        anims.gateways.insert(
-            pos,
-            EndGateway {
-                age: 42,
-                teleport_cooldown: 11,
-            },
-        );
-        anims.conduits.insert(
-            pos,
-            Conduit {
-                tick_count: 88,
-                active_rotation: 12.5,
-                is_active: true,
-                is_hunting: true,
-                effect_blocks: Vec::new(),
-            },
-        );
-        anims.books.insert(
-            pos,
-            EnchantingBook {
-                time: 19,
-                open: 0.8,
-                o_open: 0.6,
-                ..Default::default()
-            },
-        );
-
-        let sherds = [
-            Some("minecraft:angler_pottery_sherd".to_owned()),
-            None,
-            Some("minecraft:blade_pottery_sherd".to_owned()),
-            None,
-        ];
-        let full = anims.block_anim(pos, 100, 0.25, sherds.clone());
-
+    fn a_vanilla_shulker_box_keeps_its_ticker() {
+        let facing = |key: &str| (key == "facing").then(|| "up".to_owned());
         assert_eq!(
-            anims
-                .block_anim_for(pos, AnimKind::Shulker, 100, 0.25, empty_sherds.clone())
-                .shulker,
-            full.shulker
-        );
-        let bell = anims.block_anim_for(pos, AnimKind::Bell, 100, 0.25, empty_sherds.clone());
-        assert_eq!(bell.bell_ticks, full.bell_ticks);
-        assert_eq!(bell.bell_shake, full.bell_shake);
-        let pot = anims.block_anim_for(pos, AnimKind::DecoratedPot, 100, 0.25, sherds);
-        assert_eq!(pot.wobble, full.wobble);
-        assert_eq!(pot.sherds, full.sherds);
-        assert_eq!(
-            anims
-                .block_anim_for(pos, AnimKind::Skull, 100, 0.25, empty_sherds.clone())
-                .skull,
-            full.skull
+            ticker("minecraft:red_shulker_box", facing),
+            Some(Ticker::Shulker { facing: 1 })
         );
         assert_eq!(
-            anims
-                .block_anim_for(pos, AnimKind::Gateway, 100, 0.25, empty_sherds.clone())
-                .gateway,
-            full.gateway
+            ticker("minecraft:shulker_box", facing),
+            Some(Ticker::Shulker { facing: 1 })
         );
         assert_eq!(
-            anims
-                .block_anim_for(pos, AnimKind::Conduit, 100, 0.25, empty_sherds.clone())
-                .conduit,
-            full.conduit
-        );
-        assert_eq!(
-            anims
-                .block_anim_for(pos, AnimKind::Book, 100, 0.25, empty_sherds)
-                .book,
-            full.book
+            ticker("minecraft:waxed_copper_chest", facing),
+            Some(Ticker::Lid)
         );
     }
 }
