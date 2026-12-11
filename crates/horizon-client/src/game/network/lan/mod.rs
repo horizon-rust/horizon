@@ -1461,7 +1461,7 @@ impl Game<'_> {
             .guests
             .iter()
             .filter(|g| g.placed && g.participates_in_player_simulation())
-            .map(|g| (g.conn, super::Dim::from_id(&g.dimension)))
+            .map(|g| (g.conn, super::Dim::from_name(g.dimension)))
             .collect();
         for (conn, dim) in open {
             let placed = |game: &Self| {
@@ -1875,7 +1875,7 @@ impl Game<'_> {
         let (riding, dim, others) = self.lan.as_ref().and_then(|h| {
             let g = h.hub.online_players().find(|g| g.uuid == uuid)?;
             let others = self.ridden_by_others(&h.hub.guests, &g.dimension, Some(uuid), true);
-            Some((g.vehicle, g.dimension.clone(), others))
+            Some((g.vehicle, g.dimension, others))
         })?;
         // The vehicle the owner rides (`ServerPlayer.saveParentVehicle`).
         let vehicle = self
@@ -2519,7 +2519,7 @@ impl Game<'_> {
                     // (`ServerPlayer.disconnect` -> `doCloseContainer`).
                     if guest.placed {
                         let back = self.dim;
-                        let theirs = super::Dim::from_id(&guest.dimension);
+                        let theirs = super::Dim::from_name(guest.dimension);
                         if self.enter_level(theirs).is_ok() {
                             let conn = guest.conn;
                             let (uuid, name) = (guest.uuid, guest.name.clone());
@@ -3256,7 +3256,7 @@ impl Game<'_> {
             }
             // `PlayerList.placeNewPlayer`: a saved level the world no longer has is the Overworld.
             if !levels.has(&g.dimension) {
-                g.dimension = "minecraft:overworld".to_owned();
+                g.dimension = "minecraft:overworld".into();
             }
             // PlayerEvent.LoadFromFile: the player's data is read and applied,
             // the player not yet placed.
@@ -3308,7 +3308,7 @@ impl Game<'_> {
                     g.head_yaw = g.yaw;
                     g.health = 20.0;
                     g.food = 20;
-                    g.dimension = super::Dim::Overworld.id().to_owned();
+                    g.dimension = super::Dim::Overworld.id().into();
                 })
                 .is_none()
             {
@@ -3322,10 +3322,10 @@ impl Game<'_> {
         };
         let back = self.dim;
         let Some((level, mut elsewhere)) = host.hub.update_guest(conn, |g| {
-            let level = super::Dim::from_id(&g.dimension);
+            let level = super::Dim::from_name(g.dimension);
             let elsewhere = level != back;
             if !elsewhere {
-                g.dimension = in_place;
+                g.dimension = in_place.into();
             }
             (level, elsewhere)
         }) else {
@@ -3341,7 +3341,7 @@ impl Game<'_> {
             let overworld = super::Dim::Overworld;
             let moved = self.lan.as_mut().and_then(|host| {
                 host.hub
-                    .update_guest(conn, |g| g.dimension = overworld.id().to_owned())
+                    .update_guest(conn, |g| g.dimension = overworld.id().into())
             });
             elsewhere = back != overworld;
             if moved.is_none() || (elsewhere && self.enter_level(overworld).is_err()) {
@@ -3405,7 +3405,7 @@ impl Game<'_> {
                 (
                     g.uuid,
                     g.name.clone(),
-                    super::Dim::from_id(&g.dimension),
+                    super::Dim::from_name(g.dimension),
                     g.position,
                     g.yaw,
                     g.pitch,
@@ -3436,7 +3436,7 @@ impl Game<'_> {
                 g.previous_position = position;
                 (g.yaw, g.pitch) = (yaw, pitch);
                 g.head_yaw = yaw;
-                g.dimension = to.id().to_owned();
+                g.dimension = to.id().into();
             });
         }
     }
@@ -5502,7 +5502,7 @@ mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), stale);
 
             let mut returning = new_guest(14, 12);
-            returning.dimension = game.dim.id().to_owned();
+            returning.dimension = game.dim.id().into();
             game.lan.as_mut().unwrap().hub.guests.push(returning);
             assert!(game.server_player_inventory(12, kind).unwrap().online);
             leave(game, 14);

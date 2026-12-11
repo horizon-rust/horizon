@@ -24,7 +24,7 @@ impl Game<'_> {
             .filter_map(|g| {
                 let seat = g.sender.far_seat()?;
                 let protected = hub.terrain_protected(g.conn, &g.dimension);
-                Some((seat, g.position, Dim::from_id(&g.dimension), protected))
+                Some((seat, g.position, Dim::from_name(g.dimension), protected))
             })
             .collect();
         for (seat, position, dim, protected) in players {
