@@ -7,8 +7,8 @@ const RESERVATION: &str = "backup";
 impl Format {
     fn journal(self) -> &'static str {
         match self {
-            Self::Native => ".chunk-convert-to-native",
-            Self::Anvil => ".chunk-convert-to-anvil",
+            Self::Native => horizon_world::world_storage::DIMENSION_CONVERT_JOURNALS[0],
+            Self::Anvil => horizon_world::world_storage::DIMENSION_CONVERT_JOURNALS[1],
         }
     }
 

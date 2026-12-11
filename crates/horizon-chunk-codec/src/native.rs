@@ -283,6 +283,15 @@ impl ChunkCodec {
             return Err(invalid("native rest NBT is not a full chunk"));
         }
         if strict {
+            if rest
+                .tag
+                .get("entities")
+                .is_some_and(|entities| !matches!(entities, Tag::List(list) if list.is_empty()))
+            {
+                return Err(invalid(
+                    "legacy inline entities must be moved by the world upgrader before conversion",
+                ));
+            }
             save::decode_rest_strict(&rest, &mut chunk, context)
                 .map_err(|error| invalid(error.to_string()))?;
         } else {

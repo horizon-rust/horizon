@@ -2975,6 +2975,10 @@ impl RecordUpgrader {
         })
     }
 
+    pub fn has_generator_context(&self) -> bool {
+        self.0.generator.is_some()
+    }
+
     /// `folder` is one of `region`, `entities` or `poi`.
     pub fn upgrade(&self, folder: &str, record: &mut NamedTag) -> Result<()> {
         upgrade_record(Folder::of(folder), record, || Some(&self.0))
@@ -3275,7 +3279,10 @@ impl SaveDir {
             None if is_native_world(world) || root.join(NATIVE_STORE).exists() => {
                 return Err("This Horizon executable has no native chunk backend".into());
             }
-            None => None,
+            None => {
+                horizon_world::world_storage::require_no_dimension_conversion(&root)?;
+                None
+            }
         };
         if backend.is_some() && root.join(NATIVE_STORE).is_dir() && is_native_world(world) {
             finish_native_creation(world)?;
