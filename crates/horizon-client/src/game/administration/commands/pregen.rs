@@ -256,16 +256,25 @@ impl Game<'_> {
         // A viewed area's chunks (arismoko/horizon#3716) as the forced ones.
         let players = !paused && self.spawn_wait.is_empty();
         let viewed = self.viewed_level(self.dim).is_some();
+        let mut update_cost = Duration::ZERO;
         while self.pregen_runs_here()
             || ((players || viewed || !self.streaming.forced.is_empty()) && self.streaming.busy())
         {
             let now = Instant::now();
-            if now >= until {
+            let slack = until.saturating_duration_since(now);
+            if slack <= update_cost {
                 break;
             }
             self.streaming
-                .wait((until - now).min(Duration::from_millis(5)));
+                .wait((slack - update_cost).min(Duration::from_millis(5)));
+            // A worker can wake us at the deadline. Leave its result in
+            // the normal completion batch for the next tick in that case.
+            let start = Instant::now();
+            if until.saturating_duration_since(start) <= update_cost {
+                break;
+            }
             self.update_world();
+            update_cost = start.elapsed();
         }
     }
 

@@ -903,6 +903,8 @@ pub struct Streaming {
     /// update periods' worth in flight as passed since (`in_flight_scale`).
     /// `None` before the first update and while paused.
     scheduled_at: Option<std::time::Instant>,
+    /// Share of the speculative generation slots to leave for work already in flight.
+    generation_pace: GenerationPace,
     order: u64,
     /// Ticks since the columns and protos that fell out of range were swept.
     scan_age: u8,
@@ -1595,6 +1597,7 @@ impl Streaming {
             jobs,
             workers,
             scheduled_at: None,
+            generation_pace: GenerationPace::default(),
             order: 0,
             scan_age: 0,
             scan_area: ((i32::MIN, i32::MIN), i32::MIN),
@@ -2884,6 +2887,16 @@ impl Streaming {
         self.mesh_columns_scratch = columns;
         (uploads, removed)
     }
+    /// Set once per dedicated tick, also covering updates in its slack.
+    pub fn pace_generation(
+        &mut self,
+        tick: std::time::Duration,
+        average: std::time::Duration,
+        left: std::time::Duration,
+    ) {
+        self.generation_pace = GenerationPace::new(tick, average, left);
+    }
+
     /// Generation, closest first, up to `capacity` jobs in flight.
     fn schedule_generation(&mut self, world: &World, capacity: usize) {
         let input = GenerationInputs {
@@ -2904,7 +2917,10 @@ impl Streaming {
             decorates: self.decorates,
             remote: self.remote,
         };
-        if let Some(wanted) = self.generation_scan.candidates(input, capacity) {
+        if let Some(mut wanted) = self.generation_scan.candidates(input, capacity) {
+            let downstream = self.decorating + self.finishing.len() + self.lighting.len();
+            self.generation_pace
+                .limit(&mut wanted, capacity, self.generating.len(), downstream);
             for (_, x, z) in wanted {
                 self.generating.insert((x, z));
                 self.submit(Some((x, z)), 0, Job::Generate(x, z));
@@ -4266,6 +4282,52 @@ fn in_flight_scale(gap: std::time::Duration, period: std::time::Duration) -> usi
     let period = period.as_nanos().max(1);
     let periods = (gap.as_nanos() + period / 2) / period;
     periods.clamp(1, MAX_IN_FLIGHT_SCALE as u128) as usize
+}
+
+/// Back off only new work. Completion, decoration order, lighting and the
+/// distance order of the next batch all stay with the existing scheduler.
+#[derive(Default)]
+struct GenerationPace(f64);
+
+impl GenerationPace {
+    fn new(
+        tick: std::time::Duration,
+        average: std::time::Duration,
+        left: std::time::Duration,
+    ) -> Self {
+        // The clock smooths the last 100 ticks. Use the last tenth of the
+        // budget as a ramp, so a late start alone cannot throttle a healthy
+        // server. With time to spare, reserve at most half as many slots.
+        let load = average.as_secs_f64() / tick.as_secs_f64();
+        let pressure = ((load - 0.9) * 10.0).clamp(0.0, 1.0);
+        Self(if left < average {
+            pressure
+        } else {
+            pressure * 0.5
+        })
+    }
+
+    fn limit(
+        &self,
+        wanted: &mut Vec<(i64, i32, i32)>,
+        capacity: usize,
+        generating: usize,
+        downstream: usize,
+    ) {
+        if self.0 == 0.0 {
+            return;
+        }
+        // At most one of the three slots per worker and period goes
+        // towards outstanding downstream work. Always admit the 5x5
+        // needed to decorate a player's or forced ticket's central 3x3
+        // within the original cap. Unsubmitted entries stay in the scan.
+        let reserve = (self.0 * downstream.min(capacity / 3) as f64).round() as usize;
+        let room = (capacity - reserve).saturating_sub(generating);
+        if room < wanted.len() {
+            let near = wanted.partition_point(|&(distance, _, _)| distance <= 8);
+            wanted.truncate(room.max(near));
+        }
+    }
 }
 
 /// Splits edits at `positions` into the columns to light again whole and the
@@ -6148,6 +6210,26 @@ mod tests {
             f.world = World::new(horizon_world::registry::BlockStateId(0), 1);
             assert!(f.assert_same(&mut gate, 6));
         }
+    }
+
+    #[test]
+    fn pressured_generation_keeps_nearby_work_and_resumes_the_same_plan() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let mut f = GenerationFixture::new(10, true);
+        let mut scan = GenerationScan::default();
+        let all = baseline_candidates(f.input(), usize::MAX);
+        let mut batch = scan.candidates(f.input(), 30).unwrap();
+        let busy = GenerationPace::new(ms(25), ms(26), ms(12));
+        busy.limit(&mut batch, 30, 0, 20);
+        assert_eq!(batch, all[..25]); // every column of the central 5x5
+        f.generating.extend(batch.iter().map(|&(_, x, z)| (x, z)));
+        let mut next = scan.candidates(f.input(), 30).unwrap();
+        busy.limit(&mut next, 30, 25, 20);
+        assert!(next.is_empty());
+        let mut next = scan.candidates(f.input(), 30).unwrap();
+        GenerationPace::new(ms(50), ms(26), ms(12)).limit(&mut next, 30, 25, 20);
+        assert_eq!(next, all[25..30]);
     }
 
     #[test]

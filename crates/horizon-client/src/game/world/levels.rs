@@ -1370,6 +1370,20 @@ impl Game<'_> {
             horizon_client::spans::time("dedicated_streaming", || {
                 self.update_dedicated_streaming();
             });
+            if self.is_dedicated_server() {
+                let tick = self.clock.tick_duration();
+                let average =
+                    if running == Some(true) && !self.clock.sprinting() && !self.pregen_runs_here()
+                    {
+                        Duration::from_nanos(self.clock.average_nanos())
+                    } else {
+                        Duration::ZERO
+                    };
+                let left = self
+                    .server_tick_deadline
+                    .map_or(tick, |end| end.saturating_duration_since(Instant::now()));
+                self.streaming.pace_generation(tick, average, left);
+            }
             horizon_client::spans::time("update_world", || self.update_world());
             if dim == Dim::Overworld
                 && self.world_spawn_pending
