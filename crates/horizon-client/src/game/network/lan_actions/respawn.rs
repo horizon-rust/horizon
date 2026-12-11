@@ -424,8 +424,8 @@ impl Game<'_> {
             // ServerPlayer.die: with showDeathMessages, the message goes to
             // the dying player's death screen and to everyone the team lets
             // see it; without it, the death screen gets an empty one.
-            // The dying player's own kill packet, when the message is too
-            // long to deliver: `ServerPlayer.die`'s exceptionallySend
+            // The dying player's own kill packet, when it cannot be
+            // encoded for the wire: `ServerPlayer.die`'s exceptionallySend
             // fallback (death.attack.even_more_magic over a
             // death.attack.message_too_long hover), built at the send. The
             // broadcast keeps the full message, as vanilla's does.
@@ -890,23 +890,32 @@ impl Game<'_> {
 
 /// The message in a dying player's own `ClientboundPlayerCombatKillPacket`:
 /// `ServerPlayer.die`'s `PacketSendListener.exceptionallySend` fallback
-/// (ServerPlayer.java:901-911). Vanilla builds it only when the send fails;
-/// Horizon's in-process send reports no failure for a component, so the
-/// length vanilla itself strips to is the test here: a death message whose
-/// plain text runs past 256 (UTF-16 units, as `Component.getString(256)`
-/// counts) goes to the dying player as `death.attack.even_more_magic`
-/// under the display name, hovered by `death.attack.message_too_long`
-/// holding the truncated message in yellow. Every other recipient still
-/// gets the full message, as vanilla's broadcast does.
+/// (ServerPlayer.java:901-911). Vanilla builds the substitute only when
+/// the send fails (`PacketSendListener.java:22-36`): the dying player then
+/// gets `death.attack.even_more_magic` under the display name, hovered by
+/// `death.attack.message_too_long` holding the message stripped to 256
+/// (UTF-16 units, as `Component.getString(256)` counts) in yellow, while
+/// every other recipient still gets the full message, as vanilla's
+/// broadcast does.
+///
+/// Horizon's send surface is `Guest::send`'s `try_encode`, which drops a
+/// refused packet — but for a component it never refuses: the NBT codec
+/// has no `validate`, and `Writer::nbt` silently degrades an unencodable
+/// tag to `End`. So the failure is detected the way vanilla's write
+/// fails: components travel as network NBT (`ByteBufCodecs`' tag codec),
+/// and `check_network_nbt` attempts that exact write (within the network
+/// quota, strings within modified-UTF-8 limits) and reads it back. Only
+/// when that fails does the substitute stand in.
 fn death_kill_message(
     text: &horizon_client::text::Text,
     display_name: &horizon_client::text::Text,
 ) -> horizon_client::text::Text {
     use horizon_client::text::{Style, Text, YELLOW};
-    let plain = text.plain();
-    if plain.encode_utf16().count() <= 256 {
+    let tag = horizon_client::lan::data::component_nbt(&text.component());
+    if horizon_protocol::buf::check_network_nbt(&tag).is_ok() {
         return text.clone();
     }
+    let plain = text.plain();
     let truncated = crate::game::remote_chat::truncate_utf16(&plain, 256);
     let explanation = Text::translate(
         "death.attack.message_too_long",

@@ -1,4 +1,5 @@
 # A player dying on fire or frozen: prepared resources.
 # PACKAGE TEST TARGET daily REASON, sorted.
 horizon-client game::lan_actions::respawn::death_fire_frost_tests::dying_puts_out_the_fire_and_thaws_the_body lib daily resources
-horizon-client game::lan_actions::respawn::death_message_fallback_tests::a_too_long_death_message_reaches_the_dying_player_as_even_more_magic_but_broadcasts_in_full lib daily resources
+horizon-client game::lan_actions::respawn::death_message_fallback_tests::a_long_but_deliverable_death_message_reaches_the_dying_player_in_full lib daily resources
+horizon-client game::lan_actions::respawn::death_message_fallback_tests::an_unencodable_death_message_reaches_the_dying_player_as_even_more_magic lib daily resources
