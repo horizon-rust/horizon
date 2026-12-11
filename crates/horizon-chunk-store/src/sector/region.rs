@@ -506,6 +506,29 @@ impl Region {
                 }
             }
         }
+        if info.fell_back > 0 && p.is_some() && p_tables.is_none() {
+            // A record of the newest flush failed its check, and the durable index that says
+            // what it was before fails its checksum: refuse the region rather than read the
+            // record as absent and commit that.
+            info.needs_repair = false;
+            info.uncommitted = false;
+            let region = Self::build(
+                rx,
+                rz,
+                file,
+                file_len,
+                p.map_or(shift, |p| p.unit_shift as u32),
+                Default::default(),
+                durable_slot,
+                p.as_ref().map(index_extent),
+                max_seq,
+                Some(format!(
+                    "region {rx},{rz}: fallback index fails its checksum"
+                )),
+                used,
+            )?;
+            return Ok(region.with(info));
+        }
         if info.fell_back == 0 {
             // The newest flush reached the disk whole for this region.
             let region = Self::build(
