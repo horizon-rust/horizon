@@ -1028,7 +1028,18 @@ impl Enchantments {
                     return Vec::new();
                 };
                 let sampled = level.sample(random).unwrap_or(1);
-                let level = (sampled as u32).clamp(definition.min_level, definition.max_level);
+                // `Mth.clamp(sample, min, max)` on the signed sample: a
+                // negative sample takes the minimum, never wraps to the
+                // maximum through an unsigned cast.
+                let lo = definition.min_level as i32;
+                let hi = definition.max_level as i32;
+                let level = if sampled < lo {
+                    lo
+                } else if sampled > hi {
+                    hi
+                } else {
+                    sampled
+                } as u32;
                 vec![(enchantment.clone(), level)]
             }
             EnchantmentProvider::ByCost { pool, cost } => {
@@ -2724,6 +2735,19 @@ mod ignite_tests {
         );
         assert_eq!(
             registry_hold.enchant_from_provider(&items, "test:under", &mut random, &axe, 1.0),
+            vec![(Arc::from("minecraft:sharpness"), 2)]
+        );
+        // A negative sample takes the minimum too (`Mth.clamp` on the signed
+        // value), never the maximum through an unsigned wrap.
+        registry_hold.providers.insert(
+            "test:negative".into(),
+            EnchantmentProvider::Single {
+                enchantment: Arc::from("minecraft:sharpness"),
+                level: IntProvider::Constant(-3),
+            },
+        );
+        assert_eq!(
+            registry_hold.enchant_from_provider(&items, "test:negative", &mut random, &axe, 1.0),
             vec![(Arc::from("minecraft:sharpness"), 2)]
         );
         assert!(
