@@ -251,7 +251,7 @@ struct horizon_entity_out {
     @location(8) @interpolate(flat) wrap: vec2<f32>,
     @location(9) glint_uv: vec2<f32>,
     // Bit 0: back faces are dropped (entity.wgsl's `cull`). Bit 1: the vertex has full light.
-    // Bit 2: a translucent render type (`OIT_ENTITY`). Bits 3 to 5: what the stage lights the
+    // Bit 2: drawn with blending (`OIT_ENTITY`, or a translucent item). Bits 3 to 5: what the stage lights the
     // quad as, `EntityInput.kind` + 1, or 0 for one Horizon draws itself. Bit 6: a retained
     // block entity's, which Horizon draws without HDR's mark. From bit 8: entity.wgsl's `tier`.
     @location(10) @interpolate(flat) flags: u32,
@@ -295,7 +295,10 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
     // Full light in the vertex itself (`mobs::render::FULL_BRIGHT`), whatever a dynamic light
     // adds: how every full-bright layer is drawn.
     let full = u32(light.x == 240u && light.y == 240u);
-    out.flags = v.cull | (full << 1u) | (((layer >> 24u) & 1u) << 2u) | (staged << 3u)
+    // Blended: a translucent render type, and a translucent item (overlays 32 and 33), which
+    // blends without taking the transparency path.
+    let blended = ((layer >> 24u) & 1u) | u32(o == 32u || o == 33u);
+    out.flags = v.cull | (full << 1u) | (blended << 2u) | (staged << 3u)
         | (((layer >> 16u) & 0xffu) << 8u)@entity_material_flags@;
     return out;
 }

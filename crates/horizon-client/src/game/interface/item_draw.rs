@@ -1091,8 +1091,11 @@ impl Game<'_> {
                 }
                 continue;
             }
-            // Past every `continue`: a skipped item's mark would name the next run's start.
-            self.mark_material(entity_start, &item.stack.item, EntityKind::Item);
+            // Past every `continue`: a skipped item's mark would name the next run's start. A
+            // pickup's flying item is a particle, which keeps Horizon's lighting.
+            if entity {
+                self.mark_material(entity_start, &item.stack.item, EntityKind::Item);
+            }
             let posed = self.posed_vertices();
             let outline = self.thing_outline(item.id, "minecraft:item");
             // Posed on the GPU when every layer can be, its silhouette too when it glows.
@@ -1115,7 +1118,9 @@ impl Game<'_> {
             } else {
                 self.cull_skinned(out, entity_start, skinned);
             }
-            self.lit_item(entity_start..out.len(), posed);
+            if entity {
+                self.lit_item(entity_start..out.len(), posed);
+            }
             if let Some(owned) = dynamic_state {
                 scratch_layers = owned.layers;
             }
