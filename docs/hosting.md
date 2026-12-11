@@ -394,7 +394,7 @@ Horizon clients can get their far terrain (Video Settings → LOD Distance) from
 tiles each player's client asks for out to there. It is off (0) by default: far tiles show the world's terrain
 far past the view distance, which helps players find the seed. A player's own LOD Distance applies when it is
 shorter. Each player may have 16 tiles waiting and ask for 256 a second on average (a client reads these limits from the server's offer, so an older server's 8 and 64 hold for it), and background threads
-(the logical CPUs less two, at least one; `HORIZON_FAR_WORKERS=n` sets the number) sample them for everyone in turn, behind the
+(the logical CPUs less two, at least one and at most 64; `HORIZON_FAR_WORKERS=n` sets the number, clamped to 1–64) sample them for everyone in turn, behind the
 ticks. Far terrain gives way to the ticks like the far ring does (`[properties] max_view_distance`): once a
 second the average tick sets how many of the threads may take a tile. Over 50 ms (under 20 TPS) the number halves
 each second down to one thread, and past 100 ms none works; after 30 seconds of ticks under 45 ms one more thread

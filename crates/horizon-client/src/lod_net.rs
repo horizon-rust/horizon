@@ -16,9 +16,12 @@
 //! to the offer it made it, and checks them again, with the tile's distance
 //! from the player, on the connection's own thread as the request arrives, and
 //! samples on background threads for
-//! every player in turn, sending each tile as soon as it is done (`server`):
-//! far terrain takes the ticks' time for one position and level a player a
-//! tick, and no more than those threads' time besides.
+//! every player in turn, sending each tile as soon as it is done (`server`).
+//! Most of that work is off the tick; the tick's settlement of each player
+//! (one position and level a player a tick) is the fallback for what the
+//! off-tick paths held: it judges requests held for a view and, when a
+//! player's connection has room, can still encode and queue several ready
+//! replies. Far terrain takes no more than those threads' time besides.
 //!
 //! It is off unless the owner sets the key: far tiles show the generator's
 //! terrain far beyond view distance, which helps crack a world's seed.
@@ -35,7 +38,7 @@ mod client;
 mod server;
 mod throttle;
 mod timing;
-pub use client::{Inbox, RemoteSource, Sink};
+pub use client::{Inbox, RemoteSource, Sink, SinkOutcome};
 pub use server::{Front, Handled, STRIKES, Seat, Service, Wire};
 
 /// The custom payload channel, both ways.

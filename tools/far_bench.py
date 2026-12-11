@@ -157,6 +157,8 @@ def make_world(binary, scratch, out):
 
 def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_bin, seconds, baseline=False,
         bot_args=(), link=None):
+    if link and len(link) != 2:
+        raise ValueError(f'--link needs RATE,DELAY, got {link!r}')
     name = f'{label}-{layout}-{bots}-{int(time.time() * 1000) % 100000}'
     folder = scratch / name
     folder.mkdir(parents=True)
@@ -169,22 +171,22 @@ def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_b
         dump_dir.mkdir(parents=True)
     s, port = server(binary, folder, out, name, {'horizon-lod-distance': str(distance)})
     link_sock = None
-    if link:
-        # The bots reach the server over a link of that many bytes a second and milliseconds each way (far_link.py).
-        listen = lab.free_port()
-        link_sock = far_link.serve(listen, port, link[0], link[1] / 1000)
-        port = listen
-    command = [bots_bin, '--server', f'127.0.0.1:{port}', '--bots', bots, '--behaviour', 'idle',
-               '--brand', 'horizon', '--far', distance, '--far-after', FAR_AFTER, '--join-every', 0.25,
-               '--view-distance', 4, '--seconds', seconds + FAR_AFTER, '--far-exit', '--report', report, '--name', 'Bot']
-    if baseline:
-        # The same bots and server with no far terrain asked for: the ticks' own cost, for the MSPT to be set against.
-        command = command[:command.index('--far')] + command[command.index('--far-after') + 2:]
-        command.remove('--far-exit')
-    if dump_dir:
-        command += ['--far-dump', dump_dir]
-    command += list(bot_args)
     try:
+        if link:
+            # The bots reach the server over a link of that many bytes a second and milliseconds each way (far_link.py).
+            listen = lab.free_port()
+            link_sock = far_link.serve(listen, port, link[0], link[1] / 1000)
+            port = listen
+        command = [bots_bin, '--server', f'127.0.0.1:{port}', '--bots', bots, '--behaviour', 'idle',
+                   '--brand', 'horizon', '--far', distance, '--far-after', FAR_AFTER, '--join-every', 0.25,
+                   '--view-distance', 4, '--seconds', seconds + FAR_AFTER, '--far-exit', '--report', report, '--name', 'Bot']
+        if baseline:
+            # The same bots and server with no far terrain asked for: the ticks' own cost, for the MSPT to be set against.
+            command = command[:command.index('--far')] + command[command.index('--far-after') + 2:]
+            command.remove('--far-exit')
+        if dump_dir:
+            command += ['--far-dump', dump_dir]
+        command += list(bot_args)
         # Both counters start before any request; whole-server CPU includes bot joins and setup.
         pid = s.process.pid
         far0, cpu0 = thread_cpu(pid, 'Far terrain')
@@ -225,6 +227,7 @@ def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_b
         bots_proc.wait()
     finally:
         if link_sock is not None:
+            # Shuts the listener down (waking its accept thread) and joins it.
             link_sock.close()
         s.stop()
         shutil.rmtree(folder, ignore_errors=True)
@@ -458,6 +461,8 @@ def main():
     p.add_argument('--out', default='far-bench')
     p.add_argument('--resources', default=str(lab.RESOURCES), help='prepared resources for the servers')
     a = p.parse_args()
+    if a.link and len(a.link.split(',')) != 2:
+        p.error('--link needs RATE,DELAY')
     global RESOURCES
     RESOURCES = Path(a.resources).resolve()
     out = Path(a.out).resolve()

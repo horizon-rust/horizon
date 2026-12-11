@@ -21,9 +21,23 @@ use std::{
 /// How long a client waits for a tile before asking again.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Sends a request's payload to the server from any thread; false when the
-/// connection can't take it now (it is configuring again, or gone).
-pub type Sink = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
+/// What a [`Sink`] did with a request handed to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SinkOutcome {
+    /// The connection took it: the request is away, its slot held until the
+    /// reply (or the timeout) frees it.
+    Sent,
+    /// The connection can't take it now (configuring again): it stays queued
+    /// for [`Inbox::requests`], unless the inbox was cancelled meanwhile.
+    Declined,
+    /// The connection is gone (its writer refused the packet and closed):
+    /// the request will never be sent, so its waiter is released and its
+    /// slot freed, instead of being retried on the dead writer.
+    Gone,
+}
+
+/// Sends a request's payload to the server from any thread.
+pub type Sink = Arc<dyn Fn(&[u8]) -> SinkOutcome + Send + Sync>;
 
 /// A connection's far terrain requests: their replies come in on the network
 /// thread ([`Self::deliver`]) and go to the sampler waiting for each. One per
@@ -43,6 +57,10 @@ struct InboxState {
     waiting: HashMap<u32, (Instant, Option<mpsc::Sender<Vec<u8>>>)>,
     /// Requests for the game thread to send, by id.
     outbox: Vec<(u32, Vec<u8>)>,
+    /// Requests handed to the sink by [`Inbox::flush`] and not yet settled
+    /// with it, by the inbox epoch they were handed at: cancellation bumps
+    /// the epoch, so a declined hand-over from before it is known stale.
+    sending: HashMap<u32, u64>,
     next: u32,
     bucket: Option<Bucket>,
     /// Bumped by [`Inbox::cancel`]: samplers of an older one stop.
@@ -72,23 +90,67 @@ impl Inbox {
     pub fn attach(&self, sink: Sink) {
         *self.sink.lock().unwrap() = Some(sink);
     }
-    /// Sends what is queued through the sink. What it refuses stays queued
+    /// Sends what is queued through the sink. What it declines stays queued
     /// for [`Self::requests`].
+    ///
+    /// Requests being handed to the sink are tracked in `sending` (with the
+    /// epoch they were handed at), because the sink runs without the state
+    /// lock: a [`Self::cancel`] in that interval bumps the epoch and stops
+    /// its samplers, but cannot recall what the sink is holding. When the
+    /// sink settles each request: one it accepted before the cancellation
+    /// keeps its waiting slot (the late reply frees it, as for any sent
+    /// request); one it declined is requeued only if its epoch is still
+    /// current (and its slot still there), otherwise it is forgotten; one
+    /// reported gone releases its waiter and frees its slot at once.
     fn flush(&self) {
         let Some(sink) = self.sink.lock().unwrap().clone() else {
             return;
         };
-        let batch = std::mem::take(&mut self.state.lock().unwrap().outbox);
-        let refused: Vec<_> = batch.into_iter().filter(|(_, data)| !sink(data)).collect();
-        if refused.is_empty() {
+        let batch = {
+            let mut state = self.state.lock().unwrap();
+            let epoch = state.epoch;
+            let batch = std::mem::take(&mut state.outbox);
+            for (id, _) in &batch {
+                state.sending.insert(*id, epoch);
+            }
+            batch
+        };
+        if batch.is_empty() {
             return;
         }
-        let mut state = self.state.lock().unwrap();
-        for (id, data) in refused {
-            // One forgotten meanwhile (a reset) is not sent late.
-            if state.waiting.contains_key(&id) {
-                state.outbox.push((id, data));
+        let mut sent = Vec::new();
+        let mut declined = Vec::new();
+        let mut gone = Vec::new();
+        for (id, data) in batch {
+            match sink(&data) {
+                SinkOutcome::Sent => sent.push(id),
+                SinkOutcome::Declined => declined.push((id, data)),
+                SinkOutcome::Gone => gone.push(id),
             }
+        }
+        let mut released = false;
+        {
+            let mut state = self.state.lock().unwrap();
+            for id in sent {
+                state.sending.remove(&id);
+            }
+            for id in gone {
+                state.sending.remove(&id);
+                released |= state.waiting.remove(&id).is_some();
+            }
+            for (id, data) in declined {
+                let handed_at = state.sending.remove(&id);
+                if handed_at != Some(state.epoch) {
+                    // Cancelled (or reset) while the sink held it: not sent
+                    // late, and its slot goes with it.
+                    released |= state.waiting.remove(&id).is_some();
+                } else if state.waiting.contains_key(&id) {
+                    state.outbox.push((id, data));
+                }
+            }
+        }
+        if released {
+            self.changed.notify_all();
         }
     }
     /// The far terrain ends (another dimension, a disconnect): its samplers
@@ -311,9 +373,11 @@ mod tests {
         inbox.attach({
             let (sent, open) = (sent.clone(), open.clone());
             Arc::new(move |data: &[u8]| {
-                open.load(Ordering::Relaxed) && {
+                if open.load(Ordering::Relaxed) {
                     sent.lock().unwrap().push(data.to_vec());
-                    true
+                    SinkOutcome::Sent
+                } else {
+                    SinkOutcome::Declined
                 }
             })
         });
@@ -356,7 +420,7 @@ mod tests {
                 let sent = sent.clone();
                 Arc::new(move |data: &[u8]| {
                     sent.lock().unwrap().push(Request::decode(data).unwrap().x);
-                    true
+                    SinkOutcome::Sent
                 })
             });
             let source = RemoteSource::new(inbox.clone(), offer, HashMap::new(), 10);
@@ -388,6 +452,61 @@ mod tests {
                 assert!(thread.join().unwrap().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn a_request_cancelled_while_the_sink_holds_it_is_not_sent_late() {
+        // The sink cancels the inbox (the far terrain ends) while it holds
+        // the request, then settles it either way.
+        for outcome in [SinkOutcome::Declined, SinkOutcome::Sent] {
+            let inbox = Arc::new(Inbox::default());
+            let handed = Arc::new(Mutex::new(None));
+            inbox.attach({
+                let (weak, handed) = (Arc::downgrade(&inbox), handed.clone());
+                Arc::new(move |data: &[u8]| {
+                    *handed.lock().unwrap() = Some(Request::decode(data).unwrap().id);
+                    if let Some(inbox) = weak.upgrade() {
+                        inbox.cancel();
+                    }
+                    outcome
+                })
+            });
+            let offer = Offer::new(64);
+            let epoch = inbox.epoch();
+            let sent = inbox.send(epoch, offer, request(0)).unwrap();
+            let id = handed.lock().unwrap().unwrap();
+            // Never requeued for the game thread to send after the cancel.
+            assert!(inbox.requests().is_empty(), "{outcome:?}");
+            assert!(
+                inbox.state.lock().unwrap().sending.is_empty(),
+                "{outcome:?}"
+            );
+            if outcome == SinkOutcome::Sent {
+                // Accepted before the cancel: its slot is kept, freed by the
+                // late reply, and its sampler was already stopped.
+                assert_eq!(inbox.state.lock().unwrap().waiting.len(), 1);
+                assert!(sent.recv_timeout(Duration::from_secs(1)).is_err());
+                inbox.deliver(refusal(id));
+                assert!(inbox.state.lock().unwrap().waiting.is_empty());
+            } else {
+                // Declined after the cancel: forgotten, slot freed.
+                assert!(inbox.state.lock().unwrap().waiting.is_empty());
+                assert!(sent.recv_timeout(Duration::from_secs(1)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_reported_gone_by_the_sink_releases_its_waiter() {
+        let inbox = Arc::new(Inbox::default());
+        inbox.attach(Arc::new(|_| SinkOutcome::Gone));
+        let offer = Offer::new(64);
+        let epoch = inbox.epoch();
+        let sent = inbox.send(epoch, offer, request(0)).unwrap();
+        // Released at once, not after the tile timeout, and not requeued.
+        assert!(sent.recv_timeout(Duration::from_secs(1)).is_err());
+        let state = inbox.state.lock().unwrap();
+        assert!(state.waiting.is_empty() && state.outbox.is_empty());
     }
 
     #[test]

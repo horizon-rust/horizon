@@ -215,10 +215,19 @@ impl Player {
     }
 
     /// Send the replies ready, in order, while there is a view and the
-    /// connection has room. A reply of the view's level is sent as it is;
-    /// any other is a refusal (the player is elsewhere now, or its terrain
-    /// is protected). One sent frees its slot. True when the connection's
-    /// backlog stopped it: replies wait for it to drain.
+    /// connection has room. A reply of the view's level (whose terrain is
+    /// not protected) is sent as it is; any other is a refusal (the player
+    /// is elsewhere now, or its terrain is protected), and a refusal is
+    /// never held for the connection's backlog: a reply that becomes
+    /// ineligible when the seat settles in another level is refused then,
+    /// so it is not sent if the seat later returns to its level. One sent
+    /// frees its slot. True when the connection's backlog stopped it:
+    /// replies wait for it to drain.
+    ///
+    /// The shared timing report is merged only after the sends, in one
+    /// short lock: holding it through `wire.send` (encoding and queueing)
+    /// would make the tick's settlement of one seat wait on another seat's
+    /// worker sending. The seat lock the caller holds still orders sends.
     fn drain(&mut self, wire: &dyn Wire, report: &Mutex<timing::Report>) -> bool {
         if self.ready.is_empty() {
             return false;
@@ -227,15 +236,17 @@ impl Player {
             return false;
         };
         let now = Instant::now();
-        let mut report = lock(report);
+        let mut tick = timing::Span::default();
+        let mut total = timing::Span::default();
+        let mut busy = 0;
         while let Some(front) = self.ready.front() {
-            if wire.backlog() > BACKLOG {
-                report.busy += 1;
-                return true;
-            }
             let tile = front.level == view.level && view.source.is_some();
+            if tile && wire.backlog() > BACKLOG {
+                busy += 1;
+                break;
+            }
             let Some(mut done) = self.ready.pop_front() else {
-                return false;
+                break;
             };
             let data = if tile {
                 Some(std::mem::take(&mut done.data))
@@ -246,12 +257,14 @@ impl Player {
                 wire.send(data);
             }
             self.in_flight = self.in_flight.saturating_sub(1);
-            report
-                .tick
-                .add(now.saturating_duration_since(done.finished));
-            report.total.add(now.saturating_duration_since(done.queued));
+            tick.add(now.saturating_duration_since(done.finished));
+            total.add(now.saturating_duration_since(done.queued));
         }
-        false
+        let mut report = lock(report);
+        report.busy += busy;
+        report.tick.merge(tick);
+        report.total.merge(total);
+        busy > 0
     }
 }
 
@@ -638,7 +651,10 @@ impl WorkerShared {
         while let Some((job, queued, key)) = self.take(n) {
             let taken = Instant::now();
             let r = job.request;
-            if let Some(tile) = lock(&self.tiles).get_tile(&job.level, &job.source, &r) {
+            // Bound before the `if let`, so the cache lock is released before
+            // `finish` delivers (which takes seat locks).
+            let cached = lock(&self.tiles).get_tile(&job.level, &job.source, &r);
+            if let Some(tile) = cached {
                 lock(&self.worked).hits += 1;
                 self.finish(key, &tile, job, queued);
                 continue;
@@ -1481,6 +1497,32 @@ mod tests {
         wait_for("both sent", || tap.count() == 2);
         let ids: Vec<_> = lock(&tap.sent).iter().map(|r| reply_id(r)).collect();
         assert_eq!(ids, [Some(1), Some(2)]);
+        assert_eq!(lock(&seat.player).in_flight, 0);
+    }
+
+    #[test]
+    fn a_reply_held_for_backlog_is_refused_when_the_seat_settles_elsewhere_even_if_it_returns() {
+        let (gate, _, source) = gated(usize::MAX);
+        let service = Service::with_workers(64, Vec::new(), 1);
+        let (seat, tap) = seat(&service, 1, OVERWORLD, &source);
+        seat.request(&request(4, -16), Instant::now());
+        wait_for("sampling starts", || gate.arrived() == 1);
+        // The connection's backlog holds the finished reply.
+        tap.backlog.store(BACKLOG + 1, Ordering::Relaxed);
+        gate.open();
+        wait_for("the tile waits", || lock(&seat.player).ready.len() == 1);
+        // The seat settles in another level, backlog still there: the held
+        // reply is refused, not kept for a possible return to its level.
+        seat.unsettle();
+        seat.settle([0.0; 3], NETHER, Some(source.clone()));
+        wait_for("the refusal", || tap.count() == 1);
+        assert!(refused(&tap.replies()[0]));
+        assert_eq!(reply_id(&tap.replies()[0]), Some(4));
+        // Back in the first level with room: nothing more is sent for it.
+        tap.backlog.store(0, Ordering::Relaxed);
+        seat.settle([0.0; 3], OVERWORLD, Some(source));
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(tap.count(), 1);
         assert_eq!(lock(&seat.player).in_flight, 0);
     }
 

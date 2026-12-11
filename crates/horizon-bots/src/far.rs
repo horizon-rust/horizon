@@ -118,8 +118,13 @@ fn request(id: u32, tile: Tile) -> Vec<u8> {
 impl State {
     /// How much later than the least late of them each time packet came, in
     /// milliseconds, sorted: arrivals against an even spacing (the whole
-    /// span's mean). A far terrain filling a slow link delays them all.
+    /// span's mean). This is only the relative variation between arrivals,
+    /// not time spent behind far terrain: with fewer than three arrivals an
+    /// uneven spacing fits exactly, as an even one would, so none is fit.
     fn game_delay_ms(&self) -> Vec<f64> {
+        if self.time_at.len() < 3 {
+            return Vec::new();
+        }
         let [first, .., last] = self.time_at[..] else {
             return Vec::new();
         };
@@ -152,8 +157,9 @@ struct State {
     planned: usize,
     /// Round trips in microseconds.
     latency_us: Vec<u64>,
-    /// When the server's time packets (one a second, whatever the traffic) came in
-    /// while far terrain was asked: how late a game packet is behind the tiles.
+    /// When the server's periodic time packets (one a second, whatever the
+    /// traffic) came in while far terrain was asked: their relative arrival
+    /// variation (`State::game_delay_ms`).
     time_at: Vec<Instant>,
     /// Requests waiting at once at most: the offer's, or fewer.
     in_flight: usize,
@@ -215,9 +221,9 @@ impl Far {
         }
     }
 
-    /// A time packet of the game (the server sends one every second) came in: when,
-    /// during the pass, says how long a game packet waited behind far terrain
-    /// (`State::game_delay_ms`).
+    /// A periodic time packet of the game (the server sends one every second)
+    /// came in: its arrival during the pass, for the relative variation of
+    /// `State::game_delay_ms`.
     pub fn time_packet(&self) {
         let mut s = self.0.lock().unwrap();
         if s.started.is_some() && s.finished.is_none() {
@@ -417,6 +423,18 @@ mod tests {
         let none = Far::default();
         none.start([8.0, 64.0, 8.0], 4, 256, usize::MAX, None);
         assert_eq!(none.requests().len(), 8);
+    }
+
+    #[test]
+    fn fewer_than_three_time_packets_report_no_relative_variation() {
+        // Two arrivals fit an even spacing exactly whatever the gap, so they
+        // say nothing: the report's delay fields are null, not 0.0.
+        let mut state = State::default();
+        let at = Instant::now();
+        state.time_at = vec![at, at + Duration::from_millis(1400)];
+        assert!(state.game_delay_ms().is_empty());
+        state.time_at.push(at + Duration::from_millis(2800));
+        assert_eq!(state.game_delay_ms().len(), 3);
     }
 
     #[test]
