@@ -48,9 +48,9 @@ repository, release tag when applicable, commit, asset name and installed file's
 `horizon-launcher mods list` displays the GitHub origin with its tag or abbreviated commit.
 
 - `horizon-launcher mods update-github [ID] --check` checks for updates without installing them.
-- `horizon-launcher mods update-github [ID]` installs updates with the native-code warning and
-  saved consent requirement. Release installs follow the latest release; commit installs follow
-  the default branch.
+- `horizon-launcher mods update-github [ID] --trust-native-code` installs updates: like
+  `add-github`, it shows the native-code warning and needs the flag every time, even with saved
+  consent. Release installs follow the latest release; commit installs follow the default branch.
 - `horizon-launcher mods remove ID` removes a mod.
 
 A GitHub install does not overwrite a mod installed from the registry or by hand.

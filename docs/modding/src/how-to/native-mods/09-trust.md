@@ -8,8 +8,9 @@ Native mixins compile function-replacement code with the same access as other na
 
 The launcher shows a trust notice for native mods. In the command line, `--trust-native-code`
 records your consent in launcher settings. Commands accept that saved consent without repeating
-the flag; without consent they refuse to proceed. The window shows a red warning before each
-build, including the mod IDs and versions.
+the flag, except installing from GitHub (`mods add-github`, `mods update-github`), which needs
+`--trust-native-code` every time; without consent they refuse to proceed. The window shows a
+red warning before each build, including the mod IDs and versions.
 
 The Mods page identifies each mod's author and marks third-party mods as not made or endorsed
 by the Horizon project.

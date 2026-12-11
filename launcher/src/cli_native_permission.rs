@@ -65,9 +65,35 @@ mod tests {
 
     #[test]
     fn a_github_install_needs_its_own_trust() {
-        // Native mods may already be allowed on this machine: the link is still refused without
-        // --trust-native-code, before anything is fetched.
-        let home = Path::new("/nonexistent-horizon-home");
+        // Saved consent is process-global settings: exercise it in its own isolated process,
+        // as native_consent's tests do. Without the isolation this test would also pass on a
+        // machine with no saved consent, where the refusal is merely the no-consent one.
+        if std::env::var_os("HORIZON_GITHUB_TRUST_TEST_CHILD").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "cli::native_permission_impl::tests::a_github_install_needs_its_own_trust",
+                ])
+                .env("HORIZON_GITHUB_TRUST_TEST_CHILD", "1")
+                .env("HORIZON_LAUNCHER_HOME", home.path())
+                .env("HORIZON_HOME", home.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        // Native mods are already allowed on this machine...
+        let mut settings = backend::Settings::default();
+        settings.allow_native_mods().unwrap();
+        assert!(
+            native_mods::require_consent().is_ok(),
+            "saved consent is on: the refusal below cannot be the no-consent one"
+        );
+        // ...but the GitHub link is still refused without --trust-native-code, before
+        // anything is fetched.
+        let home = tempfile::tempdir().unwrap();
         let found = github_mods::Resolved {
             owner: "someone".into(),
             repo: "mod".into(),
@@ -75,8 +101,13 @@ mod tests {
             commit: "0123456789abcdef0123456789abcdef01234567".into(),
             asset: None,
         };
-        let refused = github_native(home, false, &found, None, false, false).unwrap_err();
+        let refused = github_native(home.path(), false, &found, None, false, false).unwrap_err();
+        assert!(refused.contains("Nothing was downloaded"), "{refused}");
         assert!(refused.contains("--trust-native-code"), "{refused}");
-        assert!(!home.exists());
+        assert_eq!(
+            std::fs::read_dir(home.path()).unwrap().count(),
+            0,
+            "nothing was fetched or written"
+        );
     }
 }
