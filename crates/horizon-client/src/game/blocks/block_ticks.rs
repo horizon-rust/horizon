@@ -426,13 +426,33 @@ impl Game<'_> {
             self.block_ticks
                 .moving_pistons
                 .retain(|(p, _)| (p.x >> 4, p.z >> 4) != key);
+            // Its inhabited time was saved with it (`attach_save_data`) and loads back with it
+            // (`register_chunk_ticks`); vanilla's lives in the chunk and goes with it too.
+            self.world.inhabited.remove(&key);
         }
         self.tick_chunks.recycle_added(added);
     }
 
     /// `ServerLevel.tick`: moving block entities push after entity travel.
     pub(super) fn tick_moving_pistons(&mut self) -> Result<()> {
+        // With no moving piston the level pass ticks nothing, and building the level would only list every
+        // player again: do what `with_level` does around the pass and no more.
+        if self.block_ticks.moving_pistons.is_empty() {
+            self.skip_level_call();
+        } else {
+            self.with_level(|b, level, ticks| b.tick_block_entities(level, ticks));
+        }
+        self.finish_moving_pistons()
+    }
+
+    /// [`Self::tick_moving_pistons`] with the level pass always built: what the skip is compared with.
+    #[cfg(test)]
+    pub(super) fn tick_moving_pistons_full(&mut self) -> Result<()> {
         self.with_level(|b, level, ticks| b.tick_block_entities(level, ticks));
+        self.finish_moving_pistons()
+    }
+
+    fn finish_moving_pistons(&mut self) -> Result<()> {
         let pushes = std::mem::take(&mut self.block_ticks.piston_pushes);
         self.push_piston_entities(pushes);
         self.process_level_events()?;
