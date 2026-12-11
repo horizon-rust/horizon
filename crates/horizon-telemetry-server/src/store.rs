@@ -188,13 +188,13 @@ impl Store {
         // The first hash an install registers sticks: batches are unauthenticated by design,
         // so a later batch could otherwise replace the owner's hash with its own. The hash of
         // the empty secret never registers: it is the one "secret" anyone can present.
-        if let Some(hash) = delete_hash_key(&batch.delete_hash) {
-            if !digest_eq(&hash, &horizon_telemetry::consent::delete_digest("")) {
-                tx.execute(
-                    "INSERT OR IGNORE INTO install_secrets (install, hash) VALUES (?1, ?2)",
-                    params![install, hash],
-                )?;
-            }
+        if let Some(hash) = delete_hash_key(&batch.delete_hash)
+            && !digest_eq(&hash, &horizon_telemetry::consent::delete_digest(""))
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO install_secrets (install, hash) VALUES (?1, ?2)",
+                params![install, hash],
+            )?;
         }
         for item in &batch.items {
             match &item.payload {
