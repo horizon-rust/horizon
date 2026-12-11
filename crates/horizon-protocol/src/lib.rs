@@ -119,9 +119,10 @@ impl Error {
     pub fn is_end_of_stream(&self) -> bool {
         self.0 == Self::END_OF_STREAM
     }
-    /// A host name that resolved to no address: vanilla's `UnknownHostException`, which the
-    /// server list shows as `multiplayer.status.cannot_resolve` and a join as
-    /// `disconnect.unknownHost`. `detail` is the system resolver's message, for logs.
+    /// A host name that resolved to no address: vanilla's empty
+    /// `ServerNameResolver.resolveAddress`, which a join shows as
+    /// `disconnect.unknownHost` and the server list as `cannot_connect` (via
+    /// `ServerStatusPinger.onPingFailed`). `detail` is the resolver's message, for logs.
     pub fn unknown_host(host: &str, detail: Option<&dyn std::fmt::Display>) -> Self {
         let text = match detail {
             Some(detail) => format!("Unknown host {host}: {detail}"),

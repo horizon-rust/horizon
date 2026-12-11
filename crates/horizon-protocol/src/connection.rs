@@ -1138,8 +1138,16 @@ mod tests {
         let refused = error("test", (0..3).map(closed).collect());
         assert!(refused.starts_with("Connection refused"), "{refused}");
         assert_eq!(error("nowhere", Vec::new()), "Unknown host nowhere");
-        let unknown = Connection::connect_addresses("nowhere", Vec::new(), Duration::from_secs(5));
-        assert!(unknown.err().unwrap().is_unknown_host());
+    }
+
+    #[test]
+    fn an_address_list_with_no_host_is_an_unknown_host() {
+        let unknown = Connection::connect_addresses("nowhere", Vec::new(), Duration::from_secs(5))
+            .err()
+            .unwrap();
+        assert!(unknown.is_unknown_host(), "{unknown}");
+        assert_eq!(unknown.to_string(), "Unknown host nowhere");
+        assert!(!Error::new("Connection refused: refused").is_unknown_host());
     }
 
     #[test]

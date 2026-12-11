@@ -45,7 +45,9 @@ pub enum Ping {
         version: Text,
     },
     Failed(String),
-    /// The address resolved to no host (`UnknownHostException`): `CANT_RESOLVE_TEXT`.
+    /// The address resolved to no host: `ServerStatusPinger.pingServer`'s empty
+    /// resolution goes through `onPingFailed`, so the row shows `cannot_connect`
+    /// like any other failed ping (no legacy ping follows it).
     Unresolved,
 }
 impl Ping {
@@ -468,8 +470,8 @@ fn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) 
                             }
                         }
                     }
-                    // OnlineServerEntry's ping task: an UnknownHostException is caught on
-                    // its own, with no legacy ping.
+                    // ServerStatusPinger.pingServer: an empty resolution calls
+                    // onPingFailed and attempts no connection, so no legacy ping.
                     Err(e) if e.is_unknown_host() => Ping::Unresolved,
                     // ClientStatusPacketListener.onDisconnect without a
                     // status: pingLegacyServer.
@@ -1376,14 +1378,8 @@ impl Screen {
                                     version.clone().with_color(crate::text::RED),
                                     "gui/sprites/server_list/incompatible".to_owned(),
                                 ),
-                                Some(Ping::Failed(_)) => (
+                                Some(Ping::Failed(_) | Ping::Unresolved) => (
                                     Text::translate("multiplayer.status.cannot_connect", &[])
-                                        .with_color(0xFF0000),
-                                    Text::empty(),
-                                    "gui/sprites/server_list/unreachable".to_owned(),
-                                ),
-                                Some(Ping::Unresolved) => (
-                                    Text::translate("multiplayer.status.cannot_resolve", &[])
                                         .with_color(0xFF0000),
                                     Text::empty(),
                                     "gui/sprites/server_list/unreachable".to_owned(),
