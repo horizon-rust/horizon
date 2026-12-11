@@ -240,7 +240,7 @@ impl Game<'_> {
                 let value = None;
                 host.hub.guests.update(i, |guest| guest.spawn = value);
             }
-        } else if let Some(point) = copied_respawn_point(own.is_some(), forced_spawn) {
+        } else if let Some(point) = copied_respawn_point(elsewhere.is_some(), forced_spawn) {
             let g = &host.hub.guests[i];
             let (uuid, id, name) = (g.uuid, g.entity_id, g.name.clone());
             let mut cancel = false;
