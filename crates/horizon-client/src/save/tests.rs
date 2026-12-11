@@ -138,14 +138,20 @@ fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
     assert!(!dedicated_world_needs_creation(path).unwrap());
 }
 
+/// A symbolic link at the temporary name is unlinked, never written through: the file it
+/// points at keeps its bytes.
+#[cfg(unix)]
 #[test]
 fn native_metadata_save_leaves_an_existing_sibling_untouched() {
     let world = tempfile::tempdir().unwrap();
-    let sibling = world.path().join("level.horizon.dat_new");
+    let sibling = world.path().join("unrelated.dat");
     fs::write(&sibling, b"unrelated data").unwrap();
+    let temporary = world.path().join("level.horizon.dat_new");
+    std::os::unix::fs::symlink(&sibling, &temporary).unwrap();
     Level::default().write_new_native(world.path()).unwrap();
     assert!(Level::read(world.path()).is_some());
-    assert_eq!(fs::read(sibling).unwrap(), b"unrelated data");
+    assert_eq!(fs::read(&sibling).unwrap(), b"unrelated data");
+    assert!(fs::symlink_metadata(&temporary).is_err());
 }
 
 #[test]
