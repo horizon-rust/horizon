@@ -506,7 +506,12 @@ impl Extras {
         if line(own, BETTER_GRASS_KEY).is_none()
             && let Some(value) = line(options_txt, "horizonBetterGrass")
         {
-            self.better_grass = match value.trim() {
+            let value = value.trim();
+            let value = value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .unwrap_or(value);
+            self.better_grass = match value {
                 "off" => BetterGrassMode::Off,
                 "fast" => BetterGrassMode::Fast,
                 "fancy" => BetterGrassMode::Fancy,
@@ -1082,6 +1087,19 @@ mod tests {
         assert_eq!(e.zoom_level, 10);
         assert_eq!(e.fps_corner, Corner::TopLeft);
         assert_eq!(e.zoom_key, "key.keyboard.z");
+    }
+
+    #[test]
+    fn old_better_grass_values_accept_vanillas_quoted_options() {
+        for (value, mode) in [
+            ("off", BetterGrassMode::Off),
+            ("fast", BetterGrassMode::Fast),
+            ("fancy", BetterGrassMode::Fancy),
+        ] {
+            let mut extras = Extras::default();
+            extras.read_old_options("", &format!("horizonBetterGrass:\"{value}\"\n"));
+            assert_eq!(extras.better_grass, mode, "{value}");
+        }
     }
 
     #[test]

@@ -1198,6 +1198,28 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn quoted_better_grass_moves_from_options_txt_to_extras() {
+        let dir = scratch("better-grass-migration");
+        let options = dir.join("options.txt");
+        fs::write(&options, "horizonBetterGrass:\"fast\"\nfov:0.5\n").unwrap();
+
+        let loaded = Settings::load(&options);
+        assert_eq!(loaded.better_grass_mode(), BetterGrassMode::Fast);
+        assert_eq!(loaded.with_option("fov", "90").unwrap().better_grass_mode(), BetterGrassMode::Fast);
+
+        loaded.save(&options);
+        assert!(!fs::read_to_string(&options)
+            .unwrap()
+            .contains("horizonBetterGrass"));
+        assert_eq!(
+            crate::extras::Extras::parse(&fs::read_to_string(dir.join(crate::extras::FILE)).unwrap())
+                .better_grass,
+            BetterGrassMode::Fast
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "horizon-{name}-{}-{:?}",
