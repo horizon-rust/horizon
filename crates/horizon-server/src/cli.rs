@@ -669,14 +669,17 @@ fn convert_command(
     into: &str,
     keep_staging: bool,
 ) -> std::process::Command {
+    // The game changes into its game dir before reading its arguments, so a relative `--dir`
+    // would resolve the other paths below it a second time.
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut command = crate::process::command(program);
     command
         .arg("--game-dir")
-        .arg(dir)
+        .arg(absolute(dir))
         .arg("--resources")
-        .arg(resources)
+        .arg(absolute(resources))
         .arg("convert")
-        .arg(world)
+        .arg(absolute(world))
         .arg("--into")
         .arg(into)
         .arg("--server");

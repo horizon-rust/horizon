@@ -17,7 +17,10 @@ use horizon_client_lib::{
     },
 };
 use horizon_core::{nbt::Tag, version::DATA_VERSION};
-use horizon_world::{registry::BlockRegistry, world_storage::require_no_prune_transaction};
+use horizon_world::{
+    registry::BlockRegistry,
+    world_storage::{StoreDir, require_no_prune_transaction, store_dir_kind},
+};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -381,24 +384,35 @@ pub(crate) fn convert_world_inner(
             Err(error) => return Err(format!("cannot convert carrier world: {error}").into()),
         }
     }
-    let staged = plan
-        .into_iter()
-        .map(|dim| {
-            let output = if dim.action == DimensionAction::Convert {
-                Some(stage_world_dimension(
-                    &world,
-                    &dim,
-                    into,
-                    context,
-                    options,
-                    &mut progress,
-                )?)
-            } else {
-                None
-            };
-            Ok((dim, output))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut staged: Vec<(PlannedDimension, Option<StagedDimension>)> =
+        Vec::with_capacity(plan.len());
+    for dim in plan {
+        let output = if dim.action == DimensionAction::Convert {
+            match stage_world_dimension(&world, &dim, into, context, options, &mut progress) {
+                Ok(output) => Some(output),
+                Err(error) if options.keep_staging => {
+                    // Earlier dimensions staged fine but are not installed: keep them too.
+                    let kept = staged
+                        .into_iter()
+                        .filter_map(|(_, output)| output)
+                        .map(|output| output.keep().display().to_string())
+                        .collect::<Vec<_>>();
+                    if kept.is_empty() {
+                        return Err(error);
+                    }
+                    return Err(format!(
+                        "{error}; staging of earlier dimensions retained at {}",
+                        kept.join(", ")
+                    )
+                    .into());
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        staged.push((dim, output));
+    }
 
     let journal_path = world.join(CONVERT_JOURNAL);
     if !resuming {
@@ -467,7 +481,18 @@ pub(crate) fn convert_world_inner(
                 .as_ref()
                 .is_none_or(save::is_native_guard);
             if needs_restore {
-                save::write_durable_io(&level_dat_path, &real_level_bytes)?;
+                // A native world never keeps level.dat_old, so one here was written after an
+                // earlier run restored level.dat: a save that stopped between moving level.dat
+                // aside and installing its replacement. It is newer than the native snapshot.
+                let newer = if level_dat_is_guard || !entry_exists(&level_old_path)? {
+                    None
+                } else {
+                    validate_real_metadata(&level_old_path).ok()
+                };
+                save::write_durable_io(
+                    &level_dat_path,
+                    newer.as_deref().unwrap_or(&real_level_bytes),
+                )?;
                 world_step();
             }
             if entry_exists(&native_level_path)? {
@@ -758,8 +783,18 @@ fn discover_dimensions(world: &Path) -> Result<Vec<DiscoveredDimension>> {
         }
         Ok(_) => {}
     }
+    // A native world's levels may have empty stores (one opened but never saved); elsewhere an
+    // empty `chunks.horizon` folder holds no records and is no store.
+    let native_world = entry_exists(&world.join(NATIVE_LEVEL))?;
     let mut found = BTreeMap::new();
-    walk_dimensions(world, &dimensions_root, &dimensions_root, 0, &mut found)?;
+    walk_dimensions(
+        world,
+        &dimensions_root,
+        &dimensions_root,
+        0,
+        native_world,
+        &mut found,
+    )?;
     Ok(found.into_values().collect())
 }
 
@@ -768,6 +803,7 @@ fn walk_dimensions(
     dimensions_root: &Path,
     current: &Path,
     depth: usize,
+    native_world: bool,
     found: &mut BTreeMap<String, DiscoveredDimension>,
 ) -> Result<()> {
     let mut subdirs = Vec::new();
@@ -818,7 +854,13 @@ fn walk_dimensions(
                         format!("{} is not a native store directory", path.display()).into(),
                     );
                 }
-                has_native_store = true;
+                // A store holds only files; a `chunks.horizon` folder holding folders is a
+                // level below this one.
+                match store_dir_kind(&path)? {
+                    StoreDir::Native => has_native_store = true,
+                    StoreDir::Empty => has_native_store |= native_world,
+                    StoreDir::Dimension => subdirs.push(path),
+                }
             }
             Some(folder) if ANVIL_DIRS.contains(&folder) => {
                 if !file_type.is_dir() {
@@ -826,13 +868,16 @@ fn walk_dimensions(
                 }
                 has_anvil_dir = true;
             }
+            Some(backup @ ("chunks.anvil.backup" | "chunks.horizon.backup")) => {
+                require_conversion_backup(&path, backup)?;
+            }
             Some(
-                "chunks.anvil.backup"
-                | "chunks.horizon.backup"
-                | ".horizon-prune"
-                | ".horizon-prune-complete",
+                ".horizon-prune"
+                | ".horizon-prune-complete"
+                | ".chunk-convert-to-native"
+                | ".chunk-convert-to-anvil",
             ) => {}
-            Some(name) if name.starts_with(".chunk-convert-") => {}
+            Some(name) if name.starts_with(".chunk-convert-staging-") => {}
             _ if file_type.is_dir() => subdirs.push(path),
             _ => {}
         }
@@ -873,7 +918,46 @@ fn walk_dimensions(
     }
 
     for subdir in subdirs {
-        walk_dimensions(world, dimensions_root, &subdir, depth + 1, found)?;
+        walk_dimensions(
+            world,
+            dimensions_root,
+            &subdir,
+            depth + 1,
+            native_world,
+            found,
+        )?;
+    }
+    Ok(())
+}
+
+/// A conversion backup holds only the storage folders the conversion replaced. Any other
+/// folder means a level below this one uses the backup's name, and skipping it would leave
+/// that level's chunks unconverted while the world switches format. Files hide no level.
+fn require_conversion_backup(path: &Path, name: &str) -> Result<()> {
+    let allowed: &[&str] = if name == "chunks.anvil.backup" {
+        &ANVIL_DIRS
+    } else {
+        &[STORE_DIR]
+    };
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(format!("{} is not a conversion backup directory", path.display()).into());
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let known = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|child| allowed.contains(&child));
+        if known != entry.file_type()?.is_dir() {
+            return Err(format!(
+                "{} holds {}, but a folder named like a conversion backup can hold only {}; \
+                 move it or the level stored there before converting",
+                path.display(),
+                entry.path().display(),
+                allowed.join(", ")
+            )
+            .into());
+        }
     }
     Ok(())
 }

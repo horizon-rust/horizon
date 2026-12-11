@@ -482,11 +482,12 @@ regardless of the switch. Native worlds are not playable in vanilla and cannot b
 
 To convert a copy of a **closed** world between Anvil and native storage (experimental), run the
 game binary's `convert` subcommand so it loads the same registries, mods and world datapacks the
-game itself uses:
+game itself uses. Pass the world's game directory with `--game-dir`: mods are selected from it, and
+without it the current directory is used.
 
 ```sh
-horizon-client --resources /path/to/prepared/26.3 convert /path/to/world-copy --into native
-horizon-client --resources /path/to/prepared/26.3 convert /path/to/world-copy --into anvil
+horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.3 convert /path/to/world-copy --into native
+horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.3 convert /path/to/world-copy --into anvil
 ```
 
 For a stopped `horizon-server` instance, `horizon-server [--dir DIR] convert --into native|anvil`

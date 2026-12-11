@@ -170,6 +170,11 @@ impl LaunchArguments {
                                     args.next().ok_or_else(|| MissingValue(next.clone()))?;
                                 convert_args.extend([next, value]);
                             }
+                            // Help needs nothing that follows, complete or not.
+                            "--help" | "-h" => {
+                                convert_args.push(next);
+                                break;
+                            }
                             "--game-dir" | "--gameDir" => {
                                 let value = args.next().ok_or(MissingValue(next))?;
                                 context.game_dir = cwd.join(value);

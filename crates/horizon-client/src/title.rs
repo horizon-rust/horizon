@@ -1582,30 +1582,33 @@ impl Title {
             self.return_to_list(Some(folder));
         }
     }
+    /// Why [`Self::open_recover`] refuses `folder` with an error instead of opening it or
+    /// offering RecoverWorldDataScreen: an unfinished chunk storage conversion, or native level
+    /// data that does not read.
+    pub fn open_refusal(&self, folder: &str) -> Option<String> {
+        let dir = self.saves.join(folder);
+        if let Err(error) = crate::save::require_no_conversion_journal(&dir) {
+            return Some(error.to_string());
+        }
+        let issue = crate::save::level_data_needs_recovery(&dir)?;
+        crate::save::is_native_world(&dir).then(|| native_recovery_message(folder, &issue))
+    }
     /// `WorldOpenFlows.openWorldLoadLevelData` for a world opened without the list (the control
     /// socket): level data that does not read shows RecoverWorldDataScreen. False when the world
     /// reads and opens as usual.
     pub fn open_recover(&mut self, folder: &str) -> bool {
-        let dir = self.saves.join(folder);
-        if let Err(error) = crate::save::require_no_conversion_journal(&dir) {
+        if let Some(message) = self.open_refusal(folder) {
             self.set_mode(Mode::Error {
-                message: error.to_string(),
+                message,
                 return_to: Box::new(Mode::Main),
                 alert: None,
             });
             return true;
         }
+        let dir = self.saves.join(folder);
         let Some(issue) = crate::save::level_data_needs_recovery(&dir) else {
             return false;
         };
-        if crate::save::is_native_world(&dir) {
-            self.set_mode(Mode::Error {
-                message: native_recovery_message(folder, &issue),
-                return_to: Box::new(Mode::Main),
-                alert: None,
-            });
-            return true;
-        }
         let world = list_worlds(&self.saves)
             .into_iter()
             .find(|w| w.folder == folder)

@@ -196,6 +196,11 @@ pub(super) struct StagedDimension {
 }
 
 impl StagedDimension {
+    /// Keeps the uninstalled staging folder on disk, for inspection: its path.
+    pub(super) fn keep(self) -> PathBuf {
+        self.stage.keep()
+    }
+
     pub(super) fn install(
         self,
         root: &Path,

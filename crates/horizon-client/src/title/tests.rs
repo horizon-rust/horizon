@@ -3404,7 +3404,10 @@ fn open_refusal_names_refused_worlds_but_not_ones_the_recovery_screen_takes() {
     std::fs::write(saves.path().join("broken/level.dat"), b"truncated").unwrap();
     anvil("converting");
     std::fs::write(
-        saves.path().join("converting").join(crate::save::CONVERT_JOURNAL),
+        saves
+            .path()
+            .join("converting")
+            .join(crate::save::CONVERT_JOURNAL),
         b"native\n",
     )
     .unwrap();
