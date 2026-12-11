@@ -3,13 +3,14 @@
 //! dropped items (`ItemEntityRenderer`) and items posed in the world (hands,
 //! frames, armour stands). This binds the resolver's host services
 //! (`ItemEnv`) and the special renderers' registries to the game.
-use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 use super::api_values::TryIntoApi;
 use super::{Dim, Game, entity_culling::EntityCullDecision};
+use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 use horizon_assets::item_model::{
     Components, ComponentsView, DisplayContext, FluidAppearance, GlobalPos, ItemEnv, LevelState,
     OwnerState, StackView,
 };
+use horizon_client::gfx::native_entity::EntityKind;
 use horizon_client::{
     block_entity_render::{diffuse_lights, vertex_light},
     cit::{Hand as CitHand, Kind as CitKind},
@@ -429,7 +430,7 @@ impl Game<'_> {
         }
     }
     /// Borrow the cached [`LevelState`] for this frame without cloning its `String` fields.
-    fn with_item_level<R>(&self, f: impl FnOnce(&LevelState) -> R) -> R {
+    pub(super) fn with_item_level<R>(&self, f: impl FnOnce(&LevelState) -> R) -> R {
         let dimension = self.dim.id();
         let key = (
             self.frames,
@@ -477,7 +478,7 @@ impl Game<'_> {
             dimension: dimension.to_owned(),
             game_time: self.world.game_time,
             sun_angle: sky.sun_angle,
-            moon_phase: (self.world.day_time.div_euclid(24_000)).rem_euclid(8) as i32,
+            moon_phase: self.dimension_type().moon_phase(self.world.day_time) as i32,
             respawn: self.spawn.map(|s| GlobalPos {
                 dimension: "minecraft:overworld".to_owned(),
                 pos: [s.x.floor() as i32, s.y.floor() as i32, s.z.floor() as i32],
@@ -1090,6 +1091,12 @@ impl Game<'_> {
                 }
                 continue;
             }
+            // Past every `continue`: a skipped item's mark would name the next run's start. A
+            // pickup's flying item is a particle, which keeps Horizon's lighting.
+            if entity {
+                self.mark_material(entity_start, &item.stack.item, EntityKind::Item);
+            }
+            let posed = self.posed_vertices();
             let outline = self.thing_outline(item.id, "minecraft:item");
             // Posed on the GPU when every layer can be, its silhouette too when it glows.
             let skinned = skinning
@@ -1110,6 +1117,9 @@ impl Game<'_> {
                 self.finish_entity_occlusion(culling, item, out, entity_start);
             } else {
                 self.cull_skinned(out, entity_start, skinned);
+            }
+            if entity {
+                self.lit_item(entity_start..out.len(), posed);
             }
             if let Some(owned) = dynamic_state {
                 scratch_layers = owned.layers;
