@@ -59,6 +59,32 @@ class FarLinkTests(unittest.TestCase):
         self.assertGreaterEqual(last, 0.1 + 0.4)
         self.assertLess(last, 2.0)
 
+    def test_a_client_before_the_backend_starts_does_not_stop_the_proxy(self):
+        listen = self.listen_port()
+        backend_port = self.listen_port()
+        proxy = far_link.serve(listen, backend_port, 0, 0)
+        backend = socket.socket()
+        try:
+            # Nothing listens upstream yet: this client is dropped, promptly.
+            client = socket.create_connection(('127.0.0.1', listen))
+            self.assertEqual(client.recv(1), b'')
+            client.close()
+            # The backend starts afterwards and the next client gets through.
+            backend.bind(('127.0.0.1', backend_port))
+            backend.listen(1)
+
+            def serve_once():
+                conn, _ = backend.accept()
+                conn.sendall(b'hello')
+                conn.close()
+
+            threading.Thread(target=serve_once, daemon=True).start()
+            got, _, _ = read_all(listen)
+            self.assertEqual(got, 5)
+        finally:
+            proxy.close()
+            backend.close()
+
     def test_without_a_rate_only_the_delay_applies(self):
         sock, server = server_sending(b'x' * 100_000)
         listen = self.listen_port()

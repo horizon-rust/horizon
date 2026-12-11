@@ -98,6 +98,15 @@ pub enum NetEvent {
     Packet(u32, Box<play::Serverbound>, usize),
     /// The connection ended (reason for the log).
     Left(u32, String),
+    /// A connection-local kick of this player, with its reason: the game
+    /// thread publishes it as the `player_kicked` hook (`HostEvent::Kicked`),
+    /// as a hub kick does, before the `Left` that ends the connection.
+    Kicked {
+        conn: u32,
+        player: u128,
+        name: String,
+        reason: String,
+    },
     /// PlayerList.disconnectAllPlayersWithProfile: a new login of this
     /// profile replaces the player already in the world.
     Duplicate(u128),
@@ -166,6 +175,7 @@ impl NetEvent {
                 size_of::<play::Serverbound>().saturating_add(packet.as_ref().owned_heap_bytes())
             }
             Self::Left(_, reason) => reason.capacity(),
+            Self::Kicked { name, reason, .. } => name.capacity() + reason.capacity(),
             Self::Duplicate(_) => 0,
         };
         // Source snapshot, guest inbox, derived HostEvent batch and credit marker,
