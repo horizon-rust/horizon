@@ -11,7 +11,7 @@ test-support = []
 [[example]]
 name = "power_cut_windows"
 required-features = ["test-support"]
-# Its checker tests run with the crate tests.
+# Run the checker tests with `cargo test -p horizon-chunk-store --features test-support`.
 test = true
 
 [dependencies]
