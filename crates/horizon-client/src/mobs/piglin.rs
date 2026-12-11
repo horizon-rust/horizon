@@ -131,9 +131,11 @@ pub struct Memories {
     /// attacker, `setAngerTarget` from a broadcast or a hunt, and the guarded
     /// block and universal anger for a player.
     pub angry_at: Option<Who>,
-    /// A piglin's `NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD` is set: a
-    /// visible player it may attack wearing no `#piglin_safe_armor`.
-    pub not_wearing_gold: bool,
+    /// A piglin's `NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD`: the UUID of
+    /// the visible player it may attack wearing no `#piglin_safe_armor`. The
+    /// identity rides with the memory, as vanilla's entity memory does, so a
+    /// player rebound between sensor ticks does not inherit it.
+    pub gold_less_player: Option<[i32; 4]>,
     /// `MemoryModuleType.CANT_REACH_WALK_TARGET_SINCE`: the game time the
     /// fight walk first failed to reach its target. `StopAttackingIfTargetInvalid`
     /// drops the attack target once this is over 200 ticks old.
@@ -326,7 +328,7 @@ fn piglin_sense(m: &mut Mob, w: &MobWorld) {
     let mut zombified = None;
     let mut nemesis = None;
     let mut loved = false;
-    let mut not_wearing_gold = false;
+    let mut gold_less_player = None;
     for who in living_near(m, w) {
         match who {
             Who::Player => {
@@ -339,11 +341,11 @@ fn piglin_sense(m: &mut Mob, w: &MobWorld) {
                     }
                     // `PiglinSpecificSensor.doTick`: the first visible player
                     // wearing no safe armour that the piglin may attack.
-                    if !not_wearing_gold
+                    if gold_less_player.is_none()
                         && w.selected_player().is_some_and(|p| !p.gold_armor)
                         && m.can_target_player(w, m.attrs.follow_range, false)
                     {
-                        not_wearing_gold = true;
+                        gold_less_player = w.selected_player().map(|p| p.uuid);
                     }
                 }
             }
@@ -387,7 +389,7 @@ fn piglin_sense(m: &mut Mob, w: &MobWorld) {
     b.baby_hoglin = baby_hoglin;
     b.zombified = zombified;
     b.nemesis = nemesis;
-    b.not_wearing_gold = not_wearing_gold;
+    b.gold_less_player = gold_less_player;
     b.sees_loved = loved;
 }
 /// `Brain.setActiveActivityToFirstValid`: the first valid activity of a
@@ -1581,7 +1583,10 @@ fn piglin_nemesis_gate(m: &Mob, w: &MobWorld) -> bool {
 /// sensed nemesis stands (the nemesis branch is first in vanilla).
 fn piglin_gold_less_player(m: &Mob, w: &MobWorld) -> bool {
     piglin_attack_gate(m, w)
-        && m.extra.piglin.not_wearing_gold
+        && m.extra
+            .piglin
+            .gold_less_player
+            .is_some_and(|uuid| w.selected_player().is_some_and(|p| p.uuid == uuid))
         && !angry_player_valid(m, w)
         && !(m.extra.piglin.universal_anger > 0 && player_visible_attackable(m, w))
         && m.extra.piglin.nemesis.is_none()
@@ -3357,10 +3362,15 @@ mod target_priority_tests {
                 let mut w = w.clone();
                 let mut player = test_player(Vec3::new(2.0, 64.0, 0.0));
                 player.gold_armor = gold;
+                let uuid = player.uuid;
                 w.player = Some(player);
                 let mut piglin = mob(1, Species::Piglin, Vec3::new(0.0, 64.0, 0.0));
                 piglin_sense(&mut piglin, &w);
-                assert_eq!(piglin.extra.piglin.not_wearing_gold, !gold, "gold={gold}");
+                assert_eq!(
+                    piglin.extra.piglin.gold_less_player,
+                    (!gold).then_some(uuid),
+                    "gold={gold}"
+                );
             });
             assert!(ran, "vanilla data is missing");
         }
@@ -3622,6 +3632,36 @@ mod target_priority_tests {
                 "the nemesis branch is first"
             );
             assert_eq!(acquire(&mut piglin, &w), Some(Who::Mob(2)));
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// `PiglinSpecificSensor` remembers the player entity itself: a gold
+    /// wearer rebound as the selected player before the next sensor tick
+    /// does not inherit the gold-less memory.
+    #[test]
+    #[ignore = "daily"]
+    fn a_goldless_memory_does_not_transfer_to_a_rebound_player() {
+        let ran = with_test_world(&[], |w, _| {
+            let mut w = w.clone();
+            let mut sensed = test_player(Vec3::new(2.0, 64.0, 0.0));
+            sensed.uuid = [1, 0, 0, 0];
+            w.player = Some(sensed);
+            let mut piglin = mob(1, Species::Piglin, Vec3::new(0.0, 64.0, 0.0));
+            register_piglin(&mut piglin);
+            piglin_sense(&mut piglin, &w);
+            assert!(
+                piglin_gold_less_player(&piglin, &w),
+                "the sensed gold-less player passes the gate"
+            );
+            let mut rebound = test_player(Vec3::new(1.0, 64.0, 0.0));
+            rebound.uuid = [2, 0, 0, 0];
+            rebound.gold_armor = true;
+            w.player = Some(rebound);
+            assert!(
+                !piglin_gold_less_player(&piglin, &w),
+                "a different, gold-wearing player is not the sensed one"
+            );
         });
         assert!(ran, "vanilla data is missing");
     }

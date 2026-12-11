@@ -3159,15 +3159,27 @@ impl Game<'_> {
                             .and_then(|host| host.mob_players.get(&mob).copied())
                             .or(self.lan_acting);
                         if self.set_event_ai_target(mob, Some(Who::Mob(target)), player)
-                            && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
+                            && let Some(at) = self.mobs.iter().position(|m| m.id == mob)
+                            && let Some(who) = self.mobs[at].ai.target
                         {
                             // `StartHuntingHoglin`'s `broadcastAngerTarget`:
-                            // the joined piglin is angry at the hoglin too
-                            // (the event's target is the hunted hoglin).
+                            // the joined piglin is angry at the hoglin too.
+                            // A listener may have redirected the hunt target
+                            // (or cleared it, handled by the `who` above), so
+                            // the anger follows the accepted target, as in
+                            // the `SetTarget` arm.
+                            let species = match who {
+                                Who::Mob(id) => self
+                                    .mobs
+                                    .iter()
+                                    .find(|m| m.id == id)
+                                    .map(|m| m.species()),
+                                Who::Player => None,
+                            };
                             horizon_client::mobs::piglin::set_anger_target(
-                                m,
-                                Who::Mob(target),
-                                Some(Species::Hoglin),
+                                &mut self.mobs[at],
+                                who,
+                                species,
                             );
                         }
                     }

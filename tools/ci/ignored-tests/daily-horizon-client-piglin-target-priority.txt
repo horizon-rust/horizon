@@ -12,3 +12,4 @@ horizon-client-lib mobs::piglin::target_priority_tests::a_brutes_nemesis_waits_f
 horizon-client-lib mobs::piglin::target_priority_tests::a_piglins_goldless_player_waits_for_the_nemesis lib daily resources
 horizon-client-lib mobs::piglin::target_priority_tests::reaching_the_target_erases_the_cant_reach_time_without_a_path lib daily resources
 horizon-client-lib mobs::piglin::target_priority_tests::a_brute_with_a_crossbow_still_melees_but_a_piglin_does_not lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_goldless_memory_does_not_transfer_to_a_rebound_player lib daily resources
