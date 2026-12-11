@@ -121,6 +121,14 @@ impl Tool {
         if !self.runs_server_commands() {
             return false;
         }
+        // A `server` that is not one word could carry its own `--` and commands past the check
+        // below (`argv` refuses it too): it needs confirm whatever `args` says.
+        if args
+            .get("server")
+            .is_some_and(|s| !s.is_null() && !s.is_string())
+        {
+            return true;
+        }
         let words: Option<Vec<&str>> = match args.get("args") {
             Some(Value::Array(items)) => items.iter().map(Value::as_str).collect(),
             Some(Value::String(word)) => Some(vec![word.as_str()]),
@@ -245,7 +253,12 @@ impl Tool {
                 continue;
             };
             let values = match value {
-                Value::Array(items) => items.iter().map(text).collect::<Result<Vec<_>, _>>()?,
+                Value::Array(items) if many(arg) => {
+                    items.iter().map(text).collect::<Result<Vec<_>, _>>()?
+                }
+                // One value, not a list: splicing a list in here would put extra words (its own
+                // `--` included) on the command line the tool's name promises.
+                Value::Array(_) => return Err(format!("{id} is one value, not a list")),
                 v => vec![text(v)?],
             };
             if matches!(arg.get_action(), ArgAction::SetTrue) {
@@ -603,6 +616,16 @@ mod tests {
                 .unwrap(),
             ["servers", "run", "s", "--", "op", "Alex"]
         );
+        // A `server` given as a list cannot smuggle its own `--` and commands past the read-only
+        // check above: it needs confirm, and even with confirm it is refused as one value.
+        let smuggled = json!({
+            "server": ["s", "--", "restore", "b", "--yes"],
+            "args": ["status"],
+        });
+        assert!(run.argv(&smuggled).unwrap_err().contains("confirm"));
+        let mut confirmed = smuggled.clone();
+        confirmed["confirm"] = json!(true);
+        assert!(run.argv(&confirmed).unwrap_err().contains("one value"));
         for words in DESTRUCTIVE.iter().chain(OPEN_WORLD) {
             assert!(
                 all().iter().any(|t| t.words() == *words),
