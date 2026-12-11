@@ -153,6 +153,9 @@ pub struct Server {
     closed: Arc<AtomicBool>,
     /// The TCP port, to wake the listener when closing.
     port: Option<u16>,
+    /// `(dev, ino)` of the Unix socket this server bound, so dropping it
+    /// removes only its own socket file, never a replacement bound since.
+    socket_id: Option<(u64, u64)>,
 }
 
 /// `$HORIZON_CONTROL`, else `horizon-control.sock` in the user's runtime
@@ -190,14 +193,11 @@ fn fallback_dir() -> Option<PathBuf> {
     None
 }
 
-/// This process's user: the owner of `/proc/self` where there is one, else of the home folder.
+/// This process's user: the effective uid. Never fails open the way reading
+/// `/proc/self` (absent on macOS) or `$HOME` could.
 #[cfg(unix)]
 fn own_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self")
-        .ok()
-        .or_else(|| std::fs::metadata(std::env::var_os("HOME")?).ok())
-        .map(|m| m.uid())
+    Some(rustix::process::geteuid().as_raw())
 }
 
 /// For an endpoint in [`fallback_dir`]: [`check_private`] on that folder. For every other
@@ -228,7 +228,7 @@ fn check_socket_dir(path: &Path) -> io::Result<()> {
     let meta = std::fs::metadata(dir)?;
     let mode = meta.permissions().mode();
     if !meta.is_dir()
-        || own_uid().is_some_and(|uid| meta.uid() != 0 && uid != meta.uid())
+        || own_uid().map_or(true, |uid| meta.uid() != 0 && uid != meta.uid())
         || (mode & 0o002 != 0 && mode & 0o1000 == 0)
     {
         return Err(io::Error::new(
@@ -260,7 +260,7 @@ fn check_socket_file(path: &Path) -> io::Result<()> {
     let mode = meta.permissions().mode();
     if !meta.file_type().is_socket()
         || mode & 0o002 != 0
-        || own_uid().is_some_and(|uid| meta.uid() != 0 && uid != meta.uid())
+        || own_uid().map_or(true, |uid| meta.uid() != 0 && uid != meta.uid())
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -275,31 +275,108 @@ fn check_socket_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The bound Unix socket made owner-only (0600), whatever the process umask left it, and checked
-/// to be so: the socket takes console commands with no auth line, so its file permissions are
-/// the only thing keeping other users out. A failure is an error for the caller, never a socket
-/// left listening group/world-accessible.
+/// Make the bound socket owner-only (0600) on its file descriptor and check
+/// it is so, without ever chmodding by path: a path-based chmod follows a
+/// symlink planted in the window after bind, and would chmod the symlink's
+/// target instead. `fchmod` on the listener fd cannot be redirected.
+/// The socket takes console commands with no auth line, so its file
+/// permissions are the only thing keeping other users out.
 #[cfg(unix)]
-fn restrict_socket(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|error| {
+fn restrict_socket(listener: &UnixListener, path: &Path) -> io::Result<()> {
+    use std::os::fd::AsFd;
+    rustix::fs::fchmod(
+        listener.as_fd(),
+        rustix::fs::Mode::from_bits_truncate(0o600),
+    )
+    .map_err(|error| {
         io::Error::new(
-            error.kind(),
-            format!("chmod 0600 on control socket {}: {error}", path.display()),
+            io::ErrorKind::from_raw_os_error(error.raw_os_error()),
+            format!("fchmod 0600 on control socket {}: {error}", path.display()),
         )
     })?;
-    let mode = std::fs::metadata(path)?.permissions().mode();
-    if mode & 0o777 != 0o600 {
+    let stat = rustix::fs::fstat(listener.as_fd()).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::from_raw_os_error(error.raw_os_error()),
+            format!("fstat on control socket {}: {error}", path.display()),
+        )
+    })?;
+    if stat.st_mode & 0o777 != 0o600 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "chmod 0600 on control socket {} left mode {:04o}",
+                "fchmod 0600 on control socket {} left mode {:04o}",
                 path.display(),
-                mode & 0o7777
+                stat.st_mode & 0o7777
             ),
         ));
     }
     Ok(())
+}
+
+/// Bind the Unix listener so it is owner-only before anyone can connect:
+/// bind it inside a fresh 0700 folder of this user's own beside the endpoint
+/// (no other user can traverse in and connect during the window a
+/// bind-then-chmod would leave), fchmod it there, then rename it into place.
+/// The listener keeps accepting on the renamed inode.
+#[cfg(unix)]
+fn bind_unix_private(path: &Path) -> io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut dir = None;
+    for _ in 0..100 {
+        let candidate = parent.join(format!(
+            ".horizon-control-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => {
+                dir = Some(candidate);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let Some(dir) = dir else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free folder for the private control-socket bind",
+        ));
+    };
+    let bound = (|| -> io::Result<UnixListener> {
+        // Our own folder just made: naming its mode here cannot be raced.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        let staging = dir.join("s");
+        let listener = UnixListener::bind(&staging)?;
+        restrict_socket(&listener, path)?;
+        std::fs::rename(&staging, path)?;
+        Ok(listener)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    bound
+}
+
+/// Whether something is listening at a Unix endpoint, probed with a raw
+/// connect that applies no trust check: trust must not decide liveness, or
+/// a live socket with a permissive mode or another owner looks stale and
+/// gets unlinked from under its game. `Ok(true)` live, `Ok(false)` nothing
+/// there (absent, or a crashed game's socket refusing the connection).
+#[cfg(unix)]
+fn unix_endpoint_live(path: &Path) -> io::Result<bool> {
+    match UnixStream::connect(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        // Anything else (e.g. EACCES to another user's live socket) is
+        // surfaced, never read as stale: only a refused connection is.
+        Err(e) => Err(e),
+    }
 }
 
 /// `dir` made (mode 0700) when `make`, and refused unless it is a real folder, this user's, that
@@ -316,7 +393,7 @@ fn check_private(dir: &Path, make: bool) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.is_dir()
         || meta.permissions().mode() & 0o077 != 0
-        || own_uid().is_some_and(|uid| uid != meta.uid())
+        || own_uid().map_or(true, |uid| uid != meta.uid())
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -357,8 +434,33 @@ impl Server {
         check_path(path)?;
         private_dir(path, true)?;
         // An endpoint left by a crashed game refuses connections; replace it.
-        if path.exists() && connect(path).is_err() {
-            std::fs::remove_file(path)?;
+        // Liveness is probed raw, without the trust check `connect` applies:
+        // a live socket must never be unlinked for its mode or owner, only a
+        // refused (stale) one is removed.
+        #[cfg(unix)]
+        if !uses_tcp(path) && std::fs::symlink_metadata(path).is_ok() {
+            match unix_endpoint_live(path) {
+                Ok(true) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!(
+                            "a game is already listening on {}; quit it first or pass another --control-socket",
+                            path.display()
+                        ),
+                    ));
+                }
+                Ok(false) => std::fs::remove_file(path)?,
+                Err(e) => return Err(e),
+            }
+        }
+        if uses_tcp(path) && connect(path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!(
+                    "a game is already listening on {}; quit it first or pass another --control-socket",
+                    path.display()
+                ),
+            ));
         }
         let (sender, requests) = mpsc::channel();
         let local = sender.clone();
@@ -366,6 +468,7 @@ impl Server {
         let counted = clients.clone();
         let closed = Arc::new(AtomicBool::new(false));
         let mut tcp_port = None;
+        let mut socket_id = None;
         if uses_tcp(path) {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
             let token = random_token();
@@ -390,13 +493,16 @@ impl Server {
         } else {
             #[cfg(unix)]
             {
-                let listener = UnixListener::bind(path)?;
-                // Between bind and this chmod the socket has whatever mode the umask gave it;
-                // a failure must not leave it listening, so the file goes and the error is the caller's.
-                if let Err(error) = restrict_socket(path) {
-                    drop(listener);
-                    let _ = std::fs::remove_file(path);
-                    return Err(error);
+                // Bound owner-only inside a private folder and renamed into
+                // place: no window where another user can connect to a
+                // umask-mode socket, and no path-based chmod to race.
+                let listener = bind_unix_private(path)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if let Ok(meta) = std::fs::symlink_metadata(path) {
+                        socket_id = Some((meta.dev(), meta.ino()));
+                    }
                 }
                 spawn_listener(
                     move || listener.accept().map(|(s, _)| s),
@@ -416,6 +522,7 @@ impl Server {
             clients,
             closed,
             port: tcp_port,
+            socket_id,
         })
     }
     /// Commands from inside the process only (`--benchmark` without `--control`).
@@ -428,6 +535,7 @@ impl Server {
             clients: Arc::default(),
             closed: Arc::default(),
             port: None,
+            socket_id: None,
         }
     }
     /// How many clients are connected.
@@ -549,6 +657,22 @@ impl Drop for Server {
             None => drop(UnixStream::connect(&self.path)),
             #[cfg(not(unix))]
             None => {}
+        }
+        // Remove only the socket file this server bound: a replacement bound
+        // at the same path since (this server was unlinked from under a live
+        // listener, or the path was reused) keeps its file.
+        #[cfg(unix)]
+        if self.port.is_none() {
+            use std::os::unix::fs::MetadataExt;
+            let mine = self.socket_id.is_some_and(|id| {
+                std::fs::symlink_metadata(&self.path).is_ok_and(|meta| {
+                    (meta.dev(), meta.ino()) == id
+                })
+            });
+            if mine {
+                let _ = std::fs::remove_file(&self.path);
+            }
+            return;
         }
         let _ = std::fs::remove_file(&self.path);
     }
@@ -708,6 +832,85 @@ mod tests {
         }
         drop(_listener);
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A live socket is never unlinked for failing the trust check: `start`
+    /// probes liveness raw and refuses, leaving the other game's socket (and
+    /// its listener) exactly as it was. A crashed game's stale 0777 socket
+    /// refuses the probe connection and is replaced, owner-only.
+    #[cfg(unix)]
+    #[test]
+    fn start_refuses_a_live_socket_and_replaces_only_a_stale_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hz-sock-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("c.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(Server::start(&path).is_err(), "a live socket refuses a second start");
+        assert!(path.exists(), "the live socket file was not unlinked");
+        assert!(
+            UnixStream::connect(&path).is_ok(),
+            "the live listener still answers"
+        );
+        drop(listener);
+        // The listener is gone; its file is a stale 0777 socket: replaced.
+        let server = Server::start(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dropping a server removes only the socket file it bound: a
+    /// replacement bound at the same path keeps its file.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_server_keeps_a_replacement_socket_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hz-sock-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("c.sock");
+        let first = Server::start(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let second = Server::start(&path).unwrap();
+        drop(first);
+        assert!(path.exists(), "the replacement's socket file survives");
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(second);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Restricting a bound socket chmods its descriptor, never its path: a
+    /// symlink planted at the path does not redirect the chmod to its target.
+    #[cfg(unix)]
+    #[test]
+    fn restricting_a_socket_never_chmods_through_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hz-sock-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"x").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        restrict_socket(&listener, &path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o644,
+            "the symlink target keeps its mode"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

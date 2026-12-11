@@ -131,7 +131,7 @@ fn trusted_socket(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| {
         meta.file_type().is_socket()
             && meta.permissions().mode() & 0o002 == 0
-            && own_uid().is_none_or(|uid| meta.uid() == 0 || uid == meta.uid())
+            && (meta.uid() == 0 || own_uid().is_some_and(|uid| uid == meta.uid()))
     })
 }
 
