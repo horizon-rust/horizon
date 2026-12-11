@@ -32,8 +32,9 @@ classes by side: `shared` (in both jars), `server_only`, and `client_only`;
     exec/, harness/, logs/, shim/   per-harness data, records, logs, the wrapper
 
 The default <out> is `.local/vanilla-coverage` (override with --out or
-VANILLA_COVERAGE_OUT); --nightly uses <out>/nightly/<timestamp>/ and copies
-its summary.json to <out>/nightly-latest.json, recording the change against
+VANILLA_COVERAGE_OUT); --nightly uses <out>/nightly/<timestamp>/ unless --out
+was given explicitly, in which case it writes directly into that folder, and
+copies its summary.json to <out>/nightly-latest.json, recording the change against
 the previous nightly's overall branch coverage. Nothing here is committed:
 generated data stays in .local or wherever --out points.
 
@@ -125,9 +126,17 @@ INCLUDES = __INCLUDES__
 VERSION_FLAGS = {"-version", "--version", "-help", "--help"}
 
 real_path = os.environ.get("VANILLA_COVERAGE_REAL_PATH", "")
-real = shutil.which("java", path=real_path) if real_path else shutil.which("java")
+explicit = os.environ.get("VANILLA_COVERAGE_JAVA", "")
+if explicit:
+    # The executable selected with --java (absolute, or found on the real PATH),
+    # so the harnesses run the same JVM the JaCoCo CLI does.
+    real = shutil.which(explicit, path=real_path) if not os.path.isabs(explicit) else explicit
+    if real and not os.access(real, os.X_OK):
+        real = None
+else:
+    real = shutil.which("java", path=real_path) if real_path else shutil.which("java")
 if not real:
-    sys.exit("vanilla coverage shim: no real java on VANILLA_COVERAGE_REAL_PATH")
+    sys.exit("vanilla coverage shim: no real java (VANILLA_COVERAGE_JAVA / VANILLA_COVERAGE_REAL_PATH)")
 arguments = sys.argv[1:]
 runs_a_program = False
 for argument in arguments:
@@ -180,24 +189,67 @@ def sanitize(label):
     return re.sub(r"[^A-Za-z0-9._-]", "_", label)
 
 
-def fingerprint(jars):
+def fingerprint_paths(root=None):
+    """Every in-tree input a coverage run executes: all of tools/ (harness scripts,
+    the corpus/helper modules they import, lab/parity and the host config), every
+    oracle Java source, every Rust source and Cargo input the probes and the game
+    are built from, and the lockfiles. Coarse on purpose: the whole set is hashed
+    globally, so drifting coverage data is never silently resumed after a Rust-only
+    or helper-only change."""
+    root = Path(root) if root is not None else ROOT
+    paths = set()
+    tools = root / "tools"
+    if tools.is_dir():
+        paths.update(tools.rglob("*.py"))
+        paths.update(tools.rglob("*.json"))
+    oracle_tree = root / "mods" / "horizon" / "src" / "test" / "java"
+    if oracle_tree.is_dir():
+        paths.update(oracle_tree.rglob("*.java"))
+    crates = root / "crates"
+    if crates.is_dir():
+        paths.update(crates.rglob("*.rs"))
+        paths.update(crates.rglob("Cargo.toml"))
+    for name in ("Cargo.toml", "Cargo.lock", "research-lock.json", "clippy.toml"):
+        path = root / name
+        if path.is_file():
+            paths.add(path)
+    cargo_config = root / ".cargo" / "config.toml"
+    if cargo_config.is_file():
+        paths.add(cargo_config)
+    return sorted(path for path in paths if path.is_file())
+
+
+def _tool_versions(java):
+    """Version lines of the toolchain a run executes with (java/javac/rustc), for
+    the fingerprint; missing tools contribute their name only."""
+    def version(command):
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            return (result.stdout + result.stderr).strip().splitlines()[0] if (result.stdout or result.stderr) else ""
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    parts = [version([str(java), "-version"]) if java else "", version(["rustc", "-V"])]
+    if java:
+        javac = Path(java).with_name("javac")
+        if javac.is_file():
+            parts.append(version([str(javac), "-version"]))
+    return "\n".join(parts)
+
+
+def fingerprint(jars, java=None, root=None):
     """Content hash of everything a coverage run's meaning depends on: the tool's
-    own rules (wrapper, includes), every harness script, every oracle source and
-    helper the harnesses share, and both game jars. Global (not per harness): a
+    own rules (wrapper, includes), every execution input from fingerprint_paths(),
+    the toolchain versions, and both game jars. Global (not per harness): a
     change anywhere invalidates resumes everywhere, which is safe, if coarse."""
+    root = Path(root) if root is not None else ROOT
     digest = hashlib.sha256()
     digest.update(WRAPPER.encode())
     digest.update(INCLUDES.encode())
     digest.update(VERSION.encode())
-    oracle_tree = ROOT / "mods" / "horizon" / "src" / "test" / "java"
-    paths = sorted((ROOT / "tools").glob("test_*_parity.py"))
-    paths += [oracle_tree / path.relative_to(oracle_tree) for path in sorted(oracle_tree.rglob("*.java"))]
-    for name in ("lab.py", "parity.py", "test_rust_parity.py", "oracle_folders.py"):
-        path = ROOT / "tools" / name
-        if path.is_file():
-            paths.append(path)
-    for path in paths:
-        digest.update(str(path.relative_to(ROOT)).encode())
+    digest.update(_tool_versions(java).encode())
+    for path in fingerprint_paths(root):
+        digest.update(str(path.relative_to(root)).encode())
         digest.update(path.read_bytes())
     for jar in jars.values():
         digest.update(lab.digest(jar, "sha256").encode())
@@ -247,26 +299,38 @@ def write_wrapper(shim_dir, agent):
     return path
 
 
-def harness_environment(shim_dir, agent, real_path, out):
+# Harness-specific oracle-reuse switches: with one set, a harness can pass on
+# cached vanilla output without starting Java at all (tools/test_trading_parity.py's
+# TRADING_REUSE, test_chunk_generation_parity.py's REUSE_VANILLA), which a fresh
+# coverage run must never inherit.
+REUSE_VARIABLES = ("TRADING_REUSE", "REUSE_VANILLA")
+
+
+def harness_environment(shim_dir, agent, real_path, out, java=None):
     """The environment every harness of this run inherits (per-harness values are
     set in run_harness): probes into the shared parity target like tools/parity.py,
     scratch folders under <out> (never a real player's, never /tmp), the wrapper
-    first on PATH, and no oracle-result replay (PARITY_JAVA_CACHE=0, and our
-    wrapper replaces parity_shim's, so a replay could not be instrumented)."""
+    first on PATH, the selected --java handed to the wrapper explicitly, and no
+    oracle-result replay (PARITY_JAVA_CACHE=0 and the REUSE_VARIABLES cleared, and
+    our wrapper replaces parity_shim's, so a replay could not be instrumented)."""
     environment = dict(os.environ)
     environment.update(
         CARGO_TARGET_DIR=str(parity_tool.TARGET), PYTHONDONTWRITEBYTECODE="1", HORIZON_NO_AUDIO="1",
         PARITY_JAVA_CACHE="0", TMPDIR=str(out / "tmp"),
         PATH=f"{shim_dir}{os.pathsep}{real_path}",
-        VANILLA_COVERAGE_REAL_PATH=real_path, VANILLA_COVERAGE_AGENT=str(agent),
+        VANILLA_COVERAGE_REAL_PATH=real_path, VANILLA_COVERAGE_AGENT=str(Path(agent).resolve()),
         **parity_tool.PROFILE)
+    if java:
+        environment["VANILLA_COVERAGE_JAVA"] = str(Path(java).resolve())
     environment.setdefault("HORIZON_TEST_RESOURCES", str(Path(os.environ.get("HORIZON_TEST_RESOURCES", lab.RESOURCES))))
-    for variable in JVM_OPTION_VARIABLES + ("PARITY_SHARD",):
+    for variable in JVM_OPTION_VARIABLES + ("PARITY_SHARD",) + REUSE_VARIABLES:
         environment.pop(variable, None)
     # A stale value from an outer coverage run must never redirect this one's data.
     for variable in [name for name in environment if name.startswith("VANILLA_COVERAGE_")]:
-        if variable not in ("VANILLA_COVERAGE_REAL_PATH", "VANILLA_COVERAGE_AGENT"):
+        if variable not in ("VANILLA_COVERAGE_REAL_PATH", "VANILLA_COVERAGE_AGENT", "VANILLA_COVERAGE_JAVA"):
             environment.pop(variable, None)
+    if not java:
+        environment.pop("VANILLA_COVERAGE_JAVA", None)
     return environment
 
 
@@ -337,6 +401,13 @@ def run_harness(label, script, base_environment, out, timeout, fingerprint_hex, 
     temporary.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
     temporary.replace(record_path)
     return record
+
+
+def runner_error_record(label, error):
+    """The failed record for a harness whose runner raised (not the harness failing):
+    one harness's runner error must never lose the other harnesses' coverage."""
+    return {"label": label, "status": "fail", "seconds": 0, "exec_files": [],
+            "runner_error": f"{type(error).__name__}: {error}"}
 
 
 def merge(files, java, cli, destination):
@@ -417,7 +488,7 @@ def summarise(xml_path, jars, records, run_info):
                     groups[group][f"{kind}_covered"] += covered
                     groups[group][f"{kind}_missed"] += missed
             for group in ("overall", "server", "client_only", "shared", "server_only"):
-                if group == side or group == "overall" or (group == "server" and side == "shared"):
+                if group == side or group == "overall" or (group == "server" and side in ("shared", "server_only")):
                     for kind in ("BRANCH", "INSTRUCTION"):
                         covered, missed = counts[kind]
                         package_groups[group][f"{kind}_covered"] += covered
@@ -427,7 +498,7 @@ def summarise(xml_path, jars, records, run_info):
             entry = areas.setdefault(area.replace("/", "."),
                                      {"overall": Counter(), "server": Counter(), "client_only": Counter()})
             for group in ("overall", "server", "client_only"):
-                if group == "overall" or group == side or (group == "server" and side == "shared"):
+                if group == "overall" or group == side or (group == "server" and side in ("shared", "server_only")):
                     for kind in ("BRANCH", "INSTRUCTION"):
                         covered, missed = counts[kind]
                         entry[group][f"{kind}_covered"] += covered
@@ -532,7 +603,8 @@ def main():
     parser.add_argument("names", nargs="*", help="harness names, e.g. food or datafix (all shards)")
     parser.add_argument("--all", action="store_true", help="every harness including nightly-only ones")
     parser.add_argument("--nightly", action="store_true",
-                        help="--all into <out>/nightly/<timestamp>/, with a nightly-latest.json pointer")
+                        help="--all (host platform exclusions still apply) into <out>/nightly/<timestamp>/, "
+                             "with a nightly-latest.json pointer; with an explicit --out it writes directly into that folder")
     parser.add_argument("--list", action="store_true", help="print what would run, then stop")
     parser.add_argument("--exclude", action="append", default=[], help="exclude a harness and its shards")
     parser.add_argument("-j", "--jobs", type=int, default=None, help="harnesses at once (default: a third of the threads)")
@@ -549,7 +621,9 @@ def main():
     if os.name == "nt":
         parser.error("vanilla coverage needs a POSIX PATH shim for java (see tools/parity_shim.py)")
 
-    base_out = args.out or Path(os.environ.get("VANILLA_COVERAGE_OUT") or (lab.LOCAL / "vanilla-coverage"))
+    # Absolute before anything derives from it: a relative --out would resolve
+    # inside a harness's scratch cwd, silently dropping the wrapper from its PATH.
+    base_out = (args.out or Path(os.environ.get("VANILLA_COVERAGE_OUT") or (lab.LOCAL / "vanilla-coverage"))).resolve()
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = base_out / "nightly" / stamp if args.nightly and not args.out else base_out
     try:
@@ -571,7 +645,7 @@ def main():
         java = java_binary(args.java)
         agent, cli = jacoco_jars(args.jacoco_dir or Path(os.environ.get(
             "VANILLA_COVERAGE_JACOCO_DIR") or (lab.LOCAL / "tools" / "jacoco" / VERSION)))
-        fingerprint_hex = fingerprint(jars)
+        fingerprint_hex = fingerprint(jars, java=java)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -585,7 +659,7 @@ def main():
     shim_dir = out / "shim"
     write_wrapper(shim_dir, agent)
     real_path = os.environ.get("PATH", "")
-    base_environment = harness_environment(shim_dir, agent, real_path, out)
+    base_environment = harness_environment(shim_dir, agent, real_path, out, java=java)
     jobs = max(1, args.jobs) if args.jobs else default_jobs()
     resume = not args.no_resume
 
@@ -618,12 +692,16 @@ def main():
                 except Exception as error:  # a harness runner failure must not lose the others' data
                     label = futures[future]
                     print(f"[{done + 1}/{len(selected)}] {label}: runner error: {error}", flush=True)
-                    records.append({"label": label, "status": "fail", "seconds": 0, "exec_files": [],
-                                    "runner_error": f"{type(error).__name__}: {error}"})
+                    records.append(runner_error_record(label, error))
                     done += 1
     for label in alone:  # game-window harnesses, alone (tools/parity_hosts.json "solo")
-        finish(run_harness(label, selected[label], base_environment, out, args.timeout,
-                           fingerprint_hex, resume, flaky))
+        try:
+            finish(run_harness(label, selected[label], base_environment, out, args.timeout,
+                               fingerprint_hex, resume, flaky))
+        except Exception as error:  # same isolation as the pool: report the others, not nothing
+            print(f"[{done + 1}/{len(selected)}] {label}: runner error: {error}", flush=True)
+            records.append(runner_error_record(label, error))
+            done += 1
 
     passing = [r for r in records if r["status"] == "pass"]
     files = [out / "exec" / sanitize(r["label"]) / name for r in passing for name in r.get("exec_files", [])]
