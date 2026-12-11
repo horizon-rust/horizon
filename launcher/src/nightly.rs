@@ -2,7 +2,7 @@
 //! requests the trusted reviewers picked, published as the `nightly` pre-release a few times a day.
 //! Every launcher installs it as its update (`backend::horizon_update`), as its own version
 //! `nightly-<date>-<commit>`, beside the player's worlds, which it never touches. Its checksums must
-//! be signed for the nightly channel (`signed::build_digest`).
+//! be the ones Horizon's releases list pins (`backend::install`).
 //!
 //! Before that it was opt-in and played in its own "Nightly" instance (`instances/nightly/`):
 //! that instance, and its worlds, stay, and keep following the Nightly.
@@ -347,12 +347,13 @@ pub(crate) fn legacy_stable_latest(installed: &[String], selected: Option<&str>)
         .or_else(|| newest(installed, |tag| date_of(tag).is_some()))
 }
 
-/// Whether `tag` is a numbered release made after the Nightlies (`v0.3.1`): a release (no pre-release suffix) newer
-/// than [`LAST_BEFORE_NIGHTLIES`]. Horizon's one channel is these, and the Nightlies before them.
+/// Whether `tag` is a numbered release made after the Nightlies (`v0.3.1`): a release (no pre-release suffix) of a
+/// line after 0.2, as [`backend::ReleaseOrder::Current`] ranks it — so a hypothetical `v0.2.98` stays below the
+/// Nightlies here too. Horizon's one channel is these, and the Nightlies before them.
 pub fn is_numbered_release(tag: &str) -> bool {
     backend::is_game_tag(tag)
         && !tag.contains('-')
-        && backend::compare_versions(tag, LAST_BEFORE_NIGHTLIES).is_gt()
+        && matches!(backend::release_order(tag), backend::ReleaseOrder::Current(..))
 }
 
 /// The installed build a Horizon instance on Latest plays: the newest numbered release, else the newest Nightly
@@ -414,6 +415,7 @@ mod tests {
         }
         for tag in [
             "v0.2.97",
+            "v0.2.98",
             "v0.2.1",
             "v2026.10.21",
             "v0.3.0-rc.1",

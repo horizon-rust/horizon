@@ -6,8 +6,10 @@
     python3 tools/release_train.py notes --kind game --tag v2026.10.15 --out dist/notes
     python3 tools/release_train.py gate --kind game --smoke dist/smoke-test.json [--blockers]   # before publishing
 
-The game ships only the Nightly since 2026-10-28 (Ludovic): when `decide --kind game` says so, release.yml starts
-`nightly build` on the commit it decided (tools/ci/nightly.py), and "the last release" is the published Nightly.
+The game ships as numbered releases of the line in `.github/release-line.txt` again (the Nightly-only period ran
+from 2026-10-28 to the move to that line): when `decide --kind game` says so, release.yml starts `nightly build`
+on the commit it decided (tools/ci/nightly.py), which publishes the next numbered tag as GitHub's latest, and
+"the last release" is the newest numbered release of the line (the published Nightly, for its first release).
 A kind releases when a pull request merged into main since its last published release changed one of its
 player-facing paths (GAME_PATHS, LAUNCHER_RELEASE_PATHS), once BATCH of them are waiting and the newest merged at least
 DEBOUNCE ago (a burst of merges becomes one release), or once the oldest has waited MAX_WAIT (LAUNCHER_MAX_WAIT for the launcher: a lone fix still ships),
@@ -76,9 +78,9 @@ LAUNCHER_PATHS = [
     "launcher/",
     "crates/horizon-addresses/",
     "crates/horizon-anticheat/",
+    "crates/horizon-antidupe/",
     "crates/horizon-assets/",
     "crates/horizon-bench/",
-    "crates/horizon-chat-filter/",
     "crates/horizon-core/",
     "crates/horizon-cosmetics/",
     "crates/horizon-friends/",
@@ -183,7 +185,7 @@ def exporters():
 
 def player_facing(path, kind, exporter_paths=frozenset()):
     """Whether a change to path ships to players in a release of this kind."""
-    if path.endswith(".md") or re.match(r"(crates|launcher)/([\w-]+/)?(examples|tests|benches)/", path):
+    if path.endswith(".md") or re.match(r"(crates|launcher)/([\w-]+/)?(examples|tests|[\w-]+-tests|benches)/", path):
         return False
     if kind == "launcher":
         return any(path.startswith(p) for p in LAUNCHER_RELEASE_PATHS) and not any(path.startswith(p) for p in LAUNCHER_IGNORED)

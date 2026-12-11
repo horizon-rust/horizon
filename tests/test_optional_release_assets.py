@@ -73,11 +73,14 @@ class OptionalReleaseAssetsTests(unittest.TestCase):
                 stubs = '''
 python3() { :; }
 gh() {
+  local tag= prev=
   for arg in "$@"; do
+    if [ "$prev" = create ]; then tag=$arg; fi
+    prev=$arg
     case "$arg" in dist/*|release-files/*)
       file=${arg%%#*}
       test -f "$file" || return 1
-      printf '%s\\n' "$file" >> published
+      printf '%s %s\\n' "$tag" "$file" >> published
     esac
   done
 }
@@ -85,9 +88,17 @@ gh() {
                 published = subprocess.run([BASH, "-e", "-c", stubs + run_step("gh release create nightly")],
                                            cwd=root, env=env, text=True, capture_output=True)
                 self.assertEqual(published.returncode, 0, published.stderr)
-                files = {Path(name).name for name in (root / "published").read_text().splitlines()}
-                self.assertEqual(files, present | {"SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.v2.sig", "smoke-test.json",
-                                                   "nightly-notes.md", "release-notes.md"})
+                # Each release carries the archives on its own: the numbered release and the `nightly`
+                # bridge alike, so dropping one from only one of them fails here.
+                by_tag = {}
+                for line in (root / "published").read_text().splitlines():
+                    tag, name = line.split(maxsplit=1)
+                    by_tag.setdefault(tag, set()).add(Path(name).name)
+                common = present | {"SHA256SUMS", "SHA256SUMS.sig", "smoke-test.json"}
+                self.assertEqual(by_tag, {
+                    "v0.3.1": common | {"release-notes.md"},
+                    "nightly": common | {"SHA256SUMS.v2.sig", "nightly-notes.md"},
+                })
                 # The numbered release carries the signature made for its own tag as its SHA256SUMS.sig; the
                 # bridge's SHA256SUMS.sig (for the Nightly channel) stays in dist.
                 self.assertEqual((root / "release-files/SHA256SUMS.sig").read_bytes(),
