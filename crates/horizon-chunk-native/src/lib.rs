@@ -225,11 +225,16 @@ impl NativeBackend {
         mut writes: Vec<Write<'_>>,
     ) -> io::Result<()> {
         let mut cleanup_after_sync = BTreeSet::new();
-        for (key, _) in &writes {
+        let mut cleanup_before_ack = Vec::new();
+        for (key, bytes) in &writes {
             if key.kind == KIND_CHUNK {
                 let part = Key::new(KIND_PART, key.x, key.z);
                 if pending_cleanup.remove(&part) || self.store.contains_key(part)? {
-                    cleanup_after_sync.insert(part);
+                    if bytes.is_some_and(is_native_record) {
+                        cleanup_before_ack.push((part, None));
+                    } else {
+                        cleanup_after_sync.insert(part);
+                    }
                 }
             } else if key.kind == KIND_PART {
                 pending_cleanup.remove(key);
@@ -242,6 +247,10 @@ impl NativeBackend {
         );
         self.store.write(&writes)?;
         self.store.sync()?;
+        if !cleanup_before_ack.is_empty() {
+            self.store.write(&cleanup_before_ack)?;
+            self.store.sync()?;
+        }
         *pending_cleanup = cleanup_after_sync;
         self.store.maintain(MAINTENANCE_BYTES)?;
         Ok(())
