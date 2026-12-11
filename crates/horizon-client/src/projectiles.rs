@@ -1938,41 +1938,34 @@ impl Projectile {
             return (false, Hit::Entity { who, at });
         }
         if impact
-            && !spit
+            && !(spit && best.is_some())
             && let Some((at, pos, face)) = block
         {
+            // `LlamaSpit.onHitBlock` discards (server side) on any block
+            // hit — a world-border hit included, since a spit does not
+            // bounce on the border — after the block's own reaction.
             self.position = at;
             return (false, Hit::Block { pos, at, face });
         }
         if self.kind == ProjectileKind::LlamaSpit {
-            // `LlamaSpit.tick`: `hitTargetOrDeflectSelf` runs first (its
-            // block reactions and entity hurt happen whatever follows),
-            // then the spit is discarded only when its 0.25 box at the
-            // full move's end touches nothing but air fails: a border hit
-            // in open air (`shouldBounceOnWorldBorder` is false for a
-            // spit) flies on outside the border.
+            // `LlamaSpit.tick` after `hitTargetOrDeflectSelf` (whose hurt
+            // above still lands): `touchesNoAir` samples the bounding box
+            // at the position the tick started from, before the move to
+            // `to`, and discards when it touches nothing but non-air.
             let h = 0.125;
             let touches = [-h, h].iter().any(|dx| {
                 [-h, h].iter().any(|dy| {
                     [-h, h].iter().any(|dz| {
                         !w.empty([
-                            (to.x + dx).floor() as i32,
-                            (to.y + dy + h).floor() as i32,
-                            (to.z + dz).floor() as i32,
+                            (from.x + dx).floor() as i32,
+                            (from.y + dy + h).floor() as i32,
+                            (from.z + dz).floor() as i32,
                         ])
                     })
                 })
             });
-            if touches && impact {
-                self.position = to;
-                if spit_hit != Hit::None {
-                    return (false, spit_hit);
-                }
-                if impact && let Some((at, pos, face)) = block {
-                    self.position = at;
-                    return (false, Hit::Block { pos, at, face });
-                }
-                return (false, Hit::None);
+            if touches {
+                return (false, spit_hit);
             }
             self.position = to;
             // LlamaSpit.getAirDrag is 0.99F, widened before it scales motion.
@@ -1982,15 +1975,7 @@ impl Projectile {
                 self.velocity.y * drag - self.get_gravity(),
                 self.velocity.z * drag,
             );
-            let hit = if impact && spit_hit == Hit::None {
-                match block {
-                    Some((at, pos, face)) => Hit::Block { pos, at, face },
-                    None => Hit::None,
-                }
-            } else {
-                spit_hit
-            };
-            return (self.position.y >= w.below_world_y(), hit);
+            return (self.position.y >= w.below_world_y(), spit_hit);
         }
         self.position = to;
         // `AbstractHurtingProjectile.tick` (fireballs and wind charges) eases towards the motion
@@ -2668,16 +2653,24 @@ mod tests {
         assert_eq!(p.previous, Vec3::new(3.5, 100.0, 0.5));
     }
     #[test]
-    fn a_llama_spit_flies_on_past_the_world_border_in_open_air() {
+    fn a_llama_spit_discards_on_a_border_hit_in_open_air() {
+        // `LlamaSpit.onHitBlock` discards on any block hit (server side),
+        // border included: a spit does not bounce on the border
+        // (`shouldBounceOnWorldBorder` is false), so the border fall-
+        // through to `onHit` discards it where it stopped, even though
+        // its start-of-tick box touches only air.
         let mut p = Projectile::new(ProjectileKind::LlamaSpit, Vec3::new(3.5, 100.0, 0.5), None);
         (p.left_owner, p.velocity) = (true, Vec3::new(3.0, 0.0, 0.0));
         let (keep, hit) = p.tick(&Bordered(vec![]));
-        // `LlamaSpit.shouldBounceOnWorldBorder` is false: the border hit
-        // runs `onHitBlock` (air: nothing) and the spit is discarded only
-        // when its box at the move's end touches a non-air block, so it
-        // flies on to 3.5 + 3.0, outside the border.
-        assert!(keep, "the spit is not discarded by the border: {hit:?}");
-        assert_eq!(p.position.x, 6.5);
+        assert!(!keep, "the border hit discards the spit: {hit:?}");
+        assert_eq!(p.position.x, 5.5 - INSET);
+        assert!(matches!(hit, Hit::Block { .. }), "{hit:?}");
+        // A wall with air beyond it discards the same way, at the wall.
+        let mut p = Projectile::new(ProjectileKind::LlamaSpit, Vec3::new(0.0, 100.0, 0.0), None);
+        (p.left_owner, p.velocity) = (true, Vec3::new(3.0, 0.0, 0.0));
+        let (keep, hit) = p.tick(&Wall(vec![]));
+        assert!(!keep, "the wall hit discards the spit: {hit:?}");
+        assert_eq!(p.position.x, 1.0);
         assert!(matches!(hit, Hit::Block { .. }), "{hit:?}");
     }
     #[test]
