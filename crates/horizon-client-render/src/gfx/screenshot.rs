@@ -155,7 +155,10 @@ impl PendingScreenshot {
                 {
                     return Err(e);
                 }
-                log::warn!("Horizon renderer: HDR screenshot {}: {e}", hdr_path.display());
+                log::warn!(
+                    "Horizon renderer: HDR screenshot {}: {e}",
+                    hdr_path.display()
+                );
                 skip_hdr = true;
             }
         }
