@@ -403,6 +403,9 @@ pub struct NativeFrame {
     sun_path_rotation: f32,
     /// This frame's `shadow_view_proj` (`write`), the Shadow Cache's key.
     pub(super) shadow_view_proj: [[f32; 4]; 4],
+    /// The pack's terrain shadow can be kept (no `[vertex]` or `[displacement]`): with the
+    /// Shadow Cache on, its light moves in steps (`pack_uniforms::native_light`).
+    pub(super) shadow_keepable: bool,
     /// Whether the pack's material reads `reflection` (`NativePack::new`): else no mirror
     /// is drawn and `has_reflection` stays 0.
     pub reflects: bool,
@@ -680,6 +683,7 @@ impl NativeFrame {
             shadow_camera: shadow.map(super::native_shadow::camera),
             sun_path_rotation: 0.0,
             shadow_view_proj: [[0.0; 4]; 4],
+            shadow_keepable: false,
             reflects: false,
             reads_opaque: false,
             linear,
@@ -712,7 +716,7 @@ impl NativeFrame {
     /// What the shadow camera sees this frame, for the renderer's shadow lists.
     pub fn shadow_view(&self, frame: &Frame) -> Option<super::external::ShadowView> {
         let camera = self.shadow_camera.as_ref()?;
-        let light = super::pack_uniforms::native_light(frame, camera);
+        let light = super::pack_uniforms::native_light(frame, camera, self.shadow_keepable);
         Some(super::external::ShadowView {
             cull: super::pack_uniforms::shadow_culling_at(light, frame.camera, camera),
             light,
@@ -996,6 +1000,12 @@ impl NativeFrame {
         let shadow = self.shadow_camera.as_ref();
         let tilt = self.sun_path_rotation;
         let mut inputs = frame_inputs(frame, size, self.lens, seconds, index, shadow, tilt);
+        if let Some(s) = shadow.filter(|_| self.shadow_keepable && frame.shadow_cache) {
+            let light = super::pack_uniforms::native_light(frame, s, true);
+            inputs.light_direction = light.to_array();
+            inputs.shadow_view_proj =
+                super::pack_uniforms::shadow_culling_at(light, frame.camera, s).to_cols_array_2d();
+        }
         inputs.wetness = self.wetness.0;
         self.shadow_view_proj = inputs.shadow_view_proj;
         inputs.full_lightmap = self.full_lightmap;
@@ -1892,13 +1902,13 @@ pub fn frame_inputs(
         reflection_resolution: reflection_size(size).map(|s| s as f32),
         mods: pack.mod_params,
         light_direction: match shadow {
-            Some(s) => super::pack_uniforms::native_light(frame, s),
+            Some(s) => super::pack_uniforms::shadow_light(frame, s),
             None => body(super::pack_uniforms::light_angle(frame)),
         }
         .to_array(),
         has_shadow: u32::from(shadow.is_some()),
         shadow_view_proj: m(shadow.map_or(Mat4::IDENTITY, |s| {
-            let light = super::pack_uniforms::native_light(frame, s);
+            let light = super::pack_uniforms::shadow_light(frame, s);
             super::pack_uniforms::shadow_culling_at(light, frame.camera, s)
         })),
         shadow_distance: shadow.map_or(0.0, |s| s.distance),

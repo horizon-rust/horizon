@@ -11754,6 +11754,7 @@ impl Renderer {
                 outline_base,
             });
             native.draw_shadow(external::ShadowDraws {
+                device: &self.device,
                 encoder: &mut encoder,
                 timing: self.own_timing.as_mut(),
                 lists,

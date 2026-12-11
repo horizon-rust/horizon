@@ -228,7 +228,9 @@ pub fn distortion(distance: f32, resolution: u32) -> f32 {
 pub struct ShadowMap {
     depth: wgpu::Texture,
     /// The solid terrain's map alone, kept for the Shadow Cache: entities draw over a copy.
-    terrain: wgpu::Texture,
+    /// Made the first frame there is a key to keep (`keep_terrain`), and dropped on a frame
+    /// with none (the cache off, or a pack whose terrain is never kept).
+    terrain: Option<wgpu::Texture>,
     /// What `terrain` was drawn for (`ShadowKey`); none when it holds nothing to reuse.
     cached: Option<ShadowKey>,
     pub view: wgpu::TextureView,
@@ -266,11 +268,6 @@ impl ShadowMap {
             wgpu::TextureFormat::Depth32Float,
             wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         );
-        let terrain = texture(
-            "Native shader pack terrain shadow map",
-            wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
-        );
         let translucent = texture(
             "Native shader pack translucent shadow map",
             wgpu::TextureFormat::Depth32Float,
@@ -291,7 +288,7 @@ impl ShadowMap {
         Self {
             view: depth.create_view(&Default::default()),
             depth,
-            terrain,
+            terrain: None,
             cached: None,
             translucent_view: translucent.create_view(&Default::default()),
             translucent,
@@ -299,6 +296,23 @@ impl ShadowMap {
             sampler,
             blank_uncleared: settings.is_none(),
         }
+    }
+
+    /// The kept terrain map, made as `depth` is the first time it is asked for.
+    fn keep_terrain(&mut self, device: &wgpu::Device) -> &wgpu::Texture {
+        let depth = &self.depth;
+        self.terrain.get_or_insert_with(|| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Native shader pack terrain shadow map"),
+                size: depth.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        })
     }
 
     /// Forgets the kept terrain map, after a frame whose commands never reached the GPU (the
@@ -849,6 +863,7 @@ impl super::native_pack::NativePack {
     /// 1×1 map cleared to "far" once.
     pub fn draw_shadow(&mut self, draws: ShadowDraws<'_>) {
         let ShadowDraws {
+            device,
             encoder,
             timing,
             lists,
@@ -868,10 +883,15 @@ impl super::native_pack::NativePack {
             lists.flat_frame,
             lists.draws,
         );
-        let map = &self.frame.shadow_map;
+        let map = &mut self.frame.shadow_map;
+        if key.is_some() {
+            map.keep_terrain(device);
+        } else {
+            map.terrain = None;
+        }
         let hit = ShadowKey::kept(map.cached, key);
-        if hit {
-            ShadowMap::copy(encoder, &map.terrain, &map.depth);
+        if hit && let Some(terrain) = &map.terrain {
+            ShadowMap::copy(encoder, terrain, &map.depth);
         } else {
             self.draw_terrain_shadow(encoder, &lists, shadow, timing, key.is_some());
         }
@@ -935,8 +955,8 @@ impl super::native_pack::NativePack {
             d.draw(&mut pass, picks, pipeline);
         }
         drop(pass);
-        if keep {
-            ShadowMap::copy(encoder, &map.depth, &map.terrain);
+        if keep && let Some(terrain) = &map.terrain {
+            ShadowMap::copy(encoder, &map.depth, terrain);
         }
         let mut pass =
             map.begin_translucent(encoder, "Native shader pack translucent shadow", timing);
@@ -1189,7 +1209,8 @@ mod tests {
             resolution: 64,
             ..Default::default()
         };
-        let map = ShadowMap::new(&device, Some(&settings));
+        let mut map = ShadowMap::new(&device, Some(&settings));
+        map.keep_terrain(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(
@@ -1309,7 +1330,7 @@ mod tests {
             pass.set_vertex_buffer(0, terrain_vb.slice(..));
             pass.draw(0..terrain_verts.len() as u32, 0..1);
         }
-        ShadowMap::copy(&mut encoder, &map.depth, &map.terrain);
+        ShadowMap::copy(&mut encoder, &map.depth, map.terrain.as_ref().unwrap());
         {
             let mut pass = map.begin_entities(&mut encoder, "mob A");
             pass.set_pipeline(&pipeline);
@@ -1324,7 +1345,7 @@ mod tests {
 
         // Frame 2 (cache hit): restore terrain -> depth without redrawing terrain, draw mob at B.
         let mut encoder = device.create_command_encoder(&Default::default());
-        ShadowMap::copy(&mut encoder, &map.terrain, &map.depth);
+        ShadowMap::copy(&mut encoder, map.terrain.as_ref().unwrap(), &map.depth);
         {
             let mut pass = map.begin_entities(&mut encoder, "mob B");
             pass.set_pipeline(&pipeline);

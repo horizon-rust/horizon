@@ -81,6 +81,9 @@ solid_materials = [10]     # optional: [[materials]] ids drawn into the map whol
 option = "shadows"         # optional: drawn while this option is not 0 (else always); off, there is no shadow pass
 resolution_option = "shadow_resolution"   # optional: an int, or a choice of numbers, whose value replaces resolution
 distance_option = "shadow_distance"       # optional: the same for distance
+# With the Shadow Cache option on and neither [vertex] nor [displacement], the terrain's map is kept while the light,
+# the scene and the camera hold still, and only entities draw again; frame.light_direction and shadow_view_proj then
+# move in steps of 0.25 degrees of the sky's angle, so a running day keeps it for about 0.8 s at a time.
 
 [[post]]                   # full-screen passes, in the order they run (12 at most)
 file = "post/grade.wgsl"
@@ -311,6 +314,10 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-11: API 0.2 (change, experimental): with the Shadow Cache option on, a pack with `[shadow]` and neither
+  `[vertex]` nor `[displacement]` keeps its terrain's shadow map between frames while the light, the scene and the
+  camera hold still, and draws only entities again. Its `frame.light_direction` and `shadow_view_proj` then move in
+  steps of 0.25° of the sky's angle. With the option off (the default), or for other packs, nothing changes (#21374).
 - 2026-12-07: API 0.2 (fix, experimental): `frame.dimension` is where the camera is, as documented: 2 in a
   dimension a data pack or a mod adds, and 1 in the End with Horizon's sky off. Before, it followed which sky and
   lighting Horizon drew: 1 under an End sky, -1 under the Nether's lighting and 0 otherwise, so a mod's

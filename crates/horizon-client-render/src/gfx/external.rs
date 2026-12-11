@@ -300,6 +300,7 @@ pub struct WorldTargets<'a> {
 
 /// What the renderer hands the shadow passes each frame.
 pub struct ShadowDraws<'a> {
+    pub device: &'a wgpu::Device,
     pub encoder: &'a mut wgpu::CommandEncoder,
     pub timing: Option<&'a mut PassTiming>,
     /// What the light sees, when the frame asked for a shadow view.
