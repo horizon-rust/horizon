@@ -835,12 +835,14 @@ mod tests {
         // The reserve for a wire count is capped however large the claim is.
         assert_eq!(Reader::new(&[]).initial_capacity(usize::MAX), 64);
         assert_eq!(Reader::new(&[]).initial_capacity(3), 3);
-        // The count fits what is left (the padding), but the first element is
-        // cut mid-VarInt: refused at once, not after reserving for 10M Strings.
+        // The count fits what is left (more padding bytes than the claimed
+        // count, so `count` accepts it), but the first element is cut
+        // mid-VarInt -- every remaining byte has the continuation bit set, so
+        // its length VarInt never terminates: refused at once when the bytes
+        // run out, not after reserving for 10M Strings.
         let mut w = Writer::new();
         w.varint(10_000_000);
-        w.data.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x0f]);
-        w.data.resize(10_000_000, 0);
+        w.data.resize(w.data.len() + 10_000_001, 0xff);
         assert!(List::<Str>::read(&mut Reader::new(&w.data)).is_err());
         // A list that really holds its elements still reads whole.
         let mut w = Writer::new();
