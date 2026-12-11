@@ -23,6 +23,11 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
 # Whether that zone is UTC itself, which Java names `UTC` rather than `GMT`.
 iana-time-zone = "0.1"
+# `[mod_http]`: a mod's request URL is parsed the way the HTTP client parses it.
+url = "2"
+
+[dev-dependencies]
+toml = "1.1"
 
 [lints]
 workspace = true
