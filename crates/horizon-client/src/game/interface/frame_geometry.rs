@@ -209,7 +209,10 @@ impl Game<'_> {
         let id = name.map_or(0, |name| {
             r.native_entity_material(name, horizon_client::gfx::native_entity::EntityKind::Item)
         });
-        self.native_shaders.hand_materials.borrow_mut().push((start as u32, id));
+        self.native_shaders
+            .hand_materials
+            .borrow_mut()
+            .push((start as u32, id));
     }
 
     /// FirstPersonHandsAndItemsRenderer: the right arm or the held items of
