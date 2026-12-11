@@ -3514,6 +3514,7 @@ dependencies = [
  "libm",
  "log",
  "lz4_flex",
+ "nix",
  "postcard",
  "rustix",
  "serde",
