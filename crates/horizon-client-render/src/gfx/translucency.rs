@@ -18,7 +18,9 @@ pub fn quad_center(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 /// distance and tie-breaking parity with full-precision `f32` sorting. Non-dyadic coordinates
 /// (such as flowing fluid heights `k / 9` or `0.001` epsilon offsets) fall back to
 /// `Centers::Full`, while non-empty flat single-plane horizontal surfaces (such as ocean water)
-/// hit `Centers::Coplanar` (0 B/quad, no re-sort) before `Compact` is checked.
+/// hit `Centers::Coplanar` (0 B/quad, no re-sort) before `Compact` is checked — but only via
+/// `SortState::from_quads`, which can verify quad spans (see
+/// `quads_are_coplanar_horizontal`); `SortState::new` sees centers alone and never selects it.
 const COMPACT_OFFSET: f32 = 8.0;
 const COMPACT_SCALE: f32 = 2048.0;
 const COMPACT_INV_SCALE: f32 = 1.0 / COMPACT_SCALE;
@@ -53,36 +55,17 @@ fn is_exact_compact(v: f32) -> bool {
     (COMPACT_MIN..=COMPACT_MAX).contains(&v) && decode_compact(encode_compact(v)) == v
 }
 
-/// Whether a non-empty center list lies on a single grid-aligned horizontal plane
-/// inside the section (e.g., flat ocean water at `y = iy + 0.887889` or flat
-/// ice/glass top at integer `y`). Disjoint horizontal tiles on one plane never
-/// overlap in screen space, and co-located back faces (water underside) are
-/// back-face culled by the translucent terrain pipelines (`cull_mode: Back`/`Front`)
-/// and share identical distance anyway. Rejects empty sections (so viewpoint
-/// cache updates match vanilla with zero allocation), `y.fract() == 0.5`, and
-/// off-center X/Z so vertical glass/pane/portal/waterfall faces in one Y layer
-/// are never misclassified.
-fn is_coplanar_horizontal(centers: &[[f32; 3]]) -> bool {
-    let Some(&[_, y0, _]) = centers.first() else {
-        return false;
-    };
-    if !(0.0..=16.0).contains(&y0) || y0.fract() == 0.5 {
-        return false;
-    }
-    centers.iter().all(|c| {
-        c[1] == y0
-            && (0.0..=16.0).contains(&c[0])
-            && (0.0..=16.0).contains(&c[2])
-            && c[0].fract() == 0.5
-            && c[2].fract() == 0.5
-    })
-}
-
 /// Vertex-level coplanar check for `SortState::from_quads`: verifies that all
 /// four vertices of every quad lie on one horizontal plane `y = y0` inside the
 /// section, closing the case where sloped flowing-water tops share a single
-/// quad-center height. Rejects empty sections so viewpoint cache decisions keep
-/// vanilla parity with zero allocation.
+/// quad-center height. Also requires every vertex within `centre ± 0.5` on X/Z:
+/// with a `.5`-fraction centre that confines each quad to one unit cell, so
+/// distinct-centre quads occupy disjoint cells (their screen projections cannot
+/// overlap, and draw order between them is invisible), while same-centre quads
+/// (a top face and its underside) share one distance and keep mesh order either
+/// way. Wider quads — whose vanilla distance order flips as the camera crosses
+/// them — are rejected and keep re-sorting. Rejects empty sections so viewpoint
+/// cache decisions keep vanilla parity with zero allocation.
 fn quads_are_coplanar_horizontal<T>(quads: &[[T; 4]], pos: &impl Fn(&T) -> [f32; 3]) -> bool {
     let Some(first) = quads.first() else {
         return false;
@@ -104,6 +87,9 @@ fn quads_are_coplanar_horizontal<T>(quads: &[[T; 4]], pos: &impl Fn(&T) -> [f32;
             && (0.0..=16.0).contains(&c[2])
             && c[0].fract() == 0.5
             && c[2].fract() == 0.5
+            && [p0, p1, p2, p3]
+                .iter()
+                .all(|p| (p[0] - c[0]).abs() <= 0.5 && (p[2] - c[2]).abs() <= 0.5)
     })
 }
 
@@ -257,10 +243,10 @@ pub struct SortState {
 }
 
 impl SortState {
+    /// Centers alone cannot prove quads are disjoint, so `new` never selects
+    /// `Centers::Coplanar`; use `from_quads` for that path.
     pub fn new(centers: Vec<[f32; 3]>) -> Self {
-        let centers = if is_coplanar_horizontal(&centers) {
-            Centers::Coplanar(centers.len() as u32)
-        } else if fits_compact(&centers) {
+        let centers = if fits_compact(&centers) {
             let compact: Box<[[u16; 3]]> = centers
                 .into_iter()
                 .map(|c| {
@@ -284,10 +270,11 @@ impl SortState {
     }
 
     /// Builds sort state directly from quad vertices, checking all four vertex Y
-    /// coordinates before taking `Centers::Coplanar` so sloped flowing-water
-    /// tops whose centers happen to share one height are never treated as flat.
-    /// Avoids allocating an intermediate `Vec<[f32; 3]>` for coplanar or compact
-    /// sections.
+    /// coordinates and each quad's X/Z span (within centre ± 0.5) before taking
+    /// `Centers::Coplanar`, so sloped flowing-water tops whose centers happen to
+    /// share one height, and overlapping same-plane quads, are never treated as
+    /// flat. Avoids allocating an intermediate `Vec<[f32; 3]>` for coplanar or
+    /// compact sections.
     pub fn from_quads<T>(quads: &[[T; 4]], pos: impl Fn(&T) -> [f32; 3]) -> Self {
         let centers = if quads_are_coplanar_horizontal(quads, &pos) {
             Centers::Coplanar(quads.len() as u32)
@@ -470,17 +457,23 @@ mod tests {
 
     #[test]
     fn coplanar_flat_ocean_emits_once_and_never_resorts() {
-        let mut centers = Vec::with_capacity(512);
+        let mut quads = Vec::with_capacity(512);
         let y = 14.0 + 0.888_888_9 - 0.001;
         for z in 0..16 {
             for x in 0..16 {
-                let c = [x as f32 + 0.5, y, z as f32 + 0.5];
+                let (fx, fz) = (x as f32, z as f32);
+                let top = [
+                    [fx, y, fz],
+                    [fx, y, fz + 1.0],
+                    [fx + 1.0, y, fz + 1.0],
+                    [fx + 1.0, y, fz],
+                ];
                 // Top and back-facing underside share the same center.
-                centers.push(c);
-                centers.push(c);
+                quads.push(top);
+                quads.push([top[1], top[0], top[3], top[2]]);
             }
         }
-        let mut state = SortState::new(centers);
+        let mut state = SortState::from_quads(&quads, |&p| p);
         assert!(matches!(state.centers, Centers::Coplanar(512)));
         assert!(!state.is_sorted());
         let mut sorter = Sorter::default();
@@ -507,6 +500,56 @@ mod tests {
             .expect("forget must trigger a fresh upload");
         assert_eq!(reuploaded.len(), 512 * 6);
         assert!(state.is_sorted());
+    }
+
+    #[test]
+    fn overlapping_flat_quads_still_resort() {
+        // Two 3x3 horizontal quads on y = 1 centred (0.5, 1, 0.5) and (1.5, 1, 0.5)
+        // overlap each other, so their vanilla distance order flips with the camera;
+        // treating them as Coplanar (identity once, never re-sorted) would draw the
+        // overlap in the wrong order from one side. The span check must reject them.
+        let overlapping = [
+            [
+                [-1.0, 1.0, -1.0],
+                [-1.0, 1.0, 2.0],
+                [2.0, 1.0, 2.0],
+                [2.0, 1.0, -1.0],
+            ],
+            [
+                [0.0, 1.0, -1.0],
+                [0.0, 1.0, 2.0],
+                [3.0, 1.0, 2.0],
+                [3.0, 1.0, -1.0],
+            ],
+        ];
+        let mut state = SortState::from_quads(&overlapping, |&p| p);
+        assert!(matches!(state.centers, Centers::Compact(_)));
+        let mut sorter = Sorter::default();
+        assert_eq!(
+            state.update([0.5, 5.0, 0.5], [0; 3], &mut sorter).unwrap(),
+            &[4, 5, 6, 6, 7, 4, 0, 1, 2, 2, 3, 0]
+        );
+        assert_eq!(
+            state.update([2.5, 5.0, 0.5], [0; 3], &mut sorter).unwrap(),
+            &[0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4]
+        );
+
+        // Centers alone cannot prove disjointness, so `new` never selects Coplanar either.
+        let mut centers_state =
+            SortState::new(vec![[0.5, 1.0, 0.5], [1.5, 1.0, 0.5]]);
+        assert!(matches!(centers_state.centers, Centers::Compact(_)));
+        assert_eq!(
+            centers_state
+                .update([2.5, 5.0, 0.5], [0; 3], &mut sorter)
+                .unwrap()[0],
+            0
+        );
+        assert_eq!(
+            centers_state
+                .update([0.5, 5.0, 0.5], [0; 3], &mut sorter)
+                .unwrap()[0],
+            4
+        );
     }
 
     #[test]

@@ -226,6 +226,17 @@ def cases():
         'cameras': boundary_cameras(origin, extra_rng, [[4.5, 20.0, 4.5], [4.5, 12.0, 4.5]]),
     })
 
+    # Two overlapping 3x3 flat quads on y = 1 (must NOT be Coplanar): their vanilla
+    # distance order flips between cameras on opposite sides, so an exact case.
+    yield ('overlapping_flat_quads', 'exact', {
+        'origin': [0, 0, 0],
+        'quads': [
+            [[-1.0, 1.0, -1.0], [-1.0, 1.0, 2.0], [2.0, 1.0, 2.0], [2.0, 1.0, -1.0]],
+            [[0.0, 1.0, -1.0], [0.0, 1.0, 2.0], [3.0, 1.0, 2.0], [3.0, 1.0, -1.0]],
+        ],
+        'cameras': [[0.5, 5.0, 0.5], [2.5, 5.0, 0.5], [0.5, 5.0, 0.5]],
+    })
+
 
 def unpack_f32(bits):
     return struct.unpack('<f', struct.pack('<i', bits))[0]
