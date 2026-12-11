@@ -618,6 +618,53 @@ fn a_mounted_shulker_does_not_push_a_cart() {
     assert!(takes_push_from_cart(Species::Cow));
 }
 
+/// `NewMinecartBehavior.pushAndPickupEntities` after a move: a rider in
+/// the 0.2-wider box boards even without a collision (but the move only
+/// continues when the move collided and nothing in the cart's own box
+/// was pushed); an iron golem in the box is pushed instead.
+#[test]
+#[ignore = "daily"]
+fn a_new_cart_picks_up_then_continues_only_after_a_collision() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        use horizon_client::mobs::Mob;
+        let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+        let golem = game
+            .res
+            .mob_types()
+            .get("minecraft:iron_golem")
+            .unwrap()
+            .clone();
+        let mut cart = Minecart::new(1, CartKind::Rideable, Vec3::new(0.5, 64.0, 4.4));
+        // The cow's front (z = 5.0) is inside the pickup box (cart front
+        // 4.89 + 0.2) but outside the push box (+1e-7).
+        game.mobs
+            .push(Mob::new(2, cow, Vec3::new(0.5, 64.0, 5.45), 0.0));
+        assert!(
+            game.new_cart_push_and_pickup(&mut cart, true, false),
+            "picked up, nothing pushed: the move continues"
+        );
+        assert_eq!(game.mobs[0].extra.mount, Some(1));
+
+        game.mobs[0].extra.mount = None;
+        game.mobs[0].extra.passenger = false;
+        assert!(
+            !game.new_cart_push_and_pickup(&mut cart, false, false),
+            "no collision: picked up, but no continuation"
+        );
+        assert_eq!(game.mobs[0].extra.mount, Some(1));
+
+        game.mobs[0].extra.mount = None;
+        game.mobs[0].extra.passenger = false;
+        game.mobs
+            .push(Mob::new(3, golem, Vec3::new(0.5, 64.0, 4.7), 0.0));
+        assert!(
+            !game.new_cart_push_and_pickup(&mut cart, true, false),
+            "the golem in the box is pushed: no continuation"
+        );
+        assert!(game.mobs[1].velocity.z > 0.0, "pushed away from the cart");
+    });
+}
+
 /// A pass over loose carts, some of them TNT carts that blow up in the middle of it (the list shrinks
 /// under the pass), plays the same with the boxes taken at the start of each tick as without them.
 #[test]

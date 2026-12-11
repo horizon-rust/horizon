@@ -5533,3 +5533,48 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
         }
     });
 }
+
+/// `VehicleEntity`'s synched hurt counters drive the wobble a remote
+/// client draws for a minecart (`AbstractMinecartRenderer` reads
+/// hurtTime/hurtDir/damage), and `AbstractMinecart.animateHurt` flips
+/// them on a hurt animation; both count down on the client's own tick.
+#[test]
+#[ignore = "daily"]
+fn a_remote_minecart_wobbles_from_its_synched_hurt_counters() {
+    use horizon_protocol::{
+        entity_data::{Value, serializer},
+        packets::play::{self, Clientbound as C},
+    };
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "cart-wobble").unwrap();
+        game.remote.as_mut().unwrap().entity_id = 7;
+        game.carts.push(super::super::minecarts::Minecart::new(
+            42,
+            super::super::minecarts::CartKind::Rideable,
+            horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+        ));
+        assert_eq!(game.carts.len(), 1);
+        game.handle_packet(C::SetEntityData(play::SetEntityData {
+            id: 42,
+            values: vec![
+                (8, serializer::INT, Value::Int(10)),
+                (9, serializer::INT, Value::Int(-1)),
+                (10, serializer::FLOAT, Value::Float(20.0)),
+            ],
+        }))
+        .unwrap();
+        let c = &game.carts[0];
+        assert_eq!((c.hurt_time, c.hurt_dir, c.damage), (10, -1, 20.0));
+        // `animateHurt`: direction flips, time restarts, damage grows
+        // tenfold on itself (20 + 20 * 10).
+        game.handle_packet(C::HurtAnimation(play::HurtAnimation { id: 42, yaw: 0.0 }))
+            .unwrap();
+        let c = &game.carts[0];
+        assert_eq!((c.hurt_time, c.hurt_dir, c.damage), (10, 1, 220.0));
+        // The client's own tick counts both down (`AbstractMinecart.tick`).
+        game.tick_remote_objects(|_, at| at, |_, yaw| yaw, |_| false);
+        let c = &game.carts[0];
+        assert_eq!((c.hurt_time, c.damage), (9, 219.0));
+    });
+}

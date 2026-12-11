@@ -344,6 +344,10 @@ pub struct Projectile {
     /// (`deflect` refuses) until it has ticked 5 times. Not saved, so a
     /// loaded one starts again at 5.
     pub no_deflect_ticks: u8,
+    /// `Projectile.lastDeflectedBy`: the mob that last turned this
+    /// projectile (`Entity.deflection`). A second hit on that same mob
+    /// neither deflects again nor runs `onHit`. Not saved.
+    pub last_deflected_by: Option<u32>,
     /// The bubble column tops this tick's `onAboveBubbleColumn` pushes came
     /// from, for their particles (`sendBubbleColumnParticles`); the caller
     /// drains them.
@@ -708,6 +712,7 @@ impl Projectile {
             acceleration,
             needs_sync: false,
             no_deflect_ticks,
+            last_deflected_by: None,
             bubble_surfaces: Vec::new(),
             touching_water: false,
             no_gravity: false,
@@ -1933,27 +1938,40 @@ impl Projectile {
             return (false, Hit::Entity { who, at });
         }
         if impact
-            && !(spit && best.is_some())
+            && !spit
             && let Some((at, pos, face)) = block
         {
             self.position = at;
             return (false, Hit::Block { pos, at, face });
         }
         if self.kind == ProjectileKind::LlamaSpit {
-            // The 0.25 box touching anything but air discards the spit.
+            // `LlamaSpit.tick`: `hitTargetOrDeflectSelf` runs first (its
+            // block reactions and entity hurt happen whatever follows),
+            // then the spit is discarded only when its 0.25 box at the
+            // full move's end touches nothing but air fails: a border hit
+            // in open air (`shouldBounceOnWorldBorder` is false for a
+            // spit) flies on outside the border.
             let h = 0.125;
             let touches = [-h, h].iter().any(|dx| {
                 [-h, h].iter().any(|dy| {
                     [-h, h].iter().any(|dz| {
                         !w.empty([
-                            (from.x + dx).floor() as i32,
-                            (from.y + dy + h).floor() as i32,
-                            (from.z + dz).floor() as i32,
+                            (to.x + dx).floor() as i32,
+                            (to.y + dy + h).floor() as i32,
+                            (to.z + dz).floor() as i32,
                         ])
                     })
                 })
             });
-            if touches {
+            if touches && impact {
+                self.position = to;
+                if spit_hit != Hit::None {
+                    return (false, spit_hit);
+                }
+                if impact && let Some((at, pos, face)) = block {
+                    self.position = at;
+                    return (false, Hit::Block { pos, at, face });
+                }
                 return (false, Hit::None);
             }
             self.position = to;
@@ -1964,7 +1982,15 @@ impl Projectile {
                 self.velocity.y * drag - self.get_gravity(),
                 self.velocity.z * drag,
             );
-            return (self.position.y >= w.below_world_y(), spit_hit);
+            let hit = if impact && spit_hit == Hit::None {
+                match block {
+                    Some((at, pos, face)) => Hit::Block { pos, at, face },
+                    None => Hit::None,
+                }
+            } else {
+                spit_hit
+            };
+            return (self.position.y >= w.below_world_y(), hit);
         }
         self.position = to;
         // `AbstractHurtingProjectile.tick` (fireballs and wind charges) eases towards the motion
@@ -2582,6 +2608,9 @@ mod tests {
             (from.x < 1.0 && to.x >= 1.0)
                 .then(|| (Vec3::new(1.0, from.y, from.z), [1, 100, 0], [-1, 0, 0]))
         }
+        fn empty(&self, p: [i32; 3]) -> bool {
+            p[0] < 1
+        }
         fn in_water(&self, _: Aabb) -> bool {
             false
         }
@@ -2637,6 +2666,19 @@ mod tests {
         // It teleports its owner to where it started that tick (oldPosition),
         // inside the border.
         assert_eq!(p.previous, Vec3::new(3.5, 100.0, 0.5));
+    }
+    #[test]
+    fn a_llama_spit_flies_on_past_the_world_border_in_open_air() {
+        let mut p = Projectile::new(ProjectileKind::LlamaSpit, Vec3::new(3.5, 100.0, 0.5), None);
+        (p.left_owner, p.velocity) = (true, Vec3::new(3.0, 0.0, 0.0));
+        let (keep, hit) = p.tick(&Bordered(vec![]));
+        // `LlamaSpit.shouldBounceOnWorldBorder` is false: the border hit
+        // runs `onHitBlock` (air: nothing) and the spit is discarded only
+        // when its box at the move's end touches a non-air block, so it
+        // flies on to 3.5 + 3.0, outside the border.
+        assert!(keep, "the spit is not discarded by the border: {hit:?}");
+        assert_eq!(p.position.x, 6.5);
+        assert!(matches!(hit, Hit::Block { .. }), "{hit:?}");
     }
     #[test]
     fn the_border_clamps_each_axis_and_faces_the_travel() {
