@@ -288,20 +288,16 @@ impl Game<'_> {
             raw.insert("CustomName".into(), name);
         }
     }
-    /// `Mob.dropPreservedEquipment`: the guaranteed drops in `EquipmentSlot`
-    /// order, the carried stack (main hand) then the antenna flower (saddle),
-    /// taken off the golem.
+    /// `Mob.dropPreservedEquipment`: every equipment slot whose drop chance
+    /// is preserved (> 1.0), in `EquipmentSlot` order, taken off the golem.
+    /// Clear the transport copy of the carried stack when the main hand went
+    /// with the preserved drops.
     pub(super) fn golem_preserved_equipment(m: &mut Mob) -> Vec<ItemStack> {
-        let mut stacks = Vec::new();
-        if let Some(stack) = held(m).cloned() {
+        let dropped = horizon_client::mobs::drops::drop_preserved_equipment(m);
+        if m.extra.main_hand_stack().is_none() {
             set_held(m, None);
-            stacks.push(stack);
         }
-        if let Some(antenna) = m.saddle_item() {
-            m.set_saddle(None);
-            stacks.push(antenna);
-        }
-        stacks
+        dropped
     }
     /// `golem_preserved_equipment`, each `spawnAtLocation` at the golem's feet
     /// (a golem turning into a statue).
@@ -489,6 +485,10 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "copper_golems/lifetime_tests.rs"]
 mod lifetime_tests;
+
+#[cfg(test)]
+#[path = "copper_golems/preserved_equipment_tests.rs"]
+mod preserved_equipment_tests;
 
 #[cfg(test)]
 #[path = "tests/golem_gift_tests.rs"]
