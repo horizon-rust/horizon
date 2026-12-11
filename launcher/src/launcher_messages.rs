@@ -84,6 +84,8 @@ impl Launcher {
                     }
                     self.auth_busy.remove(&uuid);
                     self.auth_progress.remove(&uuid);
+                    // A recheck Play asked for behind this job runs now that it has ended.
+                    self.retry_pending_recheck();
                     if self.accounts.find(&uuid).is_some() {
                         if status.state == account::session::State::Ready {
                             self.owner = Some(true);
@@ -103,6 +105,7 @@ impl Launcher {
                     }
                     self.auth_busy.remove(&uuid);
                     self.auth_progress.remove(&uuid);
+                    self.retry_pending_recheck();
                     match result {
                         Ok(owns) => {
                             self.accounts = Accounts::load();

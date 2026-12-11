@@ -505,6 +505,9 @@ struct Launcher {
     sign_in_target: Option<account::Account>,
     auth_busy: HashMap<String, u64>,
     auth_next: u64,
+    /// An ownership recheck Play asked for while another account job for its account was
+    /// running: run when that job ends, so the check is not lost ([`Launcher::recheck_ownership`]).
+    pending_recheck: Option<String>,
     sign_in: Option<SignIn>,
     sign_in_state: Option<SignInState>,
     /// What to say when the keychain doesn't keep sign-ins ([`account::no_keychain`]).

@@ -232,6 +232,7 @@ impl Launcher {
             sign_in_target: None,
             auth_busy: HashMap::new(),
             auth_next: 0,
+            pending_recheck: None,
             sign_in: None,
             sign_in_state: None,
             keychain: None,

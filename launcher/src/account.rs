@@ -2207,6 +2207,27 @@ impl Accounts {
         store: &dyn SecretStore,
         path: &Path,
     ) -> Result<(), String> {
+        // Nothing renewed to save (a Play on trusted answers renews no profile): don't wait
+        // on the accounts lock another operation holds, and don't rewrite the same list.
+        // A changed profile still goes through the lock below and is merged into the list
+        // as it is then, so sign-ins and sign-outs meanwhile stay.
+        let saved = Self::load_from(path);
+        let unchanged = self.old_offline.is_empty()
+            && self.accounts.iter().all(|a| {
+                saved
+                    .accounts
+                    .iter()
+                    .find(|s| s.uuid == a.uuid)
+                    .is_none_or(|s| s == a)
+            })
+            && !(saved.selected().is_none()
+                && self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|u| saved.accounts.iter().any(|a| &a.uuid == u)));
+        if unchanged {
+            return Ok(());
+        }
         let _operation = session::lock(store)?;
         let mut saved = Self::load_from(path);
         for account in &self.accounts {
@@ -2373,6 +2394,28 @@ pub fn launch(
     store: &dyn SecretStore,
     accounts: &mut Accounts,
 ) -> Result<Launch, NoOwner> {
+    launch_inner(ep, client_id, store, accounts, false)
+}
+
+/// [`launch`], asking the services now even when a kept answer is trusted: a trusted answer
+/// lets Play start, but only a current "owns the game" authorizes downloading Mojang's files
+/// (`Launch::owner`), so a download waits for another account operation and asks afresh.
+pub fn launch_fresh(
+    ep: &Endpoints,
+    client_id: Option<&str>,
+    store: &dyn SecretStore,
+    accounts: &mut Accounts,
+) -> Result<Launch, NoOwner> {
+    launch_inner(ep, client_id, store, accounts, true)
+}
+
+fn launch_inner(
+    ep: &Endpoints,
+    client_id: Option<&str>,
+    store: &dyn SecretStore,
+    accounts: &mut Accounts,
+    fresh: bool,
+) -> Result<Launch, NoOwner> {
     let selected = accounts.selected.clone();
     let mut order = accounts.accounts.clone();
     order.sort_by_key(|a| Some(&a.uuid) != selected.as_ref());
@@ -2395,8 +2438,9 @@ pub fn launch(
             !matches!(kept, Ok(Some(text)) if serde_json::from_str::<Secrets>(text)
                 .is_ok_and(|s| s.trusted_at(at)))
         };
-        if busy(&operation) && untrusted(&kept) {
-            // Its token needs the renewal under way: wait for it, then read what it saved.
+        if busy(&operation) && (fresh || untrusted(&kept)) {
+            // Its token needs the renewal under way (or this gate must ask afresh): wait for
+            // it, then read what it saved.
             operation = session::lock(store);
             kept = read_kept();
         }
@@ -2430,6 +2474,7 @@ pub fn launch(
         };
         let before = serde_json::to_string(&secrets).ok();
         let checked = match &operation {
+            Ok(_) if fresh => check_with(ep, client_id, &account, secrets, false, &|_| {}),
             Ok(_) => check(ep, client_id, &account, secrets),
             // Beside the lock holder only a trusted answer (above) is used, as kept: asking the
             // services here would run unlocked and its answer could not be saved over theirs.
@@ -2442,7 +2487,8 @@ pub fn launch(
                     pass.session = Some((kept.clone(), secrets.clone()));
                     pass.recheck = Some(kept.uuid.clone());
                 }
-                pass.owner = Some((kept, secrets.clone()));
+                // Not the download owner: only a current "owns" ([`Check::Owns`]) authorizes
+                // downloading Mojang's files; the kept answer only lets Play start.
                 (None, secrets)
             }
             Check::Owns(renewed, secrets) => {

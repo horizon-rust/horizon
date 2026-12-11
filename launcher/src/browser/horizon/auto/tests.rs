@@ -64,6 +64,17 @@ fn index_of(versions: &[(&str, &str, &Path)]) -> Index {
 
 const PLAY: Context = Context { in_pack: false };
 
+/// [`BATCH`] is process-global: a test publishing a batch and a test calling [`at_play_with`]
+/// would take each other's batch if they ran together, though their folders differ. Hold this
+/// lock for a whole such test, and start from no batch left over.
+static AT_PLAY_LOCK: Mutex<()> = Mutex::new(());
+
+fn at_play_lock() -> std::sync::MutexGuard<'static, ()> {
+    let guard = AT_PLAY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    *BATCH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    guard
+}
+
 /// The browser's entry for `ruby` at `version`.
 fn entry(version: &str) -> installed::Entry {
     installed::Entry {
@@ -679,6 +690,7 @@ fn with_ruby(dir: &Path, v1: &Path) -> PathBuf {
 /// went through in the last ten minutes.
 #[test]
 fn play_fetches_no_index_without_registry_projects_or_after_a_recent_run() {
+    let _at_play = at_play_lock();
     let dir = scratch("auto-at-play");
     let never = || -> Result<Loaded, String> { panic!("the index was fetched") };
     let empty = dir.join("empty");
@@ -692,6 +704,24 @@ fn play_fetches_no_index_without_registry_projects_or_after_a_recent_run() {
     let ran = at_play_with(&home, &PLAY, true, &never, &|_, _| {});
     assert_eq!((ran.0, ran.1), (None, false));
     assert_eq!(installed_ruby(&home).0, "1.0.0");
+
+    // The shortcut still recovers an interrupted update a crash left here, as every Play did
+    // before it: the file it half-wrote is put back, still without fetching the index.
+    let old = installed::Installed::load(&home)
+        .find(SourceId::Horizon, "ruby")
+        .unwrap()
+        .clone();
+    let mut kept = keep(&home, &old).unwrap();
+    kept.pid = 0;
+    save_kept(&home, &[kept]).unwrap();
+    fs::write(home.join(&old.file), b"half").unwrap();
+    let ran = at_play_with(&home, &PLAY, false, &never, &|_, _| {});
+    assert_eq!((ran.0, ran.1), (None, false));
+    assert_eq!(
+        installed_ruby(&home),
+        ("1.0.0".into(), fs::read(&v1).unwrap())
+    );
+    assert!(kept_list(&home).is_empty());
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -699,6 +729,7 @@ fn play_fetches_no_index_without_registry_projects_or_after_a_recent_run() {
 /// the start's batch and has the updates run again after the game.
 #[test]
 fn a_stopped_run_ends_between_two_mods() {
+    let _at_play = at_play_lock();
     let dir = scratch("auto-stop");
     let v1 = ruby(&dir, "1.0.0", &["lamp"], &[]);
     let v2 = ruby(&dir, "1.1.0", &["lamp", "ore"], &[]);

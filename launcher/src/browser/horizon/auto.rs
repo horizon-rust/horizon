@@ -357,6 +357,11 @@ fn at_play_with(
         return (None, true);
     }
     if went_through_lately(home) {
+        // The run that stamped this folder may have left an interrupted update unrecovered
+        // (its recovery failed, this run then skipped that project): retry it on every Play,
+        // even with updates disabled, before the game reads the folder. The shortcut still
+        // skips the index and the updates themselves.
+        recover(home);
         return (None, false);
     }
     let no_stop = AtomicBool::new(false);

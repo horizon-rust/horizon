@@ -598,8 +598,15 @@ impl Launcher {
         let auto = selected.map(|i| mods_page::AutoTarget {
             instance: i.clone(),
         });
-        // A pack's start runs no pre-launch command of the player's.
-        let launch = selected.map(|i| i.launch.clone()).unwrap_or_default();
+        // The Stop is registered from the same launch the start's thread resolves
+        // (`developer_play::command`): a pack's own launch, not the default, so its saved
+        // pre-launch command can be stopped from the window on Windows too.
+        let launch = match &self.starting_pack {
+            Some(work) => horizon_launcher::instances::pack_for_launch(work)
+                .map(|i| i.launch)
+                .unwrap_or_default(),
+            None => selected.map(|i| i.launch.clone()).unwrap_or_default(),
+        };
         let stop = self.pre_launch_stop_for(&launch);
         let launched = instance_id.clone();
         let plan = developer_play::Plan {
@@ -758,8 +765,15 @@ impl Launcher {
     /// answer: the game runs meanwhile, and a "no" blocks only the next Play.
     pub(crate) fn recheck_ownership(&mut self, uuid: String) {
         let Some(generation) = self.begin_auth_job(&uuid) else {
+            // Another job for this account is running (a status read that asked nothing about
+            // ownership): keep the recheck and run it when that job ends
+            // ([`Self::retry_pending_recheck`]), or a fresh "no" never blocks the next Play.
+            self.pending_recheck = Some(uuid);
             return;
         };
+        if self.pending_recheck.as_deref() == Some(uuid.as_str()) {
+            self.pending_recheck = None;
+        }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let progress = |phase| {
@@ -769,6 +783,14 @@ impl Launcher {
                 .unwrap_or_else(|_| account::session::status(account::store(), &uuid));
             let _ = tx.send(Msg::AccountStatus(uuid, generation, status));
         });
+    }
+
+    /// Runs a recheck kept back by a busy account job ([`Self::recheck_ownership`]), called as
+    /// a job ends: if its account is busy with another job still, it is kept again.
+    pub(crate) fn retry_pending_recheck(&mut self) {
+        if let Some(uuid) = self.pending_recheck.take() {
+            self.recheck_ownership(uuid);
+        }
     }
 
     /// Renews tokens ahead of Play: every few minutes when a token kept in the last statuses is
