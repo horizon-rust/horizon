@@ -5414,8 +5414,6 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
 }
 #[test]
 #[ignore = "daily"]
-#[test]
-#[ignore = "daily"]
 fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() {
     use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::skins::Textures;
