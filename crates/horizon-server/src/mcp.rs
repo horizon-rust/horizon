@@ -638,7 +638,11 @@ mod tests {
         // And its confirm itself, with a name that would otherwise pass:
         assert!(request("delete_backup", &json!({ "name": "good_name" })).is_err());
         assert!(
-            request("delete_backup", &json!({ "name": "good_name", "confirm": false })).is_err()
+            request(
+                "delete_backup",
+                &json!({ "name": "good_name", "confirm": false })
+            )
+            .is_err()
         );
         assert!(request("events", &json!({ "types": "chat&since=0" })).is_err());
         assert!(request("whitelist", &json!({ "action": "clear" })).is_err());
