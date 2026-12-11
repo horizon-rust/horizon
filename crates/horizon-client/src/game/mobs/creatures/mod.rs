@@ -3056,10 +3056,59 @@ impl Game<'_> {
                     // player target is the one the alerting mob saw when it sent this, not
                     // the receiver's nearest, nor whom an earlier alert in the batch rebound
                     // the alerting mob to.
+                    let previous = self
+                        .mobs
+                        .iter()
+                        .find(|m| m.id == mob)
+                        .and_then(|m| m.ai.target);
                     let accepted = self.set_event_ai_target(mob, Some(target), player);
+                    // `PiglinAi.setAngerTarget` (broadcast recipients): a
+                    // hoglin anger target also starts the recipient's hunt
+                    // wait. `setAngerTargetIfCloserThanCurrent` does not
+                    // re-set a target the piglin already holds, and
+                    // `broadcastAngerTarget` skips a hoglin that cannot be
+                    // hunted, so the wait starts only when the accepted
+                    // target actually changes to a huntable hoglin.
+                    let wait = {
+                        let changed_to_hoglin = {
+                            let m = self.mobs.iter().find(|m| m.id == mob);
+                            m.is_some_and(|m| {
+                                m.ai.target.is_some()
+                                    && m.ai.target != previous
+                                    && matches!(m.ai.target, Some(Who::Mob(id)) if self
+                                        .mobs
+                                        .iter()
+                                        .any(|t| t.id == id
+                                            && t.species() == Species::Hoglin
+                                            && !t.is_baby()
+                                            && !t.extra.cannot_be_hunted))
+                            })
+                        };
+                        let recipient_ok =
+                            self.mobs.iter().find(|m| m.id == mob).is_some_and(|m| {
+                                m.species() == Species::Piglin
+                                    && !m.is_baby()
+                                    && horizon_client::mobs::piglin::can_hunt(m)
+                            });
+                        if accepted && recipient_ok && changed_to_hoglin {
+                            Some(
+                                horizon_core::random::RandomSource::next_int_between_inclusive(
+                                    &mut self.world.random,
+                                    600,
+                                    2400,
+                                )
+                                .unwrap_or(600),
+                            )
+                        } else {
+                            None
+                        }
+                    };
                     // `PiglinAi.broadcastAngerTarget` (and a brute's): a piglin or
                     // brute handed a target is angry at it, which outranks its
-                    // player and nemesis branches while it stands.
+                    // player and nemesis branches while it stands. The hunt
+                    // wait in this handler is the guarded `wait` above:
+                    // `set_anger_target`'s own hoglin roll is kept only where
+                    // that guard passes.
                     if accepted
                         && let Some(at) = self.mobs.iter().position(|m| {
                             m.id == mob
@@ -3077,11 +3126,13 @@ impl Game<'_> {
                                 .map(|m| m.species()),
                             Who::Player => None,
                         };
+                        let hunt_before = self.mobs[at].extra.ints[0];
                         horizon_client::mobs::piglin::set_anger_target(
                             &mut self.mobs[at],
                             who,
                             species,
                         );
+                        self.mobs[at].extra.ints[0] = wait.unwrap_or(hunt_before);
                     }
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
@@ -4667,7 +4718,10 @@ impl Game<'_> {
         let mut vehicle_winds = self.vehicle_winds();
         let targets = self.projectile_targets();
         // A stand without gravity has `noPhysics`: hurting projectiles skip it.
-        let free_stands = self.armor_stands.iter().any(|a| a.no_gravity);
+        let free_stands = self
+            .armor_stands
+            .iter()
+            .any(|a| a.no_physics.unwrap_or(a.marker || a.no_gravity));
         let breezes: Vec<u32> = self
             .mobs
             .iter()
