@@ -381,7 +381,7 @@ fn replacements_remove_delta_and_route_native_deleted_and_proto_reads() {
 
     let mut replacement = chunk(TARGET, 3);
     write_chunk(&backend, &replacement).unwrap();
-    assert!(backend.store.contains_key(part(TARGET)).unwrap());
+    assert!(!backend.store.contains_key(part(TARGET)).unwrap());
     assert_eq!(
         read(&backend, TARGET),
         Export::Native(bytes(&export(&replacement)))
@@ -1230,7 +1230,7 @@ fn block_entity_cache_does_not_reuse_a_tag_from_another_level_store() {
 }
 
 #[test]
-fn power_cut_between_replacement_and_cleanup_leaves_only_an_ignored_part() {
+fn acknowledged_replacement_does_not_depend_on_an_obsolete_part_after_power_loss() {
     for variant in 0..3 {
         let vfs = Arc::new(SimVfs::new());
         let backend = open(vfs.clone());
@@ -1260,7 +1260,7 @@ fn power_cut_between_replacement_and_cleanup_leaves_only_an_ignored_part() {
         vfs.lose_power_after(0);
         drop(backend);
         let recovered = open(Arc::new(vfs.crash(Crash::LoseAll, &mut Rng::new(variant))));
-        assert!(recovered.store.contains_key(part(TARGET)).unwrap());
+        assert_eq!(recovered.store.contains_key(part(TARGET)).unwrap(), variant != 0);
         assert_eq!(read(&recovered, TARGET), expected);
         assert_eq!(read_tag_at(&recovered, TARGET), rest);
         write_chunk(&recovered, &replacement).unwrap();

@@ -3,6 +3,23 @@ use std::{fs, io, path::Path};
 
 pub const NATIVE_LEVEL: &str = "level.horizon.dat";
 pub const NATIVE_STORE: &str = "chunks.horizon";
+pub const PRUNE_STAGING: &str = ".horizon-prune";
+pub const PRUNE_COMPLETE: &str = ".horizon-prune-complete";
+
+pub fn require_no_prune_transaction(dimension: &Path) -> io::Result<()> {
+    for marker in [PRUNE_STAGING, PRUNE_COMPLETE] {
+        let path = dimension.join(marker);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+            Ok(_) => return Err(io::Error::other(format!(
+                "{}: finish pending chunk-prune recovery before using native storage",
+                path.display()
+            ))),
+        }
+    }
+    Ok(())
+}
 
 pub fn is_native(world: &Path) -> bool {
     !matches!(fs::symlink_metadata(world.join(NATIVE_LEVEL)), Err(error) if error.kind() == io::ErrorKind::NotFound)

@@ -218,118 +218,7 @@ pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
         }
     }
 }
-/// `DirectoryLock`: `session.lock` holds "\u{2603}" (UTF-16BE) under an exclusive
-/// file lock for as long as the world is open, so two instances cannot share it.
-pub struct SessionLock(fs::File);
-impl Drop for SessionLock {
-    /// `DirectoryLock.close`: release the lock, then close the file. Closing
-    /// alone keeps the lock while any copy of the descriptor lives on, such as
-    /// the one a process spawned on another thread holds until its `exec`.
-    fn drop(&mut self) {
-        let _ = unlock(&self.0);
-    }
-}
-/// The lock vanilla's `DirectoryLock` takes, `FileChannel.tryLock()`, is a POSIX
-/// record lock (`fcntl`) on Unix. Rust's `File::try_lock` is `flock`, which Linux
-/// keeps apart from it: a world open in vanilla would open in Horizon and the
-/// reverse (#20841). Linux's open file description lock conflicts with Java's,
-/// and unlike a plain `fcntl` lock it belongs to the opened file, not the
-/// process, so a second [`SessionLock::acquire`] or an [`SessionLock::is_locked`]
-/// probe in this process still sees it, and closing the probe doesn't drop it.
-/// The `flock` is taken too, on the same descriptor: a Horizon built before this
-/// takes only that one, and the OFD lock alone would not see it.
-#[cfg(target_os = "linux")]
-fn whole_file_lock(file: &fs::File, kind: nix::libc::c_int) -> nix::Result<()> {
-    use nix::fcntl::{FcntlArg, fcntl};
-    use nix::libc;
-    let whole = libc::flock {
-        l_type: kind as libc::c_short,
-        l_whence: libc::SEEK_SET as libc::c_short,
-        l_start: 0,
-        l_len: 0,
-        l_pid: 0,
-    };
-    fcntl(file, FcntlArg::F_OFD_SETLK(&whole)).map(drop)
-}
-#[cfg(target_os = "linux")]
-fn try_lock(file: &fs::File) -> std::result::Result<(), fs::TryLockError> {
-    use nix::errno::Errno;
-    match whole_file_lock(file, nix::libc::F_WRLCK) {
-        Ok(()) => {}
-        Err(Errno::EAGAIN | Errno::EACCES) => return Err(fs::TryLockError::WouldBlock),
-        Err(e) => return Err(fs::TryLockError::Error(e.into())),
-    }
-    file.try_lock().inspect_err(|_| {
-        let _ = whole_file_lock(file, nix::libc::F_UNLCK);
-    })
-}
-#[cfg(target_os = "linux")]
-fn unlock(file: &fs::File) -> std::io::Result<()> {
-    let ofd = whole_file_lock(file, nix::libc::F_UNLCK);
-    file.unlock()?;
-    Ok(ofd?)
-}
-#[cfg(not(target_os = "linux"))]
-fn try_lock(file: &fs::File) -> std::result::Result<(), fs::TryLockError> {
-    file.try_lock()
-}
-#[cfg(not(target_os = "linux"))]
-fn unlock(file: &fs::File) -> std::io::Result<()> {
-    file.unlock()
-}
-impl SessionLock {
-    /// Lock an existing world session file without rewriting it or creating a name.
-    pub fn acquire_existing(world: &Path) -> Result<Option<Self>> {
-        let file = match fs::OpenOptions::new()
-            .write(true)
-            .open(world.join("session.lock"))
-        {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err.into()),
-        };
-        try_lock(&file)
-            .map_err(|_| format!("{} is already open in another instance", world.display()))?;
-        Ok(Some(Self(file)))
-    }
-
-    pub fn acquire(world: &Path) -> Result<Self> {
-        use std::io::Write;
-        fs::create_dir_all(world)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(world.join("session.lock"))?;
-        try_lock(&file)
-            .map_err(|_| format!("{} is already open in another instance", world.display()))?;
-        file.set_len(0)?;
-        file.write_all(&[0x26, 0x03])?;
-        file.flush()?;
-        Ok(Self(file))
-    }
-    /// `DirectoryLock.isLocked`: another copy holds the world's `session.lock`.
-    /// A world without the file is not locked; one whose file may not be opened
-    /// is.
-    pub fn is_locked(world: &Path) -> bool {
-        let file = match fs::OpenOptions::new()
-            .write(true)
-            .open(world.join("session.lock"))
-        {
-            Ok(file) => file,
-            Err(e) => return e.kind() == std::io::ErrorKind::PermissionDenied,
-        };
-        match try_lock(&file) {
-            Err(fs::TryLockError::WouldBlock) => true,
-            Err(_) => false,
-            // Take the probe's own lock back at once, as `SessionLock` does on drop.
-            Ok(()) => {
-                let _ = unlock(&file);
-                false
-            }
-        }
-    }
-}
+pub use horizon_world::session_lock::SessionLock;
 /// Bring a world last saved by an older game version to the current format, as
 /// 26.3 does when it opens one: the file fixes and level.dat first
 /// (`FileFixerUpper`), then the DataFixers upgrades of every chunk, entity chunk,
@@ -4643,7 +4532,7 @@ pub fn write_dat_durable(path: &Path, tag: Tag) -> Result<()> {
     write_dat_as(path, tag, true)
 }
 
-/// `bytes` written to `path` through `<name>_new` and a rename, synced to the disk as
+/// `bytes` written to `path` through a fresh sibling and a rename, synced to the disk as
 /// [`write_dat_durable`] syncs: never a half-written file in place.
 pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(write_durable_io(path, bytes)?)
@@ -4651,13 +4540,16 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// [`write_durable`], keeping the operating system's error (its kind and code).
 pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
-    let temporary = path.with_file_name(format!("{file}_new"));
-    write_synced(&temporary, bytes)?;
-    fs::rename(&temporary, path)?;
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
     sync_folder(path)
 }
 

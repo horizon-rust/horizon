@@ -131,6 +131,7 @@ pub mod registry_fluid;
 pub mod retrogen;
 pub mod server_player_combat;
 pub mod server_player_damage;
+pub mod session_lock;
 pub mod snbt_text;
 pub mod stored_consume;
 pub mod stored_effect_attributes;
