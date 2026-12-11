@@ -142,19 +142,37 @@ impl PendingScreenshot {
         // check and the write are not one operation; a destination in a directory
         // only the owner can write — the MCP screenshot's private directory — has
         // no race left to lose.)
+        let mut skip_hdr = false;
         if self.hdr.is_some() {
-            refuse_symlink(&hdr_screenshot_path(&self.path))?;
+            let hdr_path = hdr_screenshot_path(&self.path);
+            if let Err(e) = refuse_symlink(&hdr_path) {
+                // A detected symlink still refuses the whole capture. Any other
+                // metadata failure skips only the HDR copy (as a failed HDR write
+                // always has): the SDR sibling's name can fit a filesystem limit
+                // the longer HDR name cannot, and that must not lose the capture.
+                if std::fs::symlink_metadata(&hdr_path)
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
+                {
+                    return Err(e);
+                }
+                log::warn!("Horizon renderer: HDR screenshot {}: {e}", hdr_path.display());
+                skip_hdr = true;
+            }
         }
         refuse_symlink(&self.path)?;
         let mut hdr_path = None;
         if let Some(hdr) = &self.hdr {
-            let path = hdr_screenshot_path(&self.path);
-            match hdr.save(&path) {
-                Ok(()) => {
-                    log::info!("Saved HDR screenshot to {}", path.display());
-                    hdr_path = Some(path);
+            if !skip_hdr {
+                let path = hdr_screenshot_path(&self.path);
+                match hdr.save(&path) {
+                    Ok(()) => {
+                        log::info!("Saved HDR screenshot to {}", path.display());
+                        hdr_path = Some(path);
+                    }
+                    Err(e) => {
+                        log::warn!("Horizon renderer: HDR screenshot {}: {e}", path.display())
+                    }
                 }
-                Err(e) => log::warn!("Horizon renderer: HDR screenshot {}: {e}", path.display()),
             }
         }
         write_png(image, &self.path)?;
@@ -630,5 +648,19 @@ mod tests {
         assert!(!root.path().join("image.png").exists());
         assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
         assert_eq!(std::fs::read(&victim_hdr).unwrap(), b"victim HDR");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_capture_survives_an_unnameable_hdr_sibling() {
+        // The SDR basename fits a 255-byte component limit (252 bytes with
+        // `.png`); its HDR sibling does not (256). On filesystems with a
+        // longer limit the HDR copy is simply written too. Either way the
+        // SDR capture lands: only a detected HDR symlink refuses it whole.
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(format!("{}.png", "a".repeat(248)));
+        let pending = frame(path.clone(), true);
+        pending.save().unwrap();
+        assert!(path.is_file());
     }
 }
