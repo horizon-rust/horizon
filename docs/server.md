@@ -31,8 +31,8 @@ The dedicated server is the game itself, run headless:
   online. It supports `pause-when-empty-seconds`, `player-idle-timeout` and the autosave.
 - **Console (stdin).** `stop`, `save-all`, `save-on`/`save-off`, `list [uuids]`, `op`/`deop`,
   `whitelist on|off|list|reload|add|remove`, `ban`, `ban-ip`, `pardon`, `pardon-ip`, `banlist`, `kick` and
-  `say` behave as in `DedicatedServer`. `tempban <player> <duration> [reason]` is Horizon's own: a ban that
-  ends by itself ([hosting](hosting.md#temporary-bans)). Every other command goes to the game's own dispatcher as the
+  `say` behave as in `DedicatedServer`. Mutes and temporary bans come from a server mod
+  ([mutes and temporary bans](mutes.md)). Every other command goes to the game's own dispatcher as the
   server (permission level 4). The log follows vanilla's Log4j pattern, in `logs/latest.log` and on stdout.
 - **Player names.** `usercache.json` in the universe folder works as vanilla's `CachedUserNameToIdResolver`.
   Players are added when they join and kept for a month, and the file keeps the 1000 most recently used,
@@ -470,7 +470,7 @@ comes out of the headless-engine work.
 **One-command install** (`packaging/server/`):
 
 - Linux and macOS:
-  `curl -fsSL https://raw.githubusercontent.com/horizon-rust/horizon/main/packaging/server/install.sh | sh`
+  `curl -fsSL https://dl.playhorizon.dev/install/install.sh | sh`
   The script picks the release archive for the OS and architecture (on Linux x86_64 the server archive,
   on macOS arm64 the game's) from Horizon's signed releases list on `dl.playhorizon.dev`, checks the list's
   signature with OpenSSL 3, and checks the download against the SHA-256 the list pins (docs/security.md). It never asks for sudo. Options: `--version vX.Y.Z`, `--dir` (default
@@ -482,7 +482,7 @@ comes out of the headless-engine work.
   any that are missing, `init` warns, and `run` stops at once with what to install, rather than restarting
   a game that can't load.
 - Windows:
-  `irm https://raw.githubusercontent.com/horizon-rust/horizon/main/packaging/server/install.ps1 | iex`
+  `irm https://dl.playhorizon.dev/install/install.ps1 | iex`
   The script does the same into `%LOCALAPPDATA%\Horizon` (`-Version`, `-Dir`), with junctions instead of
   links (no admin rights), and adds `bin` to the user's PATH. It finds OpenSSL 3 on the PATH or in Git for
   Windows to check the signature.
@@ -548,6 +548,30 @@ deadline; restore a private writable `.horizon-cache/wasm` and working executabl
 Removing the key restores the available-thread default; see the
 [wasm compilation settings](modding/src/how-to/wasm-mods.md#compilation-time-setting)
 for the exact formula and platform limitations.
+
+`permission-handler` (in `[properties]`, or `server.properties`) names the permission handler a mod
+provides for permission nodes. Empty, the default, keeps the operator-level answers, and the key is
+not written to `server.properties`. A name no mod provides is logged, every permission query is
+refused, and mod commands that ask a permission node are refused, not run at an operator level. A
+handler that fails refuses the query; it never grants.
+
+A mod can take over a vanilla command on a dedicated server (`ban`, `kick`, `list`...): its
+command of that name, and none of vanilla's aliases of it, is the one players, the console and RCON
+run. Two mods that take over the same command stop the server at start, naming both, until a
+`command-override.<command>` line in `[properties]` (or `server.properties`) names the mod that gets
+it. A line naming a mod that doesn't take the command over keeps vanilla's, and so does a mod that
+takes a command over without registering a usable command of that name; both are logged as errors.
+
+```toml
+[properties]
+"command-override.ban" = "punishments"   # punishments' /ban, not another mod's
+"command-override.kick" = "punishments"
+```
+
+Such mods keep vanilla's ban lists: they write `banned-players.json` and `banned-ips.json` through
+the server (`ban_player`, `ban_ip`, `unban_player`, `unban_ip`), so `/banlist`, the login check and
+other tools read the same entries. An address is kept in one canonical spelling, and an end time is
+rounded up to a whole second, as the files keep it.
 
 ```toml
 # Horizon server settings (docs/server.md). The server writes them into server.properties before
