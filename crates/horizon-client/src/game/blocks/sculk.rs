@@ -2570,16 +2570,19 @@ impl Game<'_> {
         // mobs tick). Damage and mounting are raised by `hurt` and
         // `startRiding`, ticking or not.
         let ticking = self.entity_ticking_area();
-        for (id, mut at, mut on_ground, mut in_water, species, damaged, vehicle, age, resting) in
+        for (id, mut at, mut on_ground, mut in_water, species, mut damaged, mut vehicle, age, resting) in
             snapshot
         {
             // A mob a hook moved after the snapshot ticks from where it is
-            // now: `last` was reset there, so no step is walked.
+            // now: `last` was reset there, so no step is walked. Its mount
+            // (a `/tp` dismounts) and damage count are likewise the live ones.
             if self.sculk.teleported.contains(&id)
                 && let Some(m) = self.mobs.iter().find(|m| m.id == id)
             {
                 at = [m.position.x, m.position.y, m.position.z];
                 (on_ground, in_water) = (m.on_ground, m.fluids.in_water);
+                vehicle = m.extra.mount;
+                damaged = m.combat.damage_count();
             }
             let ticked = self.creatures.ticked.contains(&id)
                 || ticking(at[0].floor() as i32, at[2].floor() as i32);
