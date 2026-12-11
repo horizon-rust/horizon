@@ -2518,6 +2518,9 @@ impl Streaming {
         let mut columns = std::mem::take(&mut self.mesh_columns_scratch);
         columns.clear();
         let mut hz_laps = crate::spans::laps();
+        // Count only work left after collecting results. Jobs dispatched
+        // below have not had a chance to run yet, even on an idle pool.
+        let downstream = self.decorating + self.finishing.len() + self.lighting.len();
         if !self.protos.is_empty() || !removed.is_empty() {
             let (protos, finishing) = (&self.protos, &self.finishing);
             self.decorated.retain(|k| {
@@ -2576,6 +2579,9 @@ impl Streaming {
         // vanilla's order: decoration is order dependent where write regions
         // overlap (see `DecorationOrder`).
         let workers = self.workers;
+        let decoration_limit = self
+            .generation_pace
+            .decoration_limit(workers, scale, downstream);
         if self.decorates && self.order_area != Some((self.center, self.radius)) {
             let (decorated, chunks) = (&self.decorated, &world.chunks);
             // The render distance is the server view distance in singleplayer.
@@ -2595,7 +2601,7 @@ impl Streaming {
             };
             retain_decoration_order(&mut self.decoration_order, &ranges, &self.protos);
         }
-        if self.decorates && self.decorating < workers * 2 * scale && !self.protos.is_empty() {
+        if self.decorates && self.decorating < decoration_limit && !self.protos.is_empty() {
             // A wanted chunk holds back higher-ranked ones only if it can be
             // decorated: its 3x3 neighbourhood is (or will be) generated as
             // protos, none of them already final. A failed neighbour is none
@@ -2654,7 +2660,7 @@ impl Streaming {
                 // took most of the thread that runs it while the world loaded.
                 let waiting: std::cell::RefCell<FxHashMap<(i32, i32), bool>> = Default::default();
                 while let Some(std::cmp::Reverse((_, x, z))) = wanted.pop() {
-                    if self.decorating >= workers * 2 * scale {
+                    if self.decorating >= decoration_limit {
                         break;
                     }
                     if self.decoration_order.blocked(x, z, |nx, nz| {
@@ -2712,7 +2718,7 @@ impl Streaming {
             }
         }
         hz_laps.lap("st_decorate");
-        self.schedule_generation(world, workers * 3 * scale);
+        self.schedule_generation(world, workers * 3 * scale, downstream);
         hz_laps.lap("st_generate");
         // Lighting once all neighbours exist, nearest first and only as
         // much of it as the workers can chew. Vanilla's light engine also
@@ -2898,7 +2904,7 @@ impl Streaming {
     }
 
     /// Generation, closest first, up to `capacity` jobs in flight.
-    fn schedule_generation(&mut self, world: &World, capacity: usize) {
+    fn schedule_generation(&mut self, world: &World, capacity: usize, downstream: usize) {
         let input = GenerationInputs {
             ranges: Ranges {
                 center: self.center,
@@ -2918,7 +2924,6 @@ impl Streaming {
             remote: self.remote,
         };
         if let Some(mut wanted) = self.generation_scan.candidates(input, capacity) {
-            let downstream = self.decorating + self.finishing.len() + self.lighting.len();
             self.generation_pace
                 .limit(&mut wanted, capacity, self.generating.len(), downstream);
             for (_, x, z) in wanted {
@@ -4305,6 +4310,14 @@ impl GenerationPace {
         } else {
             pressure * 0.5
         })
+    }
+
+    // With little slack there may be no between-tick update. If the
+    // previous batch drained, let decoration catch up with generation
+    // (three per worker) instead of growing the unfinished outer ring.
+    fn decoration_limit(&self, workers: usize, scale: usize, downstream: usize) -> usize {
+        let idle = workers.saturating_sub(downstream);
+        workers * 2 * scale + (self.0 * idle as f64).round() as usize
     }
 
     fn limit(
@@ -6210,6 +6223,18 @@ mod tests {
             f.world = World::new(horizon_world::registry::BlockStateId(0), 1);
             assert!(f.assert_same(&mut gate, 6));
         }
+    }
+
+    #[test]
+    fn decoration_catches_up_only_when_previous_work_drains() {
+        let ms = std::time::Duration::from_millis;
+        let busy = GenerationPace::new(ms(50), ms(51), ms(40));
+        let slack = GenerationPace::new(ms(50), ms(20), ms(45));
+        assert!(busy.decoration_limit(7, 1, 0) > slack.decoration_limit(7, 1, 0));
+        assert_eq!(
+            busy.decoration_limit(7, 1, 14),
+            slack.decoration_limit(7, 1, 14)
+        );
     }
 
     #[test]
