@@ -105,8 +105,22 @@ pub fn values(mob: &Mob) -> (f32, f32) {
     let map = mob.extra.armor_attributes.as_deref();
     let armor_base =
         finalize::base_value_with(mob, Attr::Armor, || Some(f64::from(mob.kind.armor)));
-    let armor = effective(map, "minecraft:armor", armor_base, 0.0)
-        .unwrap_or_else(|| mob.kind.attribute_bounds.sanitize(Attr::Armor, armor_base));
+    // With no map of its own, the store's value answers: its base as loaded
+    // or written, with its permanent modifiers (`AttributeInstance.value`).
+    // A mob whose store never took an armor entry answers from the type's
+    // armor field, as before.
+    let modelled_armor = mob.extra.attributes.as_deref().is_some_and(|s| {
+        s.bases.iter().any(|(a, _)| *a == Attr::Armor)
+            || s.modifiers.iter().any(|x| x.attr == Attr::Armor)
+            || s.transient.iter().any(|x| x.attr == Attr::Armor)
+    });
+    let armor = effective(map, "minecraft:armor", armor_base, 0.0).unwrap_or_else(|| {
+        if modelled_armor {
+            finalize::value(mob, Attr::Armor)
+        } else {
+            mob.kind.attribute_bounds.sanitize(Attr::Armor, armor_base)
+        }
+    });
     // Without a map, the type's own toughness: its row's value, which nothing
     // writes past the bounds.
     let toughness_base = f64::from(mob.kind.armor_toughness);

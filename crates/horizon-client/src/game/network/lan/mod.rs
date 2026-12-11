@@ -368,7 +368,9 @@ pub(super) fn mob_effect_meta(m: &Mob, hub: &Hub) -> Vec<(u8, i32, Value)> {
 
 /// [`mob_meta`] from the synced tables alone, so the tick's helper threads can build it
 /// (`mob_states.rs`). `effects` is [`mob_effect_meta`]: the hub's particles need the hub, so the
-/// server thread makes them.
+/// server thread makes them. `TamableAnimal.defineSynchedData`'s flags and
+/// owner follow AgeableMob's two entries for every tamable kind, the
+/// nautili included.
 pub(super) fn mob_meta_sync(
     m: &Mob,
     sync: &SyncData,
@@ -556,6 +558,17 @@ pub(super) fn mob_meta_sync(
             defaults.push((19, serializer::BYTE, Value::Byte(0)));
         }
         "minecraft:parrot" => {
+            tame_owner_meta(e.owner, meta, defaults);
+            // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
+            let flags = i8::from(e.sitting_pose) | if e.tame { 4 } else { 0 };
+            if flags != 0 {
+                meta.push((18, serializer::BYTE, Value::Byte(flags)));
+            }
+            defaults.push((18, serializer::BYTE, Value::Byte(0)));
+        }
+        // AbstractNautilus extends TamableAnimal, so its flags and owner take
+        // the same entries (its DASH follows at 20, the zombie's variant at 21).
+        "minecraft:nautilus" | "minecraft:zombie_nautilus" => {
             tame_owner_meta(e.owner, meta, defaults);
             // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
             let flags = i8::from(e.sitting_pose) | if e.tame { 4 } else { 0 };
@@ -1020,7 +1033,7 @@ pub(super) fn mob_meta_sync(
 }
 
 /// `TamableAnimal.DATA_OWNERUUID_ID`: the owner reference follows the flags
-/// for parrots, cats and wolves and defaults to an empty optional value.
+/// for parrots, cats, wolves and nautili and defaults to an empty optional.
 fn tame_owner_meta(
     owner: Option<[i32; 4]>,
     meta: &mut Vec<(u8, i32, Value)>,
@@ -4789,7 +4802,13 @@ mod tests {
         let hub = meta_hub("TamableOwnerMetaTest");
         let owner = [1, 2, 3, 4];
         let expected = Value::OptUuid(Some(0x00000001000000020000000300000004));
-        for kind in ["minecraft:parrot", "minecraft:cat", "minecraft:wolf"] {
+        for kind in [
+            "minecraft:parrot",
+            "minecraft:cat",
+            "minecraft:wolf",
+            "minecraft:nautilus",
+            "minecraft:zombie_nautilus",
+        ] {
             let mut mob =
                 mob_of(kind).unwrap_or_else(|| panic!("prepared mob data missing for {kind}"));
             mob.extra.tame = true;
