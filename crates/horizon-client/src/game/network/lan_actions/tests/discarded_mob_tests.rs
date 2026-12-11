@@ -51,5 +51,18 @@ fn a_fish_scooped_up_this_tick_is_not_scooped_up_again() {
             game.guest_attack(13, 1, 40),
             Err(ActionRefused::InvalidTarget)
         );
+        // The host's own clicks in the same tick act on the pick cached at the tick's start
+        // (`pick_tick_targets`), before the guest packets discarded the cod: a second host
+        // click still holds that cached hit, and must not scoop the fish up again either.
+        let cod = game.mobs.iter().position(|m| m.id == 40).unwrap();
+        assert!(game.mobs[cod].removed);
+        game.tick_mob = Some(Some((cod, 1.0, [0.0; 3])));
+        game.inventory[0] = Some(ItemStack::new("minecraft:water_bucket", 1));
+        game.selected = 0;
+        assert!(!game.interact_mob(None).unwrap());
+        assert_eq!(
+            game.inventory[0].as_ref().map(|s| s.item.to_string()),
+            Some("minecraft:water_bucket".to_owned())
+        );
     });
 }
