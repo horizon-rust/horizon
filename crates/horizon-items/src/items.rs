@@ -1871,8 +1871,33 @@ impl Items {
         random: &mut R,
         keep_empty: bool,
     ) -> Vec<ItemStack> {
-        self.table_raw(id, killed_by_player, held, false, random, keep_empty)
+        self.table_raw(id, killed_by_player, held, false, None, random, keep_empty)
             .unwrap_or_default()
+    }
+    /// `LootTable.getRandomItems` of table `id` with `target` as THIS_ENTITY
+    /// (an advancement reward's player, `LootParams` with ORIGIN and
+    /// THIS_ENTITY): `entity_properties` on `this` asks `matcher`, as
+    /// [`Self::entity_drops_with_target`] does for a death's table. The
+    /// stacks come after the stack splitter. Empty when there is no table.
+    pub fn loot_table_with_target<R: RandomSource>(
+        &self,
+        id: &str,
+        killed_by_player: bool,
+        held: Option<&ItemStack>,
+        target: &horizon_world::loot::LootEntity,
+        matcher: &dyn Fn(&Value, &horizon_world::loot::LootEntity) -> bool,
+        random: &mut R,
+    ) -> Vec<ItemStack> {
+        self.table_raw(
+            id,
+            killed_by_player,
+            held,
+            true,
+            Some((target, matcher)),
+            random,
+            false,
+        )
+        .unwrap_or_default()
     }
     /// `LootTable.getRandomItems(LootParams)` of table `id` with an ORIGIN,
     /// `held` as the TOOL and, when `this_entity`, a THIS_ENTITY: the context
@@ -1886,7 +1911,7 @@ impl Items {
         this_entity: bool,
         random: &mut R,
     ) -> Option<Vec<ItemStack>> {
-        self.table_raw(id, false, held, this_entity, random, false)
+        self.table_raw(id, false, held, this_entity, None, random, false)
     }
     /// `LootTable.getRandomItems` of table `id` with no block (split stacks).
     fn table_raw<R: RandomSource>(
@@ -1895,6 +1920,7 @@ impl Items {
         killed_by_player: bool,
         held: Option<&ItemStack>,
         this_entity: bool,
+        target: Option<EntityTarget<'_>>,
         random: &mut R,
         keep_empty: bool,
     ) -> Option<Vec<ItemStack>> {
@@ -1911,7 +1937,7 @@ impl Items {
             this_entity,
             entity_levels: None,
             block_levels: None,
-            target: None,
+            target,
             location: None,
             keep_empty,
         };
@@ -4450,6 +4476,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An advancement reward's roll (`AdvancementRewards.grant`):
+    /// THIS_ENTITY is the player and ORIGIN their position, so an
+    /// `entity_properties` distance gate on `this` and a `location_check`
+    /// dimension gate both read the captured place. Without a place the
+    /// entity gate fails closed (vanilla has no entity to test) while the
+    /// location gate keeps this engine's no-place answer.
+    #[test]
+    fn advancement_target_and_place_gate_entity_and_location_conditions() {
+        use horizon_world::loot::{LootData, LootLevel, LootPlace, with_native_loot_place};
+        let root =
+            std::env::temp_dir().join(format!("items-advancement-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
+        std::fs::write(root.join("items.json"), "{}").unwrap();
+        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let data = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let matcher =
+            |p: &Value, e: &horizon_world::loot::LootEntity| data.entity_matches(p, Some(e));
+        let mut items = Items::for_tests(HashMap::new());
+        items.loot = Arc::new(
+            [(
+                "minecraft:test/advancement".into(),
+                json!({"pools":[
+                    {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond",
+                        "condition":{"type":"minecraft:entity_properties","entity":"this","predicate":{
+                            "minecraft:distance":{"absolute":{"max":1.0}}}}}]},
+                    {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:iron_ingot",
+                        "condition":{"type":"minecraft:location_check","predicate":{
+                            "dimension":"minecraft:overworld"}}}]}
+                ]}),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let mut player = horizon_world::loot::LootEntity::new("minecraft:player");
+        player.position = Some([0.5, 64.0, 0.5]);
+        let place = |origin: [f64; 3]| LootPlace {
+            origin: Some(origin),
+            level: Some(LootLevel {
+                dimension: "minecraft:overworld".to_owned(),
+                ..LootLevel::default()
+            }),
+            ..LootPlace::default()
+        };
+        let roll = |place: Option<LootPlace>| {
+            let mut random = LegacyRandom::new(35);
+            match place {
+                Some(place) => with_native_loot_place(place, || {
+                    items.loot_table_with_target(
+                        "minecraft:test/advancement",
+                        false,
+                        None,
+                        &player,
+                        &matcher,
+                        &mut random,
+                    )
+                }),
+                None => items.loot_table_with_target(
+                    "minecraft:test/advancement",
+                    false,
+                    None,
+                    &player,
+                    &matcher,
+                    &mut random,
+                ),
+            }
+            .iter()
+            .map(|s| s.item.to_string())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            roll(Some(place([0.5, 64.0, 0.5]))),
+            ["minecraft:diamond", "minecraft:iron_ingot"]
+        );
+        assert_eq!(
+            roll(Some(place([10.5, 64.0, 0.5]))),
+            ["minecraft:iron_ingot"]
+        );
+        assert_eq!(roll(None), ["minecraft:iron_ingot"]);
     }
 
     #[test]

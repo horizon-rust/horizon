@@ -2849,6 +2849,9 @@ impl Game<'_> {
                     .map(|(name, piece)| horizon_world::loot::LootStructure { name, piece })
                     .collect()
             }),
+            // `CampfireBlock.isSmokeyPos` at the origin's block, as the
+            // advancement predicate view reads it.
+            smokey: loaded.then(|| horizon_client::beehive::smokey(&self.mob_world_base(&[]), pos)),
         }
     }
     /// `Block.getDrops` for a block a player breaks: the block's loot table
