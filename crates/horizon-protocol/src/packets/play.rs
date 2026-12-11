@@ -8,7 +8,7 @@ use crate::{
     },
     chunk::{ChunkData, LightData},
     entity_data::{EntityData, Particle, Value},
-    item::{Component, DelimitedSlot, Hashed, HashedSlot, Slot, Stack},
+    item::{DelimitedSlot, Hashed, HashedSlot, Slot, Stack},
     packet, packet_enum,
     packets::{
         Empty,
@@ -24,14 +24,18 @@ use horizon_core::nbt::Tag;
 mod advancements;
 mod commands;
 mod hud;
+mod maps;
+mod merchant;
 mod player_info;
 mod waypoints;
 pub use advancements::{Advancement, AdvancementDisplay, SeenAdvancements, UpdateAdvancements};
-pub use commands::{ARGUMENT_TYPES, ArgumentProperties, CommandNode, Commands};
+pub use commands::{ARGUMENT_TYPES, ArgumentProperties, CommandNode, Commands, MAX_COMMAND_NODES};
 pub use hud::{
     BossAction, BossEvent, NumberFormat, ResetScore, SetDisplayObjective, SetObjective,
     SetPlayerTeam, SetScore, TeamParameters,
 };
+pub use maps::{MapDecoration, MapItemData, MapPatch, MapPatchOpt};
+pub use merchant::{MerchantOffers, NetCost, NetOffer, Offers};
 pub use player_info::{PlayerInfo, PlayerInfoRemove, PlayerInfoUpdate};
 pub use waypoints::{TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation};
 
@@ -109,126 +113,6 @@ packet!(ContainerSetContent {
     items: Vec<Option<Stack>> => List<Slot>,
     carried: Option<Stack> => Slot,
 });
-/// ItemCost.STREAM_CODEC: item, count, then the exact component predicate
-/// (a list of typed component values, with no patch removal count).
-#[derive(Clone, Debug, PartialEq)]
-pub struct NetCost {
-    pub item: i32,
-    pub count: i32,
-    pub components: Vec<(i32, Component)>,
-}
-impl From<Stack> for NetCost {
-    fn from(stack: Stack) -> Self {
-        Self {
-            item: stack.item,
-            count: stack.count,
-            components: stack.added,
-        }
-    }
-}
-impl From<NetCost> for Stack {
-    fn from(cost: NetCost) -> Self {
-        Self {
-            item: cost.item,
-            count: cost.count,
-            added: cost.components,
-            removed: Vec::new(),
-            wire: Default::default(),
-        }
-    }
-}
-/// MerchantOffer.STREAM_CODEC.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NetOffer {
-    pub cost_a: NetCost,
-    pub result: Stack,
-    pub cost_b: Option<NetCost>,
-    pub out_of_stock: bool,
-    pub uses: i32,
-    pub max_uses: i32,
-    pub xp: i32,
-    pub special_price: i32,
-    pub price_multiplier: f32,
-    pub demand: i32,
-}
-pub struct Offers;
-impl Codec<Vec<NetOffer>> for Offers {
-    fn read(r: &mut Reader) -> Result<Vec<NetOffer>> {
-        fn cost(r: &mut Reader) -> Result<NetCost> {
-            let item = r.varint()?;
-            let count = r.varint()?;
-            let n = r.count(r.remaining())?;
-            let mut components = Vec::with_capacity(n.min(64));
-            for _ in 0..n {
-                let kind = r.varint()?;
-                components.push((kind, Component::read(kind, r)?));
-            }
-            Ok(NetCost {
-                item,
-                count,
-                components,
-            })
-        }
-        let n = r.count(r.remaining())?;
-        let mut out = Vec::with_capacity(n.min(64));
-        for _ in 0..n {
-            let cost_a = cost(r)?;
-            let result = Slot::read(r)?.ok_or_else(|| Error::new("empty merchant result"))?;
-            let cost_b = if r.bool()? { Some(cost(r)?) } else { None };
-            out.push(NetOffer {
-                cost_a,
-                result,
-                cost_b,
-                out_of_stock: r.bool()?,
-                uses: r.i32()?,
-                max_uses: r.i32()?,
-                xp: r.i32()?,
-                special_price: r.i32()?,
-                price_multiplier: r.f32()?,
-                demand: r.i32()?,
-            });
-        }
-        Ok(out)
-    }
-    fn write(v: &Vec<NetOffer>, w: &mut Writer) {
-        fn cost(c: &NetCost, w: &mut Writer) {
-            w.varint(c.item);
-            w.varint(c.count);
-            w.varint(c.components.len() as i32);
-            for (kind, value) in &c.components {
-                w.varint(*kind);
-                value.write(*kind, w);
-            }
-        }
-        w.varint(v.len() as i32);
-        for o in v {
-            cost(&o.cost_a, w);
-            Slot::write(&Some(o.result.clone()), w);
-            w.bool(o.cost_b.is_some());
-            if let Some(b) = &o.cost_b {
-                cost(b, w);
-            }
-            w.bool(o.out_of_stock);
-            w.i32(o.uses);
-            w.i32(o.max_uses);
-            w.i32(o.xp);
-            w.i32(o.special_price);
-            w.f32(o.price_multiplier);
-            w.i32(o.demand);
-        }
-    }
-}
-packet!(
-    /// ClientboundMerchantOffersPacket.
-    MerchantOffers {
-        container: i32 => VarInt,
-        offers: Vec<NetOffer> => Offers,
-        level: i32 => VarInt,
-        xp: i32 => VarInt,
-        show_progress: bool => Bool,
-        can_restock: bool => Bool,
-    }
-);
 packet!(ContainerSetData { container: i32 => VarInt, id: i16 => Short, value: i16 => Short });
 // ClientboundCooldownPacket: the cooldown group (an identifier) and the ticks
 // its entry lasts (0 ends it).
@@ -288,9 +172,123 @@ packet!(
     /// ClientboundShowDialogPacket.
     ShowDialog { dialog: DialogHolder => DialogHolder }
 );
+/// `ChatTypeDecoration` (`translation_key`, `parameters`, `style`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatTypeDecoration {
+    pub translation_key: String,
+    pub parameters: Vec<i32>,
+    pub style: Tag,
+}
+impl Codec<ChatTypeDecoration> for ChatTypeDecoration {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            translation_key: Str::read(r)?,
+            parameters: List::<VarInt>::read(r)?,
+            style: Nbt::read(r)?,
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        Str::write(&v.translation_key, w);
+        List::<VarInt>::write(&v.parameters, w);
+        Nbt::write(&v.style, w);
+    }
+}
+impl ChatTypeDecoration {
+    fn to_tag(&self) -> Tag {
+        use horizon_core::nbt::JavaString;
+        let params: Vec<Tag> = self
+            .parameters
+            .iter()
+            .filter_map(|p| match p {
+                0 => Some(Tag::String(JavaString::from("sender"))),
+                1 => Some(Tag::String(JavaString::from("target"))),
+                2 => Some(Tag::String(JavaString::from("content"))),
+                _ => None,
+            })
+            .collect();
+        Tag::Compound(
+            [
+                (
+                    JavaString::from("translation_key"),
+                    Tag::String(JavaString::from(self.translation_key.as_str())),
+                ),
+                (JavaString::from("parameters"), Tag::List(params)),
+                (JavaString::from("style"), self.style.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+/// Inline `ChatType` (`chat` and `narration` decorations).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineChatType {
+    pub chat: ChatTypeDecoration,
+    pub narration: ChatTypeDecoration,
+}
+impl Codec<InlineChatType> for InlineChatType {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            chat: ChatTypeDecoration::read(r)?,
+            narration: ChatTypeDecoration::read(r)?,
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        ChatTypeDecoration::write(&v.chat, w);
+        ChatTypeDecoration::write(&v.narration, w);
+    }
+}
+impl InlineChatType {
+    pub fn to_tag(&self) -> Tag {
+        use horizon_core::nbt::JavaString;
+        Tag::Compound(
+            [
+                (JavaString::from("chat"), self.chat.to_tag()),
+                (JavaString::from("narration"), self.narration.to_tag()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+/// `Holder<ChatType>` as `ChatType.STREAM_CODEC` sends it: a `minecraft:chat_type`
+/// registry entry, or an inline `ChatType` (`0` followed by `chat` and `narration`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatTypeHolder {
+    Registry(i32),
+    Direct(InlineChatType),
+}
+impl ChatTypeHolder {
+    pub fn registry_id(&self) -> i32 {
+        match self {
+            Self::Registry(id) => *id,
+            Self::Direct(_) => 0,
+        }
+    }
+}
+impl Codec<ChatTypeHolder> for ChatTypeHolder {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(match r.varint()? {
+            0 => Self::Direct(InlineChatType::read(r)?),
+            id => Self::Registry(id.wrapping_sub(1)),
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        match v {
+            Self::Registry(id) => w.varint(id + 1),
+            Self::Direct(inline) => {
+                w.varint(0);
+                InlineChatType::write(inline, w);
+            }
+        }
+    }
+}
+
 packet!(
     /// ChatType.Bound.
-    ChatTypeBound { chat_type: i32 => HolderId, name: Tag => Nbt, target: Option<Tag> => Opt<Nbt> }
+    ChatTypeBound { chat_type: ChatTypeHolder => ChatTypeHolder, name: Tag => Nbt, target: Option<Tag> => Opt<Nbt> }
 );
 packet!(DisguisedChat { message: Tag => Nbt, chat_type: ChatTypeBound => ChatTypeBound });
 packet!(EntityEvent { id: i32 => Int, event: i8 => Byte });
@@ -404,68 +402,6 @@ packet!(Login {
     spawn: SpawnInfo => SpawnInfo,
     online_mode: bool => Bool,
     enforces_secure_chat: bool => Bool,
-});
-packet!(
-/// MapDecoration: a registry holder, its map position and rotation, and an
-/// optional name.
-MapDecoration {
-    kind: i32 => VarInt,
-    x: i8 => Byte,
-    y: i8 => Byte,
-    rot: i8 => Byte,
-    name: Option<Tag> => Opt<Nbt>,
-}
-);
-
-/// MapItemSavedData.MapPatch: an empty patch is a zero width.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MapPatch {
-    pub start_x: i32,
-    pub start_y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub colors: Vec<u8>,
-}
-pub struct MapPatchOpt;
-impl Codec<Option<MapPatch>> for MapPatchOpt {
-    fn read(r: &mut Reader) -> Result<Option<MapPatch>> {
-        let width = i32::from(r.u8()?);
-        if width == 0 {
-            return Ok(None);
-        }
-        let height = i32::from(r.u8()?);
-        let start_x = i32::from(r.u8()?);
-        let start_y = i32::from(r.u8()?);
-        let n = r.count(r.remaining())?;
-        let colors = r.bytes(n)?.to_vec();
-        Ok(Some(MapPatch {
-            start_x,
-            start_y,
-            width,
-            height,
-            colors,
-        }))
-    }
-    fn write(patch: &Option<MapPatch>, w: &mut Writer) {
-        let Some(patch) = patch else {
-            w.u8(0);
-            return;
-        };
-        w.u8(patch.width as u8);
-        w.u8(patch.height as u8);
-        w.u8(patch.start_x as u8);
-        w.u8(patch.start_y as u8);
-        w.varint(patch.colors.len() as i32);
-        w.bytes(&patch.colors);
-    }
-}
-
-packet!(MapItemData {
-    map_id: i32 => VarInt,
-    scale: i8 => Byte,
-    locked: bool => Bool,
-    decorations: Option<Vec<MapDecoration>> => Opt<List<MapDecoration>>,
-    patch: Option<MapPatch> => MapPatchOpt,
 });
 /// VecDelta: per-axis deltas in 1/4096 blocks, linear or in timed steps.
 #[derive(Clone, Debug, PartialEq)]
@@ -614,17 +550,32 @@ packet!(PlayerAbilities { flags: i8 => Byte, flying_speed: f32 => Float, walking
 pub struct PackedSignature;
 impl Codec<(i32, Option<Vec<u8>>)> for PackedSignature {
     fn read(r: &mut Reader) -> Result<(i32, Option<Vec<u8>>)> {
-        let id = r.varint()?.wrapping_sub(1);
-        Ok(if id == -1 {
-            (-1, Some(r.bytes(256)?.to_vec()))
-        } else {
-            (id, None)
-        })
+        // MessageSignature.Packed.read: 0 means a full signature follows, anything else is an index
+        // (one less than what is written). A negative index is one vanilla never sends, and taking
+        // it as it came would make the writer's `index + 1` overflow.
+        match r.varint()? {
+            0 => Ok((-1, Some(r.bytes(256)?.to_vec()))),
+            id if id > 0 => Ok((id - 1, None)),
+            id => Err(Error::new(format!("message signature index {id}"))),
+        }
     }
     fn write(v: &(i32, Option<Vec<u8>>), w: &mut Writer) {
         w.varint(v.0 + 1);
         if let Some(sig) = &v.1 {
             w.bytes(sig);
+        }
+    }
+    fn validate(v: &(i32, Option<Vec<u8>>)) -> Result<()> {
+        // The marker and the signature go together: an index carries no bytes, and a full signature
+        // carries exactly 256 of them, which is what the reader expects after a 0.
+        if v.0 < -1 || v.0 == i32::MAX {
+            return Err(Error::new(format!("message signature index {}", v.0)));
+        }
+        match (&v.1, v.0) {
+            (Some(sig), -1) if sig.len() == 256 => Ok(()),
+            (None, -1) => Err(Error::new("a full signature carries its bytes")),
+            (Some(_), _) => Err(Error::new("an index carries no signature bytes")),
+            (None, _) => Ok(()),
         }
     }
 }
@@ -1321,11 +1272,13 @@ packet!(
     /// ServerboundClientCommandPacket.Action: 0 respawn, 1 request stats, 2 request game rules.
     ClientCommand { action: i32 => VarInt }
 );
+/// The most changed slots a container click may carry, as vanilla decodes it.
+pub const MAX_CHANGED_SLOTS: usize = 128;
 /// Changed slots: (slot, hashed stack) pairs.
 pub struct ChangedSlots;
 impl Codec<Vec<(i16, Option<Hashed>)>> for ChangedSlots {
     fn read(r: &mut Reader) -> Result<Vec<(i16, Option<Hashed>)>> {
-        let n = r.count(128)?;
+        let n = r.count(MAX_CHANGED_SLOTS)?;
         (0..n)
             .map(|_| Ok((r.i16()?, HashedSlot::read(r)?)))
             .collect()
@@ -1728,54 +1681,6 @@ packet_enum!(Serverbound, crate::ids::play::serverbound {
 });
 
 // Generated retained-allocation traversals; regenerate with protocol-retained-gen.
-impl crate::retained::OwnedHeap for NetCost {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            item,
-            count,
-            components,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(item))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(count))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(components))
-    }
-}
-impl crate::retained::OwnedHeap for NetOffer {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            cost_a,
-            result,
-            cost_b,
-            out_of_stock,
-            uses,
-            max_uses,
-            xp,
-            special_price,
-            price_multiplier,
-            demand,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(cost_a))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(result))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(cost_b))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(out_of_stock))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(uses))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(max_uses))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(xp))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(special_price))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
-                price_multiplier,
-            ))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(demand))
-    }
-}
-impl crate::retained::OwnedHeap for Offers {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self = self;
-        0usize
-    }
-}
 impl crate::retained::OwnedHeap for HolderId {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
@@ -1783,6 +1688,39 @@ impl crate::retained::OwnedHeap for HolderId {
     }
 }
 impl crate::retained::OwnedHeap for DialogHolder {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Registry(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Direct(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+        }
+    }
+}
+impl crate::retained::OwnedHeap for ChatTypeDecoration {
+    fn owned_heap_bytes(&self) -> usize {
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.translation_key,
+            ))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.parameters,
+            ))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.style))
+    }
+}
+impl crate::retained::OwnedHeap for InlineChatType {
+    fn owned_heap_bytes(&self) -> usize {
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.chat))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.narration,
+            ))
+    }
+}
+impl crate::retained::OwnedHeap for ChatTypeHolder {
     fn owned_heap_bytes(&self) -> usize {
         match self {
             Self::Registry(field_0) => {
@@ -1804,29 +1742,6 @@ impl crate::retained::OwnedHeap for PositionPath {
                 0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
             }
         }
-    }
-}
-impl crate::retained::OwnedHeap for MapPatch {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            start_x,
-            start_y,
-            width,
-            height,
-            colors,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(start_x))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(start_y))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(width))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(height))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(colors))
-    }
-}
-impl crate::retained::OwnedHeap for MapPatchOpt {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self = self;
-        0usize
     }
 }
 impl crate::retained::OwnedHeap for VecDelta {

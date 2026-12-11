@@ -194,6 +194,8 @@ fn place(src: &Path, dest: &Path) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no folder"))?;
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    // The same lock as a self-update: the startup cleanup leaves this one's files alone.
+    let _lock = backend::lock_update(&backend::update_lock_file(dest)).map_err(io::Error::other)?;
     let pid = std::process::id();
     let temp = dir.join(format!("{name}.update-{pid}"));
     // A leftover from an earlier run (the same pid, a crash) must not stop the rename.
@@ -550,13 +552,13 @@ pub fn uninstall(remove_data: bool, progress: impl Fn(Step, f32)) -> Result<Vec<
     Ok(left)
 }
 
-/// After a self-update: the Uninstall entry names the new version and size. Only for the install
-/// this launcher runs from; a launcher unpacked from the ZIP touches nothing.
-pub fn after_update(version: &str) {
+/// After a self-update put `version` at `exe`: the Uninstall entry names the new version and size.
+/// Only for the registered install; a launcher unpacked from the ZIP touches nothing. `exe` is the
+/// file replaced, which on the mirror launchers' bridge is not the running installer.
+pub fn after_update(exe: &Path, version: &str) {
     let Some(registered) = registered() else {
         return;
     };
-    let exe = backend::exe_path();
     if !exe
         .parent()
         .is_some_and(|dir| same_path(dir, &registered.dir))

@@ -247,6 +247,62 @@ fn villager_overlapping_poi_publishes_zero_entries() {
         &["OverlappingPoi", "assembler"],
     );
 }
+/// The engineer with a work sound: #21438, a vanilla event was refused because the check
+/// read `sounds.json` from the server resource root, which holds no sound events.
+struct Sounding {
+    engineer: Engineer,
+    sound: &'static str,
+}
+#[mod_api::__subscriptions]
+impl Hooks for Sounding {
+    fn register_villager_professions(
+        &self,
+        _: &RegistrationContext,
+        event: &mut RegisterVillagerProfessionsEvent<'_>,
+    ) {
+        let mut value = definition();
+        value.key = ProfessionKey(Identifier::parse(self.engineer.key).unwrap());
+        value.work_sound = Some(Identifier::parse(self.sound).unwrap());
+        event.professions.register(value);
+    }
+    fn data_pack_files(&self, host: &mut dyn ServerHost, event: &mut DataPackFilesEvent<'_>) {
+        self.engineer.data_pack_files(host, event);
+    }
+}
+fn sounding(sound: &'static str) -> mod_api::Mods {
+    vec![ModEntry::new(
+        "engineer",
+        Box::new(Sounding {
+            engineer: Engineer {
+                valid: Arc::new(AtomicBool::new(true)),
+                key: "test:engineer",
+            },
+            sound,
+        }),
+    )]
+    .into()
+}
+#[test]
+#[ignore = "daily"]
+fn villager_vanilla_work_sound_registers() {
+    fixture(
+        sounding("minecraft:entity.villager.work_toolsmith"),
+        assert_engineer_acquisition,
+    );
+}
+#[test]
+#[ignore = "daily"]
+fn villager_mod_namespace_work_sound_registers() {
+    fixture(sounding("test:engineer.work"), assert_engineer_acquisition);
+}
+#[test]
+#[ignore = "daily"]
+fn villager_unknown_vanilla_work_sound_publishes_zero_entries() {
+    refused(
+        sounding("minecraft:entity.villager.work_engineer"),
+        &["UnknownSound", "minecraft:entity.villager.work_engineer"],
+    );
+}
 #[test]
 #[ignore = "daily"]
 fn villager_no_mods_world_retains_farmer_composter_and_five_levels() {
@@ -306,13 +362,14 @@ fn wasm_profession(value: ProfessionDefinition, owner: &str) -> mod_api::ModEntr
     declaration.put(&value);
     let declaration = declaration.into_bytes();
     let operation = horizon_mod_wasm::fixture_import_id("VillagerProfessions", "register").unwrap();
+    let subscribed = horizon_mod_wasm::fixture_export_id("Hooks", "subscribed").unwrap();
     let hook =
         horizon_mod_wasm::fixture_export_id("Hooks", "register_villager_professions").unwrap();
     let std = wat::parse_str(
         r#"(module (@custom "dylink.0" "\01\04\00\00\00\00") (import "env" "memory" (memory 1)))"#,
     )
     .unwrap();
-    let module = wat::parse_str(format!(r#"(module
+    let module = wat::parse_str(horizon_mod_wasm::fixture::by_name(&format!(r#"(module
         (@custom "dylink.0" "\01\04\00\00\00\00")
         (import "env" "memory" (memory 1))
         (import "env" "__indirect_function_table" (table 1 funcref))
@@ -323,7 +380,7 @@ fn wasm_profession(value: ProfessionDefinition, owner: &str) -> mod_api::ModEntr
         (func (export "horizon_layout") (result i64) i64.const {layout})
         (func (export "horizon_in") (param i32) (result i32) i32.const 512)
         (func (export "horizon_hook") (param i32) (result i64)
-            local.get 0 i32.eqz if (result i64)
+            local.get 0 i32.const {subscribed} i32.eq if (result i64)
                 i64.const {sub_reply}
             else local.get 0 i32.const {hook} i32.eq if (result i64)
                 i32.const {operation} i32.const 4096 i32.const {length} i32.const 0 i32.const 0 call $host
@@ -331,7 +388,7 @@ fn wasm_profession(value: ProfessionDefinition, owner: &str) -> mod_api::ModEntr
                 i64.const 0
             else i64.const 0 end end))"#,
             subscriptions=data(&subscriptions), declaration=data(&declaration), layout=*mod_api::wire::LAYOUT,
-            sub_reply=(2048u64<<32)|subscriptions.len() as u64, length=declaration.len())).unwrap();
+            sub_reply=(2048u64<<32)|subscriptions.len() as u64, length=declaration.len()), &[("VillagerProfessions", "register")])).unwrap();
     let manifest = horizon_mod_package::manifest::Manifest::parse(&format!("id = '{owner}'\nname = 'Wasm engineer'\nversion = '1.0.0'\napi = '0.2'\ncapabilities = ['registries']\n[wasm]\nsha512 = '{}'\ntoolchain = 'test'\nbuilt_with = 'test'\n", "a".repeat(128))).unwrap();
     let mut loaded = horizon_mod_wasm::load(
         &std,
@@ -751,4 +808,57 @@ fn villager_wasm_slots_ignore_declaring_mod_order() {
             });
         }
     });
+}
+#[test]
+#[ignore = "daily"]
+fn villager_registered_profession_keeps_a_guest_trade_screen_valid() {
+    use horizon_client::lan::{Joined, PlayerSender, guest::Guest};
+    use horizon_protocol::packets::configuration::ClientInformation;
+    use std::sync::atomic::{AtomicI32, AtomicUsize};
+    fixture(
+        vec![ModEntry::new(
+            "engineer",
+            Box::new(Engineer {
+                valid: Arc::new(AtomicBool::new(true)),
+                key: "test:engineer",
+            }),
+        )]
+        .into(),
+        |game| {
+            let id = game
+                .load_mob(saved_engineer("minecraft:villager"), None)
+                .unwrap();
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let guest = Guest::new(
+                Joined {
+                    conn: 12,
+                    uuid: 12,
+                    name: "guest12".into(),
+                    properties: Vec::new(),
+                    info: ClientInformation::new(8),
+                    brand: String::new(),
+                    sender: PlayerSender::new(tx, Arc::new(AtomicUsize::new(0))),
+                    latency: Arc::new(AtomicI32::new(0)),
+                    address: "127.0.0.1:1".parse().unwrap(),
+                    expected: false,
+                },
+                12,
+                [1.5, 64.0, 0.5],
+                10,
+            );
+            // `AbstractVillager.stillValid`: alive and in reach; a registered
+            // profession resolves in the world's table, so the screen stays open
+            // and the guest's trades are applied (not opaque).
+            assert!(game.lan_merchant_valid(&guest, id));
+            assert!(!game.lan_merchant_opaque(id));
+            // An id no mod registers doesn't resolve: the screen closes.
+            let index = game.mobs.iter().position(|mob| mob.id == id).unwrap();
+            game.mobs[index].extra.profession =
+                horizon_client::mobs::villager::ProfessionState::Unresolved(
+                    "example:engineer".into(),
+                );
+            assert!(!game.lan_merchant_valid(&guest, id));
+            assert!(game.lan_merchant_opaque(id));
+        },
+    );
 }

@@ -564,11 +564,16 @@ fn pass_counts_are_bounded() {
         &computes(9),
         "9 compute [[post]] entries; a pack may have 8",
     );
-    // Compute entries don't count against the 12 post passes.
-    let passes = (0..12)
-        .map(|i| format!("[[post]]\nfile = \"p{i}.wgsl\"\n"))
-        .collect::<String>();
-    Manifest::parse(&format!("{HEAD}{}{passes}", computes(8))).unwrap();
+    // Compute entries don't count against the 40 post passes: 40 raster passes and 8 compute
+    // entries read, a 41st raster pass is refused.
+    let passes = |n: usize| {
+        (0..n)
+            .map(|i| format!("[[post]]\nfile = \"p{i}.wgsl\"\n"))
+            .collect::<String>()
+    };
+    Manifest::parse(&format!("{HEAD}{}{}", computes(8), passes(40))).unwrap();
+    let e = Manifest::parse(&format!("{HEAD}{}{}", computes(8), passes(41))).unwrap_err();
+    assert!(e.contains("41 post passes; a pack may chain 40"), "{e}");
 }
 
 #[test]
@@ -875,6 +880,30 @@ fn compute_files_that_trace_are_built_against_the_scene() {
             assert_eq!(scene.contains("ray_query"), traced, "{kind:?}");
             assert_eq!(stub.contains("fn trace("), traced, "{kind:?}");
         }
+    }
+}
+
+/// With `[ray_tracing] lights = true`, a `[[before_world]]` pass and a compute `[[post]]` pass
+/// that name the light functions, and no trace function, are built against the scene with the
+/// light sources (binding 80); the pass of the same pack that names none is built without them.
+#[test]
+fn compute_files_that_name_the_light_sources_get_them() {
+    let counts = "fn compute(input: ComputeInput) {\n    \
+                  if input.in_bounds { hits[input.cell.x] = f32(ray_light_count()); }\n}\n";
+    let near = "fn compute(input: ComputeInput) {\n    \
+                let n = ray_lights_near(vec3<f32>(hits[0]));\n    \
+                let l: RayLight = ray_light(ray_light_at(n.x));\n    \
+                _ = l.position * l.level + l.color * f32(l.material + n.y);\n}\n";
+    let manifest = TRACING.replace("[ray_tracing]\n", "[ray_tracing]\nlights = true\n");
+    let files = [("w.wgsl", counts), ("c.wgsl", near), ("last.wgsl", PICTURE)];
+    let report = check(&pack(&format!("{manifest}{LAST}"), &files)).unwrap();
+    for (kind, lights) in [
+        (StageKind::BeforeWorld, true),
+        (StageKind::Compute, true),
+        (StageKind::Post, false),
+    ] {
+        let stage = report.stages.iter().find(|s| s.kind == kind).unwrap();
+        assert_eq!(stage.traces_lights(), lights, "{kind:?}");
     }
 }
 

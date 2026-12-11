@@ -25,6 +25,10 @@ level on a vanilla type returns that type's values, a registered dimension retur
 a stale handle. On a client, it reads the displayed level's received dimension type,
 including custom types sent by another server.
 
+For mob gameplay, a data pack's dimension type can set `minecraft:visual/cloud_height` and
+`minecraft:visual/cloud_color` in `attributes`. A color with zero alpha means mobs never count as
+being in clouds. Omitting either attribute keeps that value from the base dimension type.
+
 ## Registering a dimension
 
 `register_dimension` gives every world a level of the mod's own. Call it once, at startup, in
@@ -98,7 +102,8 @@ replaces that half of it, in the worlds that have the pack.
 `register_dimension` is the same call in a mod built to `mod.wasm`, as the settings are plain
 data. A wasm mod's dimension can name only the game's own generator, `minecraft:noise`, with a
 vanilla biome source or one a native mod registered: a chunk generator and a biome source are code,
-and `register_chunk_generator` and `register_biome_source` are native only.
+and `register_chunk_generator` and `register_biome_source` are native only, as is
+`register_density_function_type`.
 
 ## Sending a player to a dimension
 
@@ -179,6 +184,28 @@ synchronous, `/locate`-cost search, not a cheap loaded-chunk lookup: cache resul
 per-tick use. The radius counts placement-cell rings (at most 100); stronghold rings are
 checked regardless of radius. It does not load or generate chunks.
 
+## Loaded chunk diagnostics
+
+On a server, `level.loaded_chunks(host)` enumerates the resident chunks. For each handle,
+`chunk.full_status(host)` reads the last propagated loading level: `EntityTicking` at 31
+or below, `BlockTicking` at 32, `Full` at 33 and `Inaccessible` above that. This is the
+loading track, not a guarantee that simulation is ticking there. `chunk.status(host)` still
+reports generation status (`ChunkStatus::Full` for a resident chunk).
+
+`chunk.tickets(host)` returns the direct tickets as `{ kind, level }`, sorted by name and level.
+Player loading is `player_loading` on chunks inside the server's view range; `player_simulation`
+is on player chunks themselves. `portal` is on the arrival chunk and `dragon` is on the arena
+chunk while watched. Each viewed area contributes `viewed` inside its square (33 if loaded-only,
+31 if ticking). `/forceload` contributes `forced`, and each active persistent or transient mod
+ticket contributes its controller id (for example `mymod:quarry`); both use level 31.
+The list shows live forced and timed portal tickets, and player, dragon and viewed sources
+from the last scheduler update. A non-ticking view pass can stream chunks without updating
+the loading lattice. No block, entity or operation identities are returned.
+
+Propagated tickets do not appear in the list: an otherwise unheld neighbour of a forced chunk
+can be `BlockTicking` with `Some(vec![])`. Both reads work on parked server levels, load
+nothing and return `None` for clients, stale or unavailable levels, and unloaded chunks.
+
 ## Watered-area tickets
 
 On the server, `level.add_water_ticket(host, min, max)` returns an `Option<WaterTicket>`
@@ -257,6 +284,28 @@ naming the generator and what is missing; the surface and the carvers alone need
 what it did before; one that asks for any runs on vanilla's generator, with the mod's terrain in
 place of the noise.
 
+A generator can own only some of its level's chunks. `declines_chunks` (asked once, at
+registration) answers true and `owns_chunk(level, seed, pos)` then says per chunk whether the
+generator builds it. A chunk it declines gets vanilla's whole pipeline over the level's
+`noise_settings` (noise terrain, surface, carvers, structures, features) and none of the
+generator's code; a chunk it owns gets `build_terrain` and the `vanilla_stages` it asked for. Both
+default to owning everything. `stages_at(level, seed, pos)` gives the stages an owned chunk keeps (per zone: vanilla caves, structures or decoration under the mod's terrain), defaulting to `vanilla_stages`. `owns_chunk` runs on the worker threads, more than once per chunk, so
+keep it pure, cheap and a function of the level, seed and position only. The level needs the
+`noise_settings` and resources the stages need, as with `vanilla_stages`, because it runs all of
+them. Chunks generated before a change in the answer keep the terrain they have.
+
+`ChunkAccess::biome_at(pos)` names the biome stored at a block of the chunk being built
+(`minecraft:plains`), because the biome cells are filled before `build_terrain`: pick a surface by
+biome. It answers None outside the chunk and range, and on a level with no vanilla stage (those
+keep a fixed or registered biome source and no name table). `vanilla_mobs_at(level, seed, pos)`
+(false by default) asks vanilla's creature packs for a new chunk it owns; a chunk it declines
+always gets them. It runs on the game thread when the chunk is first built, with the same purity
+rules as `owns_chunk`.
+
+A mod reads what a level's generator makes without touching the world with
+`level.generate_chunk(chunk, seed)`: the sections of a new chunk (terrain, then decoration over its
+3x3), under the level's seed or, as a world made with that seed would, another one.
+
 A generator in an unowned namespace, an empty name, a name that is not a folder of the world (as
 for a dimension), an id registered twice and `minecraft:noise` stop the game at startup with a
 message naming the mod. Wasm mods can register dimensions using `minecraft:noise`, but cannot register a chunk generator.
@@ -296,3 +345,58 @@ The source may come from a mod that loads later. A level whose world lacks one o
 biomes refuses to open, naming the source and the biome, as does a level stem naming a source that
 is gone. A wasm mod's registrar refuses `register_biome_source`, naming the source: `BiomeSource`
 is not bound by the generated wasm worker interface.
+
+### Density function types
+
+A density function type is a mod's code for a node of the density graph: any density JSON, a data
+pack's `worldgen/density_function`, a noise router or noise settings, can name it as
+`{"type": "mymod:plates", ...}` and combine it with vanilla's nodes. Register it once, at startup:
+
+```rust,ignore
+{{#include ../../../examples/src/worldgen.rs:density_function}}
+```
+
+A data pack then uses it, here in `data/mymod/worldgen/density_function/plated_continents.json`,
+the Overworld's continents raised and sunk by plate, for the pack's noise settings to name where
+they read `minecraft:overworld/continents`:
+
+```json
+{
+  "type": "minecraft:add",
+  "left": "minecraft:overworld/continents",
+  "right": {"type": "mymod:plates", "size": 512}
+}
+```
+
+`decode` gets the whole JSON object as text, each time worldgen data loads, and reads its own
+fields; an `Err` stops the noise settings that name it from loading, with a message naming the
+type. As it is a node of the one graph, every reader sees the same values: chunk fill, far
+terrain, structure heights, climate and biomes, `/locate biome`, spawn finding, aquifers and ore
+veins.
+
+The function must be pure in the seed and the position: the same seed and block position give the
+same value on every thread, run and machine. It runs on the worldgen worker threads, with no
+`Host`, so it is `Send + Sync` and keeps no mutable state. `range` bounds every value it gives
+(vanilla's interval arithmetic works from it): two finite values, the least first, within
+±1,000,000 (vanilla's bound on density values), or the density JSON fails to load, naming the
+type. `varies_with_y` returning `false` has it asked at y = 0 once per column. `range` and
+`varies_with_y` are asked once, when the density JSON loads.
+
+Chunk fill, far terrain and structure heights ask `fill` for whole volumes, `y` fastest, then `x`,
+then `z`; its default asks `sample` for each position, so override it to share work across a
+column. `fill` must write every slot of `out`. Single-point readers, spawn finding and `/locate
+biome`, ask `sample`, and so do parts of the volume readers: aquifers, `find_top_surface`, and
+`interpolated` off the cell lattice ask a point at a time (#18372).
+
+A density function type must not panic. A panic is not caught: it goes to whatever asked for the
+value, as a panic in any native worldgen hook does. On the worldgen worker threads that is a crash
+report naming your mod and the type, an emergency save on single player, and exit. The far terrain
+server's own worker instead refuses that tile. A NaN, a value outside `range`, or a slot `fill`
+leaves unwritten panics the same way, naming your mod, the type and the slot or position. This may
+be softened later.
+
+A type in another mod's namespace, an empty name, a name an id can't hold and an id registered
+twice stop the game at startup with a message naming the mod. Density JSON naming a type nobody
+registered, say after its mod was removed, fails to load, naming the type. A wasm mod's registrar
+refuses `register_density_function_type`, naming the type, but a wasm mod's data pack can name a
+type a native mod registered. A type can't take other density functions as its inputs yet.

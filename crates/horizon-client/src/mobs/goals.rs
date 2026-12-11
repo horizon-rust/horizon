@@ -64,6 +64,14 @@ pub trait Goal: std::fmt::Debug + Send + Sync {
         false
     }
     fn tick(&mut self, _m: &mut Mob, _cx: &mut Cx) {}
+    /// `RandomStrollGoal.trigger`: the goal's next `canUse` skips the
+    /// interval's draw (only a stroll has one).
+    fn trigger(&mut self) {}
+    /// `GuardianAttackGoal.stop` triggers the guardian's `randomStrollGoal`
+    /// when it stops; the selector is what holds the goals then, so it asks.
+    fn strolls_on_stop(&self) -> bool {
+        false
+    }
     fn box_clone(&self) -> Box<dyn Goal>;
     /// The goal's name for debugging (`Goal.toString`).
     fn name(&self) -> &'static str {
@@ -151,6 +159,16 @@ impl GoalSelector {
         if self.goals[i].running {
             self.goals[i].running = false;
             self.goals[i].goal.stop(m, cx);
+            if self.goals[i].goal.strolls_on_stop() {
+                self.trigger_stroll();
+            }
+        }
+    }
+    /// `RandomStrollGoal.trigger` of the mob's stroll goals: the guardian's
+    /// attack goal asks for one when its beam ends, and its hurt too.
+    pub fn trigger_stroll(&mut self) {
+        for g in &mut self.goals {
+            g.goal.trigger();
         }
     }
     /// GoalSelector.tick
@@ -843,10 +861,11 @@ impl Mob {
         match who {
             Who::Player => self.spares_players(w),
             Who::Mob(id) => {
-                // `Mob.canAttack` refuses a Ghast for every mob.
-                w.seen(id).is_some_and(|s| s.species == Species::Ghast)
-                    || (self.species() == Species::IronGolem
-                        && w.seen(id).is_some_and(|s| s.species == Species::Creeper))
+                // `Mob.canAttack` refuses a Ghast for every mob (`refuses_attack_type`), and a mod can
+                // switch a mob out of every selector (`BehaviourFlags::untargetable`).
+                w.seen(id).is_some_and(|s| {
+                    !s.targetable || refuses_attack_type(self.species(), s.species)
+                })
             }
         }
     }
@@ -1055,8 +1074,8 @@ impl Goal for ClimbOnTopOfPowderSnow {
         m.ai.jump = true;
     }
 }
-/// PanicGoal: flee to a random position after panic-causing damage (or
-/// towards water while burning).
+/// PanicGoal: flee to a random position after panic-causing damage (towards
+/// water while burning).
 #[derive(Clone, Debug)]
 pub struct Panic {
     pub speed: f64,
@@ -1084,12 +1103,12 @@ impl Panic {
 }
 #[path = "animal_panic.rs"]
 mod animal_panic;
+pub(crate) use animal_panic::animal_water_pos;
 pub use animal_panic::{AnimalPanic, water_pos};
 
 pub fn should_panic(m: &Mob) -> bool {
     m.last_damage
         .is_some_and(|(d, t)| d.causes_panic() && i64::from(m.age) - t <= 40)
-        || m.fire_ticks > 0 && !m.kind.flags.fire_immune
 }
 impl Goal for Panic {
     goal_clone!();
@@ -1100,7 +1119,7 @@ impl Goal for Panic {
         let wanted = if self.environmental {
             m.last_damage.is_some_and(|(d, t)| {
                 super::armadillo::environmental(d.kind) && i64::from(m.age) - t <= 40
-            }) || m.fire_ticks > 0 && !m.kind.flags.fire_immune
+            })
         } else {
             should_panic(m)
         };
@@ -1132,183 +1151,9 @@ impl Goal for Panic {
         m.ai.panicking = false;
     }
 }
-/// RandomStrollGoal / WaterAvoidingRandomStrollGoal.
-#[derive(Clone, Debug)]
-pub struct Stroll {
-    pub speed: f64,
-    pub interval: i32,
-    pub check_no_action: bool,
-    /// WaterAvoidingRandomStrollGoal probability of a plain stroll.
-    pub water_avoiding: Option<f32>,
-    /// RandomSwimmingGoal: BehaviorUtils.getRandomSwimmablePos.
-    pub swim: bool,
-    /// WaterAvoidingRandomFlyingGoal: a hover spot, else an air or water pos.
-    pub flying: bool,
-    /// `Parrot.ParrotWanderGoal`: to a tree, else as `flying`.
-    pub parrot: bool,
-    pub force: bool,
-    wanted: [f64; 3],
-    /// A subclass's `getPosition` in place of the default pick
-    /// (`GolemRandomStrollInVillageGoal`, `MoveBackToVillageGoal`).
-    position: Option<fn(&mut Mob, &mut Cx) -> Option<[f64; 3]>>,
-    /// A subclass's own `canUse` test, run before the interval's draw.
-    gate: Option<fn(&Mob, &MobWorld) -> bool>,
-    label: Option<&'static str>,
-}
-impl Stroll {
-    /// `RandomStrollGoal.<init>` (interval 120, checks the no-action time).
-    pub fn new(speed: f64) -> Self {
-        Self {
-            speed,
-            interval: 120,
-            check_no_action: true,
-            water_avoiding: None,
-            swim: false,
-            flying: false,
-            parrot: false,
-            force: false,
-            wanted: [0.0; 3],
-            position: None,
-            gate: None,
-            label: None,
-        }
-    }
-    /// The stroll's spot comes from `f` (an overridden `getPosition`).
-    pub fn position(mut self, f: fn(&mut Mob, &mut Cx) -> Option<[f64; 3]>) -> Self {
-        self.position = Some(f);
-        self
-    }
-    /// The stroll may only start while `f` holds (an overridden `canUse`).
-    pub fn gate(mut self, f: fn(&Mob, &MobWorld) -> bool) -> Self {
-        self.gate = Some(f);
-        self
-    }
-    /// The goal's class name, for debugging.
-    pub fn named(mut self, label: &'static str) -> Self {
-        self.label = Some(label);
-        self
-    }
-    pub fn avoiding_water(speed: f64) -> Self {
-        Self {
-            water_avoiding: Some(0.001),
-            ..Self::new(speed)
-        }
-    }
-    pub fn interval(mut self, i: i32) -> Self {
-        self.interval = i;
-        self
-    }
-    /// WaterAvoidingRandomFlyingGoal (a nearby air position).
-    pub fn flying(speed: f64) -> Self {
-        Self {
-            flying: true,
-            ..Self::new(speed)
-        }
-    }
-    /// `Parrot.ParrotWanderGoal(speed)`, a WaterAvoidingRandomFlyingGoal.
-    pub fn parrot(speed: f64) -> Self {
-        Self {
-            water_avoiding: Some(0.001),
-            parrot: true,
-            ..Self::new(speed)
-        }
-    }
-    /// RandomSwimmingGoal(speed, interval)
-    pub fn swimming(speed: f64, interval: i32) -> Self {
-        Self {
-            swim: true,
-            ..Self::new(speed).interval(interval)
-        }
-    }
-}
-impl Goal for Stroll {
-    goal_clone!();
-    fn name(&self) -> &'static str {
-        if let Some(label) = self.label {
-            label
-        } else if self.parrot {
-            "ParrotWander"
-        } else if self.water_avoiding.is_some() {
-            "Stroll"
-        } else if self.swim {
-            "RandomSwimming"
-        } else {
-            "RandomStroll"
-        }
-    }
-    fn flags(&self) -> u8 {
-        MOVE
-    }
-    /// RandomStrollGoal.canUse.
-    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if super::riders::mob_controlled(m, cx.w) {
-            return false;
-        }
-        if self.gate.is_some_and(|gate| !gate(m, cx.w)) {
-            return false;
-        }
-        if !self.force {
-            if self.check_no_action && m.ai.no_action_time >= 100 {
-                return false;
-            }
-            if m.random.next_int_bound(reduced(self.interval)).unwrap_or(1) != 0 {
-                return false;
-            }
-        }
-        let pos = match self.water_avoiding {
-            _ if self.position.is_some() => self.position.and_then(|pick| pick(m, cx)),
-            Some(_) if self.parrot => super::parrot::wander_pos(m, cx.w),
-            Some(prob) => {
-                if m.fluids.in_water {
-                    m.land_random_pos(cx.w, 15, 7)
-                        .or_else(|| m.default_random_pos(cx.w, 10, 7))
-                } else if m.random.next_float() >= prob {
-                    m.land_random_pos(cx.w, 10, 7)
-                } else {
-                    m.default_random_pos(cx.w, 10, 7)
-                }
-            }
-            None if self.swim => {
-                let mut p = m.default_random_pos(cx.w, 10, 7);
-                let mut count = 0;
-                while let Some(q) = p {
-                    let s = cx.w.world.block(
-                        q[0].floor() as i32,
-                        q[1].floor() as i32,
-                        q[2].floor() as i32,
-                    );
-                    if cx
-                        .w
-                        .data
-                        .pathfindable(s, super::data::PathComputationType::Water)
-                        || count >= 10
-                    {
-                        break;
-                    }
-                    count += 1;
-                    p = m.default_random_pos(cx.w, 10, 7);
-                }
-                p
-            }
-            None if self.flying => m.flying_stroll_pos(cx.w),
-            None => m.default_random_pos(cx.w, 10, 7),
-        };
-        let Some(p) = pos else { return false };
-        self.wanted = p;
-        self.force = false;
-        true
-    }
-    /// RandomStrollGoal.canContinueToUse.
-    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        !m.ai.nav.is_done() && !super::riders::mob_controlled(m, cx.w)
-    }
-    fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        m.nav_move_to(cx.w, self.wanted, self.speed);
-    }
-    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
-        m.nav_stop();
-    }
-}
+#[path = "goals/stroll.rs"]
+mod stroll;
+pub use stroll::Stroll;
 /// LookAtPlayerGoal (player targets only).
 #[derive(Clone, Debug)]
 pub struct LookAtPlayer {
@@ -1653,11 +1498,11 @@ impl Goal for MeleeAttack {
                 _ => self.interval,
             };
             self.until_attack = adjusted(true, interval);
-            m.swing();
+            m.swing_for_attack(false);
             super::ai::do_hurt_target(m, who, cx);
+            // `Fox.this.playSound(FOX_BITE, 1.0F, 1.0F)`: `Entity.playSound`, skipped when silent.
             if let Some(sound) = self.bite {
-                let at = [m.position.x, m.position.y, m.position.z];
-                cx.events.push(MobEvent::Sound(sound, at, 1.0, 1.0));
+                m.sound(sound, cx.events);
             }
         }
         if self.zombie {
@@ -1724,6 +1569,13 @@ pub enum Prey {
     Species(Vec<Species>),
     /// Any mob matching a predicate on its snapshot.
     Filter(fn(&Seen) -> bool),
+    /// The player and the mobs of these species in one search, the nearest
+    /// of them all (`LivingEntity.class` with a selector naming `Player` and
+    /// some mob classes, as `GuardianAttackSelector`).
+    PlayerOrSpecies(Vec<Species>),
+    /// Any mob matching a predicate on its snapshot and the level, for a selector that reads
+    /// what the level's packs bind (an entity type tag).
+    InLevel(fn(&Seen, &MobWorld) -> bool),
 }
 /// NearestAttackableTargetGoal (+ TargetGoal's continue rules).
 #[derive(Clone, Debug)]
@@ -1742,6 +1594,11 @@ pub struct NearestTarget {
     pub gate: Option<fn(&Mob, &MobWorld) -> bool>,
     /// The vanilla class name of a subclass (`Goal::name`).
     pub label: Option<&'static str>,
+    /// `NearestAttackableTargetGoal.getTargetSearchArea` overridden: the box,
+    /// from the attacker and its follow distance, that a mob's bounding box
+    /// must touch to be a candidate (`ShulkerDefenseAttackGoal`). Players are
+    /// found without it, as `findTarget` asks `getNearestPlayer`.
+    pub area: Option<fn(&Mob, f64) -> Aabb>,
     found: Option<Who>,
     target_goal: TargetState,
 }
@@ -1772,6 +1629,7 @@ impl NearestTarget {
             beyond_sqr: None,
             gate: None,
             label: None,
+            area: None,
             found: None,
             target_goal: TargetState {
                 unseen_memory: 60,
@@ -1815,6 +1673,11 @@ impl NearestTarget {
         self.gate = Some(f);
         self
     }
+    /// A subclass's `getTargetSearchArea`, for mob prey.
+    pub fn search_area(mut self, f: fn(&Mob, f64) -> Aabb) -> Self {
+        self.area = Some(f);
+        self
+    }
     /// A subclass's name, e.g. `NearestAttackableWitchTargetGoal`.
     pub fn named(mut self, label: &'static str) -> Self {
         self.label = Some(label);
@@ -1829,6 +1692,13 @@ fn illager_spares(attacker: Species, target: &Seen) -> bool {
     ) && target.baby
         && matches!(target.species, Species::Villager | Species::WanderingTrader)
 }
+/// `Mob.canAttackType` (`IronGolem.canAttackType`): a Ghast is never a mob's target, and a
+/// Creeper never an iron golem's. `TargetingConditions.test` asks it when a target is found
+/// and when it is kept.
+pub fn refuses_attack_type(attacker: Species, target: Species) -> bool {
+    target == Species::Ghast || (attacker == Species::IronGolem && target == Species::Creeper)
+}
+
 /// TargetGoal.canContinueToUse
 pub fn target_continue(st: &mut TargetState, must_see: bool, m: &mut Mob, cx: &mut Cx) -> bool {
     let Some(who) = m.ai.target else { return false };
@@ -1848,6 +1718,11 @@ pub fn target_continue(st: &mut TargetState, must_see: bool, m: &mut Mob, cx: &m
         || (t.is_player && t.creative)
         || m.spares_target(cx.w, who)
     {
+        return false;
+    }
+    // A target on the mob's own team is dropped (`mobTeam != null && targetTeam == mobTeam`).
+    let own = cx.w.teams.of(Who::Mob(m.id));
+    if own.is_some() && crate::scoreboard::teams_allied(own, cx.w.teams.of(who)) {
         return false;
     }
     let follow = m.attrs.follow_range * st.follow_scale;
@@ -1904,19 +1779,42 @@ impl Goal for NearestTarget {
                 let pos = Vec3::new(m.position.x, m.eye_y(), m.position.z);
                 let id = m.id;
                 let attacker = m.species();
-                let candidates: Vec<(u32, Vec3)> =
-                    cx.w.nearby(pos, range, move |s| {
-                        s.id != id
-                            && !s.playing_dead
-                            && !illager_spares(attacker, s)
-                            && match prey {
-                                Prey::Species(list) => list.contains(&s.species),
-                                Prey::Filter(f) => f(s),
-                                Prey::Player => false,
+                let area = self.area.map(|f| f(m, range));
+                // `TargetingConditions.test` for combat: never an ally (`isAlliedTo`, the teams).
+                let teams = &cx.w.teams;
+                let own = teams.of(Who::Mob(id));
+                let w = cx.w;
+                let accepts = move |s: &Seen| {
+                    s.id != id
+                        && s.targetable
+                        && !s.playing_dead
+                        && !illager_spares(attacker, s)
+                        && !refuses_attack_type(attacker, s.species)
+                        && area.is_none_or(|a| s.bounds.intersects(a))
+                        && (own.is_none()
+                            || !crate::scoreboard::teams_allied(own, teams.of(Who::Mob(s.id))))
+                        && match prey {
+                            Prey::Species(list) | Prey::PlayerOrSpecies(list) => {
+                                list.contains(&s.species)
                             }
-                    })
-                    .map(|s| (s.id, s.position))
-                    .collect();
+                            Prey::Filter(f) => f(s),
+                            Prey::InLevel(f) => f(s, w),
+                            Prey::Player => false,
+                        }
+                };
+                let mut nearest = None;
+                let candidates: Vec<(u32, Vec3)> = match prey {
+                    Prey::Species(list) | Prey::PlayerOrSpecies(list) => {
+                        cx.w.nearby_species(pos, range, list, accepts)
+                            .map(|s| (s.id, s.position))
+                            .collect()
+                    }
+                    _ => {
+                        cx.w.nearby(pos, range, accepts)
+                            .map(|s| (s.id, s.position))
+                            .collect()
+                    }
+                };
                 for (cid, cpos) in candidates {
                     if m.distance_sqr(cpos) > cx.w.reach_sqr(cid, m, range) {
                         continue;
@@ -1928,7 +1826,19 @@ impl Goal for NearestTarget {
                         continue;
                     }
                     self.found = Some(Who::Mob(cid));
+                    nearest = Some(cpos.distance_squared(pos));
                     break;
+                }
+                // `getNearestEntity` over one list of players and mobs: the
+                // player wins only when it is nearer to the eyes than the
+                // nearest mob that passed.
+                if matches!(prey, Prey::PlayerOrSpecies(_))
+                    && let Some(p) = cx.w.selected_player().map(|p| p.position)
+                    && nearest.is_none_or(|d| p.distance_squared(pos) < d)
+                    && !self.beyond_sqr.is_some_and(|d| m.distance_sqr(p) <= d)
+                    && m.can_target_player(cx.w, range, true)
+                {
+                    self.found = Some(Who::Player);
                 }
             }
         }
@@ -2113,10 +2023,13 @@ impl Goal for HurtByTarget {
                 return;
             }
             for other in ids {
-                cx.events.push(MobEvent::SetTarget {
+                // A target-change hook may have switched the selected player:
+                // the alert carries the one this mob now targets.
+                cx.events.push(cx.w.route_player_event(MobEvent::SetTarget {
                     mob: other,
                     target: by,
-                });
+                    player: None,
+                }));
             }
         }
         if cub {
@@ -2381,6 +2294,11 @@ impl Goal for Tempt {
         }
     }
 }
+
+mod brain_look;
+
+pub use brain_look::BrainLookAround;
+
 fn look_angles(look: [f64; 3]) -> (f64, f64) {
     let yaw = (-look[0]).atan2(look[2]).to_degrees();
     let pitch = (-look[1]).asin().to_degrees();
@@ -4190,113 +4108,7 @@ mod target_change_hook_tests {
 }
 
 #[cfg(test)]
-mod breed_xp_tests {
-    use super::*;
-
-    /// Two llamas in love, two blocks apart on a flat grass shelf, ticked by
-    /// the AI until the first breeds: its own events, with the `mob_drops`
-    /// game rule at `drops`. `None` without the vanilla data.
-    fn llama_events(drops: bool) -> Option<Vec<MobEvent>> {
-        // The partner's `Seen` needs its kind, so two loads.
-        let mut kind = None;
-        crate::mobs::world::with_built_test_world_rules(&[], true, drops, shelf, |_, types| {
-            kind = Some(Arc::new(types.types["minecraft:llama"].clone()));
-        });
-        let kind = kind?;
-        let mut partner = Mob::new(2, kind.clone(), Vec3::new(2.5, 64.0, 0.5), 0.0);
-        // AbstractHorse.canParent: only tame llamas breed.
-        partner.extra.tame = true;
-        partner.extra.in_love = 600;
-        let seen = [partner.seen(None, &crate::items::Items::empty())];
-        let mut out = None;
-        crate::mobs::world::with_built_test_world_rules(&seen, true, drops, shelf, |w, _| {
-            let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
-            m.extra.in_love = 600;
-            m.extra.tame = true;
-            let mut test_level = crate::health::TestLevel::new(0);
-            let level = &mut test_level.level();
-            let mut events = Vec::new();
-            for _ in 0..600 {
-                crate::mobs::ai::tick(&mut m, w, level, &mut events);
-                if events
-                    .iter()
-                    .any(|e| matches!(e, MobEvent::Breed { parent: 1, .. }))
-                {
-                    break;
-                }
-            }
-            out = Some(events);
-        });
-        out
-    }
-
-    /// A flat grass shelf two llamas can stand on.
-    fn shelf(world: &mut crate::world::World, registry: &horizon_world::registry::BlockRegistry) {
-        let grass = registry.default_state("minecraft:grass_block").unwrap();
-        for cx in -3..3 {
-            for cz in -3..3 {
-                world
-                    .chunks
-                    .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
-            }
-        }
-        for x in -8..=8 {
-            for z in -8..=8 {
-                world.set(x, 63, z, grass).unwrap();
-            }
-        }
-    }
-
-    /// `finalizeSpawnChildFromBreeding` makes the experience draw only inside
-    /// the `mob_drops` check, from the breeding parent's own random: the
-    /// breed goal carries one 1-7 orb with the rule on, no orb with it off,
-    /// and the pair breeds either way.
-    #[test]
-    #[ignore = "daily"]
-    fn the_breed_xp_follows_the_mob_drops_rule() {
-        let Some(on) = llama_events(true) else {
-            return;
-        };
-        let Some(off) = llama_events(false) else {
-            return;
-        };
-        let orb = |events: &[MobEvent]| {
-            events.iter().find_map(|e| match e {
-                MobEvent::Breed {
-                    experience: crate::mobs::BreedExperience::Drawn(amount),
-                    ..
-                } => *amount,
-                _ => None,
-            })
-        };
-        assert!(
-            orb(&on).is_some_and(|a| (1..=7).contains(&a)),
-            "mob_drops on: one orb of 1-7, got {:?}",
-            orb(&on)
-        );
-        assert!(orb(&off).is_none(), "mob_drops off: no experience draw");
-        assert!(
-            off.iter().any(|e| matches!(
-                e,
-                MobEvent::Breed {
-                    experience: crate::mobs::BreedExperience::Drawn(None),
-                    ..
-                }
-            )),
-            "mob_drops off: the already-decided reward is empty, not deferred"
-        );
-        assert!(
-            on.iter()
-                .any(|e| matches!(e, MobEvent::Breed { parent: 1, .. })),
-            "mob_drops on: the pair breeds"
-        );
-        assert!(
-            off.iter()
-                .any(|e| matches!(e, MobEvent::Breed { parent: 1, .. })),
-            "mob_drops off: the pair still breeds"
-        );
-    }
-}
+mod breed_xp_tests;
 
 #[cfg(test)]
 #[path = "breed_partner_range_tests.rs"]

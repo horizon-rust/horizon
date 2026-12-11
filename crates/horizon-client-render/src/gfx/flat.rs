@@ -19,6 +19,15 @@
 //! start, and the run is drawn indirectly with the count the copy reached.
 use super::SolidPipeline;
 use super::arena::GRAIN;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Monotonic process-wide counter so block table generations never collide across `clear`,
+/// `trim`, or `take_tables`.
+static NEXT_BLOCK_TABLE_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_block_table_generation() -> u64 {
+    NEXT_BLOCK_TABLE_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
 
 #[path = "binding_cache.rs"]
 mod binding_cache;
@@ -56,7 +65,7 @@ const QUADS: u32 = u32::MAX;
 /// The draws `prepare` gives calls of their own from, past the camera's (`usize::MAX`: none):
 /// the shadow camera's solid and translucent ones, then each world view's
 /// (`view_sections::Sections::marks`).
-pub const MARKS: usize = 2 + 2 * crate::render_views::MAX_WORLD_VIEWS;
+pub const MARKS: usize = 2 + 2 * crate::render_views::MAX_DRAWN_WORLD_VIEWS;
 const GROUP_LIMIT: u32 = 65535;
 /// The page keys of the translucent arena (`Renderer::translucent_arena`, Translucent
 /// Batching): its page plus this. The section arena's pages are their own keys, all far
@@ -69,6 +78,8 @@ pub const ARENA_BINDING: u32 = 19;
 struct PageTable {
     /// Section id of every block of the page.
     blocks: wgpu::Buffer,
+    /// Monotonic generation bumped on every write to `blocks` (`Flat::place`).
+    generation: u64,
     group: Option<wgpu::BindGroup>,
     /// The section arena's page `group` binds at `ARENA_BINDING` (`bind_pages`).
     arena: Option<wgpu::Buffer>,
@@ -144,6 +155,10 @@ pub struct Flat {
     /// This frame's draw calls: solid ones (phase 1's, then phase 2's when
     /// culling), then translucent ones.
     pub calls: Vec<Call>,
+    /// With occlusion culling and the water mirror (`prepare`'s `mirror`): phase 2's draws
+    /// again, every one whole, for the mirror, which is drawn before the test and sees what
+    /// the camera's test may hide. Empty otherwise.
+    pub mirror_calls: Vec<Call>,
     pub phase1_calls: usize,
     pub solid_calls: usize,
     /// Metal's two solid passes over phase 1: the opaque one draws
@@ -223,10 +238,10 @@ fn parse_mesa_version(driver_info: &str) -> Option<(u32, u32, u32)> {
     parts.next().is_none().then_some(version)
 }
 
-/// Intel Gen11 (Ice Lake) and Gen12 (Tiger Lake, Rocket Lake, Alder Lake,
-/// Raptor Lake) ANV Vulkan drivers had broken `first_instance` for
-/// instance-step vertex attributes (#3529, #4599), causing terrain sections to
-/// be drawn with another section's origin and flicker.
+/// Intel Gen11 (Ice Lake, Jasper Lake) and Gen12 (Tiger Lake, Rocket Lake,
+/// Alder Lake, Raptor Lake) ANV Vulkan drivers had broken `first_instance` for
+/// instance-step vertex attributes (#3529, #4599, #19080), causing terrain
+/// sections to be drawn with another section's origin and flicker.
 ///
 /// PR #15007 tested Raptor Lake (RPL-U, 0xa7a1) on Mesa 26.0.8 without terrain
 /// flicker. Allow indirect multi-draw and GPU culling for Raptor Lake from that
@@ -249,6 +264,9 @@ pub fn is_broken_intel_vulkan(info: &wgpu::AdapterInfo) -> bool {
     matches!(
         info.device,
         0x8a50..=0x8a71 // Gen11: Ice Lake
+            | 0x4e55 // Gen11: Jasper Lake (UHD Graphics, #19080)
+            | 0x4e61
+            | 0x4e71
             | 0x9a40..=0x9a7f // Gen12: Tiger Lake
             | 0x4c80..=0x4c9a // Gen12: Rocket Lake
             | 0x4600..=0x46ff // Gen12: Alder Lake (incl. 0x46a8 in #4599)
@@ -256,6 +274,8 @@ pub fn is_broken_intel_vulkan(info: &wgpu::AdapterInfo) -> bool {
     ) || [
         "ICL",
         "Ice Lake",
+        "JSL",
+        "Jasper Lake",
         "TGL",
         "Tiger Lake",
         "RKL",
@@ -290,6 +310,18 @@ fn storage(binding: u32, stage: wgpu::ShaderStages, read_only: bool) -> wgpu::Bi
     }
 }
 
+/// `buffer`, for one a frame grows: `None` where there was no room for it (#13624).
+fn grown(
+    device: &wgpu::Device,
+    label: &str,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> Option<wgpu::Buffer> {
+    super::frame_targets::made(device, super::frame_targets::Kind::Buffers, || {
+        buffer(device, label, size, usage)
+    })
+}
+
 fn buffer(
     device: &wgpu::Device,
     label: &str,
@@ -321,7 +353,9 @@ fn buffer(
 /// from `shadow[0]` (solid) and `shadow[1]` (translucent) on are a shader
 /// pack's shadow camera's, with calls of their own. Phase 1's draws before
 /// `passes[0]` and from `passes[1]` on, the two solid passes' on Metal, too,
-/// and phase 2's from `passes[2]` on (its cutout pass's).
+/// and phase 2's from `passes[2]` on (its cutout pass's). Draws `skip` are
+/// drawn indirectly instead (a shader pack's shadow camera's solid ones,
+/// `gfx::pack_shadow_indirect`): no indices, no calls.
 #[allow(clippy::too_many_arguments)]
 fn plan(
     draws: &[[u32; 5]],
@@ -330,6 +364,7 @@ fn plan(
     solid_draws: usize,
     marks: [usize; MARKS],
     passes: [usize; 3],
+    skip: std::ops::Range<usize>,
     align: u64,
     key: impl Fn(u32, Option<u32>) -> u32,
     calls: &mut Vec<Call>,
@@ -360,6 +395,9 @@ fn plan(
             if i == from {
                 pass_calls[k].get_or_insert(calls.len());
             }
+        }
+        if skip.contains(&i) {
+            continue;
         }
         let starts =
             i == phase1_draws || i == solid_draws || marks.contains(&i) || passes.contains(&i);
@@ -415,6 +453,48 @@ fn plan(
     }
 }
 
+/// The water mirror's copy of phase 2 (`Flat::mirror_calls`): draws `phase2` (but `skip`, and
+/// those whose section `keep` turns down by the draw's first instance) as quads, whole, from
+/// index `total` on, after every index `plan` laid out; their ranges a
+/// segment of their own, padded as `plan` pads them. Returns the new total.
+#[allow(clippy::too_many_arguments)]
+fn mirror_plan(
+    draws: &[[u32; 5]],
+    pages: &[(u32, Option<u32>)],
+    phase2: std::ops::Range<usize>,
+    skip: &std::ops::Range<usize>,
+    keep: &dyn Fn(u32) -> bool,
+    mut total: u64,
+    align: u64,
+    calls: &mut Vec<Call>,
+    ranges: &mut Vec<Range>,
+    segments: &mut Vec<(Source, u64, u64)>,
+) -> u64 {
+    let first = ranges.len() as u64;
+    for i in phase2.filter(|i| !skip.contains(i) && keep(draws[*i][4])) {
+        let (d, page) = (draws[i], pages[i].0);
+        match calls.last_mut() {
+            Some(last) if last.page == page => last.count += d[0],
+            _ => calls.push(Call {
+                page,
+                first: total as u32,
+                count: d[0],
+            }),
+        }
+        ranges.push([d[0], QUADS, d[3], total as u32]);
+        total += u64::from(d[0]);
+    }
+    let count = ranges.len() as u64 - first;
+    if count > 0 {
+        ranges.resize(
+            (ranges.len() as u64).next_multiple_of(align) as usize,
+            [0; 4],
+        );
+        segments.push((Source::Quads, first, count));
+    }
+    total
+}
+
 impl Flat {
     /// `pipeline(layout, label, vertex entry, fragment entry, blend, cull, pulled)` builds a
     /// terrain pipeline as the per-section ones, without the origin buffer, and without
@@ -439,12 +519,20 @@ impl Flat {
     ) -> Self {
         let vertex = wgpu::ShaderStages::VERTEX;
         let compute = wgpu::ShaderStages::COMPUTE;
+        let (vtm, vm) = if super::surface_setup::mesh_shader::on(device) {
+            (
+                vertex | wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH | compute,
+                vertex | wgpu::ShaderStages::MESH,
+            )
+        } else {
+            (vertex, vertex)
+        };
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Flat section draws"),
             entries: &[
-                storage(0, vertex, true),
-                storage(1, vertex, true),
-                storage(ARENA_BINDING, vertex, true),
+                storage(0, vtm, true),
+                storage(1, vtm, true),
+                storage(ARENA_BINDING, vm, true),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -597,6 +685,7 @@ impl Flat {
             segments: Vec::new(),
             empty: buffer(device, "No sorted indices", 16, storage_usage),
             calls: Vec::new(),
+            mirror_calls: Vec::new(),
             phase1_calls: 0,
             solid_calls: 0,
             pass_calls: [0; 3],
@@ -657,9 +746,11 @@ impl Flat {
                 blocks * 4,
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             ),
+            generation: 0,
             group: None,
             arena: None,
         });
+        table.generation = next_block_table_generation();
         let first = start / GRAIN;
         let ids = vec![id; vertices.div_ceil(GRAIN) as usize];
         uploads.buffer(
@@ -713,42 +804,19 @@ impl Flat {
             }
         }
     }
-    /// Builds the frame's index list from `draws` (`DrawIndexedIndirectArgs`:
-    /// index count, instances, first index, base vertex, first instance),
-    /// solid ones first, with their (vertex page, sorted index page) and
-    /// the origins of the sections they draw by id. Records the copy into
-    /// `encoder`; `calls` then lists the frame's draw calls. False when the
-    /// frame cannot be drawn flat (the per-section draws then apply).
-    ///
-    /// When culling, the solid draws from `phase1_draws` are phase 2's, which
-    /// `phase2` holds as the test leaves them: `flatten_phase2` copies them.
-    /// Draws from `shadow` on are a shader pack's shadow camera's (`plan`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn prepare(
+    /// Uploads the frame's camera-relative origins by section id into `self.origins`, growing
+    /// the storage buffer if needed and resetting cached page bind groups so `bind_pages` rebinds.
+    /// `false`, with nothing uploaded and the old buffer kept, where there was no room to grow it
+    /// (#13624).
+    pub fn write_origins(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         uploads: &mut super::upload::Uploads,
-        draws: &[[u32; 5]],
-        pages: &[(u32, Option<u32>)],
-        phase1_draws: usize,
-        solid_draws: usize,
-        marks: [usize; MARKS],
-        passes: [usize; 3],
-        phase2: Option<&wgpu::Buffer>,
-        translucent_arena: bool,
         origins: impl Iterator<Item = (u32, [f32; 4])>,
-        sorted_page: impl Fn(u32) -> wgpu::Buffer,
-        timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> bool {
-        let phase2 = phase2.filter(|_| self.indirect_execution);
-        let phase1_draws = if phase2.is_some() {
-            phase1_draws
-        } else {
-            solid_draws
-        };
-        // Origins by section id.
         self.origin_data.clear();
+        self.origin_data.resize(self.next_id as usize, [0.0; 4]);
         for (id, o) in origins {
             let id = id as usize;
             if self.origin_data.len() <= id {
@@ -757,13 +825,13 @@ impl Flat {
             self.origin_data[id] = o;
         }
         if self.origin_data.len() as u64 > self.origin_capacity {
-            self.origin_capacity = (self.origin_data.len() as u64).next_power_of_two();
-            self.origins = buffer(
-                device,
-                "Section origins by id",
-                self.origin_capacity * 16,
-                wgpu::BufferUsages::STORAGE,
-            );
+            let capacity = (self.origin_data.len() as u64).next_power_of_two();
+            let usage = wgpu::BufferUsages::STORAGE;
+            let Some(origins) = grown(device, "Section origins by id", capacity * 16, usage) else {
+                return false;
+            };
+            self.origin_capacity = capacity;
+            self.origins = origins;
             for page in self.pages.iter_mut().flatten() {
                 page.group = None;
             }
@@ -776,12 +844,71 @@ impl Flat {
                 bytemuck::cast_slice(&self.origin_data),
             );
         }
+        true
+    }
+    /// Lets go of the frame's flat bindings and calls: it draws section by section.
+    fn unbind(&mut self) {
+        self.phase2_group = None;
+        self.groups.clear();
+        self.calls.clear();
+        self.mirror_calls.clear();
+        self.phase1_calls = 0;
+        self.solid_calls = 0;
+        self.shadow_calls = [0; 2];
+        self.marks = [0; MARKS];
+        self.pass_calls = [0; 3];
+    }
+    /// Builds the frame's index list from `draws` (`DrawIndexedIndirectArgs`:
+    /// index count, instances, first index, base vertex, first instance),
+    /// solid ones first, with their (vertex page, sorted index page) and
+    /// the origins of the sections they draw by id. Records the copy into
+    /// `encoder`; `calls` then lists the frame's draw calls. False when the
+    /// frame cannot be drawn flat (the per-section draws then apply), as where there was no room
+    /// to grow its tables (#13624).
+    ///
+    /// When culling, the solid draws from `phase1_draws` are phase 2's, which
+    /// `phase2` holds as the test leaves them: `flatten_phase2` copies them.
+    /// Draws from `shadow` on are a shader pack's shadow camera's (`plan`), and
+    /// draws `skip`, drawn indirectly, are left out. `mirror`: the water mirror draws this
+    /// frame, and gets phase 2's draws whole in `mirror_calls`, but those of the sections it
+    /// turns down by the draw's first instance (wholly below the water, which it cuts away).
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uploads: &mut super::upload::Uploads,
+        draws: &[[u32; 5]],
+        pages: &[(u32, Option<u32>)],
+        phase1_draws: usize,
+        solid_draws: usize,
+        marks: [usize; MARKS],
+        passes: [usize; 3],
+        skip: std::ops::Range<usize>,
+        phase2: Option<&wgpu::Buffer>,
+        mirror: Option<&dyn Fn(u32) -> bool>,
+        translucent_arena: bool,
+        origins: impl Iterator<Item = (u32, [f32; 4])>,
+        sorted_page: impl Fn(u32) -> wgpu::Buffer,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) -> bool {
+        let phase2 = phase2.filter(|_| self.indirect_execution);
+        let phase1_draws = if phase2.is_some() {
+            phase1_draws
+        } else {
+            solid_draws
+        };
+        // Origins by section id.
+        if !self.write_origins(device, encoder, uploads, origins) {
+            self.unbind();
+            return false;
+        }
         let Plan {
             phase1_calls,
             solid_calls,
             marks: mark_calls,
             pass_calls,
-            total,
+            mut total,
         } = plan(
             draws,
             pages,
@@ -789,6 +916,7 @@ impl Flat {
             solid_draws,
             marks,
             passes,
+            skip.clone(),
             self.range_align,
             // Translucent draws, and only they, have sorted indices.
             |page, sorted| match sorted {
@@ -801,38 +929,80 @@ impl Flat {
         );
         self.phase1_calls = phase1_calls;
         self.solid_calls = solid_calls;
+        self.mirror_calls.clear();
+        if let Some(keep) = mirror.filter(|_| phase2.is_some()) {
+            total = mirror_plan(
+                draws,
+                pages,
+                phase1_draws..solid_draws,
+                &skip,
+                keep,
+                total,
+                self.range_align,
+                &mut self.mirror_calls,
+                &mut self.range_data,
+                &mut self.segments,
+            );
+        }
         self.shadow_calls = [mark_calls[0], mark_calls[1]];
         self.marks = mark_calls;
         self.pass_calls = pass_calls;
         if total == 0 || total * 4 > device.limits().max_storage_buffer_binding_size {
             // Do not retain bindings for a frame that cannot use flat draws.
-            self.phase2_group = None;
-            self.groups.clear();
-            self.calls.clear();
-            self.phase1_calls = 0;
-            self.solid_calls = 0;
-            self.shadow_calls = [0; 2];
-            self.marks = [0; MARKS];
-            self.pass_calls = [0; 3];
+            self.unbind();
             return false;
         }
-        if self.range_data.len() as u64 > self.range_capacity {
-            self.range_capacity = (self.range_data.len() as u64).next_power_of_two();
-            self.ranges = buffer(
-                device,
+        // Each table that has to grow is made before any is kept: without the room for one
+        // (#13624) the frame draws section by section, and the old ones stay.
+        let ranges = self.range_data.len() as u64;
+        let phase2_calls = (solid_calls - phase1_calls) as u64;
+        let phase2_usage = wgpu::BufferUsages::STORAGE
+            | if self.indirect_execution {
+                wgpu::BufferUsages::INDIRECT
+            } else {
+                wgpu::BufferUsages::empty()
+            };
+        let grow = |needed: u64, capacity: u64, label, stride, usage| {
+            if needed <= capacity {
+                return Some(None);
+            }
+            let capacity = needed.next_power_of_two();
+            grown(device, label, capacity * stride, usage).map(|b| Some((capacity, b)))
+        };
+        let (Some(new_ranges), Some(new_indices), Some(new_calls)) = (
+            grow(
+                ranges,
+                self.range_capacity,
                 "Flat section ranges",
-                self.range_capacity * 16,
+                16,
                 wgpu::BufferUsages::STORAGE,
-            );
-        }
-        if total > self.index_capacity {
-            self.index_capacity = total.next_power_of_two();
-            self.indices = buffer(
-                device,
+            ),
+            grow(
+                total,
+                self.index_capacity,
                 "Flat section indices",
-                self.index_capacity * 4,
+                4,
                 wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE,
-            );
+            ),
+            grow(
+                phase2_calls,
+                self.phase2_call_capacity,
+                "Flat section draw calls, phase 2",
+                20,
+                phase2_usage,
+            ),
+        ) else {
+            self.unbind();
+            return false;
+        };
+        if let Some((capacity, buffer)) = new_ranges {
+            (self.range_capacity, self.ranges) = (capacity, buffer);
+        }
+        if let Some((capacity, buffer)) = new_indices {
+            (self.index_capacity, self.indices) = (capacity, buffer);
+        }
+        if let Some((capacity, buffer)) = new_calls {
+            (self.phase2_call_capacity, self.phase2_calls) = (capacity, buffer);
         }
         uploads.buffer(
             encoder,
@@ -848,21 +1018,7 @@ impl Flat {
                 .iter()
                 .map(|c| [0, 1, c.first, 0, if page_instances { c.page } else { 0 }]),
         );
-        let phase2_calls = self.phase2_call_data.len() as u64;
-        if phase2_calls > self.phase2_call_capacity {
-            self.phase2_call_capacity = phase2_calls.next_power_of_two();
-            self.phase2_calls = buffer(
-                device,
-                "Flat section draw calls, phase 2",
-                self.phase2_call_capacity * 20,
-                wgpu::BufferUsages::STORAGE
-                    | if self.indirect_execution {
-                        wgpu::BufferUsages::INDIRECT
-                    } else {
-                        wgpu::BufferUsages::empty()
-                    },
-            );
-        }
+        debug_assert_eq!(self.phase2_call_data.len() as u64, phase2_calls);
         if phase2_calls > 0 {
             uploads.buffer(
                 encoder,
@@ -1140,6 +1296,10 @@ impl Flat {
     pub(super) fn block_table(&self, page: u32) -> Option<&wgpu::Buffer> {
         Some(&self.pages.get(page as usize)?.as_ref()?.blocks)
     }
+    /// Monotonic generation counter for `page`'s block table, bumped on every `Flat::place`.
+    pub(super) fn block_table_generation(&self, page: u32) -> Option<u64> {
+        Some(self.pages.get(page as usize)?.as_ref()?.generation)
+    }
     pub(super) fn blocks_per_page(&self) -> u64 {
         self.blocks_per_page
     }
@@ -1272,6 +1432,9 @@ mod tests {
         // Earlier families keep their workaround even with a modern Mesa release.
         for (device, name) in [
             (0x8a52, "Intel Ice Lake"),
+            (0x4e55, "Intel(R) UHD Graphics (JSL)"),
+            (0x4e61, "Intel UHD Graphics"),
+            (0x4e71, "JasperLake [UHD Graphics]"),
             (0x9a49, "Intel Tiger Lake"),
             (0x4c8a, "Intel Rocket Lake"),
             (0x46a8, "Intel Alder Lake"),
@@ -1280,12 +1443,38 @@ mod tests {
             info.name = name.into();
             assert!(is_broken_intel_vulkan(&info), "{name}");
         }
+        // Jasper Lake by name alone too, with no PCI device id reported.
+        info.device = 0;
+        info.name = "Intel(R) UHD Graphics (JSL)".into();
+        assert!(is_broken_intel_vulkan(&info));
         // A Mesa-looking version cannot turn on this workaround for other backends/vendors.
         info.backend = wgpu::Backend::Dx12;
         assert!(!is_broken_intel_vulkan(&info));
         info.backend = wgpu::Backend::Vulkan;
         info.vendor = 0x10de;
         assert!(!is_broken_intel_vulkan(&info));
+    }
+
+    /// #19080: Jasper Lake flickers with indirect first-instance draws, so
+    /// vanilla terrain must take the flat path there at any section count.
+    #[test]
+    fn jasper_lake_draws_vanilla_terrain_flat() {
+        let info = wgpu::AdapterInfo {
+            name: "Intel(R) UHD Graphics (JSL)".into(),
+            vendor: 0x8086,
+            device: 0x4e55,
+            device_type: wgpu::DeviceType::IntegratedGpu,
+            device_pci_bus_id: String::new(),
+            driver: "Intel open-source Mesa driver".into(),
+            driver_info: "Mesa 26.0.8".into(),
+            backend: wgpu::Backend::Vulkan,
+            subgroup_min_size: 0,
+            subgroup_max_size: 0,
+            transient_saves_memory: None,
+            limit_bucket: None,
+        };
+        assert!(is_broken_intel_vulkan(&info));
+        assert!(for_vanilla(&info));
     }
 
     /// Draws as `render` writes them: solid (page, quads at a base vertex)
@@ -1327,6 +1516,7 @@ mod tests {
             solid,
             [draws.len(); MARKS],
             [draws.len(), 0, solid],
+            0..0,
             4,
             |page, _| page,
             &mut calls,
@@ -1376,6 +1566,7 @@ mod tests {
             solid,
             [draws.len(); MARKS],
             [3, 1, solid],
+            0..0,
             4,
             |page, _| page,
             &mut calls,
@@ -1415,6 +1606,7 @@ mod tests {
             solid,
             marks,
             [camera, 0, solid],
+            0..0,
             4,
             |page, _| page,
             &mut calls,
@@ -1425,7 +1617,7 @@ mod tests {
         // the views not asked for start at the end
         assert_eq!(
             plan.marks,
-            [4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8]
+            [4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8]
         );
         let call = |page, first, count| Call { page, first, count };
         assert_eq!(
@@ -1439,6 +1631,52 @@ mod tests {
             ]
         );
         assert_eq!(plan.total, 6 * 19);
+    }
+
+    /// The shadow camera's solid draws a shader pack draws indirectly (`skip`) get no indices
+    /// and no calls: the list packs every other draw's as before, and the shadow's translucent
+    /// calls and the view's begin where its solid ones would have.
+    #[test]
+    fn plan_leaves_out_the_draws_drawn_indirectly() {
+        let (mut draws, mut pages, solid) = sample();
+        let camera = draws.len();
+        draws.extend([[6, 1, 0, 40, 6], [6 * 2, 1, 0, 64, 7], [6, 1, 6, 80, 7]]);
+        draws.extend([[6, 1, 0, 88, 8], [6, 1, 12, 90, 8]]);
+        pages.extend([(0, None), (0, None), (0, Some(0)), (0, None), (0, Some(0))]);
+        let (mut calls, mut ranges, mut segments) = (Vec::new(), Vec::new(), Vec::new());
+        let mut marks = [usize::MAX; MARKS];
+        marks[..4].copy_from_slice(&[camera, camera + 2, camera + 3, camera + 4]);
+        let plan = plan(
+            &draws,
+            &pages,
+            solid,
+            solid,
+            marks,
+            [camera, 0, solid],
+            camera..camera + 2,
+            4,
+            |page, _| page,
+            &mut calls,
+            &mut ranges,
+            &mut segments,
+        );
+        // The two left out held 18 indices.
+        assert_eq!(plan.total, 6 * 16);
+        assert_eq!(&plan.marks[..4], [4, 4, 5, 6]);
+        let call = |page, first, count| Call { page, first, count };
+        assert_eq!(
+            &calls[3..],
+            [
+                call(0, 60, 18),
+                call(0, 78, 6),
+                call(0, 84, 6),
+                call(0, 90, 6)
+            ]
+        );
+        // The camera's four solid ranges and the view's: none at the left-out base vertices.
+        assert_eq!(segments[0], (Source::Quads, 0, 5));
+        assert_eq!(ranges[4], [6, QUADS, 88, 84]);
+        assert!(ranges[..5].iter().all(|r| r[2] != 40 && r[2] != 64));
     }
 
     /// Phase 2's draws (here the third and fourth) get calls of their own,
@@ -1455,6 +1693,7 @@ mod tests {
             solid,
             [draws.len(); MARKS],
             [draws.len(), 0, solid],
+            0..0,
             4,
             |page, _| page,
             &mut calls,
@@ -1485,6 +1724,88 @@ mod tests {
         assert_eq!(segments[1], (Source::Seen, 4, 2));
         assert_eq!(ranges[4], [6, 0, 256, 0]);
         assert_eq!(ranges[5], [24, 1, 1024, 1]);
+    }
+
+    /// The water mirror, drawn before occlusion culling's test, gets phase 2's draws whole: as
+    /// quads after every index `plan` laid out, in calls of their own by page, in a segment of
+    /// their own; draws drawn indirectly stay out.
+    #[test]
+    fn mirror_plan_copies_phase_2_whole_after_the_list() {
+        let (draws, pages, solid) = sample();
+        let (mut calls, mut ranges, mut segments) = (Vec::new(), Vec::new(), Vec::new());
+        let plan = plan(
+            &draws,
+            &pages,
+            2,
+            solid,
+            [draws.len(); MARKS],
+            [draws.len(), 0, solid],
+            0..0,
+            4,
+            |page, _| page,
+            &mut calls,
+            &mut ranges,
+            &mut segments,
+        );
+        let (planned_calls, planned_segments) = (calls.clone(), segments.len());
+        let first = ranges.len();
+        assert_eq!(first % 4, 0);
+        let mut mirror = Vec::new();
+        let total = mirror_plan(
+            &draws,
+            &pages,
+            2..solid,
+            &(0..0),
+            &|_| true,
+            plan.total,
+            4,
+            &mut mirror,
+            &mut ranges,
+            &mut segments,
+        );
+        let call = |page, first, count| Call { page, first, count };
+        assert_eq!(mirror, [call(1, 78, 6), call(0, 84, 24)]);
+        assert_eq!(total, 78 + 30);
+        assert_eq!(ranges[first], [6, QUADS, 256, 78]);
+        assert_eq!(ranges[first + 1], [24, QUADS, 1024, 84]);
+        assert_eq!(ranges.len() % 4, 0);
+        assert_eq!(
+            segments[planned_segments..],
+            [(Source::Quads, first as u64, 2)]
+        );
+        // The camera's own calls are as `plan` left them.
+        assert_eq!(calls, planned_calls);
+
+        let mut skipped = Vec::new();
+        let total = mirror_plan(
+            &draws,
+            &pages,
+            2..solid,
+            &(2..3),
+            &|_| true,
+            plan.total,
+            4,
+            &mut skipped,
+            &mut ranges,
+            &mut segments,
+        );
+        assert_eq!((skipped, total), (vec![call(0, 78, 24)], 78 + 24));
+
+        // A section `keep` turns down (by the draw's first instance, here 3) is left out too.
+        let mut kept = Vec::new();
+        let total = mirror_plan(
+            &draws,
+            &pages,
+            2..solid,
+            &(0..0),
+            &|section| section != 3,
+            plan.total,
+            4,
+            &mut kept,
+            &mut ranges,
+            &mut segments,
+        );
+        assert_eq!((kept, total), (vec![call(1, 78, 6)], 78 + 6));
     }
 
     /// The compute pass writes exactly the indices the per-section draws
@@ -1574,6 +1895,7 @@ mod tests {
                 solid,
                 [draws.len(); MARKS],
                 [draws.len(), 0, solid],
+                0..0,
                 align,
                 |page, _| page,
                 &mut calls,
@@ -1675,5 +1997,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn block_table_generations_are_nonzero_and_unique_across_threads() {
+        let mut all: Vec<u64> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..256)
+                            .map(|_| next_block_table_generation())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+        assert!(all.iter().all(|&g| g > 0));
+        all.sort_unstable();
+        let before = all.len();
+        all.dedup();
+        assert_eq!(all.len(), before);
     }
 }

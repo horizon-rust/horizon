@@ -11,10 +11,22 @@ pub(crate) fn installed_chunk_generator_list()
     installed().map_or(&[], |installed| installed.chunk_generators.as_slice())
 }
 
+/// The level generator replacements registered at startup, `(level, generator)`, for the executable
+/// to hand to the engine.
+pub(crate) fn installed_level_generator_list() -> &'static [(Box<str>, Box<str>)] {
+    installed().map_or(&[], |installed| installed.level_generators.as_slice())
+}
+
 /// The biome sources registered at startup, for the executable to hand to the engine.
 pub(crate) fn installed_biome_source_list() -> &'static [crate::world::biome_source::BiomeSourceInfo]
 {
     installed().map_or(&[], |installed| installed.biome_sources.as_slice())
+}
+
+/// The density function types registered at startup, for the executable to hand to the engine.
+pub(crate) fn installed_density_function_type_list()
+-> &'static [crate::world::density_function::DensityFunctionTypeInfo] {
+    installed().map_or(&[], |installed| installed.density_function_types.as_slice())
 }
 
 impl dyn Registrar + '_ {
@@ -41,6 +53,17 @@ impl dyn Registrar + '_ {
     pub fn register_chunk_generator<T: crate::ChunkGenerator>(&mut self, name: &str, generator: T) {
         self.add_chunk_generator(name, Arc::new(generator));
     }
+    /// Let the chunk generator `generator` (a name given to `register_chunk_generator`: `world` or
+    /// `mymod:world`) own the vanilla level `level` (`minecraft:overworld`), as if its stem named
+    /// that generator: the level keeps the stem's own noise settings and biome source, chunks not
+    /// generated yet come from the mod's generator and saved chunks stay. The mod can't ship
+    /// the stem itself, as its files stay in its own namespace, and `register_dimension` refuses
+    /// vanilla levels. The mod decides when to call it, so an operator's choice is the mod's
+    /// config. A level that is not a vanilla one, an unknown generator and a level two mods replace
+    /// refuse the mods at startup, naming the mod; no mod wins by loading first.
+    pub fn replace_level_generator(&mut self, level: &str, generator: &str) {
+        self.add_level_generator(level, generator);
+    }
     /// Register biome source `name` (`chaos` or `mymod:chaos`) once at
     /// startup: a level whose stem's `biome_source` is `{"type": "mymod:chaos"}`,
     /// or whose [`DimensionSettings`](crate::DimensionSettings) name it in
@@ -54,6 +77,21 @@ impl dyn Registrar + '_ {
     /// mods at startup, naming the mod.
     pub fn register_biome_source<T: crate::BiomeSource>(&mut self, name: &str, source: T) {
         self.add_biome_source(name, Arc::new(source));
+    }
+    /// Register density function type `name` (`plates` or `mymod:plates`) once at startup: any
+    /// density JSON, a data pack's density function, noise router or noise settings, can then
+    /// use `{"type": "mymod:plates", ...}` as a node, and `density_type` decodes that object.
+    /// Every reader of the density graph sees its values: chunk fill, far terrain, structure
+    /// heights, climate and biomes, spawn finding, aquifers and ore veins. Its
+    /// [`DensityFunction`](crate::DensityFunction)s run on the worldgen worker threads. An
+    /// unowned namespace, an empty name, a name with characters an id can't hold and an id
+    /// registered twice refuse the mods at startup, naming the mod.
+    pub fn register_density_function_type<T: crate::DensityFunctionType>(
+        &mut self,
+        name: &str,
+        density_type: T,
+    ) {
+        self.add_density_function_type(name, Arc::new(density_type));
     }
 }
 
@@ -74,6 +112,17 @@ pub trait DimensionsRegistrar {
              the game's own in its dimension's settings"
         );
     }
+    /// Let generator `generator` own the vanilla level `level`; mods reach it through
+    /// `replace_level_generator`.
+    ///
+    /// Not on wasm: it names a chunk generator, which a wasm mod can't register.
+    fn add_level_generator(&mut self, level: &str, generator: &str) {
+        let _ = (level, generator);
+        panic!(
+            "replace_level_generator({level:?}, {generator:?}): a wasm mod cannot register a chunk \
+             generator, so it has none to put on a vanilla level"
+        );
+    }
     /// Register biome source `name` with `source`; mods reach it through
     /// `register_biome_source`.
     ///
@@ -84,6 +133,22 @@ pub trait DimensionsRegistrar {
         panic!(
             "biome source {name:?}: a wasm mod cannot register a biome source, only name one a \
              native mod registered in its dimension's settings"
+        );
+    }
+    /// Register density function type `name` with `density_type`; mods reach it through
+    /// `register_density_function_type`.
+    ///
+    /// Not on wasm: DensityFunctionType is not bound by the generated worker interface. A wasm
+    /// mod's data pack can name a type a native mod registered.
+    fn add_density_function_type(
+        &mut self,
+        name: &str,
+        density_type: Arc<dyn crate::DensityFunctionType>,
+    ) {
+        let _ = density_type;
+        panic!(
+            "density function type {name:?}: a wasm mod cannot register a density function \
+             type, only name one a native mod registered in its density JSON"
         );
     }
 }
