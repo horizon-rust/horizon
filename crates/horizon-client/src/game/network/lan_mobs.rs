@@ -165,11 +165,15 @@ pub(super) fn acts_on_player(e: &MobEvent) -> bool {
                 target: Who::Player,
                 ..
             }
+            | MobEvent::KnockbackIfHit {
+                target: Who::Player,
+                ..
+            }
             | MobEvent::StabDismount {
                 target: Who::Player,
             }
             | MobEvent::Ignite(Who::Player, _)
-            | MobEvent::ZombieIgnite(Who::Player, _)
+            | MobEvent::IgniteIfHit(Who::Player, _)
             | MobEvent::IronGolemHit {
                 target: Who::Player,
                 ..
@@ -424,6 +428,8 @@ impl Game<'_> {
             e,
             MobEvent::AttackPlayer(..)
                 | MobEvent::AttackPlayerWithEffect { .. }
+                // A roar, a ram, a laser: the mob that raised it caused it.
+                | MobEvent::DamagePlayer { .. }
                 | MobEvent::Sting {
                     target: Who::Player,
                     ..
@@ -505,8 +511,7 @@ impl Game<'_> {
         let conn = host
             .hub
             .guests
-            .iter()
-            .find(|g| g.entity_id as u32 == id)
+            .find_entity(id as i32, |_| true)
             .map(|g| g.conn);
         if let Some(conn) = conn {
             self.guest_hit_by(conn, |g| {
@@ -672,6 +677,7 @@ mod tests {
             bounds: Aabb::new(Vec3::new(x, 64.0, 0.0), Vec3::new(x, 65.8, 0.0)),
             eye: [x, 65.62, 0.0],
             alive: true,
+            health: 20.0,
             invulnerable: false,
             creative,
             sneaking: false,
@@ -912,4 +918,4 @@ thread_local! {
 
 #[cfg(test)]
 #[path = "tests/lan_mobs_views.rs"]
-mod view_tests;
+pub(crate) mod view_tests;
