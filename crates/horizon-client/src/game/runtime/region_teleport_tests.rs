@@ -349,7 +349,7 @@ fn find(game: &mut Game<'_>, name: &str) -> Option<Held> {
     {
         return Some(Held {
             position: g.position,
-            dimension: g.dimension.clone(),
+            dimension: g.dimension,
             region: None,
             moves: takes_moves(g),
         });
@@ -370,7 +370,7 @@ fn find(game: &mut Game<'_>, name: &str) -> Option<Held> {
             };
             return Some(Held {
                 position: g.position,
-                dimension: g.dimension.clone(),
+                dimension: g.dimension,
                 region: Some(slot.uid),
                 moves: takes_moves(g),
             });
@@ -3351,7 +3351,7 @@ fn at_alphas_game<R>(
                 .guests
                 .iter()
                 .find(|g| g.name == "Alpha" && g.placed)
-                .map(|g| (g.vehicle, g.dimension.clone()))
+                .map(|g| (g.vehicle, g.dimension))
         })
     };
     if let Some((vehicle, dim)) = alpha(game) {

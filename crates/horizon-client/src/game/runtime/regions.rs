@@ -2733,7 +2733,7 @@ impl Game<'_> {
                     uuid: g.uuid,
                     address: g.address,
                     latency: Arc::clone(&g.latency),
-                    dimension: g.dimension.clone(),
+                    dimension: g.dimension,
                     position: g.position,
                 })
                 .collect(),
