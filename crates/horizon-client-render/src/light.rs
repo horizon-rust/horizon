@@ -3816,7 +3816,13 @@ pub(crate) mod tests {
         };
 
         for round in 0..24usize {
-            let sky_light = round.is_multiple_of(2);
+            // The flat-water fixture is round % 6 == 1 (always odd), so alternate its sky
+            // mode across cycles or its downward sky seed is never exercised.
+            let sky_light = if round % 6 == 1 {
+                (round / 6).is_multiple_of(2)
+            } else {
+                round.is_multiple_of(2)
+            };
             let mut chunks = Vec::with_capacity(9);
             for cz in -1..=1 {
                 for cx in -1..=1 {
@@ -4192,6 +4198,25 @@ pub(crate) mod tests {
             0,
             "matching-light section with non-minimal uniform blocks must still compact"
         );
+
+        // The uniform-light guard itself, not just `share_uniform` restoring the interned
+        // pointer afterwards: a shared section with matching uniform light but varying
+        // (non-internable) blocks keeps its pointer, so dropping the guard would clone it.
+        let mut varying = Chunk::empty(0, 0);
+        for x in 0..16 {
+            varying.set(x, MIN_Y + 12 * 16, 0, if x % 2 == 0 { STONE } else { AIR });
+        }
+        assert!(matches!(varying.sections[12].light, Light::Uniform(0xF0)));
+        let held_varying = Arc::clone(&varying.sections[12]);
+        let varying_ptr = Arc::as_ptr(&held_varying);
+        let empty_layers: Vec<(Option<Vec<u8>>, Option<Vec<u8>>)> = vec![(None, None); SECTIONS];
+        light_from_layers(&mut varying, &empty_layers, [15; 256], true);
+        assert_eq!(
+            Arc::as_ptr(&varying.sections[12]),
+            varying_ptr,
+            "matching uniform light on a non-internable section must not be COW-cloned"
+        );
+        drop(held_varying);
 
         // No-sky dimension with already-dark Uniform(0) sections performs zero COW clones.
         let mut dark = Chunk::empty(0, 0);
