@@ -568,7 +568,10 @@ fn mismatched_read_context_does_not_latch_world_health() {
     assert!(backend.storage_failure().is_none());
     let expected = chunk(TARGET, 5);
     write_chunk(&backend, &expected).unwrap();
-    assert_eq!(read(&backend, TARGET), Export::Native(bytes(&export(&expected))));
+    assert_eq!(
+        read(&backend, TARGET),
+        Export::Native(bytes(&export(&expected)))
+    );
 }
 
 #[test]
