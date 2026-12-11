@@ -1060,6 +1060,78 @@ mod tests {
         }
     }
 
+    /// The entrypoints that read the machine's zone (`format_date`, `format_ban_date`,
+    /// `one_month_later`) really do: each case runs this test alone in a fresh process with `TZ`
+    /// set, against the strings Java 25 printed in that zone. The explicit-offset test above cannot
+    /// catch a broken `Local`/`is_utc` wiring, so this one pins it (Berlin's month crosses the end
+    /// of summer time; London at offset 0 is `GMT`, where UTC itself is `UTC`).
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "daily"]
+    fn the_machine_zone_entrypoints_use_the_process_zone() {
+        use crate::user_cache::one_month_later;
+        const CHILD: &str = "HORIZON_TEST_MACHINE_ZONE_CHILD";
+        /// (the `TZ` the child runs under, `format_date` and `format_ban_date` at 2026-11-18
+        /// 15:00:00 UTC, the October instant a month is counted from, that month later in the zone)
+        const CASES: [(&str, &str, &str, &str, &str); 3] = [
+            (
+                "Europe/Berlin",
+                "2026-11-18 16:00:00 +0100",
+                "2026-11-18 at 16:00:00 GMT+01:00",
+                "2026-10-01 12:00:00 +0200",
+                "2026-11-01 12:00:00 +0100",
+            ),
+            (
+                "Europe/London",
+                "2026-11-18 15:00:00 +0000",
+                "2026-11-18 at 15:00:00 GMT",
+                "2026-10-01 12:00:00 +0100",
+                "2026-11-01 12:00:00 +0000",
+            ),
+            (
+                "UTC",
+                "2026-11-18 15:00:00 +0000",
+                "2026-11-18 at 15:00:00 UTC",
+                "2026-10-01 12:00:00 +0000",
+                "2026-11-01 12:00:00 +0000",
+            ),
+        ];
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            for (zone, ..) in CASES {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--include-ignored",
+                        "--exact",
+                        &format!("{module}::the_machine_zone_entrypoints_use_the_process_zone"),
+                        "--nocapture",
+                    ])
+                    .env(CHILD, "1")
+                    .env("TZ", zone)
+                    .output()
+                    .unwrap();
+                assert!(
+                    String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+                    "machine-zone child for {zone} did not run: {}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+                assert!(
+                    output.status.success(),
+                    "{zone}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        let tz = std::env::var("TZ").unwrap();
+        let case = CASES.iter().find(|case| case.0 == tz).unwrap();
+        let at = 1_795_014_000_000;
+        assert_eq!(format_date(at), case.1, "{tz}");
+        assert_eq!(format_ban_date(at), case.2, "{tz}");
+        let month_from = parse_date(case.3).unwrap();
+        assert_eq!(format_date(one_month_later(month_from)), case.4, "{tz}");
+    }
+
     /// `SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.ROOT).parse`, as `BanListEntry` and
     /// `CachedUserNameToIdResolver` read their dates. Every value is what vanilla's own format gave for
     /// "2026-10-12 08:00:00 <zone>" (a Java run on OpenJDK 25), None where it threw `ParseException`.
