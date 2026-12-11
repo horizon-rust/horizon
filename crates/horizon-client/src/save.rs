@@ -4660,25 +4660,54 @@ pub fn write_dat_durable(path: &Path, tag: Tag) -> Result<()> {
     write_dat_as(path, tag, true)
 }
 
-/// `bytes` written to `path` through a fresh sibling and a rename, synced to the disk as
+/// `bytes` written to `path` through `<name>_new` and a rename, synced to the disk as
 /// [`write_dat_durable`] syncs: never a half-written file in place.
+///
+/// Whatever is already at `<name>_new` (a file left by a crash, or a symbolic link) is
+/// unlinked, never opened or followed, and the new file is created there exclusively, so a
+/// link cannot send the write to another file. A folder at `<name>_new` fails the write and
+/// leaves `path` as it was. When writing or renaming fails, the file created at `<name>_new`
+/// is removed again.
 pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(write_durable_io(path, bytes)?)
 }
 
 /// [`write_durable`], keeping the operating system's error (its kind and code).
 pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-    temporary.write_all(bytes)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
+    let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
+    let temporary = path.with_file_name(format!("{file}_new"));
+    // `remove_file` unlinks a symbolic link itself and refuses a folder.
+    match fs::remove_file(&temporary) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    write_new_synced(&temporary, bytes)?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     sync_folder(path)
+}
+
+/// `bytes` in a new file at `path`, synced: nothing may be there yet (a symbolic link is not
+/// followed). The file is removed again when writing or syncing it fails.
+fn write_new_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
