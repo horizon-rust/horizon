@@ -177,3 +177,4 @@ horizon_client::game::prediction::close  #21543
 horizon_client::game::prediction::entity_near  #21543
 horizon_client::game::prediction::excused  #21543
 horizon_client::game::prediction::player_near  #21543
+horizon_client::game::native_feature_types::FLAGS_WARNED  #21607
