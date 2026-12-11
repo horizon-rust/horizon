@@ -498,9 +498,35 @@ fn frame_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The size of the water mirror for a world of `size`: half of it.
+/// The size of the water mirror for a world of `size`: half of it, its longer side at most
+/// `MIRROR_MAX` (a supersampled world's mirror would cost as much as the world itself, and the
+/// waves blur it anyway).
 pub fn reflection_size(size: [u32; 2]) -> [u32; 2] {
-    size.map(|s| s.div_ceil(2).max(1))
+    let half = size.map(|s| s.div_ceil(2).max(1));
+    let long = half[0].max(half[1]);
+    if long <= MIRROR_MAX {
+        return half;
+    }
+    half.map(|s| ((u64::from(s) * u64::from(MIRROR_MAX)).div_ceil(u64::from(long)) as u32).max(1))
+}
+
+/// The longest side of the water mirror, in pixels: half of a 4K world at 100%.
+const MIRROR_MAX: u32 = 1920;
+
+#[cfg(test)]
+mod reflection_size_tests {
+    use super::reflection_size;
+
+    #[test]
+    fn the_mirror_is_half_the_world_up_to_1920_on_its_long_side() {
+        assert_eq!(reflection_size([3840, 2160]), [1920, 1080]);
+        assert_eq!(reflection_size([1921, 1081]), [961, 541]);
+        // a world at 200% of a 4K window: the mirror stays at half of 4K
+        assert_eq!(reflection_size([7680, 4320]), [1920, 1080]);
+        // a tall window caps its height
+        assert_eq!(reflection_size([2000, 8000]), [480, 1920]);
+        assert_eq!(reflection_size([0, 0]), [1, 1]);
+    }
 }
 
 /// Seconds between frames past which the last one is forgotten (`NativeFrame::write`).
@@ -1840,13 +1866,9 @@ pub fn frame_inputs(
         darkness: frame.darkness.1.clamp(0.0, 1.0),
         brightness: pack.brightness,
         eye_in: pack.eye_in as u32,
-        dimension: if frame.end_sky {
-            1
-        } else if frame.nether_lighting {
-            -1
-        } else {
-            0
-        },
+        // Where the camera is, not which sky or lighting draws: a mod's dimension is 2, and the
+        // End is 1 with Horizon's sky off.
+        dimension: pack.dimension,
         frame_index: index,
         hide_gui: u32::from(pack.hide_gui),
         precipitation: pack.biome_precipitation.clamp(0, 2) as u32,
@@ -2137,6 +2159,28 @@ mod tests {
         let inverse = m(&inputs.projection_inverse) * m(&inputs.projection);
         assert!(inverse.abs_diff_eq(Mat4::IDENTITY, 1e-4), "{inverse}");
         assert_eq!(inputs.resolution, [321.0, 181.0]);
+    }
+
+    /// The dimension comes from where the camera is, not from which sky or lighting Horizon
+    /// draws: a mod's dimension is 2 under either, and the End is 1 with Horizon's sky off.
+    #[test]
+    fn the_dimension_is_where_the_camera_is_not_which_sky_draws() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        for (dimension, end_sky, nether_lighting) in [
+            (2, true, false),
+            (2, false, true),
+            (1, false, false),
+            (0, false, false),
+            (-1, false, true),
+            // The Nether with Horizon's lighting off is still the Nether.
+            (-1, false, false),
+        ] {
+            (frame.pack.dimension, frame.end_sky, frame.nether_lighting) =
+                (dimension, end_sky, nether_lighting);
+            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
+            assert_eq!(inputs.dimension, dimension);
+        }
     }
 
     #[test]

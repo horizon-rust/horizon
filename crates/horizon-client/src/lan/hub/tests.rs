@@ -14,6 +14,7 @@ mod glide_motion_tests;
 mod gravity_floating_tests;
 mod ground_claim_tests;
 mod impulse_grace_tests;
+mod lag_credit_tests;
 mod latency_tick_tests;
 mod leave_line_tests;
 mod live_player_limit_tests;
@@ -27,10 +28,13 @@ mod pending_move_scope_tests;
 mod pending_move_tests;
 mod player_override_respawn_tests;
 mod pong_tests;
+mod provenance_tests;
+mod shadow_score_tests;
 mod skin_outer_layer_tests;
 mod sound_tests;
 mod terrain_send_bench;
 mod terrain_view_tests;
+mod timer_stall_tests;
 use super::*;
 use crate::fast_hash::FxHashSet;
 use crate::lan::{Body, Holding, Joined, PlayerSender, flush_all};
@@ -89,6 +93,28 @@ fn direct_block_broadcasts_share_body_and_charge_each_sender() {
     hub.send_to_holders(&[(0, None)], &body);
     let singleton = hub.guests[0].sender.held_bodies();
     assert!(matches!(&singleton[..], [Body::Owned(bytes)] if bytes == &body));
+    drop(holding);
+}
+
+/// A broadcast to several guests shares one encoded body, while each sender is charged.
+#[test]
+fn broadcasts_share_body_and_charge_each_sender() {
+    let (mut hub, _first) = hub_with_a_guest();
+    let _second = add_broadcast_test_guest(&mut hub, 2);
+    let packet = C::GameEvent(play::GameEvent {
+        event: game_event::IMMEDIATE_RESPAWN,
+        param: 1.0,
+    });
+    let holding = Holding::start();
+    hub.broadcast(&packet);
+    let first = hub.guests[0].sender.held_bodies();
+    let second = hub.guests[1].sender.held_bodies();
+    assert!(matches!((&first[..], &second[..]),
+        ([Body::Shared(a)], [Body::Shared(b)]) if Arc::ptr_eq(a, b)));
+    let first_charge = hub.guests[0].sender.pending.load(Ordering::Relaxed);
+    let second_charge = hub.guests[1].sender.pending.load(Ordering::Relaxed);
+    assert_eq!(first_charge, second_charge);
+    assert!(first_charge > 0);
     drop(holding);
 }
 
