@@ -40,7 +40,11 @@ pub(super) fn resolve(m: &mut Mob, source: &Damage) {
         m.ai.hurt_by(who, m.age as i32);
     }
     if who == Who::Player {
+        // `LivingEntity.setLastHurtByPlayer(player, 100)`. The game layer
+        // replaces this single-player UUID with the acting player's own when
+        // it records the exact credit (`remember_mob_player_credit`).
         m.ai.last_hurt_by_player = 100;
+        m.ai.last_hurt_by_player_ref = Some(crate::entity_nbt::player_uuid());
     }
 }
 /// The species' hooks that run before `LivingEntity.hurtServer`'s guards:

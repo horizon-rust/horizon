@@ -6,17 +6,24 @@ use horizon_client::mobs::{Mob, Who};
 use horizon_core::nbt::{JavaString, Tag};
 
 impl Game<'_> {
-    /// `LivingEntity.addAdditionalSaveData`'s `last_hurt_by_mob` and
-    /// `ticks_since_last_hurt_by_mob`, a PARTIAL projection at save time: both
-    /// from `ai.last_hurt_by` while the attacker is a living mob in the level
-    /// with a registered UUID and at most 100 ticks have passed (`baseTick`
-    /// drops the record after that, or once the attacker is dead). Otherwise
-    /// both keys go, a copy read from loaded data included. A player attacker
-    /// is not written. A reference read back that names nothing in the level
-    /// yet (`ai.last_hurt_by_ref`) is written as it is. This is not
+    /// `LivingEntity.addAdditionalSaveData`'s hurt records, a PARTIAL
+    /// projection at save time. `last_hurt_by_mob` and
+    /// `ticks_since_last_hurt_by_mob` come from `ai.last_hurt_by` while the
+    /// attacker is a living mob in the level with a registered UUID, or the
+    /// player, and at most 100 ticks have passed (`baseTick` drops the record
+    /// after that, or once the attacker is dead); otherwise both keys go, a
+    /// copy read from loaded data included. A reference read back that names
+    /// nothing in the level yet (`ai.last_hurt_by_ref`) is written as it is.
+    /// `last_hurt_by_player` and `last_hurt_by_player_memory_time` follow the
+    /// player reference as `mob_to_nbt` wrote it, with the exact acting
+    /// player's UUID from the credit map when one stands. This is not
     /// `baseTick`'s cleanup itself, the AI's record, or `#no_anger`.
     pub(in crate::game) fn put_last_hurt_by_mob(&self, m: &Mob, tag: &mut Tag) {
         let Tag::Compound(c) = tag else { return };
+        let credit_uuid = self
+            .last_hurt_by_player
+            .get(&m.id)
+            .map(|credit| horizon_client::lan::playerdata::uuid_ints(credit.0));
         // A reference read back and not resolved yet (its attacker is not in
         // the level) is kept as it is, for ever: `baseTick` cannot resolve it,
         // so it does not end it.
@@ -26,25 +33,45 @@ impl Game<'_> {
                 "ticks_since_last_hurt_by_mob".into(),
                 Tag::Int((m.age as i32).wrapping_sub(m.ai.last_hurt_by_time)),
             );
-            return;
-        }
-        let since = (m.age as i32).wrapping_sub(m.ai.last_hurt_by_time);
-        let reference = match m.ai.last_hurt_by {
-            Some(Who::Mob(attacker))
-                if since <= 100 && self.mobs.iter().any(|a| a.id == attacker && a.alive()) =>
-            {
-                self.persist.uuid_of(attacker)
+        } else {
+            let since = (m.age as i32).wrapping_sub(m.ai.last_hurt_by_time);
+            let reference = match m.ai.last_hurt_by {
+                Some(Who::Mob(attacker))
+                    if since <= 100
+                        && self.mobs.iter().any(|a| a.id == attacker && a.alive()) =>
+                {
+                    self.persist.uuid_of(attacker)
+                }
+                // A player's hit sets both records in vanilla
+                // (`resolveMobResponsibleForDamage` names any living source):
+                // the mob reference is that player's UUID.
+                Some(Who::Player) if since <= 100 => credit_uuid.or_else(|| {
+                    horizon_client::entity_nbt::who_uuid(Who::Player, &mut |_| None)
+                }),
+                _ => None,
+            };
+            match reference {
+                Some(uuid) => {
+                    c.insert("last_hurt_by_mob".into(), Tag::IntArray(uuid.to_vec()));
+                    c.insert("ticks_since_last_hurt_by_mob".into(), Tag::Int(since));
+                }
+                None => {
+                    c.remove(&JavaString::from("last_hurt_by_mob"));
+                    c.remove(&JavaString::from("ticks_since_last_hurt_by_mob"));
+                }
             }
-            _ => None,
-        };
-        match reference {
+        }
+        match credit_uuid.or(m.ai.last_hurt_by_player_ref) {
             Some(uuid) => {
-                c.insert("last_hurt_by_mob".into(), Tag::IntArray(uuid.to_vec()));
-                c.insert("ticks_since_last_hurt_by_mob".into(), Tag::Int(since));
+                c.insert("last_hurt_by_player".into(), Tag::IntArray(uuid.to_vec()));
+                c.insert(
+                    "last_hurt_by_player_memory_time".into(),
+                    Tag::Int(m.ai.last_hurt_by_player),
+                );
             }
             None => {
-                c.remove(&JavaString::from("last_hurt_by_mob"));
-                c.remove(&JavaString::from("ticks_since_last_hurt_by_mob"));
+                c.remove(&JavaString::from("last_hurt_by_player"));
+                c.remove(&JavaString::from("last_hurt_by_player_memory_time"));
             }
         }
     }
@@ -65,6 +92,25 @@ impl Game<'_> {
             let ai = &mut self.mobs[i].ai;
             ai.last_hurt_by = Some(who);
             ai.last_hurt_by_ref = None;
+        }
+        // A `lastHurtByPlayer` read back from a save: while its memory time
+        // stands, the credit map names that player again, as a hit in this
+        // session left it (`remember_mob_player_credit`). An entry already
+        // standing (the exact acting player) wins.
+        let restored: Vec<(u32, [i32; 4])> = self
+            .mobs
+            .iter()
+            .filter(|m| m.alive() && m.ai.last_hurt_by_player > 0)
+            .filter_map(|m| Some((m.id, m.ai.last_hurt_by_player_ref?)))
+            .filter(|(id, _)| !self.last_hurt_by_player.contains_key(id))
+            .collect();
+        for (id, uuid) in restored {
+            self.last_hurt_by_player.insert(
+                id,
+                crate::game::combat::PlayerCredit(
+                    horizon_client::lan::playerdata::ints_uuid(uuid),
+                ),
+            );
         }
     }
 }

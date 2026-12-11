@@ -2071,6 +2071,7 @@ impl Game<'_> {
             return;
         };
         m.ai.last_hurt_by_player = if owner.is_some() { 100 } else { 0 };
+        m.ai.last_hurt_by_player_ref = owner;
         match owner {
             Some(uuid) => self.last_hurt_by_player.insert(
                 victim,
@@ -2082,6 +2083,9 @@ impl Game<'_> {
     /// Remember the acting player for a mob's `lastHurtByPlayer`.
     pub(super) fn remember_mob_player_credit(&mut self, victim: u32) {
         if let Some(uuid) = self.player_uuid_of(self.lan_acting) {
+            if let Some(m) = self.mobs.iter_mut().find(|m| m.id == victim) {
+                m.ai.last_hurt_by_player_ref = Some(uuid);
+            }
             self.last_hurt_by_player.insert(
                 victim,
                 super::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(uuid)),
