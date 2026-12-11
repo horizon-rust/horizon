@@ -880,7 +880,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn pack_push_honors_session_prompt_and_preserves_required_flag() {
+    fn pack_push_honors_session_prompt_and_replaces_open_prompt_from_latest_push() {
         use crate::game::native_entity_refs::tests::with_game;
         use horizon_core::nbt::Tag;
         use horizon_protocol::packets::configuration::ResourcePackPush;
