@@ -156,10 +156,33 @@ impl Game<'_> {
         } else {
             0.0
         };
+        let origin = match target {
+            LootTarget::Block(_) => [pos.0 as f64 + 0.5, pos.1 as f64 + 0.5, pos.2 as f64 + 0.5],
+            LootTarget::Cart(id) => {
+                let p = self.carts.iter().find(|c| c.id == id).unwrap().position;
+                [p.x, p.y, p.z]
+            }
+            LootTarget::Boat(id) => {
+                let p = self.boats.iter().find(|b| b.id == id).unwrap().position;
+                [p.x, p.y, p.z]
+            }
+        };
+        // Vanilla's CHEST set: ORIGIN always (the block's centre, the
+        // vehicle's position), and what its `location_check`s read there.
+        let block_entity = match target {
+            LootTarget::Block(key) => self.world.block_entities.get(&key).map(|entity| {
+                let state = self.world.block(key.0, key.1, key.2);
+                let name = self.res.facts().get(state).name.to_string();
+                crate::save::full_block_entity_data(key, entity, &name, None, None, None)
+            }),
+            _ => None,
+        };
+        let place = self.loot_place_at(origin, block_entity);
         let context = horizon_world::loot::ContainerLootContext {
             biome: Some(&biome),
             luck,
             entity: entity.as_ref(),
+            place: Some(&place),
         };
         let Some(mut slots) = (match target {
             LootTarget::Block(key) => self
@@ -180,17 +203,6 @@ impl Game<'_> {
         }) else {
             return;
         };
-        let origin = match target {
-            LootTarget::Block(_) => [pos.0 as f64 + 0.5, pos.1 as f64 + 0.5, pos.2 as f64 + 0.5],
-            LootTarget::Cart(id) => {
-                let p = self.carts.iter().find(|c| c.id == id).unwrap().position;
-                [p.x, p.y, p.z]
-            }
-            LootTarget::Boat(id) => {
-                let p = self.boats.iter().find(|b| b.id == id).unwrap().position;
-                [p.x, p.y, p.z]
-            }
-        };
         let mut random = self.world.random.clone();
         let mut sequences = std::mem::take(&mut self.rand_sequences);
         fill_with_random(
@@ -205,6 +217,10 @@ impl Game<'_> {
         );
         self.world.random = random;
         self.rand_sequences = sequences;
+        if let Some(mint) = super::provenance_mint::MintHost::new(self.lan.as_ref(), self.dim) {
+            let actor = self.provenance_player_actor(player.map(|player| player.uuid()));
+            mint.loot_slots(world_items!(self), &mut slots, actor, [pos.0, pos.1, pos.2]);
+        }
         match target {
             LootTarget::Block(key) => {
                 if let Some(e) = self.world.block_entities.get_mut(&key) {
@@ -372,6 +388,13 @@ impl super::GameLevel<'_> {
             let loot = loot.clone();
             let mut random = self.world.random.clone();
             let mut sequences = std::mem::take(self.rand_sequences);
+            // The null-player access still rolls with vanilla's ORIGIN (the
+            // vehicle's position); only the entity and luck are absent.
+            let place = horizon_world::loot::LootPlace {
+                origin: Some([p.x, p.y, p.z]),
+                biome: biome.clone(),
+                ..Default::default()
+            };
             fill_with_random(
                 &pending,
                 &mut slots,
@@ -381,6 +404,7 @@ impl super::GameLevel<'_> {
                 self.seed,
                 horizon_world::loot::ContainerLootContext {
                     biome: biome.as_deref(),
+                    place: Some(&place),
                     ..Default::default()
                 },
                 |items| {
@@ -395,6 +419,7 @@ impl super::GameLevel<'_> {
             );
             self.world.random = random;
             *self.rand_sequences = sequences;
+            self.provenance_loot_slots(&mut slots, [pos.0, pos.1, pos.2]);
             self.carts.update(i, |cart| cart.items = slots);
             if let Some(BlockEntity::Chest(open)) = self.world.block_entities.get_mut(&key) {
                 open.clone_from(&self.carts[i].items);
@@ -426,6 +451,17 @@ impl super::GameLevel<'_> {
         let loot = loot.clone();
         let mut random = self.world.random.clone();
         let mut sequences = std::mem::take(self.rand_sequences);
+        // The null-player access still rolls with vanilla's ORIGIN (the
+        // block's centre); only the entity and luck are absent.
+        let place = horizon_world::loot::LootPlace {
+            origin: Some([
+                key.0 as f64 + 0.5,
+                key.1 as f64 + 0.5,
+                key.2 as f64 + 0.5,
+            ]),
+            biome: biome.clone(),
+            ..Default::default()
+        };
         fill_with_random(
             &pending,
             &mut slots,
@@ -435,6 +471,7 @@ impl super::GameLevel<'_> {
             self.seed,
             horizon_world::loot::ContainerLootContext {
                 biome: biome.as_deref(),
+                place: Some(&place),
                 ..Default::default()
             },
             |items| {
@@ -449,6 +486,7 @@ impl super::GameLevel<'_> {
         );
         self.world.random = random;
         *self.rand_sequences = sequences;
+        self.provenance_loot_slots(&mut slots, [key.0, key.1, key.2]);
         if let Some(entity) = self.world.block_entities.get_mut(&key) {
             entity.slots_mut().clone_from_slice(&slots);
         }

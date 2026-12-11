@@ -172,9 +172,123 @@ packet!(
     /// ClientboundShowDialogPacket.
     ShowDialog { dialog: DialogHolder => DialogHolder }
 );
+/// `ChatTypeDecoration` (`translation_key`, `parameters`, `style`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatTypeDecoration {
+    pub translation_key: String,
+    pub parameters: Vec<i32>,
+    pub style: Tag,
+}
+impl Codec<ChatTypeDecoration> for ChatTypeDecoration {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            translation_key: Str::read(r)?,
+            parameters: List::<VarInt>::read(r)?,
+            style: Nbt::read(r)?,
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        Str::write(&v.translation_key, w);
+        List::<VarInt>::write(&v.parameters, w);
+        Nbt::write(&v.style, w);
+    }
+}
+impl ChatTypeDecoration {
+    fn to_tag(&self) -> Tag {
+        use horizon_core::nbt::JavaString;
+        let params: Vec<Tag> = self
+            .parameters
+            .iter()
+            .filter_map(|p| match p {
+                0 => Some(Tag::String(JavaString::from("sender"))),
+                1 => Some(Tag::String(JavaString::from("target"))),
+                2 => Some(Tag::String(JavaString::from("content"))),
+                _ => None,
+            })
+            .collect();
+        Tag::Compound(
+            [
+                (
+                    JavaString::from("translation_key"),
+                    Tag::String(JavaString::from(self.translation_key.as_str())),
+                ),
+                (JavaString::from("parameters"), Tag::List(params)),
+                (JavaString::from("style"), self.style.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+/// Inline `ChatType` (`chat` and `narration` decorations).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineChatType {
+    pub chat: ChatTypeDecoration,
+    pub narration: ChatTypeDecoration,
+}
+impl Codec<InlineChatType> for InlineChatType {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            chat: ChatTypeDecoration::read(r)?,
+            narration: ChatTypeDecoration::read(r)?,
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        ChatTypeDecoration::write(&v.chat, w);
+        ChatTypeDecoration::write(&v.narration, w);
+    }
+}
+impl InlineChatType {
+    pub fn to_tag(&self) -> Tag {
+        use horizon_core::nbt::JavaString;
+        Tag::Compound(
+            [
+                (JavaString::from("chat"), self.chat.to_tag()),
+                (JavaString::from("narration"), self.narration.to_tag()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+/// `Holder<ChatType>` as `ChatType.STREAM_CODEC` sends it: a `minecraft:chat_type`
+/// registry entry, or an inline `ChatType` (`0` followed by `chat` and `narration`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatTypeHolder {
+    Registry(i32),
+    Direct(InlineChatType),
+}
+impl ChatTypeHolder {
+    pub fn registry_id(&self) -> i32 {
+        match self {
+            Self::Registry(id) => *id,
+            Self::Direct(_) => 0,
+        }
+    }
+}
+impl Codec<ChatTypeHolder> for ChatTypeHolder {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(match r.varint()? {
+            0 => Self::Direct(InlineChatType::read(r)?),
+            id => Self::Registry(id.wrapping_sub(1)),
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        match v {
+            Self::Registry(id) => w.varint(id + 1),
+            Self::Direct(inline) => {
+                w.varint(0);
+                InlineChatType::write(inline, w);
+            }
+        }
+    }
+}
+
 packet!(
     /// ChatType.Bound.
-    ChatTypeBound { chat_type: i32 => HolderId, name: Tag => Nbt, target: Option<Tag> => Opt<Nbt> }
+    ChatTypeBound { chat_type: ChatTypeHolder => ChatTypeHolder, name: Tag => Nbt, target: Option<Tag> => Opt<Nbt> }
 );
 packet!(DisguisedChat { message: Tag => Nbt, chat_type: ChatTypeBound => ChatTypeBound });
 packet!(EntityEvent { id: i32 => Int, event: i8 => Byte });
@@ -921,9 +1035,11 @@ pub struct StatList;
 impl Codec<Vec<(i32, i32, i32)>> for StatList {
     fn read(r: &mut Reader) -> Result<Vec<(i32, i32, i32)>> {
         let n = r.count(r.remaining())?;
-        (0..n)
-            .map(|_| Ok((r.varint()?, r.varint()?, r.varint()?)))
-            .collect()
+        let mut stats = Vec::with_capacity(r.initial_capacity(n));
+        for _ in 0..n {
+            stats.push((r.varint()?, r.varint()?, r.varint()?));
+        }
+        Ok(stats)
     }
     fn write(v: &Vec<(i32, i32, i32)>, w: &mut Writer) {
         w.varint(v.len() as i32);
@@ -1158,11 +1274,13 @@ packet!(
     /// ServerboundClientCommandPacket.Action: 0 respawn, 1 request stats, 2 request game rules.
     ClientCommand { action: i32 => VarInt }
 );
+/// The most changed slots a container click may carry, as vanilla decodes it.
+pub const MAX_CHANGED_SLOTS: usize = 128;
 /// Changed slots: (slot, hashed stack) pairs.
 pub struct ChangedSlots;
 impl Codec<Vec<(i16, Option<Hashed>)>> for ChangedSlots {
     fn read(r: &mut Reader) -> Result<Vec<(i16, Option<Hashed>)>> {
-        let n = r.count(128)?;
+        let n = r.count(MAX_CHANGED_SLOTS)?;
         (0..n)
             .map(|_| Ok((r.i16()?, HashedSlot::read(r)?)))
             .collect()
@@ -1305,8 +1423,12 @@ impl SetStructureBlock {
     const FLAG_STRICT: i8 = 8;
 }
 impl Codec<SetStructureBlock> for SetStructureBlock {
-    /// `ServerboundSetStructureBlockPacket(FriendlyByteBuf)`: the offsets,
-    /// sizes and integrity are clamped as they are read.
+    /// `ServerboundSetStructureBlockPacket(FriendlyByteBuf)`: the offsets are
+    /// read raw and only the sizes are clamped from below (negative sizes are
+    /// nonsense and the vanilla `Mth.clamp(size, 0, 48)` lower bound), so the
+    /// upper bound is left for the `structure_block_size_limit` hook to enforce
+    /// — Horizon intentionally reads sizes beyond 48 to let that hook widen the
+    /// vanilla limit. `integrity` is clamped as it is read.
     fn read(r: &mut Reader) -> Result<Self> {
         let pos = Pos::read(r)?;
         let update_type = r.varint()?;
@@ -1314,11 +1436,11 @@ impl Codec<SetStructureBlock> for SetStructureBlock {
         let name = r.string(32767)?;
         let mut offset = [0; 3];
         for v in &mut offset {
-            *v = i32::from(r.i8()?).clamp(-48, 48);
+            *v = i32::from(r.i8()?);
         }
         let mut size = [0; 3];
         for v in &mut size {
-            *v = i32::from(r.i8()?).clamp(0, 48);
+            *v = i32::from(r.i8()?).max(0);
         }
         let mirror = r.varint()?;
         let rotation = r.varint()?;
@@ -1572,6 +1694,39 @@ impl crate::retained::OwnedHeap for HolderId {
     }
 }
 impl crate::retained::OwnedHeap for DialogHolder {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Registry(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Direct(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+        }
+    }
+}
+impl crate::retained::OwnedHeap for ChatTypeDecoration {
+    fn owned_heap_bytes(&self) -> usize {
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.translation_key,
+            ))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.parameters,
+            ))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.style))
+    }
+}
+impl crate::retained::OwnedHeap for InlineChatType {
+    fn owned_heap_bytes(&self) -> usize {
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.chat))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.narration,
+            ))
+    }
+}
+impl crate::retained::OwnedHeap for ChatTypeHolder {
     fn owned_heap_bytes(&self) -> usize {
         match self {
             Self::Registry(field_0) => {
