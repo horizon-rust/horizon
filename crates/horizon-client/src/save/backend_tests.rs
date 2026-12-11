@@ -603,7 +603,7 @@ fn delayed_batch_cannot_overwrite_a_completed_write() {
         backend.clone(),
     );
     let tag = |value| NamedTag {
-        name: String::new(),
+        name: "".into(),
         tag: Tag::compound([("value", Tag::Int(value))]),
     };
     for folder in [Folder::Region, Folder::Entities, Folder::Poi] {
