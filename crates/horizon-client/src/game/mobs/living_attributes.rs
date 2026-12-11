@@ -211,10 +211,24 @@ impl Game<'_> {
             // Looked at without a `&mut`, which the list counts as a touch: most stands wear
             // nothing and never did.
             let stand = &self.armor_stands[i];
-            if stand.equipment.is_empty() && !stand.live.has_worn() {
+            if stand.equipment.is_empty()
+                && !stand.live.has_worn()
+                && !stand.live.unbuilt_names("minecraft:gravity")
+            {
                 continue;
             }
             let a = &mut self.armor_stands[i];
+            // A stand whose saved or written gravity no map holds yet builds
+            // its map here, so its fall reads the attribute from the first tick.
+            if a.live.unbuilt_names("minecraft:gravity") {
+                let _ = a.live.read(
+                    &catalog,
+                    "minecraft:armor_stand",
+                    "minecraft:gravity",
+                    horizon_world::attribute_map::ValueKind::Computed,
+                    Vec::new,
+                );
+            }
             let changed = a.live.collect_equipment_changes(
                 &catalog,
                 "minecraft:armor_stand",
