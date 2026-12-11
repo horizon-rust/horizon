@@ -706,18 +706,35 @@ fn a_horizon_launch_without_horizon_home_skips_missing_default_home() {
         ));
         drop(claims);
         assert_default_homes_absent(root);
-        let server = crate::backend::server_command("nightly", &home);
+        // An explicit `--home` is not the default fallback: a missing one still
+        // fails, naming the folder.
+        let missing_home = root.join("missing-explicit-home");
+        let mut explicit = horizon_game(root);
+        explicit.arg("--home").arg(&missing_home).current_dir(&home);
+        snapshot(&mut explicit);
+        let Err(error) = shared(&explicit).map_err(crate::native_mods::cache_error) else {
+            panic!("a missing explicit --home started");
+        };
+        let shown_home = crate::backend::plain(missing_home).display().to_string();
+        assert!(error.contains(&shown_home), "{error}");
+        let server = crate::backend::server_command("nightly", &home).unwrap();
         assert_eq!(
             override_value(&server, "HORIZON_HOME"),
             Some(Some(home.as_os_str()))
         );
         let relative_server =
-            crate::backend::server_command("nightly", Path::new("relative-server"));
+            crate::backend::server_command("nightly", Path::new("relative-server")).unwrap();
         let expected_relative = std::path::absolute(Path::new("relative-server")).unwrap();
         assert_eq!(
             override_value(&relative_server, "HORIZON_HOME"),
             Some(Some(expected_relative.as_os_str()))
         );
+        // An inherited `HORIZON_HOME` relocates the server too: no override is set,
+        // so the child inherits the launcher's own.
+        std::env::set_var("HORIZON_HOME", root.join("elsewhere"));
+        let inherited = crate::backend::server_command("nightly", &home).unwrap();
+        assert_eq!(override_value(&inherited, "HORIZON_HOME"), None);
+        std::env::remove_var("HORIZON_HOME");
         return;
     }
     spawn_without_horizon_home(

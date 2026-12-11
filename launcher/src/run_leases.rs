@@ -198,7 +198,7 @@ pub(crate) fn shared(command: &Command) -> Result<Vec<Claim>, Error> {
 /// folders and every `--resources`. Native clients read prepared data from a different installed
 /// version, so that tree is held as well as the executable's.
 fn argument_paths(command: &Command) -> std::io::Result<Vec<std::path::PathBuf>> {
-    use horizon_platform::mod_package::selection::{Argument, LaunchArguments};
+    use horizon_platform::mod_package::selection::{data_dir_with, Argument, LaunchArguments};
     let cwd = command.get_current_dir().unwrap_or(Path::new("."));
     // Every folder a `--resources` pair names. Only a scan, never fatal: an extra lease is safe,
     // and a word that names no folder has nothing to hold.
@@ -224,9 +224,18 @@ fn argument_paths(command: &Command) -> std::io::Result<Vec<std::path::PathBuf>>
     let mut paths = vec![selection.context.game_dir];
     // When neither `--home` nor `HORIZON_HOME` is set, `LaunchArguments` falls back to
     // the platform default (`~/.local/share/horizon`), which may not exist after moving
-    // the data folder (#19709). Hold it only when it exists; an explicit `HORIZON_HOME`
-    // is still created and held in `shared`.
-    if selection.context.home.try_exists().map_err(|error| {
+    // the data folder (#19709). Hold that default only when it exists: nothing leases a
+    // folder that is not there yet, and the game creates it as it starts. An explicit
+    // home is always held instead — an explicit `HORIZON_HOME` is created and held in
+    // `shared`, and a missing explicit `--home` fails there naming the folder.
+    let env = |key: &str| {
+        override_value(&game, key).map_or_else(
+            || std::env::var_os(key),
+            |value| value.map(std::ffi::OsStr::to_owned),
+        )
+    };
+    let default_home = std::path::absolute(cwd)?.join(data_dir_with(env).join("horizon"));
+    let home_exists = selection.context.home.try_exists().map_err(|error| {
         std::io::Error::new(
             error.kind(),
             format!(
@@ -234,7 +243,8 @@ fn argument_paths(command: &Command) -> std::io::Result<Vec<std::path::PathBuf>>
                 crate::backend::plain(selection.context.home.clone()).display()
             ),
         )
-    })? {
+    })?;
+    if home_exists || selection.context.home != default_home {
         paths.push(selection.context.home);
     }
     // A wrapper can read another version's data (`wrapper --resources <B> -- game…`): hold
