@@ -8,7 +8,11 @@ fn revocation_survives_reloading_settings_and_preserves_limit() {
     std::env::set_var("HORIZON_LAUNCHER_HOME", scratch.path());
     let mut settings = Settings {
         native_mods_allowed_at: Some(12345),
-        native_mod_consents: [("maps".to_string(), "aaa".to_string())].into(),
+        native_mod_consents: [(
+            "maps".to_string(),
+            ["aaa".to_string()].into_iter().collect(),
+        )]
+        .into(),
         cache_limit_gib: Some(50),
         ..Settings::default()
     };

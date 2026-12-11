@@ -1987,8 +1987,11 @@ fn check_mod_consents(mods: &[(String, Option<String>)]) -> Result<(), Failed> {
         return Ok(());
     }
     let mut settings = backend::Settings::load();
+    // The migration must be durable before this build relies on it: a failed save would
+    // leave the disk saying it never ran, and the next run would grandfather mods turned
+    // on since. Refuse the build instead.
     if crate::native_status::migrate_native_consents(&mut settings) {
-        let _ = settings.save();
+        settings.save().map_err(Failed::Other)?;
     }
     let consented: Vec<(String, String)> = mods
         .iter()
@@ -2223,17 +2226,6 @@ fn pipeline(
     if found.is_empty() {
         return Err(Failed::Nothing);
     }
-    // Consent binds to each native mod as it now stands, checked on the copy the build uses
-    // before anything is compiled from it (a mod changed since the window asked is asked
-    // about again, by name).
-    if options.check_consent {
-        let mods: Vec<(String, Option<String>)> = found
-            .iter()
-            .filter(|bundle| bundle.manifest.native.is_some())
-            .map(|bundle| (bundle.manifest.id.clone(), source_digest(bundle)))
-            .collect();
-        check_mod_consents(&mods)?;
-    }
     // A native build starts from the release or Nightly it was made from, on its own revision.
     let origin = built_on.as_ref().map_or(base, |a| a.base.as_str());
     let mut ids = std::collections::HashSet::new();
@@ -2243,19 +2235,34 @@ fn pipeline(
         }
         copy_bundle(b, &incoming.join(&b.manifest.id))?;
     }
-    let digests: std::collections::HashMap<String, Option<String>> = found
+    // The bundles as copied: the build and its key use these, whatever happens to the
+    // folder meanwhile, so consent and the build-record digests are read from the copy too.
+    let copied: Vec<Bundle> = found
+        .iter()
+        .map(|b| Bundle {
+            dir: incoming.join(&b.manifest.id),
+            ..b.clone()
+        })
+        .collect();
+    // Consent binds to each native mod as it now stands, checked on the copy the build uses
+    // before anything is compiled from it (a mod changed since the window asked is asked
+    // about again, by name; a mod changed between the scan and the copy consents to the
+    // bytes copied, never to bytes the check never saw).
+    if options.check_consent {
+        let mods: Vec<(String, Option<String>)> = copied
+            .iter()
+            .filter(|bundle| bundle.manifest.native.is_some())
+            .map(|bundle| (bundle.manifest.id.clone(), source_digest(bundle)))
+            .collect();
+        check_mod_consents(&mods)?;
+    }
+    let digests: std::collections::HashMap<String, Option<String>> = copied
         .iter()
         .map(|b| (b.manifest.id.clone(), source_digest(b)))
         .collect();
     // The cache identifies every requested input, including a mod left out after a failure:
     // replacing its files must retry it rather than reuse a build that excluded the old copy.
-    let requested: Vec<Bundle> = found
-        .into_iter()
-        .map(|b| Bundle {
-            dir: incoming.join(&b.manifest.id),
-            ..b
-        })
-        .collect();
+    let requested = copied;
     let mods: Vec<Bundle> = requested
         .iter()
         .filter(|b| b.manifest.native.is_some())

@@ -27,13 +27,28 @@ impl Launcher {
             return;
         }
         let instance = instances::selected();
+        // A mod that cannot be read has no digest to consent to: asking would loop (allow
+        // records nothing for it, the next ask names it again). Report it for repair, as a
+        // build that reached staging always did, and ask about the rest next time.
+        let unreadable = native_status::unreadable_enabled(&instance.home);
+        if !unreadable.is_empty() {
+            let error = trf(
+                "These native mods can't be read, so they can't be allowed: {mods}. \
+                 Remove or reinstall them, then build again.",
+                &[("mods", &unreadable.join(", "))],
+            )
+            .to_string();
+            self.native_log_preflight(&error);
+            self.native_error = Some(error);
+            return;
+        }
         // Consent binds to each native mod as it now stands: a mod never consented to (a
         // new one, say one a modpack turned on, or one whose files changed since) asks by
         // name first, even when native mods were allowed before. The card stays under the
         // question: Cancel goes back to it and turns just those mods off.
         let unconsented = native_status::unconsented_enabled(&self.settings, &instance.home);
         if !unconsented.is_empty() {
-            self.pending_consent = Some(PendingConsent::Build(unconsented));
+            self.pending_consent = Some(PendingConsent::Build(unconsented, instance.home.clone()));
             self.native_consent_build = Some((base, back_up));
             return;
         }

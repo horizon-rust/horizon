@@ -1179,7 +1179,9 @@ pub fn run() -> Option<i32> {
     let command = cli.command?;
     // The one-time native-consent migration, before any command can install or build a
     // native mod: mods turned on now are grandfathered, later arrivals are not.
-    horizon_launcher::native_status::migrate_native_consents_on_disk();
+    // Best effort here: a build or a pack install runs the migration again and refuses to
+    // proceed when its save fails, so nothing builds on an unpersisted migration.
+    let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
     let result = instances::absorb_held_selection().and_then(|()| match command {
         Cmd::Mcp | Cmd::AgentConfig { .. } if no_ai => Err(horizon_platform::no_ai::REFUSAL.into()),
         Cmd::Mcp => crate::mcp::serve().map(|()| 0),
@@ -2586,8 +2588,11 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     );
                     if !pack.held_off.is_empty() {
                         println!(
-                            "Native mods left off until you allow them: {}.",
-                            pack.held_off.join(", ")
+                            "{}",
+                            trf(
+                                "Native mods left off until you allow them: {mods}.",
+                                &[("mods", &pack.held_off.join(", "))]
+                            )
                         );
                     }
                     println!("Play it: horizon-launcher modpack play {}", pack.id);

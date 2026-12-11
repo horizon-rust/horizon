@@ -166,7 +166,7 @@ fn install_version_in(
     let before = read(work).map(|p| p.mods).unwrap_or_default();
     // The one-time native-consent migration runs before this install turns anything on:
     // mods already enabled are grandfathered, the ones this pack brings are not.
-    crate::native_status::migrate_native_consents_on_disk();
+    crate::native_status::migrate_native_consents_on_disk()?;
     let consents = crate::backend::Settings::load();
     let mut mods = Vec::new();
     let mut held_off = Vec::new();

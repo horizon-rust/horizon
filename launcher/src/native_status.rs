@@ -202,12 +202,26 @@ pub fn migrate_native_consents(settings: &mut backend::Settings) -> bool {
 }
 
 /// [`migrate_native_consents`] on the saved settings, saving when it changed: for the paths
-/// that never hold a `Settings` in memory (a pack install, the command line).
-pub fn migrate_native_consents_on_disk() {
+/// that never hold a `Settings` in memory (a pack install, the command line). A failed save
+/// is reported, not swallowed: the disk would still say the migration never ran, so a later
+/// run would grandfather mods turned on since, which nobody consented to.
+pub fn migrate_native_consents_on_disk() -> Result<(), String> {
     let mut settings = backend::Settings::load();
     if migrate_native_consents(&mut settings) {
-        let _ = settings.save();
+        settings.save()?;
     }
+    Ok(())
+}
+
+/// The native mods turned on in game folder `home` whose files cannot be read as a native
+/// mod, so no consent can be recorded for them: they are reported for repair or removal,
+/// never asked about.
+pub fn unreadable_enabled(home: &Path) -> Vec<String> {
+    enabled_consents(home)
+        .into_iter()
+        .filter(|(_, digest)| digest.is_none())
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// The native mods turned on in game folder `home` that `settings` holds no consent for as

@@ -4,10 +4,13 @@ use horizon_launcher::{
     browser::{installed::Entry, java},
     github_mods::Resolved,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) enum PendingConsent {
-    Build(Vec<String>),
+    /// Consent to build the named mods in `home`: the instance the build was asked for,
+    /// carried with the request so allowing or cancelling can never land on the instance
+    /// selected by the time the prompt is answered.
+    Build(Vec<String>, PathBuf),
     Toggle(Entry),
     Install(crate::mods_page::InstallRequest),
     Github(Resolved, Option<String>),
@@ -17,7 +20,7 @@ pub(super) enum PendingConsent {
 impl PendingConsent {
     pub(super) fn name(&self) -> String {
         match self {
-            Self::Build(ids) => ids.join(", "),
+            Self::Build(ids, _) => ids.join(", "),
             Self::Toggle(entry) => entry.title.clone(),
             Self::Install(request) => request.item().1.to_owned(),
             Self::Local(id) => id.clone(),
@@ -48,8 +51,8 @@ pub(super) fn resolve(
         let consented = pending
             .as_ref()
             .map_or_else(Vec::new, |action| match action {
-                PendingConsent::Build(ids) => {
-                    horizon_launcher::native_status::enabled_consents(home)
+                PendingConsent::Build(ids, build_home) => {
+                    horizon_launcher::native_status::enabled_consents(build_home)
                         .into_iter()
                         .filter(|(id, digest)| ids.contains(id) && digest.is_some())
                         .map(|(id, digest)| (id, digest.expect("filtered above")))
@@ -79,10 +82,11 @@ pub(super) fn resolve(
     }
     if let Some(action) = pending.take() {
         match action {
-            PendingConsent::Build(ids) => {
-                // One rewrite: a failure can never leave some declined mods on.
+            PendingConsent::Build(ids, build_home) => {
+                // One rewrite, in the build's own instance: a failure can never leave some
+                // declined mods on, and none in another instance is turned off.
                 let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-                java::set_all_enabled(home, &ids, false)?;
+                java::set_all_enabled(&build_home, &ids, false)?;
             }
             PendingConsent::Toggle(entry) => {
                 if let Some(id) = horizon_launcher::browser::horizon::mod_id(&entry) {
@@ -132,10 +136,10 @@ mod tests {
         java::set_enabled(home.path(), "sample", true).unwrap();
         java::set_enabled(home.path(), "second", true).unwrap();
         java::set_enabled(home.path(), "unrelated", true).unwrap();
-        let mut pending = Some(PendingConsent::Build(vec![
-            "sample".into(),
-            "second".into(),
-        ]));
+        let mut pending = Some(PendingConsent::Build(
+            vec!["sample".into(), "second".into()],
+            home.path().to_path_buf(),
+        ));
         resolve(&mut pending, false, true, &mut settings, home.path()).unwrap();
         assert!(
             !java::is_enabled(home.path(), "sample") && !java::is_enabled(home.path(), "second"),

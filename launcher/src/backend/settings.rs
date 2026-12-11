@@ -169,11 +169,13 @@ pub struct Settings {
     /// First-use native code permission for this launcher install, Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_mods_allowed_at: Option<u64>,
-    /// Per-mod native code consent: mod id to the digest of the mod's files the player
-    /// allowed ([`crate::native_status::enabled`]'s digest). A native mod whose id is absent
-    /// here, or whose digest changed, was never consented to as it now stands.
+    /// Per-mod native code consent: mod id to the digests of the mod's files the player
+    /// allowed ([`crate::native_status::enabled`]'s digest). Several digests per id, because
+    /// two profiles can enable different versions of the same mod, and the migration
+    /// grandfathers each as it stands. A native mod whose id is absent here, or whose digest
+    /// is not recorded for it, was never consented to as it now stands.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub native_mod_consents: std::collections::BTreeMap<String, String>,
+    pub native_mod_consents: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Whether the one-time migration from the global `native_mods_allowed_at` ran: it
     /// grandfathered the mods then turned on (see `native_status::migrate_native_consents`).
     #[serde(default)]
@@ -216,7 +218,7 @@ impl Settings {
     pub fn native_mod_consented(&self, id: &str, digest: &str) -> bool {
         self.native_mod_consents
             .get(id)
-            .is_some_and(|d| d == digest)
+            .is_some_and(|d| d.contains(digest))
     }
 
     /// The ids among `mods` (`id`, file digest) the player never consented to as they now
@@ -240,7 +242,10 @@ impl Settings {
             );
         }
         for (id, digest) in mods {
-            self.native_mod_consents.insert(id.clone(), digest.clone());
+            self.native_mod_consents
+                .entry(id.clone())
+                .or_default()
+                .insert(digest.clone());
         }
         self.native_consents_migrated = true;
         self.save()
@@ -252,7 +257,10 @@ impl Settings {
     pub fn grandfather_native_mods(&mut self, mods: &[(String, String)]) {
         if self.native_mods_allowed_at.is_some() {
             for (id, digest) in mods {
-                self.native_mod_consents.insert(id.clone(), digest.clone());
+                self.native_mod_consents
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(digest.clone());
             }
         }
         self.native_consents_migrated = true;
@@ -492,12 +500,19 @@ mod tests {
     use super::*;
 
     fn with_consents(allowed: bool, consents: &[(&str, &str)]) -> Settings {
+        let mut native_mod_consents: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        for (id, digest) in consents {
+            native_mod_consents
+                .entry(id.to_string())
+                .or_default()
+                .insert(digest.to_string());
+        }
         Settings {
             native_mods_allowed_at: allowed.then_some(1),
-            native_mod_consents: consents
-                .iter()
-                .map(|(id, digest)| (id.to_string(), digest.to_string()))
-                .collect(),
+            native_mod_consents,
             ..Settings::default()
         }
     }
@@ -535,6 +550,15 @@ mod tests {
         assert!(migrated
             .unconsented_native_mods(&[("maps".into(), "aaa".into())])
             .is_empty());
+        // Two profiles enabling different versions of one mod: both digests are kept.
+        let mut both = with_consents(true, &[]);
+        both.grandfather_native_mods(&[
+            ("maps".into(), "aaa".into()),
+            ("maps".into(), "bbb".into()),
+        ]);
+        assert!(both.native_mod_consented("maps", "aaa"));
+        assert!(both.native_mod_consented("maps", "bbb"));
+        assert!(!both.native_mod_consented("maps", "ccc"));
         // Never granted globally: nothing is grandfathered, but the migration still ran,
         // so a mod turned on later is not grandfathered either.
         let mut never = with_consents(false, &[]);
