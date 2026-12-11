@@ -125,18 +125,36 @@ impl Consent {
     }
 
     /// A new install ID (after "Delete my data"): nothing sent later links to what came before,
-    /// and the new install gets a fresh delete secret (none with everything off). When secure
-    /// randomness is unavailable the previous ID and secret stay, rather than pairing the new
-    /// ID with a guessable secret.
-    pub fn reset_install_id(&mut self) {
+    /// and the new install gets a fresh delete secret (none with everything off). Returns
+    /// whether the rotation happened. When secure randomness is unavailable it cannot: the
+    /// deleted install's ID and secret are dropped instead of kept, so nothing is uploaded
+    /// under the old ID (uploads need an ID, see [`Self::allows`]) until the next answer makes
+    /// a fresh one, rather than pairing a new ID with a guessable secret or silently reusing
+    /// the deleted one.
+    pub fn reset_install_id(&mut self) -> bool {
+        self.rotate_install_id(new_delete_secret())
+    }
+
+    /// [`Self::reset_install_id`] with the would-be secret already made (or failed), so the
+    /// failure path is testable without breaking the OS random source.
+    fn rotate_install_id(&mut self, secret: Option<String>) -> bool {
         if self.choices.any() {
-            if let Some(secret) = new_delete_secret() {
-                self.install_id = new_install_id();
-                self.delete_secret = secret;
+            match secret {
+                Some(secret) => {
+                    self.install_id = new_install_id();
+                    self.delete_secret = secret;
+                    true
+                }
+                None => {
+                    self.install_id = String::new();
+                    self.delete_secret = String::new();
+                    false
+                }
             }
         } else {
             self.install_id = String::new();
             self.delete_secret = String::new();
+            true
         }
     }
 
@@ -272,7 +290,7 @@ mod tests {
         assert_eq!(consent.install_id, first, "kept so the data can be deleted");
         assert_eq!(consent.delete_secret, secret);
         consent.answer(Choices::ALL);
-        consent.reset_install_id();
+        assert!(consent.reset_install_id());
         assert!(is_install_id(&consent.install_id) && consent.install_id != first);
         assert!(is_delete_secret(&consent.delete_secret) && consent.delete_secret != secret);
     }
@@ -287,6 +305,22 @@ mod tests {
         consent.answer(Choices::ALL);
         assert!(is_delete_secret(&consent.delete_secret));
         assert!(is_delete_hash(&consent.delete_hash()));
+    }
+
+    #[test]
+    fn a_failed_rotation_after_deletion_blocks_the_old_id() {
+        // Secure randomness failing right after "Delete my data": the rotation reports its
+        // failure and the deleted install's ID is gone, so nothing can be uploaded under it
+        // (an upload needs an ID) until a later answer makes a fresh one.
+        let mut consent = Consent::default();
+        consent.answer(Choices::ALL);
+        let old = consent.install_id.clone();
+        assert!(!consent.rotate_install_id(None));
+        assert!(consent.install_id.is_empty() && consent.delete_secret.is_empty());
+        assert!(Kind::ALL.iter().all(|&k| !consent.allows(k)));
+        consent.answer(Choices::ALL);
+        assert!(is_install_id(&consent.install_id) && consent.install_id != old);
+        assert!(consent.allows(Kind::Perf));
     }
 
     #[test]

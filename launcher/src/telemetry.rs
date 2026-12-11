@@ -299,7 +299,19 @@ fn delete_my_data_in(
             "The server deleted everything sent from here."
         }
     };
-    consent.reset_install_id();
+    if !consent.reset_install_id() {
+        // The deletion happened, but secure randomness failed, so no new ID+secret could be
+        // made; the deleted install's ID was dropped with it, so nothing uploads under that
+        // ID. Say so rather than reporting a new ID this install does not have: the next
+        // answer (a switch turned on again) makes a fresh ID.
+        consent.save(home).map_err(|e| e.to_string())?;
+        return Err(format!(
+            "{remote} Nothing is waiting, but a new install ID could not be made (secure \
+             randomness is unavailable), so this install has no ID and nothing will be \
+             uploaded under the deleted one. Turn a data switch off and on again to make a \
+             fresh ID."
+        ));
+    }
     consent.save(home).map_err(|e| e.to_string())?;
     Ok(format!(
         "{remote} Nothing is waiting, and this install has a new ID."

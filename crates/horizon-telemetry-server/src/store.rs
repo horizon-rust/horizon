@@ -94,7 +94,7 @@ pub fn delete_hash_key(hash: &str) -> Option<Vec<u8>> {
 
 /// Whether two digests are equal, without stopping at the first differing byte.
 fn digest_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = (a.len() ^ b.len()) as u8;
+    let mut diff = u8::from(a.len() != b.len());
     for (x, y) in a.iter().zip(b) {
         diff |= x ^ y;
     }
@@ -728,6 +728,18 @@ pub fn inflate(body: &[u8]) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digests_of_different_lengths_are_never_equal() {
+        // A length gap of 256 must not truncate away (stored hashes are 32 bytes today, but
+        // the comparison should not rely on that).
+        let short = [7u8; 32];
+        let mut long = vec![7u8; 32 + 256];
+        long[32..].fill(0);
+        assert!(digest_eq(&short, &short));
+        assert!(!digest_eq(&short, &long));
+        assert!(!digest_eq(&long, &short));
+    }
 
     /// A database from before `perf.slow_frames` gains the column and keeps its sessions.
     #[test]
