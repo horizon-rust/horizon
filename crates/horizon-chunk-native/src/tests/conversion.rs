@@ -872,6 +872,51 @@ fn refuses_short_pre_flattening_blocks_array() {
 }
 
 #[test]
+fn refuses_malformed_pre_flattening_nibble_arrays() {
+    let context = BackendContext {
+        shape: save::LevelShape::NETHER,
+        ..tables()
+    };
+    for (name, value) in [
+        ("Add", Tag::String("bad".into())),
+        ("Data", Tag::ByteArray(vec![0; 16])),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let mut section = Tag::compound([
+            ("Y", Tag::Byte(0)),
+            ("Blocks", Tag::ByteArray(vec![1; 4096])),
+            ("Data", Tag::ByteArray(vec![0; 2048])),
+        ]);
+        let Tag::Compound(fields) = &mut section else {
+            unreachable!()
+        };
+        fields.insert(name.into(), value);
+        let legacy = tag([
+            ("DataVersion", Tag::Int(1343)),
+            (
+                "Level",
+                Tag::compound([
+                    ("xPos", Tag::Int(TARGET.0)),
+                    ("zPos", Tag::Int(TARGET.1)),
+                    ("TerrainPopulated", Tag::Byte(1)),
+                    ("Sections", Tag::List(vec![section])),
+                ]),
+            ),
+        ]);
+        write(root, FULL_FILE, TARGET, &legacy);
+        let error = convert_dimension(root, Format::Native, &context, Options::default(), |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("invalid pre-flattening {name} array")),
+            "{name}: {error}"
+        );
+        assert!(!root.join(STORE_DIR).exists(), "{name}");
+    }
+}
+
+#[test]
 fn installed_dimension_with_only_level_dat_old_requires_world_session_lock() {
     let directory = tempfile::tempdir().unwrap();
     let world = directory.path();
