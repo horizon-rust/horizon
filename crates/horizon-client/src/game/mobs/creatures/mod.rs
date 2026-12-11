@@ -1432,6 +1432,14 @@ impl Game<'_> {
             for m in &mut mobs {
                 m.despawn = mod_api::Despawn::default();
             }
+        } else {
+            // `ServerEntity.sendChanges` runs after the entity ticks
+            // (`ChunkMap.tick`): the dirty-effects flag update
+            // (`LivingEntity.updateInvisibilityStatus`) lands here, so a
+            // goal this tick still read the flag as of the last sync.
+            for m in &mut mobs {
+                horizon_client::mobs::ai::update_data_before_sync(m);
+            }
         }
         lent.give_back(&mut self.world);
         self.last_hurt_by_player = player_credit;
