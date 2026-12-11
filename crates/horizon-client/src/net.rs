@@ -32,7 +32,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::Duration,
@@ -115,7 +115,7 @@ pub enum Event {
     /// the game shows `ServerReconfigScreen` until the server logs it in again.
     Reconfiguring,
     /// The server sent us back to configuration and finished it again.
-    Reconfigured(Arc<Dynamic>),
+    Reconfigured(u64, Arc<Dynamic>),
     /// ClientboundResourcePackPushPacket, in configuration or in play.
     PackPush(cfg::ResourcePackPush),
     /// ClientboundResourcePackPopPacket: one pack, or every pack.
@@ -199,7 +199,7 @@ impl Event {
                 uuid: _,
                 name,
             } => dynamic(registries).saturating_add(name.capacity()),
-            Self::Reconfigured(registries) => dynamic(registries),
+            Self::Reconfigured(_, registries) => dynamic(registries),
             Self::Packet(packet) => {
                 size_of::<play::Clientbound>().saturating_add(packet.as_ref().owned_heap_bytes())
             }
@@ -241,6 +241,10 @@ pub struct Session {
     /// The connection is in configuration (else in play). Changed only
     /// with `writer` locked, as the packet that switches is sent.
     configuring: Arc<AtomicBool>,
+    /// Monotonic play epoch incremented on `StartConfiguration`.
+    play_epoch: Arc<AtomicU64>,
+    /// Play epoch last acknowledged by the game thread via `Event::Reconfigured`.
+    client_play_epoch: AtomicU64,
     thread: Option<JoinHandle<()>>,
     pub address: String,
     pub name: String,
@@ -395,6 +399,8 @@ impl Session {
             events,
             writer: Arc::new(Mutex::new(None)),
             configuring: Arc::new(AtomicBool::new(false)),
+            play_epoch: Arc::new(AtomicU64::new(0)),
+            client_play_epoch: AtomicU64::new(0),
             thread: None,
             payloads: crate::raw_payloads::Transport::empty(),
             address: "studio-replay".to_owned(),
@@ -431,6 +437,7 @@ impl Session {
         let thread_payloads = payloads.clone();
         let writer = Arc::new(Mutex::new(None));
         let configuring = Arc::new(AtomicBool::new(true));
+        let play_epoch = Arc::new(AtomicU64::new(0));
         let counters = Arc::new(Mutex::new(None));
         // Connection.initiateServerboundPlayConnection: a transfer's
         // handshake says so (ClientIntent.TRANSFER).
@@ -439,6 +446,7 @@ impl Session {
         let (thread_writer, thread_counters, thread_cookies) =
             (writer.clone(), counters.clone(), cookies.clone());
         let thread_configuring = configuring.clone();
+        let thread_play_epoch = play_epoch.clone();
         let far = Arc::new(crate::lod_net::Inbox::default());
         let thread_far = far.clone();
         let recorder = Arc::new(Mutex::new(None));
@@ -460,6 +468,7 @@ impl Session {
                     &send,
                     &thread_writer,
                     &thread_configuring,
+                    &thread_play_epoch,
                     &thread_counters,
                     &thread_cookies,
                     &thread_far,
@@ -496,6 +505,8 @@ impl Session {
             payloads,
             writer,
             configuring,
+            play_epoch,
+            client_play_epoch: AtomicU64::new(0),
             thread,
             address: address.to_owned(),
             name: name.to_owned(),
@@ -655,12 +666,18 @@ impl Session {
             .ok_or(mod_api::PayloadSendError::Disconnected)?
             .prepare_payload(body, id)
     }
+    /// Updates the game thread's acknowledged play epoch after `Event::Reconfigured`.
+    pub fn set_client_play_epoch(&self, epoch: u64) {
+        self.client_play_epoch.store(epoch, Ordering::Release);
+    }
     /// Send a play packet; silently dropped once the connection is gone,
-    /// and while the server has the connection back in configuration (a
-    /// proxy switching servers). Vanilla's `handleConfigurationStart` clears
-    /// the level before it acknowledges, so no play packet follows the
-    /// acknowledgement; one that did would reach the server as a
-    /// configuration packet, and Velocity drops such a client.
+    /// while the server has the connection back in configuration (a
+    /// proxy switching servers), or when the game thread has not yet
+    /// processed `Event::Reconfigured` for the current play epoch.
+    /// Vanilla's `handleConfigurationStart` clears the level before it
+    /// acknowledges, so no play packet follows the acknowledgement; one
+    /// that did would reach the server as a configuration packet, and
+    /// Velocity drops such a client.
     pub fn send(&self, packet: play::Serverbound) {
         if self.debug
             && !matches!(
@@ -680,7 +697,10 @@ impl Session {
             }
         };
         let mut writer = self.writer.lock().unwrap();
-        if self.configuring.load(Ordering::Relaxed) {
+        if self.configuring.load(Ordering::Acquire)
+            || self.client_play_epoch.load(Ordering::Acquire)
+                != self.play_epoch.load(Ordering::Acquire)
+        {
             return;
         }
         if let Some(w) = writer.as_mut()
@@ -1030,17 +1050,30 @@ fn connect_tcp(
     port: u16,
     relayed: bool,
     read_timeout: Duration,
-) -> Result<(Connection, String, u16), String> {
+) -> horizon_protocol::Result<(Connection, String, u16)> {
     let (c, host, port) = if relayed {
         Connection::connect(host, port, Duration::from_secs(10)).map(|c| (c, host.to_owned(), port))
     } else {
         Connection::connect_server_with_address(host, port, Duration::from_secs(10))
-    }
-    .map_err(|e| e.to_string())?;
-    c.reader
-        .set_read_timeout(Some(read_timeout))
-        .map_err(|e| e.to_string())?;
+    }?;
+    c.reader.set_read_timeout(Some(read_timeout))?;
     Ok((c, host, port))
+}
+
+/// Why opening the socket failed. `ConnectScreen.startConnecting`: an address that resolves to
+/// nothing ends with `disconnect.genericReason` around `disconnect.unknownHost` ("Unknown host"
+/// in the player's language); any other failure keeps its message.
+fn connect_failed(e: &horizon_protocol::Error, lang: &Language) -> Reason {
+    if e.is_unknown_host() {
+        let unknown = tr(lang, "disconnect.unknownHost");
+        Reason {
+            text: plain(&translatable("disconnect.genericReason", &[&unknown]), lang),
+            key: Some("disconnect.unknownHost".to_owned()),
+            exception: None,
+        }
+    } else {
+        Reason::plain(e.to_string())
+    }
 }
 
 /// Whether joining servers of older releases is on (roadmap `older-servers`): on by default;
@@ -1103,6 +1136,7 @@ fn run(
     send: &ingress::Producer<Event>,
     shared_writer: &Arc<Mutex<Option<QueuedWriter>>>,
     configuring: &Arc<AtomicBool>,
+    play_epoch: &Arc<AtomicU64>,
     shared_counters: &Mutex<Option<Arc<Counters>>>,
     cookies: &Cookies,
     far: &crate::lod_net::Inbox,
@@ -1150,7 +1184,7 @@ fn run(
         };
         let (mut c, host, port) =
             connect_tcp(&host, port, address.starts_with(FRIEND), READ_TIMEOUT)
-                .map_err(Reason::plain)?;
+                .map_err(|e| connect_failed(&e, lang))?;
         // The tunnel's port takes only the client that sends its token first.
         if !token.is_empty() {
             c.writer
@@ -1307,6 +1341,7 @@ fn run(
         &mut reader,
         shared_writer,
         configuring,
+        play_epoch,
         lang,
         send,
         cookies,
@@ -1383,6 +1418,7 @@ fn receive_play(
     reader: &mut ConnReader,
     shared_writer: &Arc<Mutex<Option<QueuedWriter>>>,
     configuring: &Arc<AtomicBool>,
+    play_epoch: &Arc<AtomicU64>,
     lang: &Language,
     send: &ingress::Producer<Event>,
     cookies: &Cookies,
@@ -1498,7 +1534,7 @@ fn receive_play(
             }
             play::Clientbound::StartConfiguration(_) => {
                 payloads.begin_configuration();
-                {
+                let next_epoch = {
                     // The game encodes its answers by `configuring`, read under this
                     // lock: it turns only once the acknowledgement is queued, or an
                     // answer could reach the server as configuration while it still
@@ -1513,8 +1549,10 @@ fn receive_play(
                         )
                         .map_err(|error| connection_lost(error, lang))?;
                     }
+                    let next_epoch = play_epoch.fetch_add(1, Ordering::AcqRel) + 1;
                     configuring.store(true, Ordering::Release);
-                }
+                    next_epoch
+                };
                 // Past the budget rather than waiting for it: configuration's keepalives
                 // and known packs are answered on this thread, while the game is stalled
                 // too. The game still gets the notice, in order.
@@ -1531,7 +1569,11 @@ fn receive_play(
                     payloads,
                     false,
                 )?;
-                deliver(send, lang, Event::Reconfigured(Arc::new(registries)))?;
+                deliver(
+                    send,
+                    lang,
+                    Event::Reconfigured(next_epoch, Arc::new(registries)),
+                )?;
             }
             // ClientCommonPacketListenerImpl.handleRequestCookie: the stored
             // cookie (or none) goes straight back.
@@ -2226,14 +2268,16 @@ pub fn load_language(resources: &std::path::Path) -> Language {
 
 /// Ask a server for its status (ServerStatusPinger): MOTD, players and the
 /// round trip time in milliseconds.
-pub fn ping(address: &str, timeout: Duration) -> Result<(serde_json::Value, u128), String> {
+/// A host name that resolves to nothing fails with [`horizon_protocol::Error::is_unknown_host`].
+pub fn ping(
+    address: &str,
+    timeout: Duration,
+) -> Result<(serde_json::Value, u128), horizon_protocol::Error> {
     use horizon_protocol::packets::status;
-    let (host, port) = parse_address(address).ok_or("Invalid address")?;
-    let mut c = Connection::connect_server(&host, port, timeout).map_err(|e| e.to_string())?;
-    c.reader
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    let e = |e: horizon_protocol::Error| e.to_string();
+    let (host, port) =
+        parse_address(address).ok_or_else(|| horizon_protocol::Error::new("Invalid address"))?;
+    let mut c = Connection::connect_server(&host, port, timeout)?;
+    c.reader.set_read_timeout(Some(timeout))?;
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
             protocol: PROTOCOL_VERSION,
@@ -2242,21 +2286,17 @@ pub fn ping(address: &str, timeout: Duration) -> Result<(serde_json::Value, u128
             intent: handshake::STATUS,
         })
         .encode(),
-    )
-    .map_err(e)?;
-    c.send(&status::Serverbound::StatusRequest(Empty).encode())
-        .map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
-    let json = match status::Clientbound::decode(id, &payload).map_err(e)? {
-        status::Clientbound::StatusResponse(s) => {
-            serde_json::from_str(&s.json).map_err(|e| e.to_string())?
-        }
-        _ => return Err("unexpected status reply".into()),
+    )?;
+    c.send(&status::Serverbound::StatusRequest(Empty).encode())?;
+    let (id, payload) = c.recv()?;
+    let json = match status::Clientbound::decode(id, &payload)? {
+        status::Clientbound::StatusResponse(s) => serde_json::from_str(&s.json)
+            .map_err(|e| horizon_protocol::Error::new(e.to_string()))?,
+        _ => return Err(horizon_protocol::Error::new("unexpected status reply")),
     };
     let start = std::time::Instant::now();
-    c.send(&status::Serverbound::PingRequest(status::Ping { time: 1 }).encode())
-        .map_err(e)?;
-    let _ = c.recv().map_err(e)?;
+    c.send(&status::Serverbound::PingRequest(status::Ping { time: 1 }).encode())?;
+    let _ = c.recv()?;
     Ok((json, start.elapsed().as_millis()))
 }
 
@@ -3305,6 +3345,7 @@ mod tests {
                 &mut reader,
                 &Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &disconnect_language(),
                 &send,
                 &Cookies::default(),
@@ -3345,6 +3386,23 @@ mod tests {
             exception(horizon_protocol::Error::new("Bad VarInt")).as_deref(),
             Some("Bad VarInt")
         );
+    }
+
+    #[test]
+    fn an_address_with_no_host_reads_unknown_host_in_the_players_language() {
+        let mut lang = disconnect_language();
+        lang.insert("disconnect.unknownHost".into(), "Hôte inconnu".into());
+        let unknown = horizon_protocol::Error::unknown_host(
+            "mc.example.invalid",
+            Some(&"Name or service not known"),
+        );
+        let reason = connect_failed(&unknown, &lang);
+        assert_eq!(reason.text, "Hôte inconnu");
+        assert_eq!(reason.key.as_deref(), Some("disconnect.unknownHost"));
+        let refused = horizon_protocol::Error::new("Connection refused: os error 111");
+        let reason = connect_failed(&refused, &lang);
+        assert_eq!(reason.text, "Connection refused: os error 111");
+        assert_eq!(reason.key, None);
     }
 
     /// arismoko/horizon#3716: a client asked about viewed levels answers in configuration, before its
@@ -3545,6 +3603,8 @@ mod tests {
                 payloads: crate::raw_payloads::Transport::empty(),
                 writer: writer.clone(),
                 configuring: Arc::new(AtomicBool::new(false)),
+                play_epoch: Arc::new(AtomicU64::new(0)),
+                client_play_epoch: AtomicU64::new(0),
                 thread: Some(thread),
                 address: "local".into(),
                 name: "TestPlayer".into(),
@@ -3681,6 +3741,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -3760,6 +3821,7 @@ mod tests {
                     &mut reader,
                     &thread_writer,
                     &thread_configuring,
+                    &Arc::new(AtomicU64::new(0)),
                     &Language::new(),
                     &send,
                     &Cookies::default(),
@@ -3959,6 +4021,8 @@ mod tests {
             payloads: crate::raw_payloads::Transport::empty(),
             writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
             configuring: Arc::new(AtomicBool::new(false)),
+            play_epoch: Arc::new(AtomicU64::new(0)),
+            client_play_epoch: AtomicU64::new(0),
             thread: None,
             address: "local".into(),
             name: "Player".into(),
@@ -4004,6 +4068,8 @@ mod tests {
             payloads: crate::raw_payloads::Transport::empty(),
             writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
             configuring: Arc::new(AtomicBool::new(false)),
+            play_epoch: Arc::new(AtomicU64::new(0)),
+            client_play_epoch: AtomicU64::new(0),
             thread: None,
             address: "local".into(),
             name: "Player".into(),
@@ -4015,9 +4081,10 @@ mod tests {
             serial: next_serial(),
             reached: Arc::default(),
         };
-        let (thread_writer, thread_configuring, thread_recorder) = (
+        let (thread_writer, thread_configuring, thread_play_epoch, thread_recorder) = (
             session.writer.clone(),
             session.configuring.clone(),
+            session.play_epoch.clone(),
             session.recorder.clone(),
         );
         let thread = std::thread::spawn(move || {
@@ -4025,6 +4092,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &thread_configuring,
+                &thread_play_epoch,
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4054,7 +4122,24 @@ mod tests {
             cfg::Serverbound::decode(id, &body).unwrap(),
             cfg::Serverbound::FinishConfiguration(Empty)
         );
-        // Back in play, the game's packets flow again.
+        // Before the game thread processes Event::Reconfigured, stale-epoch sends are still dropped.
+        session.send(tick_end.clone());
+        let deadline = std::time::Instant::now() + WAIT;
+        let mut reconfigured_epoch = None;
+        while std::time::Instant::now() < deadline {
+            for receipt in session.poll() {
+                let (event, _credit) = receipt.into_parts();
+                if let Event::Reconfigured(epoch, _) = event {
+                    reconfigured_epoch = Some(epoch);
+                }
+            }
+            if reconfigured_epoch.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        session.set_client_play_epoch(reconfigured_epoch.expect("expected Event::Reconfigured"));
+        // Back in play with the new epoch acknowledged, the game's packets flow again.
         session.send(tick_end.clone());
         let (id, body) = server.recv().unwrap();
         assert_eq!(play::Serverbound::decode(id, &body).unwrap(), tick_end);
@@ -4077,6 +4162,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &thread_cookies,
@@ -4307,6 +4393,8 @@ mod tests {
             payloads: crate::raw_payloads::Transport::empty(),
             writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
             configuring: Arc::new(AtomicBool::new(false)),
+            play_epoch: Arc::new(AtomicU64::new(0)),
+            client_play_epoch: AtomicU64::new(0),
             thread: None,
             address: "local".into(),
             name: "StudioTester".into(),
@@ -4322,9 +4410,10 @@ mod tests {
         session.start_recording(recorder.clone(), |_| {});
         assert!(session.is_recording());
 
-        let (thread_writer, thread_configuring, thread_recorder) = (
+        let (thread_writer, thread_configuring, thread_play_epoch, thread_recorder) = (
             session.writer.clone(),
             session.configuring.clone(),
+            session.play_epoch.clone(),
             session.recorder.clone(),
         );
         let thread = std::thread::spawn(move || {
@@ -4332,6 +4421,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &thread_configuring,
+                &thread_play_epoch,
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4524,6 +4614,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4580,6 +4671,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4660,6 +4752,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4732,6 +4825,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4810,6 +4904,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4870,6 +4965,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4916,6 +5012,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -4985,6 +5082,7 @@ mod tests {
                 &mut reader,
                 &thread_writer,
                 &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
                 &Language::new(),
                 &send,
                 &Cookies::default(),
@@ -5035,6 +5133,7 @@ mod tests {
                     &mut reader,
                     &thread_writer,
                     &Arc::new(AtomicBool::new(false)),
+                    &Arc::new(AtomicU64::new(0)),
                     &Language::new(),
                     &send,
                     &Cookies::default(),
@@ -5196,5 +5295,50 @@ mod tests {
         assert_eq!(login(false), Reached::Login);
         assert_eq!(login(true), Reached::LoggedIn);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_play_epoch_drops_send_and_current_epoch_proceeds() {
+        let (client, server) = horizon_protocol::connection::Pipe::pair();
+        let (_, writer) = Connection::local(client).split();
+        let (_, events) = event_channel();
+        let session = Session {
+            events,
+            payload_events: event_channel().0,
+            payloads: crate::raw_payloads::Transport::empty(),
+            writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
+            configuring: Arc::new(AtomicBool::new(false)),
+            play_epoch: Arc::new(AtomicU64::new(0)),
+            client_play_epoch: AtomicU64::new(0),
+            thread: None,
+            address: "local".into(),
+            name: "Player".into(),
+            counters: Arc::new(Mutex::new(None)),
+            cookies: Cookies::default(),
+            debug: false,
+            far: Arc::default(),
+            recorder: Arc::new(Mutex::new(None)),
+            serial: next_serial(),
+            reached: Arc::default(),
+        };
+        let mut server = Connection::local(server);
+        let tick_end = play::Serverbound::ClientTickEnd(Empty);
+        let stale_ping =
+            play::Serverbound::PingRequest(horizon_protocol::packets::status::Ping { time: 99 });
+
+        // Initial epoch 0 matches on both sides: send proceeds.
+        session.send(tick_end.clone());
+        let (id, bytes) = server.recv().unwrap();
+        assert_eq!(play::Serverbound::decode(id, &bytes).unwrap(), tick_end);
+
+        // Network thread advanced play_epoch to 1; game thread has not yet processed Reconfigured.
+        session.play_epoch.store(1, Ordering::Release);
+        session.send(stale_ping);
+
+        // Once game thread updates client_play_epoch to 1, sends proceed and stale_ping was dropped.
+        session.set_client_play_epoch(1);
+        session.send(tick_end.clone());
+        let (id, bytes) = server.recv().unwrap();
+        assert_eq!(play::Serverbound::decode(id, &bytes).unwrap(), tick_end);
     }
 }
