@@ -14,6 +14,8 @@ struct Mock {
     pending: usize,
     /// Polls the token endpoint drops without an answer first (a flaky connection).
     dropped: usize,
+    /// Polls the token endpoint answers 503 temporarily_unavailable first (Microsoft busy).
+    busy: usize,
     xerr: Option<u64>,
     owns_game: bool,
     no_profile: bool,
@@ -51,6 +53,10 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
             Some("urn:ietf:params:oauth:grant-type:device_code") if mock.dropped > 0 => {
                 mock.dropped -= 1;
                 (0, String::new())
+            }
+            Some("urn:ietf:params:oauth:grant-type:device_code") if mock.busy > 0 => {
+                mock.busy -= 1;
+                reply(503, json!({"error": "temporarily_unavailable"}))
             }
             Some("urn:ietf:params:oauth:grant-type:device_code") if mock.pending > 0 => {
                 mock.pending -= 1;
@@ -817,6 +823,13 @@ fn refusals_have_messages() {
 #[test]
 fn a_dropped_poll_does_not_end_the_sign_in() {
     let (_, ep) = mock(|m| m.dropped = 1);
+    let code = device_code(&ep, "test-client").unwrap();
+    assert!(wait_for_sign_in(&ep, "test-client", &code, &|| false).is_ok());
+}
+
+#[test]
+fn a_busy_microsoft_does_not_end_the_sign_in() {
+    let (_, ep) = mock(|m| m.busy = 1);
     let code = device_code(&ep, "test-client").unwrap();
     assert!(wait_for_sign_in(&ep, "test-client", &code, &|| false).is_ok());
 }
