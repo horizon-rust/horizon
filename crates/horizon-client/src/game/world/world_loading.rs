@@ -181,6 +181,7 @@ impl WorldRequest {
         upgrade_world(&save_root, options, upgrade)?;
         horizon_client::save::migrate_legacy(&save_root)?;
         let session_lock = horizon_client::save::SessionLock::acquire(&save_root)?;
+        horizon_client::save::dedicated_world_needs_creation(&save_root)?;
         // A world Paper saved keeps the seed, rules, weather and clocks under the Overworld only.
         horizon_world::datafix::files::adopt_dimension_saved_data(&save_root)
             .map_err(|e| format!("reading {}'s saved data: {e}", save_root.display()))?;

@@ -19,7 +19,7 @@ use horizon_client_lib::{
 };
 use horizon_core::{nbt::NamedTag, provenance};
 use horizon_threads::sizing::{self, Pool};
-use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
+use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -35,21 +35,27 @@ type Pair = (Vec<u8>, Option<Vec<u8>>);
 const MIN_PARALLEL_RECORDS: usize = 4;
 const MAINTENANCE_BYTES: u64 = 1 << 20;
 
-fn encode_pool() -> io::Result<&'static ThreadPool> {
-    static POOL: OnceLock<std::result::Result<ThreadPool, ThreadPoolBuildError>> = OnceLock::new();
-    POOL.get_or_init(|| {
+fn encode_pool() -> Option<&'static ThreadPool> {
+    static POOL: OnceLock<ThreadPool> = OnceLock::new();
+    static START: Mutex<()> = Mutex::new(());
+    if let Some(pool) = POOL.get() {
+        return Some(pool);
+    }
+    let _start = START.lock().unwrap();
+    if POOL.get().is_none() {
         let workers = std::env::var("HORIZON_SAVE_THREADS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|&count| count > 0)
             .unwrap_or_else(|| sizing::for_pool(Pool::SaveCompression));
-        ThreadPoolBuilder::new()
+        let pool = ThreadPoolBuilder::new()
             .num_threads(workers)
             .thread_name(|index| format!("horizon-native-save-{index}"))
             .build()
-    })
-    .as_ref()
-    .map_err(|error| io::Error::other(error.to_string()))
+            .ok()?;
+        return Some(POOL.get_or_init(|| pool));
+    }
+    POOL.get()
 }
 
 struct NativeBackend {
@@ -61,7 +67,6 @@ struct NativeBackend {
     positions: gate::Positions,
     writer: Mutex<BTreeSet<Key>>,
     health: Arc<WorldHealth>,
-    encoders: &'static ThreadPool,
     lease: Option<factory::Lease>,
 }
 
@@ -117,7 +122,6 @@ impl NativeBackend {
         shape: LevelShape,
         health: Arc<WorldHealth>,
     ) -> io::Result<Self> {
-        let encoders = encode_pool()?;
         let tracker = DeltaCodec::new(Codec::default());
         Ok(Self {
             store: SectorStore::open(vfs, root, SectorOptions::default())?,
@@ -128,7 +132,6 @@ impl NativeBackend {
             positions: gate::Positions::default(),
             writer: Mutex::default(),
             health,
-            encoders,
             lease: None,
         })
     }
@@ -201,11 +204,11 @@ impl NativeBackend {
                 })
                 .collect::<io::Result<Vec<_>>>()?
         };
-        if plans.len() < MIN_PARALLEL_RECORDS {
-            plans.into_iter().map(Planned::encode).collect()
-        } else {
+        if plans.len() >= MIN_PARALLEL_RECORDS
+            && let Some(encoders) = encode_pool()
+        {
             let disk_codec = provenance::in_disk_codec();
-            self.encoders.install(|| {
+            encoders.install(|| {
                 plans
                     .into_par_iter()
                     .map(|plan| {
@@ -217,6 +220,8 @@ impl NativeBackend {
                     })
                     .collect()
             })
+        } else {
+            plans.into_iter().map(Planned::encode).collect()
         }
     }
 
@@ -253,7 +258,6 @@ impl NativeBackend {
             self.store.sync()?;
         }
         *pending_cleanup = cleanup_after_sync;
-        self.store.maintain(MAINTENANCE_BYTES)?;
         Ok(())
     }
 }
@@ -343,11 +347,19 @@ impl Backend for NativeBackend {
             .map(|(position, record)| (*position, record))
             .collect();
         for (&position, record) in &records {
-            if let BackendRecord::Chunk(chunk, context, _) = record {
-                self.check_shape(context.shape)?;
-                if kind != KIND_CHUNK || position != (chunk.x, chunk.z) {
-                    return Err("native chunk does not match its save folder or coordinates".into());
+            match record {
+                BackendRecord::Chunk(chunk, context, _) => {
+                    self.check_shape(context.shape)?;
+                    if kind != KIND_CHUNK || position != (chunk.x, chunk.z) {
+                        return Err(
+                            "native chunk does not match its save folder or coordinates".into()
+                        );
+                    }
                 }
+                BackendRecord::Tag(tag) if kind == KIND_CHUNK => {
+                    check_tag_position(tag, position.0, position.1)?;
+                }
+                _ => {}
             }
         }
         let _write = self.positions.write(records.keys().copied());
@@ -374,6 +386,10 @@ impl Backend for NativeBackend {
         if let Err(err) = self.publish(&mut pending_cleanup, writes) {
             self.latch_failure(&format!("write {folder}"), &err);
             return Err(err.into());
+        }
+        if let Err(error) = self.store.maintain(MAINTENANCE_BYTES) {
+            self.latch_failure("post-commit maintenance", &error);
+            return Ok(());
         }
         if kind == KIND_CHUNK {
             let mut tracker = self.tracker.lock().unwrap();

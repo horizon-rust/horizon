@@ -613,17 +613,48 @@ fn ticks_outside_the_chunk_are_dropped() {
 }
 
 fn record_with_rest_status(codec: &ChunkCodec, status: Tag) -> Vec<u8> {
+    record_with_rest_field(codec, "Status", status)
+}
+
+fn record_with_rest_field(codec: &ChunkCodec, name: &str, value: Tag) -> Vec<u8> {
     let record = codec.encode_chunk(&empty(), None, &context()).unwrap();
     let mut rest = read_tag(&record).unwrap();
     let old = nbt_bytes(&rest);
     let start = record.len() - 8 - old.len();
     assert_eq!(&record[start..record.len() - 8], old);
-    *rest.tag.get_mut("Status").unwrap() = status;
+    let Tag::Compound(fields) = &mut rest.tag else {
+        panic!("expected compound rest data");
+    };
+    fields.insert(name.into(), value);
     let new = nbt_bytes(&rest);
     let mut damaged = record[..start - 4].to_vec();
     damaged.extend((new.len() as u32).to_le_bytes());
     damaged.extend(new);
     with_checksum(damaged)
+}
+
+#[test]
+fn strict_decode_refuses_inline_entities_in_native_rest() {
+    let codec = ChunkCodec::new(Codec::None);
+    let record = record_with_rest_field(
+        &codec,
+        "entities",
+        Tag::List(vec![Tag::compound([(
+            "id",
+            Tag::String("minecraft:pig".into()),
+        )])]),
+    );
+    let error = codec
+        .decode_with_delta_strict(&record, None, &context())
+        .err()
+        .expect("strict export would discard inline entities");
+    assert!(error.to_string().contains("legacy inline entities"));
+    let empty = record_with_rest_field(&codec, "entities", Tag::List(vec![]));
+    assert!(
+        codec
+            .decode_with_delta_strict(&empty, None, &context())
+            .is_ok()
+    );
 }
 
 #[test]

@@ -768,8 +768,18 @@ impl Reader<'_> {
         }
         if self.folder == Folder::Chunk && matches!(self.input, Input::Anvil(_)) {
             check_legacy_palettes(&tag.tag, dimension_id)?;
+            if dimension_id == "minecraft:overworld"
+                && save::number(tag.tag.get("DataVersion")).unwrap_or(-1) < 2832
+                && !upgrader.has_generator_context()
+            {
+                return Err("legacy Overworld data fix requires world generator settings; upgrade a world copy before detaching its dimension".into());
+            }
         }
         upgrader.upgrade(self.folder.name(), &mut tag)?;
+        if self.folder == Folder::Entities && !matches!(tag.tag.get("Entities"), Some(Tag::List(_)))
+        {
+            return Err("entity record has no Entities list".into());
+        }
         if self.folder == Folder::Chunk {
             if !matches!(tag.tag.get("DataVersion"), Some(Tag::Int(DATA_VERSION))) {
                 return Err("chunk data fix did not produce the current DataVersion".into());

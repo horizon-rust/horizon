@@ -266,6 +266,8 @@ fn upgrades_117_chunk_and_proto_with_the_saved_version() {
         PROTO,
         &legacy_chunk(PROTO, "carvers", None),
     );
+    failure(root, Format::Native, "requires world generator settings");
+    save::write_world_gen_settings(world, 42, Default::default()).unwrap();
     let Outcome::Converted(report) = run(root, Format::Native) else {
         panic!("expected new conversion")
     };
@@ -807,6 +809,21 @@ fn refuses_malformed_proto_headers_before_publishing() {
         assert_eq!(read(root, PROTO_FILE, PROTO), malformed);
         assert!(!root.join(STORE_DIR).exists());
     }
+}
+
+#[test]
+fn refuses_anvil_entity_record_without_an_entity_list() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let malformed = tag([
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        ("Position", Tag::IntArray(vec![ENTITY.0, ENTITY.1])),
+        ("Entities", Tag::Int(1)),
+    ]);
+    write(root, ENTITY_FILE, ENTITY, &malformed);
+    failure(root, Format::Native, "no Entities list");
+    assert_eq!(read(root, ENTITY_FILE, ENTITY), malformed);
+    assert!(!root.join(STORE_DIR).exists());
 }
 
 #[test]
