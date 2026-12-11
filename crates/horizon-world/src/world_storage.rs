@@ -12,10 +12,12 @@ pub fn require_no_prune_transaction(dimension: &Path) -> io::Result<()> {
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
-            Ok(_) => return Err(io::Error::other(format!(
-                "{}: finish pending chunk-prune recovery before using native storage",
-                path.display()
-            ))),
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{}: finish pending chunk-prune recovery before using native storage",
+                    path.display()
+                )));
+            }
         }
     }
     Ok(())
