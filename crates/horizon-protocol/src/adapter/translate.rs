@@ -521,7 +521,9 @@ pub fn serverbound(
         }
         // 26.3 folded the confirming MovePlayerPosRot into AcceptTeleportation; older
         // servers expect AcceptTeleportation followed by MovePlayerPosRot (1.21.3 sends
-        // MovePlayerPosRot first, then AcceptTeleportation).
+        // MovePlayerPosRot first, then AcceptTeleportation). AcceptTeleportation carries
+        // no on-ground/horizontal-collision flags, so the synthesized move hardcodes 0;
+        // the next real move packet corrects them.
         (State::Play, sb::ACCEPT_TELEPORTATION) => {
             let mut r = Reader::new(payload);
             let teleport = r.varint()?;
