@@ -4,13 +4,13 @@
 //! frames, armour stands). This binds the resolver's host services
 //! (`ItemEnv`) and the special renderers' registries to the game.
 use super::api_values::TryIntoApi;
-use horizon_client::gfx::native_entity::EntityKind;
 use super::{Dim, Game, entity_culling::EntityCullDecision};
 use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 use horizon_assets::item_model::{
     Components, ComponentsView, DisplayContext, FluidAppearance, GlobalPos, ItemEnv, LevelState,
     OwnerState, StackView,
 };
+use horizon_client::gfx::native_entity::EntityKind;
 use horizon_client::{
     block_entity_render::{diffuse_lights, vertex_light},
     cit::{Hand as CitHand, Kind as CitKind},
