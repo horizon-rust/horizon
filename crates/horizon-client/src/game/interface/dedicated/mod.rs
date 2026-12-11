@@ -1533,7 +1533,10 @@ impl Game<'_> {
         // Main's WorldLoader: a new world's dimensions come from
         // server.properties before the server starts.
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
-        let new_world = !world_dir.join("level.dat").exists();
+        // A world whose level.dat is gone but whose backup reads is not new: it opens from
+        // level.dat_old (`fall_back_to_level_dat_old_without_asking`) with its own settings.
+        let new_world =
+            !world_dir.join("level.dat").exists() && !world_dir.join("level.dat_old").exists();
         // Main.loadOrCreateConfig: a world without level.dat starts from server.properties'
         // initial data packs, and their feature flags become the world's.
         let initial_features = if new_world {
@@ -1683,20 +1686,20 @@ impl Game<'_> {
         // `adopt` keeps them only for a world without data packs of its own.
         let sync = super::lan::sync::preload_sync_data(&self.res.core.item_data);
         let startup_control = self.control.take().map(StartupControl::start).transpose()?;
-        let mut prepared = self.prepare_world_and_rules(WorldRequest::new(
+        let mut request = WorldRequest::new(
             &folder,
             Some(&level_name),
             Some(props.seed),
             game_mode == 1,
             None,
             Arc::new(crate::game::api_values::game_rule_registry()),
-        )?)?;
+        )?;
         // configurePackRepository's init mode: the selected feature packs' flags are the new
-        // world's (`WorldDataConfiguration`), before its packs load, and its rules follow them.
+        // world's (`WorldDataConfiguration`) before anything reads its packs.
         if let Some(features) = initial_features {
-            prepared.level.enabled_features = features.clone().into();
-            self.ui.rules = self.ui.rules.copy_with_features(&features);
+            request = request.with_initial_features(features);
         }
+        let prepared = self.prepare_world_and_rules(request)?;
         *startup_began = true;
         self.native_server_about_to_start(true);
         self.gather_permission_nodes(&props.permission_handler);
