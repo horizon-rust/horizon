@@ -25,6 +25,15 @@ pub trait Rules {
     /// The enchantment definitions: what keeps worn armour on (`PREVENT_ARMOR_CHANGE`).
     fn enchantments(&self) -> &Enchantments;
     fn max_stack(&self, item: &str) -> u32;
+    /// `ItemStack.getMaxStackSize`: the stack's own `max_stack_size`
+    /// component, or vanilla's `getOrDefault` default of 1 when it is removed
+    /// (`!minecraft:max_stack_size`), else `max_stack`'s item size.
+    fn max_stack_of(&self, stack: &ItemStack) -> u32 {
+        stack
+            .own_max_stack_size()
+            .unwrap_or_else(|| self.max_stack(&stack.item))
+            .max(1)
+    }
     /// `Slot.mayPickup`: whether the stack in menu slot `slot` may be taken
     /// out. A block container's slots and the player's own allow it; a mod's
     /// menu can refuse.
@@ -159,7 +168,7 @@ impl Menu {
     }
 
     /// The container slot of a mod menu type's crafting result, and what it shows.
-    fn craft_result(&self) -> Option<(usize, Option<ItemStack>)> {
+    pub(super) fn craft_result(&self) -> Option<(usize, Option<ItemStack>)> {
         let c = self.mod_type?.crafting?;
         Some((c.result, self.craft.as_ref().and_then(|c| c.result.clone())))
     }
@@ -230,8 +239,8 @@ impl SlotRef<'_> {
     /// Whether `sent` (the copy the menu keeps of what the client was last
     /// told, none for a slot it never got) already holds this stack. Both
     /// sides are compared by value: storages hand out a fresh `ItemStack`
-    /// every read, its `Box<StackData>` included, so the nested contents of
-    /// a shulker or a book are compared too.
+    /// every read, so the nested contents of a shulker or a book are
+    /// compared too.
     pub(super) fn matches_sent(&self, sent: Option<&Option<ItemStack>>) -> bool {
         match self {
             SlotRef::Borrowed(now) => sent.is_some_and(|sent| sent.as_ref() == *now),
@@ -287,6 +296,37 @@ impl Slots {
             Slots::Ender => Some(SlotBacking::Ender(n)),
             Slots::Native => Some(SlotBacking::Native(n)),
         }
+    }
+
+    /// Persistent backing for provenance, excluding the preview crafting result.
+    pub fn provenance_backing(
+        self,
+        world: &World,
+        guest: &Guest,
+        slot: usize,
+    ) -> Option<SlotBacking> {
+        if guest
+            .menu
+            .as_ref()
+            .and_then(Menu::craft_result)
+            .is_some_and(|(result, _)| result == slot)
+        {
+            return None;
+        }
+        if let Some((range, links)) = self.links_of(guest)
+            && range.contains(&slot)
+        {
+            let mut within = slot - range.start;
+            for &pos in links {
+                let len = shown(world, pos).map_or(0, <[_]>::len);
+                if within < len {
+                    return Some(SlotBacking::Block(pos, within));
+                }
+                within -= len;
+            }
+            return None;
+        }
+        self.backing(world, slot)
     }
 
     /// The guest's open mod menu's linked slots and their containers, when
@@ -635,7 +675,7 @@ impl View<'_> {
         } else {
             u32::MAX
         };
-        let item_max = rules.max_stack(&stack.item).max(1);
+        let item_max = rules.max_stack_of(stack);
         let Some(menu) = self
             .guest
             .menu
@@ -682,7 +722,28 @@ impl View<'_> {
         {
             return false;
         }
-        stack.is_none_or(|s| rules.may_pickup(i, s))
+        stack.is_none_or(|s| rules.may_pickup(i, s) && self.parts_may_pickup(i, s, rules))
+    }
+    /// The parts' `menu_slot_pickup` for `stack` in menu slot `i` of the guest's open container.
+    /// The guest's own inventory menu (window 0) is not asked here: its clicks run through
+    /// `Menu`, which asks as `PLAYER_INVENTORY_MENU`.
+    fn parts_may_pickup(&self, i: usize, stack: &ItemStack, rules: &dyn Rules) -> bool {
+        let Some(menu) = self
+            .guest
+            .menu
+            .as_ref()
+            .filter(|_| self.container.is_some())
+        else {
+            return true;
+        };
+        let (index, context) = self.slot_context(i);
+        crate::menu::apply_menu_slot_pickup(
+            rules.slot_rules(),
+            &menu.registry_id,
+            index,
+            stack,
+            context,
+        )
     }
     /// The ranges quick move uses: (container start..end, main, hotbar).
     fn player_ranges(&self) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
@@ -843,7 +904,7 @@ fn move_to(
                     context,
                     true,
                     u32::MAX,
-                    rules.max_stack(&stack.item).max(1),
+                    rules.max_stack_of(&stack),
                 )
                 .0
                 {
@@ -1024,7 +1085,7 @@ pub fn click(
                     && let Ok(i) = usize::try_from(slot)
                     && let Some(stack) = view.get(i)
                 {
-                    let max = rules.max_stack(&stack.item).max(1);
+                    let max = rules.max_stack_of(&stack);
                     view.guest.carried = Some(ItemStack {
                         count: max,
                         ..stack
@@ -1174,7 +1235,7 @@ fn pickup(view: &mut View, slot: i32, button: i32, rules: &dyn Rules) {
                 // A slot that takes nothing gives onto the same carried item,
                 // as far as the hand holds (`tryRemove`).
                 if s.same_item_same_components(&c) {
-                    let max = rules.max_stack(&c.item).max(1).saturating_sub(c.count);
+                    let max = rules.max_stack_of(&c).saturating_sub(c.count);
                     let mut slot = HostedSlotView {
                         view,
                         slot: i,
@@ -1421,7 +1482,7 @@ fn pickup_all(view: &mut View, slot: i32, button: i32, rules: &dyn Rules) {
     if view.get(i).is_some() && view.may_pickup(i, rules) {
         return;
     }
-    let max = rules.max_stack(&carried.item).max(1);
+    let max = rules.max_stack_of(&carried);
     // Button 0 walks the slots from the first, button 1 from the last.
     let order: Vec<usize> = if button == 0 {
         (0..view.len()).collect()
@@ -1499,7 +1560,7 @@ fn quick_craft(
                 slots.push(i);
             }
         }
-        _ => {
+        2 => {
             let Some((kind, slots)) = drag.take() else {
                 return;
             };
@@ -1517,7 +1578,7 @@ fn quick_craft(
                 return;
             }
             let mut remaining = i64::from(carried.count);
-            let item_max = rules.max_stack(&carried.item).max(1);
+            let item_max = rules.max_stack_of(&carried);
             let count = slots.len();
             for i in slots {
                 if !view.enabled(i)
@@ -1552,6 +1613,8 @@ fn quick_craft(
             carried.count = remaining.max(0) as u32;
             view.guest.carried = (carried.count > 0).then_some(carried);
         }
+        // `getQuickcraftHeader` 3 is no stage: `resetQuickCraft`, and no stack moves.
+        _ => *drag = None,
     }
 }
 
@@ -1744,6 +1807,61 @@ pub(crate) mod tests {
         assert_eq!(view.get(0).map(|s| s.count), Some(4));
         assert_eq!(view.get(1).map(|s| s.count), Some(4));
         assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(64));
+    }
+
+    /// Stone with its own `max_stack_size`, or with the component removed
+    /// (`!minecraft:max_stack_size`, which vanilla reads as `getOrDefault`'s
+    /// default of one).
+    fn stone(size: Option<i32>, count: u32) -> ItemStack {
+        let mut stack = ItemStack::new("minecraft:stone", count);
+        let data = stack.data_mut();
+        match size {
+            Some(n) => data.set_other(
+                "minecraft:max_stack_size",
+                Some(horizon_core::nbt::Tag::Int(n)),
+            ),
+            None => data.set_other(
+                "!minecraft:max_stack_size",
+                Some(horizon_core::nbt::Tag::Compound(Default::default())),
+            ),
+        };
+        stack.tidy();
+        stack
+    }
+
+    /// `Slot.getMaxStackSize(stack)` in a guest's window is
+    /// `min(container, ItemStack.getMaxStackSize)`: a stack's own
+    /// `max_stack_size` caps the merge, and a removed one leaves one per slot.
+    #[test]
+    fn guest_slot_merges_stop_at_the_stacks_own_size() {
+        let Some(rules) = rules() else {
+            return;
+        };
+        let mut g = guest();
+        let mut chest = vec![Some(stone(Some(4), 2)), Some(stone(None, 1))];
+        let mut drag = None;
+        let mut view = View {
+            guest: &mut g,
+            container: Some(&mut chest),
+            shulker: false,
+            container_limits: Vec::new(),
+            hidden: &[],
+            sounds: Vec::new(),
+            slot_snapshot: Default::default(),
+            loop_context: &crate::test_resources::loop_context(
+                horizon_world::native_load_context::LoopSide::Server,
+            ),
+        };
+        // The slot takes four, two are there: two of the five in hand go in.
+        view.guest.carried = Some(stone(Some(4), 5));
+        click(&mut view, &mut drag, 0, 0, input::PICKUP, &rules);
+        assert_eq!(view.get(0).map(|s| s.count), Some(4));
+        assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(3));
+        // A removed component holds one, so nothing merges into it.
+        view.guest.carried = Some(stone(None, 1));
+        click(&mut view, &mut drag, 1, 0, input::PICKUP, &rules);
+        assert_eq!(view.get(1).map(|s| s.count), Some(1));
+        assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(1));
     }
 
     /// A guest's chest clicks run `BundleItem`'s overrides: a carried
@@ -2252,6 +2370,32 @@ pub(crate) mod tests {
         );
         assert!(view.guest.carried.is_none());
         assert_eq!(crate::menu::quick_craft_count(0, 8, 2, 8, 3, 64), 3);
+    }
+
+    #[test]
+    fn quick_craft_header_that_is_no_stage_drops_the_drag() {
+        let Some(rules) = rules() else { return };
+        let mut guest = guest();
+        let mut chest = vec![None; 2];
+        let mut view = View {
+            guest: &mut guest,
+            container: Some(&mut chest),
+            shulker: false,
+            container_limits: Vec::new(),
+            hidden: &[],
+            sounds: Vec::new(),
+            slot_snapshot: Default::default(),
+            loop_context: crate::test_resources::server_loop_context(),
+        };
+        view.guest.carried = Some(ItemStack::new("minecraft:stone", 8));
+        let mut drag = Some((0, vec![0, 1]));
+        quick_craft(&mut view, &mut drag, -999, 3, &rules);
+        assert!(drag.is_none());
+        assert!(view.get(0).is_none() && view.get(1).is_none());
+        assert_eq!(
+            view.guest.carried.as_ref().map(|stack| stack.count),
+            Some(8)
+        );
     }
 
     #[test]

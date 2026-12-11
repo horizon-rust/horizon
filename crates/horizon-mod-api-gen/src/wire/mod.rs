@@ -41,6 +41,7 @@ pub(super) const IMPORTS: &[&str] = &[
     "Levels",
     "Messages",
     "Players",
+    "Profiles",
     "RuntimeLevels",
     "ClientSession",
     "RenderAssets",
@@ -87,6 +88,7 @@ pub(super) const REACHED: &[(&str, &str, &str)] = &[
     ("Levels", "server_host", "Ok(h.levels())"),
     ("Messages", "server_host", "Ok(h.messages())"),
     ("Players", "server_host", "Ok(h.players())"),
+    ("Profiles", "server_host_mut", "Ok(h.profiles())"),
     ("RuntimeLevels", "server_host_mut", "Ok(h.runtime_levels())"),
     ("ClientSession", "client_host", "Ok(h.client_session())"),
     ("RenderAssets", "client_host", "Ok(h.render_assets())"),
@@ -314,6 +316,15 @@ pub(super) struct Surface<'a> {
     pub(super) parts: Vec<(&'static str, String)>,
 }
 
+/// The calls a wasm mod is denied, with the reply the host gives a binary that still imports
+/// one. Their trait methods are `#[cfg(not(target_arch = "wasm32"))]`, so the wasm guest has no
+/// impl of them, and a mod that calls one fails to compile for wasm; the import names stay in the
+/// table so the runtime can refuse a binary built before (#20072).
+pub(super) const WASM_DENIED: &[(&str, &str, &str)] = &[
+    ("ClientHost", "clipboard_text", "None::<String>"),
+    ("ClientHost", "set_clipboard_text", "false"),
+];
+
 /// The line on a method's doc that keeps it off wasm, and says why.
 const NOT_ON_WASM: &str = "Not on wasm: ";
 
@@ -344,13 +355,25 @@ pub(super) fn surface<'a>(
     surface_reading(root, included, None)
 }
 
+/// Half-open private record ranges first allocated while resolving native-only hooks.
+pub(super) type NativeHookRecords = std::collections::BTreeMap<String, Vec<(usize, usize)>>;
+
 /// [`surface`]; with `missing`, a listed boundary trait the tree does not have is pushed there
 /// instead of refusing the tree (the surface export reads older trees whose API predates a
 /// listed trait; the build never does).
 pub(super) fn surface_reading<'a>(
     root: &'a Path,
     included: &'a [(&'a str, &'a str)],
+    missing: Option<&mut Vec<String>>,
+) -> Result<Surface<'a>, String> {
+    surface_with_records(root, included, missing, None)
+}
+
+fn surface_with_records<'a>(
+    root: &'a Path,
+    included: &'a [(&'a str, &'a str)],
     mut missing: Option<&mut Vec<String>>,
+    mut native_records: Option<&mut NativeHookRecords>,
 ) -> Result<Surface<'a>, String> {
     let mut types = Types::new(Index::new(root, included))?;
     let api = types.index.module("mod_api", &[])?;
@@ -430,15 +453,29 @@ pub(super) fn surface_reading<'a>(
             if hidden(&function.attrs) && !subscription {
                 continue;
             }
-            if not_on_wasm(&function.attrs) {
+            let native_only = not_on_wasm(&function.attrs);
+            if native_only {
                 excused.push((*owner, name.clone()));
             }
+            let record_hook = native_only
+                && native_records.is_some()
+                && exports().contains(owner)
+                && hooks.iter().any(|(_, hook_name)| hook_name == &name);
+            let first_record = types.defs.len();
             match method(&mut types, *module, owner, function, &subst) {
                 Ok(mut method) => {
                     method.via = via.clone();
                     methods.push(method);
                 }
                 Err(why) => unbound.push(Unbound { owner, name, why }),
+            }
+            if let Some(records) = native_records.as_deref_mut()
+                && record_hook
+            {
+                records
+                    .entry(function.sig.ident.to_string())
+                    .or_default()
+                    .push((first_record, types.defs.len()));
             }
         }
     }
@@ -636,10 +673,18 @@ pub struct Generated {
 }
 
 pub fn generate(root: &Path, included: &[(&str, &str)]) -> Result<Generated, String> {
+    generate_with_records(root, included, None)
+}
+
+pub(super) fn generate_with_records(
+    root: &Path,
+    included: &[(&str, &str)],
+    native_records: Option<&mut NativeHookRecords>,
+) -> Result<Generated, String> {
     let providers = crate::capability_providers::generate(root, included)?.0;
     let mut with_providers = included.to_vec();
     with_providers.push(("capability_providers_generated.rs", providers.as_str()));
-    let surface = surface(root, &with_providers)?;
+    let surface = surface_with_records(root, &with_providers, None, native_records)?;
     coverage(&surface)?;
     names::check_names(&surface.methods)?;
     let mut wire = borrowed::calls(&surface.types);
@@ -704,168 +749,85 @@ pub fn generate(root: &Path, included: &[(&str, &str)]) -> Result<Generated, Str
     })
 }
 
-/// Public owned API values available to point records, without inspecting their fields.
-/// The generated record's Wire bounds check its members; Clone permits copying a borrowed
-/// argument, while a live capability such as Transaction remains non-copyable.
-pub(crate) fn owned_types(
-    root: &Path,
-    included: &[(&str, &str)],
-) -> Result<std::collections::BTreeSet<String>, String> {
-    let providers = crate::capability_providers::generate(root, included)?.0;
-    let mut with_providers = included.to_vec();
-    with_providers.push(("capability_providers_generated.rs", providers.as_str()));
-    let mut surface = surface(root, &with_providers)?;
-    // Every owned signature def appears in generated WIRE_LAYOUT with a Wire bound.
-    // That compile-time guarantee covers macro-generated slot keys/handle codecs too;
-    // no owned field traversal or second Wire-implementation discovery is needed.
-    let mut clones = std::collections::HashSet::new();
-    let implementations = surface
-        .types
-        .index
-        .modules
+/// The owned types the transport's control payloads reach, which no call names: `InitInput`, what
+/// a mod's start receives, is a list of `PackageInfo`. The core hash mixes in their layouts.
+const CONTROL_OWNED: &[&str] = &["mod_api::PackageInfo"];
+
+/// The owned types the core reaches, by the path the glue names them by: the control payloads'
+/// and those of the prepared hooks' entries (`reads:Vec<crate::EquipReadRow>`), sorted.
+fn core_owned(abis: &[prepared::Abi]) -> Vec<String> {
+    let mut paths: std::collections::BTreeSet<String> = CONTROL_OWNED
         .iter()
-        .enumerate()
-        .flat_map(|(module, source)| {
-            source.items.iter().filter_map(move |item| match item {
-                Item::Impl(item)
-                    if item.trait_.as_ref().is_some_and(|(_, path, _)| {
-                        path.segments.last().is_some_and(|s| s.ident == "Clone")
-                    }) =>
-                {
-                    Some((module, item.self_ty.clone()))
-                }
-                _ => None,
-            })
-        })
-        .collect::<Vec<_>>();
-    for (module, ty) in implementations {
-        let syn::Type::Path(path) = *ty else {
-            continue;
-        };
-        let path = path
-            .path
-            .segments
-            .iter()
-            .map(|s| s.ident.to_string())
-            .collect::<Vec<_>>();
-        if let Ok(Found::Item(id)) = surface.types.index.resolve_path(module, &path) {
-            clones.insert(id);
-        }
-    }
-    let cloned =
-        |index: &Index<'_>, id| ty::derives(index.item(id), "Clone") || clones.contains(&id);
-    let mut allowed = std::collections::BTreeSet::new();
-    for (def, value) in surface
-        .types
-        .defs
-        .iter()
-        .enumerate()
-        .filter(|(_, value)| value.lifetimes == 0)
-    {
-        let item = surface
-            .types
-            .by_item
-            .iter()
-            .find_map(|(item, d)| (*d == def).then_some(*item));
-        if item.map_or(value.rust.starts_with("serde_json::"), |id| {
-            cloned(&surface.types.index, id)
-        }) {
-            allowed.insert(value.rust.replace(' ', ""));
-        }
-    }
-    // Index both the public boundary reexports and checked codec declarations.
-    // These lookups load source files; they do not classify any owned fields.
-    surface.types.index.module("mod_api", &["wire".into()])?;
-    let codec = surface
-        .types
-        .index
-        .module("mod_api", &["wire".into(), "wire_types".into()])?;
-    let mut codecs = std::collections::HashSet::new();
-    for item in surface.types.index.modules[codec].items.clone() {
-        let Item::Impl(item) = item else {
-            continue;
-        };
-        // wire_types imports precisely crate::wire::Wire. Its direct impl targets
-        // include foreign reexports such as ConnectionKind, which cannot derive here.
-        if !item
-            .trait_
-            .as_ref()
-            .is_some_and(|(_, p, _)| p.segments.last().is_some_and(|s| s.ident == "Wire"))
-        {
-            continue;
-        }
-        let syn::Type::Path(path) = &*item.self_ty else {
-            continue;
-        };
-        let path = path
-            .path
-            .segments
-            .iter()
-            .map(|s| s.ident.to_string())
-            .collect::<Vec<_>>();
-        if let Ok(Found::Item(id)) = surface.types.index.resolve_path(codec, &path) {
-            codecs.insert(id);
-        }
-    }
-    // Reuse the parsed module inventory. Extra declarations need an explicit
-    // derive or checked codec; Clone alone (or a no-Wire reason) is never proof.
-    let modules = surface
-        .types
-        .index
-        .modules
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.krate == "mod_api")
-        .map(|(module, m)| (module, m.path.clone(), m.items.clone()))
-        .collect::<Vec<_>>();
-    for (module, prefix, items) in modules {
-        for item in items {
-            let names = match item {
-                Item::Use(item) if matches!(item.vis, syn::Visibility::Public(_)) => {
-                    crate::capability_providers::use_names(&item.tree)
-                }
-                Item::Struct(item) if matches!(item.vis, syn::Visibility::Public(_)) => {
-                    vec![item.ident.to_string()]
-                }
-                Item::Enum(item) if matches!(item.vis, syn::Visibility::Public(_)) => {
-                    vec![item.ident.to_string()]
-                }
-                _ => continue,
-            };
-            for name in names {
-                let Ok(Found::Item(id)) = surface.types.index.resolve(module, &name) else {
-                    continue;
-                };
-                let declaration = surface.types.index.item(id);
-                let generics = match declaration {
-                    Item::Struct(item) => &item.generics,
-                    Item::Enum(item) => &item.generics,
-                    _ => continue,
-                };
-                if generics.params.is_empty()
-                    && (ty::derives(declaration, "Wire") || codecs.contains(&id))
-                    && cloned(&surface.types.index, id)
-                {
-                    let path = std::iter::once("mod_api")
-                        .chain(prefix.iter().map(String::as_str))
-                        .chain(std::iter::once(name.as_str()))
-                        .collect::<Vec<_>>()
-                        .join("::");
-                    if public_path(&surface.types.index, &path) {
-                        allowed.insert(path);
-                    }
-                }
+        .map(|path| (*path).to_owned())
+        .collect();
+    for entry in abis.iter().flat_map(|abi| &abi.entries) {
+        for argument in entry.input.iter().chain(&entry.output) {
+            let ty = argument.split_once(':').map_or(*argument, |(_, ty)| ty);
+            let ty = ty
+                .strip_prefix("Vec<")
+                .and_then(|ty| ty.strip_suffix('>'))
+                .unwrap_or(ty);
+            // `crate::wire::Id` is a transport value; scalars and tuples have no owned type.
+            if let Some(name) = ty.strip_prefix("crate::")
+                && !name.starts_with("wire::")
+            {
+                paths.insert(format!("mod_api::{name}"));
             }
         }
     }
-    Ok(allowed)
+    paths.into_iter().collect()
 }
 
-/// A defining path is usable by generated records only through public modules.
-fn public_path(index: &Index<'_>, path: &str) -> bool {
-    let segments = path.split("::").skip(1).collect::<Vec<_>>();
-    (0..segments.len().saturating_sub(1)).all(|depth| {
-        index.modules.iter().find(|m| m.krate == "mod_api" && m.path.iter().map(String::as_str).eq(segments[..depth].iter().copied())).is_some_and(|m| m.items.iter().any(|item| matches!(item, Item::Mod(child) if child.ident == segments[depth] && matches!(child.vis, syn::Visibility::Public(_)))))
+/// What a wasm mod and the game check each other by when it loads (`mod_surface::boundary`):
+/// every call's key, signature hash and the owned types it reaches, as `call_layouts` mixes them,
+/// a fingerprint of the core hash's inputs that the source holds (the hand-written codecs and
+/// the transport values `codecs` reads, and the prepared hooks' ABI) and the owned types the
+/// core reaches: the control payloads' and the prepared hooks' entries' (`prepared_abi_layout`
+/// mixes in each entry type's layout). The owned types' shapes are left for the surface export
+/// to fill in.
+pub(crate) fn boundary(
+    root: &Path,
+    surface: &Surface<'_>,
+) -> Result<mod_surface::boundary::Boundary, String> {
+    let prepared = crate::Catalog::load(root)?
+        .hooks
+        .into_iter()
+        .filter_map(|hook| hook.prepared.map(|field| (hook.name, field)))
+        .collect::<Vec<_>>();
+    let abis = prepared::describe(&surface.methods, &prepared)?;
+    let (codecs, _) = codecs(root)?;
+    let core = names::fnv(&format!(
+        "{:#x};{:#x};{:#x};{}",
+        core(codecs, FILE_ROOTS),
+        prepared::PREPARE,
+        prepared::RELEASE,
+        prepared::layout_code(&abis)
+    ));
+    let calls = names::calls(&surface.types, &surface.methods, &surface.dropped)
+        .into_iter()
+        .map(
+            |(key, signature, found, export)| mod_surface::boundary::Call {
+                key,
+                signature: format!("{signature:016x}"),
+                export,
+                owned: found
+                    .iter()
+                    .map(|def| mod_surface::boundary::Owned {
+                        path: surface.types.defs[*def].rust.clone(),
+                        shape: None,
+                    })
+                    .collect(),
+            },
+        )
+        .collect();
+    Ok(mod_surface::boundary::Boundary {
+        schema: mod_surface::boundary::SCHEMA,
+        core: format!("{core:016x}"),
+        core_owned: core_owned(&abis)
+            .into_iter()
+            .map(|path| mod_surface::boundary::Owned { path, shape: None })
+            .collect(),
+        calls,
     })
 }
 
@@ -1164,6 +1126,207 @@ mod tests {
     }
 
     const NBT: &str = "impl Tag {\n    pub fn id(&self) -> u8 { match self { Self::End => 0, Self::Int(_) => 3 } }\n    pub fn get(&self) {}\n}\nimpl Default for Limits {\n    fn default() -> Self { Self { max_depth: 512 } }\n}\n";
+
+    /// `codecs` reads a file outside the codec module only when its text says `Wire for`, so an
+    /// `impl Wire` whose header splits that over two lines would cross unhashed (#18400). Every
+    /// hand-written codec of the tree it reads must be in a file it reads.
+    #[test]
+    fn every_hand_written_codec_is_in_a_file_the_core_hash_reads() {
+        use syn::Item;
+        fn test_only(attrs: &[syn::Attribute]) -> bool {
+            attrs.iter().any(|attr| {
+                attr.path().is_ident("cfg")
+                    && quote::ToTokens::to_token_stream(attr)
+                        .to_string()
+                        .contains("test")
+            })
+        }
+        /// Whether `items` hold what `codecs`' `items` hashes: a `Wire` impl or a macro writing one.
+        fn codec(items: &[Item]) -> bool {
+            items.iter().any(|item| match item {
+                Item::Impl(block) => {
+                    !test_only(&block.attrs)
+                        && block.trait_.as_ref().is_some_and(|(_, path, _)| {
+                            path.segments.last().is_some_and(|s| s.ident == "Wire")
+                        })
+                }
+                Item::Macro(mac) => {
+                    mac.mac.path.is_ident("macro_rules")
+                        && mac.mac.tokens.to_string().contains("Wire for")
+                }
+                Item::Mod(module) if !test_only(&module.attrs) => module
+                    .content
+                    .as_ref()
+                    .is_some_and(|(_, content)| codec(content)),
+                _ => false,
+            })
+        }
+        fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, files);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        // `codecs`' directories; below, the files it skips and the codec module it reads whole.
+        for dir in ["crates/horizon-mod-vocab/src", "crates/horizon-mod-api/src"] {
+            walk(&root.join(dir), &mut files);
+        }
+        let (mut read, mut unread) = (0, Vec::new());
+        for path in files {
+            let key = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if key.contains("tests")
+                || key.contains("golden")
+                || key.starts_with("crates/horizon-mod-vocab/src/wire/")
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            if !codec(&syn::parse_file(&text).unwrap().items) {
+                continue;
+            }
+            // Read by the production filter: the file's codecs move the hash `codecs` gives.
+            if core_hash_of(&key, &text) != core_hash_of(&key, "") {
+                read += 1;
+            } else {
+                unread.push(key);
+            }
+        }
+        assert!(
+            unread.is_empty(),
+            "codecs the core hash doesn't read: {unread:?}"
+        );
+        assert!(
+            read > 0,
+            "no hand-written codec found outside the codec module"
+        );
+    }
+
+    /// `codecs`' hash of a tree holding only `text` at `key` (and the real network NBT codec).
+    fn core_hash_of(key: &str, text: &str) -> u64 {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static RUN: AtomicUsize = AtomicUsize::new(0);
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::temp_dir().join(format!(
+            "horizon-core-hash-{}-{}",
+            std::process::id(),
+            RUN.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = root.join(key);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("crates/horizon-mod-vocab/src")).unwrap();
+        std::fs::create_dir_all(root.join("crates/horizon-mod-api/src")).unwrap();
+        std::fs::create_dir_all(root.join(super::NBT).parent().unwrap()).unwrap();
+        std::fs::copy(repo.join(super::NBT), root.join(super::NBT)).unwrap();
+        std::fs::write(&file, text).unwrap();
+        let hash = super::codecs(&root).unwrap().0;
+        std::fs::remove_dir_all(&root).ok();
+        hash
+    }
+
+    /// A codec written with a qualified path (`impl crate::wire::Wire for …`) is in the core
+    /// hash: an edit to its body alone, the bytes it writes, moves it (#18400).
+    #[test]
+    fn a_qualified_wire_impls_body_is_in_the_core_hash() {
+        let key = "crates/horizon-mod-vocab/src/entity/attachment_query.rs";
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let text = std::fs::read_to_string(repo.join(key)).unwrap();
+        assert!(text.contains("impl crate::wire::Wire for AttachmentWriteToken {"));
+        let body = "out.put(&generation);";
+        assert_eq!(text.matches(body).count(), 1);
+        assert_ne!(
+            core_hash_of(key, &text),
+            core_hash_of(key, &text.replace(body, "out.put(&(generation + 1));"))
+        );
+    }
+
+    /// A wasm guest builds an `EntityTypeKey` from its slot without the native `from_slot`
+    /// (`entity/types.rs`), in code neither hash reads and no native test runs (#18400). It is
+    /// pinned here as written; it is the only wasm-only branch of the projections
+    /// `wire_layout_tests` covers outside the codec module (`AttachmentBatch::query`'s is no codec).
+    #[test]
+    fn a_guest_keeps_an_entity_type_keys_slot() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let wasm_only = "#[cfg(target_arch = \"wasm32\")]";
+        let read = |key: &str| std::fs::read_to_string(repo.join(key)).unwrap();
+        let branches: Vec<(&str, usize)> = [
+            "crates/horizon-core/src/identifier.rs",
+            "crates/horizon-mod-runtime/src/attachments/index.rs",
+            "crates/horizon-mod-vocab/src/client/keyframe_animation.rs",
+            "crates/horizon-mod-vocab/src/client/model_instance.rs",
+            "crates/horizon-mod-vocab/src/client/posed_parts.rs",
+            "crates/horizon-mod-vocab/src/client/render_pipeline.rs",
+            "crates/horizon-mod-vocab/src/content/registry_keys.rs",
+            "crates/horizon-mod-vocab/src/entity/attachment_query.rs",
+            "crates/horizon-mod-vocab/src/entity/types.rs",
+            "crates/horizon-mod-vocab/src/item/item_stack.rs",
+            "crates/horizon-mod-vocab/src/item/storage.rs",
+            "crates/horizon-mod-vocab/src/item/types.rs",
+            "crates/horizon-mod-vocab/src/world/ticket_controller.rs",
+        ]
+        .into_iter()
+        .map(|key| (key, read(key).matches(wasm_only).count()))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+        assert_eq!(
+            branches,
+            [
+                ("crates/horizon-mod-vocab/src/entity/attachment_query.rs", 1),
+                ("crates/horizon-mod-vocab/src/entity/types.rs", 1),
+            ],
+            "a new wasm-only branch in a projection's helpers needs pinning here"
+        );
+        let file = syn::parse_file(&read("crates/horizon-mod-vocab/src/entity/types.rs")).unwrap();
+        let try_from = file
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Impl(block)
+                    if quote::ToTokens::to_token_stream(&block.self_ty).to_string()
+                        == "EntityTypeKey"
+                        && block.trait_.as_ref().is_some_and(|(_, path, _)| {
+                            quote::ToTokens::to_token_stream(path).to_string() == "TryFrom < u32 >"
+                        }) =>
+                {
+                    block.items.iter().find_map(|item| match item {
+                        syn::ImplItem::Fn(f) if f.sig.ident == "try_from" => Some(f),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .expect("EntityTypeKey's TryFrom<u32>");
+        let guest: Vec<String> = try_from
+            .block
+            .stmts
+            .iter()
+            .filter_map(|stmt| match stmt {
+                syn::Stmt::Expr(syn::Expr::Block(block), _)
+                    if block.attrs.iter().any(|attr| {
+                        quote::ToTokens::to_token_stream(attr).to_string()
+                            == "# [cfg (target_arch = \"wasm32\")]"
+                    }) =>
+                {
+                    Some(quote::ToTokens::to_token_stream(&block.block).to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        let expected = syn::parse_str::<syn::Block>("{ Ok(Self(slot)) }").unwrap();
+        assert_eq!(
+            guest,
+            [quote::ToTokens::to_token_stream(&expected).to_string()]
+        );
+    }
 
     /// The core hash covers the file roots' selectors: swapping two refuses mods built before.
     #[test]

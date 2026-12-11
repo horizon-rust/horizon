@@ -6,6 +6,7 @@
 //! network threads ([`io_pool`]): they forward decoded packets to the game
 //! thread, frame, compress and encrypt what the game queues, and keep the
 //! keep-alive schedule on their own so a long tick never times a client out.
+mod cauldron_wire;
 mod payloads;
 use super::config_payloads::ConfigIo;
 use super::{
@@ -15,6 +16,7 @@ use super::{
     io_pool::{self, Session as _},
 };
 use crate::raw_payloads::{Side, Transport};
+use crate::text::Text;
 use horizon_protocol::{
     PROTOCOL_VERSION,
     connection::{ConnWriter, Connection, Counters},
@@ -52,6 +54,186 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// sockets would otherwise take for 30 s each. Configuration and play keep [`READ_TIMEOUT`] (a
 /// resource pack downloads in configuration).
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the configuration steps a client completes by itself (answering the known packs,
+/// the content check, finishing) may wait on it in all. Vanilla has no such limit, but its
+/// players in configuration hold no place in the player list; here an admitted login holds one
+/// from `try_admit` on, and each packet renews [`READ_TIMEOUT`], so a client that only answered
+/// pings or sent stray packets would hold it for good. The steps that wait on the player (the
+/// code of conduct, the resource pack prompt) and the server's own work don't count.
+const CONFIGURATION_LIMIT: Duration = Duration::from_secs(120);
+/// How long each prompt the player answers in configuration (the code of conduct, the resource
+/// pack: its download can take minutes) may wait on them. Vanilla has no limit, but here an
+/// admitted login holds a player's place from `try_admit` on; this bounds a client that never
+/// answers.
+const PROMPT_LIMIT: Duration = Duration::from_secs(300);
+/// How long a resource pack may take to download and load once the client reports progress
+/// (accepted, downloaded), in all from that first report: [`PROMPT_LIMIT`] bounds only the
+/// player's answer. A large pack on a slow line can take minutes; this still ends a client that
+/// never finishes.
+const PACK_LOAD_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+/// Configuration's limits ([`CONFIGURATION_LIMIT`], [`PROMPT_LIMIT`], [`PACK_LOAD_LIMIT`]): a
+/// test shortens them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ConfigurationLimits {
+    pub(super) automatic: Duration,
+    pub(super) prompt: Duration,
+    pub(super) pack_load: Duration,
+}
+
+impl Default for ConfigurationLimits {
+    fn default() -> Self {
+        Self {
+            automatic: CONFIGURATION_LIMIT,
+            prompt: PROMPT_LIMIT,
+            pack_load: PACK_LOAD_LIMIT,
+        }
+    }
+}
+/// Closes a configuring connection when its deadline passes, from a thread of its own: a write
+/// to a client that doesn't read (a registry burst into a full window, the queued writer's drain
+/// at the hand-off) blocks where no read deadline reaches, and each bit of progress renews
+/// [`WRITE_TIMEOUT`]. The steps the client completes by itself share [`CONFIGURATION_LIMIT`] in
+/// wall time; a prompt holds its own deadline instead ([`Self::pause`]), the server's own work
+/// none. A memory connection (the integrated server's own player) has no watch.
+struct ConfigurationWatch {
+    shared: Option<Arc<(std::sync::Mutex<WatchState>, std::sync::Condvar)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// What is left of the automatic steps' allowance, and since when it runs.
+    left: Duration,
+    since: Option<Instant>,
+    /// Closes the connection from the configuring thread, for a deadline that passed before the
+    /// watch thread woke to it ([`Self::expired`]).
+    closer: Option<horizon_protocol::connection::Closer>,
+}
+
+#[derive(Default)]
+struct WatchState {
+    deadline: Option<Instant>,
+    done: bool,
+    fired: bool,
+}
+
+impl ConfigurationWatch {
+    /// Starts the watch with the automatic steps' allowance running.
+    fn start(c: &Connection, automatic: Duration) -> Result<Self, String> {
+        let mut watch = Self {
+            shared: None,
+            thread: None,
+            left: automatic,
+            since: None,
+            closer: None,
+        };
+        if c.is_memory() {
+            return Ok(watch);
+        }
+        let closer = c.reader.closer().map_err(|e| e.to_string())?;
+        watch.closer = Some(c.reader.closer().map_err(|e| e.to_string())?);
+        let shared = Arc::new((
+            std::sync::Mutex::new(WatchState::default()),
+            std::sync::Condvar::new(),
+        ));
+        let watched = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("horizon-configuration-watch".into())
+            .spawn(move || {
+                let (state, wake) = &*watched;
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                while !s.done {
+                    s = match s.deadline {
+                        Some(at) if Instant::now() >= at => {
+                            s.fired = true;
+                            closer.close();
+                            return;
+                        }
+                        Some(at) => {
+                            let left = at.saturating_duration_since(Instant::now());
+                            wake.wait_timeout(s, left)
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0
+                        }
+                        None => wake.wait(s).unwrap_or_else(|e| e.into_inner()),
+                    };
+                }
+            })
+            .map_err(|e| format!("cannot watch configuration: {e}"))?;
+        watch.shared = Some(shared);
+        watch.thread = Some(thread);
+        watch.resume();
+        Ok(watch)
+    }
+
+    /// Whether the deadline fired: one that passed fires here, under the watch's lock, should the
+    /// watch thread not have woken to it yet. A phase change or the stop checks it first, so a
+    /// deadline missed while the configuring thread worked never gives way to a later one.
+    fn expired(&self, s: &mut WatchState) -> bool {
+        if !s.fired && s.deadline.is_some_and(|at| Instant::now() >= at) {
+            s.fired = true;
+            if let Some(closer) = &self.closer {
+                closer.close();
+            }
+        }
+        s.fired
+    }
+
+    fn set(&self, deadline: Option<Instant>) {
+        if let Some(shared) = &self.shared {
+            let (state, wake) = &**shared;
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            if self.expired(&mut s) {
+                return;
+            }
+            s.deadline = deadline;
+            wake.notify_one();
+        }
+    }
+
+    /// The automatic steps' allowance stops running; `limit` from now holds instead, or no
+    /// deadline at all.
+    fn pause(&mut self, limit: Option<Duration>) {
+        if let Some(since) = self.since.take() {
+            self.left = self.left.saturating_sub(since.elapsed());
+        }
+        self.set(limit.map(|limit| Instant::now() + limit));
+    }
+
+    /// The automatic steps' allowance runs again, from what is left of it.
+    fn resume(&mut self) {
+        let now = Instant::now();
+        self.since = Some(now);
+        self.set(Some(now + self.left));
+    }
+
+    /// Stops the watch: whether a deadline passed first, and it closed the connection.
+    fn finish(mut self) -> bool {
+        self.stop()
+    }
+
+    fn stop(&mut self) -> bool {
+        let Some(shared) = self.shared.take() else {
+            return false;
+        };
+        let fired = {
+            let (state, wake) = &*shared;
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            let fired = self.expired(&mut s);
+            s.done = true;
+            wake.notify_one();
+            fired
+        };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        fired
+    }
+}
+
+impl Drop for ConfigurationWatch {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// Vanilla's server-side disconnect during login is a JSON component.
 fn login_disconnect(c: &mut Connection, reason: &horizon_core::nbt::Tag) {
     let json = component_json(reason);
@@ -65,7 +247,7 @@ fn login_disconnect(c: &mut Connection, reason: &horizon_core::nbt::Tag) {
 pub fn component_json(tag: &horizon_core::nbt::Tag) -> String {
     component_value(tag).compact()
 }
-fn component_value(tag: &horizon_core::nbt::Tag) -> crate::server::json::Json {
+pub fn component_value(tag: &horizon_core::nbt::Tag) -> crate::server::json::Json {
     use crate::server::json::Json;
     use horizon_core::nbt::Tag;
     const ORDER: &[&str] = &[
@@ -130,7 +312,18 @@ fn component_value(tag: &horizon_core::nbt::Tag) -> crate::server::json::Json {
         Tag::Byte(b) => Json::Bool(*b != 0),
         Tag::Int(i) => Json::Number(i.to_string()),
         Tag::Long(i) => Json::Number(i.to_string()),
+        Tag::Short(i) => Json::Number(i.to_string()),
+        Tag::Float(bits) => finite_number(f64::from(f32::from_bits(*bits))),
+        Tag::Double(bits) => finite_number(f64::from_bits(*bits)),
         _ => Json::Null,
+    }
+}
+fn finite_number(value: f64) -> crate::server::json::Json {
+    use crate::server::json::Json;
+    if value.is_finite() {
+        Json::Number(value.to_string())
+    } else {
+        Json::Null
     }
 }
 
@@ -276,6 +469,8 @@ impl Undrained {
 #[derive(Clone)]
 pub struct PlayerSender {
     payload_transport: Arc<Transport>,
+    /// This guest has not matched the content registry that declares this optional type.
+    hidden_cauldron_kind: Option<i32>,
     /// What the player's network thread has handed the hub and the hub hasn't taken yet.
     pub undrained: Arc<Undrained>,
     /// The bytes of the bodies sent and not framed yet.
@@ -295,9 +490,14 @@ pub struct PlayerSender {
     /// The `horizon:menu_extra` payload layout the client reads: its revision answer,
     /// 0 for one that did not answer (the legacy layout, a menu of a block only).
     pub menu_extra_rev: u8,
+    /// The play packets sent and received, by id, while a mod counts them; shared with the
+    /// connection's network thread, which counts what it receives.
+    pub packet_counts: Arc<super::packet_counts::PacketCounts>,
     /// The host and port the client typed in its handshake ([`typed_address`]), None for a
     /// connection that sent none.
     pub connect: Option<(Arc<str>, u16)>,
+    /// The older release the client is on, `None` for 26.3 (`Connection::older_client`).
+    pub older_client: Option<horizon_protocol::adapter::ServerVersion>,
 }
 #[derive(Clone)]
 enum To {
@@ -366,11 +566,14 @@ impl PlayerSender {
             to: To::Channel(tx),
             wire: None,
             payload_transport: Transport::empty(),
+            hidden_cauldron_kind: None,
             datapack_offer: None,
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     #[cfg(test)]
@@ -393,6 +596,7 @@ impl PlayerSender {
         let inspect = outbox.clone();
         let sender = Self {
             payload_transport: transport,
+            hidden_cauldron_kind: None,
             undrained: Arc::default(),
             pending,
             held: Arc::default(),
@@ -409,7 +613,9 @@ impl PlayerSender {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         };
         (sender, move || inspect.queued_contents())
     }
@@ -423,11 +629,14 @@ impl PlayerSender {
             to: To::Disabled,
             wire: None,
             payload_transport: Transport::empty(),
+            hidden_cauldron_kind: None,
             datapack_offer: None,
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     /// The bytes received from and sent to the client on the wire so far.
@@ -472,6 +681,20 @@ impl PlayerSender {
             return true;
         }
         self.reserve(cost)
+    }
+    /// A body framed ahead of the connection's session ([`Self::prepare_payload`]: a mod's plugin message) under
+    /// the id this player's client knows the packet by. 1.21.4 and older number custom_payload one up from
+    /// 26.3, so 26.3's id reads there as custom_chat_completions and drops the client. `None` when the client
+    /// has no such packet.
+    pub fn body_for_client(
+        &self,
+        state: horizon_protocol::State,
+        body: Vec<u8>,
+    ) -> Option<Vec<u8>> {
+        match self.older_client {
+            Some(version) => version.clientbound_body_down(state, body),
+            None => Some(body),
+        }
     }
     /// Prepare a whole encoded packet without publishing it. The channel is diagnostic only;
     /// its wire identifier must already be included in `body`.
@@ -523,10 +746,14 @@ impl PlayerSender {
         if matches!(self.to, To::Disabled) {
             return;
         }
+        let Some(body) = cauldron_wire::project(body, self.hidden_cauldron_kind) else {
+            return;
+        };
         if !self.reserve_body(io_pool::charge(body.retained())) {
             self.close();
             return;
         }
+        self.packet_counts.add_body(&body);
         if HOLDING.get() {
             self.held().push(body);
         } else {
@@ -552,6 +779,15 @@ impl PlayerSender {
             self.pending.load(Ordering::Relaxed),
         )
     }
+    /// The bodies held by this sender during a test tick, before the channel path flattens them.
+    #[cfg(test)]
+    pub(crate) fn held_bodies(&self) -> Vec<Body> {
+        self.held().clone()
+    }
+    /// Whether the tick holds packets it has not handed to the network thread yet.
+    pub fn flush_pending(&self) -> bool {
+        !matches!(self.to, To::Disabled) && !self.held().is_empty()
+    }
     /// Several packets in order, as [`Self::send`] each: under one lock
     /// while the tick holds them. Shared bodies stay shared up to the wire.
     pub fn send_many<B: Into<Body>>(&self, bodies: impl IntoIterator<Item = B>) {
@@ -565,24 +801,50 @@ impl PlayerSender {
             return;
         }
         let mut held = self.held();
+        // Each body is projected and held, their charges are reserved as one sum, then they are counted: the
+        // same bodies in the same order and the same budget as one body at a time.
+        let start = held.len();
+        let mut cost = 0usize;
         for body in bodies {
-            let body = body.into();
+            let Some(body) = cauldron_wire::project(body.into(), self.hidden_cauldron_kind) else {
+                continue;
+            };
+            cost = cost.saturating_add(io_pool::charge(body.retained()));
+            held.push(body);
+        }
+        if self.reserve_body(cost) {
+            if super::packet_counts::counting() {
+                for body in &held[start..] {
+                    self.packet_counts.add_body(body);
+                }
+            }
+            return;
+        }
+        // A sum the budget does not take: reserve body by body, so the connection closes at the same body and
+        // keeps the ones before it.
+        let bodies: Vec<Body> = held.drain(start..).collect();
+        for body in bodies {
             if !self.reserve_body(io_pool::charge(body.retained())) {
                 self.close();
                 return;
             }
+            self.packet_counts.add_body(&body);
             held.push(body);
         }
     }
     /// Hand the held packets to the network thread.
     pub fn flush(&self) {
-        let held = std::mem::take(&mut *self.held());
-        if !held.is_empty() {
-            match &self.to {
-                To::Disabled => {}
-                To::Channel(tx) => drop(tx.send(unshared(held))),
-                To::Pool(outbox, _) => outbox.send(held, None),
-            }
+        let mut held = self.held();
+        if held.is_empty() {
+            return;
+        }
+        match &self.to {
+            To::Disabled => held.clear(),
+            To::Channel(tx) => drop(tx.send(unshared(std::mem::take(&mut *held)))),
+            To::Pool(outbox, _) => outbox.send_from(&mut held, None),
+        }
+        if held.capacity() > 512 {
+            held.shrink_to(64);
         }
     }
     /// Send a play disconnect with this reason after what was sent before,
@@ -600,6 +862,7 @@ impl PlayerSender {
                     self.close();
                     return;
                 }
+                self.packet_counts.add_body(&body);
                 outbox.send(vec![body], Some(io_pool::End::Disconnect));
             }
         }
@@ -647,20 +910,23 @@ impl Drop for PreparedPayload {
 pub fn flush_all<'a>(senders: impl IntoIterator<Item = &'a PlayerSender>) {
     let mut wake: Vec<&Arc<io_pool::Worker>> = Vec::new();
     for s in senders {
-        let held = std::mem::take(&mut *s.held());
+        let mut held = s.held();
         if held.is_empty() {
             continue;
         }
         match &s.to {
-            To::Disabled => {}
-            To::Channel(tx) => drop(tx.send(unshared(held))),
+            To::Disabled => held.clear(),
+            To::Channel(tx) => drop(tx.send(unshared(std::mem::take(&mut *held)))),
             To::Pool(outbox, _) => {
-                if let Some(worker) = outbox.push(held, None)
+                if let Some(worker) = outbox.push_from(&mut held, None)
                     && !wake.iter().any(|w| Arc::ptr_eq(w, worker))
                 {
                     wake.push(worker);
                 }
             }
+        }
+        if held.capacity() > 512 {
+            held.shrink_to(64);
         }
     }
     wake.into_iter().for_each(|w| w.wake());
@@ -733,6 +999,7 @@ fn serve_legacy(mut stream: TcpStream, shared: &Shared) -> Result<(), String> {
         out.extend_from_slice(&u.to_be_bytes());
     }
     stream.write_all(&out).map_err(|e| e.to_string())?;
+    super::flood::reached(super::flood::Stage::Answered);
     let _ = stream.shutdown(std::net::Shutdown::Both);
     Ok(())
 }
@@ -746,10 +1013,45 @@ pub(super) fn serve(
     counted: super::Counted,
 ) -> Result<(), String> {
     let e = |e: horizon_protocol::Error| e.to_string();
-    // LegacyQueryHandler, ahead of the frame decoder while status is on.
+    // The first byte, waited for as long as the handshake may: without a timeout a silent
+    // socket would hold its thread and its place until the server, full, closed it to make
+    // room. Only a socket that sent none is silent; one that sent part of a handshake isn't.
+    // LegacyQueryHandler, ahead of the frame decoder while status is on, reads it too. A
+    // socket whose timeout can't be set is closed: the peek would wait for good.
+    let timeout = |stream: &TcpStream, wait| stream.set_read_timeout(Some(wait));
+    timeout(&stream, LOGIN_TIMEOUT).map_err(|err| err.to_string())?;
+    let deadline = Instant::now() + LOGIN_TIMEOUT;
     let mut first = [0u8; 1];
-    if shared.enable_status() && stream.peek(&mut first).is_ok_and(|n| n == 1) && first[0] == 0xFE {
-        return serve_legacy(stream, &shared);
+    let peeked = loop {
+        match stream.peek(&mut first) {
+            // A signal cut the wait short: wait out what is left of it.
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break Err(std::io::ErrorKind::TimedOut.into());
+                }
+                timeout(&stream, left).map_err(|err| err.to_string())?;
+            }
+            peeked => break peeked,
+        }
+    };
+    match peeked {
+        Ok(1) => {
+            counted.3.first_byte.store(true, Ordering::Release);
+            super::flood::reached(super::flood::Stage::FirstByte);
+            if first[0] == 0xFE && shared.enable_status() {
+                return serve_legacy(stream, &shared);
+            }
+        }
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            return Err(horizon_protocol::Error::timed_out().to_string());
+        }
+        _ => {}
     }
     // A peer that stops reading (a frozen game, a dropped network) would otherwise hold
     // its writer in a full send buffer for good, or until TCP gives up minutes later, and
@@ -784,7 +1086,14 @@ fn serve_connection(
 ) -> Result<(), String> {
     let e = |e: horizon_protocol::Error| e.to_string();
     c.reader.set_read_timeout(Some(LOGIN_TIMEOUT)).map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
+    let (id, payload) = c.recv().map_err(|err| {
+        // Whatever the peek saw: a byte read means the socket wasn't silent.
+        if c.reader.counters.bytes_in.load(Ordering::Relaxed) > 0 {
+            super::flood::reached(super::flood::Stage::FirstByte);
+        }
+        e(err)
+    })?;
+    super::flood::reached(super::flood::Stage::Login);
     // Proxy forwarding carries data after the host (for example Floodgate's).
     let forwarding = shared.config.forwarding_secret.is_some()
         && shared.config.online.is_none()
@@ -801,7 +1110,13 @@ fn serve_connection(
         // ServerHandshakePacketListenerImpl: a server that does not reply
         // to status requests closes the connection.
         handshake::STATUS if !shared.enable_status() => Ok(()),
-        handshake::STATUS => serve_status(&mut c, &shared, intention.protocol),
+        handshake::STATUS => {
+            let host = typed_address(&intention, c.is_memory())
+                .map(|(host, _)| host.to_string())
+                .unwrap_or_default();
+            let address = (!c.is_memory()).then_some(address.ip());
+            serve_status(&mut c, &shared, intention.protocol, address, &host)
+        }
         handshake::TRANSFER if !shared.accepts_transfers() => {
             login_disconnect(
                 &mut c,
@@ -810,6 +1125,22 @@ fn serve_connection(
             Ok(())
         }
         handshake::LOGIN | handshake::TRANSFER => {
+            // `player_handshake`: the mods read, rewrite or refuse the handshake before the login.
+            let mut intention = intention;
+            match shared.handshake.pass(
+                (!c.is_memory()).then_some(address.ip()),
+                &intention.host,
+                intention.port,
+                intention.protocol,
+                super::handshake_gate::WAIT,
+                || translatable("multiplayer.disconnect.generic", &[]),
+            ) {
+                Ok(host) => intention.host = host,
+                Err(reason) => {
+                    login_disconnect(&mut c, &reason);
+                    return Ok(());
+                }
+            }
             if let Some(version) = older_client(&shared, intention.protocol) {
                 c.serve_older(version);
             } else if intention.protocol != PROTOCOL_VERSION {
@@ -829,7 +1160,7 @@ fn serve_connection(
                 return Ok(());
             }
             let typed = typed_address(&intention, c.is_memory());
-            serve_login(c, address, typed, &shared, counted)
+            serve_login(c, address, intention.protocol, typed, &shared, counted)
         }
         other => Err(format!("unknown intent {other}")),
     }
@@ -858,7 +1189,13 @@ fn older_client(
     .then_some(version)
 }
 
-fn serve_status(c: &mut Connection, shared: &Shared, protocol: i32) -> Result<(), String> {
+fn serve_status(
+    c: &mut Connection,
+    shared: &Shared,
+    protocol: i32,
+    address: Option<std::net::IpAddr>,
+    virtual_host: &str,
+) -> Result<(), String> {
     let e = |e: horizon_protocol::Error| e.to_string();
     let mut requested = false;
     loop {
@@ -869,14 +1206,20 @@ fn serve_status(c: &mut Connection, shared: &Shared, protocol: i32) -> Result<()
             status::Serverbound::StatusRequest(_) => {
                 requested = true;
                 // A client this server lets join is told its own protocol, so its list shows it joinable.
-                let json = match older_client(shared, protocol) {
-                    Some(_) => shared.status_json_for(protocol),
-                    None => shared.status_json(),
+                let shown = match older_client(shared, protocol) {
+                    Some(_) => protocol,
+                    None => PROTOCOL_VERSION,
+                };
+                // The mods may change the answer, or cancel it: the connection then closes.
+                let Some(json) = shared.status_for(protocol, shown, address, virtual_host) else {
+                    return Ok(());
                 };
                 c.send(
                     &status::Clientbound::StatusResponse(status::StatusResponse { json }).encode(),
                 )
                 .map_err(e)?;
+                // The list got its entry: what the ping came for, however it ends now.
+                super::flood::reached(super::flood::Stage::Answered);
             }
             status::Serverbound::PingRequest(p) => {
                 c.send(&status::Clientbound::PongResponse(p).encode())
@@ -1024,6 +1367,7 @@ fn authenticate(
             Ok(Ok((profile.uuid, profile.properties)))
         }
         Ok(None) => {
+            super::flood::reached(super::flood::Stage::VerifyFailed);
             let text = refuse(
                 c,
                 shared,
@@ -1038,6 +1382,7 @@ fn authenticate(
             Ok(Err(text))
         }
         Err(_) => {
+            super::flood::reached(super::flood::Stage::VerifyUnavailable);
             let text = refuse(
                 c,
                 shared,
@@ -1054,9 +1399,161 @@ fn authenticate(
     }
 }
 
+/// The profile property limits the login success keeps (`ExtraCodecs.GAME_PROFILE_PROPERTIES`):
+/// 16 properties, names of 64 UTF-16 units, values of 32767 and signatures of 1024.
+const MAX_LOGIN_PROPERTIES: usize = 16;
+const MAX_LOGIN_PROPERTY_NAME: usize = 64;
+const MAX_LOGIN_PROPERTY_VALUE: usize = 32767;
+const MAX_LOGIN_PROPERTY_SIGNATURE: usize = 1024;
+
+/// A string's length in UTF-16 code units, what the profile's wire limits count.
+fn utf16_units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The login's own properties as the mod API's, for `player_login_profile`.
+fn api_profile_properties(properties: &[login::Property]) -> Vec<mod_api::ProfileProperty> {
+    properties
+        .iter()
+        .map(|property| {
+            mod_api::ProfileProperty::new(
+                property.name.clone(),
+                property.value.clone(),
+                property.signature.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The properties a `player_login_profile` listener left, as the login's own, or None when the
+/// list is past the profile's wire limits: the login's own properties are sent then.
+fn login_profile_properties(
+    changed: Vec<mod_api::ProfileProperty>,
+) -> Option<Vec<login::Property>> {
+    if changed.len() > MAX_LOGIN_PROPERTIES {
+        return None;
+    }
+    changed
+        .into_iter()
+        .map(|property| {
+            if property.name.is_empty()
+                || utf16_units(&property.name) > MAX_LOGIN_PROPERTY_NAME
+                || utf16_units(&property.value) > MAX_LOGIN_PROPERTY_VALUE
+                || property
+                    .signature
+                    .as_deref()
+                    .is_some_and(|signature| utf16_units(signature) > MAX_LOGIN_PROPERTY_SIGNATURE)
+            {
+                return None;
+            }
+            Some(login::Property {
+                name: property.name,
+                value: property.value,
+                signature: property.signature,
+            })
+        })
+        .collect()
+}
+
+/// A player's game profile at login, before the server sends it (`player_login_profile`): the
+/// UUID and name the login authenticated and the properties it would send. The mods may change
+/// the properties; a list past the profile limits leaves the login's own. Runs on the connection
+/// thread, so the callback it reaches has no host.
+#[inline(never)]
+pub fn native_player_login_profile(
+    player: u128,
+    name: &str,
+    properties: &mut Vec<mod_api::ProfileProperty>,
+) {
+    crate::native_client_hooks::player_login_profile(player, name, properties);
+}
+
+/// A socket the listener accepted, before anything is read from it (`connection_accepted`).
+/// Runs on the listener's thread, so the callback it reaches has no host.
+#[inline(never)]
+pub fn native_connection_accepted(address: &str, cancel: &mut bool) {
+    crate::native_client_hooks::connection_accepted(address, cancel);
+}
+
+/// Whether a mod turns away the socket just accepted from `ip`. One atomic load, and nothing
+/// allocated, when none listens.
+pub(super) fn refused_on_accept(ip: std::net::IpAddr) -> bool {
+    if !mod_api::__private::listened(mod_api::HookId::ConnectionAccepted) {
+        return false;
+    }
+    let mut cancel = false;
+    native_connection_accepted(&ip.to_string(), &mut cancel);
+    cancel
+}
+
+/// A client's Login Start (`player_login_start`), before encryption and the Mojang lookup. Runs
+/// on the connection thread, so the callback it reaches has no host.
+#[inline(never)]
+pub fn native_player_login_start(
+    address: &str,
+    name: &str,
+    protocol: i32,
+    host: &str,
+    cancel: &mut bool,
+    reason: &mut Option<Text>,
+) {
+    crate::native_client_hooks::player_login_start(address, name, protocol, host, cancel, reason);
+}
+
+/// The disconnect reason, when a mod refuses the login that sent this Login Start.
+fn refused_at_login_start(
+    address: Option<std::net::IpAddr>,
+    name: &str,
+    protocol: i32,
+    host: &str,
+) -> Option<horizon_core::nbt::Tag> {
+    if !mod_api::__private::listened(mod_api::HookId::PlayerLoginStart) {
+        return None;
+    }
+    let address = address.map(|ip| ip.to_string()).unwrap_or_default();
+    let (mut cancel, mut reason) = (false, None);
+    native_player_login_start(&address, name, protocol, host, &mut cancel, &mut reason);
+    cancel.then(|| match reason {
+        Some(text) => crate::lan::data::component_nbt(&text.component()),
+        None => translatable("multiplayer.disconnect.generic", &[]),
+    })
+}
+
+/// Holds an admitted login's uuid until the login reaches play. Dropping it while armed releases
+/// the uuid, including while a panic unwinds.
+struct Admission<'a> {
+    shared: &'a Shared,
+    uuid: u128,
+    armed: bool,
+}
+
+impl<'a> Admission<'a> {
+    fn new(shared: &'a Shared, uuid: u128) -> Self {
+        Self {
+            shared,
+            uuid,
+            armed: true,
+        }
+    }
+
+    /// The login reached play, whose connection releases the uuid when it closes.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.shared.release(self.uuid);
+        }
+    }
+}
+
 fn serve_login(
     mut c: Connection,
     address: std::net::SocketAddr,
+    protocol: i32,
     typed: Option<(Arc<str>, u16)>,
     shared: &Arc<Shared>,
     counted: Option<super::Counted>,
@@ -1079,6 +1576,16 @@ fn serve_login(
                 ],
             ),
         );
+        return Ok(());
+    }
+    // `player_login_start`: the mods refuse a login before it costs a Mojang lookup.
+    if let Some(reason) = refused_at_login_start(
+        (!c.is_memory()).then_some(address.ip()),
+        &hello.name,
+        protocol,
+        typed.as_ref().map_or("", |(host, _)| host),
+    ) {
+        login_disconnect(&mut c, &reason);
         return Ok(());
     }
     let (mut name, mut address) = (hello.name.clone(), address);
@@ -1112,10 +1619,15 @@ fn serve_login(
         .as_ref()
         .filter(|(owner_name, _)| c.is_memory() && hello.name.eq_ignore_ascii_case(owner_name))
         .map(|(owner_name, uuid)| (owner_name.clone(), *uuid));
-    let (uuid, properties) = match (online, forwarding) {
+    let (uuid, mut properties) = match (online, forwarding) {
         (Some(online), _) => {
             match authenticate(&mut c, shared, online, &hello.name, address, &user) {
-                Ok(Ok(profile)) => profile,
+                Ok(Ok(profile)) => {
+                    if let Some(counted) = &counted {
+                        shared.verified(counted);
+                    }
+                    profile
+                }
                 Ok(Err(refused)) => {
                     lost(shared, &user, &refused);
                     return Ok(());
@@ -1173,10 +1685,28 @@ fn serve_login(
     };
     // verifyLoginAndFinishConnectionSetup: PlayerList.canPlayerLogin, then
     // duplicates and a full server.
-    if let Some(reason) = shared.try_admit(address, uuid, &name) {
+    // The place, taken as the connection leaves the waiting list, in one step: a full server no
+    // longer closes it to make room while it configures. Configuration's own limits end one
+    // that stalls there.
+    if let Some(reason) = shared.try_admit_counted(address, uuid, &name, counted.as_ref()) {
         let text = refuse(&mut c, shared, "Server thread", &user, &reason);
         lost(shared, &user, &text);
         return Ok(());
+    }
+    // Holds the admitted uuid until the login reaches play. A panic in a mod listener or in a
+    // later login step drops it, which releases the uuid.
+    let mut admitted = Admission::new(shared.as_ref(), uuid);
+    // The mods may change the profile the login success carries, before it is sent: a skin mod
+    // replaces the `textures` property here. A list past the profile limits keeps the login's own.
+    if mod_api::__private::listened(mod_api::HookId::PlayerLoginProfile) {
+        let mut changed = api_profile_properties(&properties);
+        native_player_login_profile(uuid, &name, &mut changed);
+        match login_profile_properties(changed) {
+            Some(changed) => properties = changed,
+            None => log::warn!(
+                "Horizon: a mod's login profile for {name} is past the profile limits; keeping the login's own"
+            ),
+        }
     }
     // A player a proxy said would arrive (`player-expect`) uses the expectation up
     // here, as the login starts: one that ran out while the player was still in
@@ -1202,6 +1732,7 @@ fn serve_login(
     let result = login_and_configure(&mut c, shared, uuid, &name, &user, properties);
     match result {
         Ok(Some(parts)) => {
+            admitted.disarm();
             play(
                 c,
                 shared,
@@ -1215,12 +1746,10 @@ fn serve_login(
         }
         Ok(None) => {
             put_back();
-            shared.release(uuid);
             Ok(())
         }
         Err(err) => {
             put_back();
-            shared.release(uuid);
             // ServerConfigurationPacketListenerImpl.onDisconnect.
             let profile = format!("{name} ({})", uuid_string(uuid));
             lost(shared, &profile, "Disconnected");
@@ -1261,6 +1790,7 @@ fn forward(
 
 struct Parts {
     payload_transport: Arc<Transport>,
+    hidden_cauldron_kind: Option<i32>,
     uuid: u128,
     name: String,
     properties: Vec<login::Property>,
@@ -1278,7 +1808,39 @@ fn login_and_configure(
     user: &str,
     properties: Vec<login::Property>,
 ) -> Result<Option<Parts>, String> {
+    let limits = *shared
+        .configuration_limits
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // The place is taken already (`try_admit`): from here each step runs to a deadline, its
+    // writes included, and the watch closes the connection when one passes.
+    let mut watch = ConfigurationWatch::start(c, limits.automatic)?;
+    let result = configure(
+        c,
+        shared,
+        (uuid, name, user),
+        properties,
+        limits,
+        &mut watch,
+    );
+    if watch.finish() {
+        return Err(horizon_protocol::Error::timed_out().to_string());
+    }
+    result
+}
+
+fn configure(
+    c: &mut Connection,
+    shared: &Arc<Shared>,
+    (uuid, name, user): (u128, &str, &str),
+    properties: Vec<login::Property>,
+    limits: ConfigurationLimits,
+    watch: &mut ConfigurationWatch,
+) -> Result<Option<Parts>, String> {
     let e = |e: horizon_protocol::Error| e.to_string();
+    // The steps the client completes by itself, its login acknowledgment first, share one
+    // allowance: the watch holds them to it in wall time, and each read to what is left of it.
+    let mut automatic = limits.automatic;
     // ServerLoginPacketListenerImpl: memory connections are not compressed.
     let threshold = shared.config.compression_threshold;
     if threshold >= 0 && !c.is_memory() {
@@ -1298,7 +1860,7 @@ fn login_and_configure(
         .encode(),
     )
     .map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
+    let (id, payload) = recv_acknowledgment(c, &mut automatic)?;
     match login::Serverbound::decode(id, &payload).map_err(e)? {
         login::Serverbound::LoginAcknowledged(_) => {}
         // handleCustomQueryPacket and handleCookieResponse: this server sends no query and no
@@ -1312,6 +1874,7 @@ fn login_and_configure(
         _ => return Err("unexpected packet during login".into()),
     }
     c.reader.set_read_timeout(Some(READ_TIMEOUT)).map_err(e)?;
+    super::flood::reached(super::flood::Stage::Configuration);
     // Configuration.
     let payload_transport = Transport::new(shared.payload_local.clone(), Side::Server);
     let mut config_io =
@@ -1358,6 +1921,15 @@ fn login_and_configure(
     let mut payload_negotiation = horizon_protocol::payload_negotiation::Negotiation::new(
         payload_transport.local.manifest.clone(),
     );
+    // This build's name goes first, so a Horizon client can name it if the negotiation fails
+    // (crate::build_mismatch). A vanilla client discards it, as it discards the Query.
+    send(
+        c,
+        cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+            channel: crate::build_mismatch::CHANNEL.into(),
+            data: crate::build_mismatch::encode(&crate::build_mismatch::this_build()),
+        }),
+    )?;
     // Query must precede known packs even for empty installations: a client
     // answers it before its pack reply, so the barrier cannot overtake its Offer.
     send_payload_control(c, horizon_protocol::payload_negotiation::Control::Query)?;
@@ -1378,9 +1950,10 @@ fn login_and_configure(
         }),
     )?;
     let mut info = ClientInformation::new(10);
-    let mut brand = String::from("vanilla");
+    // Empty until the client names itself, as `PlayerRef::client_brand` says.
+    let mut brand = String::new();
     let known_pack = loop {
-        let (id, payload) = c.recv().map_err(e)?;
+        let (id, payload) = recv_within(c, &mut automatic)?;
         let Some(packet) = receive_configuration(
             c,
             id,
@@ -1433,16 +2006,14 @@ fn login_and_configure(
                 datapack_offer = Some(p.data);
             }
             cfg::Serverbound::SelectKnownPacks(p) => {
-                let admission = payload_negotiation
-                    .finish_without_offer()
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| {
-                        if payload_transport.epoch().is_some() {
-                            return Ok(());
-                        }
+                // A Horizon client that never answered predates the negotiation.
+                if let Err(error) = payload_negotiation.finish_without_offer() {
+                    return Err(negotiation_disconnect(c, error));
+                }
+                if payload_transport.epoch().is_none()
+                    && let Err(error) =
                         payload_transport.accept(payload_negotiation.accepted().unwrap_or_default())
-                    });
-                if let Err(error) = admission {
+                {
                     return Err(payload_disconnect(c, error));
                 }
                 break p.packs == vec![core.clone()];
@@ -1547,7 +2118,7 @@ fn login_and_configure(
         send(c, cfg::Clientbound::Ping(cfg::Ping { id: 0 }))?;
         let mut content_match = false;
         loop {
-            let (id, payload) = c.recv().map_err(e)?;
+            let (id, payload) = recv_within(c, &mut automatic)?;
             let Some(packet) = receive_configuration(
                 c,
                 id,
@@ -1614,39 +2185,64 @@ fn login_and_configure(
     }
     send(c, cfg::Clientbound::UpdateTags(sync.tags.clone()))?;
     // addOptionalTasks: the code of conduct task comes first.
+    // A client before 1.21.9 has no such packet (its session drops it) and could never answer: it is skipped.
     if let Some(text) =
         super::code_of_conduct::pick(&shared.config.code_of_conducts, &info.language)
+        && c.older_client().is_none_or(|version| {
+            version
+                .clientbound_id_down(
+                    horizon_protocol::State::Configuration,
+                    horizon_protocol::ids::configuration::clientbound::CODE_OF_CONDUCT,
+                )
+                .is_some()
+        })
     {
+        // The player's own time: the prompt's limit holds, not the automatic steps'.
+        watch.pause(Some(limits.prompt));
         accept_code_of_conduct(
             c,
             text,
             &mut info,
             &payload_transport,
             &mut payload_negotiation,
+            limits.prompt,
         )?;
+        watch.resume();
     }
-    if let Some(pack) = &shared.config.resource_pack
-        && let Some(rejected) = offer_pack(
-            c,
-            pack,
-            &mut info,
-            &payload_transport,
-            &mut payload_negotiation,
-        )?
-    {
+    let rejected = match &shared.config.resource_pack {
+        Some(pack) => {
+            // The answer, then the download and load: the reads hold each stage to its own
+            // limit, the watch the offer to both.
+            watch.pause(Some(limits.prompt + limits.pack_load));
+            let rejected = offer_pack(
+                c,
+                pack,
+                &mut info,
+                &payload_transport,
+                &mut payload_negotiation,
+                limits,
+            )?;
+            watch.resume();
+            rejected
+        }
+        None => None,
+    };
+    if let Some(rejected) = rejected {
         let (reason, text) = pack_rejected(shared, name, rejected);
         let _ = send(c, cfg::Clientbound::Disconnect(cfg::Disconnect { reason }));
         lost(shared, &format!("{name} ({})", uuid_string(uuid)), &text);
         return Ok(None);
     }
-    if let Some(epoch) = payload_transport.epoch()
-        && !epoch.wait_main()
-    {
+    // The server's own work holds no deadline.
+    watch.pause(None);
+    let ended = (payload_transport.epoch()).is_some_and(|epoch| !epoch.wait_main());
+    watch.resume();
+    if ended {
         return Err("configuration payload epoch ended".into());
     }
     send(c, cfg::Clientbound::FinishConfiguration(Empty))?;
     loop {
-        let (id, payload) = c.recv().map_err(e)?;
+        let (id, payload) = recv_within(c, &mut automatic)?;
         let Some(packet) = receive_configuration(
             c,
             id,
@@ -1669,9 +2265,16 @@ fn login_and_configure(
     payload_transport.finish_configuration()?;
     let channels = std::mem::take(&mut c.channels);
     c.finish()?;
+    let hidden_cauldron_kind = if brand == "horizon" && sync.content_identity.is_some() {
+        None // the identity challenge had to pass before configuration could finish
+    } else {
+        use crate::block_entity_types::{WATER_CAULDRON, type_for};
+        type_for(WATER_CAULDRON).and_then(|kind| sync.id("minecraft:block_entity_type", kind))
+    };
     Ok(Some(Parts {
         channels,
         payload_transport,
+        hidden_cauldron_kind,
         uuid,
         name: name.to_owned(),
         properties,
@@ -1679,6 +2282,54 @@ fn login_and_configure(
         brand,
         datapack_offer,
     }))
+}
+
+/// The login acknowledgment, its wait taken from `left` as [`recv_within`] takes it: the reader's
+/// deadline ends the wait however slowly the frame's bytes come. A plain read timeout would
+/// restart with every byte while the login holds its place.
+fn recv_acknowledgment(c: &mut Connection, left: &mut Duration) -> Result<(i32, Vec<u8>), String> {
+    let e = |e: horizon_protocol::Error| e.to_string();
+    if c.is_memory() {
+        return c.recv().map_err(e);
+    }
+    if left.is_zero() {
+        return Err(e(horizon_protocol::Error::timed_out()));
+    }
+    let start = Instant::now();
+    c.reader
+        .set_deadline(Some(start + *left), LOGIN_TIMEOUT)
+        .map_err(e)?;
+    let packet = c.recv();
+    *left = left.saturating_sub(start.elapsed());
+    let cleared = c.reader.set_deadline(None, LOGIN_TIMEOUT).map_err(e);
+    let packet = packet.map_err(e)?;
+    cleared?;
+    Ok(packet)
+}
+
+/// The next packet of a configuration step the client completes by itself, its wait taken from
+/// `left`, what is left of [`CONFIGURATION_LIMIT`]: the reader's deadline ends the wait then,
+/// however slowly the frame's bytes come. The integrated server's own player, over memory, has no
+/// limit.
+fn recv_within(c: &mut ConfigIo<'_>, left: &mut Duration) -> Result<(i32, Vec<u8>), String> {
+    let e = |e: horizon_protocol::Error| e.to_string();
+    if c.is_memory() {
+        return c.recv().map_err(e);
+    }
+    // Ended as a read timeout, so the flood report counts it as a configuration timeout.
+    if left.is_zero() {
+        return Err(e(horizon_protocol::Error::timed_out()));
+    }
+    let start = Instant::now();
+    c.reader
+        .set_deadline(Some(start + *left), READ_TIMEOUT)
+        .map_err(e)?;
+    let packet = c.recv();
+    *left = left.saturating_sub(start.elapsed());
+    let cleared = c.reader.set_deadline(None, READ_TIMEOUT).map_err(e);
+    let packet = packet.map_err(e)?;
+    cleared?;
+    Ok(packet)
 }
 
 fn send_payload_control(
@@ -1699,6 +2350,22 @@ fn payload_disconnect(c: &mut ConfigIo<'_>, error: String) -> String {
     c.disconnect(reason);
     error
 }
+/// [`payload_disconnect`] for a failed `horizon:payloads` negotiation: the reason names this
+/// build and the client's when they differ (crate::build_mismatch).
+fn negotiation_disconnect(
+    c: &mut ConfigIo<'_>,
+    error: horizon_protocol::payload_negotiation::Error,
+) -> String {
+    let error = error.to_string();
+    let this = crate::build_mismatch::this_build();
+    match crate::build_mismatch::refusal(Some(&this), c.client_build.as_deref(), &error) {
+        Some(text) => {
+            c.disconnect(super::data::component_nbt(&text.component()));
+            text.plain()
+        }
+        None => payload_disconnect(c, error),
+    }
+}
 
 /// Consume transport metadata in every configuration receive loop. Application
 /// payloads stay ordered for the configuration dispatcher (not implemented here).
@@ -1712,11 +2379,17 @@ fn receive_configuration(
     let packet = cfg::Serverbound::decode_with_payload_codecs(id, bytes, &transport.local.codecs)
         .map_err(|e| payload_disconnect(c, e.to_string()))?;
     if let cfg::Serverbound::CustomPayload(payload) = &packet
+        && payload.channel == crate::build_mismatch::CHANNEL
+    {
+        c.client_build = crate::build_mismatch::decode(&payload.data);
+        return Ok(None);
+    }
+    if let cfg::Serverbound::CustomPayload(payload) = &packet
         && payload.channel == horizon_protocol::payload_negotiation::CHANNEL
     {
         let result = horizon_protocol::payload_negotiation::Control::decode(&payload.data)
             .and_then(|control| negotiation.receive(control));
-        let reply = result.map_err(|e| payload_disconnect(c, e.to_string()))?;
+        let reply = result.map_err(|e| negotiation_disconnect(c, e))?;
         if let Some(reply) = reply {
             send_payload_control(c, reply)?;
         }
@@ -1843,6 +2516,7 @@ fn offer_pack(
     info: &mut ClientInformation,
     transport: &Transport,
     negotiation: &mut horizon_protocol::payload_negotiation::Negotiation,
+    limits: ConfigurationLimits,
 ) -> Result<Option<u128>, String> {
     let e = |e: horizon_protocol::Error| e.to_string();
     let push = cfg::ResourcePackPush {
@@ -1854,18 +2528,46 @@ fn offer_pack(
     };
     c.send(&cfg::Clientbound::ResourcePackPush(push).encode())
         .map_err(e)?;
-    wait_alive(c, transport, negotiation, |packet| match packet {
-        Ok(cfg::Serverbound::ResourcePack(r)) if !matches!(r.action, 3 | 4) => {
-            let rejected = r.action == PACK_DECLINED && pack.required;
-            Some(Ok(rejected.then_some(r.id)))
-        }
-        Ok(cfg::Serverbound::ClientInformation(i)) => {
-            *info = i;
-            None
-        }
-        Ok(_) => None,
-        Err(err) => Some(Err(err)),
-    })
+    // The player's answer within the prompt's limit: a final one (declined, failed, loaded), or
+    // the client's first progress (accepted, downloaded).
+    let answer = wait_alive(
+        c,
+        transport,
+        negotiation,
+        limits.prompt,
+        |packet| match packet {
+            Ok(cfg::Serverbound::ResourcePack(r)) if matches!(r.action, 3 | 4) => Some(Ok(None)),
+            Ok(cfg::Serverbound::ResourcePack(r)) => Some(Ok(Some(r))),
+            Ok(cfg::Serverbound::ClientInformation(i)) => {
+                *info = i;
+                None
+            }
+            Ok(_) => None,
+            Err(err) => Some(Err(err)),
+        },
+    )?;
+    // Then the download and load, within their own limit from that first report: a later
+    // progress report doesn't renew it.
+    let last = match answer {
+        Some(last) => last,
+        None => wait_alive(
+            c,
+            transport,
+            negotiation,
+            limits.pack_load,
+            |packet| match packet {
+                Ok(cfg::Serverbound::ResourcePack(r)) if !matches!(r.action, 3 | 4) => Some(Ok(r)),
+                Ok(cfg::Serverbound::ClientInformation(i)) => {
+                    *info = i;
+                    None
+                }
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            },
+        )?,
+    };
+    let rejected = last.action == PACK_DECLINED && pack.required;
+    Ok(rejected.then_some(last.id))
 }
 
 /// ServerCodeOfConductConfigurationTask: send the text, then wait for
@@ -1879,11 +2581,12 @@ fn accept_code_of_conduct(
     info: &mut ClientInformation,
     transport: &Transport,
     negotiation: &mut horizon_protocol::payload_negotiation::Negotiation,
+    limit: Duration,
 ) -> Result<(), String> {
     let e = |e: horizon_protocol::Error| e.to_string();
     c.send(&cfg::Clientbound::CodeOfConduct(cfg::CodeOfConduct { text: text.into() }).encode())
         .map_err(e)?;
-    wait_alive(c, transport, negotiation, |packet| match packet {
+    wait_alive(c, transport, negotiation, limit, |packet| match packet {
         Ok(cfg::Serverbound::AcceptCodeOfConduct(_)) => Some(Ok(())),
         Ok(cfg::Serverbound::FinishConfiguration(_)) => {
             Some(Err("Unexpected configuration task".to_owned()))
@@ -1899,8 +2602,31 @@ fn accept_code_of_conduct(
 
 /// Read configuration packets until `answer` has a result, sending a
 /// keep-alive every `KEEP_ALIVE_EVERY` meanwhile
-/// (ServerConfigurationPacketListenerImpl.tick).
+/// (ServerConfigurationPacketListenerImpl.tick), for at most `limit` over the
+/// network: the reader's deadline ends a wait the player never answers.
 fn wait_alive<T>(
+    c: &mut ConfigIo<'_>,
+    transport: &Transport,
+    negotiation: &mut horizon_protocol::payload_negotiation::Negotiation,
+    limit: Duration,
+    answer: impl FnMut(Result<cfg::Serverbound, String>) -> Option<Result<T, String>>,
+) -> Result<T, String> {
+    let e = |e: horizon_protocol::Error| e.to_string();
+    if c.is_memory() {
+        return wait_alive_unbounded(c, transport, negotiation, answer);
+    }
+    c.reader
+        .set_deadline(Some(Instant::now() + limit), READ_TIMEOUT)
+        .map_err(e)?;
+    let result = wait_alive_unbounded(c, transport, negotiation, answer);
+    let cleared = c.reader.set_deadline(None, READ_TIMEOUT).map_err(e);
+    let result = result?;
+    cleared?;
+    Ok(result)
+}
+
+/// [`wait_alive`]'s reads, with whatever deadline the reader has.
+fn wait_alive_unbounded<T>(
     c: &mut ConfigIo<'_>,
     transport: &Transport,
     negotiation: &mut horizon_protocol::payload_negotiation::Negotiation,
@@ -2038,7 +2764,8 @@ fn play(
         shared.release(parts.uuid);
         return;
     };
-    shared.entered_play();
+    // Counted as reaching play once the game has the player, below.
+    let before_play = counted.as_ref().map(|counted| counted.3.clone());
     let pending = Arc::new(AtomicUsize::new(0));
     let outbox = match io_pool::Outbox::new(pending.clone(), !c.is_memory()) {
         Ok(outbox) => outbox,
@@ -2054,6 +2781,7 @@ fn play(
         alive: Arc::new(AtomicI64::new(-1)),
     });
     let undrained = Arc::<Undrained>::default();
+    let packet_counts = Arc::<super::packet_counts::PacketCounts>::default();
     let sender = PlayerSender {
         undrained: undrained.clone(),
         pending,
@@ -2062,11 +2790,14 @@ fn play(
         to: To::Pool(outbox.clone(), watch.clone()),
         wire: Some(c.reader.counters.clone()),
         payload_transport: parts.payload_transport.clone(),
+        hidden_cauldron_kind: parts.hidden_cauldron_kind,
         datapack_offer: parts.datapack_offer.map(Into::into),
         announced: parts.channels.announced.clone().unwrap_or_default(),
         viewed_levels: parts.channels.viewed_levels.answer(),
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
+        packet_counts: packet_counts.clone(),
         connect: typed,
+        older_client: c.older_client(),
     };
     let required_pack = shared
         .config
@@ -2088,6 +2819,8 @@ fn play(
         watch,
         counted,
         undrained,
+        packet_counts,
+        deferred: None,
     };
     // The ServerPlayer is made with the configuration's client information (updateOptions).
     shared.set_listed(parts.uuid, parts.info.allows_listing);
@@ -2113,8 +2846,15 @@ fn play(
         session.closed();
         return;
     }
+    let report = before_play
+        .as_ref()
+        .and_then(|before_play| shared.reached_play(before_play));
     let (socket, reader, writer) = c.detach();
     io_pool::adopt(socket, (reader, writer), outbox, session, READ_TIMEOUT);
+    // The minute's report, if reaching play made it due, waits until the socket is posted.
+    if let Some(report) = report {
+        shared.write_report(report);
+    }
 }
 
 /// A player's play state on its network thread.
@@ -2137,7 +2877,18 @@ struct PlayConn {
     counted: Option<super::Counted>,
     /// Shared with the player's [`PlayerSender`]: what the hub hasn't taken yet.
     undrained: Arc<Undrained>,
+    /// Shared with the player's [`PlayerSender`]: the packets counted while a mod asks.
+    packet_counts: Arc<super::packet_counts::PacketCounts>,
+    /// Already-decoded play event awaiting ingress budget after `Refusal::Pressure`.
+    deferred: Option<NetEvent>,
 }
+/// The id an inbound play packet is counted under: its own when the protocol has it, else -1.
+fn counted_id(id: i32) -> i32 {
+    let known = usize::try_from(id)
+        .is_ok_and(|id| id < horizon_protocol::ids::play::serverbound::NAMES.len());
+    if known { id } else { -1 }
+}
+
 impl PlayConn {
     /// `IntegratedServer.isSingleplayerOwner`: the integrated server's own player,
     /// by name (ignoring case).
@@ -2155,13 +2906,39 @@ impl io_pool::Session for PlayConn {
     /// nobody asked for, a malformed packet.
     fn packet(&mut self, id: i32, payload: Vec<u8>) -> io_pool::Verdict {
         use io_pool::Verdict;
-        let kick = |(reason, text): (horizon_core::nbt::Tag, String)| {
+        // The disconnect the I/O thread sends for a kick does not pass the player's sender: counted here.
+        let counts = self.packet_counts.clone();
+        let kick = move |(reason, text): (horizon_core::nbt::Tag, String)| {
             let body = play::Clientbound::Disconnect(cfg::Disconnect { reason }).encode();
+            counts.add_body(&body);
             Verdict::Kick(text, body)
         };
         if self.payload_transport.closed() {
             return Verdict::Go;
         }
+        if id == crate::net::EXPORT_FENCE
+            && matches!(
+                self.payload_sender.framing,
+                horizon_protocol::connection::Framing::Memory
+            )
+            && self.is_owner()
+            && payload.len() == size_of::<u64>()
+        {
+            // All earlier packets on this connection have entered the server
+            // ingress queue before the client can receive this echo.
+            let mut body = horizon_protocol::buf::Writer::new();
+            body.varint(id);
+            body.bytes(&payload);
+            self.payload_sender.send(body.data);
+            return Verdict::Go;
+        }
+        // Only the ids the protocol has: a client sending others (up to 2^31 of them) must not grow the
+        // connection's table, so all of those are counted under one id, -1.
+        self.packet_counts.add(
+            false,
+            counted_id(id),
+            horizon_protocol::buf::varint_size(id) + payload.len(),
+        );
         let now = Instant::now();
         if let Some(average) = self.rate.as_mut().and_then(|r| r.received(now)) {
             return kick(rate_exceeded(&self.shared, average));
@@ -2274,6 +3051,10 @@ impl io_pool::Session for PlayConn {
                 let event = NetEvent::Packet(self.conn, Box::new(p), payload.len());
                 match self.shared.events.send(event) {
                     Ok(()) => Verdict::Go,
+                    Err(err) if err.reason == crate::net::ingress::Refusal::Pressure => {
+                        self.deferred = Some(err.value);
+                        Verdict::Defer
+                    }
                     Err(_) => Verdict::Close("server closed".to_owned()),
                 }
             }
@@ -2281,14 +3062,37 @@ impl io_pool::Session for PlayConn {
             Err(e) => Verdict::Close(format!("Invalid packet {id}: {e}")),
         }
     }
+    fn flush_deferred(&mut self) -> io_pool::Verdict {
+        use io_pool::Verdict;
+        let Some(event) = self.deferred.take() else {
+            return Verdict::Go;
+        };
+        match self.shared.events.send(event) {
+            Ok(()) => Verdict::Go,
+            Err(err) if err.reason == crate::net::ingress::Refusal::Pressure => {
+                self.deferred = Some(err.value);
+                Verdict::Defer
+            }
+            Err(_) => Verdict::Close("server closed".to_owned()),
+        }
+    }
     /// ServerCommonPacketListenerImpl.keepConnectionAlive: a keep-alive 15 s
     /// after the last was answered. The game thread times a client out
     /// ([`PlayerSender::timed_out`]).
     fn tick(&mut self, now: Instant) -> Option<Vec<u8>> {
-        self.payload_tick(now)
+        // The keep-alive goes out through the I/O thread, not the player's sender: counted here.
+        let body = self.payload_tick(now)?;
+        self.packet_counts.add_body(&body);
+        Some(body)
     }
     fn left(&mut self, reason: String) {
-        let _ = self.shared.events.send(NetEvent::Left(self.conn, reason));
+        if let Some(NetEvent::Packet(_, _, bytes)) = self.deferred.take() {
+            self.undrained.taken(bytes);
+        }
+        let _ = self
+            .shared
+            .events
+            .send_over_budget(NetEvent::Left(self.conn, reason));
         self.shared.closing.fetch_add(1, Ordering::AcqRel);
     }
     fn closed(&mut self) {
@@ -2481,20 +3285,61 @@ pub(super) fn frame_body(
     body: &[u8],
     out: &mut Vec<u8>,
 ) -> horizon_protocol::Result<()> {
-    // Renumbered first for a client of an older release; one with no such packet gets nothing.
-    let Some(body) = writer.for_client(body)? else {
-        return Ok(());
-    };
-    let body = &body[..];
+    // Renumbered first for a client of an older release; one with no such packet gets nothing, and what a packet
+    // brought with it (a boat's wood, an experience orb's value) follows it.
+    // A client of this release takes the body as it is: no allocation per packet.
+    if !writer.serves_older_client() {
+        return frame_one(writer, body, out);
+    }
+    for body in writer.for_client(body)? {
+        frame_one(writer, &body, out)?;
+    }
+    Ok(())
+}
+
+/// One packet body, already in the client's numbering, framed into `out`.
+fn frame_one(
+    writer: &mut ConnWriter,
+    body: &[u8],
+    out: &mut Vec<u8>,
+) -> horizon_protocol::Result<()> {
     match writer.framing() {
         horizon_protocol::connection::Framing::Network(Some(t))
             if body.len() >= t.max(SHARED_FRAME_MIN) =>
         {
             writer.frame_into(&SharedFrames::get().contents(body, t)?, out);
         }
+        // At `MAX_FRAME` or over, `contents` refuses it before anything is written (a threshold
+        // above 2 MiB).
+        horizon_protocol::connection::Framing::Network(Some(t))
+            if body.len() < t && body.len() < horizon_protocol::frame::MAX_FRAME =>
+        {
+            writer.frame_small_into(body, out);
+        }
         _ => writer.frame_into(&writer.contents(body)?, out),
     }
     Ok(())
+}
+
+/// [`frame_body`] for a run of bodies: a small one is framed without touching the connection's
+/// counters, its count and bytes added to `tally`, for the caller to give to
+/// `ConnWriter::count_frames` once (two atomic adds for each packet, 32 000 packets a tick).
+pub(super) fn frame_body_tallied(
+    writer: &mut ConnWriter,
+    body: &[u8],
+    out: &mut Vec<u8>,
+    tally: &mut (i64, i64),
+) -> horizon_protocol::Result<()> {
+    if let horizon_protocol::connection::Framing::Network(Some(t)) = writer.framing()
+        && body.len() < t
+        && body.len() < horizon_protocol::frame::MAX_FRAME
+        && writer.for_client_is_plain()
+    {
+        tally.1 += writer.frame_small_uncounted(body, out);
+        tally.0 += 1;
+        return Ok(());
+    }
+    frame_body(writer, body, out)
 }
 
 /// The keep-alive clock of a play connection, shared by its network thread
@@ -2518,6 +3363,54 @@ impl KeepAliveWatch {
 #[cfg(test)]
 mod tests {
     include!("profession_join_tests.rs");
+
+    /// A body too long for a frame is refused, not framed small, even under a compression
+    /// threshold above `MAX_FRAME`: nothing is written and the cipher does not move on.
+    #[test]
+    fn a_body_too_long_for_a_frame_is_refused_under_a_high_threshold() {
+        use horizon_protocol::frame::MAX_FRAME;
+        let writer = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let mut c = Connection::from_stream(stream).unwrap();
+            c.set_compression(i32::MAX);
+            c.enable_encryption(&[5; 16]);
+            let (_, writer) = c.split();
+            (listener, writer)
+        };
+        let ((_a, mut refused), (_b, mut fresh)) = (writer(), writer());
+        let long = vec![1u8; MAX_FRAME];
+        let mut out = Vec::new();
+        assert!(frame_body(&mut refused, &long, &mut out).is_err());
+        let mut tally = (0, 0);
+        assert!(frame_body_tallied(&mut refused, &long, &mut out, &mut tally).is_err());
+        assert!(out.is_empty());
+        assert_eq!(tally, (0, 0));
+        // One byte shorter still fits.
+        let mut framed = Vec::new();
+        frame_body(&mut writer().1, &long[1..], &mut framed).unwrap();
+        assert!(!framed.is_empty());
+        let (mut after, mut want) = (Vec::new(), Vec::new());
+        frame_body(&mut refused, &[1, 2, 3], &mut after).unwrap();
+        frame_body(&mut fresh, &[1, 2, 3], &mut want).unwrap();
+        assert_eq!(after, want);
+    }
+
+    /// A float, double or short in a component (a translate `with` argument) is a JSON number.
+    #[test]
+    fn component_json_keeps_numeric_arguments() {
+        use horizon_core::nbt::Tag;
+        let with = Tag::List(vec![
+            Tag::Float(2.5f32.to_bits()),
+            Tag::Double(1.0f64.to_bits()),
+            Tag::Short(7),
+        ]);
+        let tag = Tag::compound([("translate", Tag::String("k".into())), ("with", with)]);
+        assert_eq!(
+            component_json(&tag),
+            r#"{"translate":"k","with":[2.5,1,7]}"#
+        );
+    }
 
     /// Bodies shared between players reach each of them as the same bytes, in the order
     /// they were sent among the player's own.
@@ -2574,6 +3467,216 @@ mod tests {
     }
     use super::*;
 
+    /// The profile's wire limits: a list past one is refused whole, so the login's own
+    /// properties are sent, and the 16th property is still taken.
+    #[test]
+    fn a_modded_login_profile_keeps_the_profiles_wire_limits() {
+        let property = |name: &str, value: &str, signature: Option<&str>| {
+            mod_api::ProfileProperty::new(name.into(), value.into(), signature.map(str::to_owned))
+        };
+        assert_eq!(
+            login_profile_properties(vec![property("textures", "e30=", Some("s"))]),
+            Some(vec![login::Property {
+                name: "textures".into(),
+                value: "e30=".into(),
+                signature: Some("s".into()),
+            }])
+        );
+        assert_eq!(login_profile_properties(Vec::new()), Some(Vec::new()));
+        assert!(
+            login_profile_properties(
+                (0..16)
+                    .map(|i| property(&format!("p{i}"), "v", None))
+                    .collect()
+            )
+            .is_some(),
+            "the sixteenth property is allowed"
+        );
+        assert!(
+            login_profile_properties(
+                (0..17)
+                    .map(|i| property(&format!("p{i}"), "v", None))
+                    .collect()
+            )
+            .is_none(),
+            "a seventeenth property is not"
+        );
+        assert!(login_profile_properties(vec![property("", "v", None)]).is_none());
+        assert!(
+            login_profile_properties(vec![property(&"\u{1F600}".repeat(33), "v", None)]).is_none(),
+            "an astral character counts two UTF-16 units: 33 are over 64"
+        );
+        assert!(login_profile_properties(vec![property("n", &"v".repeat(32768), None)]).is_none());
+        assert!(
+            login_profile_properties(vec![property("n", "v", Some(&"s".repeat(1025)))]).is_none()
+        );
+    }
+
+    /// A mod's login-profile edit is what the login success sends, with the login's own uuid and
+    /// name; a list past the profile limits falls back to the login's own properties.
+    #[test]
+    fn a_modded_login_profile_reaches_the_login_success() {
+        use mod_api::{Hooks, ModEntry, ProfileProperty};
+
+        // The library's test adapter installs process-wide, once; it must dispatch this hook.
+        crate::native_client_hooks::test_hooks::install();
+
+        #[derive(Default)]
+        struct Skin;
+        #[mod_api::__subscriptions]
+        impl Hooks for Skin {
+            fn player_login_profile(&self, event: &mut mod_api::PlayerLoginProfileEvent<'_>) {
+                event.properties.retain(|p| p.name != "textures");
+                event.properties.push(ProfileProperty::new(
+                    "textures".into(),
+                    "new".into(),
+                    Some("signed".into()),
+                ));
+            }
+        }
+
+        #[derive(Default)]
+        struct TooMany;
+        #[mod_api::__subscriptions]
+        impl Hooks for TooMany {
+            fn player_login_profile(&self, event: &mut mod_api::PlayerLoginProfileEvent<'_>) {
+                *event.properties = (0..17)
+                    .map(|i| ProfileProperty::new(format!("p{i}"), "v".into(), None))
+                    .collect();
+            }
+        }
+
+        let lan = crate::lan::Lan::start_with(
+            Arc::new(SyncData::empty()),
+            crate::lan::NetConfig {
+                listen: false,
+                ..crate::lan::NetConfig::loopback(0, "Mods".into(), 8)
+            },
+        )
+        .unwrap();
+
+        let login = |mods: mod_platform::Mods| {
+            mod_platform::testing::with_mods(mods, || {
+                let (client, server) = horizon_protocol::connection::Pipe::pair();
+                let shared = lan.shared.clone();
+                let serve = mod_platform::testing::inherit_mods(move |_: &()| {
+                    let _ = super::serve_local(server, shared);
+                });
+                let worker =
+                    horizon_guest_stack::spawn("mod-login".into(), move || serve(&())).unwrap();
+                let profile = login_profile(&mut Connection::local(client), "Alex");
+                worker.join().unwrap();
+                profile
+            })
+        };
+
+        let profile = login(vec![ModEntry::new("skin", Box::new(Skin))].into());
+        assert_eq!(profile.uuid, offline_uuid("Alex"));
+        assert_eq!(profile.name, "Alex");
+        assert_eq!(
+            profile.properties,
+            vec![login::Property {
+                name: "textures".into(),
+                value: "new".into(),
+                signature: Some("signed".into()),
+            }]
+        );
+
+        let profile = login(vec![ModEntry::new("too-many", Box::new(TooMany))].into());
+        assert_eq!(profile.uuid, offline_uuid("Alex"));
+        assert_eq!(profile.name, "Alex");
+        assert!(
+            profile.properties.is_empty(),
+            "a list past the limits keeps the login's own properties"
+        );
+    }
+
+    /// A mod hears a Login Start's address, name, protocol and host, and its refusal reaches
+    /// the client with its reason as the very first packet: an online server has asked for no
+    /// encryption, and so for no Mojang lookup.
+    #[test]
+    fn a_refused_login_start_disconnects_before_encryption() {
+        use mod_api::{Flow, Hooks, ModEntry, PlayerLoginStartEvent};
+
+        crate::native_client_hooks::test_hooks::install();
+
+        type Seen = Arc<std::sync::Mutex<Vec<(String, String, i32, String)>>>;
+        struct Gate(Seen);
+        #[mod_api::__subscriptions]
+        impl Hooks for Gate {
+            fn player_login_start(&self, event: &mut PlayerLoginStartEvent<'_>) -> Flow {
+                self.0.lock().unwrap().push((
+                    event.address.to_owned(),
+                    event.name.to_owned(),
+                    event.protocol,
+                    event.host.to_owned(),
+                ));
+                *event.reason = Some(mod_api::Text::literal("No bots"));
+                Flow::Cancel
+            }
+        }
+
+        let lan = crate::lan::Lan::start_with(
+            Arc::new(SyncData::empty()),
+            crate::lan::NetConfig {
+                listen: false,
+                online: Some(Arc::new(crate::lan::OnlineMode::generate(false).unwrap())),
+                ..crate::lan::NetConfig::loopback(0, "Mods".into(), 8)
+            },
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let seen = Seen::default();
+        let mods: mod_platform::Mods =
+            vec![ModEntry::new("gate", Box::new(Gate(seen.clone())))].into();
+        let reply = mod_platform::testing::with_mods(mods, || {
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            let shared = lan.shared.clone();
+            let serve = mod_platform::testing::inherit_mods(move |server: &std::net::TcpStream| {
+                let c = Connection::from_stream(server.try_clone().unwrap()).unwrap();
+                let _ = super::serve_connection(c, peer, shared, None);
+            });
+            let worker =
+                horizon_guest_stack::spawn("mod-gate".into(), move || serve(&server)).unwrap();
+            let mut c = Connection::from_stream(client).unwrap();
+            c.send(
+                &handshake::Serverbound::Intention(handshake::Intention {
+                    protocol: PROTOCOL_VERSION,
+                    host: "play.example\0proxy".into(),
+                    port: 25565,
+                    intent: handshake::LOGIN,
+                })
+                .encode(),
+            )
+            .unwrap();
+            c.send(
+                &login::Serverbound::Hello(login::ServerHello {
+                    name: "Bot_1".into(),
+                    uuid: 0,
+                })
+                .encode(),
+            )
+            .unwrap();
+            let (id, payload) = c.recv().unwrap();
+            worker.join().unwrap();
+            login::Clientbound::decode(id, &payload).unwrap()
+        });
+        match reply {
+            login::Clientbound::Disconnect(d) => assert_eq!(d.reason_json, "\"No bots\""),
+            other => panic!("expected a disconnect, got {other:?}"),
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(
+                "127.0.0.1".to_owned(),
+                "Bot_1".to_owned(),
+                PROTOCOL_VERSION,
+                "play.example".to_owned()
+            )]
+        );
+    }
+
     /// arismoko/horizon#3209: a client may announce its channels while the server waits on a configuration
     /// task (here the code of conduct). With no typed declaration the wait reads packets
     /// itself; the list must still be kept.
@@ -2605,10 +3708,229 @@ mod tests {
             transport.local.manifest.clone(),
         );
         let mut info = ClientInformation::new(10);
-        accept_code_of_conduct(&mut io, "Be kind.", &mut info, &transport, &mut negotiation)
-            .unwrap();
+        accept_code_of_conduct(
+            &mut io,
+            "Be kind.",
+            &mut info,
+            &transport,
+            &mut negotiation,
+            PROMPT_LIMIT,
+        )
+        .unwrap();
         let announced = io.channels.announced.as_ref().map(|list| list.list());
         assert_eq!(announced, Some(vec!["voicechat:secret".to_owned()]));
+    }
+
+    /// A client that keeps the connection alive but never answers a prompt (here the code of
+    /// conduct) is closed at the prompt's limit, however often it sends.
+    #[test]
+    fn a_prompt_never_answered_ends_at_its_limit() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut client = Connection::from_stream(TcpStream::connect(address).unwrap()).unwrap();
+            let pong = cfg::Serverbound::Pong(cfg::Ping { id: 1 }).encode();
+            while client.send(&pong).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let mut server = Connection::from_stream(stream).unwrap();
+        server.reader.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+        let transport = Transport::empty();
+        let (events, _receiver) = super::super::event_channel_with_capacity(1 << 20);
+        let mut io = ConfigIo::new(&mut server, transport.clone(), events).unwrap();
+        let mut negotiation = horizon_protocol::payload_negotiation::Negotiation::new(
+            transport.local.manifest.clone(),
+        );
+        let mut info = ClientInformation::new(10);
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = Instant::now();
+                let answer = accept_code_of_conduct(
+                    &mut io,
+                    "Be kind.",
+                    &mut info,
+                    &transport,
+                    &mut negotiation,
+                    Duration::from_millis(300),
+                );
+                let _ = done.send((answer, start.elapsed()));
+            });
+            let (answer, took) = result
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the prompt was still waiting after 5 s");
+            assert_eq!(
+                answer.unwrap_err(),
+                horizon_protocol::Error::timed_out().to_string()
+            );
+            assert!(took < Duration::from_secs(2), "{took:?}");
+        });
+    }
+
+    /// A configuration deadline that passed while the configuring thread worked, before the watch
+    /// thread woke to it, fires at the next phase change or at the stop: the connection closes
+    /// and the login counts as timed out. The watch here has no thread, so only those checks can
+    /// fire it.
+    #[test]
+    fn a_passed_configuration_deadline_fires_before_a_phase_change() {
+        use std::io::Read;
+        let passed = |listener: &std::net::TcpListener| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let server = Connection::from_stream(stream).unwrap();
+            let state = WatchState {
+                deadline: Some(Instant::now()),
+                ..WatchState::default()
+            };
+            let watch = ConfigurationWatch {
+                shared: Some(std::sync::Arc::new((
+                    std::sync::Mutex::new(state),
+                    std::sync::Condvar::new(),
+                ))),
+                thread: None,
+                left: Duration::from_secs(60),
+                since: None,
+                closer: Some(server.reader.closer().unwrap()),
+            };
+            (peer, server, watch)
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // A prompt's pause, then the stop.
+        let (mut peer, _server, mut watch) = passed(&listener);
+        watch.pause(Some(Duration::from_secs(60)));
+        let fired = watch.finish();
+        let read = peer.read(&mut [0; 16]).map_err(|e| e.kind());
+        assert!(fired, "the pause replaced a deadline that had passed");
+        assert_eq!(read, Ok(0), "the connection stayed open");
+        // The stop alone.
+        let (_peer, _server, watch) = passed(&listener);
+        assert!(watch.finish(), "the stop missed a deadline that had passed");
+    }
+
+    /// The resource pack prompt: the player's answer within the prompt's limit; once the client
+    /// reports progress, the download and load within a limit of their own, counted from that
+    /// first report, which a later report doesn't renew. A client that never answers ends at the
+    /// prompt's limit.
+    #[test]
+    fn a_resource_pack_gets_its_answer_then_its_download_limit() {
+        for progress in [false, true] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let mut client =
+                    Connection::from_stream(TcpStream::connect(address).unwrap()).unwrap();
+                let report = |action| {
+                    cfg::Serverbound::ResourcePack(cfg::ResourcePackResponse { id: 7, action })
+                        .encode()
+                };
+                if progress {
+                    let _ = client.send(&report(3));
+                }
+                let pong = cfg::Serverbound::Pong(cfg::Ping { id: 1 }).encode();
+                let mut sent = 0;
+                while client.send(&pong).is_ok() {
+                    sent += 1;
+                    if progress && sent == 25 {
+                        let _ = client.send(&report(4));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+            let (stream, _) = listener.accept().unwrap();
+            let mut server = Connection::from_stream(stream).unwrap();
+            server.reader.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+            let transport = Transport::empty();
+            let (events, _receiver) = super::super::event_channel_with_capacity(1 << 20);
+            let mut io = ConfigIo::new(&mut server, transport.clone(), events).unwrap();
+            let mut negotiation = horizon_protocol::payload_negotiation::Negotiation::new(
+                transport.local.manifest.clone(),
+            );
+            let mut info = ClientInformation::new(10);
+            let pack = crate::server::properties::ResourcePackInfo {
+                id: 7,
+                url: "http://pack.invalid/pack.zip".into(),
+                hash: String::new(),
+                required: true,
+                prompt: None,
+            };
+            let limits = ConfigurationLimits {
+                automatic: Duration::from_secs(5),
+                prompt: Duration::from_millis(300),
+                pack_load: Duration::from_millis(900),
+            };
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let start = Instant::now();
+                    let answer = offer_pack(
+                        &mut io,
+                        &pack,
+                        &mut info,
+                        &transport,
+                        &mut negotiation,
+                        limits,
+                    );
+                    let _ = done.send((answer, start.elapsed()));
+                });
+                let (answer, took) = result
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the pack was still waiting after 5 s");
+                assert_eq!(
+                    answer.unwrap_err(),
+                    horizon_protocol::Error::timed_out().to_string()
+                );
+                if progress {
+                    assert!(
+                        took >= Duration::from_millis(800) && took < Duration::from_millis(1300),
+                        "the download's own limit, from the first report: {took:?}"
+                    );
+                } else {
+                    assert!(
+                        took < Duration::from_millis(800),
+                        "the answer's limit: {took:?}"
+                    );
+                }
+            });
+        }
+    }
+
+    /// A client that keeps sending packets but never finishes a configuration step it completes
+    /// by itself runs out of the steps' allowance, however often it sends.
+    #[test]
+    fn a_trickle_of_packets_does_not_stretch_the_configuration_steps() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut client = Connection::from_stream(TcpStream::connect(address).unwrap()).unwrap();
+            let pong = cfg::Serverbound::Pong(cfg::Ping { id: 1 }).encode();
+            while client.send(&pong).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let mut server = Connection::from_stream(stream).unwrap();
+        server.reader.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+        let (events, _receiver) = super::super::event_channel_with_capacity(1 << 20);
+        let mut io = ConfigIo::new(&mut server, Transport::empty(), events).unwrap();
+        let mut left = Duration::from_millis(300);
+        let start = Instant::now();
+        let mut read = 0;
+        let ended = loop {
+            match recv_within(&mut io, &mut left) {
+                Ok(_) => read += 1,
+                Err(ended) => break ended,
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "never ran out");
+        };
+        assert!(read > 1, "the packets were read: {read}");
+        assert!(left.is_zero());
+        assert_eq!(ended, horizon_protocol::Error::timed_out().to_string());
+        // A used-up allowance ends at once, as a read timeout too.
+        let again = recv_within(&mut io, &mut left).unwrap_err();
+        assert_eq!(again, horizon_protocol::Error::timed_out().to_string());
     }
 
     #[test]
@@ -2883,15 +4205,28 @@ mod tests {
                 .encode(),
             )
             .unwrap();
+            // A client that negotiates names its build first; one from before never does.
+            let client_build = "Nightly 2000-01-01 · 0000000";
             if wrong_version {
-                c.send(
-                    &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
-                        channel: horizon_protocol::payload_negotiation::CHANNEL.into(),
-                        data: vec![0, horizon_protocol::payload_negotiation::RAW_PROTOCOL + 1],
-                    })
-                    .encode(),
-                )
-                .unwrap();
+                for (channel, data) in [
+                    (
+                        crate::build_mismatch::CHANNEL,
+                        crate::build_mismatch::encode(client_build),
+                    ),
+                    (
+                        horizon_protocol::payload_negotiation::CHANNEL,
+                        vec![0, horizon_protocol::payload_negotiation::RAW_PROTOCOL + 1],
+                    ),
+                ] {
+                    c.send(
+                        &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                            channel: channel.into(),
+                            data,
+                        })
+                        .encode(),
+                    )
+                    .unwrap();
+                }
             }
             loop {
                 let (id, payload) = c.recv().unwrap();
@@ -2923,6 +4258,21 @@ mod tests {
                         } else {
                             "missing response"
                         }));
+                        // The reason says which builds met, and that an older client updates.
+                        let server = crate::build_mismatch::this_build();
+                        assert!(
+                            text.starts_with(&format!("This server runs Horizon {server}; ")),
+                            "{text}"
+                        );
+                        if wrong_version {
+                            assert!(
+                                text.contains(&format!("your game is Horizon {client_build}."))
+                            );
+                        } else {
+                            assert!(text.contains(
+                                "your game is an older Horizon build. Update your game to join."
+                            ));
+                        }
                         break;
                     }
                     cfg::Clientbound::FinishConfiguration(_) => {
@@ -3084,6 +4434,54 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// `PlayerRef::client_brand` documents an empty brand for a client that sent none, which a
+    /// mod needs to tell it from a vanilla one.
+    #[test]
+    fn a_client_that_sends_no_brand_joins_with_none() {
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            ..crate::lan::NetConfig::lan(0, "Owner - World".into(), 8)
+        };
+        let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
+        let mut c = Connection::local(lan.connect_local().unwrap());
+        c.reader
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        login_profile(&mut c, "Owner");
+        c.send(&login::Serverbound::LoginAcknowledged(horizon_protocol::packets::Empty).encode())
+            .unwrap();
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match cfg::Clientbound::decode(id, &payload).unwrap() {
+                cfg::Clientbound::SelectKnownPacks(p) => {
+                    c.send(&cfg::Serverbound::SelectKnownPacks(p).encode())
+                        .unwrap();
+                }
+                cfg::Clientbound::FinishConfiguration(_) => break,
+                _ => {}
+            }
+        }
+        c.send(&cfg::Serverbound::FinishConfiguration(horizon_protocol::packets::Empty).encode())
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let brand = loop {
+            let joined = lan
+                .poll()
+                .into_iter()
+                .find_map(|receipt| match receipt.into_parts() {
+                    (crate::lan::NetEvent::Joined(joined), _) => Some(joined.brand),
+                    _ => None,
+                });
+            if let Some(brand) = joined {
+                break brand;
+            }
+            assert!(std::time::Instant::now() < deadline, "no join");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(brand, "");
     }
 
     #[test]
@@ -3625,6 +5023,8 @@ mod tests {
             next_keep_alive: Instant::now(),
             counted: None,
             undrained: Arc::default(),
+            packet_counts: Arc::default(),
+            deferred: None,
         };
         // The bodies after the packets' one-byte VarInt ids.
         let packets = |sequence: i32| {
@@ -3763,6 +5163,8 @@ mod tests {
             next_keep_alive: Instant::now(),
             counted: None,
             undrained: Arc::default(),
+            packet_counts: Arc::default(),
+            deferred: None,
         };
         let answer = |c: &mut PlayConn, id: i64| c.packet(KEEP_ALIVE, id.to_be_bytes().to_vec());
         // The pending one: accepted.
@@ -3816,6 +5218,8 @@ mod tests {
             next_keep_alive: Instant::now(),
             counted: None,
             undrained: Arc::default(),
+            packet_counts: Arc::default(),
+            deferred: None,
         };
         // The body after the packet's one-byte VarInt id.
         let response = play::Serverbound::CookieResponse(cfg::CookieResponse {
@@ -3882,6 +5286,7 @@ mod outgoing_budget_tests {
                 .unwrap();
         PlayerSender {
             payload_transport: Transport::empty(),
+            hidden_cauldron_kind: None,
             undrained: Arc::default(),
             pending,
             held: Arc::default(),
@@ -3898,8 +5303,43 @@ mod outgoing_budget_tests {
             announced: Arc::default(),
             viewed_levels: Default::default(),
             menu_extra_rev: 0,
+            packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
+    }
+    #[test]
+    fn a_plugin_message_framed_ahead_takes_the_older_clients_id() {
+        use horizon_protocol::{State, ids};
+        let mut s = sender(Framing::Memory);
+        let play = vec![
+            ids::play::clientbound::CUSTOM_PAYLOAD as u8,
+            3,
+            b'a',
+            b':',
+            b'b',
+            7,
+        ];
+        let config = vec![
+            ids::configuration::clientbound::CUSTOM_PAYLOAD as u8,
+            3,
+            b'a',
+            b':',
+            b'b',
+        ];
+        // A 26.3 client takes the body as it is.
+        assert_eq!(
+            s.body_for_client(State::Play, play.clone()),
+            Some(play.clone())
+        );
+        // 1.21.4: custom_payload is 25 in play, still 1 in configuration.
+        s.older_client = Some(horizon_protocol::adapter::ServerVersion::V1_21_4);
+        let down = s.body_for_client(State::Play, play.clone()).unwrap();
+        assert_eq!((down[0], &down[1..]), (25, &play[1..]));
+        assert_eq!(
+            s.body_for_client(State::Configuration, config.clone()),
+            Some(config)
+        );
     }
     #[test]
     fn empty_prepared_journal_records_are_bounded_and_fully_refunded() {
@@ -4035,8 +5475,288 @@ mod outgoing_budget_tests {
         assert!(!outbox(&s).alive());
         assert_eq!(outbox(&s).queued(), 0);
     }
+    /// A held `send_many` holds the same bodies (a shared one still the one shared copy), in the same order and at
+    /// the same charge, with the sum reserved at once.
+    #[test]
+    fn a_held_send_many_holds_the_same_bodies_at_the_same_charge_in_bulk() {
+        let shared = Body::shared(vec![7, 1, 2]);
+        let s = sender(Framing::Network(None));
+        let _hold = Holding::start();
+        s.send_many([
+            Body::from(vec![1u8, 2]),
+            shared.clone(),
+            Body::from(Vec::<u8>::with_capacity(64)),
+        ]);
+        s.send_many([shared.clone()]);
+        s.send_many(Vec::<Body>::new());
+        let held = s.held_bodies();
+        assert_eq!(held.len(), 4);
+        assert_eq!(
+            s.pending.load(Ordering::Relaxed),
+            io_pool::charge(2) + io_pool::charge(3) + io_pool::charge(64) + io_pool::charge(3)
+        );
+        assert!(outbox(&s).alive());
+        let (Body::Shared(original), Body::Shared(kept)) = (&shared, &held[3]) else {
+            panic!("the shared body stays shared");
+        };
+        assert!(Arc::ptr_eq(original, kept), "the one shared copy");
+    }
+    /// Past the budget a held `send_many` closes the connection at the same body as body by body: the bodies
+    /// before it stay held and charged, the rest are dropped.
+    #[test]
+    fn a_held_send_many_past_the_budget_closes_at_the_same_body_in_bulk() {
+        let s = sender(Framing::Network(None));
+        // Room for two of the bodies below, not three.
+        s.pending.store(
+            io_pool::MAX_PENDING - 2 * io_pool::charge(100) - 1,
+            Ordering::Relaxed,
+        );
+        let _hold = Holding::start();
+        s.send_many((0..5u8).map(|i| {
+            let mut body = Vec::with_capacity(100);
+            body.push(i);
+            body
+        }));
+        assert_eq!(s.held_bodies(), [vec![0u8], vec![1]]);
+        assert_eq!(s.pending.load(Ordering::Relaxed), io_pool::MAX_PENDING - 1);
+        assert!(!outbox(&s).alive(), "past the budget the connection closes");
+    }
 }
 
 #[cfg(test)]
 #[path = "datapack_offer_tests.rs"]
 mod datapack_offer_tests;
+
+#[cfg(test)]
+mod first_byte_tests {
+    use super::*;
+
+    /// Past the peek (a fallback), a timeout after some bytes is still no silent socket: the
+    /// reader's byte count says so.
+    #[test]
+    #[ignore = "daily"]
+    fn a_timeout_after_bytes_read_is_no_silent_socket() {
+        use crate::lan::flood;
+        use std::io::Write;
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            ..crate::lan::NetConfig::loopback(0, "Bytes".into(), 8)
+        };
+        let lan =
+            crate::lan::Lan::start_with(Arc::new(crate::lan::data::SyncData::empty()), config)
+                .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, peer) = listener.accept().unwrap();
+        client.write_all(&[0x10]).unwrap();
+        let c = Connection::from_stream(server).unwrap();
+        let result = serve_connection(c, peer, lan.shared.clone(), None);
+        assert_eq!(flood::outcome(&result), flood::Outcome::LoginTimeout);
+    }
+}
+
+#[cfg(test)]
+mod handshake_hook_tests {
+    use super::*;
+
+    fn lan() -> crate::lan::Lan {
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            ..crate::lan::NetConfig::loopback(0, "Handshake".into(), 8)
+        };
+        crate::lan::Lan::start_with(Arc::new(crate::lan::data::SyncData::empty()), config).unwrap()
+    }
+
+    fn send_handshake(c: &mut Connection, host: &str, intent: i32) {
+        c.send(
+            &handshake::Serverbound::Intention(handshake::Intention {
+                protocol: horizon_protocol::PROTOCOL_VERSION,
+                host: host.into(),
+                port: 25570,
+                intent,
+            })
+            .encode(),
+        )
+        .unwrap();
+    }
+
+    /// A mod that refuses the handshake gets its reason to the client as a login disconnect,
+    /// before any login packet; the question carries what the client sent, once.
+    #[test]
+    fn a_refused_handshake_disconnects_before_the_login() {
+        let lan = lan();
+        lan.shared.handshake.set_listened(true);
+        let mut c = Connection::local(lan.connect_local().unwrap());
+        send_handshake(&mut c, "play.example\0data", handshake::LOGIN);
+        let ask = loop {
+            if let Some(ask) = lan.shared.handshake.take().pop() {
+                break ask;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            (ask.host.as_str(), ask.port, ask.address),
+            ("play.example\0data", 25570, None)
+        );
+        assert_eq!(ask.protocol, horizon_protocol::PROTOCOL_VERSION);
+        let reason = crate::text::Text::literal("Bedrock key rejected").component();
+        ask.answer(crate::lan::handshake_gate::Answer {
+            host: "play.example".into(),
+            refusal: Some(crate::lan::data::component_nbt(&reason)),
+        });
+        let (id, payload) = c.recv().unwrap();
+        match login::Clientbound::decode(id, &payload).unwrap() {
+            login::Clientbound::Disconnect(d) => {
+                assert_eq!(d.reason_json, "\"Bedrock key rejected\"")
+            }
+            other => panic!("expected a disconnect, got {other:?}"),
+        }
+        assert!(lan.shared.handshake.take().is_empty(), "asked once");
+    }
+
+    /// A status ping is not a login: the mods are not asked.
+    #[test]
+    fn a_status_ping_is_not_asked() {
+        let lan = lan();
+        lan.shared.handshake.set_listened(true);
+        let mut c = Connection::local(lan.connect_local().unwrap());
+        send_handshake(&mut c, "play.example", handshake::STATUS);
+        c.send(&status::Serverbound::StatusRequest(Empty).encode())
+            .unwrap();
+        let (id, payload) = c.recv().unwrap();
+        assert!(matches!(
+            status::Clientbound::decode(id, &payload).unwrap(),
+            status::Clientbound::StatusResponse(_)
+        ));
+        assert!(lan.shared.handshake.take().is_empty());
+    }
+    #[test]
+    fn play_conn_defers_packet_on_ingress_pressure_and_flushes_when_drained() {
+        use io_pool::{Session, Verdict};
+        let lan = lan();
+        // Saturate the 96 MiB ingress budget so the next packet hits `Refusal::Pressure`.
+        let filler = NetEvent::Left(99, String::with_capacity((96 << 20) - 4096));
+        lan.shared.events.send(filler).unwrap();
+
+        let undrained = Arc::new(Undrained::default());
+        let mut c = PlayConn {
+            payload_sender: PlayerSender::disabled(),
+            payload_transport: Transport::empty(),
+            conn: 7,
+            shared: lan.shared.clone(),
+            uuid: 7,
+            name: "p".to_owned(),
+            required_pack: false,
+            rate: None,
+            watch: Arc::new(KeepAliveWatch {
+                start: Instant::now(),
+                alive: Arc::new(AtomicI64::new(-1)),
+            }),
+            latency: Arc::new(AtomicI32::new(0)),
+            sent_at: None,
+            next_keep_alive: Instant::now(),
+            counted: None,
+            undrained: undrained.clone(),
+            packet_counts: Arc::default(),
+            deferred: None,
+        };
+        let encoded = play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+            id: 42,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .encode();
+        let (id, payload) = (i32::from(encoded[0]), encoded[1..].to_vec());
+
+        assert!(matches!(c.packet(id, payload), Verdict::Defer));
+        assert!(c.deferred.is_some());
+        assert!(matches!(c.flush_deferred(), Verdict::Defer));
+
+        // Drain the ingress channel so budget is available again.
+        let _ = lan.poll();
+        assert!(matches!(c.flush_deferred(), Verdict::Go));
+        assert!(c.deferred.is_none());
+        let events = lan.poll();
+        assert!(events.into_iter().any(|r| matches!(
+            r.into_parts().0,
+            NetEvent::Packet(7, p, _) if matches!(
+                p.as_ref(),
+                play::Serverbound::AcceptTeleportation(play::AcceptTeleportation { id: 42, .. })
+            )
+        )));
+    }
+
+    #[test]
+    fn play_conn_left_sends_over_budget_and_releases_deferred_undrained_bytes() {
+        use io_pool::{Session, Verdict};
+        let lan = lan();
+        let filler = NetEvent::Left(99, String::with_capacity((96 << 20) - 4096));
+        lan.shared.events.send(filler).unwrap();
+
+        let undrained = Arc::new(Undrained::default());
+        let mut c = PlayConn {
+            payload_sender: PlayerSender::disabled(),
+            payload_transport: Transport::empty(),
+            conn: 8,
+            shared: lan.shared.clone(),
+            uuid: 8,
+            name: "p".to_owned(),
+            required_pack: false,
+            rate: None,
+            watch: Arc::new(KeepAliveWatch {
+                start: Instant::now(),
+                alive: Arc::new(AtomicI64::new(-1)),
+            }),
+            latency: Arc::new(AtomicI32::new(0)),
+            sent_at: None,
+            next_keep_alive: Instant::now(),
+            counted: None,
+            undrained: undrained.clone(),
+            packet_counts: Arc::default(),
+            deferred: None,
+        };
+        let encoded = play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+            id: 1,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .encode();
+        let (id, payload) = (i32::from(encoded[0]), encoded[1..].to_vec());
+        let payload_len = payload.len();
+
+        assert!(matches!(c.packet(id, payload), Verdict::Defer));
+        assert!(undrained.bytes.load(Ordering::Relaxed) >= payload_len);
+
+        // Even while the channel is at budget, `left` must release undrained bytes and deliver `NetEvent::Left`.
+        c.left("Disconnected".to_owned());
+        assert_eq!(undrained.bytes.load(Ordering::Relaxed), 0);
+        let events = lan.poll();
+        assert!(events.into_iter().any(|r| matches!(
+            r.into_parts().0,
+            NetEvent::Left(8, reason) if reason == "Disconnected"
+        )));
+    }
+}
+
+#[cfg(test)]
+mod counted_id_tests {
+    use super::counted_id;
+
+    #[test]
+    fn unknown_inbound_ids_share_one_counter() {
+        let last = horizon_protocol::ids::play::serverbound::NAMES.len() as i32 - 1;
+        assert_eq!(counted_id(0), 0);
+        assert_eq!(counted_id(last), last);
+        for unknown in [last + 1, 1_000_000, i32::MAX, -5] {
+            assert_eq!(counted_id(unknown), -1, "{unknown}");
+        }
+    }
+}

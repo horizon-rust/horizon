@@ -1,10 +1,11 @@
 use super::*;
+use horizon_core::provenance::Cause;
 
 impl Game<'_> {
     /// DedicatedServer.isUnderSpawnProtection: no operators, an operator or a
     /// radius of 0 or less is never under it; else a block within the radius
     /// of the world spawn (square, in the Overworld) is.
-    pub(super) fn under_spawn_protection(&self, gi: usize, pos: [i32; 3]) -> bool {
+    pub(in crate::game) fn under_spawn_protection(&self, gi: usize, pos: [i32; 3]) -> bool {
         let Some(host) = self.lan.as_ref() else {
             return false;
         };
@@ -144,7 +145,9 @@ impl Game<'_> {
         };
         // A dead player acts no more, but the death screen still respawns and chats: its
         // commands run as anyone's (ServerGamePacketListenerImpl.handleChatCommand doesn't
-        // look at the player's health).
+        // look at the player's health). Resource-pack answers are connection status, not an
+        // action, and ServerCommonPacketListenerImpl.handleResourcePackResponse accepts them
+        // regardless of health.
         if host.hub.guests[gi].dead
             && !matches!(
                 packet,
@@ -152,6 +155,7 @@ impl Game<'_> {
                     | S::ChatCommand(_)
                     | S::ChatCommandSigned(_)
                     | S::CustomClickAction(_)
+                    | S::ResourcePack(_)
             )
         {
             return;
@@ -261,7 +265,7 @@ impl Game<'_> {
                         };
                         let play = host.play.entry(conn).or_default();
                         play.digging = Some((pos, face));
-                        play.dig_start = host.hub.ticks;
+                        play.dig_start = play.game_ticks;
                         play.last_progress = -1;
                         // The pause between blocks is the client's destroyDelay.
                         play.destroy_delay = 0;
@@ -293,7 +297,24 @@ impl Game<'_> {
                         }
                     }
                 }
-                1 => {}
+                1 => {
+                    // ServerPlayerGameMode.handleBlockBreakAction CHANGE_DESTROY_DIRECTION:
+                    // past the reach check, the dig's face becomes the one the client is
+                    // hitting now, so tick's 2019/2020 events crack off that face.
+                    let Some(host) = self.lan.as_mut() else {
+                        return;
+                    };
+                    host.hub.ack(conn, a.sequence);
+                    if !host.hub.guests.update(gi, |g| g.may_reach_block(a.pos)) {
+                        return;
+                    }
+                    let face = crate::game::hit::direction(i32::from(a.direction));
+                    if let Some((_, dig_face)) =
+                        host.play.get_mut(&conn).and_then(|p| p.digging.as_mut())
+                    {
+                        *dig_face = face;
+                    }
+                }
                 3 => {
                     let Some(host) = self.lan.as_mut() else {
                         return;
@@ -314,14 +335,16 @@ impl Game<'_> {
                         return;
                     };
                     host.hub.ack(conn, a.sequence);
-                    // ServerPlayerGameMode.abortDestroyBlock clears the dig and the crack; the
-                    // clock `destroy_pos` names is left to the next START (arismoko/horizon#4124).
+                    // handleBlockBreakAction: from out of reach ("too far") an ABORT still ends
+                    // a dig in progress (isDestroyingBlock), and does nothing else.
+                    let digging = host.play.get(&conn).is_some_and(|p| p.digging.is_some());
+                    if !digging && !host.hub.guests.update(gi, |g| g.may_reach_block(a.pos)) {
+                        return;
+                    }
+                    // ServerPlayerGameMode.abortDestroyBlock clears the dig and the crack, and
+                    // sends the guest no block (the ack settles its prediction); the clock
+                    // `destroy_pos` names is left to the next START (arismoko/horizon#4124).
                     host.play.entry(conn).or_default().dig_ended();
-                    let state = self.world.block(a.pos[0], a.pos[1], a.pos[2]).0 as i32;
-                    host.hub.send_to(
-                        conn,
-                        &C::BlockUpdate(play::BlockUpdate { pos: a.pos, state }),
-                    );
                     self.guest_crack_progress(conn, a.pos, -1);
                     let Some(host) = self.lan.as_ref() else {
                         return;
@@ -333,12 +356,30 @@ impl Game<'_> {
                     }
                 }
                 4 | 5 => {
+                    if let Some(host) = self.lan.as_mut()
+                        && host.hub.provenance_host().is_some_and(|standing| {
+                            let guest = &host.hub.guests[gi];
+                            guest
+                                .inventory
+                                .get(guest.selected)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|stack| standing.holds(stack))
+                        })
+                    {
+                        host.hub.send_inventory(gi);
+                        return;
+                    }
                     if !spectator {
-                        self.guest_drop_held(gi, conn, a.action == 4);
+                        self.provenance_player_action(conn, Cause::Drop, |game| {
+                            game.guest_drop_held(gi, conn, a.action == 4);
+                        });
                     }
                 }
                 // RELEASE_USE_ITEM: ServerPlayer.releaseUsingItem.
                 6 => {
+                    // What the anticheat makes of a Riptide trident let go, before the server's
+                    // copy decides for itself.
+                    self.guest_riptide_released(conn);
                     self.as_guest(conn, |g| {
                         g.release_using_item();
                     });
@@ -404,6 +445,12 @@ impl Game<'_> {
                         std::mem::swap(&mut g.inventory[slot], &mut g.offhand);
                         if let Some((to_main, to_off)) = chosen {
                             (g.inventory[slot], g.offhand) = (to_main, to_off);
+                        }
+                        // A Riptide charge goes on only with a trident still in its hand.
+                        if g.riptide_charge
+                            .is_some_and(|c| Self::charged_trident(g, &c).is_none())
+                        {
+                            g.riptide_charge = None;
                         }
                         (g.offhand.clone(), g.inventory[slot].clone())
                     });
@@ -492,7 +539,17 @@ impl Game<'_> {
                 };
                 {
                     let value = p.slot as usize;
-                    host.hub.guests.update(gi, |guest| guest.selected = value);
+                    host.hub.guests.update(gi, |guest| {
+                        guest.selected = value;
+                        // A Riptide charge in the main hand goes on only with a trident in the
+                        // slot now held.
+                        if guest
+                            .riptide_charge
+                            .is_some_and(|c| Self::charged_trident(guest, &c).is_none())
+                        {
+                            guest.riptide_charge = None;
+                        }
+                    });
                 }
                 if changed {
                     self.native_player_switch_hotbar_slot_post(
@@ -529,7 +586,12 @@ impl Game<'_> {
                 host.hub.ack(conn, p.sequence);
                 let hit = Hit::from_use_item_on(&p);
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
+                // An item put in a decorated pot: the ledger sees the hand and the pot.
+                let observation = self.provenance_pot_before(conn, hit.pos);
                 let _ = self.guest_use_item_on(conn, gi, hit, hand);
+                if let Some(observation) = observation {
+                    self.provenance_player_after(observation, Cause::Place, None);
+                }
             }
             S::UseItem(p) => {
                 let Some(host) = self.lan.as_mut() else {
@@ -538,6 +600,8 @@ impl Game<'_> {
                 host.hub.ack(conn, p.sequence);
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
                 let _ = self.guest_use_item(conn, gi, hand, Some((p.yaw, p.pitch)));
+                // What the use slows, for the prediction's replay of the tick it came in.
+                self.guest_use_judged(conn, p.sequence);
             }
             S::Attack(p) => {
                 let _ = self.guest_attack(conn, gi, p.id);
@@ -551,16 +615,18 @@ impl Game<'_> {
             // handleSetCreativeModeSlot's drop: a slot below 0 is a stack thrown out of the
             // creative screen (`handleCreativeModeItemDrop`), dropped from the player's hand.
             S::SetCreativeModeSlot(p) if p.slot < 0 => {
-                let Some(host) = self.lan.as_ref() else {
-                    return;
-                };
-                if !host.hub.guests[gi].creative() {
-                    return;
-                }
+                // The codec's count range is read before the handler's own checks, so the stack is
+                // validated before the creative and slot filters below.
                 let Some(stack) = self.item_from_network(&p.item) else {
                     return;
                 };
                 if !self.creative_stack_valid(gi, &stack) {
+                    return;
+                }
+                let Some(host) = self.lan.as_ref() else {
+                    return;
+                };
+                if !host.hub.guests[gi].creative() {
                     return;
                 }
                 if !self.guest_may_set_creative_slot(conn, i32::from(p.slot), Some(&stack)) {
@@ -578,22 +644,25 @@ impl Game<'_> {
                     return;
                 }
                 play.creative_drops += 20;
-                self.as_guest(conn, |g| g.player_drop(stack));
+                self.provenance_player_action(conn, Cause::CreativeSlot, |game| {
+                    game.as_guest(conn, |g| g.player_drop(stack));
+                });
             }
             S::SetCreativeModeSlot(p) => {
                 // Slot 0 is the crafting result: not a slot to set.
+                let item = self.item_from_network(&p.item);
+                // As above: the codec's count range comes before the creative and slot filters.
+                if item
+                    .as_ref()
+                    .is_some_and(|s| !self.creative_stack_valid(gi, s))
+                {
+                    return;
+                }
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
                 let g = &host.hub.guests[gi];
                 if !g.creative() || !(1..46).contains(&p.slot) {
-                    return;
-                }
-                let item = self.item_from_network(&p.item);
-                if item
-                    .as_ref()
-                    .is_some_and(|s| !self.creative_stack_valid(gi, s))
-                {
                     return;
                 }
                 if !self.guest_may_set_creative_slot(conn, i32::from(p.slot), item.as_ref()) {
@@ -607,6 +676,7 @@ impl Game<'_> {
                         .update(gi, |g| g.menu_sent[p.slot as usize] = item);
                     return;
                 }
+                let observation = self.provenance_player_before(conn, None);
                 let slot = p.slot as usize;
                 let Some(host) = self.lan.as_mut() else {
                     return;
@@ -630,16 +700,10 @@ impl Game<'_> {
                         g.player_on_equip(equipment, old.as_ref(), item.as_ref());
                     });
                 }
+                if let Some(observation) = observation {
+                    self.provenance_player_after(observation, Cause::CreativeSlot, None);
+                }
             }
-            // AbstractContainerMenu.quickMoveStack of a mod container: the mods first.
-            S::ContainerClick(p) if self.lan_mod_quick_move(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_merchant_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_inventory_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_crafting_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_machine_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_station_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_lectern_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_mount_click(conn, &p) => {}
             // ServerboundPlayerCommandPacket OPEN_INVENTORY: the ridden
             // mount's inventory (`HasCustomInventoryScreen`).
             S::PlayerCommand(p) if p.action == 5 => {
@@ -661,16 +725,20 @@ impl Game<'_> {
             // STOP_RIDING_JUMP: AbstractHorse and Camel handleStopJump do
             // nothing, and a nautilus' dash is not stopped this way.
             S::PlayerCommand(p) if p.action == 4 => {}
-            // ServerboundResourcePackPacket in play: the server has nothing to
-            // do with it (a declined required pack is handled on the connection).
+            // ServerboundResourcePackPacket in play: `resource_pack_status_v2` hears the answer
+            // even after death; `resource_pack_status` only while the player lives, as it always
+            // did (a declined server.properties required pack is handled on the connection).
             S::ResourcePack(r) => {
                 let Some(host) = self.lan.as_ref() else {
                     return;
                 };
                 let guest = &host.hub.guests[gi];
-                let (uuid, name) = (guest.uuid, guest.name.clone());
+                let (uuid, name, dead) = (guest.uuid, guest.name.clone(), guest.dead);
                 self.as_guest(conn, |g| {
-                    g.native_resource_pack_status(uuid, &name, r.action);
+                    g.native_resource_pack_status_v2(uuid, &name, r.id, r.action);
+                    if !dead {
+                        g.native_resource_pack_status(uuid, &name, r.action);
+                    }
                 });
             }
             // START_SPRINTING and STOP_SPRINTING: the hub has set the sprint
@@ -739,6 +807,24 @@ impl Game<'_> {
                 }
             }
             S::ContainerClick(p) => {
+                // The mods' veto precedes every implementation of the click.
+                if self.lan_container_click_vetoed(conn, &p) {
+                    return;
+                }
+                if self.quarantine_click(conn, gi, &p) {
+                    return;
+                }
+                if self.lan_mod_quick_move(conn, &p)
+                    || self.lan_merchant_click(conn, &p)
+                    || self.lan_inventory_click(conn, &p)
+                    || self.lan_crafting_click(conn, &p)
+                    || self.lan_machine_click(conn, &p)
+                    || self.lan_station_click(conn, &p)
+                    || self.lan_lectern_click(conn, &p)
+                    || self.lan_mount_click(conn, &p)
+                {
+                    return;
+                }
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
@@ -748,7 +834,7 @@ impl Game<'_> {
                     .filter(|m| m.window == p.container)
                     .map(|m| m.slots);
                 let before = slots.and_then(|s| s.read(&self.world, &host.hub.guests[gi]));
-                let drops = self.lan_hub_click(conn, &p);
+                let (drops, observed) = self.lan_hub_click(conn, &p);
                 // A click that changed the container's slots: BlockEntity.setChanged,
                 // so comparators read it again (a double chest's other half follows).
                 let Some(host) = self.lan.as_ref() else {
@@ -763,7 +849,17 @@ impl Game<'_> {
                 if let Some(Slots::Block(key)) = slots {
                     self.store_cart_items(key);
                 }
-                self.drop_guest_items(gi, drops);
+                if let Some(observed) = observed {
+                    let mut spawned = Vec::with_capacity(drops.len());
+                    self.drop_guest_items_reporting(gi, drops, |game, id| {
+                        spawned.push(id.map(|id| game.provenance_entity_uuid(id)));
+                    });
+                    if let Some(host) = self.lan.as_mut() {
+                        observed.record(&mut host.hub, &p, &spawned);
+                    }
+                } else {
+                    self.drop_guest_items(gi, drops);
+                }
             }
             S::ContainerClose(p) => {
                 // A vehicle's menu closed: its slots go back to the vehicle
@@ -1110,6 +1206,7 @@ impl Game<'_> {
                         .then(|| g.entity_pick_result(p.id))
                         .flatten()
                 });
+                self.guest_pick_avatar_profile(conn, p.id, p.include_data);
             }
             _ => {}
         }
@@ -1214,17 +1311,23 @@ impl Game<'_> {
         !cancel
     }
 
-    /// What ServerboundSetCreativeModeSlotPacket asks of a stack. Its codec
-    /// (`ItemStack.validatedStreamCodec`) encodes the stack with `ItemStack.CODEC`, whose count is
-    /// 1 to 99: more fails the packet and disconnects the player, as vanilla's decoder error does.
-    /// A native mod can raise an item's stack size past 99 (`item_defaults::MAX_STACK_SIZE`), so
-    /// the count is held to what the wire carries instead. handleSetCreativeModeSlot's `validData`
-    /// then ignores a stack beyond its own stack size.
+    /// What the codec of ServerboundSetCreativeModeSlotPacket accepts:
+    /// `ItemStack.validatedStreamCodec` encodes the stack with `ItemStack.CODEC`, whose count is
+    /// 1 to 99, so more fails the packet and disconnects the player, as vanilla's decoder error
+    /// does, whatever the slot or the game mode.
+    /// A native mod can raise an item's stack size past 99, and the bound follows it: an ordinary
+    /// item's 64 is still bounded to the wire's 99.
+    ///
+    /// handleSetCreativeModeSlot's `validData` is the second condition: a stack beyond its own stack
+    /// size is ignored there, not kicked. Neither condition reads the slot or the game mode, so both
+    /// are answered before the callers' filters — where vanilla's decoder stands, ahead of the
+    /// handler's `validSlot` and creative-mode checks.
     pub(super) fn creative_stack_valid(&mut self, gi: usize, s: &ItemStack) -> bool {
+        let item_max = self.stack_max_size(s);
+        let max = creative_stack_limit(item_max);
         let Some(host) = self.lan.as_mut() else {
             return false;
         };
-        let max = horizon_world::item_defaults::MAX_STACK_SIZE as u32;
         if s.count > max {
             let g = &host.hub.guests[gi];
             let conn = g.conn;
@@ -1234,7 +1337,7 @@ impl Game<'_> {
                 .kick(conn, horizon_protocol::text::literal(&reason));
             return false;
         }
-        s.count <= self.stack_max_size(s)
+        s.count <= item_max
     }
 
     pub(super) fn item_from_network(
@@ -1242,9 +1345,8 @@ impl Game<'_> {
         stack: &Option<horizon_protocol::item::Stack>,
     ) -> Option<ItemStack> {
         let s = stack.as_ref()?;
-        let mut out = self.lan.as_ref()?.hub.stack_from_network(s);
-        out.count = out.count.max(1);
-        Some(out)
+        let out = self.lan.as_ref()?.hub.stack_from_network(s);
+        (out.count > 0 && &*out.item != "minecraft:air").then_some(out)
     }
 
     /// `LivingEntity.tickDeath`: 20 ticks after dying the player is removed,
@@ -1285,6 +1387,10 @@ impl Game<'_> {
                 });
             return;
         }
+        let (uuid, name, from, dimension) = {
+            let g = &host.hub.guests[gi];
+            (g.uuid, g.name.clone(), g.position, g.dimension.clone())
+        };
         host.hub.guests.update(gi, |g| {
             (g.yaw, g.pitch) = (yaw, pitch);
             // A new body there: no fall distance or motion carried over, but the
@@ -1292,5 +1398,27 @@ impl Game<'_> {
             g.new_body(true);
         });
         host.hub.teleport(gi, Some(at));
+        self.native_player_teleport_cause(mod_api::__private::PlayerTeleportCauseCall {
+            player: uuid,
+            name: &name,
+            from,
+            to: at,
+            dimension: &dimension,
+            cause: "spectate",
+        });
     }
 }
+
+/// Vanilla's `ExtraCodecs.intRange(1, 99)`: the count `ItemStack.CODEC` carries, so the bound the
+/// packet's codec enforces.
+const CREATIVE_COUNT_LIMIT: u32 = 99;
+
+/// The count that codec accepts: vanilla's `1..=99`, raised by a stack size a native mod put above
+/// 99.
+fn creative_stack_limit(stack_max: u32) -> u32 {
+    stack_max.max(CREATIVE_COUNT_LIMIT)
+}
+
+#[cfg(test)]
+#[path = "tests/creative_stack_bound_tests.rs"]
+mod creative_stack_bound_tests;

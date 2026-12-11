@@ -1,7 +1,10 @@
 //! A remote player: connection, position, chunk and entity views, and the
 //! player state (inventory, health, game mode) that the host's gameplay code
 //! operates on when it acts for them.
-use super::prediction::record::{Change, Record};
+use super::prediction::{
+    MoveBoundary,
+    record::{Change, Record, Worn},
+};
 use super::{Joined, PlayerSender, entity::Tracker};
 use crate::{
     items::ItemStack,
@@ -71,6 +74,10 @@ pub struct SavedBody {
     /// tags the host's own save keeps.
     pub invulnerable: bool,
     pub invulnerable_time: i32,
+    /// `current_impulse_context_reset_grace_time` and `current_explosion_impact_pos`
+    /// (LivingEntity): a wind charge's launch goes on measuring its fall from the
+    /// impact point after a rejoin.
+    pub impulse: horizon_world::living_fall::ImpulseContext,
 }
 
 impl SavedBody {
@@ -87,6 +94,7 @@ impl SavedBody {
             ticks_frozen: motion.ticks_frozen,
             invulnerable: motion.health.permanently_invulnerable,
             invulnerable_time: motion.health.invulnerable_time,
+            impulse: motion.impulse,
         }
     }
     /// Put it on a new body.
@@ -101,6 +109,7 @@ impl SavedBody {
         motion.ticks_frozen = self.ticks_frozen;
         motion.health.permanently_invulnerable = self.invulnerable;
         motion.health.invulnerable_time = self.invulnerable_time;
+        motion.impulse = self.impulse;
     }
 }
 
@@ -116,6 +125,15 @@ pub struct SentEffect {
 
 /// ServerGamePacketListenerImpl.CLIENT_LOADED_TIMEOUT_TIME.
 pub const CLIENT_LOADED_TIMEOUT: u8 = 60;
+/// Ticks after a join or a respawn that a client on its loading screen hovers without floating
+/// (`Guest::loading_exempt_until`): enough for a slow client, too few to hover past by never
+/// saying it loaded.
+pub(super) const LOADING_GRACE: u64 = 300;
+/// Ticks after a server teleport or a respawn that a client hovers in a chunk it wasn't sent
+/// without floating (`Guest::unsent_exempt_until`): enough for the chunks of an `/rtp` to come.
+pub(super) const ARRIVAL_GRACE: u64 = 200;
+/// Ticks after a glide's landing that its moves excuse the prediction replay (`glide_landing`).
+const GLIDE_LANDING: u8 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestKind {
@@ -157,8 +175,31 @@ impl InboxItem {
     }
 }
 
+/// A committed move still waiting for the guest body tick. The exact endpoints let an
+/// anticheat correction retain the part of the queue that ends at its trusted position.
+pub struct GuestMove {
+    pub from: [f64; 3],
+    pub to: [f64; 3],
+    pub on_ground: bool,
+    pub rests_on_ground: bool,
+    pub boundary: Option<MoveBoundary>,
+}
+
+impl GuestMove {
+    pub fn delta(&self) -> [f64; 3] {
+        std::array::from_fn(|axis| self.to[axis] - self.from[axis])
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MoveOrigin {
+    pub(super) boundary: Option<MoveBoundary>,
+    pub(super) teleport: i32,
+    pub(super) rests_on_ground: bool,
+}
+
 pub struct Guest {
-    /// Identity generation and journal binding travel with the actual player record.
+    /// Identity generation and journal binding
     pub residency: crate::join_seq::residency::member::Member,
     pub kind: GuestKind,
     pub conn: u32,
@@ -189,18 +230,35 @@ pub struct Guest {
     pub center_sent: Option<(i32, i32)>,
     /// Why the connection closed (the console's "lost connection").
     pub left_reason: String,
+    pub(super) logout_guard: Option<Arc<()>>,
     /// A validated movement report the mods have not ruled on yet (`player_move`).
     pub pending_move: Option<super::hub::PendingMove>,
+    /// Validated movement packets waiting to be told to `player_move_packet`, oldest first, and
+    /// the hub tick with how many were told in it (the per-tick budget, `MOVE_PACKET_BUDGET`).
+    pub move_packet_queue: VecDeque<super::hub::MovePacket>,
+    pub move_packets_told: (u64, usize),
     /// A disconnect was started ([`Guest::begin_disconnect`]); the connection closes when the
     /// server next polls it, and until then no other disconnect is sent.
     pub disconnect_pending: bool,
+    /// The mods are hearing `player_leaving` for this guest right now; a disconnect asked for
+    /// inside the hook is refused, as one is while [`Guest::disconnect_pending`].
+    pub leaving: bool,
     /// A mod's personal sidebar is on this client (`Game::native_sidebar`); it is gone with the
     /// connection.
     pub personal_sidebar: bool,
+    /// A mod's one-shot sidebar objective is on this client (`Game::native_send_sidebar`),
+    /// apart from the personal one; it is gone with the connection.
+    pub sent_sidebar_exists: bool,
+    /// The one-shot sidebar uses slot 1 or is waiting for the managed sidebar to clear.
+    /// A world write to slot 1 ends that claim without removing the objective.
+    pub sent_sidebar_claims_slot: bool,
     pub uuid: u128,
     pub name: String,
-    /// The profile's properties, for the player list (skins).
+    /// The properties the player logged in with (`ServerPlayer.getGameProfile`).
     pub properties: Vec<horizon_protocol::packets::login::Property>,
+    /// The properties a native mod set (`player_set_profile_property`): overrides by name over the login
+    /// ones in what is published (the player list, the profile lookups), never in `properties` itself.
+    pub profile_overrides: Vec<horizon_protocol::packets::login::Property>,
     pub entity_id: i32,
     pub sender: PlayerSender,
     pub latency: Arc<AtomicI32>,
@@ -212,10 +270,13 @@ pub struct Guest {
     pub position: [f64; 3],
     /// Where the player's chunk tickets stay while they are not at `position`.
     /// `None`: they are at `position`'s chunk. `Some(chunk)`: a teleport sent
-    /// the player away and they are still at the chunk it left. The hold ends
-    /// (back to `None`) at an accepted move, the teleport's ack, a passenger or
-    /// vehicle move, a camera change and a placement.
+    /// the player away and they are still at the chunk it left. The hold ends (back to `None`) at
+    /// an accepted move or teleport ack, a passenger or vehicle move, a camera change, a placement.
     pub held_ticket_chunk: Option<(i32, i32)>,
+    /// A mod's view centre for this player (`PlayerRef::set_view_center`): the chunk their chunk
+    /// tracking follows in place of their own, in their own level, without moving them. `None`:
+    /// their own chunk, as in vanilla. Ends at a respawn, a level change and when they leave.
+    pub view_center: Option<(i32, i32)>,
     pub previous_position: [f64; 3],
     pub yaw: f32,
     pub pitch: f32,
@@ -276,6 +337,14 @@ pub struct Guest {
     pub teleport_counter: i32,
     /// `ServerPlayer.getCamera() != this`.
     pub watching: bool,
+    /// A mod's weather for this player alone (`Player#setPlayerWeather`): the rain and thunder
+    /// levels its client is sent, in place of the level's own, until a mod clears it or the
+    /// player changes level.
+    pub weather_override: Option<(f32, f32)>,
+    /// A mod's time for this player alone (`Player#setPlayerTime`): the ticks its client's day
+    /// clock is set to and whether they are an offset to the level's clock (`true`) or a fixed
+    /// time (`false`, the clock stands still).
+    pub time_override: Option<(i64, bool)>,
     /// The hub tick the pending teleport was (re)sent on (awaitingTeleportTime).
     pub teleport_tick: u64,
     /// Where the player was when this tick's packets began (firstGoodX/Y/Z),
@@ -289,6 +358,9 @@ pub struct Guest {
     /// (`clientIsFloating`), and the ticks it has (`aboveGroundTickCount`).
     pub client_is_floating: bool,
     pub above_ground_ticks: i32,
+    /// The last accepted move hovered where the client can't fall yet (`Hub::hover_excused`): it
+    /// floats once that deadline passes, with no new move needed.
+    pub hover_excused: bool,
     /// The same for the vehicle the player drives (`clientVehicleIsFloating`,
     /// `aboveGroundVehicleTickCount`), with that vehicle's gravity
     /// (`getMaximumFlyingTicks(lastVehicle)`) and whether its last accepted
@@ -303,9 +375,18 @@ pub struct Guest {
     /// `ServerGamePacketListenerImpl.lastSupportedBlocksSend`: the connection
     /// tick the blocks under the player were last force-sent.
     pub support_blocks_sent: u64,
+    /// What it was told of the blocks under its ground claims the server didn't believe
+    /// (`Hub::send_blocks_under_claim`).
+    pub(in crate::lan) claim_blocks: super::hub::ghost_blocks::ClaimBlocks,
     /// A position move arrived since the client's last ClientTickEnd
     /// (receivedPositionThisTick): a second one is a protocol error.
     pub position_this_tick: bool,
+    /// A move reached the player since its last ClientTickEnd
+    /// (`receivedMovementThisTick`): its own position packet, or the one its
+    /// vehicle drove (`handleMoveVehicle` → `handlePlayerKnownMovement`, which
+    /// a rider's `known_movement` comes from: a rider sends no position of its
+    /// own). Without one, `handleClientTickEnd` zeroes `known_movement`.
+    pub movement_this_tick: bool,
     /// Violation levels and the checks' state (the anticheat, when on).
     pub anticheat: horizon_anticheat::Player,
     /// The client ticks the movement prediction plays again (only while it records).
@@ -319,8 +400,18 @@ pub struct Guest {
     pub client_sprinting: bool,
     /// The movement prediction's replay of the client's own moves (only while it runs).
     pub replay: Option<Box<super::prediction::Replay>>,
-    /// What the server sent this tick that changes how the client moves (only while it records).
-    pub changes: std::sync::Mutex<Vec<Change>>,
+    /// A Riptide trident the client raised, as its last use packet told, and a launch its
+    /// release may have made (`lan::prediction::launch`): what the replay excuses of it.
+    pub riptide_charge: Option<super::prediction::launch::Charge>,
+    pub riptide_launch: Option<super::prediction::launch::Told>,
+    /// The hand of the client's last item use the hub heard (ServerboundUseItemPacket; true for
+    /// the off hand), until it let go: another item in that hand stops it on the client.
+    pub heard_use: Option<bool>,
+    /// What the server sent this tick that changes how the client moves, each with what it left
+    /// the client with (only while it records).
+    pub changes: std::sync::Mutex<Vec<(Change, Option<Worn>)>>,
+    /// The pings sent to it that its client has not answered (`player_pong` hears only those).
+    pub pings: std::sync::Mutex<super::ping_ledger::PingLedger>,
     /// It accepted a move since the last entity range checks
     /// (ServerChunkCache.move), which then check all of its pairs again.
     pub moved: bool,
@@ -337,6 +428,12 @@ pub struct Guest {
     /// (ServerGamePacketListenerImpl.clientLoadedTimeoutTimer): 60 at join and
     /// after a respawn, 0 once it comes.
     pub load_timeout: u8,
+    /// The hub tick until which `loading` excuses a hovering move from floating: set at a join and
+    /// a respawn, and moved by nothing else.
+    pub loading_exempt_until: u64,
+    /// The hub tick until which a hovering move into a chunk the client wasn't sent isn't floating:
+    /// set by a server teleport and a respawn, never by a move or a chunk acknowledgement.
+    pub unsent_exempt_until: u64,
     // Chunks.
     pub center: Option<(i32, i32)>,
     pub sent_chunks: crate::fast_hash::FxHashSet<(i32, i32)>,
@@ -364,18 +461,16 @@ pub struct Guest {
     pub tracker: Tracker,
     // Player state the gameplay code reads and writes.
     pub motion: Option<Box<PlayerMotion>>,
-    /// What the player's file says of the body (`Entity.load`: the fire
-    /// and air ticks and the fall distance), for the first body it gets.
+    /// What the player's file says of the body (`Entity.load`: fire, air, fall distance), for its first.
     pub loaded_body: Option<SavedBody>,
-    /// The attribute list the player's last body hands to its next one
-    /// (`ServerPlayer.restoreFrom`, `PlayerMotion::carried_attributes`),
-    /// until that body exists: the scale a player has set stays through a
-    /// respawn and a change of level (#3684).
+    /// The attribute list a body hands to the next (`ServerPlayer.restoreFrom`,
+    /// `PlayerMotion::carried_attributes`) until it exists: a set scale stays through a respawn (#3684).
     pub carried_attributes: Option<horizon_core::nbt::Tag>,
     /// The accepted hit follows the same living body through a full teleport restore.
     pub carried_hit: Option<std::sync::Arc<crate::health::AcceptedHit>>,
-    /// The vehicle the player's file names (`ServerPlayer.saveParentVehicle`'s
-    /// "RootVehicle"), for the ride to come back on the next login.
+    /// `Entity.tickCount` across a trip to another level (`ServerPlayer.teleport` keeps the object).
+    pub carried_ticks: Option<i32>,
+    /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
     /// The hurt and attack logs of the body it had before it respawned,
     /// until the new body takes them over (the control socket's `hurtlog`
@@ -397,6 +492,12 @@ pub struct Guest {
     pub equipment_cache: super::equipment_cache::EquipmentCache,
     pub selected: usize,
     pub carried: Option<ItemStack>,
+    /// The inventory was full when quarantine prevented dropping this cursor.
+    pub retained_cursor: bool,
+    /// Held inputs from closed menus waiting for an empty inventory slot.
+    pub retained_inputs: Vec<ItemStack>,
+    pub provenance_print: u64,
+    pub provenance_observation: Option<std::sync::Arc<()>>,
     /// The inventory menu's crafting grid (2x2) and its result
     /// (`InventoryMenu.craftSlots`, `resultSlots`), which the game computes.
     pub craft_grid: [Option<ItemStack>; 4],
@@ -426,6 +527,10 @@ pub struct Guest {
     /// the duration and `effects.tick_count` at the time, so a duration that
     /// only counted down is not sent again (`ServerPlayer.onEffectUpdated`).
     pub sent_effects: Vec<SentEffect>,
+    /// The living vehicle whose effects the client was told (`ServerPlayer.startRiding`,
+    /// `LivingEntity.sendEffectToPassengers`), and each effect as last seen there
+    /// (`Hub::sync_vehicle_effects`).
+    pub vehicle_effects: Option<(u32, Vec<SentEffect>)>,
     /// What the client believes the inventory menu holds (for change detection).
     pub menu_sent: Vec<Option<ItemStack>>,
     pub menu_state: i32,
@@ -446,8 +551,17 @@ pub struct Guest {
     /// ServerEntity.sendChanges, so the cleared flag reaches the client with the next tick's data: a landing glide
     /// lasts one more tick on its ground, and a jump then keeps the speed (the elytra hop).
     pub glide_end_unsent: bool,
+    /// Ticks left in which the prediction replay excuses the moves after a glide ended on a
+    /// landing the server saw (`glide_support`; `GLIDE_LANDING` from `end_glide`): the client
+    /// glides on until the server's flag reaches it.
+    pub glide_landing: u8,
+    /// The last accepted move of the glide claimed the ground where the server's collision finds
+    /// the player supported (`Hub::supported`): a landing, as the server sees it.
+    pub glide_support: bool,
     /// Pose last delivered to this player's own entity data, initially Standing.
     pub sent_pose: Pose,
+    /// Avatar.DATA_PLAYER_MAIN_HAND last sent to this player's own entity data, RIGHT (1) first.
+    pub sent_main_hand: i32,
     /// The skin parts (Avatar.DATA_PLAYER_MODE_CUSTOMISATION) last delivered to
     /// this player's own entity data, initially 0: the bits the client's own model
     /// shows, which its player starts at (no layer) until the server sends them.
@@ -462,16 +576,21 @@ pub struct Guest {
     pub last_death: Option<(String, [i32; 3])>,
     /// The last action sequence to acknowledge at the next tick (-1: none).
     pub ack_up_to: std::cell::Cell<i32>,
+    /// The locator bar's `waypoint_transmit_range` and `waypoint_receive_range` of the body (None each
+    /// without the attribute), as read when its attributes had the revision given
+    /// (`lan_waypoints::guest_waypoint_attributes`).
+    pub waypoint_ranges: std::cell::Cell<Option<(u64, [Option<f64>; 2])>>,
     pub sent_selected: usize,
     /// Packets waiting for the player's next turn, and their bytes on the wire.
     pub inbox: VecDeque<InboxItem>,
     pub joined_tick: u64,
     pub ticks: u64,
-    /// The moves accepted since the game last looked (movement, on ground),
-    /// for ServerPlayer.doCheckFallDamage.
-    pub moves: Vec<([f64; 3], bool)>,
+    /// The moves accepted since the game last looked, for ServerPlayer.doCheckFallDamage.
+    pub moves: Vec<GuestMove>,
     /// Whether the guest was on the ground before the first of `moves`.
     pub moves_from_ground: bool,
+    pub(super) moves_origin: MoveOrigin,
+    pub(super) movement_boundary: Option<(MoveBoundary, [f64; 3])>,
     /// `ServerPlayer.lastKnownClientMovement`: the last move accepted from
     /// their client, zero after a client tick without one.
     pub known_movement: [f64; 3],
@@ -519,9 +638,18 @@ pub struct Guest {
     /// saves neither its player file nor its records, since the other server has the
     /// player now.
     pub released: bool,
+    /// The hand-overs of this player that were started (`player-export ... freeze`) and not
+    /// settled by a release. One outlives its freeze, which runs out on its own: the destination
+    /// may have committed in the meantime, so while any is unsettled the mods' `player_leaving`
+    /// is not heard for them. A successful `abort` settles its own hand-over only.
+    pub transfer_unresolved: Vec<u128>,
     /// Root command names the mods took out of this player's command tree
     /// (`native_player_commands_sent`); their tree is sent without them.
     pub hidden_commands: Vec<String>,
+    /// Command paths a permission node refuses this player (`native_player_commands_sent`'s
+    /// gated usages): the path's executable end is left out of their tree, and a branch with
+    /// nothing else under it with it. Each path is the node names from the root.
+    pub hidden_command_paths: Vec<Vec<String>>,
     /// `Player.getAbilities`: set from the game mode when it changes, and
     /// written by server mods. Saved with the player.
     pub abilities: super::abilities::PlayerAbilities,
@@ -559,6 +687,8 @@ pub struct Guest {
     pub advancements_changed: std::collections::BTreeSet<usize>,
     /// The server's scoreboard as this player's client has it (lan/scoreboard.rs).
     pub scoreboard: super::scoreboard::View,
+    /// Whether this guest has received its initial `updateEntireScoreboard` sync.
+    pub scoreboard_synced: bool,
     /// Recipes unlocked since the client was last told
     /// (`ServerRecipeBook.addRecipes` sends them).
     pub recipes_unlocked: Vec<String>,
@@ -650,6 +780,11 @@ impl Guest {
         true
     }
 
+    /// Keep the pending logout registered while this guest is temporarily back in the hub.
+    pub fn take_logout_guard(&mut self) -> Option<Arc<()>> {
+        self.logout_guard.take()
+    }
+
     pub fn participates_online(&self) -> bool {
         self.kind == GuestKind::Network
     }
@@ -690,6 +825,17 @@ impl Guest {
                 .is_some_and(|(cx, cz)| super::hub::tracked(cx, cz, self.view_distance, x, z))
     }
 
+    /// Whether this guest is currently tracking entity `id` in `dimension` (in its own level or
+    /// through a viewed level).
+    pub fn tracks_entity(&self, dimension: &str, id: i32) -> bool {
+        (self.dimension == dimension && self.tracker.is_tracking(id))
+            || self
+                .viewed
+                .views
+                .get(dimension)
+                .is_some_and(|view| view.tracker.is_tracking(id))
+    }
+
     fn with_defaults(
         kind: GuestKind,
         j: GuestInit,
@@ -710,14 +856,21 @@ impl Guest {
             placed_at: 0,
             level_entered: 0,
             last_reported: (position, [0.0, 0.0]),
+            move_packet_queue: VecDeque::new(),
+            move_packets_told: (0, 0),
             center_sent: None,
             left_reason: String::new(),
+            logout_guard: None,
             pending_move: None,
             disconnect_pending: false,
+            leaving: false,
             personal_sidebar: false,
+            sent_sidebar_exists: false,
+            sent_sidebar_claims_slot: false,
             uuid: j.uuid,
             name: j.name,
             properties: j.properties,
+            profile_overrides: Vec::new(),
             entity_id,
             sender: j.sender,
             latency: j.latency,
@@ -727,6 +880,7 @@ impl Guest {
             recipe_sync: Default::default(),
             position,
             held_ticket_chunk: None,
+            view_center: None,
             previous_position: position,
             yaw: 0.0,
             pitch: 0.0,
@@ -758,29 +912,40 @@ impl Guest {
             tp_held: false,
             teleport_counter: 0,
             watching: false,
+            weather_override: None,
+            time_override: None,
             teleport_tick: 0,
             first_good: position,
             received_moves: 0,
             known_moves: 0,
             client_is_floating: false,
             above_ground_ticks: 0,
+            hover_excused: false,
             vehicle_floating: false,
             above_ground_vehicle_ticks: 0,
             vehicle_gravity: 0.0,
             vehicle_rests: false,
             rests_on_ground: false,
             support_blocks_sent: 0,
+            claim_blocks: Default::default(),
             position_this_tick: false,
+            movement_this_tick: false,
             anticheat: Default::default(),
             record: None,
             client_sprinting: false,
             replay: None,
+            riptide_charge: None,
+            riptide_launch: None,
+            heard_use: None,
             changes: Default::default(),
+            pings: Default::default(),
             moved: false,
             tab_hidden: Default::default(),
             loaded: false,
             loading: true,
             load_timeout: CLIENT_LOADED_TIMEOUT,
+            loading_exempt_until: 0,
+            unsent_exempt_until: 0,
             center: None,
             sent_chunks: Default::default(),
             far_sent_chunks: Default::default(),
@@ -798,6 +963,7 @@ impl Guest {
             loaded_body: None,
             carried_attributes: None,
             carried_hit: None,
+            carried_ticks: None,
             saved_vehicle: None,
             logs_kept: None,
             inventory: vec![None; 36],
@@ -808,6 +974,10 @@ impl Guest {
             equipment_cache: Default::default(),
             selected: 0,
             carried: None,
+            retained_cursor: false,
+            retained_inputs: Vec::new(),
+            provenance_print: 0,
+            provenance_observation: None,
             craft_grid: Default::default(),
             craft_result: None,
             ender_items: vec![None; 27],
@@ -824,6 +994,7 @@ impl Guest {
             effects: Default::default(),
             modified_effect_particles: None,
             sent_effects: Vec::new(),
+            vehicle_effects: None,
             menu_sent: vec![None; 46],
             menu_state: 0,
             sent_health: None,
@@ -833,18 +1004,24 @@ impl Guest {
             sent_frozen: 0,
             sent_shared: 0,
             glide_end_unsent: false,
+            glide_landing: 0,
+            glide_support: false,
             sent_pose: Pose::Standing,
+            sent_main_hand: 1,
             sent_skin: 0,
             sent_shoulders: [None; 2],
             sent_stuck: (0, 0),
             last_death: None,
             ack_up_to: std::cell::Cell::new(-1),
+            waypoint_ranges: std::cell::Cell::new(None),
             sent_selected: 0,
             inbox: VecDeque::new(),
             joined_tick: 0,
             ticks: 0,
             moves: Vec::new(),
             moves_from_ground: false,
+            moves_origin: MoveOrigin::default(),
+            movement_boundary: None,
             known_movement: [0.0; 3],
             dead: false,
             death_canceled: false,
@@ -861,7 +1038,9 @@ impl Guest {
             arrival_recentered: false,
             quiet_leave: false,
             released: false,
+            transfer_unresolved: Vec::new(),
             hidden_commands: Vec::new(),
+            hidden_command_paths: Vec::new(),
             abilities: Default::default(),
             dimension: "minecraft:overworld".into(),
             menu: None,
@@ -880,6 +1059,7 @@ impl Guest {
             advancements_visible: Vec::new(),
             advancements_changed: Default::default(),
             scoreboard: Default::default(),
+            scoreboard_synced: false,
             recipes_unlocked: Vec::new(),
         }
     }
@@ -887,12 +1067,40 @@ impl Guest {
     pub fn abilities_packet(&self) -> play::Clientbound {
         play::Clientbound::PlayerAbilities(self.abilities.packet())
     }
+    /// [`Self::send`] of a packet whose body was encoded once for every receiver.
+    pub fn send_shared(&self, packet: &play::Clientbound, body: &super::Body) {
+        if !self.participates_online() {
+            return;
+        }
+        if self.record.is_some() {
+            self.note_change(packet);
+        }
+        self.sender.send_many([body.clone()]);
+    }
+    /// Waypoint packets for this guest, in order, as [`Self::send`] and [`Self::send_shared`] each,
+    /// under one lock of its connection: a crowd's locator bar sends this guest hundreds a tick.
+    pub fn send_waypoints(&self, run: &[(u32, super::waypoints::Sent)]) {
+        if !self.participates_online() {
+            return;
+        }
+        if self.record.is_some() {
+            run.iter().for_each(|(_, s)| self.note_change(s.packet()));
+        }
+        self.sender
+            .send_many(run.iter().filter_map(|(_, s)| s.body()));
+    }
     pub fn send(&self, packet: &play::Clientbound) {
         if !self.participates_online() {
             return;
         }
         if self.record.is_some() {
             self.note_change(packet);
+        }
+        if let play::Clientbound::Ping(p) = packet {
+            self.pings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sent(p.id, std::time::Instant::now());
         }
         match packet.try_encode() {
             Ok(body) => self.sender.send(body),
@@ -956,6 +1164,11 @@ impl Guest {
             // Entity.DATA_SHARED_FLAGS_ID: its sprinting bit (0x08).
             C::SetEntityData(p) if own(p.id) => match p.values.iter().find(|v| v.0 == 0) {
                 Some(&(_, _, horizon_protocol::entity_data::Value::Byte(flags))) => {
+                    // Its gliding bit (0x80) is a change of its own.
+                    self.changes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push((Change::Gliding(flags < 0), None));
                     Change::Sprinting(flags & 0x08 != 0)
                 }
                 _ => return,
@@ -966,12 +1179,30 @@ impl Guest {
             // The chest slot (InventoryMenu's slot 6): a glider.
             C::ContainerSetSlot(p) if p.container == 0 && p.slot == 6 => Change::Abilities,
             C::ContainerSetContent(p) if p.container == 0 => Change::Abilities,
+            // What the server sends after a teleport, the client takes where it put it.
+            C::PlayerPosition(_) => Change::Teleport,
             _ => return,
+        };
+        // As the packet has them: the body's attributes were just sent from, and the effects are
+        // the ones the packet is one of (the body's flags follow on the player's next turn).
+        let worn = match change {
+            Change::Attributes { .. } => self
+                .motion
+                .as_ref()
+                .map(|m| Worn::Attributes(Box::new(m.attributes.clone()))),
+            Change::Effects => Some(Worn::Effects(crate::effects::StatusFlags {
+                protection: self
+                    .motion
+                    .as_ref()
+                    .map_or_else(Vec::new, |m| m.status.protection.clone()),
+                ..self.effects.status()
+            })),
+            _ => None,
         };
         self.changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(change);
+            .push((change, worn));
     }
     /// `Entity.stopRiding`: out of the vehicle it rode.
     pub fn stop_riding(&mut self) {
@@ -1000,6 +1231,7 @@ impl Guest {
     }
     /// A new player at `at` (`ChunkMap.addEntity`; the tickets start there).
     pub fn place(&mut self, at: [f64; 3]) {
+        self.movement_boundary = None;
         (
             self.position,
             self.previous_position,
@@ -1031,6 +1263,11 @@ impl Guest {
             (self.position[2].floor() as i32) >> 4,
         )
     }
+    /// The chunk this player's chunk tracking is centred on (`ChunkMap.move`'s section): a mod's
+    /// view centre, else their own chunk.
+    pub fn view_chunk(&self) -> (i32, i32) {
+        self.view_center.unwrap_or_else(|| self.chunk())
+    }
     pub fn creative(&self) -> bool {
         self.game_mode == CREATIVE
     }
@@ -1050,6 +1287,18 @@ impl Guest {
     pub fn spectator(&self) -> bool {
         self.game_mode == SPECTATOR
     }
+    /// Whether handlePlayerPositionChange's moved-wrongly check applies (the
+    /// spectators and sleepers aside): not in creative, and not in the
+    /// server body's `LivingEntity.isInPostImpulseGraceTime` (the 40 ticks
+    /// after a wind charge's push, `ServerPlayer.onExplosionHit`, or a mace's
+    /// smash).
+    pub fn checks_wrong_moves(&self) -> bool {
+        !self.creative()
+            && !self
+                .motion
+                .as_ref()
+                .is_some_and(|m| m.impulse.is_in_grace_time())
+    }
     /// Its client's `minecraft:brand` is Horizon's: it reads the protocol's
     /// extensions, such as a native mod's particle (`Particle::horizon_only`).
     pub fn is_horizon(&self) -> bool {
@@ -1059,6 +1308,11 @@ impl Guest {
     pub fn end_glide(&mut self) {
         self.fall_flying = false;
         self.glide_end_unsent = true;
+        self.glide_landing = if std::mem::take(&mut self.glide_support) {
+            GLIDE_LANDING
+        } else {
+            0
+        };
     }
     /// The pose this player's own data tells its client, where this sender owns it (standing,
     /// crouching, gliding): a glide's pose goes too (vanilla's updatePlayerPose), and one ended this
@@ -1104,6 +1358,7 @@ impl Guest {
     pub fn new_body(&mut self, restore_all: bool) -> Option<Box<PlayerMotion>> {
         if !restore_all {
             self.carried_hit = None;
+            self.carried_ticks = None;
             self.death_canceled = false;
             self.death_time = 0;
         }
@@ -1111,6 +1366,7 @@ impl Guest {
         self.carried_attributes = Some(m.carried_attributes(restore_all));
         if restore_all {
             self.carried_hit = m.health.accepted_hit.take();
+            self.carried_ticks = Some(m.health.tick_count);
         }
         Some(m)
     }
@@ -2050,6 +2306,15 @@ pub(super) fn network_stack(
                 horizon_protocol::item::Component::Unit,
             ));
         }
+        // Glider too: the client starts a glide on its own (`LocalPlayer.aiStep`:
+        // `tryToStartFallFlying` reads `canGlideUsing`), so a chestplate given
+        // `glider` by a command or a mod glides only if its client sees it.
+        if d.other("minecraft:glider").is_some() {
+            stack.added.push((
+                horizon_protocol::item::component::GLIDER,
+                horizon_protocol::item::Component::Unit,
+            ));
+        }
         if let Some(component) = d
             .other("minecraft:kinetic_weapon")
             .and_then(|value| crate::item_sync::kinetic::encode(value, synced_id))
@@ -2521,6 +2786,36 @@ pub(super) fn network_stack(
             horizon_protocol::item::Component::Ident(model),
         ));
     }
+    // The style a pack or mod picks for this stack's tooltip sprites.
+    if s.data()
+        .is_some_and(|d| d.other("!minecraft:tooltip_style").is_some())
+    {
+        stack
+            .removed
+            .push(horizon_protocol::item::component::TOOLTIP_STYLE);
+    } else if let Some(style) = s.tooltip_style() {
+        stack.added.push((
+            horizon_protocol::item::component::TOOLTIP_STYLE,
+            horizon_protocol::item::Component::Ident(style),
+        ));
+    }
+    // `ResolvableProfile`: a player head's owner, by name, id and/or skin properties. Without it
+    // the client draws a default head.
+    if s.data()
+        .is_some_and(|d| d.other("!minecraft:profile").is_some())
+    {
+        stack
+            .removed
+            .push(horizon_protocol::item::component::PROFILE);
+    } else if let Some(profile) = s
+        .data()
+        .and_then(|d| d.other("minecraft:profile"))
+        .and_then(profile_component)
+    {
+        stack
+            .added
+            .push((horizon_protocol::item::component::PROFILE, profile));
+    }
     // Arbitrary NBT other mods and item models read back client-side
     // (`item_model.rs`'s `custom_data_at`), as vanilla's DataComponentPatch does.
     if let Some(tag @ horizon_core::nbt::Tag::Compound(_)) =
@@ -2541,6 +2836,59 @@ pub(super) fn network_stack(
         ));
     }
     stack
+}
+
+/// `ResolvableProfile.CODEC` read from its saved form (a bare name, or a compound with `name`,
+/// `id` and `properties`), for its stream codec.
+fn profile_component(t: &horizon_core::nbt::Tag) -> Option<horizon_protocol::item::Component> {
+    let p = crate::entity_nbt::profile_from_nbt(t)?;
+    Some(horizon_protocol::item::Component::Profile(
+        horizon_protocol::item::Profile {
+            name: p.name,
+            id: p.uuid,
+            properties: p
+                .properties
+                .into_iter()
+                .map(|p| (p.name, p.value, p.signature))
+                .collect(),
+            skin: horizon_protocol::item::SkinPatch {
+                body: p.body,
+                cape: p.cape,
+                elytra: p.elytra,
+                slim: p.slim,
+            },
+        },
+    ))
+}
+
+/// A player on the server: its name, id and profile properties.
+pub(super) type OnlineProfile = (String, u128, Vec<(String, String, Option<String>)>);
+
+/// What Paper's `ResolvableProfile` resolution does before an item is sent: a head whose profile
+/// has a name or an id but no properties takes the `textures` (and other properties) of the
+/// player of that name or id who is on, so it shows their skin at once. `player` finds that
+/// player by id or name (any case); the mods' property overrides are included. A head nobody on
+/// the server wears is left to the client to resolve.
+pub(super) fn resolve_profile(
+    stack: &mut Stack,
+    player: impl Fn(Option<u128>, Option<&str>) -> Option<OnlineProfile>,
+) {
+    for (kind, component) in &mut stack.added {
+        if *kind != horizon_protocol::item::component::PROFILE {
+            continue;
+        }
+        let horizon_protocol::item::Component::Profile(profile) = component else {
+            continue;
+        };
+        if !profile.properties.is_empty() || (profile.name.is_none() && profile.id.is_none()) {
+            continue;
+        }
+        if let Some((name, id, properties)) = player(profile.id, profile.name.as_deref()) {
+            profile.name = Some(name);
+            profile.id = Some(id);
+            profile.properties = properties;
+        }
+    }
 }
 
 /// `CustomModelData.CODEC` read from its saved form, for its stream codec.
@@ -2604,6 +2952,94 @@ mod tests {
     use horizon_core::nbt::Tag;
     use horizon_protocol::buf::{Codec, Reader, Writer};
     use horizon_protocol::item::{Component, component};
+
+    /// A player head's `minecraft:profile` reaches the client: by name, by name and id with a
+    /// textures property, and a head with no properties takes the skin of the player who is on.
+    #[test]
+    fn a_player_heads_profile_is_sent_and_resolved_from_the_player_who_is_on() {
+        use horizon_core::nbt::parse_snbt;
+        let stack_of = |snbt: &str| {
+            let (tag, _) = parse_snbt(snbt).unwrap();
+            let mut s = crate::items::ItemStack::new("minecraft:player_head", 1);
+            s.data_mut().set_other("minecraft:profile", Some(tag));
+            s
+        };
+        let head = |snbt: &str| {
+            let mut out = network_stack(&|_| 1, &|_, _| None, &stack_of(snbt));
+            let kinds: Vec<i32> = out.added.iter().map(|(k, _)| *k).collect();
+            assert_eq!(kinds, vec![component::PROFILE], "{snbt}");
+            let Component::Profile(p) = out.added.remove(0).1 else {
+                panic!("{snbt}")
+            };
+            p
+        };
+        // A bare name and a name field are the same partial profile.
+        for snbt in [r#""Notch""#, r#"{name:"Notch"}"#] {
+            let p = head(snbt);
+            assert_eq!(
+                (p.name.as_deref(), p.id, p.properties.is_empty()),
+                (Some("Notch"), None, true)
+            );
+        }
+        // The textures a mod wrote, with no name or id.
+        let p = head(r#"{properties:[{name:"textures",value:"abc",signature:"sig"}]}"#);
+        assert_eq!((p.name, p.id), (None, None));
+        assert_eq!(
+            p.properties,
+            vec![("textures".into(), "abc".into(), Some("sig".into()))]
+        );
+        // The id as an int array.
+        let p = head(r#"{id:[I;1,2,3,4],name:"A"}"#);
+        assert_eq!(p.id, Some(0x0000_0001_0000_0002_0000_0003_0000_0004));
+        // A removal patch stays a removal.
+        let mut s = crate::items::ItemStack::new("minecraft:player_head", 1);
+        s.data_mut()
+            .set_other("!minecraft:profile", Some(Tag::Byte(0)));
+        assert_eq!(
+            network_stack(&|_| 1, &|_, _| None, &s).removed,
+            vec![component::PROFILE]
+        );
+
+        // Resolution: only a profile without properties is filled, by name in any case or by id.
+        let on = |id: Option<u128>, name: Option<&str>| {
+            let hit = id == Some(7) || name.is_some_and(|n| n.eq_ignore_ascii_case("Alex"));
+            hit.then(|| {
+                (
+                    "Alex".to_string(),
+                    7u128,
+                    vec![("textures".to_string(), "skin".to_string(), None)],
+                )
+            })
+        };
+        let mut out = network_stack(&|_| 1, &|_, _| None, &stack_of(r#""aLEX""#));
+        resolve_profile(&mut out, on);
+        let Component::Profile(p) = &out.added[0].1 else {
+            panic!()
+        };
+        assert_eq!((p.name.as_deref(), p.id), (Some("Alex"), Some(7)));
+        assert_eq!(p.properties, vec![("textures".into(), "skin".into(), None)]);
+        // Someone who is not on stays a partial profile for the client to resolve.
+        let mut out = network_stack(&|_| 1, &|_, _| None, &stack_of(r#""Nobody""#));
+        resolve_profile(&mut out, on);
+        let Component::Profile(p) = &out.added[0].1 else {
+            panic!()
+        };
+        assert_eq!(
+            (p.name.as_deref(), p.id, p.properties.is_empty()),
+            (Some("Nobody"), None, true)
+        );
+        // Textures a mod wrote are never replaced.
+        let mut out = network_stack(
+            &|_| 1,
+            &|_, _| None,
+            &stack_of(r#"{name:"Alex",properties:[{name:"textures",value:"mine"}]}"#),
+        );
+        resolve_profile(&mut out, on);
+        let Component::Profile(p) = &out.added[0].1 else {
+            panic!()
+        };
+        assert_eq!(p.properties[0].1, "mine");
+    }
 
     /// A consumable a client made goes out as `Consumable.STREAM_CODEC`. A byte
     /// flag is `Codec.BOOL` (non-zero is true). An unknown animation is refused.
@@ -2883,6 +3319,22 @@ mod tests {
             received.component(component::LORE),
             Some(&Component::Lore(lines))
         );
+    }
+
+    #[test]
+    fn a_saved_glider_reaches_the_client() {
+        let mut item = ItemStack::new("minecraft:diamond_chestplate", 1);
+        item.data_mut()
+            .set_other("minecraft:glider", Some(Tag::Compound(Default::default())));
+        let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
+        let mut writer = Writer::new();
+        horizon_protocol::item::Slot::write(&sent, &mut writer);
+        let mut reader = Reader::new(&writer.data);
+        let received = horizon_protocol::item::Slot::read(&mut reader)
+            .unwrap()
+            .unwrap();
+        // A unit component: the client reads its presence (`glider_and_slot`).
+        assert!(received.component(component::GLIDER).is_some());
     }
 
     #[test]

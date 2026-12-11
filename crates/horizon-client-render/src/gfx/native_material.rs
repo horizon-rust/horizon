@@ -11,9 +11,9 @@
 use horizon_shader_api::{check::CheckedStage, stages::GROUP};
 
 use super::displace::{Displacement, MAX_SECTIONS};
-use super::external::{DisplacementPrepare, Near, OpaqueCopy, TerrainLayers};
+use super::external::{DisplacementPrepare, Near, TerrainLayers};
 use super::native_post::kept::StageReads;
-use super::native_post::trace::{TerrainTrace, Traced};
+use super::native_post::trace::{TerrainTrace, TraceShape, Traced};
 use super::native_post::{NativeFrame, NativePost, present_constants};
 use super::wgsl_prefix::{TERRAIN, prefixed, section};
 
@@ -43,7 +43,9 @@ fn horizon_material_covers(in: HorizonMaterialOut, color: vec4<f32>, cutoff: f32
     return horizon_terrain_sprite(in.uv, in.layer & 0x7fffu).a >= cutoff;
 }
 struct HorizonMaterialOut {
-    @builtin(position) clip: vec4<f32>,
+    // Invariant: the depth pre-pass and the solid entries after it, testing equal, find the
+    // same depth (`DepthPipelines`).
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) layer: u32,
     // rgb the vertex colour (vanilla's product of the tint, the shade and the ambient
@@ -67,8 +69,8 @@ struct HorizonMaterialOut {
     // fragment finds it).
     @location(12) base: vec3<f32>,
     @location(13) displaced: f32,
-    @location(14) @interpolate(flat) normal: vec3<f32>,
-}
+    @location(14) @interpolate(flat) normal: vec3<f32>,@lit_varying@
+}@lit_fn@
 // `slot`: the corner's in the arena page, whose look is its quad's (`horizon_look`).
 fn horizon_material_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
     light: vec2<u32>, origin: vec4<f32>, slot: u32, corner: u32) -> HorizonMaterialOut {
@@ -122,7 +124,7 @@ fn horizon_material_out(pos: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f
     out.look_tint = look.x & 0xffffffu;
     out.base = pos;
     out.displaced = 0.0;
-    out.normal = vec3(0.0);
+    out.normal = vec3(0.0);@lit_out@
     return out;
 }
 // A vertex's index is its slot in the arena page, and a quad's four come in order.
@@ -138,7 +140,7 @@ fn horizon_material_out(pos: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f
     @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
     @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>
 ) -> HorizonMaterialOut {
-    let origin = horizon_terrain_slot_origins[horizon_terrain_block_slots[vertex >> 8u]];
+    let origin = horizon_terrain_slot_origins[horizon_terrain_block_slots[vertex >> 6u]];
     return horizon_material_vertex(position, horizon_terrain_terrain_uv(uv, origin.w), layer,
         color, light, origin, vertex, vertex & 3u);
 }
@@ -202,7 +204,7 @@ fn horizon_material_color(in: HorizonMaterialOut, translucent: bool) -> vec4<f32
         horizon_sprite_material(in.layer & 0x7fffu), in.clip.xy / frame.resolution,
         in.look & 7u, fluid, f32((in.look >> 8u) & 15u) / 15.0, normal, tangent,
         horizon_line_in(horizon_terrain_native_colored_light(in.position)),
-        in.displaced@light_source@@shaded_tint@)).color;
+        in.displaced@light_source@@lit_tint@@shaded_tint@)).color;
     return vec4(horizon_line_out(out.rgb), out.a);
 }
 // `MaterialInput.light_source_tier` and `light_source_whole` from the vertex's light-source code
@@ -229,6 +231,16 @@ struct HorizonMaterialSolid {
     // Its four floats' bits (`SURFACE_FORMAT` is an integer format).
     @location(1) surface: vec4<u32>,
 }
+struct HorizonMaterialMsaa {
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<u32>,
+    @builtin(sample_mask) coverage: u32,
+}
+var<private> horizon_material_coverage: u32;
+@fragment fn horizon_material_fs_msaa(in: HorizonMaterialOut) -> HorizonMaterialMsaa {
+    let solid = horizon_material_solid_sampled(in, true);
+    return HorizonMaterialMsaa(solid.color, solid.surface, horizon_material_coverage);
+}
 @fragment fn horizon_material_fs_solid(in: HorizonMaterialOut) -> HorizonMaterialSolid {
     // `[displacement]`'s grid draws these pixels.
     if length(in.base) < horizon_displace_distance - 0.05 && horizon_displaced_layer(in.layer) {
@@ -237,9 +249,19 @@ struct HorizonMaterialSolid {
     return horizon_material_solid(in);
 }
 fn horizon_material_solid(in: HorizonMaterialOut) -> HorizonMaterialSolid {
+    return horizon_material_solid_sampled(in, false);
+}
+// Multisampled, the cutout leaves the samples it covers (`horizon_material_coverage`) instead
+// of discarding.
+fn horizon_material_solid_sampled(in: HorizonMaterialOut, multisampled: bool) -> HorizonMaterialSolid {
     let color = horizon_material_faded(in, horizon_material_color(in, false));
     // Bit 15 of the layer marks opaque leaves (forceOpaque): no alpha cutout.
-    if !horizon_material_covers(in, color, 0.5) && (in.layer & 0x8000u) == 0u { discard; }
+    if multisampled {
+        // The alpha `horizon_material_covers` cuts on, as the samples it covers.
+        let alpha = select(horizon_terrain_sprite(in.uv, in.layer & 0x7fffu).a, color.a,
+            horizon_material_coverage_pack);
+        horizon_material_coverage = horizon_terrain_cutout_coverage(alpha, (in.layer & 0x8000u) != 0u);
+    } else if !horizon_material_covers(in, color, 0.5) && (in.layer & 0x8000u) == 0u { discard; }
     if horizon_surface.w == 0.0 {
         set_surface(horizon_material_face_normal, 0.0, 0.0);
     }
@@ -247,6 +269,23 @@ fn horizon_material_solid(in: HorizonMaterialOut) -> HorizonMaterialSolid {
     out.color = horizon_material_fogged(vec4(color.rgb, 1.0), in.spherical, in.cylindrical);
     out.surface = bitcast<vec4<u32>>(vec4(horizon_surface.xyz, in.clip.z));
     return out;
+}
+// The solid terrain's depth pre-pass (`DepthPipelines`): the solid entries' own cuts without
+// the material, which then shades only the nearest point of each pixel. Under
+// `[material] coverage = engine` alone, where the texture's alpha cuts the holes.
+@fragment fn horizon_material_fs_depth(in: HorizonMaterialOut) -> HorizonMaterialSolid {
+    if length(in.base) < horizon_displace_distance - 0.05 && horizon_displaced_layer(in.layer) {
+        discard;
+    }
+    if horizon_terrain_sprite(in.uv, in.layer & 0x7fffu).a < 0.5 && (in.layer & 0x8000u) == 0u {
+        discard;
+    }
+    return HorizonMaterialSolid(vec4(0.0), vec4(0u));
+}
+@fragment fn horizon_material_fs_depth_msaa(in: HorizonMaterialOut) -> HorizonMaterialMsaa {
+    let alpha = horizon_terrain_sprite(in.uv, in.layer & 0x7fffu).a;
+    let coverage = horizon_terrain_cutout_coverage(alpha, (in.layer & 0x8000u) != 0u);
+    return HorizonMaterialMsaa(vec4(0.0), vec4(0u), coverage);
 }
 @fragment fn horizon_material_fs_translucent(in: HorizonMaterialOut) -> @location(0) vec4<f32> {
     let color = horizon_material_faded(in, horizon_material_color(in, true));
@@ -280,7 +319,7 @@ fn horizon_look_ao(look: vec2<u32>, corner: u32) -> f32 {
 alias HorizonCorner = horizon_terrain_CornerInputs;
 // A flat draw's origin of the corner: its block's slot's.
 fn horizon_corner_origin(s: horizon_terrain_SectionCorner) -> vec4<f32> {
-    return horizon_terrain_slot_origins[horizon_terrain_block_slots[s.slot >> 8u]];
+    return horizon_terrain_slot_origins[horizon_terrain_block_slots[s.slot >> 6u]];
 }
 ";
 
@@ -295,7 +334,7 @@ const DISPLACED_ENTRIES: &str = "
     var out = horizon_material_out(p.position, p.uv, p.layer, p.color, p.light, p.look, p.ao);
     out.base = p.base;
     out.displaced = p.near;
-    out.normal = p.normal;
+    out.normal = p.normal;@lit_displaced@
     return out;
 }
 @fragment fn horizon_material_fs_displaced(in: HorizonMaterialOut) -> HorizonMaterialSolid {
@@ -329,6 +368,9 @@ pub struct TerrainShape<'a> {
     /// The world target's colour format, and whether it holds linear light (`linear_blend`).
     pub format: wgpu::TextureFormat,
     pub linear: bool,
+    /// The renderer was made with 4x MSAA on (`msaa::Msaa::built`): the pack's solid terrain
+    /// gets four-sample pipelines too.
+    pub msaa: bool,
     /// The pack's tags of each tagged sprite layer, as `(layer, bits)`
     /// (`Manifest::sprite_tags`).
     pub sprite_tags: &'a [(u32, u32)],
@@ -354,8 +396,35 @@ pub struct MaterialPipelines {
     pub solid: wgpu::RenderPipeline,
     pub translucent: wgpu::RenderPipeline,
     pub flat: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// `solid` and the flat solid pipeline at four samples, for 4x MSAA; none with
+    /// `[displacement]`, which keeps its single-sample path.
+    pub msaa: Option<(wgpu::RenderPipeline, Option<wgpu::RenderPipeline>)>,
     /// `[displacement]`'s grid of the solid terrain near the camera (gfx/displace.rs).
     pub displaced: Option<wgpu::RenderPipeline>,
+    /// The solid terrain's depth pre-pass, where it has one: `solid`, the flat solid pipeline
+    /// and `msaa`'s then test depth equal to what it wrote and don't write it themselves, so
+    /// the material shades each pixel once, not once a layer of terrain behind it.
+    pub depth: Option<DepthPipelines>,
+}
+
+/// The depth pre-pass of a material's solid terrain (`MaterialPipelines::depth`): the solid
+/// pipelines' draws with their cuts (the texture's alpha, `[displacement]`'s grid) and no
+/// material, each drawn over the same calls before its solid pipeline. Only under
+/// `[material] coverage = engine`: where the stage's own alpha cuts, the cut needs the stage.
+pub struct DepthPipelines {
+    pub solid: wgpu::RenderPipeline,
+    pub flat: Option<wgpu::RenderPipeline>,
+    /// As `MaterialPipelines::msaa`, there where those are.
+    pub msaa: Option<(wgpu::RenderPipeline, Option<wgpu::RenderPipeline>)>,
+}
+
+/// How a terrain pipeline tests and writes depth: the shaded draws without a pre-pass and the
+/// pre-pass itself test greater-or-equal (reversed depth) and write it; the solid ones after a
+/// pre-pass test equal and leave it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    Write,
+    Equal,
 }
 
 /// A pack's material stage: its terrain pipelines, and for a stage that calls `trace` or
@@ -400,6 +469,9 @@ pub(super) fn terrain_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     ];
     entries.extend((5..=11).map(|binding| entry(binding, sprite_array)));
     entries.push(entry(12, texture(wgpu::TextureViewDimension::D2)));
+    // The arrays past the first eight, where a pack needs them (gfx.rs `MORE_SPRITE_ARRAYS`).
+    let more = super::bound_sprite_arrays().saturating_sub(super::SPRITE_ARRAYS);
+    entries.extend((0..more).map(|i| entry(super::MORE_ARRAYS_BINDING + i, sprite_array)));
     entries
 }
 
@@ -467,6 +539,83 @@ fn horizon_material_displace(pos: vec3<f32>, uv: vec2<f32>, layer: u32, color: v
 /// the packed normal's bits exact.
 pub const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
+/// What a pack whose files name `lit_tint` (`CheckedStage::lit_tint`) has at each mark of the
+/// terrain's shader (`ENTRIES`, `DISPLACED_ENTRIES`, `displace::GRID`), and one that doesn't
+/// lacks, so that its shader is the text it was before the field: the varying, in the location
+/// the others leave free (the terrain's 15th, the last the weakest GPUs have), set at each
+/// corner as terrain.wgsl's `terrain_vertex` lights its colour, and on `[displacement]`'s grid
+/// between the face's corners' as the grid's colour is.
+const LIT_MARKS: [(&str, &str); 8] = [
+    (
+        "@lit_varying@",
+        "
+    // `MaterialInput.lit_tint`: the vertex colour lit at each corner (`horizon_material_lit`).
+    @location(11) lit_tint: vec3<f32>,",
+    ),
+    (
+        "@lit_fn@",
+        "
+// The vertex colour `color` lit at a corner as terrain.wgsl's `terrain_vertex` lights it, in
+// vanilla's gamma: by the lightmap at its `light` (sky, block, 16 per level) and Horizon's
+// dynamic block light, and by the coloured lights at `pos` under it.
+fn horizon_material_lit(pos: vec3<f32>, color: vec3<f32>, light: vec2<f32>) -> vec3<f32> {
+    let block = max(light.y, horizon_terrain_dynamic_block_light(pos));
+    var lit = color * horizon_terrain_sample_lightmap(light.x / 16.0, block / 16.0).rgb;
+    if horizon_terrain_globals.colored_count.x > 0u {
+        lit = min(lit + color * horizon_terrain_native_colored_light(pos), vec3(1.0));
+    }
+    return lit;
+}",
+    ),
+    (
+        "@lit_out@",
+        "
+    out.lit_tint = horizon_material_lit(pos, color.rgb, light);",
+    ),
+    ("@lit_displaced@", "\n    out.lit_tint = p.lit;"),
+    (
+        "@lit_point@",
+        "
+    // The lit vertex colour (`horizon_material_lit`), between the corners'.
+    lit: vec3<f32>,",
+    ),
+    (
+        "@lit_corners@",
+        "
+// The lit vertex colour at (`s`, `t`) of a quad, between its corners' as the colour is.
+fn horizon_displace_lit(c0: HorizonDisplaceCorner, c1: HorizonDisplaceCorner,
+    c2: HorizonDisplaceCorner, c3: HorizonDisplaceCorner, origin: vec3<f32>, s: f32, t: f32)
+    -> vec3<f32> {
+    let l0 = horizon_material_lit(c0.position + origin, c0.color.rgb, c0.light);
+    let l1 = horizon_material_lit(c1.position + origin, c1.color.rgb, c1.light);
+    let l2 = horizon_material_lit(c2.position + origin, c2.color.rgb, c2.light);
+    let l3 = horizon_material_lit(c3.position + origin, c3.color.rgb, c3.light);
+    return mix(mix(l0, l1, s), mix(l3, l2, s), t);
+}",
+    ),
+    (
+        "@lit_grid@",
+        "\n    p.lit = horizon_displace_lit(c0, c1, c2, c3, section.origin.xyz, s, t);",
+    ),
+    (
+        "@lit_step@",
+        "\n    p.lit = horizon_displace_lit(q.c0, q.c1, q.c2, q.c3, q.origin, s, t);",
+    ),
+];
+
+/// `text` with the marks of `lit_tint` (`LIT_MARKS`) filled in where `lit`, removed where not.
+/// Only Horizon's own text: a pack's source is left as written.
+pub(super) fn lit_marks(text: &str, lit: bool) -> String {
+    let mut out = text.to_owned();
+    for (mark, wgsl) in LIT_MARKS {
+        out = out.replace(mark, if lit { wgsl } else { "" });
+    }
+    out
+}
+
+/// What `MaterialInput.lit_tint` takes in a pack that names it (`CheckedStage::lit_tint`).
+const LIT_TINT: &str = ", horizon_line_in(in.lit_tint)";
+
 /// What `MaterialInput`'s light-source fields take in a pack that names them
 /// (`CheckedStage::light_source`).
 const LIGHT_SOURCE: &str = ", horizon_material_light_tier(in.look), \
@@ -474,18 +623,22 @@ const LIGHT_SOURCE: &str = ", horizon_material_light_tier(in.look), \
 
 /// The terrain shader for the pack's material stage `source`, with its sprite `tags` and
 /// `materials`, the vertex stage in its module when `vertex`, its inputs' `shaded_tint` where
-/// `shaded` (`CheckedStage::shaded_tint`) and their light-source fields where `light`
-/// (`CheckedStage::light_source`).
+/// `shaded` (`CheckedStage::shaded_tint`), their light-source fields where `light`
+/// (`CheckedStage::light_source`) and `lit_tint` with its varying where `lit`
+/// (`CheckedStage::lit_tint`).
 fn shader_source(
     source: &str,
     tags: &[(u32, u32)],
     materials: &[(u32, u32)],
-    (vertex, displaced, shaded, light): (bool, bool, bool, bool),
+    (vertex, displaced, shaded, light, lit): Inputs,
     linear: bool,
 ) -> String {
     let shaded = |text: &str| {
         let text = horizon_shader_api::stages::shaded_entries(text, shaded);
-        horizon_shader_api::stages::light_source_entries(&text, light.then_some(LIGHT_SOURCE))
+        let text = horizon_shader_api::stages::lit_entries(&text, lit.then_some(LIT_TINT));
+        let text =
+            horizon_shader_api::stages::light_source_entries(&text, light.then_some(LIGHT_SOURCE));
+        lit_marks(&text, lit)
     };
     // The LabPBR maps in the frame's group, read by the prelude's `block_normal_map` and its
     // kin, and by a tracing stage's `hit_normal_map`.
@@ -505,12 +658,17 @@ fn shader_source(
         shaded(ENTRIES),
         super::displace::RELIEF,
         if displaced {
-            super::displace::GRID.to_owned() + DISPLACED_ENTRIES
+            lit_marks(&(super::displace::GRID.to_owned() + DISPLACED_ENTRIES), lit)
         } else {
             String::new()
         }
     )
 }
+
+/// What a material's terrain shader is built with (`shader_source`): the vertex stage in its
+/// module, `[displacement]`'s grid, and its inputs' `shaded_tint`, light-source fields and
+/// `lit_tint`.
+type Inputs = (bool, bool, bool, bool, bool);
 
 /// The material's naga module from the stage's `source` (`CheckedStage::source` or
 /// `scene_source`), its errors in the stage's `file`.
@@ -518,7 +676,7 @@ fn module(
     (source, file): (&str, &str),
     tags: &[(u32, u32)],
     materials: &[(u32, u32)],
-    inputs: (bool, bool, bool, bool),
+    inputs: Inputs,
     linear: bool,
 ) -> Result<naga::Module, String> {
     let text = shader_source(source, tags, materials, inputs, linear);
@@ -551,17 +709,21 @@ impl NativeMaterial {
         {
             return Err(format!("{}: {why}", stage.file));
         }
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let built = build(
             &stage.source,
             kept.as_ref().map_or(&frame.layout, |k| &k.layout),
         );
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        let internal = pollster::block_on(internal.pop());
+        if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
             return Err(format!("{}: {e}", stage.file));
         }
         let pipelines = built?;
         let scene = stage.scene_source.as_deref().and_then(|source| {
-            let terrain = (shape, (stage.traces_entities(), stage.traces_looks()));
+            let traced = TraceShape::of(shape, stage.traces_entities(), None);
+            let reads = (stage.traces_looks(), stage.traces_lights());
+            let terrain = (&terrain_entries()[..], &traced, reads);
             let own = kept.as_ref().map_or(&[][..], |k| &k.entries);
             TerrainTrace::new(device, frame, terrain, own, |group| build(source, group))
         });
@@ -635,6 +797,7 @@ impl NativeMaterial {
                 displaced.is_some(),
                 stage.shaded_tint(),
                 stage.light_source(),
+                stage.lit_tint(),
             ),
             linear,
         )?;
@@ -693,7 +856,9 @@ impl NativeMaterial {
                         vertex: &str,
                         buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
                         fragment: &str,
-                        blend: Option<wgpu::BlendState>| {
+                        blend: Option<wgpu::BlendState>,
+                        samples: u32,
+                        depth: Depth| {
             let mut constants = constants.clone();
             if staged {
                 let translucent = fragment == "horizon_material_fs_translucent";
@@ -706,16 +871,22 @@ impl NativeMaterial {
                 constants: &constants,
                 ..Default::default()
             };
+            // The pre-pass draws into the same targets, writing none of them.
+            let writes = if fragment.starts_with("horizon_material_fs_depth") {
+                wgpu::ColorWrites::empty()
+            } else {
+                wgpu::ColorWrites::ALL
+            };
             let solid_targets = [
                 Some(wgpu::ColorTargetState {
                     format: shape.format,
                     blend,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: writes,
                 }),
                 Some(wgpu::ColorTargetState {
                     format: SURFACE_FORMAT,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: writes,
                 }),
             ];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -733,12 +904,15 @@ impl NativeMaterial {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    depth_write_enabled: Some(depth == Depth::Write),
+                    depth_compare: Some(match depth {
+                        Depth::Write => wgpu::CompareFunction::GreaterEqual,
+                        Depth::Equal => wgpu::CompareFunction::Equal,
+                    }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: Default::default(),
+                multisample: super::msaa::state(samples),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(fragment),
@@ -756,49 +930,98 @@ impl NativeMaterial {
         let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
         let instanced = layout(None);
         let buffers = [Some(vertices.clone()), Some(instances.clone())];
-        let fs_solid = "horizon_material_fs_solid";
         // With flat draws' page groups the solid draws read the page themselves
         // (`SECTION_CORNER`), in either layout of the solid quads, as the renderer's do.
         let paged = shape.flat.map(|group| layout(Some(group)));
-        let solid = match &paged {
-            Some(paged) => {
-                let origins = [None, Some(instances)];
-                pipeline(
-                    paged,
-                    "horizon_material_vs_section",
-                    &origins,
-                    fs_solid,
-                    None,
-                )
-            }
-            None => pipeline(&instanced, "horizon_material_vs", &buffers, fs_solid, None),
+        let origins = [None, Some(instances)];
+        // The solid draws' pipeline, single-sampled or 4x MSAA's (`horizon_material_fs_msaa`).
+        // Under `coverage = engine`, the solid draws go through a depth pre-pass
+        // (`DepthPipelines`) and test equal to it after.
+        let prepass = !pack;
+        let shaded = if prepass { Depth::Equal } else { Depth::Write };
+        let solid_with = |fragment: &str, samples: u32, depth: Depth| match &paged {
+            Some(paged) => pipeline(
+                paged,
+                "horizon_material_vs_section",
+                &origins,
+                fragment,
+                None,
+                samples,
+                depth,
+            ),
+            None => pipeline(
+                &instanced,
+                "horizon_material_vs",
+                &buffers,
+                fragment,
+                None,
+                samples,
+                depth,
+            ),
         };
+        let flat_with =
+            |layout: &wgpu::PipelineLayout, fragment: &str, samples: u32, depth: Depth| {
+                pipeline(
+                    layout,
+                    "horizon_material_vs_section_flat",
+                    &[],
+                    fragment,
+                    None,
+                    samples,
+                    depth,
+                )
+            };
+        let solid = solid_with("horizon_material_fs_solid", 1, shaded);
         let translucent = pipeline(
             &instanced,
             "horizon_material_vs",
             &buffers,
             "horizon_material_fs_translucent",
             blend,
+            1,
+            Depth::Write,
         );
-        let flat = paged.map(|layout| {
+        let flat = paged.as_ref().map(|layout| {
             let buffers = [Some(vertices.clone())];
             (
+                flat_with(layout, "horizon_material_fs_solid", 1, shaded),
                 pipeline(
-                    &layout,
-                    "horizon_material_vs_section_flat",
-                    &[],
-                    fs_solid,
-                    None,
-                ),
-                pipeline(
-                    &layout,
+                    layout,
                     "horizon_material_vs_flat",
                     &buffers,
                     "horizon_material_fs_translucent",
                     blend,
+                    1,
+                    Depth::Write,
                 ),
             )
         });
+        // A driver that refuses them costs the pack 4x MSAA, not its load.
+        let msaa_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let msaa_internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let samples = super::msaa::SAMPLES;
+        let msaa_with = |fragment: &str, depth: Depth| {
+            let solid = solid_with(fragment, samples, depth);
+            let flat = (paged.as_ref()).map(|layout| flat_with(layout, fragment, samples, depth));
+            (solid, flat)
+        };
+        let msaa = (shape.msaa && displaced.is_none()).then(|| {
+            let colour = msaa_with("horizon_material_fs_msaa", shaded);
+            let depth = prepass.then(|| msaa_with("horizon_material_fs_depth_msaa", Depth::Write));
+            (colour, depth)
+        });
+        let msaa_internal = pollster::block_on(msaa_internal.pop());
+        let msaa = match msaa_internal.or(pollster::block_on(msaa_scope.pop())) {
+            Some(e) => {
+                log::warn!(
+                    "{}: no 4x MSAA pipelines, it draws single-sampled ({e})",
+                    stage.file
+                );
+                None
+            }
+            None => msaa,
+        };
+        let (msaa, msaa_depth) = msaa.map_or((None, None), |(shaded, depth)| (Some(shaded), depth));
         // The grid's corners come from its group 1, not from vertex buffers.
         let displaced = displaced.map(|d| {
             pipeline(
@@ -807,13 +1030,23 @@ impl NativeMaterial {
                 &[],
                 "horizon_material_fs_displaced",
                 None,
+                1,
+                Depth::Write,
             )
+        });
+        let depth = prepass.then(|| DepthPipelines {
+            solid: solid_with("horizon_material_fs_depth", 1, Depth::Write),
+            flat: (paged.as_ref())
+                .map(|layout| flat_with(layout, "horizon_material_fs_depth", 1, Depth::Write)),
+            msaa: msaa_depth,
         });
         Ok(MaterialPipelines {
             solid,
             translucent,
             flat,
+            msaa,
             displaced,
+            depth,
         })
     }
 }
@@ -835,12 +1068,34 @@ impl NativeMaterial {
 }
 
 /// The terrain shader of a material's composed `source`, for a test's own entry points: no
-/// vertex stage, no displacement, no `shaded_tint` or light-source fields, and the quads' looks
-/// not bound.
+/// vertex stage, no displacement, no `shaded_tint`, light-source fields or `lit_tint`, and the
+/// quads' looks not bound.
 #[cfg(test)]
 pub(in crate::gfx) fn test_shader(source: &str) -> String {
     let source = source.to_owned() + crate::gfx::looks::NO_LOOK_WGSL;
-    shader_source(&source, &[], &[], (false, false, false, false), false)
+    shader_source(
+        &source,
+        &[],
+        &[],
+        (false, false, false, false, false),
+        false,
+    )
+}
+
+/// The terrain shader of a pack's checked material `stage` for a test's own entry points, its
+/// inputs' `shaded_tint`, light-source fields and `lit_tint` as the renderer builds them: no
+/// vertex stage, no displacement, a frame of vanilla's gamma, and the quads' looks not bound.
+#[cfg(test)]
+pub(in crate::gfx) fn stage_test_shader(stage: &CheckedStage) -> String {
+    let source = stage.source.clone() + crate::gfx::looks::NO_LOOK_WGSL;
+    let inputs = (
+        false,
+        false,
+        stage.shaded_tint(),
+        stage.light_source(),
+        stage.lit_tint(),
+    );
+    shader_source(&source, &[], &[], inputs, false)
 }
 
 impl super::native_pack::NativePack {
@@ -854,29 +1109,19 @@ impl super::native_pack::NativePack {
             translucent: &pipelines.translucent,
             flat: pipelines.flat.as_ref(),
             displaced: (pipelines.displaced.as_ref()).filter(|_| self.displacement.is_some()),
+            msaa: pipelines.msaa.as_ref(),
+            depth: pipelines
+                .depth
+                .as_ref()
+                .map(|d| super::external::SolidDepth {
+                    solid: &d.solid,
+                    flat: d.flat.as_ref(),
+                    msaa: d.msaa.as_ref(),
+                }),
             surface: m.writes_surface.then_some(&self.frame.surface_view),
             reads_opaque: self.frame.reads_opaque,
             frame,
         })
-    }
-
-    /// Copies the world before translucent terrain into what the material reads
-    /// (`opaque_depth`, `opaque_color`).
-    pub fn copy_opaque(&self, copy: OpaqueCopy<'_>) {
-        let OpaqueCopy {
-            device,
-            encoder,
-            depth,
-            color,
-        } = copy;
-        encoder.copy_texture_to_texture(
-            depth.as_image_copy(),
-            self.frame.opaque_depth.as_image_copy(),
-            depth.size(),
-        );
-        if let Some(color) = color {
-            self.frame.copy_opaque(device, encoder, color);
-        }
     }
 
     /// Writes out the solid quads of the sections `[displacement]` reaches and picks this
@@ -955,7 +1200,7 @@ pub(super) fn coverage_test_shader(linear: bool) -> String {
         &(stage.source.clone() + crate::gfx::looks::NO_LOOK_WGSL),
         &[],
         &[],
-        (false, true, false, false),
+        (false, true, false, false, false),
         linear,
     ) + r#"
 override TEST_TIER: u32 = 0u;
@@ -1044,7 +1289,7 @@ mod tests {
             (&source, &stage.file),
             &tags,
             &materials,
-            (false, false, false, false),
+            (false, false, false, false, false),
             false,
         )
         .unwrap();
@@ -1060,7 +1305,7 @@ mod tests {
                     &source,
                     &tags,
                     &materials,
-                    (false, false, false, false),
+                    (false, false, false, false, false),
                     false
                 ))
             )
@@ -1076,10 +1321,28 @@ mod tests {
             "horizon_material_vs_section",
             "horizon_material_vs_section_flat",
             "horizon_material_fs_solid",
+            "horizon_material_fs_depth",
+            "horizon_material_fs_depth_msaa",
             "horizon_material_fs_translucent",
         ] {
             assert!(entries.contains(&entry), "{entry}");
         }
+        // The depth pre-pass and the equal-testing colour pass must find the same depth.
+        let invariant = module.types.iter().any(|(_, ty)| match &ty.inner {
+            naga::TypeInner::Struct { members, .. } => {
+                ty.name.as_deref() == Some("HorizonMaterialOut")
+                    && members.iter().any(|m| {
+                        matches!(
+                            m.binding,
+                            Some(naga::Binding::BuiltIn(naga::BuiltIn::Position {
+                                invariant: true
+                            }))
+                        )
+                    })
+            }
+            _ => false,
+        });
+        assert!(invariant, "the clip position is invariant");
         drop(info);
         assert_eq!(
             present_constants(&module, &[("gain".into(), 1.5), ("other".into(), 1.0)]),
@@ -1111,7 +1374,7 @@ mod tests {
             .unwrap();
         let text = stage.source.clone() + crate::gfx::looks::NO_LOOK_WGSL;
         let source = (text.as_str(), stage.file.as_str());
-        let module = module(source, &[], &[], (true, false, false, false), false).unwrap();
+        let module = module(source, &[], &[], (true, false, false, false, false), false).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
@@ -1150,7 +1413,7 @@ mod tests {
             .unwrap();
         let text = stage.scene_source.clone().unwrap() + crate::gfx::looks::NO_LOOK_WGSL;
         let source = (text.as_str(), stage.file.as_str());
-        let module = module(source, &[], &[], (true, true, false, false), false).unwrap();
+        let module = module(source, &[], &[], (true, true, false, false, false), false).unwrap();
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
@@ -1173,16 +1436,108 @@ mod tests {
             let reads = scene
                 .iter()
                 .any(|&g| !info.get_entry_point(i)[g].is_empty());
-            // The material's fragment entries; no vertex entry, and none of terrain.wgsl's own,
-            // copied with its section, which don't call `material`.
-            let material = entry.name.starts_with("horizon_material_fs");
+            // The material's fragment entries; no vertex entry, none of terrain.wgsl's own,
+            // copied with its section, which don't call `material`, and not the depth pre-pass.
+            let material = entry.name.starts_with("horizon_material_fs")
+                && !entry.name.starts_with("horizon_material_fs_depth");
             assert_eq!(reads, material, "{}", entry.name);
         }
         let fragments = module
             .entry_points
             .iter()
             .filter(|e| e.name.starts_with("horizon_material_fs"));
-        assert_eq!(fragments.count(), 3);
+        // Solid, 4x MSAA's solid, translucent, the displaced grid and the two depth pre-passes.
+        assert_eq!(fragments.count(), 6);
+    }
+
+    /// A pack's own text that happens to hold a `lit_tint` mark's spelling keeps it.
+    #[test]
+    fn a_pack_s_own_text_keeps_a_lit_mark_s_spelling() {
+        let text = test_shader("/* @lit_out@ */\n");
+        assert!(text.starts_with("/* @lit_out@ */\n"), "{text}");
+    }
+
+    /// `MaterialInput.lit_tint`'s varying is the terrain's 15th, the last the weakest GPUs have
+    /// (`inter_stage_tests::LIMIT`), and only a pack's that names it: with and without a vertex
+    /// stage and `[displacement]`'s grid, a pack naming every optional input (`shaded_tint`, the
+    /// light-source fields and `lit_tint`) fits, at 15 in every entry point that carries the
+    /// terrain's varyings; one naming none is at 14, and its shader holds none of the field's
+    /// text, so it is built as before it.
+    #[test]
+    fn lit_tint_takes_the_terrain_s_last_varying_only_where_named() {
+        use super::super::inter_stage_tests::{LIMIT, interfaces};
+        let stage = |material: &str| {
+            let manifest = "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
+                [material]\nfile = \"material.wgsl\"\n[vertex]\nfile = \"vertex.wgsl\"\n\
+                [displacement]\n";
+            let material = format!(
+                "{material}fn displacement(input: DisplacementInput) -> f32 {{ return 0.0; }}\n"
+            );
+            let vertex = "fn vertex(input: VertexInput) -> vec3<f32> { return input.position; }\n";
+            let files = [
+                (MANIFEST, manifest),
+                ("material.wgsl", &material),
+                ("vertex.wgsl", vertex),
+            ]
+            .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
+            .into();
+            let report = check(&Pack::from_files(files).unwrap()).unwrap();
+            let at = report
+                .stages
+                .iter()
+                .position(|s| s.kind == StageKind::Material);
+            report.stages.into_iter().nth(at.unwrap()).unwrap()
+        };
+        let named = stage(
+            "fn material(input: MaterialInput) -> Surface {\n    \
+                let t = f32(input.light_source_tier) * input.light_source_threshold;\n    \
+                return Surface(input.shaded_tint * vec4<f32>(input.lit_tint * t, 1.0));\n}\n",
+        );
+        let plain = stage(
+            "fn material(input: MaterialInput) -> Surface {\n    return Surface(input.albedo);\n}\n",
+        );
+        assert!(named.lit_tint() && named.shaded_tint() && named.light_source());
+        assert!(!plain.lit_tint() && !plain.shaded_tint() && !plain.light_source());
+        for vertex in [false, true] {
+            for displaced in [false, true] {
+                let most = |stage: &CheckedStage| {
+                    let inputs = (
+                        vertex,
+                        displaced,
+                        stage.shaded_tint(),
+                        stage.light_source(),
+                        stage.lit_tint(),
+                    );
+                    let source = stage.source.clone() + crate::gfx::looks::NO_LOOK_WGSL;
+                    let text = shader_source(&source, &[], &[], inputs, false);
+                    let module = naga::front::wgsl::parse_str(&text).unwrap();
+                    naga::valid::Validator::new(
+                        naga::valid::ValidationFlags::all(),
+                        naga::valid::Capabilities::all(),
+                    )
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
+                    let counts: Vec<u32> = (interfaces(&text).iter())
+                        .filter(|i| i.entry.starts_with("horizon_material_"))
+                        .map(|i| i.total())
+                        .collect();
+                    // Four vertex entries, the solid, translucent and 4x MSAA fragments, their
+                    // two depth pre-passes, and the displaced grid's two.
+                    assert_eq!(counts.len(), 9 + 2 * usize::from(displaced));
+                    (counts.into_iter().max().unwrap(), text)
+                };
+                let case = format!("vertex {vertex}, displaced {displaced}");
+                let (lit, text) = most(&named);
+                assert_eq!((lit, LIMIT), (15, 15), "{case}");
+                assert!(text.contains("@location(11) lit_tint"), "{case}");
+                let (unlit, text) = most(&plain);
+                assert_eq!(unlit, 14, "{case}");
+                assert!(
+                    !text.contains("lit_tint") && !text.contains("@lit"),
+                    "{case}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1204,7 +1559,7 @@ mod tests {
             (&source, &stage.file),
             &[],
             &materials,
-            (false, true, false, false),
+            (false, true, false, false, false),
             false,
         )
         .unwrap();
@@ -1214,7 +1569,13 @@ mod tests {
         )
         .validate(&module)
         .unwrap_or_else(|e| {
-            let text = shader_source(&source, &[], &materials, (false, true, false, false), false);
+            let text = shader_source(
+                &source,
+                &[],
+                &materials,
+                (false, true, false, false, false),
+                false,
+            );
             panic!("{}", e.emit_to_string(&text))
         });
         for entry in [
@@ -1394,8 +1755,13 @@ mod tests {
                  return Surface(input.albedo * input.emission * gain);\n}\n",
         );
         let source = stage.source.clone() + crate::gfx::looks::NO_LOOK_WGSL;
-        let source =
-            shader_source(&source, &[], &[], (false, false, false, false), false) + &entries;
+        let source = shader_source(
+            &source,
+            &[],
+            &[],
+            (false, false, false, false, false),
+            false,
+        ) + &entries;
         let _gpu = crate::gfx::test_gpu::lock();
         let instance = crate::gfx::test_gpu::instance();
         let mut tested = Vec::new();
@@ -1685,7 +2051,7 @@ struct TestOut {{
         assert!(stage.light_source());
         let source = stage.source.clone() + crate::gfx::looks::NO_LOOK_WGSL;
         // A frame of linear light: the material's colour comes out as it returned it.
-        let inputs = (false, false, false, true);
+        let inputs = (false, false, false, true, false);
         let source = shader_source(&source, &[], &[], inputs, true) + &entries;
         // The renderer's lightmap, distinct at full light.
         let mut lightmap = [0u8; 16 * 16 * 4];
@@ -1991,8 +2357,13 @@ struct TestOut {{
              fn material(input: MaterialInput) -> Surface { return Surface(input.albedo * gain); }\n",
         );
         let source = stage.source.clone() + crate::gfx::looks::NO_LOOK_WGSL;
-        let pack = shader_source(&source, &[], &[], (false, false, false, false), false)
-            + &entries(PREFIX);
+        let pack = shader_source(
+            &source,
+            &[],
+            &[],
+            (false, false, false, false, false),
+            false,
+        ) + &entries(PREFIX);
         let instance = crate::gfx::test_gpu::instance();
         let mut tested = Vec::new();
         for adapter in pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all())) {
@@ -2194,5 +2565,157 @@ struct TestOut {{
             tested.push(device_name);
         }
         eprintln!("compared on {tested:?}");
+    }
+
+    /// The block LabPBR reader over maps stacked past the device's layers per array (gfx.rs
+    /// `native_pbr_maps`): two arrays of two layers stand one under the other, and layer `l`
+    /// reads array `l / 2`'s row, layer `l % 2`. Before, layers 2 and 3 read the defaults.
+    #[test]
+    fn the_block_pbr_reader_finds_layers_past_the_first_array() {
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_adapter, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let value = |global: u8, map: u8| (global + 1) * 50 + map * 10;
+        // Layer-major: each layer is 2 wide and 4 tall, array 0's sprite in rows 0-1, array 1's
+        // in rows 2-3.
+        let maps = [0u8, 1].map(|map| {
+            let data: Vec<u8> = (0..2u8)
+                .flat_map(|layer| {
+                    (0..4u8).flat_map(move |row| {
+                        let global = (row / 2) * 2 + layer;
+                        [value(global, map), 0, 0, 255].repeat(2)
+                    })
+                })
+                .collect();
+            let texture = device.create_texture_with_data(
+                &queue,
+                &wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: 2,
+                        height: 4,
+                        depth_or_array_layers: 2,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                Default::default(),
+                &data,
+            );
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            })
+        });
+        let sprites = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 2,
+                    height: 2,
+                    depth_or_array_layers: 2,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+        let source = format!(
+            "@group(0) @binding(0) var horizon_terrain_sprite_sampler: sampler;
+@group(0) @binding(1) var horizon_terrain_sprites: texture_2d_array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32, 10>;
+{}
+@compute @workgroup_size(1) fn main() {{
+    for (var l = 0u; l < 5u; l++) {{
+        out[l] = horizon_block_pbr(vec2<f32>(0.5), l, 0.0, 0u).r;
+        out[5u + l] = horizon_block_pbr(vec2<f32>(0.5), l, 0.0, 1u).r;
+    }}
+}}
+",
+            horizon_shader_api::stages::PBR_MAPS_TERRAIN.replace("@group(3)", "@group(0)")
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 40,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let sampler = device.create_sampler(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&sprites),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: out.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(&maps[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: wgpu::BindingResource::TextureView(&maps[1]),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        wgpu::util::DownloadBuffer::read_buffer(&device, &queue, &out.slice(..), move |result| {
+            tx.send(result.unwrap().to_vec()).unwrap()
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let read: Vec<f32> = bytemuck::cast_slice(&rx.recv().unwrap()).to_vec();
+        let byte = |v: f32| (v * 255.0).round() as u8;
+        for l in 0..4u8 {
+            assert_eq!(byte(read[l as usize]), value(l, 0), "normal of layer {l}");
+            assert_eq!(
+                byte(read[5 + l as usize]),
+                value(l, 1),
+                "specular of layer {l}"
+            );
+        }
+        // Past the stacked arrays: the defaults, a flat normal and no specular.
+        assert_eq!((byte(read[4]), byte(read[9])), (128, 0));
     }
 }

@@ -16,7 +16,8 @@ impl Game<'_> {
         let Some(index) = self.dropped.iter().position(|item| item.id == id) else {
             return false;
         };
-        let Some(kind) = self.motion.health.damage.id(damage_type) else {
+        let registry = &self.health_resources.damage;
+        let Some(kind) = registry.id(damage_type) else {
             return false;
         };
         let creative = self.creative_source_of(causing);
@@ -42,7 +43,6 @@ impl Game<'_> {
         ) {
             return false;
         }
-        let registry = &self.motion.health.damage;
         if !self
             .ui
             .rules
@@ -75,9 +75,22 @@ impl Game<'_> {
         let context = self.who_context(who, None);
         self.post_game_event("minecraft:entity_damage", [at.x, at.y, at.z], context);
         if self.dropped[index].health <= 0 {
+            let fake = self.dropped[index].age == 5999 && self.dropped[index].pickup_delay == 32767;
+            let gone = if !fake && self.lan.as_ref().is_some_and(|lan| lan.hub.provenance_on()) {
+                vec![(
+                    horizon_core::provenance::Destroy::Damage,
+                    id,
+                    self.dropped[index].stack.clone(),
+                )]
+            } else {
+                Vec::new()
+            };
             let contents = self.dropped[index].hurt(0).unwrap_or_default();
             self.dropped.remove(index);
-            self.spawn_destroyed_contents(contents.into_iter().map(|stack| (stack, at)).collect());
+            self.spawn_destroyed_contents_observed(
+                contents.into_iter().map(|stack| (stack, at)).collect(),
+                gone,
+            );
         }
         true
     }

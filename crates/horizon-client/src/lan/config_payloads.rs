@@ -29,6 +29,14 @@ impl ConfigSender {
         body: Vec<u8>,
         id: &PayloadId,
     ) -> Result<PreparedPayload, PayloadSendError> {
+        // Framed ahead, so it skips the client's session: an older client's id for the packet, as
+        // `PlayerSender::body_for_client`. One without the packet gets nothing.
+        let body = match self.writer.older_client() {
+            Some(version) => version
+                .clientbound_body_down(horizon_protocol::State::Configuration, body)
+                .ok_or_else(|| PayloadSendError::WrongProtocol(id.clone()))?,
+            None => body,
+        };
         self.writer.prepare_payload(body, id)
     }
     pub(super) fn send_packet(&self, body: &[u8]) -> horizon_protocol::Result<()> {
@@ -86,6 +94,8 @@ pub(super) struct ConfigIo<'a> {
     events: crate::net::ingress::Producer<super::NetEvent>,
     handed_off: bool,
     pub channels: EngineChannels,
+    /// The client's build, once it names it (crate::build_mismatch).
+    pub client_build: Option<String>,
 }
 impl<'a> ConfigIo<'a> {
     pub fn new(
@@ -107,6 +117,7 @@ impl<'a> ConfigIo<'a> {
             events,
             handed_off: false,
             channels: EngineChannels::default(),
+            client_build: None,
         })
     }
     pub fn send(&mut self, body: &[u8]) -> horizon_protocol::Result<()> {
