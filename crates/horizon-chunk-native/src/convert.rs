@@ -41,6 +41,15 @@ pub enum Format {
     Anvil,
 }
 
+impl Format {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Anvil => "anvil",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     /// Retain uncommitted staging on failure, for inspection. It is never opened as a save.
@@ -140,7 +149,17 @@ pub(crate) fn convert_inner(
     });
     let _lease = factory::reserve_conversion(&world, &root)?;
     let _session = lock_session(&root, &world)?;
-    if switch::recover(&root)? == Some(into) {
+    horizon_world::world_storage::require_no_prune_transaction(&root)?;
+    if let Some(target) = switch::journal_format(&root)? {
+        if target != into {
+            return Err(format!(
+                "dimension has an unfinished conversion to {}; re-run with --into {} to finish it",
+                target.as_str(),
+                target.as_str()
+            )
+            .into());
+        }
+        switch::finish(&root, into, &mut || {})?;
         return Ok(Outcome::Recovered);
     }
     let native = exists_dir(&root.join(STORE_DIR))?;
@@ -672,6 +691,9 @@ impl Reader<'_> {
             Input::Anvil(file) => file.read_nbt(pos)?.ok_or("unreadable Anvil record")?,
         };
         if !source {
+            if self.folder == Folder::Chunk {
+                validate_chunk_position(&tag, pos)?;
+            }
             return Ok(Payload::Nbt(tag));
         }
         if matches!(tag.tag.get("DataVersion"), Some(Tag::Int(version)) if *version > DATA_VERSION)
@@ -686,6 +708,7 @@ impl Reader<'_> {
             if !matches!(tag.tag.get("DataVersion"), Some(Tag::Int(DATA_VERSION))) {
                 return Err("chunk data fix did not produce the current DataVersion".into());
             }
+            validate_chunk_position(&tag, pos)?;
             if !save::validate_saved_chunk_header(&tag)?.is_level_chunk() {
                 return Ok(Payload::Nbt(tag));
             }
@@ -697,6 +720,15 @@ impl Reader<'_> {
         }
         Ok(Payload::Nbt(tag))
     }
+}
+
+fn validate_chunk_position(record: &NamedTag, pos: ChunkPos) -> Result<()> {
+    if record.tag.get("xPos") != Some(&Tag::Int(pos.x))
+        || record.tag.get("zPos") != Some(&Tag::Int(pos.z))
+    {
+        return Err("chunk coordinates disagree with the storage slot".into());
+    }
+    Ok(())
 }
 
 fn check_legacy_palettes(tag: &Tag, dimension_id: &str) -> Result<()> {
