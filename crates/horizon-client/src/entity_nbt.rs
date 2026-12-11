@@ -2042,12 +2042,10 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
-                "minecraft:burning_time" => {
-                    crate::mobs::finalize::clear_base(
-                        &mut m,
-                        crate::mobs::finalize::Attr::BurningTime,
-                    )
-                }
+                "minecraft:burning_time" => crate::mobs::finalize::clear_base(
+                    &mut m,
+                    crate::mobs::finalize::Attr::BurningTime,
+                ),
                 "minecraft:armor"
                     if cube
                         || (m.species() != crate::mobs::Species::SulfurCube
@@ -2073,12 +2071,10 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
-                "minecraft:flying_speed" => {
-                    crate::mobs::finalize::clear_base(
-                        &mut m,
-                        crate::mobs::finalize::Attr::FlyingSpeed,
-                    )
-                }
+                "minecraft:flying_speed" => crate::mobs::finalize::clear_base(
+                    &mut m,
+                    crate::mobs::finalize::Attr::FlyingSpeed,
+                ),
                 _ => {}
             }
         }
