@@ -374,7 +374,11 @@ async fn receive(app: &Arc<App>, req: Request, intake: &Intake) -> Result<Receiv
         // A report already queued (a double click, a retry) is answered with the existing
         // entry and charged to nobody: only a report that will be newly queued spends the
         // sender's count, and a failed queueing gives it back.
-        if store.find_same(&kind_owned, since, &queued).unwrap_or_default().is_some() {
+        if store
+            .find_same(&kind_owned, since, &queued)
+            .unwrap_or_default()
+            .is_some()
+        {
             return Ok(store.enqueue(&kind_owned, today, since, &queued));
         }
         if !app.charge_report(kind, address, today) {

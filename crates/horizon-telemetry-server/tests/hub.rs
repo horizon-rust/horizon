@@ -315,7 +315,11 @@ async fn one_address_cannot_use_up_the_days_reports() {
         StatusCode::TOO_MANY_REQUESTS
     );
     let (code, again) = hub.post_from("/hub/report", bug(0), first).await;
-    assert_eq!(code, StatusCode::CREATED, "a duplicate at the cap still answers");
+    assert_eq!(
+        code,
+        StatusCode::CREATED,
+        "a duplicate at the cap still answers"
+    );
     assert_eq!(again["id"], id);
     assert_eq!(
         hub.post_from("/hub/report", bug(3), "203.0.113.2").await.0,
