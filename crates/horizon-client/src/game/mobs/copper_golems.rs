@@ -317,7 +317,7 @@ impl Game<'_> {
     /// wearing the axe. Weathered statues are scraped by the axe's own
     /// transform instead.
     pub(super) fn use_golem_statue(&mut self, pos: [i32; 3], held: Option<&ItemStack>) -> bool {
-        if !held.is_some_and(|s| s.item.ends_with("_axe")) {
+        if !held.is_some_and(|s| self.is_axe(&s.item)) {
             return false;
         }
         let registry = self.pack.assets.registry;
@@ -413,7 +413,7 @@ impl Game<'_> {
             return true;
         }
         let name = item;
-        let is_axe = name.ends_with("_axe");
+        let is_axe = self.is_axe(name);
         let waxed = self.mobs[index].extra.vector[0] as i64 == -2;
         if name == "minecraft:shears" && self.golem_shearable(index) {
             // CopperGolem.shear: the sound, the antenna slot emptied (an
@@ -473,6 +473,15 @@ impl Game<'_> {
             return true;
         }
         false
+    }
+    /// `ItemStack.is(ItemTags.AXES)` against the loaded item tags (data packs
+    /// included), as the statue and golem axe interactions ask.
+    pub(super) fn is_axe(&self, item: &str) -> bool {
+        self.res
+            .items()
+            .item_tags
+            .get("minecraft:axes")
+            .is_some_and(|t| t.contains(item))
     }
     /// `readyForShearing`: the antenna holds a flower shears take.
     pub(super) fn golem_shearable(&self, index: usize) -> bool {

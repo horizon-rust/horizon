@@ -3507,6 +3507,30 @@ fn composter_fill_event_has_no_excluded_player() {
 }
 
 #[test]
+fn composter_extract_posts_the_emptied_state() {
+    // `ComposterBlock.extractProduce` (the hand's and the villager's path)
+    // posts `gameEvent(BLOCK_CHANGE, pos, Context.of(<the level-0 state>))`,
+    // as the hopper's `empty` does: a listener sees the emptied state.
+    let mut w = world!();
+    let pos = BlockPos::new(0, 1, 0);
+    w.put(pos, w.id("composter", &[("level", "8")]));
+    let empty = w.id("composter", &[("level", "0")]);
+    w.level.events.clear();
+    w.f.behaviours
+        .composter_extract(&mut w.level, &mut w.ticks, pos);
+    assert_eq!(w.get(pos), empty);
+    assert!(w.level.events.iter().any(|event| matches!(
+        event,
+        LevelEvent::GameEvent {
+            pos: at,
+            event: "minecraft:block_change",
+            state: Some(state),
+            ..
+        } if *at == pos && *state == empty
+    )));
+}
+
+#[test]
 fn player_breaks_fire_with_extinguish_not_generic_break_event() {
     for name in ["fire", "soul_fire", "white_wool"] {
         let mut w = world!();

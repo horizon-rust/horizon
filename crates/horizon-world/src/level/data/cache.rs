@@ -24,8 +24,8 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"HZBEHAV\0";
-const VERSION: u32 = 3;
-const FILE_NAME: &str = "behaviours-v3.bin";
+const VERSION: u32 = 4;
+const FILE_NAME: &str = "behaviours-v4.bin";
 const REGISTRY_MAGIC: &[u8; 8] = b"HZREGIS\0";
 const REGISTRY_VERSION: u32 = 1;
 const REGISTRY_FILE_NAME: &str = "registry-v1.bin";
@@ -51,6 +51,7 @@ struct Snapshot {
     fluid_definitions: HashMap<String, crate::fluid_definitions::FluidDefinition>,
     blocks: Vec<Block>,
     items: HashMap<String, Item>,
+    item_tags: HashMap<String, Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -580,6 +581,16 @@ impl Snapshot {
                 )
             })
             .collect();
+        let item_tags = behaviours
+            .item_tags
+            .iter()
+            .map(|(name, members)| {
+                (
+                    name.clone(),
+                    members.iter().cloned().collect::<Vec<String>>(),
+                )
+            })
+            .collect();
         Self {
             tags,
             facts,
@@ -589,6 +600,7 @@ impl Snapshot {
             fluid_definitions: behaviours.fluid_definitions.clone(),
             blocks,
             items,
+            item_tags,
         }
     }
 
@@ -769,6 +781,11 @@ impl Snapshot {
             fluid_definitions: self.fluid_definitions,
             blocks,
             items,
+            item_tags: self
+                .item_tags
+                .into_iter()
+                .map(|(name, members)| (name, members.into_iter().collect()))
+                .collect(),
             potted_by_content,
             liquid_blocks,
             dynamic,
