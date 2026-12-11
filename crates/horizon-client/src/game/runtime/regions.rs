@@ -693,7 +693,7 @@ pub(super) struct AwayStatus {
     pub uuid: u128,
     pub address: std::net::SocketAddr,
     pub latency: Arc<std::sync::atomic::AtomicI32>,
-    pub dimension: String,
+    pub dimension: horizon_core::LevelName,
     pub position: [f64; 3],
 }
 

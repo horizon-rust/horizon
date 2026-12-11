@@ -593,3 +593,50 @@ fn a_respawn_with_nothing_set_lands_at_the_shared_fallback() {
     let guest = &game.lan.as_ref().unwrap().hub.guests[0];
     assert_eq!(guest.position, [0.5, 64.0, 0.5]);
 }
+
+/// A level with no Nether portal, End portal or End gateway state in any palette passes its idle guests by without a
+/// look, and a portal block written in it is seen at the next tick, when the guests are looked at again; the guest's
+/// portal state is the same either way.
+#[test]
+#[ignore = "daily"]
+fn a_level_without_portal_blocks_passes_idle_guests_by_and_sees_a_portal_written() {
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
+    game.options.dedicated = Some(Vec::new());
+    let state = |game: &Game<'_>| {
+        let host = game.lan.as_ref().unwrap();
+        (
+            host.play
+                .get(&CONN)
+                .map(|p| (p.portal.cooldown, p.portal.process.is_some())),
+            game.on_server_trip(CONN),
+        )
+    };
+    super::TRAVEL_SKIPPED.set(0);
+    game.tick_server_travel();
+    assert_eq!(
+        super::TRAVEL_SKIPPED.get(),
+        1,
+        "an idle guest in a level with no portal is passed by"
+    );
+    assert_eq!(
+        state(&game),
+        (Some((0, false)), false),
+        "and nothing happens to it"
+    );
+    // A portal block where the guest stands: its palette holds a portal state now, so the guest is looked at again.
+    let portal = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:nether_portal")
+        .unwrap();
+    game.world.set(0, 100, 0, portal).unwrap();
+    super::TRAVEL_SKIPPED.set(0);
+    game.tick_server_travel();
+    assert_eq!(
+        super::TRAVEL_SKIPPED.get(),
+        0,
+        "a portal state in a palette: the guest is looked at"
+    );
+}

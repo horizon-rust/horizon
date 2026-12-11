@@ -330,7 +330,7 @@ impl Bot {
 #[derive(Debug)]
 struct Held {
     position: [f64; 3],
-    dimension: String,
+    dimension: horizon_core::LevelName,
     region: Option<u64>,
     /// The server takes their moves: their client said it loaded (or the wait ran out), and no teleport or hold
     /// for chunks is pending (`hasClientLoaded`, `awaitingPositionFromClient`).

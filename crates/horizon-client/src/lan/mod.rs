@@ -16,6 +16,7 @@ pub mod attributes;
 mod biome_resend;
 mod body;
 pub mod border;
+pub mod box_memo;
 pub mod chunk_watch;
 pub mod chunks;
 pub mod code_of_conduct;
@@ -923,7 +924,7 @@ pub struct RosterEntry {
 /// Where a player stood at the end of their hub's last tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RosterPlace {
-    pub dimension: String,
+    pub dimension: horizon_core::LevelName,
     pub position: [f64; 3],
     pub rotation: [f32; 2],
     /// Their health and game mode then, for the native mods of the other hubs (`FarPlayer`).
