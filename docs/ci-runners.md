@@ -14,11 +14,16 @@ we have to the max") every job that can runs on our own machines, and GitHub's p
 | `playhorizon-light-1`…`-12` | playhorizon (partner's server, 8 vCPU) | `horizon-light`, `playhorizon-light` | The bots that run main's own scripts: `pr labels`, `overlap note`, `cancel-on-close`, `claim command`, `triage command`, `mojang republish`, `nightly build`'s `answer`, and `checks`' `parity-scope` |
 | `playhorizon-ci-1`, `playhorizon-ci-2` | playhorizon | `playhorizon-ci` | Nothing routed since 2026-11-03 (they took `checks` of this repository's own pull requests with the old `SELF_HOSTED_CI=all`) |
 | `playhorizon-horizon` | playhorizon | `horizon-game` | Parity ([release-flow.md](release-flow.md#the-parity-job)) |
-| `ludovics-mac-mini*` | Mac mini, gone since 2026-12 | `horizon-game`, `horizon-parity-main`, `horizon-release`, `horizon-nightly` | Parity, parity-main and the launcher's macOS release builds wait for a Mac; the game's macOS builds run on GitHub's `macos-15` |
+| `z2-parity-main` | z2-mini Linux, dedicated service user | `horizon-parity-main` | `parity-main` on pushes to `main` and trusted manual dispatches |
+| `ludovics-mac-mini*` | Mac mini, gone since 2026-12 | `horizon-game`, `horizon-release`, `horizon-nightly` | Pull-request parity, the nightly audit and any remaining Mac-only job wait for a Mac; the game's macOS builds run on GitHub's `macos-15` |
 
-ludodesktop (the maintainer's desktop) runs no Horizon CI since 2026-11-17 (his decision): its runners were removed.
-playhorizon's runners are installed by `tools/ci/checks-runners.sh`. Every persistent checkout (playhorizon's, the Mac
-mini's) is kept small by [`tools/ci/git-slim.sh`](../tools/ci/git-slim.sh) before a job or while the runner is idle.
+The z2 parity service has a private, read-only copy of the imported Minecraft data. Its systemd unit hides all user
+homes and has no access to SSH, Bitwarden or agent-vault files. The workflow's job guard accepts only this repository's
+`main` ref, and the runner label is not used by pull-request workflows. It never publishes the data or a workspace
+artifact containing it. ludodesktop (the maintainer's desktop) runs no Horizon CI since 2026-11-17 (his decision): its
+runners were removed. playhorizon's runners are installed by `tools/ci/checks-runners.sh`. Every persistent checkout
+(playhorizon's and the z2 service's) is kept small by [`tools/ci/git-slim.sh`](../tools/ci/git-slim.sh) before a job or
+while the runner is idle.
 
 Blacksmith's runners (outside GitHub's 20-job pool) took over from GitHub's on 2026-11-17 for jobs that hold no
 secret and neither publish nor release: `checks`' `verify` ([below](#verify-on-blacksmith)), `perf-wasm`,
