@@ -52,6 +52,9 @@ class Pipe(threading.Thread):
                             time.sleep(wait)
                     self.dst.sendall(chunk)
             except OSError:
+                with self.cond:
+                    self.done = True
+                    self.cond.notify_all()
                 break
             with self.cond:
                 self.queued -= len(data)

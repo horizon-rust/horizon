@@ -171,10 +171,11 @@ def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_b
         dump_dir = out / 'tiles' / name
         dump_dir.mkdir(parents=True)
     s, port = server(binary, folder, out, name, {'horizon-lod-distance': str(distance)})
+    link_sock = None
     if link:
         # The bots reach the server over a link of that many bytes a second and milliseconds each way (far_link.py).
         listen = lab.free_port()
-        far_link.serve(listen, port, link[0], link[1] / 1000)
+        link_sock = far_link.serve(listen, port, link[0], link[1] / 1000)
         port = listen
     command = [bots_bin, '--server', f'127.0.0.1:{port}', '--bots', bots, '--behaviour', 'idle',
                '--brand', 'horizon', '--far', distance, '--far-after', FAR_AFTER, '--join-every', 0.25,
@@ -226,6 +227,8 @@ def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_b
         t1 = time.time()
         bots_proc.wait()
     finally:
+        if link_sock is not None:
+            link_sock.close()
         s.stop()
         shutil.rmtree(folder, ignore_errors=True)
     data = json.loads(report.read_text())
