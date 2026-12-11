@@ -105,7 +105,7 @@ impl Game<'_> {
         };
         let rotation = decision.map(|d| [d.to.yaw, d.to.pitch]);
         let back = self.dim;
-        let left = crate::game::Dim::from_id(&host.hub.guests[i].dimension);
+        let left = crate::game::Dim::from_name(host.hub.guests[i].dimension);
         let away = server && host.hub.guests[i].dimension != level.id();
         if server {
             self.server_trips.retain(|t| !t.is(conn));
@@ -380,7 +380,10 @@ impl Game<'_> {
         if g.health <= 0.0 && !g.dead {
             host.hub.guests.update(gi, |g| {
                 g.dead = true;
-                g.last_death = Some((g.dimension.clone(), g.position.map(|v| v.floor() as i32)));
+                g.last_death = Some((
+                    g.dimension.to_string(),
+                    g.position.map(|v| v.floor() as i32),
+                ));
             });
             let g = &host.hub.guests[gi];
             let (id, at) = (g.entity_id, g.position);
@@ -511,6 +514,7 @@ impl Game<'_> {
                         })
                     }),
                 recently_hit,
+                mint: None,
             };
             // LivingEntity.die: the death is heard, and a sculk catalyst
             // nearby takes the experience (before the loot is dropped), as it
@@ -982,7 +986,11 @@ mod quarantine_tests {
                 assert_eq!(id(&guest.inventory[3]), id(&Some(sword.clone())), "{when}");
                 assert_eq!(id(&guest.armor[0]), id(&Some(helmet.clone())), "{when}");
                 assert_eq!(id(&guest.offhand), id(&Some(pickaxe.clone())), "{when}");
-                assert_eq!(id(&guest.craft_grid[1]), id(&Some(shovel.clone())), "{when}");
+                assert_eq!(
+                    id(&guest.craft_grid[1]),
+                    id(&Some(shovel.clone())),
+                    "{when}"
+                );
                 // The cursor's stack is in a free slot, or still on the cursor.
                 let cursor = (guest.inventory.iter().chain([&guest.carried]))
                     .filter(|slot| id(slot) == Some(axe.stack_id.raw()));
@@ -996,7 +1004,9 @@ mod quarantine_tests {
             let trident = minted("minecraft:trident", true);
             let hub = &mut game.lan.as_mut().unwrap().hub;
             hub.update_guest(13, |guest| {
-                guest.inventory.fill(Some(ItemStack::new("minecraft:dirt", 64)));
+                guest
+                    .inventory
+                    .fill(Some(ItemStack::new("minecraft:dirt", 64)));
                 guest.carried = Some(trident.clone());
             })
             .unwrap();

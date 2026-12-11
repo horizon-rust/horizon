@@ -7,7 +7,6 @@ pub(in crate::game) struct Gone {
     held: Held,
 }
 
-#[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
 pub(in crate::game) struct PlayerObservation {
     conn: u32,
     player: u128,
@@ -25,7 +24,6 @@ pub(in crate::game) struct PlayerObservation {
     pub(in crate::game) mint: MintSource,
 }
 
-#[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
 impl PlayerObservation {
     pub(in crate::game) fn provenance_consumed_crafting_grid(&mut self) {
         let cursor = horizon_client::lan::provenance::CURSOR_SLOT;
@@ -81,7 +79,6 @@ impl Game<'_> {
                 .is_some_and(|host| host.hub.provenance_on())
     }
 
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
     pub(in crate::game) fn provenance_hand_slot(&self) -> u16 {
         match self.hand {
             Hand::Main => self.selected as u16,
@@ -230,7 +227,24 @@ impl Game<'_> {
         })
     }
 
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
+    /// Guest `conn` before taking thrown trident `id`: the trident's stack is in the view, as a
+    /// taken item entity's is.
+    pub(in crate::game) fn provenance_trident_pickup_before(
+        &mut self,
+        conn: u32,
+        id: u32,
+        stack: &ItemStack,
+    ) -> Option<PlayerObservation> {
+        let mut observation = self.provenance_player_before(conn, None)?;
+        let uuid = self.provenance_entity_uuid(id);
+        let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
+        let host = self.lan.as_mut()?.hub.provenance_host_mut()?;
+        let mut view = host.snapshot(&max_stack);
+        view.stack(Location::Entity { uuid, slot: 0 }, &mut stack.clone());
+        observation.before.extend(view.finish());
+        Some(observation)
+    }
+
     pub(in crate::game) fn provenance_click_before(
         &mut self,
         conn: u32,
@@ -244,7 +258,6 @@ impl Game<'_> {
 
     /// The stacks of guest `conn` and of the blocks behind their window `window`, before the
     /// guest moves stacks between them.
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
     pub(in crate::game) fn provenance_window_before(
         &mut self,
         conn: u32,
@@ -259,7 +272,6 @@ impl Game<'_> {
         Some(observation)
     }
 
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
     pub(in crate::game) fn provenance_click_after(
         &mut self,
         observation: Option<PlayerObservation>,
@@ -277,7 +289,6 @@ impl Game<'_> {
         }
     }
 
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
     pub(in crate::game) fn provenance_menu_input_before(
         &self,
         observation: &mut PlayerObservation,
@@ -299,7 +310,6 @@ impl Game<'_> {
             .extend(observation.menu_inputs.iter().cloned());
     }
 
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
     pub(in crate::game) fn provenance_menu_input_after(
         &mut self,
         observation: PlayerObservation,
@@ -313,7 +323,6 @@ impl Game<'_> {
         self.provenance_menu_input_after_as(observation, cause, slots);
     }
 
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
     pub(in crate::game) fn provenance_menu_input_after_as(
         &mut self,
         observation: PlayerObservation,
@@ -387,7 +396,6 @@ impl Game<'_> {
         Some(observation)
     }
 
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
     pub(in crate::game) fn provenance_mount_before(
         &mut self,
         observation: &mut PlayerObservation,
@@ -408,7 +416,6 @@ impl Game<'_> {
         }
     }
 
-    #[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
     fn provenance_open_menu_before(&mut self, observation: &mut PlayerObservation, window: i32) {
         use horizon_client::lan::{menu::SlotBacking, provenance::dimension_id};
 
@@ -1433,7 +1440,6 @@ fn provenance_holder(
     }
 }
 
-#[allow(dead_code)] // Called by the menu, station and item ledger hooks of WIRE-3/WIRE-4 (#21543).
 fn provenance_menu_inputs(
     view: &mut horizon_client::lan::provenance::View<'_>,
     player: u128,
