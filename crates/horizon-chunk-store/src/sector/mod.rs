@@ -71,6 +71,7 @@ struct Writer {
     /// Regions written since maintenance last found nothing to move in them: the only
     /// ones `maintain` looks at, so an idle call opens no file.
     untidy: std::collections::BTreeSet<RegionKey>,
+    truncations: std::collections::BTreeSet<RegionKey>,
     /// The number of the flush in progress: roots written since the last flush carry it.
     epoch: Option<u64>,
     /// A write, sync or maintenance failed and the store could not yet go back to the
@@ -210,6 +211,7 @@ impl SectorStore {
                 commit,
                 moved: false,
                 untidy: std::collections::BTreeSet::new(),
+                truncations: std::collections::BTreeSet::new(),
                 epoch: None,
                 poisoned: false,
             }),
@@ -249,6 +251,7 @@ impl SectorStore {
         self.committed.store(committed, SeqCst);
         self.max_flush.fetch_max(highest.max(committed), SeqCst);
         let mut uncommitted = Vec::new();
+        let mut repairs = Vec::new();
         for rk in regions {
             let Some(region) = self.region(rk, false)? else {
                 continue;
@@ -260,7 +263,7 @@ impl SectorStore {
                 uncommitted.push(rk);
             }
             if region.info.needs_repair {
-                writer.dirty.insert(rk, region);
+                repairs.push(rk);
             }
         }
         if uncommitted.is_empty() {
@@ -276,8 +279,21 @@ impl SectorStore {
             return Ok(());
         }
         self.vfs.sync_dir(&self.root)?;
-        // Repair roots go out as a flush; then the commit file records it all.
-        self.flush(&mut writer)?;
+        if !repairs.is_empty() {
+            let epoch = self.begin_epoch(&mut writer)?;
+            for rk in repairs {
+                let region = self.region(rk, false)?.ok_or(io::ErrorKind::NotFound)?;
+                region.stage(epoch)?;
+                region.file.sync()?;
+                region.finish();
+            }
+            if self.options.commit_each_flush {
+                self.write_commit(&mut writer, epoch.flush, false)?;
+            }
+            self.max_flush.fetch_max(epoch.flush, SeqCst);
+            self.committed.store(epoch.flush, SeqCst);
+            writer.epoch = None;
+        }
         let flush = self.next_flush()?;
         self.write_commit(&mut writer, flush, false)?;
         self.committed.store(flush, SeqCst);
@@ -529,6 +545,7 @@ impl SectorStore {
             }
         }
         if writer.dirty.is_empty() {
+            self.evict_to_cap();
             return Ok(());
         }
         let epoch = self.begin_epoch(writer)?;
@@ -757,7 +774,7 @@ impl SectorStore {
         }
         let mut after_lookup = Some(after_lookup);
         loop {
-            let Some(_opened) = self.region(rk, false)? else {
+            let Some(opened) = self.region(rk, false)? else {
                 return Ok(None);
             };
             if let Some(after_lookup) = after_lookup.take() {
@@ -766,7 +783,11 @@ impl SectorStore {
             let map = self.shards[shard_of(rk)].read().unwrap();
             if let Some(region) = map.get(&rk) {
                 self.touch(region);
-                return region.read(key);
+                let result = region.read(key);
+                drop(map);
+                drop(opened);
+                self.evict_to_cap();
+                return result;
             }
         }
     }
@@ -829,6 +850,7 @@ impl RecordStore for SectorStore {
         let mut stats = StoreStats::default();
         for rk in self.region_keys()? {
             if let Some(region) = self.region(rk, false)? {
+                region.check()?;
                 let (records, bytes) = region.count();
                 stats.records += records;
                 stats.live_bytes += bytes;
@@ -847,12 +869,8 @@ impl RecordStore for SectorStore {
     /// tidy are looked at (`maintain_all` looks at every file).
     fn maintain(&self, budget_bytes: u64) -> io::Result<u64> {
         self.guarded(|writer| {
-            loop {
-                let moved = self.maintain_locked(writer, budget_bytes)?;
-                if moved > 0 || !writer.moved {
-                    return Ok(moved);
-                }
-            }
+            self.maintain_locked(writer, budget_bytes, false)
+                .map(|(bytes, _)| bytes)
         })
     }
 
@@ -862,8 +880,9 @@ impl RecordStore for SectorStore {
         self.writer.lock().unwrap().untidy.extend(keys);
         let mut total = 0;
         loop {
-            let step = self.maintain(64 << 20)?;
-            if step == 0 {
+            let (step, progressed) =
+                self.guarded(|writer| self.maintain_locked(writer, 64 << 20, true))?;
+            if !progressed {
                 return Ok(total);
             }
             total += step;
@@ -872,7 +891,12 @@ impl RecordStore for SectorStore {
 }
 
 impl SectorStore {
-    fn maintain_locked(&self, writer: &mut Writer, budget_bytes: u64) -> io::Result<u64> {
+    fn maintain_locked(
+        &self,
+        writer: &mut Writer,
+        budget_bytes: u64,
+        allow_oversized: bool,
+    ) -> io::Result<(u64, bool)> {
         if writer.moved {
             self.flush(writer)?;
         }
@@ -888,6 +912,7 @@ impl SectorStore {
             }
             let Some(region) = self.region(rk, false)? else {
                 writer.untidy.remove(&rk);
+                writer.truncations.remove(&rk);
                 continue;
             };
             if region.damaged.is_some() || region.w.lock().unwrap().suspect {
@@ -897,11 +922,16 @@ impl SectorStore {
             let mut w = region.w.lock().unwrap();
             // Past the last used unit nothing is referenced, durable or not.
             let end = ((w.alloc().end as u64) << region.shift).max(format::HEADER_BYTES);
-            if region.file.len()? > end {
-                region.file.set_len(end)?;
+            let len = region.file.len()?;
+            if len > end || writer.truncations.contains(&rk) {
+                writer.truncations.insert(rk);
+                region.file.set_len(end.min(len))?;
+                region.file.sync()?;
+                writer.truncations.remove(&rk);
             }
             let mut relocated = false;
             let mut nothing_to_move = false;
+            let mut deferred = false;
             // One pass from the tail, not a rescan per move. A move fills a hole, and the
             // extent it leaves is usually held until the next flush, so a record that found
             // no hole finds none later in the pass. When a record written since the last
@@ -911,6 +941,14 @@ impl SectorStore {
                 // The highest record that a hole below it can take.
                 let candidate = extents.by_ref().find_map(|e| {
                     let to = w.alloc().lowest_hole_below(e.1, e.0)?;
+                    let (kind, slot) = (e.2, e.3);
+                    let len = format::unpack(region.table(kind).unwrap().load(slot).0).1;
+                    if u64::from(len).max(1) > budget_bytes - charged
+                        && !(allow_oversized && charged == 0)
+                    {
+                        deferred = true;
+                        return None;
+                    }
                     Some((e, to))
                 });
                 let Some(((_, units, kind, slot), to)) = candidate else {
@@ -940,14 +978,14 @@ impl SectorStore {
             }
             // Tidy until the next write: nothing left to move, and no extent waiting for
             // a flush to be released (this pass moved none, and no write is unflushed).
-            if nothing_to_move && !relocated && !writer.dirty.contains_key(&rk) {
+            if nothing_to_move && !relocated && !deferred && !writer.dirty.contains_key(&rk) {
                 writer.untidy.remove(&rk);
             }
             if charged >= budget_bytes {
                 break;
             }
         }
-        Ok(moved)
+        Ok((moved, charged != 0))
     }
 }
 

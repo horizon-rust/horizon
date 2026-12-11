@@ -721,6 +721,15 @@ impl SimVfs {
     pub fn paths(&self) -> Vec<PathBuf> {
         self.names.lock().unwrap().current.keys().cloned().collect()
     }
+
+    pub(crate) fn has_unresolved_names(&self, root: &Path) -> bool {
+        self.names
+            .lock()
+            .unwrap()
+            .unresolved
+            .iter()
+            .any(|name| name.starts_with(root))
+    }
 }
 
 impl Vfs for SimVfs {

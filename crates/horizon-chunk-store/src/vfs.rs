@@ -244,8 +244,7 @@ fn canonical_entry(path: &Path) -> io::Result<PathBuf> {
     Ok(parent_dir(path).canonicalize()?.join(name))
 }
 
-#[cfg(windows)]
-fn tracked_windows_entry(creations: &BTreeMap<PathBuf, Creation>, name: &Path) -> Option<PathBuf> {
+fn tracked_entry(creations: &BTreeMap<PathBuf, Creation>, name: &Path) -> Option<PathBuf> {
     if creations.contains_key(name) {
         return Some(name.to_owned());
     }
@@ -254,21 +253,42 @@ fn tracked_windows_entry(creations: &BTreeMap<PathBuf, Creation>, name: &Path) -
         .filter(|candidate| parent_dir(candidate) == parent_dir(name))
         .peekable();
     siblings.peek()?;
-    if std::fs::symlink_metadata(name)
-        .ok()?
-        .file_type()
-        .is_symlink()
+    #[cfg(unix)]
     {
-        return None;
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::symlink_metadata(name).ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        siblings
+            .find(|candidate| {
+                std::fs::symlink_metadata(candidate).is_ok_and(|other| {
+                    other.is_dir() && (metadata.dev(), metadata.ino()) == (other.dev(), other.ino())
+                })
+            })
+            .cloned()
     }
-    let canonical = name.canonicalize().ok()?;
-    siblings
-        .find(|candidate| {
-            std::fs::symlink_metadata(candidate)
-                .is_ok_and(|metadata| !metadata.file_type().is_symlink())
-                && candidate.canonicalize().is_ok_and(|path| path == canonical)
-        })
-        .cloned()
+    #[cfg(windows)]
+    {
+        if std::fs::symlink_metadata(name)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+        let canonical = name.canonicalize().ok()?;
+        siblings
+            .find(|candidate| {
+                std::fs::symlink_metadata(candidate)
+                    .is_ok_and(|metadata| !metadata.file_type().is_symlink())
+                    && candidate.canonicalize().is_ok_and(|path| path == canonical)
+            })
+            .cloned()
+    }
+    #[cfg(not(any(unix, windows)))]
+    None
 }
 
 #[cfg(unix)]
@@ -285,6 +305,31 @@ fn open_dir(dir: &Path) -> io::Result<File> {
         .write(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(dir)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_directory_case_alias_cannot_bypass_an_unresolved_creation() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().canonicalize()?;
+    let name = dir.join("World");
+    let alias = dir.join("world");
+    let mut vfs = RealVfs::new(SyncMode::Full);
+    vfs.create_dir_all(&name)?;
+    vfs.fail_dir_sync = Some(dir.clone());
+    assert!(vfs.sync_dir(&dir).is_err());
+    if alias.exists() {
+        assert!(
+            RealVfs::new(SyncMode::Full)
+                .sync_dir_entry(&alias, false)
+                .is_err()
+        );
+    } else {
+        std::fs::create_dir(&alias)?;
+        RealVfs::new(SyncMode::Full).sync_dir_entry(&alias, false)?;
+    }
+    CREATIONS.lock().unwrap().remove(&name);
+    Ok(())
 }
 
 impl RealVfs {
@@ -550,7 +595,7 @@ impl Vfs for RealVfs {
         let name = canonical_entry(path)?;
         let mut creations = CREATIONS.lock().unwrap();
         #[cfg(windows)]
-        let name = tracked_windows_entry(&creations, &name).unwrap_or(name);
+        let name = tracked_entry(&creations, &name).unwrap_or(name);
         let removed = std::fs::remove_file(path);
         if removed.is_ok()
             || removed
@@ -656,10 +701,11 @@ impl Vfs for RealVfs {
             }
         }
         let mut creations = CREATIONS.lock().unwrap();
-        let pending = creations.get(&name) == Some(&Creation::Pending);
-        let synced = self.sync_names(&mut creations, &dir, Some((&name, created)))?;
+        let tracked = tracked_entry(&creations, &name).unwrap_or_else(|| name.clone());
+        let pending = creations.get(&tracked) == Some(&Creation::Pending);
+        let synced = self.sync_names(&mut creations, &dir, Some((&tracked, created)))?;
         if synced.is_err() && pending && std::fs::remove_dir(&name).is_ok() {
-            creations.remove(&name);
+            creations.remove(&tracked);
         }
         synced
     }
