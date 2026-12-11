@@ -812,6 +812,12 @@ impl Game<'_> {
             end_flash,
             end_flash_direction,
             ambient_light: dimension.map_or(0.0, |d| d.ambient_light),
+            dimension: match self.dim {
+                Dim::Overworld => 0,
+                Dim::Nether => -1,
+                Dim::End => 1,
+                Dim::Extra(_) => 2,
+            },
             mood: self.ambience.moodiness,
             still_ticks: self.clock.still().then(|| self.visual_ticks()),
             frame_timing: None,
@@ -998,6 +1004,7 @@ impl Game<'_> {
     }
 
     fn mark_entity_part(&self, start: usize, name: &str, translucent: bool) {
+        self.mark_entity_material(start, name, false);
         let id = match &self.pack_ids {
             Some(ids) => ids
                 .entities
@@ -1018,6 +1025,14 @@ impl Game<'_> {
 
     /// Starts a span for the block entity of block state `state`.
     pub(super) fn mark_block_entity(&self, start: usize, state: u32) {
+        let block = self
+            .pack
+            .assets
+            .registry
+            .state(horizon_world::registry::BlockStateId(state));
+        if let Some(block) = block {
+            self.mark_entity_material(start, &block.name, true);
+        }
         let Some(ids) = &self.pack_ids else {
             if native_spans() {
                 self.push_span(start, "BLOCK_ENTITIES", state as i32);
