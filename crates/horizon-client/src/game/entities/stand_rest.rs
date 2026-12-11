@@ -279,7 +279,10 @@ mod stand_rest_tests {
         assert_eq!(g.armor_stands[0].velocity.y, 0.0);
         g.tick_armor_stands().unwrap();
         // One air settle from rest: (0 - 0.04) * 0.98F, the widened drag.
-        assert_eq!(g.armor_stands[0].velocity.y, (0.0 - 0.04) * f64::from(0.98_f32));
+        assert_eq!(
+            g.armor_stands[0].velocity.y,
+            (0.0 - 0.04) * f64::from(0.98_f32)
+        );
     }
 
     /// Gravity is part of a resting stand's key: a stand floating at gravity
@@ -310,6 +313,9 @@ mod stand_rest_tests {
         assert_eq!(g.armor_stands[0].velocity.y, 0.0);
         set_stand_gravity(&mut g, 0.08, false);
         g.tick_armor_stands().unwrap();
-        assert_eq!(g.armor_stands[0].velocity.y, (0.0 - 0.08) * f64::from(0.98_f32));
+        assert_eq!(
+            g.armor_stands[0].velocity.y,
+            (0.0 - 0.08) * f64::from(0.98_f32)
+        );
     }
 }
