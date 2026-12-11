@@ -288,7 +288,7 @@ fn surface_diff(args: &[PathBuf]) -> ! {
         let mut changes = mod_surface::diff(&previous, &old);
         if let (Some(previous_calls), Some((_, base_calls))) = (
             historical_calls.map(|path| {
-                mod_surface::boundary::Boundary::read(&bytes(&path))
+                mod_surface::boundary::Boundary::read(&bytes(path))
                     .unwrap_or_else(|e| fail(format!("{}: {e}", path.display())))
             }),
             current_calls.as_ref(),
