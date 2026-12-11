@@ -291,9 +291,29 @@ impl Game<'_> {
     /// `Mob.dropPreservedEquipment`: every equipment slot whose drop chance
     /// is preserved (> 1.0), in `EquipmentSlot` order, taken off the golem.
     /// Clear the transport copy of the carried stack when the main hand went
-    /// with the preserved drops.
+    /// with the preserved drops. The carried stack itself drops, not the
+    /// plain stack the generic port synthesizes for a count-1 held stack
+    /// with no components, so its provenance id survives; any enchantments
+    /// or trim the synthesized stack carried from the gear store stay on it.
     pub(super) fn golem_preserved_equipment(m: &mut Mob) -> Vec<ItemStack> {
-        let dropped = horizon_client::mobs::drops::drop_preserved_equipment(m);
+        let carried = held(m).cloned();
+        let preserved_mainhand =
+            carried.is_some() && horizon_client::mobs::drops::is_preserved(m, "mainhand");
+        let mut dropped = horizon_client::mobs::drops::drop_preserved_equipment(m);
+        if preserved_mainhand
+            && let Some(stack) = dropped.first_mut()
+            && let Some(held_stack) = carried.as_ref()
+            && *stack.item == *held_stack.item
+        {
+            let mut held_stack = held_stack.clone();
+            if !stack.enchantments().is_empty() {
+                held_stack.set_crafting_enchantments(stack.enchantments().to_vec());
+            }
+            if let Some(trim) = stack.data().and_then(|d| d.trim.clone()) {
+                held_stack.data_mut().trim = Some(trim);
+            }
+            *stack = held_stack;
+        }
         if m.extra.main_hand_stack().is_none() {
             set_held(m, None);
         }

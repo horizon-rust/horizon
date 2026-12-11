@@ -78,6 +78,41 @@ fn preserved_equipment_drops_from_every_slot() {
     });
 }
 
+/// Statue conversion drops the carried stack itself: a count-1 tracked held
+/// stack keeps its provenance id on the ground, instead of the plain stack
+/// the generic port synthesizes for it.
+#[test]
+#[ignore = "daily"]
+fn a_tracked_held_stack_keeps_its_identity_on_statue_conversion() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+        let mut m = golem(game);
+        let identity = horizon_core::provenance::StackId::from_raw(0x5eed_0000_0000_0001);
+        let mut held_stack = ItemStack::new("minecraft:diamond", 1);
+        held_stack.stack_id = identity;
+        set_held(&mut m, Some(held_stack));
+        let mut chances = [horizon_client::mobs::drops::DEFAULT_DROP_CHANCE; 8];
+        chances[MAINHAND] = 2.0;
+        m.extra.drop_chances = Some(Box::new(chances));
+        game.mobs.push(m);
+
+        game.golem_become_statue(71);
+        assert!(game.mobs[0].removed, "the golem became a statue");
+        let dropped = game
+            .dropped
+            .iter()
+            .find(|d| &*d.stack.item == "minecraft:diamond")
+            .expect("the held diamond drops on statue conversion");
+        assert!(
+            dropped.stack.stack_id.same_id(identity),
+            "the dropped stack is the tracked held stack: {:?}",
+            dropped.stack.stack_id
+        );
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn unpreserved_equipment_stays_on_the_golem() {
