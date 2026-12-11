@@ -2156,9 +2156,10 @@ mod controller_tests {
     /// `HappyGhast.addPassenger` / `removePassenger`: the goggles sound is
     /// played server-side when the first rider boards and when the last one
     /// gets off (`Entity.playSound` with no excluded player: every player in
-    /// range hears it, the rider too), and at no other boarding or dismount.
-    /// A guest's interact and sneak-off reach the same server emission,
-    /// through the tick's captured sounds.
+    /// range hears it, the rider too), and at no other boarding or dismount;
+    /// the last rider leaving also clears the ghast's home, a riders-staying
+    /// dismount keeps it. A guest's interact and sneak-off reach the same
+    /// server emission, through the tick's captured sounds.
     #[test]
     #[ignore = "daily"]
     fn a_guests_goggles_sound_only_for_first_on_and_last_off() {
@@ -2308,7 +2309,11 @@ mod controller_tests {
             "no goggles down for a later rider: {:?}",
             captured(&game)
         );
-        // Guest 2 sneaks off while guest 3 stays aboard: no sound.
+        // Give the ghast a home (`Mob.restrictTo`'s position and radius):
+        // `removePassenger` clears it only when the last rider leaves.
+        let home = ([4, 200, 4], 8);
+        game.mobs[gi].ai.home = Some(home);
+        // Guest 2 sneaks off while guest 3 stays aboard: no sound, home kept.
         clear(&mut game);
         game.lan
             .as_mut()
@@ -2323,7 +2328,13 @@ mod controller_tests {
             "no goggles up while a rider stays: {:?}",
             captured(&game)
         );
-        // Guest 3 sneaks off last: the goggles go up.
+        assert_eq!(
+            game.mobs[gi].ai.home,
+            Some(home),
+            "the home survives a dismount while a rider stays aboard"
+        );
+        // Guest 3 sneaks off last: the goggles go up and the home is cleared
+        // (`clearHome` drops the radius; the retained position is not the home).
         clear(&mut game);
         game.lan
             .as_mut()
@@ -2337,6 +2348,10 @@ mod controller_tests {
             captured(&game),
             [up],
             "goggles up when the last rider leaves"
+        );
+        assert_eq!(
+            game.mobs[gi].ai.home, None,
+            "the home is cleared when the last rider leaves"
         );
     }
 }
