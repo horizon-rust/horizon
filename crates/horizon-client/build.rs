@@ -11,7 +11,7 @@ fn main() {
         "cargo:rerun-if-changed={}",
         root.join("crates/horizon-client/src/game").display()
     );
-    std::fs::write(
+    horizon_mod_api_gen::write_if_changed(
         out_dir.join("game_modules.rs"),
         horizon_game_discovery::declarations(
             &root.join("crates/horizon-client/src/game"),
@@ -23,7 +23,7 @@ fn main() {
     let tests =
         root.join("crates/horizon-client/src/crafting/ingredient/builtin_kinds_tests/families");
     println!("cargo:rerun-if-changed={}", tests.display());
-    std::fs::write(
+    horizon_mod_api_gen::write_if_changed(
         out_dir.join("builtin_ingredient_test_modules.rs"),
         horizon_game_discovery::folder_modules(&tests).expect("discovering ingredient tests"),
     )
