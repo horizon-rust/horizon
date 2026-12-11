@@ -2788,6 +2788,9 @@ mod tests {
     /// #17892: a Horizon server from before the negotiation never sends on horizon:payloads.
     #[test]
     fn a_horizon_server_that_never_negotiates_is_joined_with_nothing_negotiated() {
+        // Finishing configuration reinstalls the process-global synced looks
+        // (on the configure thread): keep it out of the looks tests' assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         let (result, endpoint, send) = configure_with_horizon_server("raw-protocol-silent", &[]);
         if let Err(error) = result {
             panic!("older Horizon server refused: {}", error.text);

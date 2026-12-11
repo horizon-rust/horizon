@@ -5306,6 +5306,9 @@ mod texture_table_tests {
     fn a_synced_pack_variant_draws_its_entrys_textures_and_model() {
         use horizon_core::json_nbt::json_to_tag;
         use serde_json::json;
+        // The looks are process-global: keep a configuration finishing (which
+        // reinstalls them) out of this test's assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         let mut registries = horizon_protocol::registry::Dynamic::default();
         let mut sync = |registry: &str, name: &str, data: serde_json::Value| {
             registries.registries.insert(

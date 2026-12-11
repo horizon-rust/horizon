@@ -12,20 +12,31 @@ fn a_world_packs_variants_spawn_and_replace_the_games() {
     let mut game = server_game(&mut resources);
     game.build_registries();
     game.set_allow_commands(true);
+    // The biome at the summon spot, for the pack's biome tag below.
+    let biome = game
+        .biome_name_at_block([4, 100, 8])
+        .expect("the fixture chunk's biome");
     let dir = std::env::temp_dir().join(format!("horizon-pack-variants-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let data = dir.join("datapacks/variants/data");
     std::fs::create_dir_all(data.join("mypack/wolf_variant")).unwrap();
     std::fs::create_dir_all(data.join("minecraft/pig_variant")).unwrap();
+    std::fs::create_dir_all(data.join("mypack/tags/worldgen/biome")).unwrap();
+    // The pack's biome tag: the summon spot's biome, and no other.
+    std::fs::write(
+        data.join("mypack/tags/worldgen/biome/test.json"),
+        format!(r#"{{"values":["{biome}"]}}"#),
+    )
+    .unwrap();
     std::fs::write(
         dir.join("datapacks/variants/pack.mcmeta"),
         r#"{"pack":{"description":"fixture"}}"#,
     )
     .unwrap();
-    // A new wolf variant above every biome's.
+    // A new wolf variant above every biome's, in the pack's biome tag's biomes.
     std::fs::write(
         data.join("mypack/wolf_variant/ghost.json"),
-        r#"{"assets":{"wild":"mypack:entity/wolf/ghost","tame":"mypack:entity/wolf/ghost_tame","angry":"mypack:entity/wolf/ghost_angry"},"spawn_conditions":[{"priority":100}]}"#,
+        r##"{"assets":{"wild":"mypack:entity/wolf/ghost","tame":"mypack:entity/wolf/ghost_tame","angry":"mypack:entity/wolf/ghost_angry"},"spawn_conditions":[{"priority":100,"condition":{"type":"minecraft:biome","biomes":["#mypack:test"]}}]}"##,
     )
     .unwrap();
     // The game's cold pig, now in every biome.
@@ -52,6 +63,16 @@ fn a_world_packs_variants_spawn_and_replace_the_games() {
     );
     game.world_tables = game.stage_world_tables(&stack, false, &root).unwrap().0;
     let _ = std::fs::remove_dir_all(&dir);
+
+    // The natural spawner's level reads the same world biome tags as a
+    // summon's finalization: the pack's tag holds the spot's biome.
+    {
+        use horizon_client::mobs::finalize::FinalizeLevel;
+        let level = game.natural_level();
+        let pass = crate::game::natural_spawning::PassLevel::new(&level);
+        assert!(pass.biome_tag("mypack:test", [4, 100, 8]));
+        assert!(!pass.biome_tag("mypack:absent", [4, 100, 8]));
+    }
 
     for (kind, species, expected) in [
         ("wolf", Species::Wolf, "mypack:ghost"),

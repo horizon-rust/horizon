@@ -623,9 +623,20 @@ impl Game<'_> {
                     .registry_order(),
             ));
         drop(registries);
-        // The variant registries are the server's, frozen when it starts: a `/reload` keeps them.
+        // The variant registries are the server's, frozen when it starts: a `/reload` keeps
+        // their entries but refreshes their biome tags (the same `Arc` the structure
+        // finalizers hold, so they see the refresh too).
+        let no_biome_tags = HashMap::new();
         let spawn_registries = match self.world_tables.as_ref().filter(|_| reload) {
-            Some(tables) => tables.spawn_registries.clone(),
+            Some(tables) => {
+                let registries = tables.spawn_registries.clone();
+                registries.refresh_biome_tags(
+                    pack_tags
+                        .get("worldgen/biome")
+                        .unwrap_or(&no_biome_tags),
+                );
+                registries
+            }
             None => Arc::new(horizon_client::mobs::finalize::SpawnRegistries::load_with(
                 root,
                 &overlay,

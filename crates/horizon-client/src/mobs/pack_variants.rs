@@ -53,7 +53,13 @@ pub fn entries(root: &Path, dir: &str, overlay: &PackOverlay) -> Vec<(String, Va
             else {
                 continue;
             };
-            found.insert(format!("{ns}:{}", file.name), value);
+            let id = format!("{ns}:{}", file.name);
+            // A pack filter hides the root's own entry (the packs' files merge
+            // below, so an explicit higher-pack replacement still lands).
+            if overlay.hides_id(dir, &id) {
+                continue;
+            }
+            found.insert(id, value);
         }
     }
     for (id, files) in overlay.kind(dir) {
@@ -265,24 +271,27 @@ impl VariantLook {
     }
 }
 
-/// How many texture and model names the looks may intern between them. A
-/// server names them, and an interned copy is kept for the rest of the
-/// process, so the pool is bounded: past it an entry has no look.
+/// How many texture and model names one session's looks may intern between
+/// them. A server names them, so the pool is bounded: past it an entry has no
+/// look. Installing a session's looks clears the pool (see
+/// [`install_synced_looks`]), so one server filling it cannot starve the next.
 const MAX_INTERNED: usize = 8192;
 
-/// One copy of each texture and model name the looks name, for the rest of the
-/// process; None when the pool is full.
+/// One copy of each name the current session's looks name; None when the pool
+/// is full. The copies are leaked, so a reference a look handed out stays
+/// valid after the pool is cleared for the next session.
+static INTERNED: RwLock<std::collections::BTreeSet<&'static str>> =
+    RwLock::new(std::collections::BTreeSet::new());
+
 fn intern(name: &str) -> Option<&'static str> {
-    static NAMES: RwLock<std::collections::BTreeSet<&'static str>> =
-        RwLock::new(std::collections::BTreeSet::new());
-    if let Some(n) = NAMES
+    if let Some(n) = INTERNED
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .get(name)
     {
         return Some(n);
     }
-    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let mut names = INTERNED.write().unwrap_or_else(PoisonError::into_inner);
     if let Some(n) = names.get(name) {
         return Some(n);
     }
@@ -292,6 +301,15 @@ fn intern(name: &str) -> Option<&'static str> {
     let n: &'static str = Box::leak(name.to_owned().into_boxed_str());
     names.insert(n);
     Some(n)
+}
+
+/// Drops every interned name, so the next session starts with a full pool.
+/// References already handed out still point at their (leaked) copies.
+fn clear_interned() {
+    INTERNED
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
 }
 
 /// Whether `value` is an entry of `registry` as its `NETWORK_CODEC` (and
@@ -349,6 +367,9 @@ pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
+    // The pool goes with the session that filled it: a server that exhausted
+    // it must not leave the next server's entries without looks.
+    clear_interned();
     for dir in LOOK_REGISTRIES {
         let registry = format!("minecraft:{dir}");
         if !registries.registries.contains_key(&registry) {
@@ -376,6 +397,15 @@ pub fn look(registry: &str, name: &str) -> Option<VariantLook> {
     all.get(registry)?.get(short(name)).copied()
 }
 
+/// Serializes the tests that install or read the process-global looks: one
+/// test's `install_synced_looks` would otherwise clear another's looks (and
+/// the intern pool) mid-assertion. Hold it for the whole state-dependent part.
+#[cfg(test)]
+pub(crate) fn looks_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +430,12 @@ mod tests {
             r#"{"spawn_conditions":[{"priority":1}]}"#,
         )
         .unwrap();
+        // A root entry the pack filter below hides.
+        std::fs::write(
+            dir.join("ghost.json"),
+            r#"{"spawn_conditions":[{"priority":50}]}"#,
+        )
+        .unwrap();
         let file = |v: Value| vec![serde_json::to_vec(&v).unwrap()];
         let files = vec![
             (
@@ -411,8 +447,18 @@ mod tests {
                 file(json!({"spawn_conditions":[{"priority":7}]})),
             ),
         ];
+        // The pack filter hides the root's ghost; the overlay's own ghost (a
+        // higher pack's file) still joins.
+        let hidden = vec![
+            horizon_world::pack_filter::PackFilter::from_meta(
+                "test",
+                &json!({"filter": {"block": [{"path": "wolf_variant/ghost"}]}}),
+            )
+            .unwrap(),
+        ];
         let overlay = PackOverlay {
             files: &files,
+            hidden: &hidden,
             ..PackOverlay::NONE
         };
         let entries = entries(&root, "wolf_variant", &overlay);
@@ -471,5 +517,35 @@ mod tests {
         assert_eq!(add("test_variant", "mypack:third", builtin, 2), None);
         assert_eq!(added_name("test_variant", 1), Some("fog"));
         assert_eq!(added_index("test_variant", "minecraft:fog"), Some(1));
+    }
+
+    /// One session exhausting the intern pool must not starve the next: the
+    /// replacement session's entry keeps its look instead of falling back to
+    /// the built-in texture.
+    #[test]
+    fn a_new_session_reclaims_the_intern_pool() {
+        let _guard = looks_test_guard();
+        for i in 0..MAX_INTERNED {
+            intern(&format!("looks:entity/frog/filler{i}"));
+        }
+        assert_eq!(intern("looks:entity/frog/replacement"), None);
+        let mut registries = horizon_protocol::registry::Dynamic::default();
+        registries.registries.insert(
+            "minecraft:frog_variant".to_owned(),
+            vec![(
+                "looks:replacement".to_owned(),
+                Some(
+                    horizon_core::json_nbt::json_to_tag(
+                        &json!({"asset_id": "looks:entity/frog/replacement"}),
+                    )
+                    .unwrap(),
+                ),
+            )],
+        );
+        install_synced_looks(&registries);
+        let got =
+            look("frog_variant", "looks:replacement").expect("the next session keeps its look");
+        assert_eq!(got.texture(false, 0), "looks:entity/frog/replacement");
+        install_synced_looks(&horizon_protocol::registry::Dynamic::default());
     }
 }
