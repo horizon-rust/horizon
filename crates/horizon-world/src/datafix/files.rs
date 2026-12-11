@@ -60,8 +60,9 @@ fn read_capped(path: &Path, max: usize) -> io::Result<Option<Vec<u8>>> {
 /// `NbtIo.readCompressed`: the root compound of a gzip NBT file, if it exists.
 pub fn read_dat(path: &Path) -> io::Result<Option<Tag>> {
     let limits = Limits::saved();
-    // A stored file past the decoded cap cannot decode within it.
-    let Some(bytes) = read_capped(path, limits.max_bytes)? else {
+    // Stored size may exceed the decoded cap by gzip's overhead; the
+    // decoded cap applies after inflation (`Limits::max_stored_bytes`).
+    let Some(bytes) = read_capped(path, limits.max_stored_bytes())? else {
         return Ok(None);
     };
     let raw = Compression::Gzip.decode(&bytes, limits.max_bytes)?;
@@ -72,7 +73,7 @@ pub fn read_dat(path: &Path) -> io::Result<Option<Tag>> {
 /// `SavedDataStorage.readTagFromDisk`: a file without the gzip header is plain NBT.
 pub fn read_saved_dat(path: &Path) -> io::Result<Option<Tag>> {
     let limits = Limits::saved();
-    let Some(bytes) = read_capped(path, limits.max_bytes)? else {
+    let Some(bytes) = read_capped(path, limits.max_stored_bytes())? else {
         return Ok(None);
     };
     let raw = if bytes.starts_with(&[0x1f, 0x8b]) {

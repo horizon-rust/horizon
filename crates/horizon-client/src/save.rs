@@ -4017,8 +4017,9 @@ fn read_dat_bytes(path: &Path, max: usize) -> std::result::Result<Vec<u8>, DatIs
 
 /// `read_dat`, with why the file did not read.
 fn try_read_dat(path: &Path) -> std::result::Result<Tag, DatIssue> {
-    // A stored file past the decoded cap cannot decode within it.
-    let bytes = read_dat_bytes(path, Limits::saved().max_bytes)?;
+    // The stored size may exceed the decoded cap by gzip's overhead (see
+    // `Limits::max_stored_bytes`); the decoded cap applies after inflation.
+    let bytes = read_dat_bytes(path, Limits::saved().max_stored_bytes())?;
     let raw = match Compression::Gzip.decode(&bytes, Limits::saved().max_bytes) {
         Ok(raw) => raw,
         Err(_) => bytes,

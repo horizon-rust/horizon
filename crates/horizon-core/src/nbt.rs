@@ -315,6 +315,18 @@ impl Limits {
             max_depth: 512,
         }
     }
+
+    /// The largest stored (still compressed) size a file can have whose
+    /// decoded form fits [`Limits::max_bytes`]: gzip expands incompressible
+    /// data by one stored-block header (5 bytes) per 65535 bytes plus its
+    /// 18-byte header and trailer, so a writer that caps the decoded bytes
+    /// can legitimately store a few KiB past the decoded cap. Readers that
+    /// bound the file read itself use this, keeping the read bounded while
+    /// never refusing a file the matching writer produced; the decoded cap
+    /// still applies to the inflated bytes.
+    pub fn max_stored_bytes(&self) -> usize {
+        self.max_bytes + self.max_bytes.div_ceil(65535) * 5 + 1024
+    }
 }
 
 /// A compound entry that [`read_named_bounded`] reads under a budget of its own, without
