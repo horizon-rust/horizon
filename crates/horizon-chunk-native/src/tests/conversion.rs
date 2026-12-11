@@ -923,6 +923,41 @@ fn native_nbt_full_chunk_gets_the_strict_export_checks() {
 }
 
 #[test]
+fn native_legacy_overworld_chunk_needs_generator_settings_for_anvil() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    fs::File::create(world.join("level.dat")).unwrap();
+    fs::File::create(world.join("session.lock")).unwrap();
+    let dimension = world.join("dimensions/minecraft/overworld");
+    let root = dimension.as_path();
+    let backend = NativeBackend::open(
+        Arc::new(RealVfs::new(SyncMode::Fsync)),
+        &root.join(STORE_DIR),
+        SHAPE,
+        Arc::default(),
+    )
+    .unwrap();
+    let legacy = legacy_chunk(TARGET, "full", Some(vec![0; 256]));
+    backend
+        .write("region", &[(TARGET, BackendRecord::Tag(&legacy))])
+        .unwrap();
+    drop(backend);
+
+    failure(root, Format::Anvil, "requires world generator settings");
+    assert!(root.join(STORE_DIR).is_dir());
+    assert!(!root.join("region").exists());
+
+    save::write_world_gen_settings(world, 42, Default::default()).unwrap();
+    let Outcome::Converted(report) = run(root, Format::Anvil) else {
+        panic!("expected new conversion")
+    };
+    assert_eq!((report.native_chunks, report.nbt_chunks), (1, 0));
+    let output = read(root, FULL_FILE, TARGET);
+    assert_eq!(output.tag.get("DataVersion"), Some(&Tag::Int(DATA_VERSION)));
+    assert!(output.tag.get("Level").is_none());
+}
+
+#[test]
 fn native_to_anvil_refuses_blocks_in_padding_sections() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

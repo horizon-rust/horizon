@@ -766,8 +766,11 @@ impl Reader<'_> {
         {
             return Err("record is newer than this Horizon version".into());
         }
-        if self.folder == Folder::Chunk && matches!(self.input, Input::Anvil(_)) {
-            check_legacy_palettes(&tag.tag, dimension_id)?;
+        if self.folder == Folder::Chunk {
+            if matches!(self.input, Input::Anvil(_)) {
+                check_legacy_palettes(&tag.tag, dimension_id)?;
+            }
+            // A native store can hold a legacy NBT chunk too, so this applies to both inputs.
             if dimension_id == "minecraft:overworld"
                 && save::number(tag.tag.get("DataVersion")).unwrap_or(-1) < 2832
                 && !upgrader.has_generator_context()
