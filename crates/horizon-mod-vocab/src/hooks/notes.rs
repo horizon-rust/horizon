@@ -1565,6 +1565,7 @@ the hit, which doesn't tell every vanilla type apart yet:
 - A trident's hit on a mob is `minecraft:arrow`, not `minecraft:trident`
 - A wither skull's hit on a mob is `minecraft:magic`, not `minecraft:wither_skull`
 - Evoker fangs on a mob are `minecraft:magic`, not `minecraft:indirect_magic`
+- A fireball nobody shot is `minecraft:fireball`, not `minecraft:unattributed_fireball`
 - A shulker bullet's hit has no `minecraft:mob_projectile`
 - A bed or respawn anchor blast on a mob is `minecraft:explosion`, not `minecraft:bad_respawn_point`
 - A blast from TNT a player lit is `minecraft:explosion` on a mob, not `minecraft:player_explosion`
