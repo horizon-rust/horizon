@@ -1689,7 +1689,7 @@ impl Game<'_> {
     /// `ClientInformation` said, false for the player running the server and
     /// for an acting player with no connection. None for a stale or
     /// unavailable player.
-    pub(super) fn player_text_filtering(&self, player: PlayerRef) -> Option<bool> {
+    pub(crate) fn player_text_filtering(&self, player: PlayerRef) -> Option<bool> {
         if let Some(guest) = self.online_player_record(player) {
             return Some(guest.info.text_filtering);
         }
@@ -2604,6 +2604,9 @@ impl Game<'_> {
         let Some(host) = &self.lan else {
             return false;
         };
+        if host.hub.provenance_on() && line.split_whitespace().next() == Some("antidupe") {
+            return false;
+        }
         if self
             .native_commands
             .level(line)
@@ -2632,7 +2635,10 @@ impl Game<'_> {
     /// usage is always allowed; a command no mod takes answers as vanilla's
     /// unknown command.
     pub(super) fn perform_native_console_command(&mut self, line: &str) -> bool {
-        if self.lan.is_none() || self.native_commands.level(line).is_none() {
+        if self.lan.is_none()
+            || self.native_commands.level(line).is_none()
+            || (self.provenance_on() && line.split_whitespace().next() == Some("antidupe"))
+        {
             return false;
         }
         self.as_console_in_overworld(|game| {
