@@ -772,6 +772,19 @@ fn check_legacy_palettes(tag: &Tag, dimension_id: &str) -> Result<()> {
             )
             .into());
         }
+        // The flattening fix reads a missing or malformed nibble array as zeros, which would
+        // pass verification against the same fixed source: refuse a present one it can't read.
+        for (name, length) in [("Data", 2048), ("Add", 2048)] {
+            if let Some(nibbles) = section.get(name)
+                && !matches!(nibbles, Tag::ByteArray(bytes) if bytes.len() == length)
+            {
+                return Err(format!(
+                    "section Y {:?}: invalid pre-flattening {name} array",
+                    section.get("Y")
+                )
+                .into());
+            }
+        }
         let (palette, data) = (section.get("Palette"), section.get("BlockStates"));
         if palette.is_none() && data.is_none() {
             continue;
