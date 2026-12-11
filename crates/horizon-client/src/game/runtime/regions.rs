@@ -3773,11 +3773,13 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_map_made_in_a_region_whose_tick_failed_survives_the_watchdog() {
         a_map_survives_the_watchdog_letting_go(false);
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_map_made_in_a_hung_region_survives_the_watchdog() {
         a_map_survives_the_watchdog_letting_go(true);
     }
@@ -3785,6 +3787,7 @@ pub(super) mod tests {
     /// A spent region's waiting pearl goes back to the server's game (its chunk's owner here)
     /// instead of riding its shell into the spares: the server holds it waiting, ticketed.
     #[test]
+    #[ignore = "daily"]
     fn a_spent_regions_waiting_pearl_goes_back_to_the_server() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             crate::game::native_guest_turn_tests::with_guests(|game| {
