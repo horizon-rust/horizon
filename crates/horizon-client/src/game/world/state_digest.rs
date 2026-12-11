@@ -45,11 +45,22 @@ fn dump_sink() -> Option<&'static Mutex<std::io::BufWriter<std::fs::File>>> {
     static SINK: OnceLock<Option<Mutex<std::io::BufWriter<std::fs::File>>>> = OnceLock::new();
     SINK.get_or_init(|| {
         let path = std::env::var_os("HORIZON_STATE_DUMP")?;
-        let file = std::fs::File::create(&path).ok()?;
-        Some(Mutex::new(std::io::BufWriter::new(file)))
+        match std::fs::File::create(&path) {
+            Ok(file) => Some(Mutex::new(std::io::BufWriter::new(file))),
+            Err(err) => {
+                eprintln!(
+                    "HORIZON_STATE_DUMP: cannot open {}: {err}",
+                    std::path::Path::new(&path).display()
+                );
+                None
+            }
+        }
     })
     .as_ref()
 }
+
+/// Set once a dump write or flush has failed, so the loss is reported once, not per tick.
+static DUMP_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// `JoinSeq::upcoming()` at `digest-sync`: join numbers are hashed relative to it, as the counter is process-wide.
 static JOIN_BASE: AtomicU64 = AtomicU64::new(0);
@@ -314,8 +325,9 @@ impl Game<'_> {
         drop(sink);
 
         if dumping {
-            let mut bes: Vec<_> = self.world.block_entities.entries().collect();
-            bes.sort_by_key(|(pos, _)| **pos);
+            let bes: Vec<_> = self.world.block_entities.entries().collect();
+            let modelled: std::collections::HashSet<(i32, i32, i32)> =
+                bes.iter().map(|(pos, _)| **pos).collect();
             let table = &self.res.behaviours().table;
             let block_ticks = dump_ticks(&block_ticks, |kind| {
                 if (kind as usize) < table.block_count() && kind <= u32::from(u16::MAX) {
@@ -332,30 +344,92 @@ impl Game<'_> {
                     .map(|fluid| fluid.name().to_string())
                     .unwrap_or_else(|| format!("fluid#{kind}"))
             });
-            let line = serde_json::json!({
-                "block_entities": bes.iter().map(|(pos, e)| {
+            let mut be_rows: Vec<((i32, i32, i32), serde_json::Value)> = bes
+                .iter()
+                .map(|(pos, e)| {
                     let name = self.data_block_name([pos.0, pos.1, pos.2]);
-                    let mut tag = horizon_client::save::block_entity_encode::encode(**pos, e, &name);
+                    let mut tag =
+                        horizon_client::save::block_entity_encode::encode(**pos, e, &name);
                     // Transient machine state a save overlays on the encode (world/persist.rs):
                     // the hopper's transfer cooldown and the comparator's output signal.
                     if let horizon_core::nbt::Tag::Compound(c) = &mut tag {
                         if name == "minecraft:hopper"
                             && let Some(state) = self.hoppers.get(pos)
                         {
-                            c.insert("TransferCooldown".into(), horizon_core::nbt::Tag::Int(state.cooldown));
+                            c.insert(
+                                "TransferCooldown".into(),
+                                horizon_core::nbt::Tag::Int(state.cooldown),
+                            );
                         }
                         if name == "minecraft:comparator"
                             && let Some(output) = self.block_ticks.comparator_outputs.get(
-                                &horizon_core::position::BlockPos { x: pos.0, y: pos.1, z: pos.2 },
+                                &horizon_core::position::BlockPos {
+                                    x: pos.0,
+                                    y: pos.1,
+                                    z: pos.2,
+                                },
                             )
                         {
                             c.insert("OutputSignal".into(), horizon_core::nbt::Tag::Int(*output));
                         }
                     }
                     let (id, data) = be_bookkeeping(&tag);
-                    serde_json::json!({"data": data, "pos": [pos.0, pos.1, pos.2], "type": id})
-                }).collect::<Vec<_>>(),
-                "counters": {"next_entity": self.next_entity},
+                    (
+                        **pos,
+                        serde_json::json!({"data": data, "pos": [pos.0, pos.1, pos.2], "type": id}),
+                    )
+                })
+                .collect();
+            // A loaded comparator may have no modelled block entity: its saved compound stays in
+            // the chunk's extras and only its signal is loaded (into `comparator_outputs`), which
+            // save prep (`attach_save_data`) merges back. Mirror that here or the dump omits it.
+            for (pos, output) in &self.block_ticks.comparator_outputs {
+                let at = (pos.x, pos.y, pos.z);
+                if modelled.contains(&at)
+                    || self.data_block_name([pos.x, pos.y, pos.z]) != "minecraft:comparator"
+                {
+                    continue;
+                }
+                let mut tag = self
+                    .world
+                    .chunks
+                    .get_chunk(pos.x >> 4, pos.z >> 4)
+                    .and_then(|chunk| chunk.saved.as_deref())
+                    .and_then(|saved| {
+                        saved.block_entities.iter().find(|tag| {
+                            let tagged = [tag.get("x"), tag.get("y"), tag.get("z")]
+                                .map(|v| horizon_client::save::number(v).unwrap_or(0) as i32);
+                            tagged == [pos.x, pos.y, pos.z]
+                                && be_bookkeeping(tag).0 == "minecraft:comparator"
+                        })
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        horizon_core::nbt::Tag::compound([
+                            (
+                                "id",
+                                horizon_core::nbt::Tag::String("minecraft:comparator".into()),
+                            ),
+                            ("x", horizon_core::nbt::Tag::Int(pos.x)),
+                            ("y", horizon_core::nbt::Tag::Int(pos.y)),
+                            ("z", horizon_core::nbt::Tag::Int(pos.z)),
+                        ])
+                    });
+                if let horizon_core::nbt::Tag::Compound(c) = &mut tag {
+                    c.insert("OutputSignal".into(), horizon_core::nbt::Tag::Int(*output));
+                }
+                let (id, data) = be_bookkeeping(&tag);
+                be_rows.push((
+                    at,
+                    serde_json::json!({"data": data, "pos": [pos.x, pos.y, pos.z], "type": id}),
+                ));
+            }
+            be_rows.sort_by_key(|(pos, _)| *pos);
+            let line = serde_json::json!({
+                "block_entities": be_rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+                // `next_entity` holds the last assigned id (allocation increments then assigns);
+                // the dump's counter is the next value, as vanilla's `ENTITY_COUNTER + 1` is.
+                "counters": {"next_entity": self.next_entity.wrapping_add(1)},
                 "dimension": dim.id(),
                 "entities": dump_entities,
                 "level_random": random_json(&self.world.random),
@@ -366,8 +440,14 @@ impl Game<'_> {
             });
             if let Some(sink) = dump_sink() {
                 let mut sink = sink.lock().unwrap();
-                let _ = writeln!(sink, "{line}");
-                let _ = sink.flush();
+                let result = sink
+                    .write_all(format!("{line}\n").as_bytes())
+                    .and_then(|()| sink.flush());
+                if let Err(err) = result
+                    && !DUMP_FAILED.swap(true, Ordering::Relaxed)
+                {
+                    eprintln!("HORIZON_STATE_DUMP: writing the dump failed: {err}");
+                }
             }
         }
     }

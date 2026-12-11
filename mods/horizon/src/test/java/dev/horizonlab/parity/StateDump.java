@@ -104,19 +104,19 @@ public final class StateDump {
     /** Opens the dump file and parses the sync parameters (the agent's premain option). */
     public static void open(String options) {
         String[] parts = options == null ? new String[0] : options.split("\\|", -1);
-        if (parts.length == 0 || parts[0].isEmpty()) {
+        if (parts.length == 0 || parts[0].isEmpty() || (parts.length != 1 && parts.length != 4)) {
             throw new IllegalStateException("StateDumpAgent needs a dump path[,uniquifier,entityId,levelSeed]");
-        }
-        try {
-            out = Files.newBufferedWriter(Path.of(parts[0]), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new IllegalStateException("StateDumpAgent cannot open " + parts[0], e);
         }
         if (parts.length == 4) {
             uniquifier = Long.parseLong(parts[1]);
             entityId = Long.parseLong(parts[2]);
             levelSeed = Long.parseLong(parts[3]);
             syncParams = true;
+        }
+        try {
+            out = Files.newBufferedWriter(Path.of(parts[0]), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException("StateDumpAgent cannot open " + parts[0], e);
         }
     }
 
@@ -208,7 +208,7 @@ public final class StateDump {
             }
             long state = ((AtomicLong) legacySeed.get(random)).get();
             String cached = gaussianHave.getBoolean(gaussian)
-                ? Long.toString(Double.doubleToRawLongBits(gaussianNext.getDouble(gaussian)))
+                ? Long.toUnsignedString(Double.doubleToRawLongBits(gaussianNext.getDouble(gaussian)))
                 : "null";
             return "{\"cached_gaussian_bits\":" + cached + ",\"state\":" + state + "}";
         }

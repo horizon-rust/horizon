@@ -99,8 +99,14 @@ def diff_tick(a, b, strict):
     pairs = []
     leftover_b = []
     for entity in b_entities:
-        match = by_key.get(entity_key(entity)) if entity.get('uuid') else None
-        if match is None:
+        match = None
+        if entity.get('uuid'):
+            # one-to-one: a uuid match already taken is not reused, and a present but
+            # unmatched uuid is left unmatched rather than paired by position
+            candidate = by_key.get(entity_key(entity))
+            if candidate is not None and id(candidate) not in matched_a:
+                match = candidate
+        else:
             match = next((e for e in a_entities
                           if id(e) not in matched_a and e.get('type') == entity.get('type')
                           and e.get('pos') == entity.get('pos')), None)
@@ -113,6 +119,9 @@ def diff_tick(a, b, strict):
         label = f"{left['type']}/{left.get('uuid') or right.get('uuid') or '?'}"
         for field in sorted(set(left) | set(right)):
             if field == 'id' and not strict:
+                continue
+            if field == 'uuid' and not (left.get('uuid') and right.get('uuid')):
+                # matched by position because one side has no uuid there: identity is not in dispute
                 continue
             diff_values(('entities', label, field), left.get(field), right.get(field), out)
     for entity in a_entities:
@@ -179,7 +188,9 @@ def diff_dumps(a_lines, b_lines, dimensions, strict=False):
                 diffs.append((dim, tick, ('tick',), a, None))
             else:
                 diffs.extend((dim, tick, path, x, y) for path, x, y in diff_tick(a, b, strict))
-    return diffs
+    # tick order across the selected dimensions (dimension as a deterministic tie-breaker),
+    # so diffs[0] is the earliest difference overall, not the first dimension's
+    return sorted(diffs, key=lambda diff: (diff[1], diff[0]))
 
 
 def format_value(value):
@@ -190,9 +201,16 @@ def format_value(value):
 def run_diff(path_a, path_b, dimensions, strict, base_a=0, base_b=0):
     a_lines, b_lines = load_dump(path_a, base_a), load_dump(path_b, base_b)
     if not dimensions:
-        dimensions = ['minecraft:overworld'] if ('minecraft:overworld', 0) in a_lines or \
-            any(d == 'minecraft:overworld' for d, _ in a_lines) else \
+        # the documented overworld default, independently of either side's contents: an
+        # overworld captured only in B must still be compared (and reported missing in A)
+        dimensions = ['minecraft:overworld'] if \
+            any(d == 'minecraft:overworld' for d, _ in a_lines) or \
+            any(d == 'minecraft:overworld' for d, _ in b_lines) else \
             sorted({d for d, _ in a_lines} & {d for d, _ in b_lines})
+    if not any(d in dimensions for d, _ in a_lines) and not any(d in dimensions for d, _ in b_lines):
+        print(f'no captured ticks for dimensions {", ".join(dimensions) or "(none)"} in either dump '
+              f'({path_a}: {len(a_lines)} lines, {path_b}: {len(b_lines)} lines)', file=sys.stderr)
+        return 2
     diffs = diff_dumps(a_lines, b_lines, dimensions, strict)
     span = f"{len(a_lines)} lines vs {len(b_lines)} lines"
     if not diffs:
@@ -218,8 +236,8 @@ def run_diff(path_a, path_b, dimensions, strict, base_a=0, base_b=0):
 def setup_commands():
     return [
         'gamerule random_tick_speed 0',
-        'gamerule doDaylightCycle false',
-        'gamerule doWeatherCycle false',
+        'gamerule advance_time false',
+        'gamerule advance_weather false',
         'time set noon',
         'forceload add -16 -16 31 31',
         # fixed UUIDs: identity does not depend on either engine's counters or random draw counts
@@ -254,7 +272,7 @@ def dump_agent_jar(work, lock, jars, libraries):
 class Server:
     """A dedicated server on stdin/stdout (the state-digest scene's, narrowed to this tool)."""
 
-    def __init__(self, argv, cwd, env, freeze=True):
+    def __init__(self, argv, cwd, env):
         self.lines = []
         self.log_path = Path(cwd) / 'server.log'
         self.log = self.log_path.open('w')
@@ -262,9 +280,6 @@ class Server:
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         threading.Thread(target=self._read, daemon=True).start()
         self.count = 0
-        if freeze:
-            self.process.stdin.write('tick freeze\n')
-            self.process.stdin.flush()
 
     def _read(self):
         for line in self.process.stdout:
@@ -291,6 +306,22 @@ class Server:
         self.wait_for(mark, start, timeout)
         return self.lines[start:]
 
+    def run_checked(self, commands, expected, what):
+        """run() plus a required reply substring: a marker after the commands only proves they
+        were processed, not that (e.g.) the freeze/step was accepted."""
+        replies = self.run(commands)
+        if not any(expected in line for line in replies):
+            raise SystemExit(f'{what}: no "{expected}" in the server replies (see {self.log_path}):\n'
+                             + '\n'.join(replies))
+        return replies
+
+    def freeze(self):
+        self.run_checked(['tick freeze'], 'frozen', 'tick freeze was not accepted')
+
+    def step(self, ticks):
+        self.run_checked([f'tick step {ticks}'], f'Stepping {ticks} tick(s)',
+                         'tick step was not accepted')
+
     def game_time(self):
         for line in reversed(self.run(['time query gametime'])):
             if 'time is ' in line:
@@ -299,8 +330,12 @@ class Server:
 
     def stop(self):
         if self.process.poll() is None:
-            self.process.stdin.write('stop\n')
-            self.process.stdin.flush()
+            try:
+                self.process.stdin.write('stop\n')
+                self.process.stdin.flush()
+            except OSError:
+                pass  # the server exited between poll() and the write: let wait() reap it,
+                # and do not mask the capture failure that brought us here
             try:
                 self.process.wait(180)
             except subprocess.TimeoutExpired:
@@ -309,12 +344,32 @@ class Server:
 
 def prepare_dir(directory):
     directory.mkdir(parents=True, exist_ok=True)
+    if (directory / 'world').exists():
+        # a previous world's saved state would survive into the new capture (rebasing ticks
+        # does not clear it); the scene is documented to run from fresh scratch worlds
+        raise SystemExit(f'{directory / "world"} already exists: reusing --out would capture a '
+                         'saved world, not a fresh scene; pass a new --out')
     (directory / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in PROPERTIES.items()))
     (directory / 'eula.txt').write_text('eula=true\n')
 
 
+def wait_for_ticks(server, before, ticks, name):
+    """Wait until the frozen step lands the full tick window; a deadline expiring short of it
+    is a capture failure, not a partial capture to diff."""
+    deadline = time.time() + 600
+    while server.game_time() < before + ticks and time.time() < deadline:
+        time.sleep(0.05)
+    reached = server.game_time()
+    if reached < before + ticks:
+        raise SystemExit(f'{name} reached tick {reached}, not {before} + {ticks}: '
+                         'the requested tick window did not complete')
+
+
 def run_scene(binary, resources, out, ticks):
-    out = Path(out)
+    # resolve against the invocation directory before any child starts in a server directory
+    out = Path(out).resolve()
+    binary = Path(binary).resolve()
+    resources = Path(resources).resolve()
     out.mkdir(parents=True, exist_ok=True)
     lock, jars, libraries = base.verify_artifacts()
     work = out / 'agents'
@@ -337,14 +392,12 @@ def run_scene(binary, resources, out, ticks):
         vanilla_dir, dict(os.environ))
     try:
         vanilla.wait_for('Done (')
-        vanilla.run([])  # the say marker behind the queued freeze: freeze is processed by now
+        vanilla.freeze()  # after Done, with the frozen reply checked: a freeze sent at spawn
         vanilla_before = vanilla.game_time()
         vanilla.run(setup_commands())
         time.sleep(0.3)  # frozen ticks dump the post-setup state at the base tick
-        vanilla.run([f'tick step {ticks}'])
-        deadline = time.time() + 600
-        while vanilla.game_time() < vanilla_before + ticks and time.time() < deadline:
-            time.sleep(0.05)
+        vanilla.step(ticks)
+        wait_for_ticks(vanilla, vanilla_before, ticks, 'vanilla')
     finally:
         vanilla.stop()
 
@@ -359,14 +412,12 @@ def run_scene(binary, resources, out, ticks):
     horizon = Server([str(binary), '--resources', str(resources), '--dedicated', '--nogui'], horizon_dir, env)
     try:
         horizon.wait_for('Done (')
-        horizon.run([])
+        horizon.freeze()
         horizon_before = horizon.game_time()
         horizon.run([f'digest-sync {SYNC[0]} {SYNC[1]} {SYNC[2]}'] + setup_commands())
         time.sleep(0.3)
-        horizon.run([f'tick step {ticks}'])
-        deadline = time.time() + 600
-        while horizon.game_time() < horizon_before + ticks and time.time() < deadline:
-            time.sleep(0.05)
+        horizon.step(ticks)
+        wait_for_ticks(horizon, horizon_before, ticks, 'horizon')
     finally:
         horizon.stop()
     for name, dump in (('vanilla', vanilla_dump), ('horizon', horizon_dump)):

@@ -26,7 +26,7 @@ between ticks. Numbers are JSON numbers; a non-finite float is written as
 | `dimension` | registry id, e.g. `minecraft:overworld` |
 | `level_random` | the level's `RandomSource` state (below) |
 | `rand_value` | `Level.randValue`, the LCG behind random-tick positions |
-| `counters.next_entity` | the process entity-id counter's next value |
+| `counters.next_entity` | the process entity-id counter's next value (vanilla writes its counter + 1; Horizon's field holds the last assigned id, so its writer writes it + 1) |
 | `entities` | every entity the level holds, in each engine's own list order |
 | `block_entities` | every block entity, sorted by position |
 | `scheduled_ticks.block` / `.fluid` | pending scheduled ticks, sorted by `(trigger_tick, type, pos, priority, sub_tick_order)` |
@@ -35,7 +35,9 @@ An entity is `{uuid, type, id, pos, motion, rotation, health, random}`:
 identity is `uuid` + `type` (a registry id); `id` is the numeric entity id;
 `pos`, `motion` and `rotation` `[yaw, pitch]` are as the engine holds them;
 `health` is a living entity's health, else `null`; `random` is the entity's
-own `RandomSource` state where the engine keeps one, else `null`.
+own `RandomSource` state where the engine keeps one, else `null` (in Horizon,
+for example, an armor stand, a falling block and primed TNT keep no own
+random, while vanilla dumps their `Entity.random` object).
 
 A block entity is `{type, pos, data}`: `type` is its registry id and `data`
 its saved NBT payload without the `id`/`x`/`y`/`z` bookkeeping (vanilla's
@@ -107,7 +109,10 @@ world seed, flat world, frozen before setup, a few summoned entities with
 fixed UUIDs, a chest, a hopper, a dispenser, falling sand and flowing water,
 then 20 stepped ticks) runs on vanilla's dedicated server with
 `-javaagent` SeedAgent and StateDumpAgent and on the Horizon dedicated
-server, both from fresh scratch worlds under `--out`, and prints the diff.
+server, both from fresh scratch worlds under `--out` (an `--out` whose server
+directories already hold a saved `world` is rejected rather than reused), and
+prints the diff. The runner freezes each server only after its `Done (` line
+and fails unless the frozen/stepping replies arrive.
 A clean diff needs the randoms synced before the setup on both sides, which
 the runner does (`digest-sync` on Horizon's console; the dump agent's
 first-tick sync on vanilla's server thread, where the seed agent's

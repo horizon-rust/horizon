@@ -93,6 +93,54 @@ class StateDumpDiffTest(unittest.TestCase):
             {('minecraft:overworld', r['tick']): r for r in b}, ['minecraft:overworld'], False)
         self.assertTrue(unbased)
 
+    def test_uuid_matching_is_one_to_one(self):
+        # B's extra pig (different uuid, same pos) must not steal A's pig by position:
+        # the uuid match stays clean and the extra pig is reported unmatched
+        pig = entity()
+        extra = entity(uuid='00000000-0000-0000-0000-000000000002')
+        found = diffs([tick(0, [pig])], [tick(0, [extra, copy.deepcopy(pig)])])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(state_dump.path_text(found[0][2]),
+                         'entities[minecraft:pig/00000000-0000-0000-0000-000000000002]')
+
+    def test_missing_uuid_matches_by_pos_without_a_uuid_diff(self):
+        # same position, so the type+pos fallback pairs them; only the motion change is reported
+        moved = entity(uuid=None)
+        moved['motion'] = [1.0, 0.0, 0.0]
+        found = diffs([tick(0)], [tick(0, [moved])])
+        paths = [state_dump.path_text(p) for _, _, p, _, _ in found]
+        self.assertEqual(len(paths), 1)
+        self.assertTrue(paths[0].endswith('.motion[0]'), paths)
+
+    def test_differences_are_ordered_by_tick_across_dimensions(self):
+        def row(number, dim, moved=False):
+            found = tick(number)
+            found['dimension'] = dim
+            if moved:
+                found['entities'][0]['pos'] = [0.5, -58.0, 0.5]
+            return found
+        a = {('minecraft:overworld', 10): row(10, 'minecraft:overworld'),
+             ('minecraft:the_nether', 1): row(1, 'minecraft:the_nether')}
+        b = {('minecraft:overworld', 10): row(10, 'minecraft:overworld', moved=True),
+             ('minecraft:the_nether', 1): row(1, 'minecraft:the_nether', moved=True)}
+        found = state_dump.diff_dumps(a, b, ['minecraft:overworld', 'minecraft:the_nether'], False)
+        self.assertEqual((found[0][0], found[0][1]), ('minecraft:the_nether', 1))
+
+    def test_run_diff_reports_overworld_captured_only_on_one_side(self):
+        # A empty, B with an overworld tick: a difference (exit 1), not a clean IDENTICAL
+        self.assertEqual(state_dump.run_diff(self.write([]), self.write([tick(0)]), [], False), 1)
+        # no captured ticks in the selected dimensions at all is rejected, not IDENTICAL
+        self.assertEqual(state_dump.run_diff(self.write([]), self.write([]), [], False), 2)
+
+    def test_prepare_dir_rejects_a_saved_world(self):
+        folder = Path(tempfile.mkdtemp())
+        (folder / 'world').mkdir()
+        with self.assertRaises(SystemExit):
+            state_dump.prepare_dir(folder)
+        fresh = Path(tempfile.mkdtemp())
+        state_dump.prepare_dir(fresh)
+        self.assertTrue((fresh / 'server.properties').exists())
+
     def write(self, rows):
         folder = tempfile.mkdtemp()
         path = Path(folder) / 'dump.jsonl'
