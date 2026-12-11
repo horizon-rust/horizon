@@ -275,9 +275,16 @@ impl VariantLook {
 /// names them, so the pool is bounded: past it an entry has no look. The pool
 /// is process-wide and a name already in it is reused as the very same copy
 /// by the next session (see [`intern`]), so repeated configurations of the
-/// same names allocate nothing; it is reset only at a session boundary once
-/// full (see [`install_synced_looks`]), so one server filling it cannot
-/// starve the next.
+/// same names allocate nothing; it resets at a session boundary when that
+/// session's new names don't fit alongside the pooled ones (see
+/// [`install_synced_looks`]), so one server filling it cannot starve the
+/// next.
+///
+/// The copies are leaked (a look hands out `&'static str`), so a reset frees
+/// pool slots, not memory: the same names can be leaked again afterwards.
+/// Retained memory therefore grows by at most one pool's worth per reset,
+/// and a reset happens only when a session's own new names don't fit;
+/// while a name is in the pool it is never re-leaked.
 const MAX_INTERNED: usize = 8192;
 
 /// One copy of each tracked name; None when the pool is full. The copies are
@@ -356,6 +363,35 @@ fn codec_valid(registry: &str, value: &Value) -> bool {
 static LOOKS: RwLock<BTreeMap<&'static str, HashMap<String, VariantLook>>> =
     RwLock::new(BTreeMap::new());
 
+/// The names [`VariantLook::from_json`] interns for a codec-valid entry:
+/// its textures (`short`ed, as `from_json` reads them), and its model as
+/// written, when one is named.
+fn interned_names(value: &Value) -> Vec<&str> {
+    fn push<'a>(names: &mut Vec<&'a str>, v: Option<&'a Value>) {
+        if let Some(s) = v.and_then(Value::as_str) {
+            names.push(short(s));
+        }
+    }
+    let mut names = Vec::new();
+    if let Some(assets) = value.get("assets") {
+        for field in ["wild", "tame", "angry"] {
+            push(&mut names, assets.get(field));
+        }
+        if let Some(baby) = value.get("baby_assets") {
+            for field in ["wild", "tame", "angry"] {
+                push(&mut names, baby.get(field));
+            }
+        }
+        return names;
+    }
+    push(&mut names, value.get("asset_id"));
+    push(&mut names, value.get("baby_asset_id"));
+    if let Some(model) = value.get("model").and_then(Value::as_str) {
+        names.push(model);
+    }
+    names
+}
+
 /// Puts the looks of `registry`'s entries in place of the last server's.
 pub fn install_looks(registry: &'static str, looks: HashMap<String, VariantLook>) {
     let mut all = LOOKS.write().unwrap_or_else(PoisonError::into_inner);
@@ -372,33 +408,56 @@ pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    // The pool survives the session (the copies are leaked either way, so
-    // clearing it would only re-copy the same names next time), except when
-    // it is full: a server that exhausted it must not leave the next
-    // server's entries without looks, so a full pool resets here.
-    if INTERNED
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .len()
-        >= MAX_INTERNED
-    {
-        clear_interned();
-    }
+    // The entries this session brings, and every name they would intern,
+    // counted before anything is interned.
+    let mut session: Vec<(&'static str, Vec<(String, Value)>)> = Vec::new();
+    let mut needed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for dir in LOOK_REGISTRIES {
         let registry = format!("minecraft:{dir}");
         if !registries.registries.contains_key(&registry) {
             continue;
         }
-        let looks = (0..registries.len(&registry))
-            .filter_map(|i| {
-                let id = i32::try_from(i).ok()?;
-                let name = registries.name(&registry, id)?;
-                let value = registries.entry_json(&registry, id)?;
-                if !codec_valid(dir, &value) {
-                    return None;
-                }
+        let mut entries = Vec::new();
+        for i in 0..registries.len(&registry) {
+            let Some(id) = i32::try_from(i).ok() else {
+                continue;
+            };
+            let Some(name) = registries.name(&registry, id) else {
+                continue;
+            };
+            let Some(value) = registries.entry_json(&registry, id) else {
+                continue;
+            };
+            if !codec_valid(dir, &value) {
+                continue;
+            }
+            needed.extend(interned_names(&value).into_iter().map(str::to_owned));
+            entries.push((short(name).to_owned(), value));
+        }
+        session.push((dir, entries));
+    }
+    // The pool survives the session (the copies are leaked either way, so
+    // clearing it would only re-copy the same names next time), except when
+    // this session's new names don't all fit under the cap alongside the
+    // pooled ones: then it resets before anything is interned, so the new
+    // session gets room for its own looks (up to the cap) instead of only
+    // the names that happen to fit.
+    let pooled = INTERNED.read().unwrap_or_else(PoisonError::into_inner);
+    let new_names = needed
+        .iter()
+        .filter(|n| !pooled.contains(n.as_str()))
+        .count();
+    let reset = pooled.len() + new_names > MAX_INTERNED;
+    drop(pooled);
+    if reset {
+        clear_interned();
+    }
+    for (dir, entries) in session {
+        let looks = entries
+            .into_iter()
+            .filter_map(|(name, value)| {
                 let look = VariantLook::from_json(&value)?;
-                Some((short(name).to_owned(), look))
+                Some((name, look))
             })
             .collect();
         install_looks(dir, looks);
@@ -560,6 +619,43 @@ mod tests {
         let got =
             look("frog_variant", "looks:replacement").expect("the next session keeps its look");
         assert_eq!(got.texture(false, 0), "looks:entity/frog/replacement");
+        install_synced_looks(&horizon_protocol::registry::Dynamic::default());
+    }
+
+    /// A pool left one name short of full must not starve the next session
+    /// down to that one name: when the session's new names don't all fit,
+    /// the pool resets first and every one of them keeps its look.
+    #[test]
+    fn a_session_with_several_new_names_reclaims_a_nearly_full_pool() {
+        let _guard = looks_test_guard();
+        clear_interned();
+        for i in 0..MAX_INTERNED - 1 {
+            intern(&format!("looks:entity/frog/filler{i}"));
+        }
+        let mut registries = horizon_protocol::registry::Dynamic::default();
+        registries.registries.insert(
+            "minecraft:frog_variant".to_owned(),
+            (0..3)
+                .map(|i| {
+                    (
+                        format!("looks:new{i}"),
+                        Some(
+                            horizon_core::json_nbt::json_to_tag(
+                                &json!({"asset_id": format!("looks:entity/frog/new{i}")}),
+                            )
+                            .unwrap(),
+                        ),
+                    )
+                })
+                .collect(),
+        );
+        install_synced_looks(&registries);
+        for i in 0..3 {
+            let expected = format!("looks:entity/frog/new{i}");
+            let got = look("frog_variant", &format!("looks:new{i}"))
+                .expect("every new name of the session keeps its look");
+            assert_eq!(got.texture(false, 0), expected);
+        }
         install_synced_looks(&horizon_protocol::registry::Dynamic::default());
     }
 
