@@ -2397,6 +2397,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-chat-filter",
@@ -3355,6 +3356,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-core",
  "horizon-platform",
  "horizon-server-files",
