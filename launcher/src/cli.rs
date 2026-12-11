@@ -2357,7 +2357,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         .map(|i| horizon_launcher::game_shader_api::for_home(&i.home));
     let entry_json = |e: &installed::Entry| serde_json::to_value(e).unwrap_or_default();
     let line = |label: &str, f: f32| progress(label.to_string())(f);
-    let from_registry = installed::Installed::load(&home)
+    let from_registry = installed::Installed::load(&home)?
         .entries
         .iter()
         .any(|e| e.source == SourceId::Horizon);
@@ -2371,7 +2371,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
     let on = matches!(action, ModsCmd::Enable { .. });
     match action {
         ModsCmd::List { .. } => {
-            let list = installed::Installed::load(&home).entries;
+            let list = installed::Installed::load(&home)?.entries;
             if as_json {
                 json(list.iter().map(entry_json).collect());
             } else if list.is_empty() && github_mods::origins(&home).is_empty() {
@@ -2632,7 +2632,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             }
         }
         ModsCmd::Update { project, check, .. } => {
-            let list = installed::Installed::load(&home).entries;
+            let list = installed::Installed::load(&home)?.entries;
             let chosen: Vec<_> = list
                 .iter()
                 .filter(|e| {
@@ -2742,7 +2742,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             println!("Removed {} ({}).", e.title, e.file);
         }
         ModsCmd::Enable { project, .. } | ModsCmd::Disable { project, .. } if java.is_some() => {
-            let e = installed::Installed::load(&home)
+            let e = installed::Installed::load(&home)?
                 .lookup(&project)
                 .cloned()
                 .ok_or_else(|| format!("{project} wasn't installed by the browser."))?;
@@ -2750,7 +2750,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             println!("{} is {}.", e.title, if on { "on" } else { "off" });
         }
         ModsCmd::Enable { project, .. } | ModsCmd::Disable { project, .. } => {
-            let e = installed::Installed::load(&home)
+            let e = installed::Installed::load(&home)?
                 .lookup(&project)
                 .cloned()
                 .ok_or_else(|| format!("{project} wasn't installed by the browser."))?;

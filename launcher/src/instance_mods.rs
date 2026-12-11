@@ -151,7 +151,14 @@ impl InstanceMods {
 /// The mods of the instance at `home`: a Java one's jars in `mods/` (on or off), a Horizon one's
 /// registry mods. Each jar names itself (`fabric.mod.json`, `quilt.mod.json`...), else its file.
 fn read_reporting(home: &Path, java_instance: bool, mut found: impl FnMut(&str)) -> Vec<ModRow> {
-    let entries: Vec<installed::Entry> = installed::Installed::load(home)
+    let installed = match installed::Installed::load(home) {
+        Ok(list) => list,
+        Err(e) => {
+            eprintln!("{e}");
+            return Vec::new();
+        }
+    };
+    let entries: Vec<installed::Entry> = installed
         .entries
         .into_iter()
         .filter(|e| e.kind == PackKind::Mod)
@@ -296,9 +303,7 @@ fn forget_missing(home: &Path, rows: &[&ModRow]) -> Forgotten {
 
 /// Turns a Java instance's jar on or off by renaming it.
 fn switch_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
-    let (jar, off) = (home.join(file), home.join(format!("{file}{OFF}")));
-    let (from, to) = if on { (off, jar) } else { (jar, off) };
-    std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))
+    horizon_launcher::browser::java_instance::switch_jar(home, file, on)
 }
 
 impl Launcher {
@@ -1150,7 +1155,7 @@ mod tests {
             (1, vec![], None)
         );
         assert_eq!(
-            installed::Installed::load(home).entries,
+            installed::Installed::load(home).unwrap().entries,
             [kept, refused.clone()]
         );
         assert_eq!(tree(home), before, "no file is written, moved or deleted");
@@ -1164,7 +1169,7 @@ mod tests {
         );
         // Another error than "not found" keeps the entry, whatever the row said.
         assert_eq!(installed::forget_missing(home, &refused), Ok(false));
-        assert_eq!(installed::Installed::load(home).entries.len(), 2);
+        assert_eq!(installed::Installed::load(home).unwrap().entries.len(), 2);
     }
 
     #[test]
@@ -1190,7 +1195,7 @@ mod tests {
             (0, vec!["back".to_string()], None)
         );
         assert_eq!(std::fs::read(mods.join("back.hmod")).unwrap(), b"back");
-        assert_eq!(installed::Installed::load(home).entries, [back]);
+        assert_eq!(installed::Installed::load(home).unwrap().entries, [back]);
     }
 
     #[test]

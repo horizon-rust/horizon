@@ -241,7 +241,13 @@ impl Mods {
     /// Reads what the browser installed in the game folder again, with the versions picked.
     pub(super) fn reload_installed(&mut self) {
         let home = self.home();
-        self.installed = installed::Installed::load(&home).entries;
+        match installed::Installed::load(&home) {
+            Ok(list) => self.installed = list.entries,
+            Err(e) => {
+                self.installed.clear();
+                self.message = Some(Err(e));
+            }
+        }
         self.chosen = horizon::chosen(&home);
     }
 
@@ -750,7 +756,7 @@ impl Launcher {
                     }
                 }
                 Event::Updates(check, found) if check == m.update_check => {
-                    let current = installed::Installed::load(&m.home());
+                    let current = installed::Installed::for_display(&m.home());
                     m.updates = current_offers(found, &current);
                 }
                 Event::Updates(..) => {}
