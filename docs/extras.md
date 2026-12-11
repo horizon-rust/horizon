@@ -211,6 +211,18 @@ and the container screen tests are unchanged).
 - Done with ordinary left clicks planned by `inv_sort::plan`, so a vanilla
   server accepts it; a unit test replays the planned clicks through the menu
   engine on random chests.
+- Easy Inventory container actions (with `sort` on, next to the sort buttons
+  on a chest-like container): `+` deposits every inventory stack whose item
+  is already in the container, Deposit All (`↓`) deposits the main inventory,
+  and Restock All (`↑`) takes the container's stacks into the inventory. The
+  same actions are on keys when `sort` or Mouse Tweaks is on: `X` deposits
+  matching stacks, Shift+Space over a container slot restocks all and over an
+  inventory slot deposits all, and Space (or Space+click) quick-moves every
+  stack of the hovered slot's item across. They run only in the player
+  inventory screen with an empty hand, never at a station, on a mount, in
+  Creative, or on a result/display slot, and the deposit/restock ones only
+  against a chest-like container (the menus above that keep vanilla's
+  controls are excluded), done with ordinary quick-move clicks.
 
 ### Smooth chat (`chatAnimation`, default off; `chatIndicator`, default on)
 - A new chat line slides in from the left while it fades in over a quarter of

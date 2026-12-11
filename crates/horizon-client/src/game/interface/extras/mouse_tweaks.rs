@@ -27,6 +27,7 @@ pub(in crate::game) struct Tweaks {
     /// Wheel steps not yet acted on (a trackpad scrolls in fractions).
     wheel: f32,
 }
+
 /// A server's menu the tweaks run in: their clicks are vanilla's in these,
 /// and the menu engine knows which slot takes what. Not the menus whose slots
 /// cost or trigger something (anvils, enchanting, merchants, beacons, crafters).
@@ -84,6 +85,21 @@ impl Game<'_> {
             self.container_changed(key);
         }
         true
+    }
+    /// Executes a sequence of slot operations.
+    pub(in crate::game) fn tweak_ops(&mut self, ops: &[(Option<usize>, i32, Input)]) -> bool {
+        if ops.is_empty() {
+            return false;
+        }
+        let done = if self.remote.is_some() {
+            self.remote_menu_ops(ops)
+        } else {
+            self.menu_ops(ops)
+        };
+        if done && let Some(key) = self.container {
+            self.container_changed(key);
+        }
+        done
     }
     /// Puts the hand's stack (`right`: one of it) in `slot`, as a one-slot
     /// drag (`QUICK_CRAFT`) and not a click: a server that has the hand empty
@@ -238,7 +254,7 @@ impl Game<'_> {
         true
     }
     /// `slot` is a result slot of the open menu.
-    fn tweak_result(&mut self, slot: usize) -> bool {
+    pub(in crate::game) fn tweak_result(&mut self, slot: usize) -> bool {
         let mut result = false;
         self.menu_session(|menu, _, to_menu| {
             result = to_menu(slot).is_some_and(|i| menu.is_result(i));
@@ -344,5 +360,19 @@ impl Game<'_> {
                 self.tweak_put(source, false);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tweak_menu_kinds() {
+        assert!(tweak_menu("inventory"));
+        assert!(tweak_menu("minecraft:generic_9x3"));
+        assert!(tweak_menu("minecraft:shulker_box"));
+        assert!(!tweak_menu("minecraft:anvil"));
+        assert!(!tweak_menu("minecraft:enchanting_table"));
     }
 }

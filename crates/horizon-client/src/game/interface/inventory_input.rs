@@ -72,6 +72,18 @@ impl Game<'_> {
         } else if key == KeyCode::KeyQ {
             let all = drop_whole_stack(self.modifiers);
             self.click_open_inventory(Some(slot), i32::from(all), Input::Throw)
+        } else if (self.settings.extras.sort || self.tweaks_on()) && key == KeyCode::Space {
+            if self.has_shift_down() {
+                if (300..500).contains(&slot) {
+                    self.easy_restock_all()
+                } else {
+                    self.easy_deposit_all()
+                }
+            } else {
+                self.quick_move_stack_all(slot)
+            }
+        } else if (self.settings.extras.sort || self.tweaks_on()) && key == KeyCode::KeyX {
+            self.easy_deposit_matching()
         } else {
             false
         };
@@ -163,6 +175,24 @@ impl Game<'_> {
                 }
                 None => {}
             }
+            return;
+        }
+        let space = self.physical_keys.contains(&KeyCode::Space);
+        // Space+click takes the press only when it actually quick-moves:
+        // a carried stack, result or display slot keeps the ordinary press
+        // (and its Mouse Tweaks drag). Shift+Space+click stays vanilla's
+        // Shift+click; Shift+Space the deposit/restock keys are inventory_input's.
+        if space
+            && !right
+            && !shift
+            && (self.settings.extras.sort || self.tweaks_on())
+            && let Some(slot) = slot
+            && slot != 200
+            && slot < Creative::DISPLAY
+            && self.quick_move_stack_all(slot)
+        {
+            self.inv_clicks.skip_release();
+            self.tweak_release();
             return;
         }
         if self.tweak_press(slot, right, shift) {
