@@ -6351,7 +6351,7 @@ mod merchant_packet_tests {
             game.lan = Some(super::LanHost {
                 hub,
                 players_told_left: false,
-            braked: std::time::Instant::now(),
+                braked: std::time::Instant::now(),
                 settings: super::LanSettings {
                     port: 0,
                     guest_commands: false,

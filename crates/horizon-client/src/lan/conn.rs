@@ -4360,7 +4360,12 @@ mod tests {
         );
         // Requests it never sends, over and over: disconnected.
         let verdicts: Vec<bool> = (0..crate::lod_net::STRIKES)
-            .map(|_| matches!(c.packet(CUSTOM_PAYLOAD, lod(b"junk".to_vec())), Verdict::Kick(..)))
+            .map(|_| {
+                matches!(
+                    c.packet(CUSTOM_PAYLOAD, lod(b"junk".to_vec())),
+                    Verdict::Kick(..)
+                )
+            })
             .collect();
         assert_eq!(verdicts.iter().filter(|kicked| **kicked).count(), 1);
         assert!(verdicts[crate::lod_net::STRIKES as usize - 1]);

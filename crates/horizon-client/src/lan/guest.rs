@@ -2808,7 +2808,11 @@ mod tests {
             keep: 3,
         }));
         seat.request(&far_off(2), now);
-        assert_eq!(tap.0.lock().unwrap().len(), 1, "judged against the old level");
+        assert_eq!(
+            tap.0.lock().unwrap().len(),
+            1,
+            "judged against the old level"
+        );
         seat.settle([0.0; 3], "minecraft:the_nether", None);
         assert_eq!(tap.0.lock().unwrap().len(), 2);
         // Any other packet leaves it settled.

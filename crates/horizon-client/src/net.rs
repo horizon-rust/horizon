@@ -442,7 +442,9 @@ impl Session {
                     data: data.to_vec(),
                 });
                 let Ok(body) = packet.try_encode() else {
-                    return true;
+                    // Not sent: the game thread's `send` refuses it (with a
+                    // log) rather than the request vanishing here.
+                    return false;
                 };
                 let mut writer = writer.lock().unwrap();
                 // Not while the server has the connection back in configuration (a proxy's

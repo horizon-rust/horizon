@@ -372,10 +372,16 @@ mod tests {
             // Each thread has its request at the server; none is answered.
             let start = Instant::now();
             while sent.lock().unwrap().len() < in_flight as usize {
-                assert!(start.elapsed() < Duration::from_secs(5), "requests went out");
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "requests went out"
+                );
                 std::thread::sleep(Duration::from_millis(1));
             }
-            assert_eq!(inbox.state.lock().unwrap().waiting.len(), in_flight as usize);
+            assert_eq!(
+                inbox.state.lock().unwrap().waiting.len(),
+                in_flight as usize
+            );
             // The far terrain ends: every thread stops waiting.
             inbox.cancel();
             for thread in threads {

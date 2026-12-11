@@ -131,7 +131,7 @@ struct Player {
     held: Vec<Request>,
     /// Replies sampled, not sent: no view, or the connection has a backlog.
     ready: VecDeque<Completed>,
-    /// Listed in [`WorkerShared::blocked`] to be tried again.
+    /// Listed in the queue's blocked players to be tried again.
     retrying: bool,
 }
 
@@ -249,9 +249,7 @@ impl Player {
             report
                 .tick
                 .add(now.saturating_duration_since(done.finished));
-            report
-                .total
-                .add(now.saturating_duration_since(done.queued));
+            report.total.add(now.saturating_duration_since(done.queued));
         }
         false
     }
@@ -333,7 +331,12 @@ impl Seat {
     /// The tick: the player is at `position` in `level`, whose far terrain is
     /// `source` (none: nothing is served, as when the terrain is protected).
     /// Requests that waited are judged, replies that waited go.
-    pub fn settle(self: &Arc<Self>, position: [f64; 3], level: &str, source: Option<Arc<dyn LodSource>>) {
+    pub fn settle(
+        self: &Arc<Self>,
+        position: [f64; 3],
+        level: &str,
+        source: Option<Arc<dyn LodSource>>,
+    ) {
         let Some(service) = self.service.upgrade() else {
             return;
         };
@@ -416,7 +419,8 @@ impl Seat {
     /// [`Player::drain`]; a connection with a backlog is looked at again
     /// soon, by the sampling threads, not at the next tick.
     fn drain(self: &Arc<Self>, player: &mut Player, service: &WorkerShared) {
-        if player.drain(&*self.wire, &service.report) && !std::mem::replace(&mut player.retrying, true)
+        if player.drain(&*self.wire, &service.report)
+            && !std::mem::replace(&mut player.retrying, true)
         {
             service.block(Arc::downgrade(self));
         }
@@ -431,7 +435,10 @@ impl Front {
     /// A player whose connection entered play, reached through `wire`.
     pub fn seat(&self, conn: u32, wire: Arc<dyn Wire>) -> Arc<Seat> {
         // A stopped service offered nothing: its seats refuse every request.
-        let offer = self.0.upgrade().map_or_else(|| Offer::new(0), |s| Offer::new(s.distance));
+        let offer = self
+            .0
+            .upgrade()
+            .map_or_else(|| Offer::new(0), |s| Offer::new(s.distance));
         Arc::new(Seat {
             conn,
             service: self.0.clone(),
@@ -551,8 +558,6 @@ struct WorkerShared {
     tiles: Mutex<TileCache>,
     /// Queue and sampling times since the last timing summary.
     worked: Mutex<Worked>,
-    /// Players with replies held for their connection's backlog.
-    blocked: Mutex<Vec<Weak<Seat>>>,
     /// Where the time goes, logged while `HORIZON_FAR_TIMING` is set.
     report: Mutex<timing::Report>,
     timing: bool,
@@ -564,6 +569,10 @@ struct Queue {
     /// The tiles a thread is sampling now, with the jobs that asked for them
     /// meanwhile: they are answered by that sample, not sampled again.
     sampling: HashMap<TileKey, Vec<(Job, Instant)>>,
+    /// Players with replies held for their connection's backlog. Under this
+    /// queue's lock, the one `wake` is waited on with, so a player blocked
+    /// between an idle thread's check and its wait is not missed.
+    blocked: Vec<Weak<Seat>>,
     stop: bool,
 }
 /// A tile as the cache keeps it: its level under one source, and what the
@@ -601,7 +610,6 @@ impl WorkerShared {
             allowed: AtomicUsize::new(workers),
             tiles: Mutex::new(TileCache::new(cache::MAX_BYTES)),
             worked: Mutex::default(),
-            blocked: Mutex::default(),
             report: Mutex::new(timing::Report::starting_at(Instant::now())),
             timing: timing::enabled(),
         }
@@ -675,13 +683,13 @@ impl WorkerShared {
 
     /// A player whose replies wait for their connection's backlog.
     fn block(&self, seat: Weak<Seat>) {
-        lock(&self.blocked).push(seat);
+        lock(&self.queue).blocked.push(seat);
         // An idle thread waits with a timeout from now on.
         self.wake.notify_one();
     }
     /// Try again for every player whose replies waited for their backlog.
     fn retry_blocked(&self) {
-        let seats = std::mem::take(&mut *lock(&self.blocked));
+        let seats = std::mem::take(&mut lock(&self.queue).blocked);
         for seat in seats.iter().filter_map(Weak::upgrade) {
             seat.retry(self);
         }
@@ -693,7 +701,9 @@ impl WorkerShared {
         let conn = job.seat.conn;
         match queue.players.iter_mut().find(|(c, _)| *c == conn) {
             Some((_, jobs)) => jobs.push_back((job, now)),
-            None => queue.players.push_back((conn, VecDeque::from([(job, now)]))),
+            None => queue
+                .players
+                .push_back((conn, VecDeque::from([(job, now)]))),
         }
         drop(queue);
         self.wake.notify_one();
@@ -706,6 +716,9 @@ impl WorkerShared {
     /// (thread 0 too, but it goes on retrying the connections with a backlog).
     fn take(&self, n: usize) -> Option<(Job, Instant, TileKey)> {
         let mut queue = lock(&self.queue);
+        // When the blocked players are next retried: set on first finding
+        // them, kept across wakeups (a pushed job must not put it off).
+        let mut retry_at: Option<Instant> = None;
         loop {
             if queue.stop {
                 return None;
@@ -724,24 +737,31 @@ impl WorkerShared {
                 None
             };
             let Some((conn, mut jobs)) = next else {
-                if lock(&self.blocked).is_empty() {
+                if queue.blocked.is_empty() {
+                    retry_at = None;
                     queue = self
                         .wake
                         .wait(queue)
                         .unwrap_or_else(PoisonError::into_inner);
                     continue;
                 }
-                // Idle with a connection's replies held back: look at it again soon.
-                let (idle, timeout) = self
-                    .wake
-                    .wait_timeout(queue, RETRY)
-                    .unwrap_or_else(PoisonError::into_inner);
-                queue = idle;
-                if timeout.timed_out() {
+                // Idle with a connection's replies held back: look at it again
+                // soon, at the deadline set when first found, however often a
+                // pushed job wakes this thread meanwhile.
+                let deadline = *retry_at.get_or_insert_with(|| Instant::now() + RETRY);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    retry_at = None;
                     drop(queue);
                     self.retry_blocked();
                     queue = lock(&self.queue);
+                    continue;
                 }
+                let (idle, _) = self
+                    .wake
+                    .wait_timeout(queue, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+                queue = idle;
                 continue;
             };
             let Some((job, queued)) = jobs.pop_front() else {
@@ -791,9 +811,8 @@ impl WorkerShared {
                 Instant::now(),
                 self.workers,
                 self.allowed.load(Ordering::Relaxed),
-                || {
-                std::mem::take(&mut *lock(&self.worked))
-            });
+                || std::mem::take(&mut *lock(&self.worked)),
+            );
         }
     }
 }
@@ -963,19 +982,16 @@ mod tests {
             Admit::Refuse(_, Refused::Other)
         ));
         let mut spent = offer.in_flight as usize + 1;
-        while matches!(
-            one.admit(64, &request(0, 1 << 20), now),
-            Admit::Refuse(..)
-        ) {
+        while matches!(one.admit(64, &request(0, 1 << 20), now), Admit::Refuse(..)) {
             spent += 1;
         }
         // The burst spent, every request is a strike, up to a kick.
-        assert_eq!(spent, (BURST_SECONDS * f64::from(offer.per_second)) as usize);
+        assert_eq!(
+            spent,
+            (BURST_SECONDS * f64::from(offer.per_second)) as usize
+        );
         for _ in 1..STRIKES - 1 {
-            assert!(matches!(
-                one.admit(64, &request(0, 0), now),
-                Admit::Ignore
-            ));
+            assert!(matches!(one.admit(64, &request(0, 0), now), Admit::Ignore));
         }
         assert!(matches!(one.admit(64, b"junk", now), Admit::Kick));
         // A second later there are tokens again; a free slot serves.
@@ -1025,7 +1041,11 @@ mod tests {
         let now = Instant::now();
         // Junk takes a token each and is a strike each: the 64th kicks.
         let results: Vec<Handled> = (0..STRIKES).map(|_| seat.request(b"junk", now)).collect();
-        assert!(results[..STRIKES as usize - 1].iter().all(|h| *h == Handled::Ok));
+        assert!(
+            results[..STRIKES as usize - 1]
+                .iter()
+                .all(|h| *h == Handled::Ok)
+        );
         assert_eq!(results[STRIKES as usize - 1], Handled::Kick);
         // Nothing was answered: the client sent none it can read.
         assert_eq!(tap.count(), 0);
@@ -1042,7 +1062,11 @@ mod tests {
         // past the offer's burst each is a strike, and the 64th of them kicks.
         let burst = 4 * offer.per_second as usize;
         for i in 0..burst {
-            assert_eq!(seat.request(&request(0, 1 << 20), now), Handled::Ok, "request {i}");
+            assert_eq!(
+                seat.request(&request(0, 1 << 20), now),
+                Handled::Ok,
+                "request {i}"
+            );
         }
         wait_for("the burst refused", || tap.count() == burst);
         for _ in 1..STRIKES {
@@ -1268,7 +1292,9 @@ mod tests {
         wait_for("a thread starts sampling", || gate.arrived() == 1);
         // The tile is in the middle of being sampled: the other thread takes
         // these two and leaves them waiting for it.
-        service.shared.push(job(&seats[1].0, 300, -16, &source), now);
+        service
+            .shared
+            .push(job(&seats[1].0, 300, -16, &source), now);
         service.shared.push(job(&seats[2].0, 7, -16, &source), now);
         wait_for("the other thread takes both jobs", || {
             let queue = lock(&service.shared.queue);
@@ -1443,7 +1469,9 @@ mod tests {
         tap.backlog.store(BACKLOG + 1, Ordering::Relaxed);
         seat.request(&request(1, -16), Instant::now());
         seat.request(&request(2, 0), Instant::now());
-        wait_for("both sampled", || lock(&service.shared.worked).sample.count() == 2);
+        wait_for("both sampled", || {
+            lock(&service.shared.worked).sample.count() == 2
+        });
         // Nothing is sent to a connection with a backlog, and the slots stay taken.
         thread::sleep(Duration::from_millis(50));
         assert_eq!(tap.count(), 0);
@@ -1468,9 +1496,13 @@ mod tests {
         b.close();
         gate.open();
         wait_for("a is answered", || tap_a.count() == 1);
-        thread::sleep(Duration::from_millis(50));
-        // Only a's tile was sampled; b's was dropped from the queue, unsent.
-        assert_eq!(columns.load(Ordering::Relaxed), SIDE * SIDE);
+        // A third player, queued behind b: answered only once the thread has
+        // been past b's tile, so no fixed wait is needed to know it was dropped.
+        let (c, tap_c) = seat(&service, 3, OVERWORLD, &source);
+        c.request(&request(1, 32), Instant::now());
+        wait_for("c is answered", || tap_c.count() == 1);
+        // Only a's and c's tiles were sampled; b's was dropped, unsent.
+        assert_eq!(columns.load(Ordering::Relaxed), 2 * SIDE * SIDE);
         assert_eq!(tap_b.count(), 0);
         assert!(lock(&service.shared.queue).players.is_empty());
     }
