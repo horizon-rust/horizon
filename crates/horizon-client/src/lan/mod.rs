@@ -1535,9 +1535,14 @@ pub fn available_port() -> u16 {
     } else {
         "0.0.0.0"
     };
+    available_port_on(bind)
+}
+
+fn available_port_on(bind: &str) -> u16 {
     TcpListener::bind((bind, 0))
         .and_then(|l| l.local_addr())
-        .map_or(25565, |a| a.port())
+        // HttpUtil.getAvailablePort's fallback when binding port 0 fails.
+        .map_or(25564, |a| a.port())
 }
 
 /// Same-machine harnesses opt in; real LAN runs keep the normal network interfaces.
@@ -1566,6 +1571,16 @@ mod tests {
         );
         drop(local);
     }
+
+    /// `HttpUtil.getAvailablePort`: when binding port 0 fails the fallback is
+    /// 25564, not the server's usual 25565.
+    #[test]
+    #[ignore = "daily"]
+    fn a_failed_port_bind_falls_back_to_25564() {
+        assert_eq!(super::available_port_on("256.256.256.256"), 25564);
+        assert_ne!(super::available_port_on("127.0.0.1"), 0);
+    }
+
     use super::conn::MEMORY_ADDRESS;
     use super::*;
     use std::{io::Read, time::Instant};
