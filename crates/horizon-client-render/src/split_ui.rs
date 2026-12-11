@@ -915,8 +915,10 @@ impl SplitUi {
         let open = self.open_now();
         let inside = |[x, y, rw, rh]: [f32; 4]| ui::hovered(at, x, y, rw, rh);
         let (_, windows, tiles) = self.map_of(base, w, h);
-        // Where it is now: no move.
-        if tiles.get(i).is_some_and(|t| inside(t.1)) {
+        // Where it is now, its tile or the button shown for it (raised out of a covered tile):
+        // no move.
+        let shown = split_map::visible(&windows, &tiles, w, h);
+        if tiles.get(i).is_some_and(|t| inside(t.1)) || shown.get(i).is_some_and(|v| inside(v.0)) {
             return None;
         }
         let Some(&(n, _)) = windows.iter().rev().find(|(_, r)| inside(*r)) else {
@@ -1406,6 +1408,29 @@ mod tests {
                 assert!(ui.pad_pick_up((x, y)));
                 assert_eq!(ui.held.as_ref().map(|h| h.player), Some(i), "{n} players");
                 ui.held = None;
+            }
+        }
+    }
+
+    /// A covered player's button can stand outside its own tile: pressed, nudged within the
+    /// button and let go, the player stays where it is (no new window drafted).
+    #[test]
+    fn a_raised_button_nudged_and_let_go_moves_nobody() {
+        for n in [2, 3, 4, 16] {
+            let mut ui = screen(n);
+            let window = |number| crate::split_layout::Window {
+                number,
+                placement: Placement::Free(Some(([0, 0], [1000, 600]))),
+            };
+            let draft = ui.live.as_mut().unwrap();
+            draft.windows = (1..=n as u8).map(window).collect();
+            draft.players = (1..=n as u8).collect();
+            for i in 0..n {
+                let (x, y) = centre(&ui, &format!("P{}", i + 1));
+                ui.click((x, y), SIZE, false);
+                ui.click((x + 1.0, y), SIZE, true);
+                assert!(!ui.release(), "{n} players, P{}", i + 1);
+                assert!(!ui.changed(), "{n} players, P{}: {:?}", i + 1, ui.edit);
             }
         }
     }
