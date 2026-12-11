@@ -5,25 +5,22 @@ impl Launcher {
     /// After a native crash with no report (`backend::native_crash_exit`): when the game's output
     /// ends while its Vulkan or OpenGL renderer started, a crash in the graphics driver
     /// (arismoko/horizon#746, #18291), switches the game to `backend::start_crash_fallback`
-    /// (DirectX 12 on Windows, OpenGL after Vulkan on Linux; only where the crashed run left the
-    /// graphics API on Auto, `backend::switch_after_start_crash`). The crashed API's label and the
-    /// new one's when it did.
-    pub(crate) fn switched_after_start_crash(&self) -> Option<(&'static str, &'static str)> {
-        let crashed = backend::renderer_start_crash(&self.prepare_log)?;
-        let (api, label) = backend::start_crash_fallback(crashed, std::env::consts::OS)?;
+    /// when on Auto, or reports [`backend::StartCrashAction::Manual`] when the player chose the
+    /// crashed API explicitly.
+    pub(crate) fn start_crash_action(&self) -> Option<backend::StartCrashAction> {
         let game_home = backend::game_home();
         let run_home = self
             .client_home
             .clone()
             .unwrap_or_else(|| game_home.clone());
         let build = self.client_build.as_deref().unwrap_or_default();
-        match backend::switch_after_start_crash(&run_home, &game_home, api, build) {
-            Ok(switched) => switched.then_some((crashed.label(), label)),
-            Err(e) => {
-                eprintln!("Horizon launcher: could not switch to {label}: {e}");
-                None
-            }
-        }
+        backend::start_crash_action(
+            &self.prepare_log,
+            std::env::consts::OS,
+            &run_home,
+            &game_home,
+            build,
+        )
     }
 
     /// The version Play starts. A Horizon instance with a missing pin has no playable build.
@@ -604,6 +601,7 @@ impl Launcher {
         // A pack's start runs no pre-launch command of the player's.
         let launch = selected.map(|i| i.launch.clone()).unwrap_or_default();
         let stop = self.pre_launch_stop_for(&launch);
+        let launched = instance_id.clone();
         let plan = developer_play::Plan {
             tag: tag.clone(),
             instance_id,
@@ -613,6 +611,7 @@ impl Launcher {
         };
         let mods_tx = self.mods.tx.clone();
         let auto_enabled = self.settings.auto_updates_mods();
+        let pack = self.starting_pack.clone();
         std::thread::spawn(move || {
             // One step at a time, on stderr and in the window, each timed.
             let mut steps = play_step::Steps::new(&tx);
@@ -623,6 +622,17 @@ impl Launcher {
                 tr("Checking the game's assets…").into(),
             );
             backend::complete_assets(&tag);
+            // The game folder this start uses gets the index the launcher verified last, found as the start finds
+            // it (`handle_game_session`), not by the window's list.
+            let home = match (&pack, launched.as_deref()) {
+                (Some(work), _) => horizon_launcher::instances::pack_for_launch(work).ok(),
+                (None, Some(id)) => horizon_launcher::instances::for_launch_id(id).ok(),
+                (None, None) => None,
+            }
+            .map(|i| i.home);
+            if let Some(home) = home {
+                horizon_launcher::browser::horizon::sync_copy(&home);
+            }
             if let Some(auto) = auto {
                 steps.say(
                     "registry",

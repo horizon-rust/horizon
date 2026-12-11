@@ -274,7 +274,8 @@ impl Hashes {
         path.file_name()?.to_str().map(str::to_owned)
     }
 
-    /// The SHA-512 remembered for `path`, if it still has the `stamp` it was hashed with.
+    /// The SHA-512 remembered for `path`, if it still has the `stamp` it was hashed with: a
+    /// same-size, same-mtime rewrite of the bytes is taken for the jar that was hashed ([`Stamp`]).
     fn known(&self, path: &Path, stamp: Option<Stamp>) -> Option<&str> {
         let (kept, hash) = self.jars.get(&Self::name(path)?)?;
         (Some(*kept) == stamp).then_some(hash.as_str())
@@ -295,7 +296,10 @@ impl Hashes {
         let Ok(text) = serde_json::to_vec(self) else {
             return;
         };
-        let part = cache.join(format!("{HASHES}.{}.part", std::process::id()));
+        // A counter beside the pid: two saves in one process can't meet on one `.part` file.
+        static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let part = cache.join(format!("{HASHES}.{}.{n}.part", std::process::id()));
         if fs::write(&part, text)
             .and_then(|()| fs::rename(&part, cache.join(HASHES)))
             .is_err()

@@ -181,7 +181,7 @@ fn updates_holds_and_keeps_the_replaced_file_until_the_next_start() {
     let p = first.project("ruby").unwrap();
     install_version_guarded(
         &first,
-        true,
+        &Files::LOCAL,
         p,
         &p.versions[0],
         &home,
@@ -192,7 +192,7 @@ fn updates_holds_and_keeps_the_replaced_file_until_the_next_start() {
 
     // 1.1.0 adds a block: updated, the 1.0.0 file kept aside.
     let index = index_of(&[("1.1.0", GAME, &v2), ("1.0.0", GAME, &v1)]);
-    let report = run_with(&index, true, &home, &PLAY, &|_, _| {});
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
     assert_eq!(report.updated, ["Ruby 1.1.0"]);
     assert!(
         report.held.is_empty() && report.failed.is_empty(),
@@ -209,7 +209,7 @@ fn updates_holds_and_keeps_the_replaced_file_until_the_next_start() {
         fs::read(&v1).unwrap()
     );
     // A second run in the same launcher keeps it; the next start drops it, the update done.
-    run_with(&index, true, &home, &PLAY, &|_, _| {});
+    run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
     assert!(home.join(&kept[0].copy).is_file());
     save_kept(
         &home,
@@ -229,7 +229,7 @@ fn updates_holds_and_keeps_the_replaced_file_until_the_next_start() {
         ("1.1.0", GAME, &v2),
         ("1.0.0", GAME, &v1),
     ]);
-    let report = run_with(&index, true, &home, &PLAY, &|_, _| {});
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
     assert!(report.updated.is_empty(), "{report:?}");
     assert_eq!(report.held.len(), 1);
     assert!(
@@ -281,7 +281,7 @@ fn wasm_update_waits_for_the_player() {
     let p = first.project("ruby").unwrap();
     install_version_guarded(
         &first,
-        true,
+        &Files::LOCAL,
         p,
         &p.versions[0],
         &home,
@@ -290,7 +290,7 @@ fn wasm_update_waits_for_the_player() {
     )
     .unwrap();
     let index = index_of(&[("1.1.0", GAME, &new), ("1.0.0", GAME, &old)]);
-    let report = run_with(&index, true, &home, &PLAY, &|_, _| {});
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
     assert!(report.updated.is_empty(), "{report:?}");
     assert_eq!(report.held.len(), 1, "{report:?}");
     assert_eq!(
@@ -309,7 +309,7 @@ fn backup_paths_stay_in_the_backup_folder() {
     let p = index.project("ruby").unwrap();
     install_version_guarded(
         &index,
-        true,
+        &Files::LOCAL,
         p,
         &p.versions[0],
         &home,
@@ -348,7 +348,7 @@ fn failed_restore_keeps_its_record_for_retry() {
     let p = index.project("ruby").unwrap();
     install_version_guarded(
         &index,
-        true,
+        &Files::LOCAL,
         p,
         &p.versions[0],
         &home,
@@ -368,7 +368,7 @@ fn failed_restore_keeps_its_record_for_retry() {
     assert!(home.join(&kept.copy).is_file());
     let v2 = ruby(&dir, "1.1.0", &["lamp", "brick"], &[]);
     let newer = index_of(&[("1.1.0", GAME, &v2), ("1.0.0", GAME, &v1)]);
-    let report = run_with(&newer, true, &home, &PLAY, &|_, _| {});
+    let report = run_with(&newer, &Files::LOCAL, &home, &PLAY, &|_, _| {});
     assert!(report.updated.is_empty());
     assert_eq!(kept_list(&home).len(), 1);
     assert!(home.join(&kept.copy).is_file());
@@ -391,7 +391,7 @@ fn an_update_cut_short_is_rolled_back_at_the_next_start() {
     let p = index.project("ruby").unwrap();
     install_version_guarded(
         &index,
-        true,
+        &Files::LOCAL,
         p,
         &p.versions[0],
         &home,
@@ -443,13 +443,13 @@ fn an_automatic_update_keeps_a_disabled_mod_off() {
     let v3 = ruby(&dir, "1.2.0", &["lamp", "ore", "brick"], &[]);
     let first = index_of(&[("1.0.0", GAME, &v1)]);
     let p = first.project("ruby").unwrap();
-    install_version(&first, true, p, &p.versions[0], &home, &|_, _| {}).unwrap();
+    install_version(&first, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
     assert!(java::is_enabled(&home, "ruby"), "a new install is on");
 
     // The player turns it off; the automatic update replaces its file and leaves it off.
     java::set_enabled(&home, "ruby", false).unwrap();
     let index = index_of(&[("1.1.0", GAME, &v2), ("1.0.0", GAME, &v1)]);
-    let report = run_with(&index, true, &home, &PLAY, &|_, _| {});
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
     assert_eq!(report.updated, ["Ruby 1.1.0"], "{report:?}");
     assert!(!java::is_enabled(&home, "ruby"), "the update kept it off");
     assert_eq!(
@@ -460,7 +460,7 @@ fn an_automatic_update_keeps_a_disabled_mod_off() {
     // Turned back on, the next automatic update leaves it on.
     java::set_enabled(&home, "ruby", true).unwrap();
     let index = index_of(&[("1.2.0", GAME, &v3), ("1.1.0", GAME, &v2)]);
-    let report = run_with(&index, true, &home, &PLAY, &|_, _| {});
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
     assert_eq!(report.updated, ["Ruby 1.2.0"], "{report:?}");
     assert!(java::is_enabled(&home, "ruby"));
 
@@ -469,7 +469,7 @@ fn an_automatic_update_keeps_a_disabled_mod_off() {
     let v4 = ruby(&dir, "1.3.0", &["lamp"], &[]);
     let index = index_of(&[("1.3.0", GAME, &v4), ("1.2.0", GAME, &v3)]);
     let p = index.project("ruby").unwrap();
-    install_version(&index, true, p, &p.versions[0], &home, &|_, _| {}).unwrap();
+    install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
     assert!(java::is_enabled(&home, "ruby"), "an explicit install is on");
     assert_eq!(
         installed_ruby(&home),
@@ -493,7 +493,7 @@ fn auto_update_and_manual_mutation_do_not_race_or_lose_entries() {
     let p_ruby = index.project("ruby").unwrap();
     install_version_guarded(
         &index,
-        true,
+        &Files::LOCAL,
         p_ruby,
         &p_ruby.versions[1], // 1.0.0
         &home,
@@ -513,12 +513,18 @@ fn auto_update_and_manual_mutation_do_not_race_or_lose_entries() {
     let index_auto = index.clone();
     let auto_thread = std::thread::spawn(move || {
         let resume = std::sync::Mutex::new(auto_resume_rx);
-        run_with(&index_auto, true, &home_auto, &PLAY, &|_line, _fraction| {
-            let _ = auto_started_tx.send(());
-            if let Ok(rx) = resume.lock() {
-                let _ = rx.recv_timeout(Duration::from_secs(5));
-            }
-        })
+        run_with(
+            &index_auto,
+            &Files::LOCAL,
+            &home_auto,
+            &PLAY,
+            &|_line, _fraction| {
+                let _ = auto_started_tx.send(());
+                if let Ok(rx) = resume.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            },
+        )
     });
 
     auto_started_rx
@@ -531,7 +537,7 @@ fn auto_update_and_manual_mutation_do_not_race_or_lose_entries() {
         let p_coords = index_manual.project("coords_hud").unwrap();
         install_version_guarded(
             &index_manual,
-            true,
+            &Files::LOCAL,
             p_coords,
             &p_coords.versions[0],
             &home_manual,
@@ -582,7 +588,7 @@ fn auto_update_does_not_revive_concurrently_removed_mod() {
     let p_ruby = index.project("ruby").unwrap();
     install_version_guarded(
         &index,
-        true,
+        &Files::LOCAL,
         p_ruby,
         &p_ruby.versions[1],
         &home,
@@ -593,7 +599,7 @@ fn auto_update_does_not_revive_concurrently_removed_mod() {
     let p_coords = index.project("coords_hud").unwrap();
     install_version_guarded(
         &index,
-        true,
+        &Files::LOCAL,
         p_coords,
         &p_coords.versions[0],
         &home,
@@ -611,12 +617,18 @@ fn auto_update_does_not_revive_concurrently_removed_mod() {
     let index_auto = index.clone();
     let auto_thread = std::thread::spawn(move || {
         let resume = std::sync::Mutex::new(auto_resume_rx);
-        run_with(&index_auto, true, &home_auto, &PLAY, &|_line, _fraction| {
-            let _ = auto_started_tx.send(());
-            if let Ok(rx) = resume.lock() {
-                let _ = rx.recv_timeout(Duration::from_secs(5));
-            }
-        })
+        run_with(
+            &index_auto,
+            &Files::LOCAL,
+            &home_auto,
+            &PLAY,
+            &|_line, _fraction| {
+                let _ = auto_started_tx.send(());
+                if let Ok(rx) = resume.lock() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            },
+        )
     });
 
     auto_started_rx
@@ -652,7 +664,7 @@ fn with_ruby(dir: &Path, v1: &Path) -> PathBuf {
     let p = first.project("ruby").unwrap();
     install_version_guarded(
         &first,
-        true,
+        &Files::LOCAL,
         p,
         &p.versions[0],
         &home,
@@ -668,7 +680,7 @@ fn with_ruby(dir: &Path, v1: &Path) -> PathBuf {
 #[test]
 fn play_fetches_no_index_without_registry_projects_or_after_a_recent_run() {
     let dir = scratch("auto-at-play");
-    let never = || -> Result<Arc<Index>, String> { panic!("the index was fetched") };
+    let never = || -> Result<Loaded, String> { panic!("the index was fetched") };
     let empty = dir.join("empty");
     fs::create_dir_all(&empty).unwrap();
     let ran = at_play_with(&empty, &PLAY, true, &never, &|_, _| {});
@@ -694,7 +706,7 @@ fn a_stopped_run_ends_between_two_mods() {
     let home = with_ruby(&dir, &v1);
     let index = index_of(&[("1.1.0", GAME, &v2), ("1.0.0", GAME, &v1)]);
     let stop = AtomicBool::new(false);
-    let report = run_until(&index, true, &home, &PLAY, &stop, &|_, _| {
+    let report = run_until(&index, &Files::LOCAL, &home, &PLAY, &stop, &|_, _| {
         stop.store(true, Ordering::Relaxed)
     });
     assert_eq!(report.updated, ["Ruby 1.1.0"], "the mod it was on finishes");
@@ -707,12 +719,12 @@ fn a_stopped_run_ends_between_two_mods() {
         ("1.1.0", GAME, &v2),
         ("1.0.0", GAME, &v1),
     ]);
-    let report = run_until(&index, true, &home, &PLAY, &stop, &|_, _| {});
+    let report = run_until(&index, &Files::LOCAL, &home, &PLAY, &stop, &|_, _| {});
     assert_eq!(report, Report::default(), "no other starts");
     assert_eq!(installed_ruby(&home).0, "1.1.0");
 
     let batch = Batch::start();
-    let never = || -> Result<Arc<Index>, String> { panic!("the index was fetched") };
+    let never = || -> Result<Loaded, String> { panic!("the index was fetched") };
     let ran = at_play_with(&home, &PLAY, true, &never, &|_, _| {});
     assert_eq!((ran.0, ran.1), (None, true), "again after the game");
     assert!(batch.stop().load(Ordering::Relaxed));

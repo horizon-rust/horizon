@@ -19,7 +19,7 @@
 //! worlds): the notice says which. The file an update replaces is kept in
 //! `mod-browser/replaced/` until the next start: an update cut short (a crash between moving the
 //! file and saving the list) is rolled back from it then.
-use super::{install_version_guarded, Index};
+use super::{install_version_guarded, Files, Index, Loaded};
 use crate::browser::{installed, Kind, SourceId};
 use crate::i18n::trf;
 use horizon_platform::mod_package::index;
@@ -275,6 +275,18 @@ fn keep(home: &Path, entry: &installed::Entry) -> Result<Kept, String> {
 static ONE: Mutex<()> = Mutex::new(());
 /// The game folder a run is updating now.
 static RUNNING: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Clears [`RUNNING`] when a run ends, also on a panic through it.
+struct Running(PathBuf);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut current = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if current.as_deref() == Some(self.0.as_path()) {
+            *current = None;
+        }
+    }
+}
 /// The batch of runs in progress ([`Batch`]): Play stops it ([`at_play`]).
 static BATCH: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 /// When a run last went through each game folder.
@@ -317,11 +329,12 @@ pub fn at_play(
     enabled: bool,
     progress: &dyn Fn(&str, f32),
 ) -> (Option<Report>, bool) {
-    at_play_with(home, ctx, enabled, &super::index, progress)
+    at_play_with(home, ctx, enabled, &super::loaded, progress)
 }
 
-/// The index for a run: [`super::index`], or a test's.
-type IndexSource<'a> = &'a dyn Fn() -> Result<Arc<Index>, String>;
+/// The index for a run: [`super::loaded`], or a test's. The files it allows ride along: the
+/// verified registry list's bases, for the real registry.
+type IndexSource<'a> = &'a dyn Fn() -> Result<Loaded, String>;
 
 fn at_play_with(
     home: &Path,
@@ -335,8 +348,12 @@ fn at_play_with(
         stop.store(true, Ordering::Relaxed);
         let here = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(home);
         if here {
+            // The mod it is on in this folder finishes; the batch's other folders are not ours.
             drop(ONE.lock().unwrap_or_else(|e| e.into_inner()));
         }
+        // The batch may not have reached this folder yet: an interrupted update a crash left
+        // here is recovered now, as at the start, before the game reads the folder.
+        recover(home);
         return (None, true);
     }
     if went_through_lately(home) {
@@ -376,7 +393,7 @@ pub fn run(
     stop: &AtomicBool,
     progress: &dyn Fn(&str, f32),
 ) -> Option<Report> {
-    run_from(home, ctx, enabled, stop, &super::index, progress)
+    run_from(home, ctx, enabled, stop, &super::loaded, progress)
 }
 
 fn run_from(
@@ -388,12 +405,20 @@ fn run_from(
     progress: &dyn Fn(&str, f32),
 ) -> Option<Report> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    if stop.load(Ordering::Relaxed) {
-        return None;
-    }
-    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(home.to_path_buf());
+    // Checking `stop` and publishing `RUNNING` under one lock: [`at_play_with`] sets `stop`
+    // before reading `RUNNING` under the same lock, so a run it stopped is either seen there
+    // (and waited out) or sees the stop here and never starts.
+    let running = {
+        let mut current = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let home = home.to_path_buf();
+        *current = Some(home.clone());
+        Running(home)
+    };
     let report = run_locked(home, ctx, enabled, stop, index, progress);
-    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    drop(running);
     report
 }
 
@@ -411,11 +436,12 @@ fn run_locked(
     }
     let entries = installed::Installed::load(home).entries;
     if !entries.iter().any(|e| updatable(e, ctx)) {
+        // Nothing the registry could update here: the index isn't fetched for it.
         went_through(home);
         return None;
     }
-    let index = index().ok()?;
-    let report = run_until(&index, super::local(), home, ctx, stop, progress);
+    let l = index().ok()?;
+    let report = run_until(&l.index, &l.files, home, ctx, stop, progress);
     if !stop.load(Ordering::Relaxed) {
         went_through(home);
     }
@@ -425,18 +451,18 @@ fn run_locked(
 #[cfg(test)]
 pub(super) fn run_with(
     index: &Index,
-    local: bool,
+    files: &Files,
     home: &Path,
     ctx: &Context,
     progress: &dyn Fn(&str, f32),
 ) -> Report {
-    run_until(index, local, home, ctx, &AtomicBool::new(false), progress)
+    run_until(index, files, home, ctx, &AtomicBool::new(false), progress)
 }
 
 /// [`run_with`], ending between two mods once `stop` is set.
 fn run_until(
     index: &Index,
-    local: bool,
+    files: &Files,
     home: &Path,
     ctx: &Context,
     stop: &AtomicBool,
@@ -470,7 +496,7 @@ fn run_until(
             continue;
         };
         let p = index.project(&entry.project).expect("decide found it");
-        match update(index, local, p, v, &entry, home, progress) {
+        match update(index, files, p, v, &entry, home, progress) {
             Ok(None) => {
                 report.updated.push(format!("{} {}", p.name, v.version));
             }
@@ -487,7 +513,7 @@ fn run_until(
 /// Updates `entry` to `v`; Some(why) when it waits for the player instead.
 fn update(
     index: &Index,
-    local: bool,
+    files: &Files,
     p: &index::Project,
     v: &index::Version,
     entry: &installed::Entry,
@@ -546,7 +572,7 @@ fn update(
         Some(_) => Some(keep(home, entry)?),
         None => None,
     };
-    match install_version_guarded(index, local, p, v, home, &guard, progress) {
+    match install_version_guarded(index, files, p, v, home, &guard, progress) {
         Ok(_) => Ok(None),
         Err(e) => {
             if let Some(kept) = &kept {

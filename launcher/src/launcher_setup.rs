@@ -72,6 +72,11 @@ impl Launcher {
         }
         let installed = backend::installed();
         settings.keep_installed_selection(&installed);
+        // The one-time migration from the global native permission: mods turned on now are
+        // grandfathered per-mod, so only a new or changed native mod asks again.
+        if horizon_launcher::native_status::migrate_native_consents(&mut settings) {
+            let _ = settings.save();
+        }
         // Pin the window's chrome (macOS title bar) to the choice before the theme reads
         // `window.appearance()`, so both draw the same look.
         titlebar::apply_appearance(window, settings.appearance);
@@ -122,6 +127,7 @@ impl Launcher {
             stable_failed: None,
             bar: (0., 0.),
             releases: Load::Loading,
+            stale_list: None,
             installed,
             installing: None,
             removing: Vec::new(),
@@ -378,6 +384,7 @@ impl Launcher {
         telemetry::send_in_background();
         telemetry::watch_playing(this.tx.clone());
         telemetry::watch_official(this.tx.clone());
+        Self::read_controllers(window, cx);
         this
     }
 
