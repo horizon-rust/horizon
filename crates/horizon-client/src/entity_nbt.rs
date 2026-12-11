@@ -2248,8 +2248,12 @@ fn mob_from_nbt_at(
     {
         m.extra.egg_time = t as i32;
     }
-    if let Some(v) = text(tag.get("sound_variant")) {
-        m.extra.sound_variant = crate::mobs::finalize::world_sound_index(m.species(), &v);
+    // As the variant above: a name the world's registry lacks leaves the
+    // sound variant as it was, instead of clearing it.
+    if let Some(v) = text(tag.get("sound_variant"))
+        && let Some(i) = crate::mobs::finalize::world_sound_index(m.species(), &v)
+    {
+        m.extra.sound_variant = Some(i);
     }
     match m.species() {
         crate::mobs::Species::Fox => {
@@ -4623,7 +4627,10 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
         _ => (None, None),
     };
     if let Some(name) = variant.and_then(|id| text(components.other(id))) {
-        m.extra.variant = crate::mobs::finalize::variant_index(species, &name);
+        // As the network path (`remote_mob_data`): an entry this process has
+        // not added yet (a server's pack variant on a spawn egg's component)
+        // takes its index instead of falling back to the default.
+        m.extra.variant = crate::mobs::finalize::add_variant(species, &name);
     }
     // Cat and Wolf.applyImplicitComponent also read the collar colour.
     if matches!(
@@ -4637,7 +4644,7 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
         m.extra.color = id as u8;
     }
     if let Some(name) = sound.and_then(|id| text(components.other(id)))
-        && let Some(i) = crate::mobs::finalize::sound_index(species, &name)
+        && let Some(i) = crate::mobs::finalize::add_sound_index(species, &name)
     {
         m.extra.sound_variant = Some(i);
     }

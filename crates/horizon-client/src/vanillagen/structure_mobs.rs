@@ -178,10 +178,14 @@ impl FinalizeLevel for Level<'_> {
     }
     fn biome_tag(&self, tag: &str, _: [i32; 3]) -> bool {
         // The world's packs' tags when it gave them (`set_spawn_registries`).
+        // Tag keys are namespace-qualified, as in the live game's
+        // `FinalizeGame::biome_tag`: an unqualified `#tag` in a pack's
+        // spawn_conditions resolves the same way here.
+        let tag = crate::mobs::pack_variants::qualified(tag);
         self.registries
             .biome_tags()
             .unwrap_or(&self.data.biome_tags)
-            .get(tag)
+            .get(&tag)
             .is_some_and(|b| b.contains(self.biome))
     }
     fn structures_with_piece_at(&self, _: [i32; 3]) -> Vec<String> {

@@ -2662,6 +2662,14 @@ pub fn add_variant(s: Species, name: &str) -> u8 {
     }
     variant_index(s, name)
 }
+/// [`sound_index`] of an entry a registry names, as [`add_variant`]: one the
+/// game does not know yet takes an index first.
+pub fn add_sound_index(s: Species, name: &str) -> Option<u8> {
+    if let Some(registry) = sound_registry(s) {
+        add_variant_entry(registry, name);
+    }
+    sound_index(s, name)
+}
 /// The index the game keeps for a variant registry entry: 0 (the default) for
 /// a name the registry doesn't have.
 pub fn variant_index(s: Species, name: &str) -> u8 {
