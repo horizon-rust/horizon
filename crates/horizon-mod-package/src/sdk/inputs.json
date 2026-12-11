@@ -2,7 +2,6 @@
   "routes": {
     "package": {
       "program": [
-        "horizon-client",
         "horizon-ctl",
         "horizon-prepare",
         "horizon-server",
@@ -37,7 +36,6 @@
     }
   },
   "how": {
-    "horizon-client": "cargo build PROFILE -p horizon-game",
     "horizon-ctl": "cargo build PROFILE -p horizon-client-lib --bin horizon-ctl",
     "horizon-prepare": "cargo build PROFILE -p horizon-prepare",
     "horizon-server": "cargo build PROFILE -p horizon-server",

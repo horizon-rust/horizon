@@ -26,7 +26,6 @@ programs end in `.exe`:
 <!-- required inputs: crates/horizon-mod-package/src/sdk/inputs.json, checked by a test -->
 | File | Where | Needed by | How to make it |
 |---|---|---|---|
-| `horizon-client` | beside the game program | `package` | cargo build PROFILE -p horizon-game |
 | `horizon-ctl` | beside the game program | `package` | cargo build PROFILE -p horizon-client-lib --bin horizon-ctl |
 | `horizon-prepare` | beside the game program | `package`, `package-server` | cargo build PROFILE -p horizon-prepare |
 | `horizon-server` | beside the game program | `package`, `package-server` | cargo build PROFILE -p horizon-server |
