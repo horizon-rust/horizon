@@ -417,6 +417,11 @@ impl Game<'_> {
                 (!hit.miss).then_some([hit.hit.location.x, hit.hit.location.y, hit.hit.location.z])
             },
         );
+        let mut detached = None;
+        self.native_camera_detached(&mut detached);
+        if let Some(detached) = detached {
+            view.detached = detached;
+        }
         self.view = view;
         Some((
             glam::DVec3::from_array(view.position),
