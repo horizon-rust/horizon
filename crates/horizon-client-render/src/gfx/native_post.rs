@@ -2296,7 +2296,7 @@ mod tests {
         ] {
             (frame.pack.dimension, frame.end_sky, frame.nether_lighting) =
                 (dimension, end_sky, nether_lighting);
-            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
+            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
             assert_eq!(inputs.dimension, dimension);
         }
     }
