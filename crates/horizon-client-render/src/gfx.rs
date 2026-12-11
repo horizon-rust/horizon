@@ -1999,6 +1999,8 @@ pub struct Renderer {
     entity_skin: Option<entity_skin::EntitySkin>,
     /// The entity buffer's per-quad `[[entity_materials]]` ids, for an entity stage that reads them.
     entity_quads: native_entity::EntityQuads,
+    /// The held items' ids in the next frame's hand (`take_hand_materials`).
+    hand_materials: Vec<(u32, u32)>,
     group: wgpu::BindGroup,
     fluid_group: wgpu::BindGroup,
     fluid_sampler: wgpu::Sampler,
@@ -5408,6 +5410,7 @@ impl Renderer {
             entity_batch: EntityBatch::default(),
             entity_skin,
             entity_quads: Default::default(),
+            hand_materials: Vec::new(),
             group,
             fluid_group,
             fluid_sampler,
@@ -8057,6 +8060,7 @@ impl Renderer {
             sprite_views: self.sprite_views.clone(),
             format: self.output.frame.format,
             linear: self.output.frame.linear_light,
+            overlay: self.output.frame.overlay_format,
             msaa: self.msaa.built(),
             entities: self.entity_bindings.clone(),
             retained_entities: self.static_entity_pipeline.get_bind_group_layout(1),
@@ -8239,6 +8243,7 @@ impl Renderer {
             sprite_views: &self.sprite_views,
             format: self.output.frame.format,
             linear: self.output.frame.linear_light,
+            overlay: self.output.frame.overlay_format,
             msaa: self.msaa.built(),
             sprite_tags: &sprite_tags,
             sprite_materials: &sprite_materials,
@@ -10988,6 +10993,23 @@ impl Renderer {
             frame.see_through,
             oit_on,
         );
+        // A Horizon pack's entity stage lights the first-person hand where Horizon draws it, over
+        // the finished frame (`draw_overlay`), with the stage's colour-only pipeline built in the
+        // overlays' format. Only where that frame holds vanilla's gamma (no linear blend) and is
+        // the real one alone (no HDR output, no frame generation): else the hand stays Horizon's.
+        let stage_hand = frame.hand.len() >= 4
+            && !pack_draws_hand
+            && fg_frames.is_none()
+            && self.hdr.is_none()
+            && !self.output.frame.linear_light
+            && (self.external.as_deref())
+                .filter(|_| !frame.title)
+                .and_then(|n| n.entity_layers())
+                .and_then(|l| l.hand(self.output.frame.overlay_format))
+                .is_some();
+        if stage_hand {
+            self.entity_batch.stage_hand(&self.hand_materials);
+        }
         let pack_polygon_text = self
             .core_text
             .as_ref()
@@ -13637,7 +13659,16 @@ impl Renderer {
             // or water behind them.
             if translucent_particle_quads > 0 && !oit_on {
                 pass.stage(self.own_timing.as_mut(), "translucent particles");
-                pass.set_pipeline(&self.entity_pipeline);
+                // The entity stage draws them too, blended as Horizon's own pipeline for them,
+                // writing the colour alone.
+                let translucent_stage = entity_stage.map(external::EntityLayers::colour_only);
+                external::set_entity_pipeline(
+                    &mut pass,
+                    translucent_stage,
+                    &self.entity_pipeline,
+                    false,
+                    self.entity_quads.group(),
+                );
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
@@ -13647,6 +13678,9 @@ impl Renderer {
                     0..1,
                 );
                 pass.set_bind_group(0, &self.group, &[]);
+                if translucent_stage.is_some() {
+                    pack_frame(&mut pass);
+                }
             }
             // Native world text is an ordinary depth-tested overlay, after
             // particles (also after the OIT composite) and before the hand.
@@ -14028,6 +14062,7 @@ impl Renderer {
             };
             let overlay = Overlay {
                 hand_quads: hand_quads * u32::from(!pack_draws_hand),
+                stage_hand: false,
                 first_hand_vertex: made_hand_vertex,
                 crosshair,
                 first_crosshair: debug_depth + debug_top,
@@ -14092,6 +14127,7 @@ impl Renderer {
         }
         let overlay = Overlay {
             hand_quads: hand_quads * u32::from(!pack_draws_hand && !hand_in_world),
+            stage_hand: stage_hand && !hand_in_world,
             first_hand_vertex: match fg_made && frame_gen::generated_only() && self.hdr.is_some() {
                 true => made_hand_vertex,
                 false => ((world_quads + additive_quads) * 4) as i32,
@@ -14568,7 +14604,12 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(self.overlay_hand.as_ref().unwrap_or(&self.entity_pipeline));
+            let own = self.overlay_hand.as_ref().unwrap_or(&self.entity_pipeline);
+            let stage = (self.external.as_deref())
+                .filter(|_| overlay.stage_hand)
+                .and_then(|n| n.entity_layers());
+            let stage = stage.and_then(|l| l.hand(self.output.frame.overlay_format));
+            external::set_entity_pipeline(&mut pass, stage, own, false, self.entity_quads.group());
             pass.set_bind_group(0, &self.hand_group, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
@@ -15027,6 +15068,8 @@ struct DrawnWorld {
 struct Overlay {
     /// Zero when a shader pack draws the hand.
     hand_quads: u32,
+    /// The hand is lit by a Horizon pack's entity stage (`EntityBatch::stage_hand`).
+    stage_hand: bool,
     first_hand_vertex: i32,
     crosshair: u32,
     first_crosshair: u32,
