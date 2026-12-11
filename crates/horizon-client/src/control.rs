@@ -290,13 +290,13 @@ fn restrict_socket(listener: &UnixListener, path: &Path) -> io::Result<()> {
     )
     .map_err(|error| {
         io::Error::new(
-            io::ErrorKind::from_raw_os_error(error.raw_os_error()),
+            io::Error::from_raw_os_error(error.raw_os_error()).kind(),
             format!("fchmod 0600 on control socket {}: {error}", path.display()),
         )
     })?;
     let stat = rustix::fs::fstat(listener.as_fd()).map_err(|error| {
         io::Error::new(
-            io::ErrorKind::from_raw_os_error(error.raw_os_error()),
+            io::Error::from_raw_os_error(error.raw_os_error()).kind(),
             format!("fstat on control socket {}: {error}", path.display()),
         )
     })?;
