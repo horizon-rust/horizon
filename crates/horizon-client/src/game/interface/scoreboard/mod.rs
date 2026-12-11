@@ -20,7 +20,7 @@ use horizon_client::{
 };
 use horizon_core::nbt::Tag;
 use horizon_protocol::packets::play::Clientbound;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[cfg(test)]
 mod tab_latency_tests;
@@ -506,30 +506,34 @@ impl Game<'_> {
         };
         host.hub.teams.clone_from(&self.score.board.teams);
         let view = horizon_client::lan::scoreboard::View::of(&self.score.board);
-        host.hub.guests.update_all(|g| {
-            if !g.placed {
-                return;
-            }
-            let packets = if !g.scoreboard_synced {
-                g.scoreboard_synced = true;
-                view.initial_packets()
-            } else if g.scoreboard != view {
-                g.scoreboard.changes(&view)
-            } else {
-                return;
-            };
-            if g.sent_sidebar_claims_slot
-                && packets.iter().any(
-                    |packet| matches!(packet, Clientbound::SetDisplayObjective(d) if d.slot == 1),
-                )
-            {
-                g.sent_sidebar_claims_slot = false;
-            }
-            if !packets.is_empty() {
-                g.send_all(&packets);
-            }
-            g.scoreboard = view.clone();
-        });
+        host.hub.guests.update_where(
+            // The rows the closure below would leave as they are are not edited.
+            |g| g.placed && (!g.scoreboard_synced || g.scoreboard != view),
+            |g| {
+                if !g.placed {
+                    return;
+                }
+                let packets = if !g.scoreboard_synced {
+                    g.scoreboard_synced = true;
+                    view.initial_packets()
+                } else if g.scoreboard != view {
+                    g.scoreboard.changes(&view)
+                } else {
+                    return;
+                };
+                if g.sent_sidebar_claims_slot
+                    && packets.iter().any(
+                        |packet| matches!(packet, Clientbound::SetDisplayObjective(d) if d.slot == 1),
+                    )
+                {
+                    g.sent_sidebar_claims_slot = false;
+                }
+                if !packets.is_empty() {
+                    g.send_all(&packets);
+                }
+                g.scoreboard = view.clone();
+            },
+        );
     }
     /// `ServerPlayer.doTick` score updates and the statistic criteria.
     pub(super) fn tick_scoreboard(&mut self) {
@@ -756,7 +760,8 @@ impl Game<'_> {
             };
         }
         // One pass over the mobs, not one per mob.
-        let tame_owners: HashMap<u32, [i32; 4]> = self
+        // Keyed by ids and names: the fast hasher (these sets were the server's SipHash hot spot).
+        let tame_owners: horizon_client::fast_hash::FxHashMap<u32, [i32; 4]> = self
             .mobs
             .iter()
             .filter_map(|m| Some((m.id, tame_owner(m)?)))
@@ -766,11 +771,11 @@ impl Game<'_> {
         // are such texts are read once, and an entity none of them names, with no tame owner,
         // has no team: the answer `team_with_owner` gives, without formatting its name.
         let members: Vec<&str> = self.score.board.team_members().collect();
-        let uuids: std::collections::HashSet<[i32; 4]> = members
+        let uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> = members
             .iter()
             .filter_map(|m| uuid_from_text(m).filter(|u| uuid_text(*u) == *m))
             .collect();
-        let names: std::collections::HashSet<&str> = members.into_iter().collect();
+        let names: horizon_client::fast_hash::FxHashSet<&str> = members.into_iter().collect();
         horizon_client::mobs::Teams {
             player: self.player_team(),
             mobs: self
@@ -1003,6 +1008,13 @@ impl Game<'_> {
             self.store_skin(location, rgba);
         }
         self.client_hooks_frame();
+    }
+    /// What `draw_tab_list` does for the world's skins, on a frame that
+    /// doesn't draw the tab list layer.
+    pub(super) fn skins_frame_without_tab_list(&mut self) {
+        self.flush_skin_slots();
+        self.update_remote_skins();
+        self.publish_tab_object_skins();
     }
     /// `Hud.extractTabList`: the player list while the player-list key is
     /// held. A local world shows it with a joined LAN guest or a `list`

@@ -47,6 +47,13 @@ pub struct GuestList {
     entities: FxHashMap<i32, (usize, u32)>,
     identities: FxHashMap<(u128, u32), usize>,
     uuids: FxHashMap<u128, usize>,
+    /// The rows by [`name_key`] (a hash of the name in ASCII lower case), ascending: the rows a name can match in
+    /// any ASCII case (`PlayerList.getPlayerByName`) without a visit of every row. A lookup checks each row's name,
+    /// so two names with one key cost a comparison, never a wrong answer.
+    names: FxHashMap<u64, Vec<usize>>,
+    /// The key each row is filed under in `names` (as long as `rows`): an edit that renames a row is noticed by
+    /// its name's key no longer being this one.
+    name_keys: Vec<u64>,
     residency: Option<(
         crate::join_seq::residency::Journal,
         fn(&str) -> mod_api::DimensionKey,
@@ -67,6 +74,8 @@ impl Default for GuestList {
             entities: FxHashMap::default(),
             identities: FxHashMap::default(),
             uuids: FxHashMap::default(),
+            names: FxHashMap::default(),
+            name_keys: Vec::new(),
             residency: None,
             layout: AtomicU64::new(LAYOUTS.fetch_add(1, Ordering::Relaxed)),
             has_written: AtomicBool::new(false),
@@ -244,13 +253,27 @@ impl GuestList {
     /// again, including when the callback unwinds. Ordinary state writes do
     /// not scan the collection or rebuild its indexes.
     pub fn update<T>(&mut self, index: usize, update: impl FnOnce(&mut Guest) -> T) -> T {
+        self.update_named(index, true, update)
+    }
+
+    /// [`Self::update`] for an edit that does not write the row's `name` (the closure must not touch it, in place
+    /// or by assignment): the edit's end does not look the name up in the name index again (`follow_rename` hashes
+    /// the name and reads its buffer and its filed key). Everything else is `update`: the same guards, the same
+    /// publication. A debug build checks that the name's key is still the one filed.
+    pub fn update_nameless<T>(&mut self, index: usize, update: impl FnOnce(&mut Guest) -> T) -> T {
+        self.update_named(index, false, update)
+    }
+
+    fn update_named<T>(
+        &mut self,
+        index: usize,
+        rename: bool,
+        update: impl FnOnce(&mut Guest) -> T,
+    ) -> T {
         self.mark_written(index);
         let before = index_fields(&self.rows[index]);
         let registration = self.rows[index].attachments.registration();
-        let dimension = self
-            .residency
-            .as_ref()
-            .map(|(_, key)| key(&self.rows[index].dimension));
+        let dimension = self.residency.as_ref().map(|_| self.rows[index].dimension);
         let released = self.rows[index].released;
         let edit = Edit {
             list: self,
@@ -259,6 +282,7 @@ impl GuestList {
             registration,
             dimension,
             released,
+            rename,
         };
         update(&mut edit.list.rows[index])
     }
@@ -277,6 +301,36 @@ impl GuestList {
     pub fn update_all(&mut self, mut update: impl FnMut(&mut Guest)) {
         for index in 0..self.rows.len() {
             self.update(index, &mut update);
+        }
+    }
+
+    /// [`Self::update_all`] for the rows `needs` picks, read without an edit: a pass whose closure
+    /// leaves most rows as they are (a scan every tick over thousands of players) edits and notes as
+    /// written only the rows it changes. `needs` is asked in join order, each row after the edits
+    /// of the rows before it, and must say yes for every row `update` would change.
+    pub fn update_where(
+        &mut self,
+        mut needs: impl FnMut(&Guest) -> bool,
+        mut update: impl FnMut(&mut Guest),
+    ) {
+        for index in 0..self.rows.len() {
+            if needs(&self.rows[index]) {
+                self.update(index, &mut update);
+            }
+        }
+    }
+
+    /// [`Self::update_where`] for an edit that follows from what `find` read in the row: `find`
+    /// works out the change (None: leave the row), `update` applies it, so the work is done once.
+    pub fn update_with<C>(
+        &mut self,
+        mut find: impl FnMut(&Guest) -> Option<C>,
+        mut update: impl FnMut(&mut Guest, C),
+    ) {
+        for index in 0..self.rows.len() {
+            if let Some(change) = find(&self.rows[index]) {
+                self.update(index, |g| update(g, change));
+            }
         }
     }
 
@@ -453,6 +507,35 @@ impl GuestList {
     pub fn uuid_index(&self, uuid: u128) -> Option<usize> {
         self.uuids.get(&uuid).copied()
     }
+    /// The rows whose name is `name` in any ASCII case (`str::eq_ignore_ascii_case`), ascending: what a walk of
+    /// every row comparing names finds, from the name index.
+    pub fn name_indexes(&self, name: &str) -> impl Iterator<Item = usize> {
+        self.names
+            .get(&name_key(name))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(move |&row| self.rows[row].name.eq_ignore_ascii_case(name))
+    }
+    /// Row `index` was edited: when its name's key changed, it moves to its new key in `names`.
+    fn follow_rename(&mut self, index: usize) {
+        let key = name_key(&self.rows[index].name);
+        if key == self.name_keys[index] {
+            return;
+        }
+        let old = std::mem::replace(&mut self.name_keys[index], key);
+        if let Some(rows) = self.names.get_mut(&old) {
+            rows.retain(|&row| row != index);
+            if rows.is_empty() {
+                self.names.remove(&old);
+            }
+        }
+        let rows = self.names.entry(key).or_default();
+        if let Err(at) = rows.binary_search(&index) {
+            rows.insert(at, index);
+        }
+    }
     /// Material player bodies in join order, without visiting connectionless actors.
     pub fn simulation_iter(&self) -> impl Iterator<Item = &Guest> {
         self.simulation_indexed_iter().map(|(_, guest)| guest)
@@ -474,6 +557,9 @@ impl GuestList {
             .entry((guest.uuid, guest.entity_id as u32))
             .or_insert(index);
         self.uuids.entry(guest.uuid).or_insert(index);
+        let key = name_key(&guest.name);
+        self.names.entry(key).or_default().push(index);
+        self.name_keys.push(key);
         if guest.participates_in_player_simulation() {
             self.simulation.push(index);
         }
@@ -535,6 +621,8 @@ impl GuestList {
         self.entities.clear();
         self.identities.clear();
         self.uuids.clear();
+        self.names.clear();
+        self.name_keys.clear();
         self.reset_written();
     }
     pub fn reverse(&mut self) {
@@ -548,6 +636,8 @@ impl GuestList {
         self.entities.clear();
         self.identities.clear();
         self.uuids.clear();
+        self.names.clear();
+        self.name_keys.clear();
         for (index, guest) in self.rows.iter().enumerate() {
             if guest.participates_in_player_simulation() {
                 self.simulation.push(index);
@@ -558,6 +648,9 @@ impl GuestList {
                 .entry((guest.uuid, guest.entity_id as u32))
                 .or_insert(index);
             self.uuids.entry(guest.uuid).or_insert(index);
+            let key = name_key(&guest.name);
+            self.names.entry(key).or_default().push(index);
+            self.name_keys.push(key);
         }
     }
 }
@@ -592,8 +685,31 @@ struct Edit<'a> {
     index: usize,
     before: (u32, u128, i32, bool),
     registration: Option<horizon_mod_runtime::attachments::AttachmentRegistration>,
-    dimension: Option<mod_api::DimensionKey>,
+    /// The row's dimension as the edit found it (None: the list has no residency to rebind).
+    dimension: Option<horizon_core::LevelName>,
     released: bool,
+    /// Whether the edit may have changed the name (false: `update_nameless`, which says it did not).
+    rename: bool,
+}
+/// The key a name is filed under in [`GuestList::names`]: a hash of its bytes in ASCII lower case, so every
+/// spelling `str::eq_ignore_ascii_case` takes for it has the same key. It runs at every row edit, so the lower-cased
+/// name goes to the hasher whole (eight bytes a step) from a stack buffer; a name too long for it (not a
+/// player's) is hashed byte by byte.
+fn name_key(name: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut hash = crate::fast_hash::FxHasher::default();
+    let mut lower = [0u8; 32];
+    if let Some(buf) = lower.get_mut(..name.len()) {
+        buf.copy_from_slice(name.as_bytes());
+        buf.make_ascii_lowercase();
+        hash.write(buf);
+    } else {
+        for byte in name.bytes() {
+            hash.write_u8(byte.to_ascii_lowercase());
+        }
+    }
+    hash.write_usize(name.len());
+    hash.finish()
 }
 fn index_fields(guest: &Guest) -> (u32, u128, i32, bool) {
     (
@@ -629,19 +745,30 @@ impl Drop for Edit<'_> {
             }
             self.list.rows[self.index].residency.renew();
         }
-        let dimension = self
-            .list
-            .residency
-            .as_ref()
-            .map(|(_, key)| key(&self.list.rows[self.index].dimension));
+        // The key of a name is worked out from the name alone: the same name has the same key.
+        let dimension_changed = match (self.dimension, &self.list.residency) {
+            (Some(before), Some((_, key))) => {
+                let now = self.list.rows[self.index].dimension;
+                before != now && key(&before) != key(&now)
+            }
+            _ => false,
+        };
         if identity_changed
-            || dimension != self.dimension
+            || dimension_changed
             || self.list.rows[self.index].released != self.released
         {
             self.list.bind_guest(self.index);
         }
         if after != self.before {
             self.list.reindex();
+        } else if self.rename {
+            self.list.follow_rename(self.index);
+        } else {
+            debug_assert_eq!(
+                name_key(&self.list.rows[self.index].name),
+                self.list.name_keys[self.index],
+                "update_nameless changed the name"
+            );
         }
     }
 }
@@ -1218,6 +1345,319 @@ mod tests {
         list.clear();
         check_entities(&list);
         assert_eq!(list.entity_row(10, |_| true), None);
+    }
+
+    /// The rows the name index gives for `name`, and what a walk of every row comparing names finds.
+    fn named(list: &GuestList, name: &str) -> (Vec<usize>, Vec<usize>) {
+        let walked = list
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.name.eq_ignore_ascii_case(name))
+            .map(|(index, _)| index)
+            .collect();
+        (list.name_indexes(name).collect(), walked)
+    }
+
+    /// Every row's name, in any case, and some names nobody has, answered as the walk answers.
+    fn check_names(list: &GuestList) {
+        let mut probes: Vec<String> = list.iter().map(|g| g.name.clone()).collect();
+        probes.extend(list.iter().map(|g| g.name.to_ascii_uppercase()));
+        probes.extend(["nobody".to_owned(), String::new(), "GUEST1".to_owned()]);
+        for probe in &probes {
+            let (indexed, walked) = named(list, probe);
+            assert_eq!(indexed, walked, "{probe}");
+        }
+        assert_eq!(list.name_keys.len(), list.len());
+    }
+
+    /// The name index answers as a walk of every row does, in row order, through every way the rows change:
+    /// joins, the last row leaving and coming back, a row leaving from the middle, retain, insert, replace, swap,
+    /// reverse, renames (in case only, to a new name, to another row's name), an edit of an indexed key, and clear.
+    #[test]
+    fn the_name_index_finds_the_rows_a_walk_finds() {
+        let mut list = GuestList::default();
+        for conn in 0..12_u32 {
+            list.push(guest(conn));
+            check_names(&list);
+        }
+        // Two rows with one name.
+        list.push(guest(3));
+        check_names(&list);
+        let last = list.len() - 1;
+        let back = list.take_for_save(last);
+        check_names(&list);
+        list.push(back);
+        check_names(&list);
+        let _ = list.remove(4);
+        check_names(&list);
+        list.retain(|g| g.conn != 7);
+        check_names(&list);
+        list.insert(1, guest(40));
+        check_names(&list);
+        let _ = list.replace(2, guest(41));
+        check_names(&list);
+        list.swap(0, 3);
+        check_names(&list);
+        list.reverse();
+        check_names(&list);
+        list.update(0, |g| g.name = g.name.to_ascii_uppercase());
+        check_names(&list);
+        list.update(1, |g| g.name = "Renamed".into());
+        check_names(&list);
+        let other = list[2].name.to_ascii_lowercase();
+        list.update(3, |g| g.name = other.clone());
+        check_names(&list);
+        let found: Vec<usize> = list.name_indexes(&other.to_ascii_uppercase()).collect();
+        assert!(found.contains(&2) && found.contains(&3), "{found:?}");
+        list.update(1, |g| g.name.make_ascii_lowercase());
+        check_names(&list);
+        list.update(1, |g| g.name.push('x'));
+        check_names(&list);
+        list.update_all(|g| {
+            if g.conn % 2 == 0 {
+                g.name = format!("All{}", g.conn);
+            }
+        });
+        check_names(&list);
+        list.update(0, |g| {
+            g.conn = 900;
+            g.name = "Moved".into();
+        });
+        check_names(&list);
+        list.clear();
+        check_names(&list);
+        assert!(list.names.is_empty());
+        list.push(guest(1));
+        check_names(&list);
+    }
+
+    /// 10 000 joins, each followed by a lookup of the newcomer by name in another case (every join runs commands
+    /// by name): the newcomer is the only row of its name.
+    #[test]
+    fn ten_thousand_joins_find_each_newcomer_by_name() {
+        let mut list = GuestList::default();
+        for conn in 0..10_000_u32 {
+            list.push(guest(conn));
+            let upper = list[conn as usize].name.to_ascii_uppercase();
+            assert!(list.name_indexes(&upper).eq([conn as usize]));
+        }
+    }
+
+    #[test]
+    fn a_name_has_one_key_in_every_ascii_case() {
+        let long = "L".repeat(40);
+        let names: Vec<&str> = vec![
+            "Notch",
+            "x",
+            "",
+            "Steve_1",
+            "a_name_of_exactly_sixteen",
+            &long,
+        ];
+        for name in &names {
+            assert_eq!(
+                name_key(name),
+                name_key(&name.to_ascii_uppercase()),
+                "{name}"
+            );
+            assert_eq!(
+                name_key(name),
+                name_key(&name.to_ascii_lowercase()),
+                "{name}"
+            );
+        }
+        let keys: std::collections::HashSet<u64> = names.iter().map(|n| name_key(n)).collect();
+        assert_eq!(
+            keys.len(),
+            names.len(),
+            "distinct names have distinct keys here"
+        );
+        // A trailing NUL is another name, not padding.
+        assert_ne!(name_key("ab"), name_key("ab\0"));
+    }
+
+    /// An edit that leaves the name alone (`update_nameless`) writes what `update` writes, with the name index and
+    /// every other index as they were.
+    #[test]
+    fn a_nameless_edit_writes_as_update_does_and_leaves_the_name_index_alone() {
+        let mut nameless = GuestList::default();
+        let mut plain = GuestList::default();
+        for conn in 1..=6_u32 {
+            nameless.push(guest(conn));
+            plain.push(guest(conn));
+        }
+        let write = |g: &mut Guest| {
+            g.sneaking = !g.sneaking;
+            g.input = 33;
+            g.last_action_tick = g.last_action_tick.wrapping_add(7);
+        };
+        for _ in 0..5 {
+            for index in [0, 3, 5] {
+                nameless.update_nameless(index, write);
+                plain.update(index, write);
+            }
+            check_names(&nameless);
+            check_names(&plain);
+            for index in 0..nameless.len() {
+                assert_eq!(nameless[index].sneaking, plain[index].sneaking);
+                assert_eq!(nameless[index].input, plain[index].input);
+                assert_eq!(
+                    nameless[index].last_action_tick,
+                    plain[index].last_action_tick
+                );
+            }
+        }
+        // The indexes still find every row, by connection and name.
+        for (index, guest) in nameless.iter().enumerate() {
+            assert_eq!(nameless.connection_index(guest.conn), Some(index));
+            assert!(
+                nameless
+                    .name_indexes(&guest.name.to_ascii_uppercase())
+                    .any(|row| row == index)
+            );
+        }
+        // A nameless edit is a write all the same.
+        nameless.drain_written(|_, _| {});
+        nameless.update_nameless(1, |g| g.sneaking = !g.sneaking);
+        let mut written = Vec::new();
+        nameless.drain_written(|row, _| written.push(row));
+        assert_eq!(written, [1]);
+    }
+
+    /// An edit that renames a row through `update_nameless` is a mistake the debug build catches.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "update_nameless changed the name")]
+    fn a_nameless_edit_that_renames_is_caught() {
+        let mut list = GuestList::default();
+        list.push(guest(1));
+        list.update_nameless(0, |g| g.name = "Renamed".into());
+    }
+
+    thread_local! {
+        static KEY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    /// The dimension key the residency tests bind: the nether and the end by name, a name longer
+    /// than 64 bytes as the end too, the rest the overworld. Counts its calls.
+    fn counted_key(id: &str) -> mod_api::DimensionKey {
+        KEY_CALLS.with(|calls| calls.set(calls.get() + 1));
+        match id {
+            "minecraft:the_nether" => mod_api::DimensionKey::NETHER,
+            "minecraft:the_end" => mod_api::DimensionKey::END,
+            _ if id.len() > 64 => mod_api::DimensionKey::END,
+            _ => mod_api::DimensionKey::OVERWORLD,
+        }
+    }
+
+    /// An edit that leaves a guest's dimension name as it was does not resolve the name to a key
+    /// (a hundred thousand edits a tick at 6000 players), and one that changes it rebinds the
+    /// guest's residency to the new key: a short name, a long one, and back.
+    #[test]
+    fn an_edit_resolves_the_dimension_only_when_the_name_changed() {
+        let journal = crate::join_seq::residency::Journal::default();
+        let mut list = GuestList::default();
+        list.extend((0..6_u32).map(guest));
+        list.bind_residency(&journal, counted_key);
+        let owner =
+            |list: &GuestList, i: usize| list[i].residency.location().unwrap().owner.dimension;
+        assert!((0..6).all(|i| owner(&list, i) == mod_api::DimensionKey::OVERWORLD));
+
+        KEY_CALLS.with(|calls| calls.set(0));
+        list.update_all(|g| g.position[0] += 1.0);
+        // The same name written again (a fresh handle of it, not a self-assignment).
+        list.update(3, |g| {
+            g.dimension = horizon_core::LevelName::new(g.dimension.as_str())
+        });
+        list.update_where(
+            |g| g.conn < 4,
+            |g| g.dimension = "minecraft:overworld".into(),
+        );
+        assert_eq!(KEY_CALLS.with(std::cell::Cell::get), 0);
+
+        list.update(2, |g| g.dimension = "minecraft:the_nether".into());
+        assert_eq!(owner(&list, 2), mod_api::DimensionKey::NETHER);
+        assert!(
+            (0..6)
+                .filter(|&i| i != 2)
+                .all(|i| owner(&list, i) == mod_api::DimensionKey::OVERWORLD)
+        );
+
+        // The same name again, in a new string: no new key.
+        KEY_CALLS.with(|calls| calls.set(0));
+        list.update(2, |g| {
+            g.dimension = String::from("minecraft:the_nether").into()
+        });
+        assert_eq!(KEY_CALLS.with(std::cell::Cell::get), 0);
+        assert_eq!(owner(&list, 2), mod_api::DimensionKey::NETHER);
+
+        // A long name: a change to and from it is still seen.
+        let long = format!("pack:{}", "d".repeat(80));
+        list.update(4, |g| g.dimension = long.as_str().into());
+        assert_eq!(owner(&list, 4), mod_api::DimensionKey::END);
+        list.update(4, |g| g.position[2] += 1.0);
+        assert_eq!(owner(&list, 4), mod_api::DimensionKey::END);
+        list.update(4, |g| g.dimension = "minecraft:overworld".into());
+        assert_eq!(owner(&list, 4), mod_api::DimensionKey::OVERWORLD);
+
+        // Back from the nether, and into the end by a new value.
+        list.update(2, |g| g.dimension = "".into());
+        assert_eq!(owner(&list, 2), mod_api::DimensionKey::OVERWORLD);
+        list.update(2, |g| g.dimension = "minecraft:the_end".into());
+        assert_eq!(owner(&list, 2), mod_api::DimensionKey::END);
+        check(&list);
+    }
+
+    /// `update_where` and `update_with` edit exactly the rows they pick, in join order, and note
+    /// no write for the rows they leave alone (a pass that changes nothing marks nothing written).
+    #[test]
+    fn update_where_edits_only_the_rows_it_picks() {
+        let mut list = GuestList::default();
+        for conn in 0..20_u32 {
+            list.push(guest(conn));
+        }
+        list.drain_written(|_, _| {});
+        let mut order = Vec::new();
+        list.update_where(
+            |g| g.conn % 4 == 1,
+            |g| {
+                order.push(g.conn);
+                g.position[0] += 1.0;
+            },
+        );
+        assert_eq!(order, [1, 5, 9, 13, 17]);
+        assert!(
+            list.iter()
+                .all(|g| (g.position[0] == 1.0) == (g.conn % 4 == 1))
+        );
+        let mut written = Vec::new();
+        list.drain_written(|place, g| written.push((place, g.conn)));
+        assert_eq!(written, [(1, 1), (5, 5), (9, 9), (13, 13), (17, 17)]);
+        check(&list);
+
+        // Nothing picked: nothing written, nothing edited.
+        list.update_where(|_| false, |_| unreachable!());
+        let mut any = false;
+        list.drain_written(|_, _| any = true);
+        assert!(!any);
+
+        // `update_with` hands each picked row what the finder worked out.
+        let mut asked = 0;
+        list.update_with(
+            |g| {
+                asked += 1;
+                (g.conn < 3).then_some(f64::from(g.conn) * 10.0)
+            },
+            |g, y| g.position[1] = y,
+        );
+        assert_eq!(asked, 20);
+        assert_eq!(list[1].position[1], 10.0);
+        assert_eq!(list[2].position[1], 20.0);
+        assert_eq!(list[3].position[1], 64.0);
+
+        // An edit that changes an indexed key still reindexes, as `update` does.
+        list.update_where(|g| g.conn == 7, |g| g.conn = 700);
+        assert_eq!(list.connection_index(700), Some(7));
+        assert_eq!(list.connection_index(7), None);
     }
 
     #[test]

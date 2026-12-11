@@ -126,6 +126,35 @@ pub(super) struct DyingDrops<'a> {
     pub(super) source: Option<HurtSource<'a>>,
     /// Whether a player hurt it within 100 ticks.
     pub(super) recently_hit: bool,
+    pub(super) mint: Option<MobMint>,
+}
+
+pub(super) struct MobMint {
+    actor: horizon_core::provenance::Actor,
+    transfers: std::cell::RefCell<Vec<ItemStack>>,
+}
+
+impl MobMint {
+    fn report(&self, game: &Game<'_>, stack: &mut ItemStack, pos: [f64; 3]) {
+        let mut remaining = stack.count;
+        for old in self.transfers.borrow_mut().iter_mut() {
+            if remaining == 0 {
+                break;
+            }
+            if old.same_item_same_components(stack) {
+                let moved = remaining.min(old.count);
+                old.count -= moved;
+                remaining -= moved;
+            }
+        }
+        let pos = pos.map(|coordinate| coordinate.floor() as i32);
+        let source = horizon_core::provenance::MintSource::MobDrop;
+        if remaining == stack.count {
+            game.provenance_minted([stack], source, self.actor, pos);
+        } else if remaining != 0 {
+            game.provenance_minted_count_by(stack, remaining, source, self.actor, pos);
+        }
+    }
 }
 
 /// A sound a native mod queued, sent when the host is free.
@@ -530,7 +559,13 @@ impl Game<'_> {
         let Some(id) = self.zoomed_biome_id([x, y, z]) else {
             return BiomeFacts::default();
         };
-        biome_facts::biome_facts_of(&self.world, world_biomes!(self), self.res.mob_data(), id)
+        biome_facts::biome_facts_of(
+            &self.world,
+            world_biomes!(self),
+            self.res.mob_data(),
+            self.dimension_type(),
+            id,
+        )
     }
     /// Create a mob of `kind` at a position, finalized like a natural spawn.
     pub(super) fn spawn_mob(
@@ -1191,7 +1226,7 @@ impl Game<'_> {
     }
     /// `ServerLevel.getCurrentDifficultyAt` in the level in place.
     pub(super) fn local_difficulty(&self, at: [f64; 3]) -> spawning::LocalDifficulty {
-        local_difficulty_in(&self.world, at)
+        local_difficulty_in(&self.world, self.dimension_type(), at)
     }
     /// Generation's animals for the chunks generated since, once lit: chunk
     /// generation places them whether the level ticks or not.
@@ -1857,7 +1892,10 @@ impl Game<'_> {
         mut velocity: impl FnMut(&mut Self) -> Option<[f64; 3]>,
     ) {
         let Some(source) = &dying.source else {
-            for (stack, position, age) in stacks {
+            for (mut stack, position, age) in stacks {
+                if let Some(mint) = &dying.mint {
+                    mint.report(self, &mut stack, position);
+                }
                 let mut random = super::spill::prepare_item_random(None);
                 random.state.age = age;
                 let motion = velocity(self).unwrap_or(random.velocity);
@@ -1918,9 +1956,12 @@ impl Game<'_> {
         if cancel {
             return;
         }
-        for drop in drops {
+        for mut drop in drops {
             if drop.stack.count > 0 && &*drop.stack.item != "minecraft:air" {
-                self.add_item_drop(drop);
+                if let Some(mint) = &dying.mint {
+                    mint.report(self, &mut drop.stack, drop.position);
+                }
+                self.spawn_prepared_drop(drop);
             }
         }
     }
@@ -2253,6 +2294,14 @@ impl Game<'_> {
                     continue;
                 }
                 return Ok(());
+            };
+            // The block changes the event makes are its mob's (`block_changed_by`).
+            let _cause = if horizon_world::level::change_cause::active() {
+                super::block_change_cause::mob_event_mob(&e)
+                    .and_then(|id| self.mob_change_cause(id))
+                    .map(horizon_world::level::change_cause::enter)
+            } else {
+                None
             };
             let actor = frame.actor;
             let broke = &mut frame.broke;
@@ -3007,7 +3056,58 @@ impl Game<'_> {
                     // player target is the one the alerting mob saw when it sent this, not
                     // the receiver's nearest, nor whom an earlier alert in the batch rebound
                     // the alerting mob to.
-                    self.set_event_ai_target(mob, Some(target), player);
+                    let previous = self
+                        .mobs
+                        .iter()
+                        .find(|m| m.id == mob)
+                        .and_then(|m| m.ai.target);
+                    let accepted = self.set_event_ai_target(mob, Some(target), player);
+                    // `PiglinAi.setAngerTarget` (broadcast recipients): a
+                    // hoglin anger target also starts the recipient's hunt
+                    // wait. `setAngerTargetIfCloserThanCurrent` does not
+                    // re-set a target the piglin already holds, and
+                    // `broadcastAngerTarget` skips a hoglin that cannot be
+                    // hunted, so the wait starts only when the accepted
+                    // target actually changes to a huntable hoglin.
+                    let wait = {
+                        let changed_to_hoglin = {
+                            let m = self.mobs.iter().find(|m| m.id == mob);
+                            m.is_some_and(|m| {
+                                m.ai.target.is_some()
+                                    && m.ai.target != previous
+                                    && matches!(m.ai.target, Some(Who::Mob(id)) if self
+                                        .mobs
+                                        .iter()
+                                        .any(|t| t.id == id
+                                            && t.species() == Species::Hoglin
+                                            && !t.is_baby()
+                                            && !t.extra.cannot_be_hunted))
+                            })
+                        };
+                        let recipient_ok =
+                            self.mobs.iter().find(|m| m.id == mob).is_some_and(|m| {
+                                m.species() == Species::Piglin
+                                    && !m.is_baby()
+                                    && horizon_client::mobs::piglin::can_hunt(m)
+                            });
+                        if accepted && recipient_ok && changed_to_hoglin {
+                            Some(
+                                horizon_core::random::RandomSource::next_int_between_inclusive(
+                                    &mut self.world.random,
+                                    600,
+                                    2400,
+                                )
+                                .unwrap_or(600),
+                            )
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(wait) = wait
+                        && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
+                    {
+                        m.extra.ints[0] = wait;
+                    }
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
                 MobEvent::PiglinUniversalAnger {
@@ -3136,6 +3236,7 @@ impl Game<'_> {
                     // land apart.
                     self.spawn_item_own(
                         ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
                             item,
                             count,
                             damage: 0,
@@ -4580,23 +4681,31 @@ impl Game<'_> {
         let mut vehicle_winds = self.vehicle_winds();
         let targets = self.projectile_targets();
         // A stand without gravity has `noPhysics`: hurting projectiles skip it.
-        let free_stands = self.armor_stands.iter().any(|a| a.no_gravity);
+        let free_stands = self
+            .armor_stands
+            .iter()
+            .any(|a| a.no_physics.unwrap_or(a.marker || a.no_gravity));
         let breezes: Vec<u32> = self
             .mobs
             .iter()
             .filter(|m| m.alive() && m.species() == Species::Breeze)
             .map(|m| m.id)
             .collect();
-        // Mobs' projectiles also hit the guests (game/network/lan_mobs.rs).
-        let guests = self.lan_projectile_targets();
-        let has_guests = !guests.is_empty();
-        let targets_guests = if has_guests {
-            let mut targets_guests = targets.clone();
-            targets_guests.extend(guests);
-            targets_guests
+        // Mobs' projectiles also hit the guests (game/network/lan_mobs.rs). Their boxes are gathered at the
+        // first projectile that asks for them: a pass of stuck arrows and wind charges asks for none.
+        let has_guests = self.lan_has_projectile_targets();
+        let lazy = has_guests && self.lan_projectile_guests_lazy();
+        let mut guests_due = lazy;
+        let (mut targets_guests, mut cells_guests) = if has_guests && !lazy {
+            self.lan_projectile_guest_cells(&targets)
         } else {
-            Vec::new()
+            Default::default()
         };
+        // Each projectile is handed the boxes within its reach and the ones it names (its owner, a
+        // shulker bullet's target), in list order: the same hits as the whole list, which with
+        // thousands of players was players x projectiles boxes and a copy of them per projectile.
+        let mut cells = horizon_client::projectile_reach::TargetCells::new(&targets);
+        let mut near: Vec<(Who, Aabb)> = Vec::new();
         let border = Some(self.border.bounds());
         // Every guest, not only the ones a projectile can hit: a dead or
         // spectating guest's pearl or arrow still resolves to them.
@@ -4635,26 +4744,20 @@ impl Game<'_> {
             // arrow or a trident can strike it (`Projectile.isPickable`,
             // `Projectile.onHit`).
             winds.clear();
+            // A stuck arrow reads no box this tick (`arrows::reads_targets`).
             if matches!(projectiles[i].kind, ProjectileKind::EnderPearl)
                 || projectiles[i].arrow.is_some()
+                    && horizon_client::arrows::reads_targets(&projectiles[i])
             {
                 pickable_projectile_hitboxes_into(&projectiles, &keep_flags, i, &mut winds);
             }
             let mut redirect = None;
             {
-                let w = self.mob_world_base(&[]);
+                // A projectile's tick reads blocks, fluids and boxes, never the teams: their pass over
+                // every entity ran once per projectile (`mob_teams`).
+                let w = self.mob_world_base_without_teams(&[]);
                 let rain = self.arrow_rain();
                 let scene = self.arrow_scene(&rain);
-                let pw = ProjWorld {
-                    w: &w,
-                    targets: &targets,
-                    border,
-                };
-                let pw_guests = ProjWorld {
-                    w: &w,
-                    targets: &targets_guests,
-                    border,
-                };
                 projectiles.update(i, |p| {
                     if vanish
                         && matches!(p.kind, ProjectileKind::EnderPearl)
@@ -4681,51 +4784,49 @@ impl Game<'_> {
                         p.owner = shooter;
                     }
                     let use_guests = (mob_shot || pvp) && has_guests;
-                    let (keep, hit) = match (p.arrow.is_some(), use_guests, winds.is_empty()) {
-                        (true, false, true) => horizon_client::arrows::tick(p, &scene, pw.targets),
-                        (true, true, true) => {
-                            horizon_client::arrows::tick(p, &scene, pw_guests.targets)
+                    if p.arrow.is_some() && !horizon_client::arrows::reads_targets(p) {
+                        // A stuck arrow's tick asks no box: none is gathered for it (thousands of
+                        // arrows lie in the ground after a battle).
+                        near.clear();
+                    } else {
+                        let reach = horizon_client::projectile_reach::TargetCells::reach(
+                            p.position,
+                            p.velocity,
+                            p.acceleration_power().unwrap_or(0.0),
+                        );
+                        let shulker_target = match p.kind {
+                            ProjectileKind::ShulkerBullet { target, .. } => target,
+                            _ => None,
+                        };
+                        let mut named = [Who::Player; 2];
+                        let mut n = 0;
+                        for who in p.collision_owner().into_iter().chain(shulker_target) {
+                            named[n] = who;
+                            n += 1;
                         }
-                        (true, with_guests, false) => {
-                            let mut targets = if with_guests {
-                                pw_guests.targets.to_vec()
-                            } else {
-                                pw.targets.to_vec()
-                            };
-                            targets.extend_from_slice(&winds);
-                            horizon_client::arrows::tick(p, &scene, &targets)
-                        }
-                        (false, with_guests, no_winds) if free_stands => {
-                            let mut targets = if with_guests {
-                                pw_guests.targets.to_vec()
-                            } else {
-                                pw.targets.to_vec()
-                            };
-                            if !no_winds {
-                                targets.extend_from_slice(&winds);
+                        if use_guests {
+                            if std::mem::take(&mut guests_due) {
+                                (targets_guests, cells_guests) =
+                                    self.lan_projectile_guest_cells(&targets);
                             }
-                            self.drop_no_physics_stands(&p.kind, &mut targets);
-                            p.tick(&ProjWorld {
-                                w: if with_guests { pw_guests.w } else { pw.w },
-                                targets: &targets,
-                                border,
-                            })
+                            cells_guests.select(&targets_guests, reach, &named[..n], &mut near);
+                        } else {
+                            cells.select(&targets, reach, &named[..n], &mut near);
                         }
-                        (false, false, true) => p.tick(&pw),
-                        (false, true, true) => p.tick(&pw_guests),
-                        (false, pvp_shot, false) => {
-                            let mut targets = if pvp_shot {
-                                pw_guests.targets.to_vec()
-                            } else {
-                                pw.targets.to_vec()
-                            };
-                            targets.extend_from_slice(&winds);
-                            p.tick(&ProjWorld {
-                                w: if pvp_shot { pw_guests.w } else { pw.w },
-                                targets: &targets,
-                                border,
-                            })
+                        // The pickable projectiles come after the entities.
+                        near.extend_from_slice(&winds);
+                    }
+                    let (keep, hit) = if p.arrow.is_some() {
+                        horizon_client::arrows::tick(p, &scene, &near)
+                    } else {
+                        if free_stands {
+                            self.drop_no_physics_stands(&p.kind, &mut near);
                         }
+                        p.tick(&ProjWorld {
+                            w: &w,
+                            targets: &near,
+                            border,
+                        })
                     };
                     // A contact of a projectile without horizontal motion makes nothing (`powder_snow_particle`:
                     // `particle_velocity` refuses it before any draw), so its sweep is skipped: every arrow stuck in
@@ -6688,9 +6789,9 @@ impl Game<'_> {
             && let Some((bucket, sound)) = bucketable(self.mobs[index].species())
         {
             let mut filled = ItemStack::new(bucket, 1);
-            filled.extra = Some(Box::new(horizon_client::entity_nbt::bucket_components(
-                &self.mobs[index],
-            )));
+            filled.extra = Some(std::sync::Arc::new(
+                horizon_client::entity_nbt::bucket_components(&self.mobs[index]),
+            ));
             // `pickupEntity.playSound(getPickupSound(), 1, 1)`: the mob's own
             // `Entity.playSound`, at its feet on its own source, and nothing
             // from a silent one.
@@ -7519,6 +7620,7 @@ impl Game<'_> {
         }
         if let Some(g) = give {
             let mut stack = ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: g.into(),
                 count: 1,
                 damage: 0,
@@ -8238,13 +8340,9 @@ impl Game<'_> {
         self.rendered_mobs.set(0);
         let (skinning, hooks) = (self.skinning(), self.mob_render_listened());
         let mob_data = self.res.mob_data();
+        let mob_packs = horizon_client::mobs::render::packs(mob_data);
         // What custom entity model animations read of the frame (only when CEM packs are loaded).
-        if !mob_data
-            .cem
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-        {
+        if mob_packs.has_cem() {
             horizon_client::mobs::cem_anim::set_frame(horizon_client::mobs::cem_anim::Frame {
                 time: self.world.game_time as f64 + alpha,
                 day_time: self.world.day_time as f64 + alpha,
@@ -8290,7 +8388,8 @@ impl Game<'_> {
                 rays: false,
             };
             if beam.is_none() {
-                let (lo, hi) = super::entity_culling::cull_box(mob, alpha);
+                let (lo, hi) =
+                    horizon_client_gameplay::entity_occlusion::cull_box_with_dims(mob, alpha, w, h);
                 let (lo, hi) = (
                     (lo - camera - glam::DVec3::splat(0.5)).as_vec3(),
                     (hi - camera + glam::DVec3::splat(0.5)).as_vec3(),
@@ -8449,13 +8548,14 @@ impl Game<'_> {
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                horizon_client::mobs::render::render_skinned(
+                horizon_client::mobs::render::render_skinned_with_packs(
                     mob,
                     alpha as f32,
                     camera,
                     &lookup,
                     packed,
-                    self.res.mob_data(),
+                    mob_data,
+                    &mob_packs,
                     &worn,
                     hidden,
                     want_parts.then_some(&mut parts),
@@ -9047,6 +9147,7 @@ fn to_loot(stack: &ItemStack) -> horizon_world::loot::LootStack {
 /// A generated loot stack as a Horizon item stack.
 pub(super) fn from_loot(stack: &horizon_world::loot::LootStack) -> ItemStack {
     let mut item = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from(stack.item.as_str()),
         count: stack.count.max(1) as u32,
         damage: stack.damage.max(0) as u32,
@@ -9901,6 +10002,9 @@ mod love_mode_tests;
 
 #[cfg(test)]
 mod projectile_batch_tests;
+
+#[cfg(test)]
+mod projectile_reach_tests;
 
 #[cfg(test)]
 mod breeze_random_tests {
@@ -11007,6 +11111,7 @@ mod h169_glide_travel_tests;
 /// the inhabited time and moon of the chunk at `at` (both 0 when it isn't loaded).
 pub(in crate::game) fn local_difficulty_in(
     world: &horizon_client::world::World,
+    dimension: &horizon_world::dimension_type::DimensionFacts,
     at: [f64; 3],
 ) -> spawning::LocalDifficulty {
     use horizon_world::food::Difficulty;
@@ -11018,10 +11123,9 @@ pub(in crate::game) fn local_difficulty_in(
     };
     let key = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
     let (inhabited, moon) = if world.chunks.contains_key(&key) {
-        let phase = world.day_time.div_euclid(24000).rem_euclid(8) as usize;
         (
             world.inhabited.get(&key).copied().unwrap_or(0),
-            spawning::MOON_BRIGHTNESS[phase],
+            dimension.moon_brightness(world.day_time),
         )
     } else {
         (0, 0.0)
