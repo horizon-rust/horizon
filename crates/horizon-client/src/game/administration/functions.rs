@@ -1859,10 +1859,8 @@ impl Game<'_> {
         // Required packs may join the world's; rebuilding with the built-in
         // pack in the selection keeps it above the same ones it was, and a
         // required pack at the bottom lands under it.
-        let (enabled, below_vanilla) = datapack::selected_split(
-            stack.packs.iter().map(Arc::as_ref),
-            &self.with_vanilla(),
-        );
+        let (enabled, below_vanilla) =
+            datapack::selected_split(stack.packs.iter().map(Arc::as_ref), &self.with_vanilla());
         stack.enabled = enabled;
         stack.below_vanilla = below_vanilla;
         if let Err(error) = stack.validate() {
