@@ -841,6 +841,52 @@ fn canceled_item_results_keep_the_stack_wrappers_side_effects() {
     });
 }
 
+/// `ItemStack.use` applies a `use_cooldown` after a consuming use, buckets
+/// included: a remote client predicts the cooldown of a patched water bucket
+/// it empties, and starts none when the bucket finds nothing to empty into.
+#[test]
+#[ignore = "daily"]
+fn remote_bucket_use_starts_a_patched_use_cooldown() {
+    with_interaction_game(true, |game| {
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        game.world.set(0, 64, 0, stone).unwrap();
+        let cooling_bucket = || {
+            let mut stack = ItemStack::new("minecraft:water_bucket", 1);
+            stack.data_mut().set_other(
+                "minecraft:use_cooldown",
+                Some(Tag::Compound(
+                    [
+                        ("seconds".into(), Tag::Float(1.0_f32.to_bits())),
+                        (
+                            "cooldown_group".into(),
+                            Tag::String("test:bucket_cooldown".into()),
+                        ),
+                    ]
+                    .into(),
+                )),
+            );
+            stack
+        };
+        game.inventory[game.selected] = Some(cooling_bucket());
+        game.forced_hit = Some(hit());
+        assert!(game.remote_use_item(Hand::Main), "the bucket empties");
+        assert!(
+            game.cooldowns.is_on_cooldown("test:bucket_cooldown"),
+            "the successful use starts its patched cooldown locally"
+        );
+        game.cooldowns.remove("test:bucket_cooldown");
+        game.inventory[game.selected] = Some(cooling_bucket());
+        game.forced_hit = None;
+        assert!(!game.remote_use_item(Hand::Main), "nothing to empty into");
+        assert!(!game.cooldowns.is_on_cooldown("test:bucket_cooldown"));
+    });
+}
+
 /// A spectator's click fires `right_click_block` on the client like anyone's, and a cancel
 /// answers in place of the server's menu turn: SUCCESS swings and ends the click, FAIL ends it,
 /// PASS goes on to the other hand.
