@@ -127,7 +127,9 @@ impl LaunchArguments {
     pub fn is_information_request(&self) -> bool {
         self.rest.iter().any(|arg| match arg {
             Argument::Switch(name) => matches!(name.as_str(), "--help" | "-h" | "--launch-api"),
-            Argument::Convert(args) => args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")),
+            Argument::Convert(args) => {
+                convert_switches(args).any(|arg| matches!(arg, "--help" | "-h"))
+            }
             _ => false,
         })
     }
@@ -160,6 +162,11 @@ impl LaunchArguments {
                     let mut convert_args = Vec::new();
                     while let Some(next) = args.next() {
                         match next.as_str() {
+                            flag if convert_option_takes_value(flag) => {
+                                let value =
+                                    args.next().ok_or_else(|| MissingValue(next.clone()))?;
+                                convert_args.extend([next, value]);
+                            }
                             "--game-dir" | "--gameDir" => {
                                 let value = args.next().ok_or(MissingValue(next))?;
                                 context.game_dir = cwd.join(value);
@@ -215,17 +222,25 @@ impl LaunchArguments {
 }
 
 fn convert_has_server_flag(args: &[String]) -> bool {
+    convert_switches(args).any(|arg| arg == "--server")
+}
+
+fn convert_option_takes_value(arg: &str) -> bool {
+    matches!(arg, "--into" | "--resources")
+}
+
+fn convert_switches(args: &[String]) -> impl Iterator<Item = &str> {
     let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--into" | "--resources" => {
+    std::iter::from_fn(move || {
+        while let Some(arg) = iter.next() {
+            if convert_option_takes_value(arg) {
                 let _ = iter.next();
+            } else {
+                return Some(arg.as_str());
             }
-            "--server" => return true,
-            _ => {}
         }
-    }
-    false
+        None
+    })
 }
 
 #[cfg(test)]
@@ -392,6 +407,28 @@ mod tests {
         assert_eq!(
             parse(&["--world", "--headless"], None).jar_side(),
             Side::Client
+        );
+    }
+
+    #[test]
+    fn convert_values_do_not_change_selection_or_request_help() {
+        let parsed = parse(
+            &[
+                "convert",
+                "copy",
+                "--resources",
+                "--help",
+                "--into",
+                "--home",
+            ],
+            None,
+        );
+        assert!(!parsed.is_information_request());
+        assert!(
+            matches!(&parsed.rest[..], [Argument::Convert(args)] if args == &["copy", "--resources", "--help", "--into", "--home"])
+        );
+        assert!(
+            parse(&["convert", "--resources", "--home", "--help"], None).is_information_request()
         );
     }
 

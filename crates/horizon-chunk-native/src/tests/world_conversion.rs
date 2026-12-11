@@ -765,9 +765,9 @@ fn process_abort_at_every_world_and_dimension_boundary_recovers_both_ways() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let line = stdout
             .lines()
-            .find(|l| l.starts_with("STEPS "))
+            .find_map(|line| line.split_once("STEPS ").map(|(_, steps)| steps))
             .expect("STEPS line");
-        let mut parts = line.split_whitespace().skip(1);
+        let mut parts = line.split_whitespace();
         let total_world: usize = parts
             .next()
             .unwrap()
@@ -872,6 +872,74 @@ fn process_abort_at_every_world_and_dimension_boundary_recovers_both_ways() {
             }
         }
     }
+}
+
+#[test]
+fn invalid_later_dimension_does_not_publish_world_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (level, expected) = fixture_world(world);
+    let last = save::dimension_dir(world, DIMS[2].0);
+    let mut invalid = expected[2].2[1].clone();
+    if let Tag::Compound(fields) = &mut invalid.tag {
+        fields.insert("xPos".into(), Tag::Int(PROTO.0 + 1));
+    } else {
+        panic!("expected a compound proto");
+    }
+    write(&last, PROTO_FILE, PROTO, &invalid);
+    fail_world(world, Format::Native, "coordinate");
+    assert_eq!(fs::read(world.join("level.dat")).unwrap(), level);
+    assert!(!world.join(save::CONVERT_JOURNAL).exists());
+    assert!(!world.join(save::NATIVE_LEVEL).exists());
+    assert!(!world.join(STORE_DIR).exists());
+    assert!(!world.join(LEVEL_ANVIL_BACKUP).exists());
+}
+
+#[test]
+fn refuses_carrier_journal_even_if_it_has_no_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fixture_world(world);
+    fs::create_dir_all(world.join("data")).unwrap();
+    let carriers = horizon_client_lib::carrier_store::Store::first_use(world, true).unwrap();
+    assert!(carriers.journal().carriers.is_empty());
+    drop(carriers);
+    fail_world(world, Format::Native, "carrier worlds require Anvil");
+    assert!(!world.join(save::CONVERT_JOURNAL).exists());
+}
+
+#[test]
+fn convert_world_resume_to_native_preserves_newer_anvil_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (original, _) = fixture_world(world);
+    let (context, _) = world_context();
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = convert::convert_world_inner(
+            world,
+            Format::Native,
+            &context,
+            Options::default(),
+            |_| {},
+            || {
+                if world.join(save::NATIVE_LEVEL).exists() {
+                    panic!("simulated crash before replacing level.dat with the guard");
+                }
+            },
+            || {},
+        );
+    }));
+    assert!(interrupted.is_err());
+    let mut root = save::read_dat(&world.join("level.dat")).unwrap();
+    let Some(Tag::Compound(data)) = root.get_mut("Data") else {
+        panic!("missing Data compound");
+    };
+    data.insert("Time".into(), Tag::Long(99_999));
+    save::write_dat_durable(&world.join("level.dat"), root).unwrap();
+    let newer = fs::read(world.join("level.dat")).unwrap();
+    run_world(world, Format::Native);
+    assert_eq!(fs::read(world.join(save::NATIVE_LEVEL)).unwrap(), newer);
+    assert_eq!(fs::read(world.join(LEVEL_ANVIL_BACKUP)).unwrap(), original);
 }
 
 #[test]

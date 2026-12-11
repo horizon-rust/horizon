@@ -1,13 +1,14 @@
 //! Offline, crash-safe, verified conversion of a whole world between Anvil and native storage.
 
 use super::{
-    ANVIL_DIRS, Format, LockMode, Options, Outcome, Phase, Progress, Report, check_lock_file,
-    convert_dimension_with_lock, switch,
+    ANVIL_DIRS, Format, Options, Phase, Progress, Report, StagedDimension, check_lock_file,
+    stage_dimension, switch,
 };
 use crate::{STORE_DIR, factory};
 use horizon_client_lib::{
     Result,
     biome::Biomes,
+    carrier_store::{Opened, Store as CarrierStore},
     chunk::LevelShapes,
     save::{
         self, BackendContext, CONVERT_JOURNAL, ConvertPhase, ConvertProgress, NATIVE_LEVEL,
@@ -16,7 +17,7 @@ use horizon_client_lib::{
     },
 };
 use horizon_core::{nbt::Tag, version::DATA_VERSION};
-use horizon_world::registry::BlockRegistry;
+use horizon_world::{registry::BlockRegistry, world_storage::require_no_prune_transaction};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -245,6 +246,10 @@ pub(crate) fn convert_world_inner(
     context.biomes.ensure_saveable()?;
 
     let discovered = discover_dimensions(&world)?;
+    require_no_prune_transaction(&world)?;
+    for dim in &discovered {
+        require_no_prune_transaction(&dim.path)?;
+    }
     if discovered.is_empty() {
         return Err(format!(
             "{}: world has no dimensions with chunk storage to convert",
@@ -262,6 +267,7 @@ pub(crate) fn convert_world_inner(
         .then(|| save::read_dat(&level_dat_path))
         .flatten();
     let level_dat_is_guard = level_dat_tag.as_ref().is_some_and(save::is_native_guard);
+    let anvil_metadata_is_live = level_dat_tag.is_some() && !level_dat_is_guard;
 
     let (real_level_bytes, plan) = match (into, resuming) {
         (Format::Native, false) => {
@@ -312,18 +318,6 @@ pub(crate) fn convert_world_inner(
             (bytes, plan)
         }
         (Format::Native, true) => {
-            let bytes = if has_native_level {
-                validate_real_metadata(&native_level_path)?
-            } else {
-                if !has_level_dat || level_dat_is_guard {
-                    return Err(format!(
-                        "{}: cannot resume native conversion without readable world metadata",
-                        world.display()
-                    )
-                    .into());
-                }
-                validate_real_metadata(&level_dat_path)?
-            };
             let plan = plan_resumed_dimensions(&discovered, Format::Native)?;
             let any_native = plan.iter().any(|d| d.action != DimensionAction::Convert);
             if any_native {
@@ -336,6 +330,17 @@ pub(crate) fn convert_world_inner(
                 }
                 save::validate_native_guard(&world)?;
             }
+            let bytes = if !any_native && anvil_metadata_is_live {
+                validate_real_metadata(&level_dat_path)?
+            } else if has_native_level {
+                validate_real_metadata(&native_level_path)?
+            } else {
+                return Err(format!(
+                    "{}: cannot resume native conversion without readable world metadata",
+                    world.display()
+                )
+                .into());
+            };
             (bytes, plan)
         }
         (Format::Anvil, true) => {
@@ -369,6 +374,32 @@ pub(crate) fn convert_world_inner(
         }
     };
 
+    if into == Format::Native {
+        match CarrierStore::open(&world) {
+            Ok(Opened::NeverUsed) => (),
+            Ok(Opened::Live(_)) => return Err("carrier worlds require Anvil chunk storage".into()),
+            Err(error) => return Err(format!("cannot convert carrier world: {error}").into()),
+        }
+    }
+    let staged = plan
+        .into_iter()
+        .map(|dim| {
+            let output = if dim.action == DimensionAction::Convert {
+                Some(stage_world_dimension(
+                    &world,
+                    &dim,
+                    into,
+                    context,
+                    options,
+                    &mut progress,
+                )?)
+            } else {
+                None
+            };
+            Ok((dim, output))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
     let journal_path = world.join(CONVERT_JOURNAL);
     if !resuming {
         save::write_durable_io(&journal_path, format!("{}\n", into.as_str()).as_bytes())?;
@@ -383,7 +414,7 @@ pub(crate) fn convert_world_inner(
                 save::write_durable_io(&backup_path, &real_level_bytes)?;
                 world_step();
             }
-            if !entry_exists(&native_level_path)? {
+            if !has_native_level || anvil_metadata_is_live {
                 save::write_durable_io(&native_level_path, &real_level_bytes)?;
                 world_step();
             }
@@ -400,16 +431,9 @@ pub(crate) fn convert_world_inner(
                 save::write_native_guard(&world)?;
                 world_step();
             }
-            for dim in plan {
-                let outcome = run_dimension_action(
-                    &world,
-                    &dim,
-                    Format::Native,
-                    context,
-                    options,
-                    &mut progress,
-                    &mut dim_switch_step,
-                )?;
+            for (dim, output) in staged {
+                let outcome =
+                    run_dimension_action(&dim, Format::Native, output, &mut dim_switch_step)?;
                 report.dimensions.push(DimensionReport {
                     id: dim.id,
                     outcome,
@@ -422,16 +446,9 @@ pub(crate) fn convert_world_inner(
             world_step();
         }
         Format::Anvil => {
-            for dim in plan {
-                let outcome = run_dimension_action(
-                    &world,
-                    &dim,
-                    Format::Anvil,
-                    context,
-                    options,
-                    &mut progress,
-                    &mut dim_switch_step,
-                )?;
+            for (dim, output) in staged {
+                let outcome =
+                    run_dimension_action(&dim, Format::Anvil, output, &mut dim_switch_step)?;
                 report.dimensions.push(DimensionReport {
                     id: dim.id,
                     outcome,
@@ -469,18 +486,14 @@ pub(crate) fn convert_world_inner(
     Ok(report)
 }
 
-fn run_dimension_action(
+fn stage_world_dimension(
     world: &Path,
     dim: &PlannedDimension,
     into: Format,
     context: &WorldContext<'_>,
     options: Options,
     progress: &mut impl FnMut(WorldProgress<'_>),
-    dim_switch_step: &mut impl FnMut(),
-) -> Result<DimensionOutcome> {
-    if dim.action == DimensionAction::AlreadyConverted {
-        return Ok(DimensionOutcome::AlreadyConverted);
-    }
+) -> Result<StagedDimension> {
     let shape = context.shapes.get(&dim.id);
     let dim_context = BackendContext {
         registry: context.registry,
@@ -489,12 +502,13 @@ fn run_dimension_action(
         shape,
     };
     let id = dim.id.as_str();
-    let outcome = convert_dimension_with_lock(
+    stage_dimension(
         &dim.path,
+        world,
+        id,
         into,
         &dim_context,
         options,
-        LockMode::WorldLocked { world },
         |entry| {
             progress(WorldProgress {
                 dimension: id,
@@ -502,12 +516,26 @@ fn run_dimension_action(
             });
         },
         |_| Ok(()),
-        dim_switch_step,
-    )?;
-    Ok(match outcome {
-        Outcome::Converted(report) => DimensionOutcome::Converted(report),
-        Outcome::Recovered => DimensionOutcome::Recovered,
-    })
+    )
+}
+
+fn run_dimension_action(
+    dim: &PlannedDimension,
+    into: Format,
+    output: Option<StagedDimension>,
+    dim_switch_step: &mut impl FnMut(),
+) -> Result<DimensionOutcome> {
+    match (dim.action, output) {
+        (DimensionAction::Convert, Some(output)) => Ok(DimensionOutcome::Converted(
+            output.install(&dim.path, into, dim_switch_step)?,
+        )),
+        (DimensionAction::Recover, None) => {
+            switch::finish(&dim.path, into, &mut || {})?;
+            Ok(DimensionOutcome::Recovered)
+        }
+        (DimensionAction::AlreadyConverted, None) => Ok(DimensionOutcome::AlreadyConverted),
+        _ => unreachable!("conversion plan and staged dimensions disagree"),
+    }
 }
 
 fn require_backup_absent(path: &Path) -> io::Result<()> {
@@ -798,7 +826,12 @@ fn walk_dimensions(
                 }
                 has_anvil_dir = true;
             }
-            Some("chunks.anvil.backup" | "chunks.horizon.backup" | "data") => {}
+            Some(
+                "chunks.anvil.backup"
+                | "chunks.horizon.backup"
+                | ".horizon-prune"
+                | ".horizon-prune-complete",
+            ) => {}
             Some(name) if name.starts_with(".chunk-convert-") => {}
             _ if file_type.is_dir() => subdirs.push(path),
             _ => {}

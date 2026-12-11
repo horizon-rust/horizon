@@ -130,3 +130,10 @@ then removes the journal. Staging without a journal is ignored. Keep vanilla and
 Horizon builds closed until a converter retry or a journal-aware Horizon open finishes;
 those builds do not replay the journal. The old directories stay under `chunks.anvil.backup`
 or `chunks.horizon.backup`. A conversion never overwrites an existing backup.
+
+A whole-world conversion verifies the output for every dimension before publishing its world
+journal or changing `level.dat`. If a Native conversion is interrupted before replacing Anvil's
+`level.dat` with the guard, a retry uses the current readable Anvil metadata while no dimension
+has switched. The original Anvil metadata backup is kept. If an Anvil export has already
+restored a readable `level.dat` and all dimensions are Anvil, a retry leaves that file in place
+and finishes cleanup.

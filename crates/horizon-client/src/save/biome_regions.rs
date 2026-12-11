@@ -392,8 +392,8 @@ fn choose_with(
     vanilla_for_missing: bool,
     adopt_installed: bool,
 ) -> Result<()> {
-    super::require_no_conversion_journal(world)?;
     let _lock = super::SessionLock::acquire(world)?;
+    super::require_no_conversion_journal(world)?;
     let saved = BiomeRegions::read(world)?.unwrap_or_default();
     let mut chosen = if adopt_installed {
         saved.adopted(declarations)

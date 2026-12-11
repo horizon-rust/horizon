@@ -134,40 +134,12 @@ pub(super) fn recover_switch(root: &Path) -> io::Result<()> {
     switch::recover(root).map(drop)
 }
 
-pub(super) enum LockMode<'a> {
-    Acquire,
-    WorldLocked { world: &'a Path },
-}
-
 pub(crate) fn convert_inner(
     dimension: &Path,
     into: Format,
     context: &BackendContext<'_>,
     options: Options,
     progress: impl FnMut(Progress),
-    staged_output: impl FnOnce(&Path) -> Result<()>,
-    switch_step: impl FnMut(),
-) -> Result<Outcome> {
-    convert_dimension_with_lock(
-        dimension,
-        into,
-        context,
-        options,
-        LockMode::Acquire,
-        progress,
-        staged_output,
-        switch_step,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn convert_dimension_with_lock(
-    dimension: &Path,
-    into: Format,
-    context: &BackendContext<'_>,
-    options: Options,
-    lock: LockMode<'_>,
-    mut progress: impl FnMut(Progress),
     staged_output: impl FnOnce(&Path) -> Result<()>,
     mut switch_step: impl FnMut(),
 ) -> Result<Outcome> {
@@ -184,29 +156,9 @@ pub(super) fn convert_dimension_with_lock(
             "minecraft:overworld"
         }
     });
-    let (_lease, _session) = match lock {
-        LockMode::Acquire => {
-            if world != root {
-                save::require_no_conversion_journal(&world)?;
-            }
-            let lease = factory::reserve_conversion(&world, &root)?;
-            let session = lock_session(&root, &world)?;
-            (Some(lease), Some(session))
-        }
-        LockMode::WorldLocked {
-            world: locked_world,
-        } => {
-            if world != locked_world {
-                return Err(format!(
-                    "{} does not belong to locked world {}",
-                    root.display(),
-                    locked_world.display()
-                )
-                .into());
-            }
-            (None, None)
-        }
-    };
+    let _lease = factory::reserve_conversion(&world, &root)?;
+    let _session = lock_session(&root, &world)?;
+    save::require_no_conversion_journal(&world)?;
     horizon_world::world_storage::require_no_prune_transaction(&root)?;
     if let Some(target) = switch::journal_format(&root)? {
         if target != into {
@@ -220,6 +172,70 @@ pub(super) fn convert_dimension_with_lock(
         switch::finish(&root, into, &mut || {})?;
         return Ok(Outcome::Recovered);
     }
+    let staged = stage_dimension(
+        &root,
+        &world,
+        dimension_id,
+        into,
+        context,
+        options,
+        progress,
+        staged_output,
+    )?;
+    Ok(Outcome::Converted(staged.install(
+        &root,
+        into,
+        &mut switch_step,
+    )?))
+}
+
+pub(super) struct StagedDimension {
+    stage: tempfile::TempDir,
+    report: Report,
+    keep_staging: bool,
+}
+
+impl StagedDimension {
+    pub(super) fn install(
+        self,
+        root: &Path,
+        into: Format,
+        step: &mut impl FnMut(),
+    ) -> Result<Report> {
+        preserve_failed_stage(self.stage, self.keep_staging, |path| {
+            switch::publish_journal(root, path, into, step)?;
+            Ok(())
+        })?;
+        switch::finish(root, into, step)?;
+        Ok(self.report)
+    }
+}
+
+fn preserve_failed_stage(
+    stage: tempfile::TempDir,
+    keep: bool,
+    operation: impl FnOnce(&Path) -> Result<()>,
+) -> Result<tempfile::TempDir> {
+    match operation(stage.path()) {
+        Ok(()) => Ok(stage),
+        Err(error) if keep => {
+            Err(format!("{error}; staging retained at {}", stage.keep().display()).into())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stage_dimension(
+    root: &Path,
+    world: &Path,
+    dimension_id: &str,
+    into: Format,
+    context: &BackendContext<'_>,
+    options: Options,
+    mut progress: impl FnMut(Progress),
+    staged_output: impl FnOnce(&Path) -> Result<()>,
+) -> Result<StagedDimension> {
     let native = exists_dir(&root.join(STORE_DIR))?;
     if native {
         for folder in ANVIL_DIRS {
@@ -243,16 +259,15 @@ pub(super) fn convert_dimension_with_lock(
     context.biomes.ensure_saveable()?;
 
     let mut report = Report {
-        bytes_before: storage_bytes(&root, into.other(), true)?,
+        bytes_before: storage_bytes(root, into.other(), true)?,
         ..Report::default()
     };
-    let upgrader = RecordUpgrader::new(&world, dimension_id);
+    let upgrader = RecordUpgrader::new(world, dimension_id);
     let stage = tempfile::Builder::new()
         .prefix(".chunk-convert-staging-")
-        .tempdir_in(&root)?;
-    let build = (|| {
-        let stage = stage.path();
-        let source = Source::open(&root, into.other(), context.shape)?;
+        .tempdir_in(root)?;
+    let stage = preserve_failed_stage(stage, options.keep_staging, |stage| {
+        let source = Source::open(root, into.other(), context.shape)?;
         let inventory = source.inventory()?;
         let total = inventory.values().map(Vec::len).sum();
         let mut done = 0;
@@ -348,19 +363,12 @@ pub(super) fn convert_dimension_with_lock(
             }
         }
         Ok(())
-    })();
-    let publish = build.and_then(|()| {
-        switch::publish_journal(&root, stage.path(), into, &mut switch_step)?;
-        Ok(())
-    });
-    if let Err(error) = publish {
-        if options.keep_staging {
-            return Err(format!("{error}; staging retained at {}", stage.keep().display()).into());
-        }
-        return Err(error);
-    }
-    switch::finish(&root, into, &mut switch_step)?;
-    Ok(Outcome::Converted(report))
+    })?;
+    Ok(StagedDimension {
+        stage,
+        report,
+        keep_staging: options.keep_staging,
+    })
 }
 
 /// The installed dimension's ID, or `None` for a detached dimension copy.

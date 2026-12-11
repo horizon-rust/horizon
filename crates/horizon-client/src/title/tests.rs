@@ -3252,4 +3252,13 @@ fn conversion_journal_refuses_world_backup_rename_and_icon_reset() {
         .to_string();
     assert!(icon_err.contains("re-run the conversion"), "{icon_err}");
     assert_eq!(std::fs::read(world.join("icon.png")).unwrap(), b"png");
+
+    let _lock = crate::save::SessionLock::acquire(&world).unwrap();
+    for error in [
+        super::world_management::backup(saves.path(), "converting").unwrap_err(),
+        super::world_management::rename(saves.path(), "converting", "Renamed").unwrap_err(),
+        super::world_management::reset_icon(saves.path(), "converting").unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("already open"), "{error}");
+    }
 }

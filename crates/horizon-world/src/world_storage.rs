@@ -1,5 +1,9 @@
 //! On-disk names shared by the game and offline world tools.
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
 
 pub const NATIVE_LEVEL: &str = "level.horizon.dat";
 pub const NATIVE_STORE: &str = "chunks.horizon";
@@ -13,10 +17,12 @@ pub fn require_no_prune_transaction(dimension: &Path) -> io::Result<()> {
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
-            Ok(_) => return Err(io::Error::other(format!(
-                "{}: finish pending chunk-prune recovery before using native storage",
-                path.display()
-            ))),
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{}: finish pending chunk-prune recovery before using native storage",
+                    path.display()
+                )));
+            }
         }
     }
     Ok(())
@@ -44,10 +50,16 @@ pub fn conversion_journal_target(world: &Path) -> io::Result<Option<String>> {
         }
         Ok(_) => {}
     }
-    let contents = fs::read_to_string(&path)?;
+    const MAX_JOURNAL_BYTES: u64 = 64;
+    let mut contents = String::new();
+    fs::File::open(&path)?
+        .take(MAX_JOURNAL_BYTES + 1)
+        .read_to_string(&mut contents)?;
     let target = contents.trim();
     match target {
-        "native" | "anvil" => Ok(Some(target.to_owned())),
+        "native" | "anvil" if contents.len() as u64 <= MAX_JOURNAL_BYTES => {
+            Ok(Some(target.to_owned()))
+        }
         _ => Err(io::Error::other(format!(
             "{}: unreadable chunk storage conversion journal",
             path.display()

@@ -50,6 +50,7 @@ fn collect_symlinks(dir: &Path, found: &mut Vec<PathBuf>) -> crate::Result<()> {
 
 pub fn rename(saves: &Path, folder: &str, name: &str) -> crate::Result<()> {
     let world = world_path(saves, folder)?;
+    let _lock = crate::save::SessionLock::acquire(&world)?;
     crate::save::require_no_conversion_journal(&world)?;
     let mut root = read_current_level_dat(&world).ok_or("Could not read level metadata")?;
     let Some(Tag::Compound(data)) = root.get_mut("Data") else {
@@ -64,6 +65,7 @@ pub fn rename(saves: &Path, folder: &str, name: &str) -> crate::Result<()> {
 
 pub(super) fn reset_icon(saves: &Path, folder: &str) -> crate::Result<()> {
     let world = world_path(saves, folder)?;
+    let _lock = crate::save::SessionLock::acquire(&world)?;
     crate::save::require_no_conversion_journal(&world)?;
     fs::remove_file(world.join("icon.png"))?;
     Ok(())
@@ -131,6 +133,7 @@ pub(super) fn open_folder(path: &Path) -> crate::Result<()> {
 /// A zip of the whole world folder in the backups folder: where it is, and its size.
 pub fn backup(saves: &Path, folder: &str) -> crate::Result<(PathBuf, u64)> {
     let world = world_path(saves, folder)?;
+    let _lock = crate::save::SessionLock::acquire(&world)?;
     crate::save::require_no_conversion_journal(&world)?;
     let backups = backups_path(saves);
     fs::create_dir_all(&backups)?;

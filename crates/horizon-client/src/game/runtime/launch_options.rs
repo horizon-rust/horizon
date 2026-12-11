@@ -303,6 +303,9 @@ impl Options {
                     let Some(convert) = parse_convert_args(&args, &mut o.resources)? else {
                         return Ok(None);
                     };
+                    if o.timeout.is_some() {
+                        return Err("--timeout-seconds is not supported with convert".into());
+                    }
                     o.execution_role = if convert.server {
                         execution_role::ExecutionRole::DedicatedServer
                     } else {
@@ -482,6 +485,32 @@ mod tests {
             .unwrap()
             .unwrap()
             .time_limit()
+    }
+
+    #[test]
+    fn conversion_rejects_an_explicit_timeout() {
+        for args in [
+            [
+                "--timeout-seconds",
+                "5",
+                "convert",
+                "copy",
+                "--into",
+                "native",
+            ],
+            [
+                "convert",
+                "copy",
+                "--into",
+                "native",
+                "--timeout-seconds",
+                "5",
+            ],
+        ] {
+            let result = Options::parse(args.map(str::to_owned).into_iter());
+            let error = result.err().expect("conversion accepted a timeout");
+            assert!(error.to_string().contains("--timeout-seconds"), "{error}");
+        }
     }
 
     /// Upstream's regression: a control-socket run must not outlive its explicit deadline.
