@@ -407,13 +407,16 @@ fn write(root: &FileRoot, file: &ConfigPath, bytes: &[u8]) -> Result<(), ConfigF
     write_with_quota(root, file, bytes, root.quota())
 }
 
+/// A registered config's write ([`write_config`]): the game writing a
+/// missing default, not a file-service write, so the aggregate quota does
+/// not apply (the per-file cap in `write_for_with_quota` still does).
 fn write_for(
     root: &FileRoot,
     file: &ConfigPath,
     bytes: &[u8],
     mod_id: &str,
 ) -> Result<(), ConfigFileError> {
-    write_for_with_quota(root, file, bytes, mod_id, root.quota())
+    write_for_with_quota(root, file, bytes, mod_id, None)
 }
 
 fn write_with_quota(
@@ -424,7 +427,7 @@ fn write_with_quota(
 ) -> Result<(), ConfigFileError> {
     let mod_id =
         mod_api::content::crash::current_native_mod().ok_or(ConfigFileError::NoCallingMod)?;
-    write_for_with_quota(root, file, bytes, mod_id, quota)
+    write_for_with_quota(root, file, bytes, mod_id, Some(quota))
 }
 
 fn write_for_with_quota(
@@ -432,7 +435,7 @@ fn write_for_with_quota(
     file: &ConfigPath,
     bytes: &[u8],
     mod_id: &str,
-    mut quota: Quota,
+    quota: Option<Quota>,
 ) -> Result<(), ConfigFileError> {
     if bytes.len() as u64 > root.cap() {
         return Err(ConfigFileError::TooLarge);
@@ -456,8 +459,11 @@ fn write_for_with_quota(
         .rsplit_once('/')
         .unwrap_or(("", file.as_str()));
     let parents = components(root.bulk, mod_id, parents);
-    let mut new_dirs = parents.clone().take(quota.entries).count();
-    if new_dirs == quota.entries {
+    let mut new_dirs = parents
+        .clone()
+        .take(quota.map_or(usize::MAX, |q| q.entries))
+        .count();
+    if quota.is_some_and(|q| new_dirs == q.entries) {
         return Err(ConfigFileError::TooLarge);
     }
     let mut remaining = parents.peekable();
@@ -480,13 +486,15 @@ fn write_for_with_quota(
     if old.as_ref().is_some_and(|meta| !meta.is_file()) {
         return Err(ConfigFileError::NotAFile);
     }
-    // The scan includes the old file. Credit its length so the final
-    // comparison charges the net change, not the temporary overlap.
-    quota.bytes += u128::from(old.as_ref().map_or(0, Metadata::len));
-    quota.charge(bytes.len() as u128, new_dirs + usize::from(old.is_none()))?;
-    if let Some(storage) = &storage {
-        let add_to_storage = parent.is_none() && old.is_none();
-        quota.charge_scope(storage, root.bulk, mod_id, add_to_storage)?;
+    if let Some(mut quota) = quota {
+        // The scan includes the old file. Credit its length so the final
+        // comparison charges the net change, not the temporary overlap.
+        quota.bytes += u128::from(old.as_ref().map_or(0, Metadata::len));
+        quota.charge(bytes.len() as u128, new_dirs + usize::from(old.is_none()))?;
+        if let Some(storage) = &storage {
+            let add_to_storage = parent.is_none() && old.is_none();
+            quota.charge_scope(storage, root.bulk, mod_id, add_to_storage)?;
+        }
     }
 
     let mut directory = match parent.or(storage) {
@@ -867,6 +875,35 @@ mod tests {
             assert!(!config.join("fd/cache").exists());
             write_with_quota(root, &state, b"ok", quota).unwrap();
             assert_eq!(read(root, &state).unwrap(), b"ok");
+        });
+    }
+
+    #[test]
+    fn a_registered_config_write_ignores_the_file_service_quota() {
+        let root = Root::new("registered-config-quota");
+        let root = &root.0;
+        let config = root.path.join("config");
+        fs::create_dir_all(config.join("fd")).unwrap();
+        fs::write(config.join("fd/state.json"), b"old").unwrap();
+        let state = path("fd/state.json");
+        as_mod("fd", || {
+            // A file-service write over this tiny quota is refused...
+            assert_eq!(
+                write_with_quota(
+                    root,
+                    &state,
+                    b"new!",
+                    Quota {
+                        bytes: 3,
+                        entries: 10,
+                    }
+                ),
+                Err(ConfigFileError::TooLarge)
+            );
+            // ...but the registered-config path ([`write_for`], used by
+            // `write_config` for a missing default) is not quota-checked.
+            write_for(root, &state, b"new!", "fd").unwrap();
+            assert_eq!(read(root, &state).unwrap(), b"new!");
         });
     }
 
