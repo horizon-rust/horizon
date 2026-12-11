@@ -3061,13 +3061,27 @@ impl Game<'_> {
                     // brute handed a target is angry at it, which outranks its
                     // player and nemesis branches while it stands.
                     if accepted
-                        && let Some(m) = self.mobs.iter_mut().find(|m| {
+                        && let Some(at) = self.mobs.iter().position(|m| {
                             m.id == mob
                                 && matches!(m.species(), Species::Piglin | Species::PiglinBrute)
                         })
-                        && let Some(who) = m.ai.target
+                        && let Some(who) = self.mobs[at].ai.target
                     {
-                        horizon_client::mobs::piglin::set_anger_target(m, who);
+                        // The resulting target's species, for `setAngerTarget`'s
+                        // hoglin hunt wait.
+                        let species = match who {
+                            Who::Mob(id) => self
+                                .mobs
+                                .iter()
+                                .find(|m| m.id == id)
+                                .map(|m| m.species()),
+                            Who::Player => None,
+                        };
+                        horizon_client::mobs::piglin::set_anger_target(
+                            &mut self.mobs[at],
+                            who,
+                            species,
+                        );
                     }
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
@@ -3097,8 +3111,13 @@ impl Game<'_> {
                             && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
                         {
                             // `StartHuntingHoglin`'s `broadcastAngerTarget`:
-                            // the joined piglin is angry at the hoglin too.
-                            horizon_client::mobs::piglin::set_anger_target(m, Who::Mob(target));
+                            // the joined piglin is angry at the hoglin too
+                            // (the event's target is the hunted hoglin).
+                            horizon_client::mobs::piglin::set_anger_target(
+                                m,
+                                Who::Mob(target),
+                                Some(Species::Hoglin),
+                            );
                         }
                     }
                 }
