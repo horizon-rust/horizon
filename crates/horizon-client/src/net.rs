@@ -496,47 +496,55 @@ impl Session {
                 play_epoch.clone(),
                 client_play_epoch.clone(),
             );
-            Arc::new(move |data: &[u8]| {
-                use crate::lod_net::SinkOutcome;
-                let packet = play::Serverbound::CustomPayload(cfg::CustomPayload {
-                    channel: crate::lod_net::CHANNEL.into(),
-                    data: data.to_vec(),
-                });
-                let Ok(body) = packet.try_encode() else {
-                    // Not sent: the game thread's `send` refuses it (with a
-                    // log) rather than the request vanishing here.
-                    return SinkOutcome::Declined;
-                };
-                let mut writer = writer.lock().unwrap();
-                // Not while the server has the connection back in configuration (a proxy's
-                // next server): the game thread's `send_far_terrain` finds it there.
-                // Configuration ends (and this clears) before the game thread
-                // necessarily handles `Reconfiguring` and resets the inbox, so
-                // also require, as `Session::send` does, that the game has
-                // acknowledged the current play epoch: an old-world request
-                // must not reach the new server in that window.
-                if configuring.load(Ordering::Relaxed)
-                    || client_play_epoch.load(Ordering::Acquire)
-                        != play_epoch.load(Ordering::Acquire)
-                {
-                    return SinkOutcome::Declined;
-                }
-                match writer.as_mut() {
-                    Some(w) => {
-                        if w.send(&body).is_err() {
-                            // The writer queue full-closed the transport: this
-                            // request is gone, not sent. Report it gone so the
-                            // inbox releases its waiter instead of retrying on
-                            // the dead writer.
-                            w.shutdown();
-                            SinkOutcome::Gone
-                        } else {
-                            SinkOutcome::Sent
+            Arc::new(
+                move |data: &[u8], inbox: &crate::lod_net::Inbox, epoch: u64| {
+                    use crate::lod_net::SinkOutcome;
+                    let packet = play::Serverbound::CustomPayload(cfg::CustomPayload {
+                        channel: crate::lod_net::CHANNEL.into(),
+                        data: data.to_vec(),
+                    });
+                    let Ok(body) = packet.try_encode() else {
+                        // Not sent: the game thread's `send` refuses it (with a
+                        // log) rather than the request vanishing here.
+                        return SinkOutcome::Declined;
+                    };
+                    // Sent only inside `send_if_current`, under the writer lock:
+                    // a cancellation (or reset) that completes before this point
+                    // bumps the inbox epoch first, so the stale request is
+                    // declined here and never reaches the (new) server.
+                    inbox.send_if_current(epoch, || {
+                        let mut writer = writer.lock().unwrap();
+                        // Not while the server has the connection back in configuration (a proxy's
+                        // next server): the game thread's `send_far_terrain` finds it there.
+                        // Configuration ends (and this clears) before the game thread
+                        // necessarily handles `Reconfiguring` and resets the inbox, so
+                        // also require, as `Session::send` does, that the game has
+                        // acknowledged the current play epoch: an old-world request
+                        // must not reach the new server in that window.
+                        if configuring.load(Ordering::Relaxed)
+                            || client_play_epoch.load(Ordering::Acquire)
+                                != play_epoch.load(Ordering::Acquire)
+                        {
+                            return SinkOutcome::Declined;
                         }
-                    }
-                    None => SinkOutcome::Declined,
-                }
-            })
+                        match writer.as_mut() {
+                            Some(w) => {
+                                if w.send(&body).is_err() {
+                                    // The writer queue full-closed the transport: this
+                                    // request is gone, not sent. Report it gone so the
+                                    // inbox releases its waiter instead of retrying on
+                                    // the dead writer.
+                                    w.shutdown();
+                                    SinkOutcome::Gone
+                                } else {
+                                    SinkOutcome::Sent
+                                }
+                            }
+                            None => SinkOutcome::Declined,
+                        }
+                    })
+                },
+            )
         });
         let thread_far = far.clone();
         let recorder = Arc::new(Mutex::new(None));
