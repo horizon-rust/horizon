@@ -1935,8 +1935,13 @@ pub const TEXTURE_SAMPLER_BINDING: u32 = 24;
 pub fn texture_declarations(textures: &[crate::manifest::PackTexture]) -> String {
     let mut out = String::new();
     for (i, t) in textures.iter().enumerate() {
+        let ty = if t.depth > 1 {
+            "texture_3d"
+        } else {
+            "texture_2d"
+        };
         out += &format!(
-            "@group({GROUP}) @binding({}) var {}: texture_2d<f32>;\n\
+            "@group({GROUP}) @binding({}) var {}: {ty}<f32>;\n\
              @group({GROUP}) @binding({}) var {}_sampler: sampler;\n",
             TEXTURE_BINDING + i as u32,
             t.id,
@@ -2052,8 +2057,11 @@ fn motion_at(texel: vec2<i32>) -> MotionData {
 ";
 
 /// The binding of a pack's first `[[resource]]` in group 3, a texture's last-frame version the
-/// next; the others after, two each.
-pub const KEPT_BINDING: u32 = 64;
+/// next; the others after, two each: 96 to 127 for `kept::MAX_RESOURCES`, past the ray scene's
+/// lights and looks (`RAY_LIGHTS_BINDING`, `RAY_LOOKS_BINDING`).
+pub const KEPT_BINDING: u32 = 96;
+
+const _: () = assert!(KEPT_BINDING > RAY_LOOKS_BINDING && KEPT_BINDING > RAY_LIGHTS_BINDING);
 
 /// How a pass binds a kept resource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
