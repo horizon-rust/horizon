@@ -60,6 +60,10 @@ fn wrapper_edge(
     edge
 }
 
+// Each mod's wrapper or dependency edge controls its feature selection. Workspace roots
+// must not implicitly enable defaults, including for libraries whose consumers opted out.
+const WORKSPACE_SELECTION: [&str; 2] = ["--workspace", "--no-default-features"];
+
 /// Keep mod registration in the individual DLLs, but let rustc load one copy of the
 /// registry crates they share. The provider has no hooks or function replacements.
 /// Returns its folder and the packages it links.
@@ -626,8 +630,8 @@ pub(super) fn compile(
     }
     let mut command = super::cargo(rust, out, "build");
     command
+        .args(WORKSPACE_SELECTION)
         .args([
-            "--workspace",
             "--lib",
             "--offline",
             "--locked",
@@ -912,14 +916,10 @@ mod tests {
             cargo.insert("dependencies".into(), edges.into());
             write_package("", &cargo);
 
-            // Metadata resolves defaults for all workspace members. The release build selects
-            // the wrapper package, so inspect its actual normal-dependency feature graph.
             let output = std::process::Command::new(env!("CARGO"))
+                .args(["tree", "--offline"])
+                .args(WORKSPACE_SELECTION)
                 .args([
-                    "tree",
-                    "--offline",
-                    "-p",
-                    "wrapper",
                     "--edges",
                     "normal",
                     "--prefix",
