@@ -99,6 +99,7 @@ def previous_sdk(base: str, run_git=git) -> str | None:
 
 def historical_surface(tool: str, sha: str, work: Path) -> tuple[Path, Path]:
     """Export the surface and calls boundary of a published SDK for PR note validation."""
+    git("fetch", "-q", "--no-tags", "--depth", "1", "origin", sha)
     archive = work / "historical-source.tar"
     source = work / "historical-source"
     source.mkdir()
