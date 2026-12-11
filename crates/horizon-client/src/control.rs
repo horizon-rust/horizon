@@ -228,7 +228,7 @@ fn check_socket_dir(path: &Path) -> io::Result<()> {
     let meta = std::fs::metadata(dir)?;
     let mode = meta.permissions().mode();
     if !meta.is_dir()
-        || own_uid().map_or(true, |uid| meta.uid() != 0 && uid != meta.uid())
+        || own_uid().is_none_or(|uid| meta.uid() != 0 && uid != meta.uid())
         || (mode & 0o002 != 0 && mode & 0o1000 == 0)
     {
         return Err(io::Error::new(
@@ -260,7 +260,7 @@ fn check_socket_file(path: &Path) -> io::Result<()> {
     let mode = meta.permissions().mode();
     if !meta.file_type().is_socket()
         || mode & 0o002 != 0
-        || own_uid().map_or(true, |uid| meta.uid() != 0 && uid != meta.uid())
+        || own_uid().is_none_or(|uid| meta.uid() != 0 && uid != meta.uid())
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -387,7 +387,7 @@ fn check_private(dir: &Path, make: bool) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.is_dir()
         || meta.permissions().mode() & 0o077 != 0
-        || own_uid().map_or(true, |uid| uid != meta.uid())
+        || own_uid().is_none_or(|uid| uid != meta.uid())
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -659,9 +659,8 @@ impl Drop for Server {
         if self.port.is_none() {
             use std::os::unix::fs::MetadataExt;
             let mine = self.socket_id.is_some_and(|id| {
-                std::fs::symlink_metadata(&self.path).is_ok_and(|meta| {
-                    (meta.dev(), meta.ino()) == id
-                })
+                std::fs::symlink_metadata(&self.path)
+                    .is_ok_and(|meta| (meta.dev(), meta.ino()) == id)
             });
             if mine {
                 let _ = std::fs::remove_file(&self.path);
@@ -844,7 +843,10 @@ mod tests {
         let path = dir.join("c.sock");
         let listener = UnixListener::bind(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(Server::start(&path).is_err(), "a live socket refuses a second start");
+        assert!(
+            Server::start(&path).is_err(),
+            "a live socket refuses a second start"
+        );
         assert!(path.exists(), "the live socket file was not unlinked");
         assert!(
             UnixStream::connect(&path).is_ok(),
