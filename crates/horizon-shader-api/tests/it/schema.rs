@@ -738,6 +738,21 @@ fn materials_name_blocks_and_move_sprites_to_the_translucent_pass() {
         m.material_blocks(),
         "block.7=oak_log grass_block:snowy=true\n"
     );
+    assert!(!m.material_block_tags());
+    // A block tag goes to `block.properties` as `%tag`, resolved against the world's tags.
+    let head = "schema = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\napi = \"0.2\"\n\
+                [material]\nfile = \"m.wgsl\"\n[[materials]]\nid = 3\n";
+    let tagged = Manifest::parse(&format!(
+        "{head}blocks = [\"#logs\", \"#c:ores\", \"stone\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(tagged.material_blocks(), "block.3=%logs %c:ores stone\n");
+    assert!(tagged.material_block_tags());
+    assert!(Manifest::parse(&format!("{head}blocks = [\"#\"]\n")).is_err());
+    assert!(Manifest::parse(&format!("{head}blocks = [\"#minecraft:\"]\n")).is_err());
+    // An empty name after any namespace.
+    assert!(Manifest::parse(&format!("{head}blocks = [\"#c:\"]\n")).is_err());
+    assert!(Manifest::parse(&format!("{head}blocks = [\"#:\"]\n")).is_err());
     assert_eq!(
         m.translucent_layers(&[(0, 9), (2, 8)], 4),
         [false, false, true, false]
@@ -758,6 +773,48 @@ fn reads_particle_lights_and_refuses_bad_ones() {
     assert_eq!(m.particle_lights[0].reach, 4.0);
     assert!(refused(&entry("color = [2.0, 0.0, 0.0]\nreach = 4.0")).contains("0..=1"));
     assert!(refused(&entry("color = [1.0, 1.0, 1.0]\nreach = 40.0")).contains("reach"));
+}
+
+#[test]
+fn reads_entity_materials_and_refuses_bad_ones() {
+    use horizon_shader_api::manifest::entity_material;
+    let with = |entries: &str| {
+        format!(
+            "schema = 1\nid = \"t\"\nname = \"t\"\nversion = \"1\"\napi = \"0.2\"\n\
+             [entity]\nfile = \"e.wgsl\"\n{entries}"
+        )
+    };
+    let m = Manifest::parse(&with(
+        "[[entity_materials]]\nid = 2\nentities = [\"spider\", \"cave_spider\"]\n\
+         block_entities = [\"*_sign\"]\n\
+         [[entity_materials]]\nid = 7\nentities = [\"*\"]\n\
+         [[entity_materials]]\nid = 300\nitems = [\"*_ingot\"]\n",
+    ))
+    .unwrap();
+    let e = &m.entity_materials;
+    assert_eq!(entity_material(e, "minecraft:spider", 0), 2);
+    assert_eq!(entity_material(e, "minecraft:oak_sign", 1), 2);
+    // Entities, block entities and items are named apart; the first entry naming one wins.
+    assert_eq!(entity_material(e, "minecraft:chest", 1), 0);
+    assert_eq!(entity_material(e, "minecraft:zombie", 0), 7);
+    assert_eq!(entity_material(e, "minecraft:iron_ingot", 2), 300);
+    assert_eq!(entity_material(e, "minecraft:iron_ingot", 0), 7);
+    // The hand and particles have none.
+    assert_eq!(entity_material(e, "minecraft:iron_ingot", 4), 0);
+    let bad = [
+        ("id = 65536\nentities = [\"pig\"]", "not in 1..=65535"),
+        ("id = 0\nentities = [\"pig\"]", "not in 1..=65535"),
+        ("id = 1", "needs entities, block_entities or items"),
+    ];
+    for (entry, why) in bad {
+        let r = refused(&with(&format!("[[entity_materials]]\n{entry}\n")));
+        assert!(r.contains(why), "{r}");
+    }
+    let sky = format!(
+        "{}[[entity_materials]]\nid = 1\nentities = [\"pig\"]\n",
+        sample_text()
+    );
+    assert!(refused(&sky).contains("give it an [entity]"));
 }
 
 #[test]

@@ -487,13 +487,22 @@ impl Game<'_> {
             None => false,
         }
     }
-    /// `SignText.hasEditableText` of the side the player faces: if every line is
-    /// plain text, the editor rewrites nothing a player would miss.
+    /// `Player.isTextFilteringEnabled` of the acting player: what its client
+    /// reported (a guest's `ClientInformation`), false for the player
+    /// running the server.
+    pub(crate) fn acting_player_text_filtering(&self) -> bool {
+        self.native_acting_player()
+            .and_then(|player| self.player_text_filtering(player))
+            .unwrap_or(false)
+    }
+    /// `SignText.hasEditableText(player.isTextFilteringEnabled)` of the side
+    /// the player faces: if every line of the copy it would see is plain
+    /// text, the editor rewrites nothing a player would miss.
     fn sign_side_has_editable_text(&self, key: (i32, i32, i32), front: bool) -> bool {
         match self.world.block_entities.get(&key) {
             Some(BlockEntity::Sign(sign)) => {
                 let side = if front { &sign.front } else { &sign.back };
-                side.has_editable_text()
+                side.has_editable_text(self.acting_player_text_filtering())
             }
             _ => false,
         }
@@ -635,26 +644,12 @@ impl Game<'_> {
         };
         let (uuid, name) = (g.uuid, g.name.clone());
         let key = (p.pos[0], p.pos[1], p.pos[2]);
-        // SignBlockEntity.updateSignText: only the sign's allowed editor may write on it. This
-        // comes before the filter, whose refusal closes the editor: another player's rejected
-        // text must not close the editor of the player who is writing.
+        // SignBlockEntity.updateSignText: only the sign's allowed editor may write on it.
         let Some(BlockEntity::Sign(sign)) = self.world.block_entities.get(&key) else {
             return;
         };
         if sign.waxed || sign.allowed_editor != Some(uuid) {
             log::warn!("{name} just tried to change non-editable sign");
-            return;
-        }
-        let lines = p.lines.join(" ");
-        if !self.chat_filter_text(
-            conn,
-            &[&lines],
-            horizon_client::lan::hub::chat_filter::Place::Sign,
-        ) {
-            // The sign stays as it was: the editor closes, as after a sign the server refused.
-            self.world.block_entities.set_sign_editor(key, None);
-            // The player's client shows the text it sent: the sign as it is, again.
-            self.mark_block_entity_updated(key);
             return;
         }
         // Everything vanilla checks has passed: the mods hear what is about to
@@ -716,6 +711,9 @@ impl Game<'_> {
         for (line, new) in side.lines.iter_mut().zip(&p.lines) {
             *line = horizon_client::clipboard::strip_formatting(new);
         }
+        // The edit writes raw lines only (Horizon generates no filtered
+        // copy), so a loaded filtered copy no longer matches them.
+        side.filtered = Default::default();
         self.world.block_entities.set_sign_editor(key, None);
         self.mark_block_entity_updated(key);
     }
@@ -834,6 +832,8 @@ impl Game<'_> {
             &mut sign.back
         };
         side.lines[line] = value;
+        // As the packet edit above: a raw write leaves no filtered copy.
+        side.filtered = Default::default();
     }
     /// TextFieldHelper: `font.width(s) <= maxTextLineWidth`.
     fn sign_fits(&self, value: &str) -> bool {
