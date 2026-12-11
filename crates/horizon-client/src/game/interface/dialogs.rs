@@ -297,6 +297,9 @@ impl Game<'_> {
 
     fn dialog_closed(&mut self) {
         if self.player.is_some() && self.screen == super::Screen::Playing && self.title.is_none() {
+            // `DialogScreen` closes to its previous screen: null here, so
+            // `Gui.setScreen(null)`'s resume and grab both apply.
+            self.audio.resume();
             self.capture(true);
         }
     }

@@ -166,6 +166,12 @@ impl Game<'_> {
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
         self.screen = screen;
+        if screen == Screen::Playing {
+            // `Gui.setScreen(null)`: `SoundManager.resume` (the grab below
+            // is its other half). A non-null screen never resumes here, so
+            // a pausing screen swapped for a non-pausing one stays paused.
+            self.audio.resume();
+        }
         if let Some(owner) = owner {
             self.native_mod_screen = Some(owner.to_owned());
         }

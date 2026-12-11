@@ -122,6 +122,7 @@ impl Game<'_> {
     pub(super) fn close_studio_screen(&mut self) {
         if self.screen == Screen::Studio {
             self.screen = Screen::Playing;
+            self.audio.resume();
             self.capture(true);
         }
     }
