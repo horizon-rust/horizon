@@ -1768,7 +1768,9 @@ impl Game<'_> {
                     p.unsigned_content.as_ref(),
                     &line,
                 );
-                // A hidden or fully filtered message counts as processed, not shown.
+                // A fully filtered message counts as processed, not shown.
+                // (Blocked and friend-restricted senders are dropped when
+                // the message shows, in `player_chat_line_body`.)
                 let Some((line, narration)) = self.shown_player_chat(&p, line, narration) else {
                     if let Some(signature) = &signature {
                         self.mark_message_processed(signature, false);

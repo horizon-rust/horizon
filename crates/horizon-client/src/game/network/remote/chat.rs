@@ -215,9 +215,10 @@ impl Game<'_> {
             return false;
         }
         // `showMessageToPlayer` and `handleChatMessageError` drop a blocked
-        // sender (`Minecraft.isBlocked`, already checked when the packet
-        // arrived and again here, where Chat Delay held it) and one chat is
-        // restricted to friends from (`isFriendOnlyRestricted`). Disguised
+        // sender (`Minecraft.isBlocked`) and one chat is restricted to
+        // friends from (`isFriendOnlyRestricted`), evaluated here, when the
+        // message shows — never at receipt, so a sender blocked during Chat
+        // Delay is dropped and one unblocked during it shows. Disguised
         // chat (`sender` 0) has neither check in vanilla.
         if sender != 0 && (self.social_hides(sender) || self.friend_only_restricted(sender)) {
             return false;
@@ -285,6 +286,42 @@ mod tests {
                 "a hidden sender is dropped at show time"
             );
             game.social.hidden.remove(&stranger);
+
+            // Blocked when the packet arrives but unblocked before the
+            // delayed message shows: vanilla shows it, because the checks
+            // run only at show time, never at receipt.
+            game.social.hidden.insert(stranger);
+            let packet = play::PlayerChat {
+                global_index: 0,
+                sender: stranger,
+                index: 0,
+                signature: None,
+                content: "hello".into(),
+                timestamp: 1_700_000_000_000,
+                salt: 0,
+                last_seen: Vec::new(),
+                unsigned_content: None,
+                filter: (0, Vec::new()),
+                chat_type: play::ChatTypeBound {
+                    chat_type: play::ChatTypeHolder::Registry(0),
+                    name: Tag::String("Steve".into()),
+                    target: None,
+                },
+            };
+            assert!(
+                game.shown_player_chat(
+                    &packet,
+                    horizon_client::text::Text::literal("hello"),
+                    "hello".to_owned(),
+                )
+                .is_some(),
+                "receipt does not drop a blocked sender"
+            );
+            game.social.hidden.remove(&stranger);
+            assert!(
+                game.player_chat_line(queued(stranger)),
+                "unblocked before it shows, the message shows"
+            );
 
             let was_only = horizon_client::social::chat_friends_only();
             let was_enabled = horizon_client::social::is_friend_list_enabled();
