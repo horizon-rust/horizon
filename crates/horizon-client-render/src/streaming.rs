@@ -2579,9 +2579,6 @@ impl Streaming {
         // vanilla's order: decoration is order dependent where write regions
         // overlap (see `DecorationOrder`).
         let workers = self.workers;
-        let decoration_limit = self
-            .generation_pace
-            .decoration_limit(workers, scale, downstream);
         if self.decorates && self.order_area != Some((self.center, self.radius)) {
             let (decorated, chunks) = (&self.decorated, &world.chunks);
             // The render distance is the server view distance in singleplayer.
@@ -2601,7 +2598,7 @@ impl Streaming {
             };
             retain_decoration_order(&mut self.decoration_order, &ranges, &self.protos);
         }
-        if self.decorates && self.decorating < decoration_limit && !self.protos.is_empty() {
+        if self.decorates && self.decorating < workers * 2 * scale && !self.protos.is_empty() {
             // A wanted chunk holds back higher-ranked ones only if it can be
             // decorated: its 3x3 neighbourhood is (or will be) generated as
             // protos, none of them already final. A failed neighbour is none
@@ -2660,7 +2657,7 @@ impl Streaming {
                 // took most of the thread that runs it while the world loaded.
                 let waiting: std::cell::RefCell<FxHashMap<(i32, i32), bool>> = Default::default();
                 while let Some(std::cmp::Reverse((_, x, z))) = wanted.pop() {
-                    if self.decorating >= decoration_limit {
+                    if self.decorating >= workers * 2 * scale {
                         break;
                     }
                     if self.decoration_order.blocked(x, z, |nx, nz| {
@@ -4312,14 +4309,6 @@ impl GenerationPace {
         })
     }
 
-    // With little slack there may be no between-tick update. If the
-    // previous batch drained, let decoration catch up with generation
-    // (three per worker) instead of growing the unfinished outer ring.
-    fn decoration_limit(&self, workers: usize, scale: usize, downstream: usize) -> usize {
-        let idle = workers.saturating_sub(downstream);
-        workers * 2 * scale + (self.0 * idle as f64).round() as usize
-    }
-
     fn limit(
         &self,
         wanted: &mut Vec<(i64, i32, i32)>,
@@ -4327,7 +4316,7 @@ impl GenerationPace {
         generating: usize,
         downstream: usize,
     ) {
-        if self.0 == 0.0 {
+        if self.0 == 0.0 || downstream == 0 {
             return;
         }
         // At most one of the three slots per worker and period goes
@@ -6226,18 +6215,6 @@ mod tests {
     }
 
     #[test]
-    fn decoration_catches_up_only_when_previous_work_drains() {
-        let ms = std::time::Duration::from_millis;
-        let busy = GenerationPace::new(ms(50), ms(51), ms(40));
-        let slack = GenerationPace::new(ms(50), ms(20), ms(45));
-        assert!(busy.decoration_limit(7, 1, 0) > slack.decoration_limit(7, 1, 0));
-        assert_eq!(
-            busy.decoration_limit(7, 1, 14),
-            slack.decoration_limit(7, 1, 14)
-        );
-    }
-
-    #[test]
     fn pressured_generation_keeps_nearby_work_and_resumes_the_same_plan() {
         use std::time::Duration;
         let ms = Duration::from_millis;
@@ -6246,6 +6223,8 @@ mod tests {
         let all = baseline_candidates(f.input(), usize::MAX);
         let mut batch = scan.candidates(f.input(), 30).unwrap();
         let busy = GenerationPace::new(ms(25), ms(26), ms(12));
+        busy.limit(&mut batch, 30, 0, 0);
+        assert_eq!(batch, all[..30]); // idle workers can take a full batch
         busy.limit(&mut batch, 30, 0, 20);
         assert_eq!(batch, all[..25]); // every column of the central 5x5
         f.generating.extend(batch.iter().map(|&(_, x, z)| (x, z)));
