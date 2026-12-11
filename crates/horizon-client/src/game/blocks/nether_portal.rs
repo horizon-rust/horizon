@@ -694,7 +694,10 @@ impl Game<'_> {
             }
             ExitSearch::NoPortal => {}
         }
-        let logical = if to_nether { 128 } else { 384 };
+        // `PortalForcer.createPortal` caps the search at the destination
+        // level's `getLogicalHeight` (its dimension type's `logical_height`),
+        // which a data pack can give a different value than vanilla's.
+        let logical = self.level_shapes.get(plan.dim.id()).logical_height;
         let (approximate, x_axis) = (plan.approximate, plan.entry_x_axis);
         let created = self.with_level(|b, level, ticks| {
             b.create_portal(level, ticks, approximate, x_axis, &border, logical)
