@@ -360,11 +360,30 @@ impl Game<'_> {
         self.select_queued_hotbar();
     }
     /// `handleKeybinds`' number keys (`keyHotbarSlots[i].consumeClick`).
+    ///
+    /// Physical presses apply in ascending slot order as one batch, placed among the mod
+    /// clicks at the batch's first arrival stamp: arrival order across the two sources is
+    /// kept (a physical press after a mod click overrides it, and the reverse), while the
+    /// order within each source is unchanged (ascending physical, FIFO mod).
     pub(super) fn select_queued_hotbar(&mut self) {
-        for slot in self.physical_hotbar_presses.take_tick() {
-            self.selected = slot;
+        let physical = self.physical_hotbar_presses.take_tick();
+        let mods = self.hotbar_presses.take_tick();
+        let mut batch_at = u64::MAX;
+        for slot in &physical {
+            if let Some(stamp) = self.physical_hotbar_stamps[*slot].pop_front() {
+                batch_at = batch_at.min(stamp);
+            }
         }
-        for slot in self.hotbar_presses.take_tick() {
+        let mut events: Vec<(u64, usize)> = physical
+            .into_iter()
+            .map(|slot| (batch_at, slot))
+            .chain(
+                mods.into_iter()
+                    .map(|slot| (self.mod_hotbar_stamps.pop_front().unwrap_or(u64::MAX), slot)),
+            )
+            .collect();
+        events.sort_by_key(|event| event.0);
+        for (_, slot) in events {
             self.selected = slot;
         }
     }
@@ -500,7 +519,11 @@ impl Game<'_> {
             self.attack_clicks.clear();
             self.use_clicks.clear();
             self.hotbar_presses.clear();
+            self.mod_hotbar_stamps.clear();
             self.physical_hotbar_presses.clear();
+            self.physical_hotbar_stamps
+                .iter_mut()
+                .for_each(std::collections::VecDeque::clear);
         }
         let d = &self.clicks.destroying;
         self.mining = d.active.then_some(Mining {

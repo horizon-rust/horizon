@@ -1983,6 +1983,13 @@ struct Game<'a> {
     /// `Minecraft.handleKeybinds` visits slots `0..9` in ascending order, at most once per slot
     /// per tick.
     physical_hotbar_presses: horizon_client::input_queue::HotbarQueue,
+    /// Arrival stamps for the queued hotbar clicks above, from one shared counter: at a drain
+    /// the physical batch (ascending) applies at its first click's stamp among the mod clicks'
+    /// own stamps, so a later physical press still overrides an earlier mod click (and the
+    /// reverse), as the one shared queue did before the split.
+    hotbar_seq: u64,
+    physical_hotbar_stamps: [std::collections::VecDeque<u64>; 9],
+    mod_hotbar_stamps: std::collections::VecDeque<u64>,
     /// Set while a mod's `ClientHost::click_mapping` runs `key_pressed`: its number keys
     /// queue into `hotbar_presses` instead of `physical_hotbar_presses`.
     mod_hotbar_click: bool,
@@ -12045,6 +12052,9 @@ impl<'a> Game<'a> {
             physical_hotbar_presses: horizon_client::input_queue::HotbarQueue::new(
                 hand::PHYSICAL_HOTBAR_PRESSES,
             ),
+            hotbar_seq: 0,
+            physical_hotbar_stamps: std::array::from_fn(|_| Default::default()),
+            mod_hotbar_stamps: Default::default(),
             mod_hotbar_click: false,
             entity_reach: 3.0,
             block_reach: 4.5,

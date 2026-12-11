@@ -316,8 +316,20 @@ impl Game<'_> {
         } else if self.creative && (load || self.mapped_key_down("key.saveToolbarActivator")) {
             self.hotbar_load_or_save(slot, load);
         } else if self.mod_hotbar_click {
+            // 1,024 is `HOTBAR_PRESSES.max_len`: a refused entry takes no stamp.
+            if self.hotbar_presses.entries().len() < 1024 {
+                self.mod_hotbar_stamps.push_back(self.hotbar_seq);
+                self.hotbar_seq += 1;
+            }
             self.hotbar_presses.push(slot);
         } else {
+            // 1,024 is `PHYSICAL_HOTBAR_PRESSES.max_len` per slot, likewise.
+            if self.physical_hotbar_presses.count(slot) < 1024 {
+                if let Some(stamps) = self.physical_hotbar_stamps.get_mut(slot) {
+                    stamps.push_back(self.hotbar_seq);
+                }
+                self.hotbar_seq += 1;
+            }
             self.physical_hotbar_presses.push(slot);
         }
     }
