@@ -5764,5 +5764,33 @@ fn a_remote_minecart_wobbles_from_its_synched_hurt_counters() {
         game.tick_remote_objects(|_, at| at, |_, yaw| yaw, |_| false);
         let c = &game.carts[0];
         assert_eq!((c.hurt_time, c.damage), (9, 219.0));
+
+        // A boat's synched counters behave the same (`AbstractBoat`'s
+        // `animateHurt` multiplies damage by 11 too, and its tick counts
+        // both down).
+        game.boats.push(super::super::boats::Boat::new(
+            43,
+            "oak".into(),
+            horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+            0.0,
+        ));
+        game.handle_packet(C::SetEntityData(play::SetEntityData {
+            id: 43,
+            values: vec![
+                (8, serializer::INT, Value::Int(10)),
+                (9, serializer::INT, Value::Int(-1)),
+                (10, serializer::FLOAT, Value::Float(20.0)),
+            ],
+        }))
+        .unwrap();
+        let b = &game.boats[0];
+        assert_eq!((b.hurt_time, b.hurt_dir, b.damage), (10, -1, 20.0));
+        game.handle_packet(C::HurtAnimation(play::HurtAnimation { id: 43, yaw: 0.0 }))
+            .unwrap();
+        let b = &game.boats[0];
+        assert_eq!((b.hurt_time, b.hurt_dir, b.damage), (10, 1, 220.0));
+        game.tick_remote_objects(|_, at| at, |_, yaw| yaw, |_| false);
+        let b = &game.boats[0];
+        assert_eq!((b.hurt_time, b.damage), (9, 219.0));
     });
 }

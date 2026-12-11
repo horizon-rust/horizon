@@ -1495,22 +1495,30 @@ impl Game<'_> {
         let reach = f64::from(1.0e-7f32);
         let hitbox = c.bounds().inflate(Vec3::new(reach, reach, reach));
         if c.kind == CartKind::Rideable {
+            // `EntitySelector.pushableBy(cart)`, as the pickup query above
+            // and vanilla's push query both apply it.
+            let (teams, own) = (self.mob_teams(), self.team_with_owner(c.id, || None));
             let ids: Vec<u32> = self
                 .mobs
                 .iter()
-                .filter(|m| !m.removed && hitbox.intersects(m.bounds()))
+                .filter(|m| {
+                    !m.removed
+                        && hitbox.intersects(m.bounds())
+                        && pushable_by(own, teams.of(Who::Mob(m.id)), true)
+                })
                 .map(|m| m.id)
                 .collect();
             for mob in ids {
                 let Some(j) = self.mobs.iter().position(|m| m.id == mob) else {
                     continue;
                 };
-                let (species, player, passenger) = {
+                let (species, player, passenger, own_passenger) = {
                     let m = &self.mobs[j];
                     (
                         m.species(),
                         &*m.kind.id == "minecraft:player",
                         m.extra.mount.is_some(),
+                        m.extra.mount == Some(c.id),
                     )
                 };
                 if !(player
@@ -1521,6 +1529,14 @@ impl Game<'_> {
                     continue;
                 }
                 pushed = true;
+                // `Entity.push(cart)` is a no-op for this cart's own
+                // passenger (`isPassengerOfSameVehicle`), which the
+                // pickup above may just have boarded: vanilla still
+                // counts the push, so the move does not continue, but
+                // no impulse passes either way.
+                if own_passenger {
+                    continue;
+                }
                 // `entity.push(cart)`: `Entity.push(Entity)` both ways.
                 let other = self.mobs[j].position;
                 let Some(v) = super::boat_passengers::push_impulse(c.position, other) else {
