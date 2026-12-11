@@ -607,6 +607,23 @@ fn encoded_rest_uses_calculated_blending_when_the_range_matches() {
 }
 
 #[test]
+fn chunk_erase_backup_refuses_storage_it_cannot_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let backend = Arc::new(MemoryBackend::default());
+    backend.seed_tag(
+        "region",
+        (0, 0),
+        NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("DataVersion", Tag::Int(DATA_VERSION))]),
+        },
+    );
+    let save = SaveDir::with_backend(root.path().to_path_buf(), LevelShape::OVERWORLD, backend);
+    assert!(save.back_up_chunks(&[(0, 0)], 1, 4).is_err());
+    assert!(!root.path().join("backups").exists());
+}
+
+#[test]
 fn gateway_migration_leaves_backend_worlds_alone() {
     let root = tempfile::tempdir().unwrap();
     let legacy = root.path().join("horizon-end-gateways.json");

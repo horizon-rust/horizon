@@ -3269,6 +3269,39 @@ fn native_world_list_and_rename_use_real_metadata() {
 }
 
 #[test]
+fn native_world_optimize_is_refused_before_its_backup() {
+    let mut f = Fixture::new();
+    crate::save::Level {
+        name: "Native".into(),
+        ..Default::default()
+    }
+    .write_new_native(&f.title.saves.join("Native"))
+    .unwrap();
+    f.select();
+    f.click("Edit");
+    f.click("Optimize World");
+    f.click("Create Backup and Optimize");
+    assert!(matches!(&f.title.mode, Mode::Error { message, .. }
+        if message.contains("native Horizon chunk storage")));
+    assert!(f.title.backup.is_none());
+    assert!(f.title.optimize_after_backup.is_none());
+}
+
+#[test]
+fn direct_open_of_a_corrupted_native_world_shows_whole_world_backup_guidance() {
+    let saves = tempfile::tempdir().unwrap();
+    let world = saves.path().join("native");
+    crate::save::Level::default()
+        .write_new_native(&world)
+        .unwrap();
+    std::fs::write(world.join(crate::save::NATIVE_LEVEL), b"not gzip").unwrap();
+    let mut title = Title::new(saves.path().to_path_buf(), saves.path(), "");
+    assert!(title.open_recover("native"));
+    assert!(matches!(&title.mode, Mode::Error { message, .. }
+        if message.contains("Restore a whole-world backup")));
+}
+
+#[test]
 fn corrupted_native_world_shows_whole_world_backup_guidance() {
     let saves = tempfile::tempdir().unwrap();
     let world = saves.path().join("native");

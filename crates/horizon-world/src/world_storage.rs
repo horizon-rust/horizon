@@ -46,25 +46,57 @@ pub fn is_native(world: &Path) -> bool {
     !matches!(fs::symlink_metadata(world.join(NATIVE_LEVEL)), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
-/// Whether `path` (an existing directory named `chunks.horizon`) looks like a native
-/// chunk store rather than an Anvil dimension folder or intermediate dimension path.
-pub fn is_native_store_dir(path: &Path) -> io::Result<bool> {
+/// What an existing directory named `chunks.horizon` holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreDir {
+    /// `commit.sec`, region files, or files and no subdirectories: native chunk records.
+    Native,
+    /// No entries. A native store is empty until its first flush (`SectorStore::open` creates
+    /// the folder; `commit.sec` and region files come with the first write), and an Anvil
+    /// dimension named `…/chunks.horizon` is empty until it saves. Either way it holds no records.
+    Empty,
+    /// Subdirectories and no store files: an Anvil dimension folder or an intermediate path.
+    Dimension,
+}
+
+pub fn store_dir_kind(path: &Path) -> io::Result<StoreDir> {
+    let mut empty = true;
     let mut has_subdir = false;
     for entry in fs::read_dir(path)? {
         let entry = entry?;
+        empty = false;
         let name = entry.file_name();
         if name == "commit.sec"
             || Path::new(&name)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("sr"))
         {
-            return Ok(true);
+            return Ok(StoreDir::Native);
         }
         if entry.file_type()?.is_dir() {
             has_subdir = true;
         }
     }
-    Ok(!has_subdir)
+    Ok(match (empty, has_subdir) {
+        (true, _) => StoreDir::Empty,
+        (false, true) => StoreDir::Dimension,
+        (false, false) => StoreDir::Native,
+    })
+}
+
+/// Whether `path` (an existing directory named `chunks.horizon`) holds native chunk records.
+/// Outside a native world, an empty folder is not a store: refusing it protects no data, and
+/// it may be an Anvil dimension with no saved chunks yet.
+pub fn is_native_store_dir(path: &Path) -> io::Result<bool> {
+    Ok(store_dir_kind(path)? == StoreDir::Native)
+}
+
+/// Whether `path`, a `chunks.horizon` folder directly in a level's folder, is that level's own
+/// store rather than the folder of a level below it. Only a native world has stores, empty
+/// ones included, and a store holds no folders: a level below named `…/chunks.horizon` keeps
+/// its own store one folder further down.
+pub fn is_own_native_store(path: &Path, native_world: bool) -> io::Result<bool> {
+    Ok(native_world && store_dir_kind(path)? != StoreDir::Dimension)
 }
 
 pub fn require_anvil(world: &Path, operation: &str) -> io::Result<()> {
@@ -75,4 +107,28 @@ pub fn require_anvil(world: &Path, operation: &str) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_level_owns_its_native_store_but_not_a_level_below_named_like_one() {
+        let root = std::env::temp_dir().join(format!("horizon-own-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = root.join(NATIVE_STORE);
+        fs::create_dir_all(&store).unwrap();
+        assert!(is_own_native_store(&store, true).unwrap(), "empty store");
+        fs::write(store.join("r.0.0.sr"), b"store").unwrap();
+        assert!(
+            is_own_native_store(&store, true).unwrap(),
+            "store with records"
+        );
+        assert!(!is_own_native_store(&store, false).unwrap(), "Anvil world");
+        let below = root.join("below").join(NATIVE_STORE);
+        fs::create_dir_all(below.join(NATIVE_STORE)).unwrap();
+        assert!(!is_own_native_store(&below, true).unwrap(), "level below");
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

@@ -551,6 +551,7 @@ fn realms_packing_refuses_active_stores_journals_and_open_worlds() {
     let dimension = crate::save::dimension_dir(world.path(), "minecraft:overworld");
     let store = dimension.join("chunks.horizon");
     std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("commit.sec"), b"store").unwrap();
     let progress = UploadProgress::default();
     assert!(
         matches!(pack_world(world.path(), &progress), Err(UploadError::Failed(message))
