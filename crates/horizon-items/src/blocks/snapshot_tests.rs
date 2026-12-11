@@ -84,10 +84,8 @@ fn snapshot_restores_the_loaded_facts_and_misses_on_changed_sources() {
 
 #[test]
 fn snapshot_restore_rejects_an_air_that_is_not_the_registrys_air() {
-    let base = std::env::temp_dir().join(format!(
-        "horizon-facts-snapshot-air-{}",
-        std::process::id()
-    ));
+    let base =
+        std::env::temp_dir().join(format!("horizon-facts-snapshot-air-{}", std::process::id()));
     let root = base.join("resources");
     let (registry, behaviours) = fixture(&root);
     let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();

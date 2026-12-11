@@ -274,7 +274,9 @@ impl Snapshot {
             .default_state("minecraft:air")
             .ok_or_else(|| invalid("missing air in block facts snapshot"))?;
         if air.0 != self.air {
-            return Err(invalid("block facts snapshot air does not match the registry"));
+            return Err(invalid(
+                "block facts snapshot air does not match the registry",
+            ));
         }
         // Fresh `Arc`s, as the source loader makes them.
         let fresh = |id: u32| string(id).map(|text| Arc::<str>::from(&*text));
