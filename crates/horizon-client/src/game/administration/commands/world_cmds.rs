@@ -6,7 +6,7 @@ use crate::game::minecarts::CartHit;
 use crate::game::vehicle_teleport::TeleportMotion;
 use horizon_client::{
     mobs::{Damage, DamageKind, MobEvent, NamedDamage, Who, finalize},
-    text::Text,
+    text::{self, Text},
 };
 use horizon_core::nbt::Tag;
 use horizon_core::random::RandomSource;
@@ -576,7 +576,9 @@ impl Game<'_> {
     /// connection, with no feedback and a 0 result. A push without a uuid
     /// names the pack `UUID.nameUUIDFromBytes` of the url's bytes, and
     /// without a hash its hash is empty; `ClientboundResourcePackPushPacket`
-    /// refuses a hash over 40 UTF-16 code units, so nothing is sent then.
+    /// refuses a hash over 40 UTF-16 code units, so nothing is sent then —
+    /// the failure is `command.failed` with that message as hover, as
+    /// `Commands`' catch prints a thrown `IllegalArgumentException`.
     pub(super) fn cmd_serverpack(&mut self, id: &str, ctx: &Context) -> R<i32> {
         use horizon_protocol::packets::configuration::{ResourcePackPop, ResourcePackPush};
 
@@ -591,9 +593,15 @@ impl Game<'_> {
             };
             let hash_len = hash.encode_utf16().count();
             if hash_len > 40 {
-                return Err(horizon_client::command::CommandError::new(Text::literal(
-                    format!("Hash is too long (max 40, was {hash_len})"),
-                )));
+                let hover = text::Style {
+                    hover: Some(std::sync::Arc::new(Text::literal(format!(
+                        "Hash is too long (max 40, was {hash_len})"
+                    )))),
+                    ..text::Style::default()
+                };
+                return Err(horizon_client::command::CommandError::new(
+                    Text::tr("command.failed", &[]).with_style(&hover),
+                ));
             }
             let pack_id = match ctx.get("uuid") {
                 Some(Arg::Str(s)) => horizon_core::text::parse_java_uuid(s)
@@ -612,7 +620,12 @@ impl Game<'_> {
                 Some(Arg::Str(s)) => horizon_core::text::parse_java_uuid(s),
                 _ => None,
             };
-            C::ResourcePackPop(ResourcePackPop { id: pack_id })
+            // `popPack` always names a uuid (`Optional.of`); fail rather
+            // than pop every pack if it is ever missing here.
+            let Some(pack_id) = pack_id else {
+                return Err(err("command.failed", &[]));
+            };
+            C::ResourcePackPop(ResourcePackPop { id: Some(pack_id) })
         };
         // ServerPackCommand.sendToAllConnections: every player in play. The
         // acting player's copy queues with their other packets, as in
