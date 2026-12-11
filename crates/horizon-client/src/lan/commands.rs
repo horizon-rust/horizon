@@ -10,7 +10,7 @@
 use super::{command_order::ORDER, command_suggestions::SUGGESTIONS};
 use horizon_protocol::{
     buf::Writer,
-    packets::play::{CommandNode, Commands},
+    packets::play::{CommandNode, Commands, NodeSuggestions},
     registry::Builtin,
 };
 use serde_json::Value;
@@ -204,17 +204,18 @@ impl CommandTree {
             for rule in registry.available_rules(minecart_improvements) {
                 let value = match rule.default {
                     crate::gamerules::Value::Bool(_) => {
-                        serde_json::json!({"type": "argument", "parser": "brigadier:bool", "executable": true})
+                        serde_json::json!({"type": "argument", "argument": {"type": "minecraft:bool"}, "executable": true})
                     }
                     crate::gamerules::Value::Int(_) => {
-                        let mut bounds = serde_json::Map::new();
+                        let mut argument = serde_json::Map::new();
+                        argument.insert("type".into(), "minecraft:integer".into());
                         if rule.min != i32::MIN {
-                            bounds.insert("min".into(), rule.min.into());
+                            argument.insert("min".into(), rule.min.into());
                         }
                         if rule.max != i32::MAX {
-                            bounds.insert("max".into(), rule.max.into());
+                            argument.insert("max".into(), rule.max.into());
                         }
-                        serde_json::json!({"type": "argument", "parser": "brigadier:integer", "properties": bounds, "executable": true})
+                        serde_json::json!({"type": "argument", "argument": argument, "executable": true})
                     }
                 };
                 for name in
@@ -287,7 +288,7 @@ impl CommandTree {
                         let id = argument_types.and_then(|t| t.id(parser)).unwrap_or(0);
                         (id, properties(parser, props))
                     }),
-                    suggestions: node.suggestions.clone(),
+                    suggestions: node.suggestions.clone().map(NodeSuggestions::Provider),
                 }
             })
             .collect();
@@ -356,9 +357,10 @@ fn fill(
             children: Vec::new(),
             redirect: redirect(child),
             parser: argument.then(|| {
+                let report = argument_report(child);
                 (
-                    child["parser"].as_str().unwrap_or_default().to_owned(),
-                    child["properties"].clone(),
+                    report["type"].as_str().unwrap_or_default().to_owned(),
+                    report,
                 )
             }),
             suggestions: if argument {
@@ -368,6 +370,10 @@ fn fill(
                 child["suggestions"]
                     .as_str()
                     .map(str::to_owned)
+                    .or_else(|| {
+                        (child["parser"] == "minecraft:resource_key")
+                            .then(|| "minecraft:ask_server".to_owned())
+                    })
                     .or_else(|| {
                         suggestions
                             .get(path.join(" ").as_str())
@@ -393,6 +399,56 @@ fn fill(
     }
 }
 
+/// A node's 26.4 argument report. Native mods' trees (`native_server`) keep the shape of 26.3's
+/// report, `parser` and `properties` with 26.3's names, which this reads into 26.4's: one string
+/// type per kind, the entity and score holder flags as booleans, the centring of `vec2` and
+/// `vec3`, and `resource_key`, which 26.4 no longer has, as an identifier whose values the
+/// server completes (a vanilla client would refuse a `resource` of a registry it was not sent).
+fn argument_report(child: &Value) -> Value {
+    if child.get("argument").is_some() {
+        return child["argument"].clone();
+    }
+    let p = &child["properties"];
+    let mut report = p.as_object().cloned().unwrap_or_default();
+    let kind = match child["parser"].as_str().unwrap_or_default() {
+        "brigadier:string" => {
+            report.remove("type");
+            match p["type"].as_str() {
+                Some("phrase") => "minecraft:quoted_string",
+                Some("greedy") => "minecraft:greedy_string",
+                _ => "minecraft:word",
+            }
+        }
+        "brigadier:bool" => "minecraft:bool",
+        "brigadier:integer" => "minecraft:integer",
+        "brigadier:long" => "minecraft:long",
+        "brigadier:float" => "minecraft:float",
+        "brigadier:double" => "minecraft:double",
+        "minecraft:entity" => {
+            report.clear();
+            report.insert("single_result".into(), (p["amount"] == "single").into());
+            report.insert("players_only".into(), (p["type"] == "players").into());
+            "minecraft:entity"
+        }
+        "minecraft:score_holder" => {
+            report.clear();
+            report.insert("multiple".into(), (p["amount"] == "multiple").into());
+            "minecraft:score_holder"
+        }
+        "minecraft:resource_key" | "minecraft:resource_or_tag_key" => {
+            report.clear();
+            "minecraft:resource_location"
+        }
+        parser @ ("minecraft:vec2" | "minecraft:vec3") => {
+            report.insert("auto_center".into(), (child["uncentered"] != true).into());
+            parser
+        }
+        parser => parser,
+    };
+    report.insert("type".into(), kind.into());
+    Value::Object(report)
+}
+
 /// The redirect target's path. The report leaves out redirects to the root
 /// (`execute ... run`, `return run`): a node that neither runs nor leads
 /// anywhere forks to the root.
@@ -416,7 +472,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
         w.u8(u8::from(p.get("min").is_some()) | u8::from(p.get("max").is_some()) << 1);
     };
     match parser {
-        "brigadier:integer" => {
+        "minecraft:integer" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_i64() {
@@ -424,7 +480,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:long" => {
+        "minecraft:long" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_i64() {
@@ -432,7 +488,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:float" => {
+        "minecraft:float" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_f64() {
@@ -440,7 +496,7 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:double" => {
+        "minecraft:double" => {
             flags(&mut w);
             for key in ["min", "max"] {
                 if let Some(v) = p[key].as_f64() {
@@ -448,18 +504,25 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
                 }
             }
         }
-        "brigadier:string" => w.varint(match p["type"].as_str() {
-            Some("phrase") => 1,
-            Some("greedy") => 2,
-            _ => 0,
-        }),
         "minecraft:entity" => {
-            let single = u8::from(p["amount"] == "single");
-            let players = u8::from(p["type"] == "players");
+            let single = u8::from(p["single_result"].as_bool().unwrap_or(false));
+            let players = u8::from(p["players_only"].as_bool().unwrap_or(false));
             w.u8(single | players << 1);
         }
-        "minecraft:score_holder" => w.u8(u8::from(p["amount"] == "multiple")),
-        "minecraft:time" => w.i32(p["min"].as_i64().unwrap_or(0) as i32),
+        "minecraft:score_holder" => w.u8(u8::from(p["multiple"].as_bool().unwrap_or(false))),
+        "minecraft:time" => {
+            flags(&mut w);
+            for key in ["min", "max"] {
+                if let Some(v) = p[key].as_i64() {
+                    w.i32(v as i32);
+                }
+            }
+        }
+        "minecraft:vec2" | "minecraft:vec3" => w.bool(p["auto_center"].as_bool().unwrap_or(false)),
+        "minecraft:pattern" => {
+            w.string(p["pattern"].as_str().unwrap_or_default());
+            w.bool(false);
+        }
         "minecraft:resource"
         | "minecraft:resource_key"
         | "minecraft:resource_or_tag"
@@ -510,13 +573,14 @@ mod tests {
     fn integer_bounds_and_entity_flags() {
         let p: Value = serde_json::from_str(r#"{"min": 1, "max": 1000}"#).unwrap();
         assert_eq!(
-            properties("brigadier:integer", &p),
+            properties("minecraft:integer", &p),
             vec![3, 0, 0, 0, 1, 0, 0, 3, 0xE8]
         );
-        let p: Value = serde_json::from_str(r#"{"amount": "single", "type": "players"}"#).unwrap();
+        let p: Value =
+            serde_json::from_str(r#"{"single_result": true, "players_only": true}"#).unwrap();
         assert_eq!(properties("minecraft:entity", &p), vec![3]);
-        let p: Value = serde_json::from_str(r#"{"type": "greedy"}"#).unwrap();
-        assert_eq!(properties("brigadier:string", &p), vec![2]);
+        // The split string types carry no network properties.
+        assert_eq!(properties("minecraft:word", &Value::Null), Vec::<u8>::new());
     }
 
     /// A mod's root of a vanilla name (`mod_api::Command::replace_vanilla`)
@@ -526,7 +590,7 @@ mod tests {
     fn a_mods_root_replaces_vanillas_of_its_name() {
         let report: Value = serde_json::from_str(
             r#"{"type":"root","children":{
-                "me":{"type":"literal","children":{"action":{"type":"argument","parser":"minecraft:message","executable":true}}},
+                "me":{"type":"literal","children":{"action":{"type":"argument","argument":{"type":"minecraft:message"},"executable":true}}},
                 "stop":{"type":"literal","executable":true}}}"#,
         )
         .unwrap();
@@ -585,9 +649,9 @@ mod tests {
     fn levels_filter_and_redirects_resolve() {
         let report: Value = serde_json::from_str(
             r#"{"type":"root","children":{
-                "say":{"type":"literal","children":{"message":{"type":"argument","parser":"minecraft:message","executable":true}},
+                "say":{"type":"literal","children":{"message":{"type":"argument","argument":{"type":"minecraft:message"},"executable":true}},
                        "permissions":{"type":"minecraft:require","permission":{"type":"minecraft:command_level","level":"gamemasters"}}},
-                "me":{"type":"literal","children":{"action":{"type":"argument","parser":"minecraft:message","executable":true}}},
+                "me":{"type":"literal","children":{"action":{"type":"argument","argument":{"type":"minecraft:message"},"executable":true}}},
                 "stop":{"type":"literal","executable":true},
                 "tell":{"type":"literal","redirect":["me"]}}}"#,
         )
@@ -660,8 +724,8 @@ mod tests {
         let mods = serde_json::json!({"type": "root", "children": {
             "machine": {"type": "literal", "children": {
                 "use": {"type": "literal", "children": {
-                    "mode": {"type": "argument", "parser": "brigadier:string",
-                        "properties": {"type": "word"}, "custom_argument": "test:machine",
+                    "mode": {"type": "argument", "parser": "minecraft:word",
+                        "properties": {}, "custom_argument": "test:machine",
                         "suggestions": "minecraft:ask_server", "executable": true}
                 }}
             }}
@@ -669,16 +733,13 @@ mod tests {
         let tree = CommandTree { root: Value::Null };
         let packet = tree.packet_with(0, true, &builtin, &mods);
         let mode_node = packet.nodes.iter().find(|n| n.name == "mode").unwrap();
-        assert_eq!(
-            mode_node.suggestions.as_deref(),
-            Some("minecraft:ask_server")
-        );
+        assert_eq!(mode_node.suggestions, Some(NodeSuggestions::ask_server()));
         let (id, properties) = mode_node.parser.as_ref().unwrap();
         assert_eq!(
             horizon_protocol::packets::play::ARGUMENT_TYPES[*id as usize],
-            "brigadier:string"
+            "minecraft:word"
         );
-        let expected = horizon_protocol::packets::play::ArgumentProperties::String(0);
+        let expected = horizon_protocol::packets::play::ArgumentProperties::None;
         assert_eq!(
             horizon_protocol::packets::play::ArgumentProperties::decode(*id, properties),
             Ok(expected),
@@ -754,7 +815,7 @@ mod tests {
     #[test]
     fn server_mods_commands_follow_vanillas() {
         let report: Value = serde_json::from_str(
-            r#"{"type":"root","children":{"me":{"type":"literal","children":{"action":{"type":"argument","parser":"minecraft:message","executable":true}}}}}"#,
+            r#"{"type":"root","children":{"me":{"type":"literal","children":{"action":{"type":"argument","argument":{"type":"minecraft:message"},"executable":true}}}}}"#,
         )
         .unwrap();
         let mods: Value = serde_json::from_str(
@@ -778,6 +839,31 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    #[test]
+    fn the_26_4_report_builds_a_decodable_command_packet() {
+        use horizon_protocol::buf::{Codec, Reader, Writer};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/horizon-client/26.4");
+        if !dir.is_dir() {
+            return;
+        }
+        let tree = CommandTree::load(&dir).expect("commands.json");
+        let path = Builtin::find(&dir).expect("registries.json");
+        let builtin = Builtin::load(&path).expect("registries.json");
+        let packet = tree.packet(4, false, &builtin);
+        let mut w = Writer::new();
+        Commands::write(&packet, &mut w);
+        let decoded = Commands::read(&mut Reader::new(&w.data)).expect("decodable tree");
+        assert_eq!(decoded.nodes.len(), packet.nodes.len());
+        assert!(decoded.nodes.iter().any(|n| {
+            n.name == "time"
+                && n.parser.as_ref().is_some_and(|(id, _)| {
+                    horizon_protocol::packets::play::ARGUMENT_TYPES[*id as usize]
+                        == "minecraft:time"
+                })
+        }));
     }
 }
 
