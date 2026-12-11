@@ -1891,3 +1891,50 @@ fn pouring_water_on_a_lit_campfire_predicts_the_douse_puffs() {
         assert_eq!(count(ParticleType::Smoke), 20, "plain puffs");
     });
 }
+
+/// A lit campfire that is already waterlogged (set by hand): vanilla's
+/// `placeLiquid` requires `!waterlogged`, so the remote prediction draws
+/// no douse puffs for a water pour onto it.
+#[test]
+#[ignore = "daily"]
+fn pouring_water_on_a_lit_waterlogged_campfire_predicts_no_douse_puffs() {
+    use horizon_client::particles::ParticleType;
+    with_interaction_game(true, |game| {
+        let registry = game.pack.assets.registry;
+        let mut variant = registry
+            .state(registry.default_state("minecraft:campfire").unwrap())
+            .unwrap()
+            .clone();
+        variant.properties.insert("waterlogged".into(), "true".into());
+        let campfire = registry.resolve(&variant).unwrap();
+        game.world.set(0, 64, 0, campfire).unwrap();
+        assert_eq!(
+            game.lit_campfire_signal([0, 64, 0]),
+            None,
+            "a waterlogged campfire is no douse target"
+        );
+        game.inventory[game.selected] = Some(ItemStack::new("minecraft:water_bucket", 1));
+        game.forced_hit = Some(hit());
+        game.particles.particle_level = 0;
+        game.particles.camera = [0.5, 65.0, 0.5];
+        game.particles.created_requests = Some(Vec::new());
+        assert!(!use_block(game, true), "the block use passes");
+        game.forced_hit = Some(hit());
+        assert!(game.remote_use_item(Hand::Main), "the pour succeeds here");
+        let made = game.particles.created_requests.take().unwrap();
+        let count = |ty| made.iter().filter(|(o, ..)| o.ty == ty).count();
+        assert_eq!(count(ParticleType::CampfireCosySmoke), 0, "cosy puffs");
+        assert_eq!(count(ParticleType::Smoke), 0, "plain puffs");
+        let state = game
+            .pack
+            .assets
+            .registry
+            .state(game.world.block(0, 64, 0))
+            .unwrap();
+        assert_eq!(
+            state.properties.get("lit").map(String::as_str),
+            Some("true"),
+            "still lit"
+        );
+    });
+}

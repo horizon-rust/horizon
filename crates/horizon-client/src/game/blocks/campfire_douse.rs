@@ -14,9 +14,11 @@ impl Game<'_> {
         }
     }
 
-    /// The signal-fire flag of the lit campfire at `pos`, where pouring
-    /// water into it would put it out (`CampfireBlock.placeLiquid` on a lit
-    /// campfire): None where no lit campfire stands.
+    /// The signal-fire flag of the lit, not-yet-waterlogged campfire at
+    /// `pos`, where pouring water into it would put it out
+    /// (`CampfireBlock.placeLiquid`: `!waterlogged && isLit`): None
+    /// elsewhere (a lit waterlogged campfire, set by hand, stays lit and
+    /// draws no douse).
     pub(super) fn lit_campfire_signal(&self, pos: [i32; 3]) -> Option<bool> {
         let state = self
             .pack
@@ -25,7 +27,8 @@ impl Game<'_> {
             .state(self.world.block(pos[0], pos[1], pos[2]))?;
         let campfire = matches!(&*state.name, "minecraft:campfire" | "minecraft:soul_campfire");
         let lit = state.properties.get("lit").map(String::as_str) == Some("true");
-        (campfire && lit)
+        let dry = state.properties.get("waterlogged").map(String::as_str) != Some("true");
+        (campfire && lit && dry)
             .then(|| state.properties.get("signal_fire").map(String::as_str) == Some("true"))
     }
 

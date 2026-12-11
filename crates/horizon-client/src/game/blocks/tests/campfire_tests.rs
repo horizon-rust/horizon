@@ -169,3 +169,60 @@ fn pouring_water_on_a_lit_campfire_draws_the_douse_puffs() {
     assert_eq!(count(ParticleType::CampfireCosySmoke), 20, "cosy puffs");
     assert_eq!(count(ParticleType::Smoke), 20, "plain puffs");
 }
+
+/// A lit campfire that is already waterlogged (set by hand): vanilla's
+/// `placeLiquid` requires `!waterlogged`, so pouring water puts nothing
+/// out and draws no douse puffs; the campfire stays lit.
+#[test]
+#[ignore = "daily"]
+fn pouring_water_on_a_lit_waterlogged_campfire_draws_no_douse_puffs() {
+    use horizon_client::particles::ParticleType;
+    const POS: [i32; 3] = [2, 4, 3];
+    let mut resources = None;
+    let mut game = campfire_game(POS, &mut resources);
+    let registry = game.pack.assets.registry;
+    let mut variant = registry
+        .state(registry.default_state("minecraft:campfire").unwrap())
+        .unwrap()
+        .clone();
+    variant.properties.insert("waterlogged".into(), "true".into());
+    let waterlogged_lit = registry.resolve(&variant).unwrap();
+    game.world
+        .set(POS[0], POS[1], POS[2], waterlogged_lit)
+        .unwrap();
+    assert_eq!(
+        game.lit_campfire_signal(POS),
+        None,
+        "a waterlogged campfire is no douse target"
+    );
+    *game.held_mut() = Some(ItemStack::new("minecraft:water_bucket", 1));
+    game.particles.particle_level = 0;
+    game.particles.camera = [
+        f64::from(POS[0]) + 0.5,
+        f64::from(POS[1]) + 1.0,
+        f64::from(POS[2]) + 0.5,
+    ];
+    game.particles.created_requests = Some(Vec::new());
+    let hit = game.forced_hit.unwrap();
+    assert!(game.use_hand(Some(&hit)).unwrap(), "the bucket emptied");
+    let state = game
+        .pack
+        .assets
+        .registry
+        .state(game.world.block(POS[0], POS[1], POS[2]))
+        .unwrap();
+    assert_eq!(
+        state.properties.get("lit").map(String::as_str),
+        Some("true"),
+        "still lit"
+    );
+    assert_eq!(
+        state.properties.get("waterlogged").map(String::as_str),
+        Some("true"),
+        "still waterlogged"
+    );
+    let made = game.particles.created_requests.take().unwrap();
+    let count = |ty| made.iter().filter(|(o, ..)| o.ty == ty).count();
+    assert_eq!(count(ParticleType::CampfireCosySmoke), 0, "cosy puffs");
+    assert_eq!(count(ParticleType::Smoke), 0, "plain puffs");
+}
