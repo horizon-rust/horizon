@@ -353,7 +353,10 @@ pub(crate) fn legacy_stable_latest(installed: &[String], selected: Option<&str>)
 pub fn is_numbered_release(tag: &str) -> bool {
     backend::is_game_tag(tag)
         && !tag.contains('-')
-        && matches!(backend::release_order(tag), backend::ReleaseOrder::Current(..))
+        && matches!(
+            backend::release_order(tag),
+            backend::ReleaseOrder::Current(..)
+        )
 }
 
 /// The installed build a Horizon instance on Latest plays: the newest numbered release, else the newest Nightly

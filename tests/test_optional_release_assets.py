@@ -52,7 +52,7 @@ class OptionalReleaseAssetsTests(unittest.TestCase):
                 # SHA256SUMS.v2.sig name (ALSO_FOR, nightly-<date>-<short>).
                 env = dict(os.environ, EPHEMERAL="yes", SHA="0123456789abcdef", SHORT="0123456", DATE="2026-11-04",
                            ALSO_FOR="nightly-2026-11-04-0123456", ALSO_RELEASE="v0.3.1", TAG="v0.3.1", BRIDGE="yes",
-                           SOURCE_TAG="nightly-test",
+                           SOURCE_TAG="nightly-test", GITHUB_REPOSITORY="horizon-rust/horizon",
                            RELEASE_SIGNING_KEY="", RELEASE_SIGNING_KEY_NEXT="")
                 signed = subprocess.run([BASH, "-e", "-c", run_step("sign_release.sh nightly")],
                                         cwd=root, env=env, text=True, capture_output=True)
