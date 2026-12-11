@@ -17,10 +17,11 @@ we have to the max") every job that can runs on our own machines, and GitHub's p
 | `z2-parity-main` | z2-mini Linux, dedicated service user | `horizon-parity-main` | `parity-main` on pushes to `main` and trusted manual dispatches |
 | `ludovics-mac-mini*` | Mac mini, gone since 2026-12 | `horizon-game`, `horizon-release`, `horizon-nightly` | Pull-request parity, the nightly audit and any remaining Mac-only job wait for a Mac; the game's macOS builds run on GitHub's `macos-15` |
 
-The z2 parity service has a private, read-only copy of the imported Minecraft data. Its systemd unit hides all user
-homes and has no access to SSH, Bitwarden or agent-vault files. The workflow's job guard accepts only this repository's
-`main` ref, and the runner label is not used by pull-request workflows. It never publishes the data or a workspace
-artifact containing it. ludodesktop (the maintainer's desktop) runs no Horizon CI since 2026-11-17 (his decision): its
+The parity service has a private, read-only copy of the imported Minecraft data. Its systemd unit hides all user homes,
+has no access to SSH, Bitwarden or agent-vault files, denies private and tailnet network ranges, and runs a root-owned
+job-start hook. The hook accepts only this repository's `main` ref and trusted push, schedule or manual-dispatch events,
+so a workflow edited on a fork cannot use the data runner. It never publishes the data or a workspace artifact
+containing it. ludodesktop (the maintainer's desktop) runs no Horizon CI since 2026-11-17 (his decision): its
 runners were removed. playhorizon's runners are installed by `tools/ci/checks-runners.sh`. Every persistent checkout
 (playhorizon's and the z2 service's) is kept small by [`tools/ci/git-slim.sh`](../tools/ci/git-slim.sh) before a job or
 while the runner is idle.

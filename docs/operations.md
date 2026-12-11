@@ -84,9 +84,10 @@ website, the mods registry and its checks, the official server.
 
 `z2-parity-main` is a repository-scoped Linux runner on z2-mini. Its service user owns only the runner workspace and a
 read-only copy of the imported Minecraft files. The systemd unit hides `/home`, `/root` and user runtime directories,
-and has no credentials from the maintainer's SSH, Bitwarden or agent-vault homes. The runner carries only the
-`horizon-parity-main` label. `parity-main.yml` also requires this repository's protected `main` ref, so fork pull
-requests never reach the workspace holding Mojang files.
+has no credentials from the maintainer's SSH, Bitwarden or agent-vault homes, and denies private and tailnet network
+ranges. A root-owned job-start hook also rejects every repository, ref and event outside this repository's protected
+`main` push, schedule and manual-dispatch paths. The runner carries only the `horizon-parity-main` label, so fork pull
+requests never reach the workspace holding Mojang files even when their workflow file names the label.
 
 When issue #21695 reports a wait, an owner checks the service and runner before re-running the latest `parity-main`
 workflow. If the service is down, preserve its data directory and inspect the unit journal. Do not copy the data into a
