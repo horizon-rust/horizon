@@ -291,7 +291,9 @@ fn each_pass_declares_what_it_lists() {
     assert!(!before.contains("ray_length") && !before.contains("scene_color"));
     let ray = prelude(StageKind::Compute, "ray_length.wgsl");
     assert!(
-        ray.contains("@group(3) @binding(100) var ray_length: texture_storage_2d<r32float, write>;")
+        ray.contains(
+            "@group(3) @binding(100) var ray_length: texture_storage_2d<r32float, write>;"
+        )
     );
     assert!(!ray.contains("cache") && !ray.contains("PostInput"));
     let denoise = prelude(StageKind::Post, "denoise.wgsl");
