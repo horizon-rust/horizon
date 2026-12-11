@@ -1039,9 +1039,11 @@ mod tests {
             BetterGrassMode::Auto,
         ] {
             s.better_grass = mode;
+            s.extras.better_grass = mode;
             let extras = crate::extras::Extras::parse(&s.extras.serialize());
             assert_eq!(extras.better_grass, mode);
         }
+        assert!(!s.serialize().contains("horizonBetterGrass"));
     }
 
     #[test]
