@@ -209,6 +209,7 @@ mod tests {
     /// layer: the vanilla pack's `block/nether_portal`, and a pack's
     /// replacement under the same layer when the pack renames it.
     #[test]
+    #[ignore = "daily"]
     fn portal_particle_sprite_follows_the_pack_layer() {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
             assert_eq!(game.portal_particle_sprite(), "block/nether_portal");

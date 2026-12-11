@@ -1035,6 +1035,7 @@ mod tests {
     /// the off hand and one on the head, the off hand's draws first, and an
     /// item naming another slot draws nothing.
     #[test]
+    #[ignore = "daily"]
     fn equipment_overlays_follow_equipment_slot_values_order() {
         use horizon_client::items::ItemStack;
         use horizon_core::nbt::Tag;

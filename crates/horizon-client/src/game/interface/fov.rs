@@ -445,6 +445,7 @@ mod tests {
     /// frame eases by one game tick (100 ms over the 100 ms tick target),
     /// whatever the frame's raw length in twentieths was.
     #[test]
+    #[ignore = "daily"]
     fn spyglass_easing_uses_game_time_delta_ticks() {
         use horizon_client::{hud::HudBatch, items::ItemStack};
         crate::game::native_entity_refs::tests::with_game(|game| {
