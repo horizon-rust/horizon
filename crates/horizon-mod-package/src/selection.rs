@@ -82,7 +82,14 @@ pub fn content_packages_with_snapshot<'a>(
     paths.extend(dev.iter().cloned());
     paths.into_iter().filter_map(move |path| {
         let package = match startup {
-            Some(reads) => reads.get(&path)?.ok()?.clone(),
+            Some(reads) => match reads.get(&path) {
+                Some(Ok(package)) => package.clone(),
+                Some(Err(_)) => return None,
+                // Not in the launch scan (a different base/spelling, or a
+                // package that appeared since): read it live, like the
+                // installed-list and native lookups, rather than dropping it.
+                None => Arc::new(Package::read(&path).ok()?),
+            },
             None => Arc::new(Package::read(&path).ok()?),
         };
         let selected =
@@ -266,5 +273,36 @@ mod tests {
                 ("bad".to_owned(), "1".to_owned()),
             ],
         );
+    }
+
+    #[test]
+    fn a_package_missing_from_the_launch_scan_is_read_live_not_dropped() {
+        let home = Scratch::new();
+        let write = |dir: &Path, id: &str| {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(
+                dir.join(crate::manifest::MANIFEST),
+                format!("id='{id}'\nname='{id}'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n"),
+            )
+            .unwrap();
+        };
+        let scanned = home.0.join("scanned");
+        write(&scanned, "scanned");
+        // Only `scanned` was in the launch scan; `late` appears afterwards
+        // (or is reached under a path the scan did not key).
+        let startup = StartupPackages::read(std::slice::from_ref(&scanned));
+        let late = home.0.join("late");
+        write(&late, "late");
+        let dev = [scanned, late.clone()];
+        let selected: Vec<_> = content_packages_with_snapshot(
+            &home.0,
+            &BTreeSet::new(),
+            &dev,
+            Some(&startup),
+        )
+        .map(|p| p.path)
+        .collect();
+        assert_eq!(selected.len(), 2);
+        assert!(selected.contains(&late));
     }
 }
