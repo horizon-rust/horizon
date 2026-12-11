@@ -82,6 +82,7 @@ pub fn for_url(url: &str) -> Option<ureq::Proxy> {
 
 pub fn tls_config(builder: ureq::AgentBuilder) -> ureq::AgentBuilder {
     let (cert_path, disable_check) = cert_config();
+
     if disable_check {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -90,39 +91,36 @@ pub fn tls_config(builder: ureq::AgentBuilder) -> ureq::AgentBuilder {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerifier(provider)))
             .with_no_client_auth();
-        builder.tls_config(Arc::new(config))
-    } else if let Some(path_str) = cert_path {
-        if let Ok(cert_bytes) = std::fs::read(&path_str) {
-            let mut root_store = RootCertStore::empty();
+        return builder.tls_config(Arc::new(config));
+    }
 
+    let mut root_store = RootCertStore::empty();
+
+    if let Ok(native_certs) = rustls_native_certs::load_native_certs() {
+        for cert in native_certs {
+            let _ = root_store.add(cert);
+        }
+    }
+
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    if let Some(path_str) = cert_path {
+        if let Ok(cert_bytes) = std::fs::read(&path_str) {
             let mut cursor = BufReader::new(&cert_bytes[..]);
             for cert in rustls_pemfile::certs(&mut cursor).flatten() {
                 let _ = root_store.add(cert);
             }
-
             if root_store.is_empty() {
                 let cert = rustls::pki_types::CertificateDer::from(cert_bytes.clone());
                 let _ = root_store.add(cert);
             }
-
-            if let Ok(native_certs) = rustls_native_certs::load_native_certs() {
-                for cert in native_certs {
-                    let _ = root_store.add(cert);
-                }
-            }
-
-            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-            let config = rustls::ClientConfig::builder()
-                .with_root_certificates(root_store)
-                .with_no_client_auth();
-            builder.tls_config(Arc::new(config))
-        } else {
-            builder
         }
-    } else {
-        builder
     }
+
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    builder.tls_config(Arc::new(config))
 }
 
 /// `builder`, reaching `url` through the proxy when one is set. For the parts that ask for a few
