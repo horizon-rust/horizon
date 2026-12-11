@@ -60,6 +60,9 @@ stars = true               # optional: false when the pack draws its own stars
 sun_path_rotation = 0.0    # optional: the sun's and moon's path tilted by this many degrees (-90 to 90), as
                            # `sunPathRotation`: sun_direction, moon_direction, light_direction, the shadow
                            # camera and Minecraft's sun, moon and stars turn with it
+scale = 1.0                # optional: 1, 0.5 or 0.25 (1 when absent): draw the sky stage at that share of
+                           # the world's size and stretch it over the world; Minecraft's sun, moon and stars
+                           # stay sharp over it
 
 [material]
 file = "material.wgsl"
@@ -100,7 +103,7 @@ step = 0.05
 [[materials]]              # 1024 at most: MaterialInput.material (and RayHit.material), the first entry that matches
 id = 10                    # 1 to 65535; 0 is a sprite no entry names
 sprites = ["block/*_leaves"]   # sprite names, any number of * each
-blocks = ["oak_log", "grass_block:snowy=true"]   # optional: the sprites these blocks' models draw with, where no entry's sprites name them
+blocks = ["oak_log", "#logs", "grass_block:snowy=true"]   # optional: the sprites these blocks' (or #block_tags') models draw with, where no entry's sprites name them
 translucent = false        # optional: this id's sprites draw in the translucent pass, clear texels and all
 
 [[pages]]                  # optional: the options page's layout, the first the one it opens on
@@ -205,7 +208,7 @@ keeps drawing. What a pack works with:
   block entities, dropped and framed items, particles; `input.kind` says which), from its texture, tint, vanilla's
   shade and hurt flash, its light and a normal, with the material stage's shadow maps and coloured lights. It returns
   the material stage's `Surface`, so a pack lights both with one function. The game draws entities, block
-  entities, items, particles and glows through it so far (`kind` 0, 1, 2, 4 and 5); the first-person hand keeps
+  entities, items and particles through it so far (`kind` 0, 1, 2 and 4); the first-person hand keeps
   Horizon's lighting until a later release, and the reference lists what stays Horizon's.
 - **`[frame] primaries`**: `"bt709"` (the default) or `"bt2020"`, the primaries of every colour a stage reads or
   returns. BT.2020 holds colours outside sRGB, which HDR displays show. It needs `blend = "linear"`. `Frame` says
@@ -311,11 +314,19 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-10: API 0.2 (addition, experimental): `[sky] scale`, 1, 0.5 or 0.25 (1 when absent): the pack's sky stage
+  is drawn at that share of the world's size and stretched over the world, at the frame's own format, so a float
+  frame keeps its values; Minecraft's sun, moon and stars stay sharp over it (#21385). A pack without the key is
+  unchanged. Older 0.2 builds refuse unknown `[sky]` keys, so a pack that sets it doesn't load there.
+- 2026-12-10: API 0.2 (addition, experimental): `Frame` gets `camera_block` and `camera_fraction` (the camera's
+  block as integers and its place in it, for world-anchored noise far from the origin), `has_skylight`,
+  `has_ceiling`, `min_y`, `world_height` and `logical_height`, and `darkness_factor`, the Darkness effect's
+  strength without its pulse, times the Darkness Effect option (#21385). Only a pack whose files name them has
+  them, so other packs' `Frame` is unchanged.
 - 2026-12-09: API 0.2 (change, experimental): a pack's `[entity]` stage now lights particles (`kind` 4), opaque and
-  translucent, and the glows added onto the picture (`kind` 5): a resource pack's glowing particles and the ender
-  dragon's death rays, added on as Horizon adds them (the rays write depth). Fog fades a glow out, as vanilla's eyes
-  fade. The dragon's eyes, unlit as vanilla draws them, stay Horizon's. Under `[entity] surface = true` particles' translucent ones and the glows write the colour
-  alone. Neither is in the ray scene's entity layer. A pack without `[entity]` is drawn as before.
+  translucent. Translucent ones set `input.translucent`, and under `[entity] surface = true` they write the colour
+  alone. Particles stay out of the ray scene's entity layer. Additive glows (a resource pack's glowing particles, the
+  dragon's death rays) stay Horizon's. A pack without `[entity]` is drawn as before.
 - 2026-12-09: API 0.2 (change, experimental): a pack's `[entity]` stage now lights items too (`kind` 2): dropped
   items, those in item frames and item displays, and translucent items (stained glass, ice, a slime block, also one a
   mob holds, with the mob's `kind`) blended as before. `[[entity_materials]] items` names reach them. Under

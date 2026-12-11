@@ -409,10 +409,6 @@ pub struct EntityLayers<'a> {
     pub retained: &'a wgpu::RenderPipeline,
     /// `entities` writing the colour alone (the same pipeline without `[entity] surface`).
     pub colour: &'a wgpu::RenderPipeline,
-    /// The additive glows' (`native_entity::EntityKind::Glow`).
-    pub glows: &'a wgpu::RenderPipeline,
-    /// The dragon's death rays', glows that write depth.
-    pub rays: &'a wgpu::RenderPipeline,
     /// Their group 3: the pack's frame, with this frame's version of the kept resources the
     /// stage reads where it reads any.
     pub frame: &'a wgpu::BindGroup,
