@@ -1020,8 +1020,9 @@ impl Game<'_> {
         &mut self,
         chat_type: &play::ChatTypeBound,
         signature: Option<&Signature>,
+        sender: u128,
     ) {
-        self.handle_chat_message_error_body(chat_type, signature)
+        self.handle_chat_message_error_body(chat_type, signature, sender)
     }
     fn chat_trust(
         &self,

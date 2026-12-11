@@ -1719,7 +1719,7 @@ impl Game<'_> {
                         "Received player chat packet for unknown player with ID: {:032x}",
                         p.sender
                     );
-                    self.handle_chat_message_error(&p.chat_type, signature.as_ref());
+                    self.handle_chat_message_error(&p.chat_type, signature.as_ref(), p.sender);
                     return Ok(());
                 }
                 let now = std::time::SystemTime::now()
@@ -1739,7 +1739,7 @@ impl Game<'_> {
                     filter: &p.filter,
                 };
                 let Some(validated) = r.validate_chat(&incoming, now) else {
-                    self.handle_chat_message_error(&p.chat_type, signature.as_ref());
+                    self.handle_chat_message_error(&p.chat_type, signature.as_ref(), p.sender);
                     return Ok(());
                 };
                 let signature = signature.filter(|_| validated == secure_chat::Validated::Signed);

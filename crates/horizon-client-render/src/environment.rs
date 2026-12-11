@@ -1202,7 +1202,11 @@ impl Environment {
             ambient_light_color: rgb("visual/ambient_light_color"),
             sun_angle: float("visual/sun_angle"),
             moon_angle: float("visual/moon_angle"),
-            moon_phase: (at.day_time / 24000).rem_euclid(8) as u32,
+            // `SkyRenderer.extractRenderState`: the moon phase is the
+            // `visual/moon_phase` attribute's value (the `minecraft:moon`
+            // timeline's, or a dimension's own), `FULL_MOON` where no layer
+            // sets it (the Nether and the End keep the default).
+            moon_phase: moon_phase_index(self.value("visual/moon_phase", at)),
             star_angle: float("visual/star_angle"),
             star_brightness: float("visual/star_brightness"),
             sunrise_color: argb("visual/sunrise_sunset_color"),
@@ -1213,6 +1217,25 @@ impl Environment {
             cloud_fog_end: float("visual/cloud_fog_end_distance"),
             cloud_height: float("visual/cloud_height"),
         }
+    }
+}
+
+/// `MoonPhase.index` of a sampled `visual/moon_phase` value: its serialized
+/// name (`MoonPhase.values` order), `FULL_MOON` (0) for the attribute's
+/// default and anything unrecognized.
+fn moon_phase_index(value: Option<Value>) -> u32 {
+    let Some(Value::Other(name)) = value else {
+        return 0;
+    };
+    match name.as_str() {
+        Some("waning_gibbous") => 1,
+        Some("third_quarter") => 2,
+        Some("waning_crescent") => 3,
+        Some("new_moon") => 4,
+        Some("waxing_crescent") => 5,
+        Some("first_quarter") => 6,
+        Some("waxing_gibbous") => 7,
+        _ => 0,
     }
 }
 
@@ -1261,6 +1284,36 @@ mod tests {
             assert_eq!((15.0 - sky.sky_light_level) as i32, expected);
             assert!(Environment::load_dimension(&source, "missing").is_err());
         }
+    }
+
+    /// `SkyRenderer.extractRenderState` reads the `visual/moon_phase`
+    /// attribute: a dimension that sets it keeps that phase whatever the day
+    /// clock says, and one that sets nothing keeps `FULL_MOON` (as the Nether
+    /// and the End do), not `(day_time / 24000) % 8`.
+    #[test]
+    fn moon_phase_is_the_attribute_value_not_the_day_count() {
+        use horizon_assets::resource_source::Resource;
+        let load = |json: &str| {
+            let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
+                "data/minecraft/dimension_type/overworld.json".into(),
+                Resource::bytes(json.as_bytes().to_vec()),
+            )]));
+            Environment::load(&source).unwrap()
+        };
+        let pinned = load(r#"{"attributes":{"minecraft:visual/moon_phase":"new_moon"}}"#);
+        for day_time in [0, 24_000, 5 * 24_000] {
+            let sky = pinned.sample(&Sample {
+                day_time,
+                ..Sample::default()
+            });
+            assert_eq!(sky.moon_phase, 4, "day_time {day_time}");
+        }
+        let plain = load(r#"{"attributes":{}}"#);
+        let sky = plain.sample(&Sample {
+            day_time: 5 * 24_000,
+            ..Sample::default()
+        });
+        assert_eq!(sky.moon_phase, 0);
     }
 
     #[test]

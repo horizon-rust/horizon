@@ -3801,6 +3801,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             status.properties.friends_enabled,
             status.properties.accept_friend_invites,
         );
+        crate::social::set_chat_friends_only(status.properties.chat_friends_only);
         if !QUEUED.swap(true, Ordering::Relaxed) {
             self.ban_queue
                 .extend(initial_notices(status, &session.name));

@@ -114,6 +114,16 @@ impl Game<'_> {
         let (_, me) = self.social_players();
         id != me
     }
+    /// `Minecraft.isFriendOnlyRestricted`: with chat limited to friends
+    /// (`UserFlag.CHAT_FRIENDS_ONLY`), a sender who is not the local player
+    /// is restricted unless the friend list is enabled and holds them.
+    pub(super) fn friend_only_restricted(&mut self, id: u128) -> bool {
+        if !social::chat_friends_only() {
+            return false;
+        }
+        let (_, me) = self.social_players();
+        id != me && (!social::is_friend_list_enabled() || !social::is_friend(id))
+    }
     /// `new SocialInteractionsScreen(lastScreen)`: it opens on All, with an empty search.
     pub(super) fn open_social(&mut self, from_pause: bool) {
         self.hide_social_tutorial();

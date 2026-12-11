@@ -1,0 +1,2 @@
+# ChatListener.showMessageToPlayer's blocked and friend-only sender checks, using prepared vanilla resources.
+horizon-client game::remote::chat::tests::blocked_and_friend_restricted_senders_do_not_show lib daily resources

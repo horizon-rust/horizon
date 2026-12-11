@@ -75,13 +75,14 @@ impl Game<'_> {
     /// `ChatListener.handleChatMessageError`: a message that fails validation shows as the red,
     /// italic `chat.validation_error` in its chat type (queued under Chat Delay as any
     /// message). Its signature counts as processed but not shown, for the acknowledgement the
-    /// client sends the server. Vanilla also
-    /// skips a blocked sender and one restricted to friends (not kept here either) and
+    /// client sends the server. `player_chat_line_body` then skips a blocked
+    /// sender and one restricted to friends, as vanilla does here, and
     /// narrates the line.
     pub(super) fn handle_chat_message_error_body(
         &mut self,
         chat_type: &play::ChatTypeBound,
         signature: Option<&Signature>,
+        sender: u128,
     ) {
         if let Some(signature) = signature {
             self.mark_message_processed(signature, false);
@@ -101,7 +102,7 @@ impl Game<'_> {
             signature: None,
             trust: ChatTrust::Error,
             narration,
-            sender: 0,
+            sender,
             chat_type: chat_type.chat_type.registry_id(),
             player: None,
         });
@@ -213,6 +214,14 @@ impl Game<'_> {
         if matches!(trust, ChatTrust::NotSecure) && self.settings.file.bool("onlyShowSecureChat") {
             return false;
         }
+        // `showMessageToPlayer` and `handleChatMessageError` drop a blocked
+        // sender (`Minecraft.isBlocked`, already checked when the packet
+        // arrived and again here, where Chat Delay held it) and one chat is
+        // restricted to friends from (`isFriendOnlyRestricted`). Disguised
+        // chat (`sender` 0) has neither check in vanilla.
+        if sender != 0 && (self.social_hides(sender) || self.friend_only_restricted(sender)) {
+            return false;
+        }
         // handleChatMessageError says its line as system chat, and mods are not told of it.
         let error = matches!(trust, ChatTrust::Error);
         let (system, kind, player) = (false, Some(chat_type), player.as_ref());
@@ -227,5 +236,74 @@ impl Game<'_> {
             self.say_chat_queued(&narration);
         }
         shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::native_entity_refs::tests::with_client_game;
+
+    fn queued(sender: u128) -> QueuedChat {
+        QueuedChat {
+            line: horizon_client::text::Text::literal("hello"),
+            signature: None,
+            trust: ChatTrust::Secure,
+            narration: "hello".to_owned(),
+            sender,
+            chat_type: 0,
+            player: None,
+        }
+    }
+
+    /// `ChatListener.showMessageToPlayer`'s sender checks at show time: a
+    /// hidden (blocked) sender never shows, and with chat limited to
+    /// friends a stranger does not either -- but the local player does, and
+    /// disguised chat (sender 0), which vanilla never subjects to either
+    /// check, still shows.
+    #[test]
+    #[ignore = "daily"]
+    fn blocked_and_friend_restricted_senders_do_not_show() {
+        with_client_game(|game| {
+            // The fixture's own profile is unset; give the local player a
+            // known id on the level (no connection, so `social_players`
+            // reads it from there).
+            game.remote = None;
+            game.level.player_uuid = Some([1, 2, 3, 4]);
+            let me = [1i32, 2, 3, 4]
+                .iter()
+                .fold(0u128, |a, &w| (a << 32) | u128::from(w as u32));
+            let stranger = 0x57_52_41_4e_47_45_52;
+            assert!(
+                game.player_chat_line(queued(stranger)),
+                "an ordinary sender shows"
+            );
+
+            game.social.hidden.insert(stranger);
+            assert!(
+                !game.player_chat_line(queued(stranger)),
+                "a hidden sender is dropped at show time"
+            );
+            game.social.hidden.remove(&stranger);
+
+            let was_only = horizon_client::social::chat_friends_only();
+            let was_enabled = horizon_client::social::is_friend_list_enabled();
+            horizon_client::social::set_friend_list_enabled(false);
+            horizon_client::social::set_chat_friends_only(true);
+            assert!(
+                !game.player_chat_line(queued(stranger)),
+                "a friend-restricted sender"
+            );
+            assert!(
+                game.player_chat_line(queued(me)),
+                "the local player is exempt"
+            );
+            assert!(
+                game.player_chat_line(queued(0)),
+                "disguised chat has no such check"
+            );
+            horizon_client::social::set_chat_friends_only(was_only);
+            horizon_client::social::set_friend_list_enabled(was_enabled);
+        });
     }
 }

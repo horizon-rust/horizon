@@ -2784,6 +2784,24 @@ impl Game<'_> {
                 }
             }
             Phase::Dying { target, time } => {
+                // `DragonDeathPhase.doClientTick` on the integrated dragon's
+                // client copy: an explosion puff every 10 ticks through the
+                // whole dying flight, tested on the old time before the
+                // server tick's increment. The remote copy draws the same
+                // puff in `remote_dragon_phase_tick`.
+                if *time % 10 == 0 {
+                    let r = &mut self.dragon.as_mut().expect("dragon").random;
+                    let o = [
+                        f64::from((r.next_float() - 0.5) * 8.0),
+                        f64::from((r.next_float() - 0.5) * 4.0),
+                        f64::from((r.next_float() - 0.5) * 8.0),
+                    ];
+                    self.particles.add(
+                        &ParticleOptions::simple(ParticleType::ExplosionEmitter),
+                        [pos.x + o[0], pos.y + 2.0 + o[1], pos.z + o[2]],
+                        [0.0; 3],
+                    );
+                }
                 *time += 1;
                 let t = *target.get_or_insert(Vec3::new(
                     0.5,
