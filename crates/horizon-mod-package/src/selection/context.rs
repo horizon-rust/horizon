@@ -436,6 +436,12 @@ mod tests {
     }
 
     #[test]
+    fn convert_help_stops_parsing_before_an_option_without_its_value() {
+        assert!(parse(&["convert", "--help", "--into"], None).is_information_request());
+        assert!(parse(&["convert", "-h", "--game-dir"], None).is_information_request());
+    }
+
+    #[test]
     fn convert_subcommand_parses_selection_options_and_uses_server_jars() {
         use crate::manifest::Side;
         let parsed = parse(

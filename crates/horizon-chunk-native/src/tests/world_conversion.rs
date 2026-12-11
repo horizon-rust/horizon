@@ -894,6 +894,19 @@ fn invalid_later_dimension_does_not_publish_world_conversion() {
     assert!(!world.join(save::NATIVE_LEVEL).exists());
     assert!(!world.join(STORE_DIR).exists());
     assert!(!world.join(LEVEL_ANVIL_BACKUP).exists());
+    for (id, _) in DIMS {
+        let dimension = save::dimension_dir(world, id);
+        assert!(dimension.join("region").is_dir(), "{id}");
+        assert!(dimension.join(FULL_FILE).is_file(), "{id}");
+        for entry in [
+            STORE_DIR,
+            "chunks.anvil.backup",
+            ".chunk-convert-to-native",
+            ".chunk-convert-to-anvil",
+        ] {
+            assert!(!dimension.join(entry).exists(), "{id}: {entry}");
+        }
+    }
 }
 
 #[test]
@@ -973,15 +986,8 @@ fn converts_nested_dimension_named_data() {
     assert!(nested.join(FULL_FILE).is_file());
 }
 
-#[test]
-fn convert_world_resume_to_anvil_preserves_newer_level_dat_saved_before_cleanup() {
-    install_once();
-    let dir = tempfile::tempdir().unwrap();
-    let world = dir.path();
-    let (_, expected) = fixture_world(world);
-    run_world(world, Format::Native);
-
-    // Interrupt Native -> Anvil right after restoring level.dat, before removing level.horizon.dat.
+/// Interrupt Native -> Anvil right after restoring level.dat, before removing level.horizon.dat.
+fn interrupt_anvil_conversion_after_level_dat_restore(world: &Path) {
     let (ctx, _) = world_context();
     let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = convert::convert_world_inner(
@@ -1008,6 +1014,17 @@ fn convert_world_resume_to_anvil_preserves_newer_level_dat_saved_before_cleanup(
         "expected interruption after level.dat restore"
     );
     assert!(world.join(save::CONVERT_JOURNAL).is_file());
+}
+
+#[test]
+fn convert_world_resume_to_anvil_preserves_newer_level_dat_saved_before_cleanup() {
+    install_once();
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (_, expected) = fixture_world(world);
+    run_world(world, Format::Native);
+
+    interrupt_anvil_conversion_after_level_dat_restore(world);
     assert!(world.join(save::NATIVE_LEVEL).is_file());
     assert!(!any_dimension_is_native_or_switching(world));
 
@@ -1044,4 +1061,127 @@ fn convert_world_resume_to_anvil_preserves_newer_level_dat_saved_before_cleanup(
     assert_eq!(level.name, "Saved by vanilla");
     assert_eq!(level.time, 99_999);
     verify_anvil_records(world, &expected);
+}
+
+#[test]
+fn convert_world_resume_to_anvil_keeps_newer_metadata_left_only_in_level_dat_old() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (_, expected) = fixture_world(world);
+    run_world(world, Format::Native);
+    interrupt_anvil_conversion_after_level_dat_restore(world);
+
+    // A writer saves newer metadata, then stops after its next save rotated that file to
+    // level.dat_old and before the replacement was installed.
+    let mut root = save::read_dat(&world.join("level.dat")).unwrap();
+    let Some(Tag::Compound(data)) = root.get_mut("Data") else {
+        panic!("missing Data compound");
+    };
+    data.insert("Time".into(), Tag::Long(99_999));
+    save::write_dat_durable(&world.join("level.dat"), root).unwrap();
+    let newer = fs::read(world.join("level.dat")).unwrap();
+    fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+
+    run_world(world, Format::Anvil);
+    assert!(!world.join(save::CONVERT_JOURNAL).exists());
+    assert!(!world.join(save::NATIVE_LEVEL).exists());
+    assert_eq!(fs::read(world.join("level.dat")).unwrap(), newer);
+    verify_anvil_records(world, &expected);
+}
+
+#[test]
+fn converts_a_dimension_named_like_a_native_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fixture_world(world);
+    let id = "test:a/chunks.horizon";
+    let nested = save::dimension_dir(world, id);
+    fixture_dimension(&nested, LevelShape::OVERWORLD, 77);
+    let report = run_world(world, Format::Native);
+    assert!(
+        report.dimensions.iter().any(|dim| dim.id == id),
+        "expected {id} in {:?}",
+        report.dimensions
+    );
+    assert!(nested.join(STORE_DIR).is_dir());
+    let report = run_world(world, Format::Anvil);
+    assert!(
+        report.dimensions.iter().any(|dim| dim.id == id),
+        "expected {id} in {:?}",
+        report.dimensions
+    );
+    assert!(!nested.join(STORE_DIR).exists());
+    assert!(nested.join(FULL_FILE).is_file());
+}
+
+#[test]
+fn converts_a_dimension_named_like_a_converter_artifact() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fixture_world(world);
+    let id = "test:foo/.chunk-convert-pocket";
+    let pocket = save::dimension_dir(world, id);
+    fixture_dimension(&pocket, LevelShape::OVERWORLD, 55);
+    let report = run_world(world, Format::Native);
+    assert!(
+        report.dimensions.iter().any(|dim| dim.id == id),
+        "expected {id} in {:?}",
+        report.dimensions
+    );
+    assert!(pocket.join(STORE_DIR).is_dir());
+}
+
+#[test]
+fn refuses_a_backup_named_folder_that_holds_a_dimension_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fixture_world(world);
+    run_world(world, Format::Native);
+    // `mod:realm/deep/chunks.anvil.backup` is a valid level id: in a native world its store
+    // sits inside the folder the conversion left as `mod:realm/deep`'s Anvil backup.
+    let backup = save::dimension_dir(world, DIMS[2].0).join("chunks.anvil.backup");
+    assert!(backup.join("region").is_dir());
+    let store = backup.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("commit.sec"), b"store").unwrap();
+    fail_world(world, Format::Anvil, "named like a conversion backup");
+    assert!(world.join(save::NATIVE_LEVEL).is_file());
+    assert!(!world.join(save::CONVERT_JOURNAL).exists());
+    assert!(store.join("commit.sec").is_file());
+}
+
+#[test]
+fn keep_staging_retains_every_unpublished_dimension_when_a_later_one_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (_, expected) = fixture_world(world);
+    let last = save::dimension_dir(world, DIMS[2].0);
+    let mut invalid = expected[2].2[1].clone();
+    if let Tag::Compound(fields) = &mut invalid.tag {
+        fields.insert("xPos".into(), Tag::Int(PROTO.0 + 1));
+    } else {
+        panic!("expected a compound proto");
+    }
+    fs::remove_file(last.join(PROTO_FILE)).unwrap();
+    write(&last, PROTO_FILE, PROTO, &invalid);
+    let (ctx, _) = world_context();
+    let options = Options { keep_staging: true };
+    let error = convert_world(world, Format::Native, &ctx, options, |_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("coordinate"), "{error}");
+    for (id, _) in DIMS {
+        let kept = fs::read_dir(save::dimension_dir(world, id))
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".chunk-convert-staging-")
+            })
+            .count();
+        assert_eq!(kept, 1, "{id}: {error}");
+    }
+    assert!(!world.join(save::CONVERT_JOURNAL).exists());
 }

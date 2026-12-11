@@ -733,6 +733,23 @@ mod tests {
     }
 
     #[test]
+    fn convert_forwards_absolute_paths_to_the_game_it_moves_into_the_server_folder() {
+        let command = convert_command(
+            Path::new("horizon-engine"),
+            Path::new("srv"),
+            Path::new("srv/resources"),
+            Path::new("srv/world"),
+            "native",
+            false,
+        );
+        let args: Vec<PathBuf> = command.get_args().map(PathBuf::from).collect();
+        for flag in ["--game-dir", "--resources", "convert"] {
+            let at = args.iter().position(|arg| arg == Path::new(flag)).unwrap();
+            assert!(args[at + 1].is_absolute(), "{flag} {:?}", args[at + 1]);
+        }
+    }
+
+    #[test]
     fn report_words_become_the_console_line() {
         assert_eq!(report_line(&[]).unwrap(), (60, "horizon-report 60".into()));
         assert_eq!(
