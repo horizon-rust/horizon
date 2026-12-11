@@ -913,9 +913,6 @@ impl Game<'_> {
         c.previous = c.position;
         c.previous_yaw = c.yaw;
         c.previous_pitch = c.pitch;
-        // Where this tick's `NewMinecartBehavior` steps start in
-        // `lerp_steps`, for the host camera's playback of them below.
-        let steps_from = c.lerp_steps.len();
         // AbstractMinecart.tick: each counts down only while positive.
         if c.hurt_time > 0 {
             c.hurt_time -= 1;
@@ -1068,9 +1065,6 @@ impl Game<'_> {
             }
             _ => {}
         }
-        // The integrated host's camera plays this tick's steps on the same
-        // 3-tick batch a remote client would (no packet brings them here).
-        self.snapshot_integrated_cart(c, steps_from);
         true
     }
     /// The cart passes over the rail at `pos`: `minecart_pass`, delivered after its batch.

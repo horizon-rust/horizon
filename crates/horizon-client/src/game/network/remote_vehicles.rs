@@ -452,13 +452,7 @@ impl Game<'_> {
         self.carts
             .iter()
             .find(|c| c.id == id && c.kind == super::minecarts::CartKind::Rideable)?;
-        // A remote cart's steps come by packet; the integrated server's own
-        // cart (the host's ride) records the same steps on itself, played
-        // back the same way for the camera only.
-        let (mut position, _, _) = match self.remote_minecart_lerp(id, partial) {
-            Some(lerp) => lerp,
-            None => self.integrated_minecart_lerp(id, partial)?,
-        };
+        let (mut position, _, _) = self.remote_minecart_lerp(id, partial)?;
         position[1] += super::minecarts::SEAT;
         Some(position)
     }

@@ -175,7 +175,6 @@ impl Game<'_> {
                 r.passenger_vehicles.clear();
                 r.lerps.clear();
                 r.cart_lerps.clear();
-                r.integrated_cart_lerps.clear();
                 r.stepped.clear();
                 r.head_lerps.clear();
                 r.pending_items.clear();

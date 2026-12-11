@@ -2,26 +2,6 @@
 
 use super::*;
 
-/// `ClientPacketListener.handleMinecartAlongTrack`: the steps a cart
-/// recorded from `from` on, unpacked as that handler unpacks the packet's,
-/// queued on `lerp` for its next batch. Returns how many joined.
-fn queue_integrated_steps(
-    lerp: &mut CartLerp,
-    c: &crate::game::minecarts::Minecart,
-    from: usize,
-) -> usize {
-    let at = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
-    let steps = &c.lerp_steps[from.min(c.lerp_steps.len())..];
-    lerp.pending.extend(steps.iter().map(|s| CartStep {
-        position: at(s.position),
-        movement: at(s.movement),
-        yaw: horizon_protocol::buf::unpack_degrees(s.yaw),
-        pitch: horizon_protocol::buf::unpack_degrees(s.pitch),
-        weight: s.weight,
-    }));
-    steps.len()
-}
-
 impl Game<'_> {
     /// `AbstractMinecartRenderer.newExtractState`: sample the same weighted
     /// steps at the frame's partial tick, including corners within one tick.
@@ -31,58 +11,6 @@ impl Game<'_> {
         partial: f32,
     ) -> Option<([f64; 3], f32, f32)> {
         let lerp = self.remote.as_ref()?.cart_lerps.get(&(id as i32))?;
-        if lerp.current.is_empty() {
-            return None;
-        }
-        let (p, _, yaw, pitch) = lerp.at(partial);
-        Some(([p.x, p.y, p.z], yaw, pitch))
-    }
-
-    /// Queue the steps an integrated server cart recorded this tick (from
-    /// `from` in its recorded steps) and advance the batch one tick, the
-    /// same playback a remote cart gets but without applying it to the
-    /// cart: the integrated cart is the server's own, so
-    /// only this window's camera samples it (`Camera.alignWithEntity`'s
-    /// `NewMinecartBehavior` branch). The batch plays from the last step
-    /// played, where vanilla's client cart stands when the batch swaps; a
-    /// fresh cart plays from where it stood at the tick's start.
-    pub(in crate::game) fn snapshot_integrated_cart(
-        &mut self,
-        c: &crate::game::minecarts::Minecart,
-        from: usize,
-    ) {
-        let Some(r) = self.remote.as_mut() else {
-            return;
-        };
-        let start = CartStep {
-            position: c.previous,
-            movement: c.velocity,
-            yaw: c.previous_yaw,
-            pitch: c.previous_pitch,
-            weight: 0.0,
-        };
-        let lerp = r
-            .integrated_cart_lerps
-            .entry(c.id as i32)
-            .or_insert_with(CartLerp::new);
-        queue_integrated_steps(lerp, c, from);
-        let old = lerp.current.last().copied().unwrap_or(start);
-        lerp.advance(old);
-    }
-
-    /// The integrated cart's curved position at `partial`, for the rider's
-    /// camera (`Camera.alignWithEntity`): the batch the server's steps are
-    /// playing over 3 ticks, sampled exactly as a remote cart's is.
-    pub(in crate::game) fn integrated_minecart_lerp(
-        &self,
-        id: u32,
-        partial: f32,
-    ) -> Option<([f64; 3], f32, f32)> {
-        let lerp = self
-            .remote
-            .as_ref()?
-            .integrated_cart_lerps
-            .get(&(id as i32))?;
         if lerp.current.is_empty() {
             return None;
         }
@@ -370,51 +298,69 @@ mod tests {
         }
     }
 
-    /// `Camera.alignWithEntity`'s `NewMinecartBehavior` branch on the
-    /// integrated server: the steps the cart recorded this tick join the
-    /// batch queue and play over 3 ticks, so three quarters through the
-    /// batch the camera sits at the curve's midpoint (halfway from the
-    /// corner (1, 0, 0) toward (1, 0, 1) on an east-then-south path), not
-    /// on the straight line between the tick endpoints.
+    /// `Camera.alignWithEntity`'s `NewMinecartBehavior` branch through the
+    /// window's own path: the steps arrive as `MoveMinecartAlongTrack`
+    /// (the packet the integrated server's hub sends every tracking client,
+    /// its host window included, from the steps the server cart recorded),
+    /// queue on the window cart's playback, and play over 3 ticks. Three
+    /// quarters through the batch the rider's camera sits at the curve's
+    /// midpoint (halfway from the corner (1, 0, 0) toward (1, 0, 1) on an
+    /// east-then-south path), not on the straight line between the tick
+    /// endpoints. The playback moves only the window's cart mirror: the
+    /// authoritative server cart is never touched from here.
     #[test]
-    fn an_integrated_carts_steps_play_the_curve_for_the_riders_camera() {
-        let mut cart = crate::game::minecarts::Minecart::new(
-            7,
-            crate::game::minecarts::CartKind::Rideable,
-            Vec3::ZERO,
-        );
-        cart.lerp_steps = vec![step([1.0, 0.0, 0.0], 1.0), step([1.0, 0.0, 1.0], 1.0)];
-        let mut lerp = CartLerp::new();
-        let advance =
-            |lerp: &mut CartLerp, cart: &crate::game::minecarts::Minecart, from: usize| {
-                queue_integrated_steps(lerp, cart, from);
-                let old = lerp.current.last().copied().unwrap_or(CartStep {
-                    position: cart.previous,
-                    movement: Vec3::ZERO,
-                    yaw: cart.previous_yaw,
-                    pitch: cart.previous_pitch,
-                    weight: 0.0,
-                });
-                lerp.advance(old);
-            };
-        advance(&mut lerp, &cart, 0);
-        // First tick of the batch: a third played by its end.
-        let (first, _, _, _) = lerp.at(1.0);
-        assert!((first.x - 2.0 / 3.0).abs() < 1e-6, "{first:?}");
-        assert_eq!(first.z, 0.0);
-        // Third tick at a quarter: alpha 3/4 over the batch, halfway
-        // between the east and south steps (the curve's midpoint).
-        advance(&mut lerp, &cart, cart.lerp_steps.len());
-        advance(&mut lerp, &cart, cart.lerp_steps.len());
-        let (mid, _, _, _) = lerp.at(0.25);
-        assert!((mid.x - 1.0).abs() < 1e-6, "{mid:?}");
-        assert!((mid.z - 0.5).abs() < 1e-6, "{mid:?}");
-        // No steps recorded: nothing queues.
-        let mut idle = CartLerp::new();
-        assert_eq!(
-            queue_integrated_steps(&mut idle, &cart, cart.lerp_steps.len()),
-            0
-        );
-        assert!(idle.pending.is_empty() && idle.current.is_empty());
+    #[ignore = "daily"]
+    fn a_ridden_carts_packet_steps_play_the_curve_for_the_riders_camera() {
+        use horizon_protocol::connection::Pipe;
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "Rider").unwrap();
+            // A client's features are the server's, sent at join
+            // (`enabled_feature_ids` reads `remote.features` while connected).
+            let remote = game.remote.as_mut().unwrap();
+            if !remote
+                .features
+                .iter()
+                .any(|f| f == "minecraft:minecart_improvements")
+            {
+                let mut features = remote.features.to_vec();
+                features.push("minecraft:minecart_improvements".into());
+                remote.features = features.into();
+            }
+            game.carts.push(crate::game::minecarts::Minecart::new(
+                7,
+                crate::game::minecarts::CartKind::Rideable,
+                Vec3::ZERO,
+            ));
+            game.riding = Some(7);
+            // No steps yet: the camera has no curved path to sample.
+            assert!(game.remote_minecart_rider_position(1.0).is_none());
+            game.handle_packet(C::MoveMinecartAlongTrack(play::MoveMinecartAlongTrack {
+                id: 7,
+                steps: vec![step([1.0, 0.0, 0.0], 1.0), step([1.0, 0.0, 1.0], 1.0)],
+            }))
+            .unwrap();
+            // First tick of the batch: a third played by its end.
+            game.tick_remote_entities(true);
+            let first = game
+                .remote_minecart_rider_position(1.0)
+                .expect("the packet's steps play");
+            assert!((first[0] - 2.0 / 3.0).abs() < 1e-6, "{first:?}");
+            assert_eq!(first[2], 0.0);
+            assert!(
+                (first[1] - crate::game::minecarts::SEAT).abs() < 1e-6,
+                "{first:?}"
+            );
+            // Third tick at a quarter: alpha 3/4 over the batch, halfway
+            // between the east and south steps (the curve's midpoint).
+            game.tick_remote_entities(true);
+            game.tick_remote_entities(true);
+            let mid = game
+                .remote_minecart_rider_position(0.25)
+                .expect("the batch is still playing");
+            assert!((mid[0] - 1.0).abs() < 1e-6, "{mid:?}");
+            assert!((mid[2] - 0.5).abs() < 1e-6, "{mid:?}");
+        });
     }
 }
