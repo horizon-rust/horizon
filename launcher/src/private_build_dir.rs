@@ -40,7 +40,9 @@ pub(crate) fn program_data(program_data: Option<PathBuf>) -> PathBuf {
 /// and remembered in `real` (which only this account can write). ProgramData lets every account
 /// create folders, and add files below the folders others made, so a name anyone could work out
 /// (it was a hash of `real`) let another account plant the toolchain or a Cargo configuration
-/// there before the player's first build. None when no such folder can be made.
+/// there before the player's first build. Until `lock` runs the folder still carries the
+/// inherited ACLs, so it is used only when it is still empty after locking: anything planted in
+/// that window makes it be discarded instead. None when no such folder can be made.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn private_build_dir(
     real: &Path,
@@ -69,10 +71,15 @@ pub(crate) fn private_build_dir(
     let dir = public.join(&name);
     // `create_dir`, not `create_dir_all`: a folder that is already there is someone else's.
     fs::create_dir(&dir).ok()?;
-    if lock(&dir) && fs::write(&remembered, &name).is_ok() {
+    if lock(&dir)
+        && fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
+        && fs::write(&remembered, &name).is_ok()
+    {
         return Some(dir);
     }
-    let _ = fs::remove_dir(&dir);
+    // This caller made the folder (`create_dir` above), so what is in it now is either
+    // nothing or planted during the create-to-lock window; either way it is not kept.
+    let _ = fs::remove_dir_all(&dir);
     None
 }
 
@@ -103,9 +110,11 @@ mod tests {
             true
         };
         let dir = private_build_dir(&pavlo, &public, lock).unwrap();
-        assert!(ascii(&dir), "{}", dir.display());
         assert_eq!(dir.parent(), Some(public.as_path()));
         let name = dir.file_name().unwrap().to_str().unwrap();
+        // Only the generated basename must be ASCII: `public` here sits under the temp
+        // dir, which may itself contain non-ASCII components (`TMP`/`TMPDIR`).
+        assert!(ascii(Path::new(name)), "{name}");
         assert!(
             name.starts_with("horizon-launcher-") && name.len() == 49,
             "{name}"
@@ -128,6 +137,17 @@ mod tests {
         fs::create_dir_all(&unlockable).unwrap();
         assert_eq!(private_build_dir(&unlockable, &public, |_| false), None);
         assert_eq!(fs::read_dir(&public).unwrap().count(), 2);
+        // A folder something was planted in between creation and locking is not used,
+        // remembered, or left behind, even when the lock itself reports success.
+        let planted = root.join("Степан");
+        fs::create_dir_all(&planted).unwrap();
+        let plant = |dir: &Path| {
+            fs::write(dir.join("config.toml"), "").unwrap();
+            true
+        };
+        assert_eq!(private_build_dir(&planted, &public, plant), None);
+        assert_eq!(fs::read_dir(&public).unwrap().count(), 2);
+        assert!(!planted.join("build-folder.txt").exists());
         // A remembered name that isn't one of ours is not followed.
         fs::write(pavlo.join("build-folder.txt"), r"..\..\Windows").unwrap();
         let fresh = private_build_dir(&pavlo, &public, lock).unwrap();
