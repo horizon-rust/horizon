@@ -107,6 +107,29 @@ fn loot_replace_furnace_fuel_refuses_non_fuel() {
 
 #[test]
 #[ignore = "daily"]
+fn loot_replace_furnace_caps_an_over_max_stack() {
+    with_game(|game| {
+        assert!(game.run_command("setblock 4 200 4 furnace"));
+        // `AbstractFurnaceBlockEntity.setItem` limitSize: a rolled stack of
+        // 100 (over the 64 maximum) stores 64, in the input and fuel alike.
+        // (`/item` never gets here: its count is refused at parse.)
+        assert!(game.run_command(r#"loot replace block 4 200 4 container.0 1 loot {"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:cobblestone","modifier":[{"type":"minecraft:limit_count","limit":{"min":100}}]}]}]}"#));
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 0))
+                .map(|s| (s.item.to_string(), s.count)),
+            Some(("minecraft:cobblestone".into(), 64))
+        );
+        assert!(game.run_command(r#"loot replace block 4 200 4 container.1 1 loot {"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:coal","modifier":[{"type":"minecraft:limit_count","limit":{"min":100}}]}]}]}"#));
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 1))
+                .map(|s| (s.item.to_string(), s.count)),
+            Some(("minecraft:coal".into(), 64))
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn loot_replace_clears_empty_position_and_writes_following_real_item() {
     with_game(|game| {
         assert!(game.run_command("setblock 4 200 4 chest"));

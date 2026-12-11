@@ -540,7 +540,7 @@ impl Game<'_> {
         };
         (size > 0).then_some(size)
     }
-    fn block_slot_set(&mut self, p: [i32; 3], i: usize, stack: Option<ItemStack>) -> bool {
+    fn block_slot_set(&mut self, p: [i32; 3], i: usize, mut stack: Option<ItemStack>) -> bool {
         let key = (p[0], p[1], p[2]);
         let Some(size) = self.block_container_size(p).filter(|&size| i < size) else {
             return false;
@@ -553,14 +553,20 @@ impl Game<'_> {
                 .is_some_and(|m| m.contains(&*s.item))
         });
         let recipes = world_recipes!(self);
+        let items = world_items!(self);
         // `ChiseledBookShelfBlockEntity.setItem`: the slot written is the one
         // `updateState` takes, even when its occupancy does not change.
         let mut shelf_slot = None;
         match self.world.block_entities.get_mut(&key) {
             Some(BlockEntity::Furnace(f)) if i == 0 => {
-                f.set_input(&self.loop_context, recipes, stack)
+                f.set_input(&self.loop_context, recipes, items, stack)
             }
             Some(BlockEntity::Furnace(f)) => {
+                // `AbstractFurnaceBlockEntity.setItem` limits every slot it
+                // stores, not only the input `set_input` above restarts on.
+                if let Some(stack) = &mut stack {
+                    crate::furnace::limit_size(items, stack);
+                }
                 f.items[i] = stack;
                 self.world.modified.insert((p[0] >> 4, p[2] >> 4));
                 return true;
