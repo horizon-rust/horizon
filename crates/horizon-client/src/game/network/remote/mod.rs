@@ -627,7 +627,8 @@ pub(super) struct Remote {
     /// The open menu's title as the server named it, with its styles.
     menu_title: Option<horizon_client::text::Text>,
     menu_title_snapshot: Option<Arc<mod_api::Text>>,
-    pub(in crate::game) state_id: i32,
+    pub(in crate::game) inventory_state_id: i32,
+    pub(in crate::game) menu_state_id: i32,
     use_target: Option<[i32; 3]>,
     /// A mod menu's extra data, kept for the `OpenScreen` of its window that
     /// follows (`horizon:menu_extra`).
@@ -1089,7 +1090,7 @@ impl Game<'_> {
     }
 
     // level_state.rs
-    fn set_registries(&mut self, registries: Arc<Dynamic>) {
+    pub(super) fn set_registries(&mut self, registries: Arc<Dynamic>) {
         self.set_registries_body(registries)
     }
     pub(in crate::game) fn enter_remote_dimension(
@@ -2179,6 +2180,9 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
     fn use_delay(&self) -> u32 {
         self.0.use_delay
     }
+    fn held_repeat_input(&mut self, attack_down: bool, use_down: bool) -> (bool, bool) {
+        self.0.remote_held_repeat_click_input(attack_down, use_down)
+    }
     fn continue_attack(&mut self, down: bool) {
         self.0.remote_continue_attack(down);
     }
@@ -2205,6 +2209,14 @@ impl ClientMenu {
 }
 
 impl Remote {
+    pub(in crate::game) fn state_id_for(&self, container: i32) -> i32 {
+        if container == 0 {
+            self.inventory_state_id
+        } else {
+            self.menu_state_id
+        }
+    }
+
     pub(super) fn set_menu_title(&mut self, title: Option<horizon_client::text::Text>) {
         self.menu_title_snapshot = title.try_into_api().ok().flatten().map(Arc::new);
         self.menu_title = title;
