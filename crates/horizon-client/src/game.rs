@@ -12217,9 +12217,11 @@ pub use launch_api::{UsageError, exit_code};
 pub(crate) fn run_with(
     options: Options,
     native: horizon_mod_package::runtime::Runtime,
+    packages: horizon_mod_package::selection::StartupPackages,
 ) -> Result<()> {
     let mut options = Options::read(options)?;
     options.mods.native = Arc::new(native);
+    options.mods.startup_packages = Some(Arc::new(packages));
     if options.execution_role == execution_role::ExecutionRole::DedicatedServer
         && !dedicated::preflight(&mut options)?
     {
@@ -12360,6 +12362,9 @@ pub(crate) fn run_with(
     // Minecraft.<init>: read the last start's flag, then mark this one as not
     // finished until onGameLoadFinished. A dedicated server has no options.txt.
     if options.execution_role.is_client() {
+        if !Game::options_path().exists() {
+            FIRST_LAUNCH.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if unclean_start_recovery(&mut early_settings) {
             log::warn!(
                 "Detected unexpected shutdown during last game startup: resetting fullscreen mode and MSAA"
@@ -12724,6 +12729,12 @@ mod hud_vertex_tests {
         assert!(batch.vertices.is_empty());
         assert!(batch.vertices.capacity() >= capacity);
     }
+}
+
+static FIRST_LAUNCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn take_first_launch() -> bool {
+    FIRST_LAUNCH.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Resolve `(miss_time, use_delay, right_click_delay)` from a `client_click_input`

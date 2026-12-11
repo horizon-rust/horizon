@@ -491,6 +491,10 @@ pub(super) struct Remote {
     /// A network session, not the integrated server's memory connection or a replay.
     pub(super) external_server: bool,
     pub brand: String,
+    /// A `Brand` event arrived: vanilla's `serverBrand` is non-null from then on, even when the
+    /// server sent an empty brand. The `"unknown"` placeholder in `brand` before that is internal
+    /// (the debug line, the perf link), never a received brand.
+    pub(super) brand_received: bool,
     pub(super) recipe_viewer: crate::game::recipe_book::ViewerChannels,
     /// This connection's configured feature flags, carried through reconfiguration.
     pub(super) features: std::sync::Arc<[String]>,
@@ -1218,10 +1222,10 @@ impl Game<'_> {
     }
 
     // scoreboard.rs
-    fn remote_objective(&mut self, p: play::SetObjective) {
+    fn remote_objective(&mut self, p: play::SetObjective) -> Result<()> {
         self.remote_objective_body(p)
     }
-    fn remote_team(&mut self, p: play::SetPlayerTeam) {
+    fn remote_team(&mut self, p: play::SetPlayerTeam) -> Result<()> {
         self.remote_team_body(p)
     }
 
