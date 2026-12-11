@@ -2752,6 +2752,48 @@ impl Game<'_> {
             self.world.block_lock(key),
         ))
     }
+    /// `CampfireBlock.isSmokeyPos` at `pos` from this game's own readers:
+    /// a loot place is captured for every roll, so it must not build a
+    /// `MobWorld` (and its mob/team view) to ask.
+    pub(in crate::game) fn smokey_at(&self, pos: [i32; 3]) -> bool {
+        horizon_client::beehive::smokey_with(
+            pos,
+            |x, y, z| &self.res.facts().get(self.world.block(x, y, z)).name,
+            |x, y, z, key| {
+                self.pack
+                    .assets
+                    .registry
+                    .state(self.world.block(x, y, z))
+                    .and_then(|s| s.properties.get(key))
+                    .map(String::as_str)
+            },
+            |tag, block| {
+                self.items()
+                    .block_tags
+                    .get(tag)
+                    .is_some_and(|s| s.contains(block))
+            },
+            |x, y, z| {
+                let mut scene = horizon_client::collisions::SceneCollisions {
+                    world: &self.world,
+                    binding: self.collision,
+                    subject: None,
+                };
+                self.collision
+                    .collision_shape_with_context(
+                        &mut scene,
+                        self.world.block(x, y, z),
+                        horizon_core::position::BlockPos::new(x, y, z),
+                        &horizon_world::collision_context::CollisionContext::empty(false),
+                    )
+                    .map(|shape| {
+                        let offset = Vec3::new(f64::from(x), f64::from(y), f64::from(z));
+                        shape.boxes().iter().map(|b| b.move_by(offset)).collect()
+                    })
+                    .unwrap_or_default()
+            },
+        )
+    }
     /// Where a loot roll at `origin` happens, for a mod's own loot kinds:
     /// the block entity it may copy from, the block and light facts at the
     /// origin (`LocationPredicate`), and this level as
@@ -2855,7 +2897,7 @@ impl Game<'_> {
             }),
             // `CampfireBlock.isSmokeyPos` at the origin's block, as the
             // advancement predicate view reads it.
-            smokey: loaded.then(|| horizon_client::beehive::smokey(&self.mob_world_base(&[]), pos)),
+            smokey: loaded.then(|| self.smokey_at(pos)),
         }
     }
     /// `Block.getDrops` for a block a player breaks: the block's loot table

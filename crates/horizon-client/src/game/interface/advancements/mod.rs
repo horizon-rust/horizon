@@ -332,7 +332,7 @@ impl adv::World for View<'_, '_> {
     }
     /// `CampfireBlock.isSmokeyPos`: share the beehive smoke test.
     fn smokey(&self, p: [i32; 3]) -> bool {
-        horizon_client::beehive::smokey(&self.0.mob_world_base(&[]), p)
+        self.0.smokey_at(p)
     }
     fn block_entity_nbt(&self, p: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
         self.0.block_entity_nbt(p)

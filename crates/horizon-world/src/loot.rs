@@ -5033,6 +5033,14 @@ mod entity_place_tests {
         assert!(matches(&dist, &player, Some(&near)));
         assert!(!matches(&dist, &player, Some(&far)));
         assert!(!matches(&dist, &player, None));
+        // The bound itself is inclusive, on either side of it.
+        let edge = place([1.5, 64.0, 0.5], "minecraft:overworld");
+        let exact = serde_json::json!({"minecraft:distance": {
+            "absolute": {"min": 1.0, "max": 1.0}}});
+        assert!(matches(&exact, &player, Some(&edge)));
+        let inside = serde_json::json!({"minecraft:distance": {
+            "absolute": {"max": 0.5}}});
+        assert!(!matches(&inside, &player, Some(&edge)));
 
         let loc = serde_json::json!({"minecraft:location": {
             "dimension": "minecraft:overworld", "position": {"y": 64.0}}});
@@ -5053,6 +5061,31 @@ mod entity_place_tests {
             &placed_entity("minecraft:zombie"),
             Some(&near)
         ));
+
+        // Block facts captured at ORIGIN stand for the entity's block only
+        // in that same block: a block predicate passes there and fails
+        // across blocks, instead of reading the origin's block.
+        let mut stone = place([0.5, 64.0, 0.5], "minecraft:overworld");
+        stone.block = Some(LootBlockState {
+            name: "minecraft:stone".to_owned(),
+            properties: crate::chunk::BlockProperties::new(),
+        });
+        let at_stone = serde_json::json!({"minecraft:location": {
+            "block": {"blocks": "minecraft:stone"}}});
+        assert!(matches(&at_stone, &player, Some(&stone)));
+        let mut far_stone = place([10.5, 64.0, 0.5], "minecraft:overworld");
+        far_stone.block = stone.block.clone();
+        assert!(!matches(&at_stone, &player, Some(&far_stone)));
+
+        // `flags` reads the captured fire state both ways.
+        let mut burning = placed_entity("minecraft:player");
+        burning.on_fire = true;
+        let on_fire = serde_json::json!({"minecraft:flags": {"is_on_fire": true}});
+        let not_on_fire = serde_json::json!({"minecraft:flags": {"is_on_fire": false}});
+        assert!(matches(&on_fire, &burning, Some(&near)));
+        assert!(!matches(&not_on_fire, &burning, Some(&near)));
+        assert!(matches(&not_on_fire, &player, Some(&near)));
+        assert!(!matches(&on_fire, &player, Some(&near)));
     }
 
     /// `EntityLocationPredicate`'s fluid is `FluidPredicate` at the
