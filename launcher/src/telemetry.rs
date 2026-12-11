@@ -241,8 +241,10 @@ pub fn with_example_gpu(mut system: System) -> System {
 }
 
 /// "Delete my data": the server deletes everything sent under this install's ID, the waiting
-/// items go, and the install gets a new ID. If the server can't be reached, or sending is turned
-/// off so it can't be asked, the ID is kept, so the deletion can be asked again.
+/// items go, and the install gets a new ID. If the server can't be reached, refuses (no valid
+/// delete proof registered yet), or sending is turned off so it can't be asked, the ID is kept
+/// — and, unless sending is off, the waiting items too, so the next upload registers the proof
+/// and the deletion can be asked again.
 pub fn delete_my_data() -> Result<String, String> {
     delete_my_data_in(
         &home(),
@@ -259,10 +261,19 @@ fn delete_my_data_in(
     delete: impl FnOnce(&str, &str, &str) -> Result<(), String>,
 ) -> Result<String, String> {
     let mut consent = Consent::load(home);
-    outbox::clear(home).map_err(|e| e.to_string())?;
+    // An install saved before delete secrets existed gains and keeps one now, so the deletion
+    // below presents the same secret its next upload would register.
+    let had_secret = horizon_telemetry::consent::is_delete_secret(&consent.delete_secret);
+    if consent.ensure_delete_secret() && !had_secret {
+        let _ = consent.save(home);
+    }
     let remote = match endpoint {
-        _ if consent.install_id.is_empty() => "Nothing was ever sent from here.",
+        _ if consent.install_id.is_empty() => {
+            outbox::clear(home).map_err(|e| e.to_string())?;
+            "Nothing was ever sent from here."
+        }
         None => {
+            outbox::clear(home).map_err(|e| e.to_string())?;
             return Err(
                 "Sending is turned off here (HORIZON_TELEMETRY_URL=off), so the server \
                 can't be asked to delete what was sent. Nothing is waiting, and this install keeps \
@@ -271,8 +282,20 @@ fn delete_my_data_in(
             );
         }
         Some(url) => {
-            delete(&url, &consent.install_id, &consent.delete_secret)
-                .map_err(|e| format!("The server could not be reached ({e}). Try again later."))?;
+            // The waiting items go only once the server has deleted: clearing them first could
+            // strand the registration this install still needs on a refused deletion.
+            delete(&url, &consent.install_id, &consent.delete_secret).map_err(|e| {
+                if e.starts_with("the server refused") {
+                    format!(
+                        "The server refused the deletion ({e}). Nothing was deleted, and this \
+                         install keeps its ID and its waiting items, so it can be asked again \
+                         once an upload from here has registered its delete proof."
+                    )
+                } else {
+                    format!("The server could not be reached ({e}). Try again later.")
+                }
+            })?;
+            outbox::clear(home).map_err(|e| e.to_string())?;
             "The server deleted everything sent from here."
         }
     };
@@ -608,6 +631,73 @@ mod tests {
         .unwrap();
         assert!(asked.get() && said.contains("deleted everything"), "{said}");
         assert_ne!(Consent::load(&home).install_id, id);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_refused_deletion_keeps_the_id_and_the_waiting_items() {
+        let home = std::env::temp_dir().join(format!(
+            "horizon-launcher-delete-refused-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut consent = Consent::load(&home);
+        consent.answer(Choices::ALL);
+        consent.save(&home).unwrap();
+        let id = consent.install_id.clone();
+        let item = Item::new(Source::Launcher, "0.1.5", Payload::Crash(Crash::default()));
+        assert!(outbox::push(&home, &item).unwrap());
+        let refused = delete_my_data_in(&home, Some("https://example.org".into()), |_, _, _| {
+            Err(
+                "the server refused this deletion (403): no valid delete secret is \
+                     registered for this install"
+                    .into(),
+            )
+        })
+        .unwrap_err();
+        assert!(refused.contains("refused"), "{refused}");
+        assert!(
+            !refused.contains("could not be reached"),
+            "a refusal is not a connection failure: {refused}"
+        );
+        assert_eq!(Consent::load(&home).install_id, id);
+        assert_eq!(outbox::pending(&home).len(), 1, "still waiting to be sent");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_legacy_install_presents_a_minted_persisted_secret() {
+        let home = std::env::temp_dir().join(format!(
+            "horizon-launcher-delete-legacy-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut consent = Consent::load(&home);
+        consent.answer(Choices::ALL);
+        consent.delete_secret.clear();
+        consent.save(&home).unwrap();
+        let id = consent.install_id.clone();
+        let at_delete = home.clone();
+        let presented = std::cell::Cell::new(String::new());
+        let persisted = std::cell::Cell::new(false);
+        let said = delete_my_data_in(
+            &home,
+            Some("https://example.org".into()),
+            |_, from, proof| {
+                persisted.set(Consent::load(&at_delete).delete_secret == proof);
+                presented.set(proof.to_owned());
+                assert_eq!(from, id);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(said.contains("deleted everything"), "{said}");
+        let presented = presented.take();
+        assert!(
+            horizon_telemetry::consent::is_delete_secret(&presented),
+            "a legacy install mints a real secret: {presented}"
+        );
+        assert!(persisted.get(), "the presented secret was saved first");
         std::fs::remove_dir_all(&home).unwrap();
     }
 }

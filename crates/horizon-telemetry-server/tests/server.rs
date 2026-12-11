@@ -446,6 +446,30 @@ async fn an_install_without_a_registered_hash_cannot_be_deleted_by_id_alone() {
     );
 }
 
+/// The hash of the empty secret registers nothing, and a deletion presenting no proof (or a
+/// wrong one) is refused for such an install: missing proof is never the empty secret.
+#[tokio::test]
+async fn an_empty_delete_secret_neither_registers_nor_deletes() {
+    let s = server(generous());
+    let mut sent = Batch::new(&install(10), vec![perf("Apple M4 Pro", 12)]);
+    sent.delete_hash = horizon_telemetry::consent::delete_hash_hex("");
+    let body = batch::encode(&sent);
+    assert_eq!(s.post_raw(body, Some("zstd")).await, StatusCode::NO_CONTENT);
+    for auth in [None, Some("Bearer whatever")] {
+        let mut req = Request::delete(format!("/v1/installs/{}", install(10)));
+        if let Some(auth) = auth {
+            req = req.header("authorization", auth);
+        }
+        let (code, _) = s.send(req.body(Body::empty()).unwrap()).await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "authorization {auth:?}");
+        assert_eq!(
+            s.app.newest_day(&store::install_key(&install(10)).unwrap()),
+            Some(DAY),
+            "a refused deletion deletes nothing"
+        );
+    }
+}
+
 #[tokio::test]
 async fn raw_rows_expire_and_the_totals_stay() {
     let s = server(Config {

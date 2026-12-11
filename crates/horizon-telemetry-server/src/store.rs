@@ -186,12 +186,15 @@ impl Store {
         let install = install_key(&batch.install_id).unwrap_or_default();
         let tx = self.db.transaction()?;
         // The first hash an install registers sticks: batches are unauthenticated by design,
-        // so a later batch could otherwise replace the owner's hash with its own.
+        // so a later batch could otherwise replace the owner's hash with its own. The hash of
+        // the empty secret never registers: it is the one "secret" anyone can present.
         if let Some(hash) = delete_hash_key(&batch.delete_hash) {
-            tx.execute(
-                "INSERT OR IGNORE INTO install_secrets (install, hash) VALUES (?1, ?2)",
-                params![install, hash],
-            )?;
+            if !digest_eq(&hash, &horizon_telemetry::consent::delete_digest("")) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO install_secrets (install, hash) VALUES (?1, ?2)",
+                    params![install, hash],
+                )?;
+            }
         }
         for item in &batch.items {
             match &item.payload {
@@ -243,10 +246,16 @@ impl Store {
 
     /// Deletes everything an install sent when `proof` (SHA-256 of the presented delete
     /// secret) matches the hash its batches registered; the days it touched get their totals
-    /// rebuilt. An install with rows but no registered hash (sent before hashes existed, and
-    /// nothing since) is refused rather than wiped on the strength of its ID alone; its rows
-    /// still expire with the rest. An install with neither rows nor a hash deletes nothing.
-    pub fn delete_install(&mut self, install: &[u8], proof: &[u8]) -> rusqlite::Result<Deleted> {
+    /// rebuilt. No proof presented (None) is refused for a registered install, never read as
+    /// the empty secret. An install with rows but no registered hash (sent before hashes
+    /// existed, and nothing since) is refused rather than wiped on the strength of its ID
+    /// alone; its rows still expire with the rest. An install with neither rows nor a hash
+    /// deletes nothing.
+    pub fn delete_install(
+        &mut self,
+        install: &[u8],
+        proof: Option<&[u8]>,
+    ) -> rusqlite::Result<Deleted> {
         let stored: Option<Vec<u8>> = self
             .db
             .query_row(
@@ -256,7 +265,9 @@ impl Store {
             )
             .optional()?;
         match &stored {
-            Some(expected) if !digest_eq(expected, proof) => return Ok(Deleted::Refused),
+            Some(expected) if !proof.is_some_and(|p| digest_eq(expected, p)) => {
+                return Ok(Deleted::Refused);
+            }
             Some(_) => {}
             None => {
                 let rows: i64 = self.db.query_row(

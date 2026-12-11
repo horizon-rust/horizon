@@ -697,16 +697,18 @@ async fn forget(State(app): State<Arc<App>>, Path(id): Path<String>, req: Reques
     };
     // Knowing the install ID is not enough: the install proves it is its own with the delete
     // secret it kept locally (`Authorization: Bearer <secret>`), hashed here and compared
-    // against the hash its batches carried. A missing or wrong one deletes nothing.
+    // against the hash its batches carried. A missing or wrong one deletes nothing, and a
+    // missing one is never read as the empty secret.
     let presented = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    let proof = horizon_telemetry::consent::delete_digest(presented);
+        .filter(|secret| !secret.is_empty());
+    let proof = presented.map(horizon_telemetry::consent::delete_digest);
     let deleted = match blocking(&app, move |app| {
-        app.store().delete_install(&install, &proof)
+        app.store()
+            .delete_install(&install, proof.as_ref().map(|p| &p[..]))
     })
     .await
     {

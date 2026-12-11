@@ -110,7 +110,8 @@ impl Consent {
     /// Records the player's answer now. The install ID is made at the first yes and kept when
     /// they turn everything off, so "Delete my data" can still name it; the delete secret is
     /// made with it (an answer saved before the secret existed gains one here, to ride the
-    /// next batch) and likewise kept when everything is off.
+    /// next batch) and likewise kept when everything is off. Secure randomness failing leaves
+    /// the secret unset: the next upload or deletion retries (see [`Self::ensure_delete_secret`]).
     pub fn answer(&mut self, choices: Choices) {
         self.version = CONSENT_VERSION;
         self.answered = crate::now_secs();
@@ -119,21 +120,43 @@ impl Consent {
             if self.install_id.is_empty() {
                 self.install_id = new_install_id();
             }
-            if !is_delete_secret(&self.delete_secret) {
-                self.delete_secret = new_delete_secret();
-            }
+            self.ensure_delete_secret();
         }
     }
 
     /// A new install ID (after "Delete my data"): nothing sent later links to what came before,
-    /// and the new install gets a fresh delete secret (none with everything off).
+    /// and the new install gets a fresh delete secret (none with everything off). When secure
+    /// randomness is unavailable the previous ID and secret stay, rather than pairing the new
+    /// ID with a guessable secret.
     pub fn reset_install_id(&mut self) {
         if self.choices.any() {
-            self.install_id = new_install_id();
-            self.delete_secret = new_delete_secret();
+            if let Some(secret) = new_delete_secret() {
+                self.install_id = new_install_id();
+                self.delete_secret = secret;
+            }
         } else {
             self.install_id = String::new();
             self.delete_secret = String::new();
+        }
+    }
+
+    /// Gives an install that has an ID but no valid delete secret one (an answer saved before
+    /// the secret existed), keeping the ID and choices. Secure randomness failing leaves the
+    /// secret unset. Whether it is set when this returns; saving it is the caller's job, so a
+    /// secret that cannot be kept locally is never registered with the server.
+    pub fn ensure_delete_secret(&mut self) -> bool {
+        if is_delete_secret(&self.delete_secret) {
+            return true;
+        }
+        if !is_install_id(&self.install_id) {
+            return false;
+        }
+        match new_delete_secret() {
+            Some(secret) => {
+                self.delete_secret = secret;
+                true
+            }
+            None => false,
         }
     }
 
@@ -158,9 +181,11 @@ pub fn is_install_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// 128 random bits in hex: the possession proof for deleting an install's data.
-pub fn new_delete_secret() -> String {
-    crate::random_hex(16)
+/// 128 random bits in hex from secure randomness: the possession proof for deleting an
+/// install's data. None when secure randomness is unavailable, so a secret is never made
+/// from the clock (unlike install IDs, which only need to not collide).
+pub fn new_delete_secret() -> Option<String> {
+    crate::random_hex_secure(16)
 }
 
 /// Whether `secret` looks like one of ours: 32 lowercase hex digits, like an install ID.
@@ -262,5 +287,24 @@ mod tests {
         consent.answer(Choices::ALL);
         assert!(is_delete_secret(&consent.delete_secret));
         assert!(is_delete_hash(&consent.delete_hash()));
+    }
+
+    #[test]
+    fn an_install_without_a_secret_gains_one_without_reanswering() {
+        // The upgraded install that never re-answers (version unchanged): loading gains the
+        // secret for its next upload, kept on every later look.
+        let id = new_install_id();
+        let mut consent = Consent {
+            version: CONSENT_VERSION,
+            choices: Choices::ALL,
+            install_id: id.clone(),
+            ..Consent::default()
+        };
+        assert!(consent.ensure_delete_secret());
+        assert_eq!(consent.install_id, id);
+        let secret = consent.delete_secret.clone();
+        assert!(is_delete_secret(&secret) && secret != id);
+        assert!(consent.ensure_delete_secret());
+        assert_eq!(consent.delete_secret, secret, "made once, then kept");
     }
 }
