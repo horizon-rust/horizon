@@ -4241,8 +4241,8 @@ pub enum DatIssue {
 
 pub use horizon_world::world_storage::{
     CONVERT_JOURNAL, NATIVE_LEVEL, NATIVE_STORE, StoreDir, conversion_journal_target,
-    has_conversion_journal, is_native as is_native_world, is_native_store_dir,
-    is_own_native_store, require_no_conversion_journal, store_dir_kind,
+    has_conversion_journal, is_native as is_native_world, is_native_store_dir, is_own_native_store,
+    require_no_conversion_journal, store_dir_kind,
 };
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
