@@ -7716,6 +7716,38 @@ mod tests {
     }
 
     #[test]
+    fn tab_reaches_a_keybinds_category_header() {
+        // `KeyBindsList.CategoryEntry` is the same `FocusableTextWidget` as
+        // `OptionsList.HeaderEntry`: in its 20-tall entry it is
+        // bottom-aligned, so the 17-tall widget sits at entry y+3 (its text,
+        // 4 down, keeps the y+7 the plain text had).
+        use winit::keyboard::KeyCode;
+        let atlas = atlas();
+        let mut s = Settings::default();
+        let mut ui = OptionsUi::default();
+        ui.show(Page::KeyBinds);
+        let (widgets, top, ..) = ui.layout(&s, 480.0, 8000.0);
+        let header = widgets
+            .iter()
+            .find(|w| matches!(w.kind, WKind::Header { .. }))
+            .expect("the vanilla categories are header widgets");
+        assert_eq!(header.y, top + 2.0 + 3.0);
+        assert_eq!(header.h, 17.0);
+        let mut saw_header = false;
+        for _ in 0..60 {
+            ui.key(&mut s, &atlas, KeyCode::Tab, None);
+            let (widgets, ..) = ui.layout(&s, 480.0, 8000.0);
+            if let Some(FocusId::Index(i)) = ui.focus
+                && matches!(widgets.get(i).map(|w| &w.kind), Some(WKind::Header { .. }))
+            {
+                saw_header = true;
+                break;
+            }
+        }
+        assert!(saw_header, "Tab focus reaches a category header");
+    }
+
+    #[test]
     fn classic_pages_without_overflow_do_not_scroll() {
         let s = Settings::default();
         for page in [Page::Main, Page::Font, Page::Mouse] {
