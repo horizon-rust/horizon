@@ -8,10 +8,12 @@
 
 use glam::{Mat4, Vec3};
 use horizon_shader_api::{
-    Frame as FrameInputs, Primaries, StageKind, check::CheckedStage, stages::GROUP,
+    Frame as FrameInputs, Primaries, StageKind,
+    check::CheckedStage,
+    stages::{GROUP, POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING},
 };
 
-use super::Frame;
+use super::{Frame, external::OpaqueCopy};
 
 pub(super) const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -44,14 +46,37 @@ fn horizon_line_out(c: vec3<f32>) -> vec3<f32> {
 }
 
 /// The decoding copy: a picture of the frame into linear light in `INTERMEDIATE`, of the same
-/// size, alpha 1 (`scene_color`, `opaque_color`, the mirror). A frame of vanilla's gamma is
-/// decoded; one that holds linear light (`linear`) is copied as it is.
+/// size, alpha 1 (`scene_color`, `opaque_color`; the water mirror keeps its alpha, `with_alpha`).
+/// A frame of vanilla's gamma is decoded; one that holds linear light (`linear`) is copied as it
+/// is.
 #[derive(Clone)]
 pub struct Decoder(wgpu::RenderPipeline);
 
+/// The water mirror's sky: its colour replaces the fog clear's, and the clear's alpha (0) is
+/// kept, as `ColorWrites::COLOR` would: `reflection`'s alpha is 0 where only sky shows.
+pub(super) const MIRROR_SKY_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent::REPLACE,
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 impl Decoder {
     pub(super) fn new(device: &wgpu::Device, linear: bool) -> Self {
-        let read = if linear { "c" } else { "horizon_line_in(c)" };
+        Self::with_alpha(device, linear, false)
+    }
+
+    /// As `new`, keeping the alpha of what it decodes when `keep_alpha` (the water mirror's,
+    /// 0 where only sky shows), else writing 1. The colour is decoded the same either way.
+    pub(super) fn with_alpha(device: &wgpu::Device, linear: bool, keep_alpha: bool) -> Self {
+        let read = if linear {
+            "t.rgb"
+        } else {
+            "horizon_line_in(t.rgb)"
+        };
+        let alpha = if keep_alpha { "t.a" } else { "1.0" };
         let source = line_helpers(false).to_owned()
             + &format!(
                 "@group(0) @binding(0) var horizon_from: texture_2d<f32>;
@@ -59,8 +84,8 @@ impl Decoder {
     return vec4<f32>(vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
 }}
 @fragment fn horizon_fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{
-    let c = textureLoad(horizon_from, vec2<i32>(p.xy), 0).rgb;
-    return vec4<f32>({read}, 1.0);
+    let t = textureLoad(horizon_from, vec2<i32>(p.xy), 0);
+    return vec4<f32>({read}, {alpha});
 }}
 "
             );
@@ -304,6 +329,8 @@ pub struct NativePost {
     /// The pack's textures.
     textures: Vec<(wgpu::TextureView, wgpu::Sampler)>,
     frame: wgpu::Buffer,
+    /// The depth and color before translucent terrain, for a pack with `post_opaque`.
+    opaque: Option<(wgpu::TextureView, wgpu::TextureView)>,
     linear: wgpu::Sampler,
     nearest: wgpu::Sampler,
     /// Two targets of the world's size, written in turn (none with a single pass).
@@ -406,6 +433,9 @@ pub struct NativeFrame {
     /// the decoding copy and the mirror it decoded (`linear_mirror`).
     pub linear: bool,
     pub decoder: Decoder,
+    /// The mirror's: as `decoder`, keeping its alpha; made on the mirror's first frame, so a pack
+    /// without one makes no pipeline for it.
+    mirror_decoder: Option<Decoder>,
     mirror: Option<wgpu::TextureView>,
 }
 
@@ -468,9 +498,35 @@ fn frame_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The size of the water mirror for a world of `size`: half of it.
+/// The size of the water mirror for a world of `size`: half of it, its longer side at most
+/// `MIRROR_MAX` (a supersampled world's mirror would cost as much as the world itself, and the
+/// waves blur it anyway).
 pub fn reflection_size(size: [u32; 2]) -> [u32; 2] {
-    size.map(|s| s.div_ceil(2).max(1))
+    let half = size.map(|s| s.div_ceil(2).max(1));
+    let long = half[0].max(half[1]);
+    if long <= MIRROR_MAX {
+        return half;
+    }
+    half.map(|s| ((u64::from(s) * u64::from(MIRROR_MAX)).div_ceil(u64::from(long)) as u32).max(1))
+}
+
+/// The longest side of the water mirror, in pixels: half of a 4K world at 100%.
+const MIRROR_MAX: u32 = 1920;
+
+#[cfg(test)]
+mod reflection_size_tests {
+    use super::reflection_size;
+
+    #[test]
+    fn the_mirror_is_half_the_world_up_to_1920_on_its_long_side() {
+        assert_eq!(reflection_size([3840, 2160]), [1920, 1080]);
+        assert_eq!(reflection_size([1921, 1081]), [961, 541]);
+        // a world at 200% of a 4K window: the mirror stays at half of 4K
+        assert_eq!(reflection_size([7680, 4320]), [1920, 1080]);
+        // a tall window caps its height
+        assert_eq!(reflection_size([2000, 8000]), [480, 1920]);
+        assert_eq!(reflection_size([0, 0]), [1, 1]);
+    }
 }
 
 /// Seconds between frames past which the last one is forgotten (`NativeFrame::write`).
@@ -625,6 +681,7 @@ impl NativeFrame {
             reads_opaque: false,
             linear,
             decoder: Decoder::new(device, linear),
+            mirror_decoder: None,
             mirror: None,
             last: None,
             eye: [f32::NAN; 4],
@@ -746,42 +803,69 @@ impl NativeFrame {
 
     /// Keeps the opaque copies the size of the world's depth `depth` and, where the world's
     /// colour `color` can be copied (the scaled target, not the window's own), its size and
-    /// format; the group is made again when they change. Nothing for a pack that doesn't read
-    /// them.
+    /// format; returns whether the textures and their bindings changed. Nothing for a pack
+    /// that doesn't read them.
     pub fn fit_opaque(
         &mut self,
         device: &wgpu::Device,
         depth: &wgpu::Texture,
         color: Option<&wgpu::Texture>,
-    ) {
+    ) -> bool {
         if !self.reads_opaque {
-            return;
+            return false;
         }
         let size = [depth.width(), depth.height()];
         let color_size = color.map_or([1, 1], |c| [c.width(), c.height()]);
         let color_fits = [self.opaque_color.width(), self.opaque_color.height()] == color_size;
         let depth_fits = [self.opaque_depth.width(), self.opaque_depth.height()] == size;
         if depth_fits && color_fits {
-            return;
+            return false;
         }
-        if !color_fits {
-            self.opaque_color = color_copy(device, color_size);
+        // Each under `made`: without room the old copy stays, the frame that can't copy into it
+        // is given up, and the next tries again. A texture that failed, kept at the right
+        // size, would never be made again and would fail every bind group after.
+        use super::frame_targets::{Kind, made};
+        let mut changed = false;
+        if !color_fits
+            && let Some(copy) = made(device, Kind::Pack, || color_copy(device, color_size))
+        {
+            self.opaque_color = copy;
+            changed = true;
         }
-        if !depth_fits {
-            self.opaque_depth = depth_copy(device, size);
+        if !depth_fits && let Some(copy) = made(device, Kind::Pack, || depth_copy(device, size)) {
+            self.opaque_depth = copy;
+            changed = true;
         }
-        self.regroup(device);
+        if changed {
+            self.regroup(device);
+        }
+        changed
     }
 
-    /// Fills `opaque_color` from the world's colour `color`, decoded.
-    pub fn copy_opaque(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        color: &wgpu::TextureView,
-    ) {
-        let to = self.opaque_color.create_view(&Default::default());
-        self.decoder.run(device, encoder, color, &to);
+    fn opaque_views(&self) -> (wgpu::TextureView, wgpu::TextureView) {
+        (
+            self.opaque_depth.create_view(&Default::default()),
+            self.opaque_color.create_view(&Default::default()),
+        )
+    }
+
+    /// Capture the world's reversed depth and decode its color to linear light.
+    pub(super) fn copy_world_opaque(&self, copy: OpaqueCopy<'_>) {
+        let OpaqueCopy {
+            device,
+            encoder,
+            depth,
+            color,
+        } = copy;
+        encoder.copy_texture_to_texture(
+            depth.as_image_copy(),
+            self.opaque_depth.as_image_copy(),
+            depth.size(),
+        );
+        if let Some(color) = color {
+            let to = self.opaque_color.create_view(&Default::default());
+            self.decoder.run(device, encoder, color, &to);
+        }
     }
 
     /// The water mirror `view` as the material reads it: decoded into a copy.
@@ -794,18 +878,41 @@ impl NativeFrame {
         let size = [view.texture().width(), view.texture().height()];
         let fits = |m: &wgpu::TextureView| [m.texture().width(), m.texture().height()] == size;
         if !self.mirror.as_ref().is_some_and(fits) {
-            self.mirror = Some(intermediate(device, "Water mirror, linear", size));
+            // Under `made`, as `fit_opaque`'s: without room the water has no reflection this frame.
+            let made =
+                super::frame_targets::made(device, super::frame_targets::Kind::Mirror, || {
+                    intermediate(device, "Water mirror, linear", size)
+                });
+            let Some(mirror) = made else {
+                self.mirror = None;
+                // `write` already gave this frame `has_reflection` 1: zeroed after it, so the
+                // material takes its path without a mirror rather than reading the blank.
+                let at = std::mem::offset_of!(FrameInputs, has_reflection) as u64;
+                encoder.clear_buffer(&self.buffer, at, Some(4));
+                return self.blank.clone();
+            };
+            self.mirror = Some(mirror);
         }
         let mirror = self.mirror.clone().unwrap();
-        self.decoder.run(device, encoder, &view, &mirror);
+        let linear = self.linear;
+        let decoder =
+            (self.mirror_decoder).get_or_insert_with(|| Decoder::with_alpha(device, linear, true));
+        decoder.run(device, encoder, &view, &mirror);
         mirror
     }
 
     /// Sizes the surface target: the world's while a material stage writes it, else a blank.
     pub fn fit_surface(&mut self, device: &wgpu::Device, size: [u32; 2]) {
-        if [self.surface.width(), self.surface.height()] != size {
-            self.surface = surface_target(device, size);
-            self.surface_view = self.surface.create_view(&Default::default());
+        // Under `made`, as `fit_opaque`'s: without room the old target stays and the frame that
+        // can't draw into it is given up.
+        if [self.surface.width(), self.surface.height()] != size
+            && let Some(surface) =
+                super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
+                    surface_target(device, size)
+                })
+        {
+            self.surface_view = surface.create_view(&Default::default());
+            self.surface = surface;
         }
     }
 
@@ -1110,6 +1217,7 @@ impl NativePost {
     /// store runs the compute ones) with the option values `constants`, the last onto `picture`,
     /// and `tonemap` (else Horizon's) onto a screen of `format`. Errors name the pass wgpu
     /// refused.
+    #[cfg(test)]
     pub fn new(
         device: &wgpu::Device,
         stages: Vec<CheckedStage>,
@@ -1119,6 +1227,29 @@ impl NativePost {
         frame: &NativeFrame,
         tonemap: Option<&CheckedStage>,
     ) -> Result<Self, String> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        Self::new_cancellable(
+            device, stages, manifest, constants, format, frame, tonemap, &cancel,
+        )
+        .map_err(|e| match e {
+            super::native_pack::BuildError::Refused(reason) => reason,
+            super::native_pack::BuildError::Cancelled => "cancelled".into(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_cancellable(
+        device: &wgpu::Device,
+        stages: Vec<CheckedStage>,
+        manifest: &horizon_shader_api::Manifest,
+        constants: &[(String, f64)],
+        format: wgpu::TextureFormat,
+        frame: &NativeFrame,
+        tonemap: Option<&CheckedStage>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self, super::native_pack::BuildError> {
+        use super::native_pack::BuildError;
+        use std::sync::atomic::Ordering;
         let targets = manifest.post_targets();
         let plan = plan(&kept::outputs(manifest, &targets));
         let float = wgpu::TextureSampleType::Float { filterable: true };
@@ -1135,12 +1266,19 @@ impl NativePost {
             texture_entry(10, float),
             texture_entry(11, wgpu::TextureSampleType::Uint),
         ];
+        if manifest.post_opaque {
+            entries.extend([
+                texture_entry(POST_OPAQUE_DEPTH_BINDING, wgpu::TextureSampleType::Depth),
+                texture_entry(POST_OPAQUE_COLOR_BINDING, float),
+            ]);
+        }
         entries.extend(pack_texture_entries(frame.textures.len()));
         entries
             .extend((0..targets.len() as u32).map(|j| {
                 texture_entry(horizon_shader_api::stages::POST_TARGET_BINDING + j, float)
             }));
-        let (stages, kept) = kept::chain(device, manifest, stages, &entries, constants)?;
+        let (stages, kept) =
+            kept::chain_cancellable(device, manifest, stages, &entries, constants, cancel)?;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Native shader pack post"),
             entries: &entries,
@@ -1154,6 +1292,9 @@ impl NativePost {
         });
         let mut passes = Vec::with_capacity(stages.len());
         for (i, stage) in stages.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(BuildError::Cancelled);
+            }
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
             let target = kept::target(&kept, plan[i].writes);
@@ -1162,9 +1303,12 @@ impl NativePost {
             let pipeline = post_pipeline(device, label, layout, stage.module, constants, target);
             let internal = pollster::block_on(internal.pop());
             if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
-                return Err(format!("{}: {e}", stage.file));
+                return Err(BuildError::Refused(format!("{}: {e}", stage.file)));
             }
             passes.push((stage.label, pipeline));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(BuildError::Cancelled);
         }
         let source = tonemap.map_or_else(
             || StageKind::Tonemap.prelude() + DEFAULT_TONEMAP,
@@ -1172,7 +1316,7 @@ impl NativePost {
         ) + &tonemap_entries(tonemap.is_none());
         let file = tonemap.map_or("<tonemap>", |s| s.file.as_str());
         let module = naga::front::wgsl::parse_str(&source)
-            .map_err(|e| format!("{file}: {}", e.emit_to_string(&source)))?;
+            .map_err(|e| BuildError::Refused(format!("{file}: {}", e.emit_to_string(&source))))?;
         let present = present_constants(&module, constants);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -1188,7 +1332,7 @@ impl NativePost {
         let pipeline = fullscreen_pipeline(device, "Tonemap", &module, stages, format, &present);
         let internal = pollster::block_on(internal.pop());
         if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
-            return Err(format!("{file}: {e}"));
+            return Err(BuildError::Refused(format!("{file}: {e}")));
         }
         let display = Display {
             decoder: frame.decoder.clone(),
@@ -1213,6 +1357,7 @@ impl NativePost {
             traced: None,
             textures: frame.textures.clone(),
             frame: frame.buffer.clone(),
+            opaque: manifest.post_opaque.then(|| frame.opaque_views()),
             shadow: (
                 frame.shadow_map.view.clone(),
                 frame.shadow_map.sampler.clone(),
@@ -1267,7 +1412,37 @@ impl NativePost {
         self.groups = None;
     }
 
+    /// The world targets were resized. Drop post groups which still bind the old copies.
+    pub(super) fn refresh_opaque(&mut self, frame: &NativeFrame) {
+        if self.opaque.is_some() {
+            self.opaque = Some(frame.opaque_views());
+            self.groups = None;
+        }
+    }
+
+    /// Makes what the chain draws into and its groups (`make`), where they are missing or of
+    /// another size. Without the video memory for them, all of it is dropped and the chain draws
+    /// nothing this frame: kept, a texture that found no room would leave its groups invalid, and
+    /// a later frame binding them would panic. A later frame makes them again.
     fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        world: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
+        size: [u32; 2],
+        display: [u32; 2],
+        window: [u32; 2],
+        scene: Option<&trace::Traced<'_>>,
+    ) {
+        let made = super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
+            self.make(device, world, size, display, window, scene)
+        });
+        if made.is_none() {
+            (self.display.scene, self.display.picture) = (None, None);
+            (self.named, self.targets, self.groups) = (None, None, None);
+        }
+    }
+
+    fn make(
         &mut self,
         device: &wgpu::Device,
         world: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
@@ -1421,6 +1596,18 @@ impl NativePost {
                     resource: wgpu::BindingResource::TextureView(&self.shadow.3),
                 },
             ];
+            if let Some((depth, color)) = &self.opaque {
+                entries.extend([
+                    wgpu::BindGroupEntry {
+                        binding: POST_OPAQUE_DEPTH_BINDING,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: POST_OPAQUE_COLOR_BINDING,
+                        resource: wgpu::BindingResource::TextureView(color),
+                    },
+                ]);
+            }
             entries.extend(pack_texture_group_entries(&self.textures));
             // The pack's targets, a blank one in place of the one this pass writes.
             if let Some((_, views)) = &self.named {
@@ -1679,13 +1866,9 @@ pub fn frame_inputs(
         darkness: frame.darkness.1.clamp(0.0, 1.0),
         brightness: pack.brightness,
         eye_in: pack.eye_in as u32,
-        dimension: if frame.end_sky {
-            1
-        } else if frame.nether_lighting {
-            -1
-        } else {
-            0
-        },
+        // Where the camera is, not which sky or lighting draws: a mod's dimension is 2, and the
+        // End is 1 with Horizon's sky off.
+        dimension: pack.dimension,
         frame_index: index,
         hide_gui: u32::from(pack.hide_gui),
         precipitation: pack.biome_precipitation.clamp(0, 2) as u32,
@@ -1978,6 +2161,28 @@ mod tests {
         assert_eq!(inputs.resolution, [321.0, 181.0]);
     }
 
+    /// The dimension comes from where the camera is, not from which sky or lighting Horizon
+    /// draws: a mod's dimension is 2 under either, and the End is 1 with Horizon's sky off.
+    #[test]
+    fn the_dimension_is_where_the_camera_is_not_which_sky_draws() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        for (dimension, end_sky, nether_lighting) in [
+            (2, true, false),
+            (2, false, true),
+            (1, false, false),
+            (0, false, false),
+            (-1, false, true),
+            // The Nether with Horizon's lighting off is still the Nether.
+            (-1, false, false),
+        ] {
+            (frame.pack.dimension, frame.end_sky, frame.nether_lighting) =
+                (dimension, end_sky, nether_lighting);
+            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
+            assert_eq!(inputs.dimension, dimension);
+        }
+    }
+
     #[test]
     fn wetness_rises_slower_than_it_dries() {
         assert_eq!(wetness(0.0, 1.0, 30.0), 0.5);
@@ -2214,6 +2419,47 @@ api = \"0.2\"
         frame
     }
 
+    /// The world-sized targets a frame fits : where there is no room, the old ones stay
+    /// (a failed texture kept at the right size would be bound, invalid, by every frame after)
+    /// and the next call makes them; the mirror falls back to the blank.
+    #[test]
+    fn targets_without_room_keep_the_old_ones_and_are_made_on_the_next_call() {
+        use crate::gfx::frame_targets::NO_ROOM;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(false) else {
+            return;
+        };
+        let mut frame = sdr_frame(&device, &queue);
+        frame.reads_opaque = true;
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC;
+        let depth = texture(&device, wgpu::TextureFormat::Depth32Float, usage);
+        let color = texture(&device, INTERMEDIATE, usage);
+        let side = |t: &wgpu::Texture| [t.width(), t.height()];
+        let mirror = texture(&device, INTERMEDIATE, usage).create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+
+        NO_ROOM.set(4);
+        assert!(!frame.fit_opaque(&device, &depth, Some(&color)));
+        assert_ne!(side(&frame.opaque_depth), [4, 4]);
+        assert_ne!(side(&frame.opaque_color), [4, 4]);
+        frame.fit_surface(&device, [4, 4]);
+        assert_ne!(side(&frame.surface), [4, 4]);
+        assert!(frame.linear_mirror(&device, &mut encoder, mirror.clone()) == frame.blank);
+        assert_eq!(NO_ROOM.get(), 0);
+
+        assert!(frame.fit_opaque(&device, &depth, Some(&color)));
+        assert_eq!(side(&frame.opaque_depth), [4, 4]);
+        assert_eq!(side(&frame.opaque_color), [4, 4]);
+        frame.fit_surface(&device, [4, 4]);
+        assert_eq!(side(&frame.surface), [4, 4]);
+        let linear = frame.linear_mirror(&device, &mut encoder, mirror);
+        assert!(linear != frame.blank);
+        assert_eq!(side(linear.texture()), [4, 4]);
+        queue.submit([encoder.finish()]);
+    }
+
     fn texture(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -2236,7 +2482,7 @@ api = \"0.2\"
     }
 
     /// Two passes: the first doubles the world's light (over 1, so the half-float target must
-    /// keep it) times an option, the second halves it and writes the depth as blue.
+    /// keep it) times an option, the second halves it and reads both depth snapshots.
     #[test]
     fn passes_chain_through_half_float_targets_with_options_and_depth() {
         let _gpu = crate::gfx::test_gpu::lock();
@@ -2244,16 +2490,27 @@ api = \"0.2\"
             return;
         };
         let manifest = "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
+            post_opaque = true\n\
             [[post]]\nfile = \"a.wgsl\"\n[[post]]\nfile = \"b.wgsl\"\n\
             [[options]]\nid = \"gain\"\nname = \"Gain\"\ntype = \"float\"\ndefault = 0.0\nmin = 0.0\nmax = 2.0\n";
         let a = "override gain: f32;\nfn post(input: PostInput) -> vec4<f32> { return vec4<f32>(input.color.rgb * 2.0 * gain, 1.0); }\n";
-        let b = "fn post(input: PostInput) -> vec4<f32> { return vec4<f32>(input.color.rg * 0.5, input.depth, 1.0); }\n";
+        let b = "
+            fn post(input: PostInput) -> vec4<f32> {
+                if input.pixel.x < 1.0 {
+                    return vec4<f32>(input.color.rg * 0.5, input.depth, 1.0);
+                }
+                let texel = vec2<i32>(input.pixel);
+                let color = textureLoad(opaque_color, texel, 0);
+                let depth = textureLoad(opaque_depth, texel, 0);
+                return vec4<f32>(color.r, depth, input.depth, 1.0);
+            }";
         let files = [(MANIFEST, manifest), ("a.wgsl", a), ("b.wgsl", b)]
             .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
             .into();
         let report = check(&Pack::from_files(files).unwrap()).unwrap();
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let frame = sdr_frame(&device, &queue);
+        let mut frame = sdr_frame(&device, &queue);
+        frame.reads_opaque = true;
         let mut post = NativePost::new(
             &device,
             report.stages,
@@ -2268,40 +2525,56 @@ api = \"0.2\"
 
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let color = texture(&device, format, usage).create_view(&Default::default());
-        let depth = texture(&device, wgpu::TextureFormat::Depth32Float, usage)
-            .create_view(&Default::default());
+        let depth_texture = texture(
+            &device,
+            wgpu::TextureFormat::Depth32Float,
+            usage | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth = depth_texture.create_view(&Default::default());
         let screen = texture(
             &device,
             format,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
         let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &color,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.8,
-                        g: 0.4,
-                        b: 0.2,
-                        a: 1.0,
+        let clear = |encoder: &mut wgpu::CommandEncoder, r, z| {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r,
+                            g: 0.4,
+                            b: 0.2,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(z),
+                        store: wgpu::StoreOp::Store,
                     }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.5),
-                    store: wgpu::StoreOp::Store,
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
+                ..Default::default()
+            });
+        };
+        assert!(frame.fit_opaque(&device, &depth_texture, Some(color.texture())));
+        post.refresh_opaque(&frame);
+        clear(&mut encoder, 0.4, 0.25);
+        frame.copy_world_opaque(OpaqueCopy {
+            device: &device,
+            encoder: &mut encoder,
+            depth: &depth_texture,
+            color: Some(&color),
         });
+        clear(&mut encoder, 0.8, 0.5);
         let view = screen.create_view(&Default::default());
         post.run(
             &device,
@@ -2335,11 +2608,19 @@ api = \"0.2\"
             .slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let pixel = buffer.slice(..).get_mapped_range().unwrap()[..4].to_vec();
+        let pixels = buffer.slice(..).get_mapped_range().unwrap();
+        let pixel = &pixels[..4];
         let near = |got: u8, want: u8| got.abs_diff(want) <= 1;
         // The world's red and green as they went in, the depth 0.5 as light, encoded (186).
         assert!(
             near(pixel[0], 204) && near(pixel[1], 102) && near(pixel[2], 186) && pixel[3] == 255,
+            "{pixel:?}"
+        );
+        // Red comes from before translucency (0.4), green from its reversed depth (0.25)
+        // encoded to 8-bit (136), and blue from the final depth (0.5 encoded to 186).
+        let pixel = &pixels[4..8];
+        assert!(
+            near(pixel[0], 102) && near(pixel[1], 136) && near(pixel[2], 186) && pixel[3] == 255,
             "{pixel:?}"
         );
     }
@@ -2977,7 +3258,7 @@ api = \"0.2\"
         let screen = sized(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         let screen_view = screen.create_view(&Default::default());
         let mut show = |pixels: &[u8]| {
-            world_post.jitter(window, true, Mat4::IDENTITY, DVec3::ZERO);
+            world_post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO);
             let (color, depth) = world_post.prepare(&device, window, true, false).unwrap();
             queue.write_texture(
                 source.as_image_copy(),
@@ -3085,7 +3366,7 @@ api = \"0.2\"
         const WINDOW: u32 = 8;
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let window = [WINDOW, WINDOW];
-        world_post.jitter(window, true, Mat4::IDENTITY, DVec3::ZERO);
+        world_post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO);
         let (color, depth) = world_post.prepare(device, window, true, false).unwrap();
         let size = world_post.size().unwrap();
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
@@ -3416,5 +3697,226 @@ api = \"0.2\"
             let sdr = shown(pack_curve, false, false);
             assert!(near(sdr, 1.0), "{pack_curve}: {sdr}");
         }
+    }
+
+    /// `Decoder::with_alpha(..., true)` (used for the water mirror) keeps sky texels at alpha 0
+    /// and terrain texels at alpha 1, while `Decoder::new` forces alpha 1; the colour decodes
+    /// the same either way, so a pack reading `reflection.rgb` sees what it saw before.
+    #[test]
+    fn mirror_decoder_keeps_transparent_sky_alpha() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(true) else {
+            return;
+        };
+        let src = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 2,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        // Texel 0: sky (alpha 0); texel 1: terrain (alpha 255).
+        queue.write_texture(
+            src.as_image_copy(),
+            &[100, 150, 200, 0, 128, 255, 64, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 2,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let src_view = src.create_view(&Default::default());
+        let read_alphas = |keep_alpha: bool| {
+            let dst = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 2,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: INTERMEDIATE,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let dst_view = dst.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            Decoder::with_alpha(&device, false, keep_alpha).run(
+                &device,
+                &mut encoder,
+                &src_view,
+                &dst_view,
+            );
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 256,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                dst.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 2,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let bytes = buffer.get_mapped_range(..).unwrap();
+            let texels: [f32; 8] = std::array::from_fn(|i| {
+                half::f16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]).to_f32()
+            });
+            texels
+        };
+        let (kept, opaque) = (read_alphas(true), read_alphas(false));
+        assert_eq!((kept[3], kept[7]), (0.0, 1.0));
+        assert_eq!((opaque[3], opaque[7]), (1.0, 1.0));
+        let rgb = |t: [f32; 8]| [t[0], t[1], t[2], t[4], t[5], t[6]];
+        assert_eq!(rgb(kept), rgb(opaque));
+        assert!(kept[0] > 0.0, "the sky's colour stays: {kept:?}");
+    }
+
+    /// The water mirror's sky over its clear (the fog colour at alpha 0) writes the colour it
+    /// wrote before, when the clear was opaque and the sky drawn without a blend, and leaves
+    /// alpha 0: a pack reading `reflection.rgb` sees the same sky.
+    #[test]
+    fn the_mirror_sky_keeps_its_colour_and_alpha_0() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(false) else {
+            return;
+        };
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(0.8, 0.6, 0.4, 1.0); }
+"
+                .into(),
+            ),
+        });
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let draw = |clear_alpha: f64, blend: Option<wgpu::BlendState>| {
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = target.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.2,
+                                g: 0.4,
+                                b: 0.6,
+                                a: clear_alpha,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&pipeline);
+                pass.draw(0..3, 0..1);
+            }
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 256,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let bytes = buffer.get_mapped_range(..).unwrap();
+            [bytes[0], bytes[1], bytes[2], bytes[3]]
+        };
+        let before = draw(1.0, None);
+        let now = draw(0.0, Some(MIRROR_SKY_BLEND));
+        assert_eq!(before[..3], now[..3], "{before:?} {now:?}");
+        assert_eq!((before[3], now[3]), (255, 0));
+        assert_eq!(before[..3], [204, 153, 102], "the sky drawn, not the clear");
     }
 }
