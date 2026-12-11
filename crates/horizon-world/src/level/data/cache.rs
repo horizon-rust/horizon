@@ -203,9 +203,13 @@ fn keyed_fingerprint(
     Ok(hasher.finalize().into())
 }
 
-/// The source files the snapshot is resolved from, as their lengths and
-/// modification times, and the hash of their contents.
-type Sources = (Vec<(PathBuf, u64, Option<SystemTime>)>, [u8; 32]);
+/// The source files a snapshot is resolved from, as their paths, lengths and
+/// modification times: cheap to take (metadata only, no hashing), so a caller
+/// that loads its tables from those sources can stamp them first and a
+/// background store can skip its write if they changed while it loaded.
+pub type SourceStamps = Vec<(PathBuf, u64, Option<SystemTime>)>;
+/// Source stamps and the hash of their contents.
+type Sources = (SourceStamps, [u8; 32]);
 /// Source hashes already computed by this process: the client's tables and
 /// the world generator's are loaded from the same folder, and hashing its
 /// 70 MB again took a third of a second on a 4-thread laptop. A file whose
@@ -213,6 +217,12 @@ type Sources = (Vec<(PathBuf, u64, Option<SystemTime>)>, [u8; 32]);
 static SOURCES: Mutex<Vec<Sources>> = Mutex::new(Vec::new());
 
 fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
+    paths_digest(root, &source_paths(root)?)
+}
+
+/// The files [`sources_digest`] hashes: the block-table sources under `root`
+/// and every fluid tag beside them.
+fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths: Vec<PathBuf> = [
         "facts.json",
         "block-behaviours.json",
@@ -228,7 +238,18 @@ fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
         .collect::<io::Result<_>>()?;
     fluids.sort();
     paths.extend(fluids);
-    paths_digest(root, &paths)
+    Ok(paths)
+}
+
+/// `paths` as their lengths and modification times.
+fn path_stamps(paths: &[PathBuf]) -> io::Result<SourceStamps> {
+    paths
+        .iter()
+        .map(|path| {
+            let meta = fs::metadata(path)?;
+            Ok((path.clone(), meta.len(), meta.modified().ok()))
+        })
+        .collect()
 }
 
 /// `paths` as the hash of their names (relative to `root`), lengths and
@@ -236,13 +257,7 @@ fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
 /// lengths and modification times in [`SOURCES`]: a file that changed is read
 /// again.
 fn paths_digest(root: &Path, paths: &[PathBuf]) -> io::Result<[u8; 32]> {
-    let stamps = paths
-        .iter()
-        .map(|path| {
-            let meta = fs::metadata(path)?;
-            Ok((path.clone(), meta.len(), meta.modified().ok()))
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let stamps = path_stamps(paths)?;
     let known = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, digest)) = known.iter().find(|(s, _)| *s == stamps) {
         return Ok(*digest);
@@ -1019,6 +1034,7 @@ fn write_registry(
 /// Every miss, mismatch or error is `None` (or a skipped write): the caller
 /// then uses its source loader.
 pub mod shared {
+    pub use super::SourceStamps;
     use super::*;
 
     /// The cache folder ([`super::set_dir`]), if one was set. Without it the
@@ -1037,6 +1053,16 @@ pub mod shared {
         root: &Path,
     ) -> io::Result<[u8; 32]> {
         keyed_fingerprint(label.as_bytes(), build, registry, root)
+    }
+
+    /// The block sources under `root` as their paths, lengths and
+    /// modification times ([`SourceStamps`]): the same files
+    /// [`fingerprint`] hashes, without hashing them. Take them before
+    /// loading tables from `root`; a store that recomputes them (cheaply,
+    /// on its own thread) and finds them changed must not write, or its
+    /// key would describe sources other than the ones its facts came from.
+    pub fn source_stamps(root: &Path) -> io::Result<SourceStamps> {
+        path_stamps(&source_paths(root)?)
     }
 
     /// The decompressed payload of `dir/file_name` when it is a

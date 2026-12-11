@@ -324,11 +324,20 @@ impl BlockFacts {
 
     /// Keep these facts, loaded from `root` and `registry`, for
     /// [`Self::load_snapshot`]: the copy now, the key, the compression and
-    /// the write on a thread of their own. Without a cache folder, or on any
-    /// error, nothing is written.
-    pub fn store_snapshot(&self, root: &Path, registry: &'static BlockRegistry) {
+    /// the write on a thread of their own. `stamps_before` is
+    /// `snapshots::source_stamps(root)` taken before the facts were loaded;
+    /// if the sources changed since, nothing is written, so the snapshot's
+    /// key cannot describe other bytes than these facts came from. Without
+    /// a cache folder, or on any error, nothing is written either.
+    pub fn store_snapshot(
+        &self,
+        root: &Path,
+        registry: &'static BlockRegistry,
+        stamps_before: &horizon_world::level::data::snapshots::SourceStamps,
+    ) {
         if let Some(dir) = horizon_world::level::data::snapshots::dir()
-            && let Err(error) = snapshot::store_in_background(dir, root, registry, self)
+            && let Err(error) =
+                snapshot::store_in_background(dir, root, registry, self, stamps_before)
         {
             log::debug!("block facts snapshot not written: {error}");
         }

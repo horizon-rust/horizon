@@ -317,32 +317,55 @@ fn store_in(
     root: &Path,
     registry: &BlockRegistry,
     facts: &BlockFacts,
+    stamps_before: &snapshots::SourceStamps,
 ) -> io::Result<()> {
     let snapshot = capture(registry, facts)?;
-    write(dir, &fingerprint(registry, root)?, &snapshot)
+    write_checked(dir, root, registry, &snapshot, stamps_before)
 }
 
 /// [`store_in`] with the key (a hash of the sources), the compression and the
 /// write on a thread of their own, off the start's critical path. The write
 /// is atomic: a process that ends first leaves the previous snapshot, or none.
+/// `stamps_before` was taken before `facts` were loaded: if the sources
+/// changed since, the key would describe other bytes than the facts came
+/// from, so nothing is written and the next start loads from the sources.
 pub(super) fn store_in_background(
     dir: &Path,
     root: &Path,
     registry: &'static BlockRegistry,
     facts: &BlockFacts,
+    stamps_before: &snapshots::SourceStamps,
 ) -> io::Result<()> {
     let snapshot = capture(registry, facts)?;
-    let (dir, root) = (dir.to_owned(), root.to_owned());
+    let (dir, root, stamps_before) = (dir.to_owned(), root.to_owned(), stamps_before.clone());
     std::thread::Builder::new()
         .name("block-facts-snapshot".into())
         .spawn(move || {
-            let written = fingerprint(registry, &root)
-                .and_then(|fingerprint| write(&dir, &fingerprint, &snapshot));
+            let written = write_checked(&dir, &root, registry, &snapshot, &stamps_before);
             if let Err(error) = written {
                 log::debug!("block facts snapshot not written: {error}");
             }
         })?;
     Ok(())
+}
+
+/// Write `snapshot` under its key, unless the block sources changed since
+/// `stamps_before` (taken before the facts were loaded). The stamps are
+/// rechecked after the key is computed, so a change during the hashing
+/// itself also skips the write; the window after the check cannot matter,
+/// because the key is already fixed by then.
+fn write_checked(
+    dir: &Path,
+    root: &Path,
+    registry: &BlockRegistry,
+    snapshot: &Snapshot,
+    stamps_before: &snapshots::SourceStamps,
+) -> io::Result<()> {
+    let fingerprint = fingerprint(registry, root)?;
+    if snapshots::source_stamps(root)? != *stamps_before {
+        return Err(invalid("block sources changed during load"));
+    }
+    write(dir, &fingerprint, snapshot)
 }
 
 fn capture(registry: &BlockRegistry, facts: &BlockFacts) -> io::Result<Snapshot> {

@@ -1,6 +1,25 @@
 use super::*;
 use std::fs;
 
+/// A per-test folder, removed when the test ends even on a failed assert.
+struct FixtureDir(std::path::PathBuf);
+impl Drop for FixtureDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture_dir(name: &str) -> FixtureDir {
+    FixtureDir(std::env::temp_dir().join(format!(
+        "horizon-facts-snapshot-{name}-{}",
+        std::process::id()
+    )))
+}
+
+fn stamps(root: &Path) -> snapshots::SourceStamps {
+    snapshots::source_stamps(root).unwrap()
+}
+
 /// A small resource folder: air, stone, two water levels and a waterlogged
 /// sign, with shared and distinct outlines, class chains, a wood type and a
 /// sign's default text.
@@ -55,13 +74,14 @@ fn shown(facts: &BlockFacts) -> String {
 
 #[test]
 fn snapshot_restores_the_loaded_facts_and_misses_on_changed_sources() {
-    let base = std::env::temp_dir().join(format!("horizon-facts-snapshot-{}", std::process::id()));
-    let (root, cache) = (base.join("resources"), base.join(".horizon-cache"));
+    let base = fixture_dir("");
+    let (root, cache) = (base.0.join("resources"), base.0.join(".horizon-cache"));
     let (registry, behaviours) = fixture(&root);
+    let stamps_before = stamps(&root);
     let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
     assert!(load_in(&cache, &root, &registry).is_none());
 
-    store_in(&cache, &root, &registry, &fresh).unwrap();
+    store_in(&cache, &root, &registry, &fresh, &stamps_before).unwrap();
     let restored = load_in(&cache, &root, &registry).expect("snapshot hit");
     assert_eq!(shown(&restored), shown(&fresh));
     // The fluid columns are read again, not kept.
@@ -79,18 +99,31 @@ fn snapshot_restores_the_loaded_facts_and_misses_on_changed_sources() {
     // A changed source is another key: the loader runs again.
     fs::write(root.join("block-tags.json"), "changed").unwrap();
     assert!(load_in(&cache, &root, &registry).is_none());
-    fs::remove_dir_all(&base).unwrap();
+}
+
+/// A source changed between the stamps and the store (a preparation
+/// overlapping the load): nothing is written, so the facts cannot be
+/// restored later under the changed sources' key.
+#[test]
+fn snapshot_store_skips_the_write_when_sources_changed_since_the_load() {
+    let base = fixture_dir("changed");
+    let (root, cache) = (base.0.join("resources"), base.0.join(".horizon-cache"));
+    let (registry, behaviours) = fixture(&root);
+    let stamps_before = stamps(&root);
+    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+
+    fs::write(root.join("block-tags.json"), "changed under the load").unwrap();
+    assert!(store_in(&cache, &root, &registry, &fresh, &stamps_before).is_err());
+    assert!(load_in(&cache, &root, &registry).is_none());
 }
 
 #[test]
 fn snapshot_restore_rejects_an_air_that_is_not_the_registrys_air() {
-    let base =
-        std::env::temp_dir().join(format!("horizon-facts-snapshot-air-{}", std::process::id()));
-    let root = base.join("resources");
+    let base = fixture_dir("air");
+    let root = base.0.join("resources");
     let (registry, behaviours) = fixture(&root);
     let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
     let mut snapshot = Snapshot::capture(&fresh);
     snapshot.air = registry.len() as u32;
     assert!(snapshot.restore(&registry).is_err());
-    fs::remove_dir_all(&base).unwrap();
 }

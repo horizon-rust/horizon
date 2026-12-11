@@ -351,6 +351,11 @@ pub(super) fn gameplay_tables(
     let (facts, behaviour_sources) = match BlockFacts::load_snapshot(root, assets.registry) {
         Some(facts) => (facts, None),
         None => {
+            // Stamps of the sources before they are read, so the background
+            // snapshot store can skip its write if they change under the
+            // load (metadata only; the hash stays on the store's thread).
+            let stamps_before =
+                horizon_world::level::data::snapshots::source_stamps(root).ok();
             // Read whole, then parsed from the buffer: `serde_json::from_reader`
             // pulls through a `BufReader` and is measurably slower on a file this
             // size than one read plus `from_slice`, which is how `BlockFacts` next
@@ -361,7 +366,9 @@ pub(super) fn gameplay_tables(
             let (facts, gameplay_projection) =
                 BlockFacts::load_with_projection(root, assets.registry, &behaviour_json, parallel)
                     .map_err(|e| e.to_string())?;
-            facts.store_snapshot(root, assets.registry);
+            if let Some(stamps_before) = &stamps_before {
+                facts.store_snapshot(root, assets.registry, stamps_before);
+            }
             (facts, Some((behaviour_json, gameplay_projection)))
         }
     };
