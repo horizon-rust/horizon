@@ -24,6 +24,8 @@ pub struct Root {
     /// The last flush the store had completed when this root was written: every root
     /// with a flush number up to it is durable.
     pub committed: u64,
+    /// Recovery could not establish the region's state. No commit can make it readable.
+    pub refused: bool,
     /// log2 of the allocation unit in bytes.
     pub unit_shift: u8,
     /// The index extent, in units, its length in bytes and its checksum.
@@ -38,6 +40,7 @@ impl Root {
         b[0..4].copy_from_slice(&ROOT_MAGIC.to_le_bytes());
         b[4] = VERSION;
         b[5] = self.unit_shift;
+        b[6] = u8::from(self.refused);
         b[8..12].copy_from_slice(&rx.to_le_bytes());
         b[12..16].copy_from_slice(&rz.to_le_bytes());
         b[16..24].copy_from_slice(&self.seq.to_le_bytes());
@@ -73,6 +76,7 @@ impl Root {
             index_len: u32_at(36),
             index_hash: u64_at(40),
             committed: u64_at(48),
+            refused: b[6] == 1,
         })
     }
 

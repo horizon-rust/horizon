@@ -2229,21 +2229,30 @@ mod structural {
     }
 
     #[test]
-    fn a_torn_newest_record_over_a_damaged_fallback_index_is_refused() {
+    fn a_refused_region_stays_refused_after_other_regions_commit() {
         let vfs = Arc::new(SimVfs::new());
         let key = Key::chunk(0, 0);
+        let deleted = Key::chunk(1, 0);
+        let sibling = Key::chunk(32, 0);
         let store = open(&vfs);
-        for value in [b"before", b"newest"] {
-            store.write(&[(key, Some(value))]).unwrap();
-            store.sync().unwrap();
-        }
+        store
+            .write(&[(key, Some(b"before")), (deleted, Some(b"keep"))])
+            .unwrap();
+        store.sync().unwrap();
+        store
+            .write(&[
+                (key, Some(b"newest")),
+                (deleted, None),
+                (sibling, Some(b"whole")),
+            ])
+            .unwrap();
+        store.sync().unwrap();
         drop(store);
         let (file, bytes) = region_file(&vfs, (0, 0));
         let roots = roots(&bytes, (0, 0));
         let (slot, mut newest) = roots[0];
         let older = roots[1].1;
         newest.committed = older.flush;
-        newest.flush += 1;
         put_root(&*file, (0, 0), slot, &newest);
         // The newest record is torn; the older root's index fails its checksum.
         let (unit, _) = format::unpack(entry(&mut index_of(&bytes, &newest), key).0);
@@ -2256,12 +2265,58 @@ mod structural {
         let dir = Path::new(DIR);
         vfs.remove(&dir.join(COMMIT_FILE)).unwrap();
         vfs.sync_dir(dir).unwrap();
-        for _ in 0..2 {
-            assert_eq!(
-                open(&vfs).read(key).unwrap_err().kind(),
-                io::ErrorKind::InvalidData
-            );
+        let options = SectorOptions {
+            max_open_regions: 1,
+            ..SectorOptions::default()
+        };
+        let recovered = SectorStore::open(vfs.clone(), dir, options).unwrap();
+        assert_eq!(
+            recovered.read(sibling).unwrap().as_deref(),
+            Some(&b"whole"[..])
+        );
+        assert_eq!(
+            recovered.read(deleted).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        recovered.write(&[(sibling, Some(b"later"))]).unwrap();
+        recovered.sync().unwrap();
+        recovered.close().unwrap();
+        drop(recovered);
+        let rebooted = testkit::cut_power(&vfs, crate::sim::Crash::LoseAll, &mut Rng::new(0));
+        let reopened = SectorStore::open(rebooted, dir, options).unwrap();
+        assert_eq!(
+            reopened.read(sibling).unwrap().as_deref(),
+            Some(&b"later"[..])
+        );
+        for error in [
+            reopened.read(deleted).unwrap_err(),
+            reopened.contains_key(key).unwrap_err(),
+            reopened.keys_in_region(KIND_CHUNK, 0, 0).unwrap_err(),
+            reopened.write(&[(key, Some(b"repair"))]).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         }
+    }
+
+    #[test]
+    fn a_published_first_index_that_fails_its_checksum_is_not_empty() {
+        let vfs = Arc::new(SimVfs::new());
+        let key = Key::chunk(0, 0);
+        let store = open(&vfs);
+        store.write(&[(key, Some(b"first"))]).unwrap();
+        store.sync().unwrap();
+        let rebooted = testkit::cut_power(&vfs, crate::sim::Crash::LoseAll, &mut Rng::new(0));
+        drop(store);
+        let (file, bytes) = region_file(&rebooted, (0, 0));
+        let root = roots(&bytes, (0, 0))[0].1;
+        let offset = u64::from(root.index_unit) << root.unit_shift;
+        file.write_at(&[bytes[offset as usize] ^ 1], offset)
+            .unwrap();
+        file.sync().unwrap();
+        assert_eq!(
+            open(&rebooted).read(key).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     /// An entry placed in the region header, its checksum taken over the header's bytes

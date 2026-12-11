@@ -368,7 +368,7 @@ impl Region {
                 if let Some(root) = Root::decode(&header[at..at + COPY_BYTES], rx, rz) {
                     max_seq = max_seq.max(root.seq);
                     info.max_flush = info.max_flush.max(root.flush);
-                    if best.is_none_or(|b| b.seq < root.seq) {
+                    if best.is_none_or(|b| (b.seq, b.refused) < (root.seq, root.refused)) {
                         *best = Some(root);
                     }
                 }
@@ -393,6 +393,37 @@ impl Region {
         }
         let p = slots[1 - h_slot].filter(|p| p.seq < h.seq);
         let shift = h.unit_shift as u32;
+        let refuse = |reason: &str| {
+            if recovering {
+                let marker = Root { refused: true, ..h };
+                file.write_classified(
+                    &marker.slot_image(rx, rz),
+                    slot_offset(h_slot),
+                    WriteClass::SectorRoot,
+                    0,
+                )?;
+            }
+            let region = Self::build(
+                rx,
+                rz,
+                file.clone(),
+                file_len,
+                shift,
+                Vec::new(),
+                None,
+                None,
+                max_seq,
+                Some(format!("region {rx},{rz}: {reason}")),
+                Vec::new(),
+            )?;
+            Ok(region.with(LoadInfo {
+                max_flush: info.max_flush,
+                ..LoadInfo::default()
+            }))
+        };
+        if h.refused {
+            return refuse("recovery could not establish a readable index");
+        }
         let index_extent = |r: &Root| {
             (
                 r.index_unit,
@@ -472,10 +503,13 @@ impl Region {
         let Some(mut tables) = h_tables.clone().filter(|_| !given_up && h_usable) else {
             // The newest root is whole but its index is not, its flush was given up, or
             // its unit is not the file's: the root before it is the region's.
-            let damaged = (p.is_some() && p_tables.is_none())
-                .then(|| format!("region {rx},{rz}: fallback index fails its checksum"));
-            info.needs_repair = damaged.is_none();
-            info.uncommitted = damaged.is_none();
+            if p.is_some() && p_tables.is_none() {
+                return refuse("fallback index fails its checksum");
+            }
+            if p.is_none() && h_tables.is_none() {
+                return refuse("sole published index fails its checksum");
+            }
+            info.needs_repair = true;
             let tables = p_tables.unwrap_or_default();
             let shift = p.map_or(shift, |p| p.unit_shift as u32);
             let region = Self::build(
@@ -488,7 +522,7 @@ impl Region {
                 durable_slot,
                 p.as_ref().map(index_extent),
                 max_seq,
-                damaged,
+                None,
                 used,
             )?;
             return Ok(region.with(info));
@@ -510,24 +544,7 @@ impl Region {
             // A record of the newest flush failed its check, and the durable index that says
             // what it was before fails its checksum: refuse the region rather than read the
             // record as absent and commit that.
-            info.needs_repair = false;
-            info.uncommitted = false;
-            let region = Self::build(
-                rx,
-                rz,
-                file,
-                file_len,
-                p.map_or(shift, |p| p.unit_shift as u32),
-                Default::default(),
-                durable_slot,
-                p.as_ref().map(index_extent),
-                max_seq,
-                Some(format!(
-                    "region {rx},{rz}: fallback index fails its checksum"
-                )),
-                used,
-            )?;
-            return Ok(region.with(info));
+            return refuse("fallback index fails its checksum");
         }
         if info.fell_back == 0 {
             // The newest flush reached the disk whole for this region.
@@ -881,6 +898,7 @@ impl Region {
             seq,
             flush: epoch.flush,
             committed: epoch.committed,
+            refused: false,
             unit_shift: self.shift as u8,
             index_unit: unit,
             index_len: index.len() as u32,
