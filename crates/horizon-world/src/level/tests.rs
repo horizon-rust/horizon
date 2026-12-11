@@ -3274,7 +3274,7 @@ fn placing_and_breaking_report_the_affected_state() {
 }
 
 #[test]
-fn an_opening_eyeblossom_reports_the_open_state() {
+fn an_opening_eyeblossom_reports_the_state_it_left() {
     let mut w = world!();
     let pos = BlockPos::new(0, 1, 0);
     w.put(pos, w.id("closed_eyeblossom", &[]));
@@ -3289,12 +3289,12 @@ fn an_opening_eyeblossom_reports_the_open_state() {
     assert!(w.level.events.iter().any(|e| matches!(
         e,
         LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
-        if *s == opened && *p == pos
+        if *s == state && *p == pos
     )));
 }
 
 #[test]
-fn a_dried_ghast_reports_the_hydration_it_set() {
+fn a_dried_ghast_reports_the_hydration_it_left() {
     let mut w = world!();
     let pos = BlockPos::new(0, 1, 0);
     for (hydration, wet, next) in [("0", "true", "1"), ("1", "false", "0")] {
@@ -3312,7 +3312,7 @@ fn a_dried_ghast_reports_the_hydration_it_set() {
         assert!(w.level.events.iter().any(|e| matches!(
             e,
             LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
-            if *s == expected && *p == pos
+            if *s == state && *p == pos
         )));
     }
 }
@@ -3331,14 +3331,15 @@ fn a_hatching_turtle_egg_reports_its_states() {
             .turtle_egg_tick(state, pos);
     };
     let cracked = w.id("turtle_egg", &[("eggs", "1"), ("hatch", "1")]);
-    w.put(pos, w.id("turtle_egg", &[("eggs", "1"), ("hatch", "0")]));
+    let fresh = w.id("turtle_egg", &[("eggs", "1"), ("hatch", "0")]);
+    w.put(pos, fresh);
     w.level.events.clear();
     crack(&mut w);
     assert_eq!(w.get(pos), cracked);
     assert!(w.level.events.iter().any(|e| matches!(
         e,
         LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
-        if *s == cracked && *p == pos
+        if *s == fresh && *p == pos
     )));
     let ripe = w.id("turtle_egg", &[("eggs", "1"), ("hatch", "2")]);
     w.put(pos, ripe);

@@ -732,7 +732,7 @@ fn a_piston_pops_a_fragile_block_at_the_build_limit() {
 }
 
 /// A piston's extension reports the destroyed block and the extended base;
-/// its retraction reports the retracted base.
+/// its retraction reports the moving piston it becomes.
 #[test]
 fn a_piston_reports_the_states_it_affects() {
     let mut w = world!();
@@ -766,9 +766,10 @@ fn a_piston_reports_the_states_it_affects() {
         w.full_tick();
     }
     assert_eq!(w.prop(at, "extended"), "false");
+    let moving = w.id("moving_piston", &[("facing", "east"), ("type", "normal")]);
     assert!(w.level.events.iter().any(|e| matches!(
         e,
         LevelEvent::GameEvent { event: "minecraft:block_deactivate", state: Some(s), pos: p, .. }
-        if *s == retracted && *p == at
+        if *s == moving && *p == at
     )));
 }

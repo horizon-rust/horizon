@@ -920,7 +920,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 volume: 0.5,
                 pitch,
             });
-            self.game_event_state(pos, "minecraft:block_deactivate", piston_default);
+            self.game_event_state(pos, "minecraft:block_deactivate", moving);
         }
         !refused
     }
