@@ -155,6 +155,7 @@ pub struct Server {
     port: Option<u16>,
     /// `(dev, ino)` of the Unix socket this server bound, so dropping it
     /// removes only its own socket file, never a replacement bound since.
+    #[cfg_attr(not(unix), allow(dead_code))]
     socket_id: Option<(u64, u64)>,
 }
 
@@ -462,6 +463,7 @@ impl Server {
         let counted = clients.clone();
         let closed = Arc::new(AtomicBool::new(false));
         let mut tcp_port = None;
+        #[allow(unused_mut)]
         let mut socket_id = None;
         if uses_tcp(path) {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
