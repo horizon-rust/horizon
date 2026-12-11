@@ -12,6 +12,8 @@ const UUID: &str = "069a79f444e94726a5befca90e38aaf5";
 struct Mock {
     /// Polls left before the token endpoint stops saying authorization_pending.
     pending: usize,
+    /// Polls the token endpoint drops without an answer first (a flaky connection).
+    dropped: usize,
     xerr: Option<u64>,
     owns_game: bool,
     no_profile: bool,
@@ -46,6 +48,10 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
             )
         }
         ("POST", "/ms/token") => match form("grant_type").as_deref() {
+            Some("urn:ietf:params:oauth:grant-type:device_code") if mock.dropped > 0 => {
+                mock.dropped -= 1;
+                (0, String::new())
+            }
             Some("urn:ietf:params:oauth:grant-type:device_code") if mock.pending > 0 => {
                 mock.pending -= 1;
                 reply(400, json!({"error": "authorization_pending"}))
@@ -197,6 +203,10 @@ fn serve(mock: Arc<Mutex<Mock>>) -> Endpoints {
                 }
                 route(&mut m, &method, &path, &auth, &body)
             };
+            // Status 0: close the connection without an answer.
+            if status == 0 {
+                continue;
+            }
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
@@ -802,6 +812,13 @@ fn refusals_have_messages() {
         device_code(&closed, "x").unwrap_err(),
         "Could not reach Microsoft: the connection was refused. Check your internet connection."
     );
+}
+
+#[test]
+fn a_dropped_poll_does_not_end_the_sign_in() {
+    let (_, ep) = mock(|m| m.dropped = 1);
+    let code = device_code(&ep, "test-client").unwrap();
+    assert!(wait_for_sign_in(&ep, "test-client", &code, &|| false).is_ok());
 }
 
 #[test]

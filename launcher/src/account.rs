@@ -463,6 +463,9 @@ pub enum Poll {
     Pending,
     /// The server asked to poll less often: wait 5 s more.
     SlowDown,
+    /// No answer, or the service was busy (429, 5xx): the player may still be in the browser, so
+    /// the wait goes on, less often (RFC 8628 §3.5). The text is the card if the code runs out.
+    Unreachable(String),
     Done(MsTokens),
 }
 
@@ -516,7 +519,7 @@ fn oauth_error(v: &Value) -> String {
 
 /// One poll of the token endpoint while the player signs in.
 pub fn poll(ep: &Endpoints, client_id: &str, code: &DeviceCode) -> Result<Poll, String> {
-    let (status, v) = send(
+    let sent = send(
         request_to("POST", &format!("{}/token", ep.microsoft)),
         Some(Body::Form(vec![
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
@@ -524,10 +527,17 @@ pub fn poll(ep: &Endpoints, client_id: &str, code: &DeviceCode) -> Result<Poll, 
             ("device_code", &code.device_code),
         ])),
         "Microsoft",
-    )?;
+    );
+    let (status, v) = match sent {
+        Ok(answer) => answer,
+        Err(unreachable) => return Ok(Poll::Unreachable(unreachable)),
+    };
     match v.get("error").and_then(Value::as_str) {
         Some("authorization_pending") => return Ok(Poll::Pending),
         Some("slow_down") => return Ok(Poll::SlowDown),
+        None if status == 429 || status >= 500 => {
+            return Ok(Poll::Unreachable("Microsoft sign-in failed.".into()))
+        }
         _ => {}
     }
     ms_tokens(status, &v).map(Poll::Done)
@@ -553,6 +563,8 @@ pub fn wait_for_sign_in(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<MsTokens, String> {
     let mut interval = code.interval;
+    // The last poll's failure, shown instead of "expired" when the code runs out after it.
+    let mut failed = None;
     loop {
         let until = std::time::Instant::now() + Duration::from_secs(interval);
         while std::time::Instant::now() < until {
@@ -562,11 +574,18 @@ pub fn wait_for_sign_in(
             std::thread::sleep(Duration::from_millis(100));
         }
         if now() > code.expires_at {
-            return Err("The sign-in code expired. Start again.".into());
+            return Err(failed.unwrap_or_else(|| "The sign-in code expired. Start again.".into()));
         }
         match poll(ep, client_id, code)? {
-            Poll::Pending => {}
-            Poll::SlowDown => interval = (interval + 5).min(60),
+            Poll::Pending => failed = None,
+            Poll::SlowDown => {
+                failed = None;
+                interval = (interval + 5).min(60);
+            }
+            Poll::Unreachable(why) => {
+                failed = Some(why);
+                interval = (interval * 2).min(60);
+            }
             Poll::Done(tokens) => return Ok(tokens),
         }
     }
