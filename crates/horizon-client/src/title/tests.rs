@@ -3388,3 +3388,43 @@ fn corrupted_native_world_shows_whole_world_backup_guidance() {
     assert!(matches!(title.mode, Mode::Error { message, .. }
         if message.contains("Restore a whole-world backup")));
 }
+
+#[test]
+fn open_refusal_names_refused_worlds_but_not_ones_the_recovery_screen_takes() {
+    let saves = tempfile::tempdir().unwrap();
+    let anvil = |name: &str| {
+        let level = crate::save::Level {
+            name: name.into(),
+            ..Default::default()
+        };
+        level.write(&saves.path().join(name)).unwrap();
+    };
+    anvil("fine");
+    anvil("broken");
+    std::fs::write(saves.path().join("broken/level.dat"), b"truncated").unwrap();
+    anvil("converting");
+    std::fs::write(
+        saves.path().join("converting").join(crate::save::CONVERT_JOURNAL),
+        b"native\n",
+    )
+    .unwrap();
+    let native = saves.path().join("native");
+    crate::save::Level::default()
+        .write_new_native(&native)
+        .unwrap();
+    std::fs::write(native.join(crate::save::NATIVE_LEVEL), b"not gzip").unwrap();
+
+    let title = Title::new(saves.path().to_path_buf(), saves.path(), "");
+    assert_eq!(title.open_refusal("fine"), None);
+    assert_eq!(title.open_refusal("broken"), None);
+    assert!(
+        title
+            .open_refusal("converting")
+            .is_some_and(|why| why.contains("re-run the conversion"))
+    );
+    assert!(
+        title
+            .open_refusal("native")
+            .is_some_and(|why| why.contains("Restore a whole-world backup"))
+    );
+}
