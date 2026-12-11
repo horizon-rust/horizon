@@ -21,8 +21,11 @@ struct Key {
 /// keys, so its commented example assignments sit under its header (where uncommenting them puts
 /// them in the right table), and they are still this section's note.
 fn template() -> (Vec<(String, String)>, Vec<Key>) {
-    let (mut sections, mut keys, mut notes) =
-        (Vec::<(String, String)>::new(), Vec::new(), Vec::<&str>::new());
+    let (mut sections, mut keys, mut notes) = (
+        Vec::<(String, String)>::new(),
+        Vec::new(),
+        Vec::<&str>::new(),
+    );
     let mut section_has_keys = false;
     for line in config::TEMPLATE.lines().map(str::trim) {
         if let Some(note) = line.strip_prefix('#') {
