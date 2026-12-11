@@ -26,7 +26,7 @@ class UpgradeWorldTest(unittest.TestCase):
             root = Path(directory)
             dimension = root / 'dimensions/test/custom'
             (dimension / 'chunks.horizon/region').mkdir(parents=True)
-            (dimension / 'chunks.horizon/nested/region').mkdir(parents=True)
+            (root / 'dimensions/test/nested/chunks.horizon/leaf/region').mkdir(parents=True)
             (dimension / 'chunks.horizon.backup/chunks.horizon').mkdir(parents=True)
             (dimension / '.chunk-convert-staging-test/chunks.horizon').mkdir(parents=True)
             self.assertFalse(upgrade_world.uses_native_storage(root))
