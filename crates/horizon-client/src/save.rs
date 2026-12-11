@@ -4107,7 +4107,8 @@ pub enum DatIssue {
 }
 
 pub use horizon_world::world_storage::{
-    NATIVE_LEVEL, NATIVE_STORE, is_native as is_native_world, is_native_store_dir,
+    NATIVE_LEVEL, NATIVE_STORE, StoreDir, is_native as is_native_world, is_native_store_dir,
+    store_dir_kind,
 };
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
@@ -4129,7 +4130,7 @@ pub fn read_current_level_dat(world: &Path) -> Option<Tag> {
 pub fn dedicated_world_needs_creation(world: &Path) -> Result<bool> {
     let native = is_native_world(world);
     let level_dat = world.join("level.dat");
-    let has_store = has_native_store(&world.join("dimensions"))?;
+    let has_store = has_native_store(&world.join("dimensions"), native)?;
     if native {
         if let Some(issue) = level_dat_issue(world, false) {
             return Err(format!(
@@ -4165,11 +4166,17 @@ pub fn dedicated_world_needs_creation(world: &Path) -> Result<bool> {
     Ok(!native && !level_dat.exists())
 }
 
-fn has_native_store(path: &Path) -> std::io::Result<bool> {
-    scan_dimension_storage(path, 0, false)
+/// In a native world an empty store still counts: it is a dimension opened before its first save.
+fn has_native_store(path: &Path, native_world: bool) -> std::io::Result<bool> {
+    scan_dimension_storage(path, 0, false, native_world)
 }
 
-fn scan_dimension_storage(path: &Path, depth: usize, journals: bool) -> std::io::Result<bool> {
+fn scan_dimension_storage(
+    path: &Path,
+    depth: usize,
+    journals: bool,
+    native_world: bool,
+) -> std::io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => (),
         Ok(_) => return Ok(false),
@@ -4197,13 +4204,15 @@ fn scan_dimension_storage(path: &Path, depth: usize, journals: bool) -> std::io:
                     path.display()
                 )));
             }
-            if horizon_world::world_storage::is_native_store_dir(&path)? {
-                found = true;
-            } else {
-                found |= scan_dimension_storage(&path, depth + 1, journals)?;
+            match store_dir_kind(&path)? {
+                StoreDir::Native => found = true,
+                StoreDir::Empty => found |= native_world,
+                StoreDir::Dimension => {
+                    found |= scan_dimension_storage(&path, depth + 1, journals, native_world)?;
+                }
             }
         } else if kind.is_dir() && !(depth >= 2 && name == "chunks.horizon.backup") {
-            found |= scan_dimension_storage(&path, depth + 1, journals)?;
+            found |= scan_dimension_storage(&path, depth + 1, journals, native_world)?;
         }
     }
     Ok(found)
@@ -4226,7 +4235,7 @@ pub(crate) fn require_anvil_upload(world: &Path) -> Result<()> {
                 .iter()
                 .any(|name| fs::symlink_metadata(root.join(name)).is_ok())
             })
-        || scan_dimension_storage(&world.join("dimensions"), 0, true)?
+        || scan_dimension_storage(&world.join("dimensions"), 0, true, false)?
     {
         return Err(format!("Cannot upload to Realms: {} uses native Horizon chunk storage or has a pending conversion", world.display()).into());
     }

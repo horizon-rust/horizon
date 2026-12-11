@@ -27,25 +27,49 @@ pub fn is_native(world: &Path) -> bool {
     !matches!(fs::symlink_metadata(world.join(NATIVE_LEVEL)), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
-/// Whether `path` (an existing directory named `chunks.horizon`) looks like a native
-/// chunk store rather than an Anvil dimension folder or intermediate dimension path.
-pub fn is_native_store_dir(path: &Path) -> io::Result<bool> {
+/// What an existing directory named `chunks.horizon` holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreDir {
+    /// `commit.sec`, region files, or files and no subdirectories: native chunk records.
+    Native,
+    /// No entries. A native store is empty until its first flush (`SectorStore::open` creates
+    /// the folder; `commit.sec` and region files come with the first write), and an Anvil
+    /// dimension named `…/chunks.horizon` is empty until it saves. Either way it holds no records.
+    Empty,
+    /// Subdirectories and no store files: an Anvil dimension folder or an intermediate path.
+    Dimension,
+}
+
+pub fn store_dir_kind(path: &Path) -> io::Result<StoreDir> {
+    let mut empty = true;
     let mut has_subdir = false;
     for entry in fs::read_dir(path)? {
         let entry = entry?;
+        empty = false;
         let name = entry.file_name();
         if name == "commit.sec"
             || Path::new(&name)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("sr"))
         {
-            return Ok(true);
+            return Ok(StoreDir::Native);
         }
         if entry.file_type()?.is_dir() {
             has_subdir = true;
         }
     }
-    Ok(!has_subdir)
+    Ok(match (empty, has_subdir) {
+        (true, _) => StoreDir::Empty,
+        (false, true) => StoreDir::Dimension,
+        (false, false) => StoreDir::Native,
+    })
+}
+
+/// Whether `path` (an existing directory named `chunks.horizon`) holds native chunk records.
+/// Outside a native world, an empty folder is not a store: refusing it protects no data, and
+/// it may be an Anvil dimension with no saved chunks yet.
+pub fn is_native_store_dir(path: &Path) -> io::Result<bool> {
+    Ok(store_dir_kind(path)? == StoreDir::Native)
 }
 
 pub fn require_anvil(world: &Path, operation: &str) -> io::Result<()> {

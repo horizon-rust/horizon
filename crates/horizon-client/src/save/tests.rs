@@ -9,6 +9,7 @@ fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
     let store_path = |world: &Path| dimension_dir(world, "minecraft:overworld").join(NATIVE_STORE);
     assert!(dedicated_world_needs_creation(&orphan).unwrap());
     fs::create_dir_all(store_path(&orphan)).unwrap();
+    fs::write(store_path(&orphan).join("commit.sec"), b"store").unwrap();
     assert!(dedicated_world_needs_creation(&orphan).is_err());
 
     Level::default().write_new_native(&incomplete).unwrap();
@@ -44,6 +45,7 @@ fn dedicated_startup_accepts_anvil_dimension_named_like_a_native_store() {
     fs::create_dir_all(nested.join("region")).unwrap();
     assert!(!dedicated_world_needs_creation(world.path()).unwrap());
     fs::create_dir(dimension.join(NATIVE_STORE)).unwrap();
+    fs::write(dimension.join(NATIVE_STORE).join("r.0.0.sr"), b"store").unwrap();
     assert!(dedicated_world_needs_creation(world.path()).is_err());
 }
 

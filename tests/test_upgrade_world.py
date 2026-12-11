@@ -12,7 +12,9 @@ class UpgradeWorldTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, dest = root / 'source', root / 'dest'
-            (source / 'dimensions/test/custom/nested/chunks.horizon').mkdir(parents=True)
+            store = source / 'dimensions/test/custom/nested/chunks.horizon'
+            store.mkdir(parents=True)
+            (store / 'commit.sec').touch()
             (source / 'level.dat').touch()
             with patch.object(sys, 'argv', ['upgrade_world.py', str(source), str(dest)]), \
                     patch.object(upgrade_world.subprocess, 'Popen') as vanilla:
@@ -34,7 +36,9 @@ class UpgradeWorldTest(unittest.TestCase):
     def test_native_dimension_under_backup_like_namespace_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'dimensions/chunks.horizon.backup/custom/chunks.horizon').mkdir(parents=True)
+            store = root / 'dimensions/chunks.horizon.backup/custom/chunks.horizon'
+            store.mkdir(parents=True)
+            (store / 'r.0.0.sr').touch()
             self.assertTrue(upgrade_world.uses_native_storage(root))
 
     def test_empty_dimension_named_like_native_store_does_not_block_upgrade(self):
