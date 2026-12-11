@@ -120,7 +120,9 @@ pub(in crate::game) fn server_with_two_operators(
         guest.placed = true;
         guest.dimension = "minecraft:overworld".into();
         guest.permission = 4;
-        game.lan.as_mut().unwrap().hub.guests.push(guest);
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        hub.ops.insert(guest.uuid, 4);
+        hub.guests.push(guest);
         receivers.push(rx);
     }
     let bob = receivers.pop().unwrap();
@@ -333,4 +335,72 @@ fn a_save_all_keeps_the_feedback_rule_of_its_command() {
         admin_lines(&chats(&bob)).is_empty(),
         "the rule was off when the command ran"
     );
+}
+
+fn block_alice(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = horizon_client::lan::playerdata::path(dir, 1).with_extension("dat_new");
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_failed_player_write_fails_save_all_until_rewritten() {
+    let dir = world("save-all-player");
+    let (mut game, _alice, bob) = server_with_two_operators(&dir);
+    let blocked = block_alice(&dir);
+    let (ok, lines) = save_all(&mut game, 1, false);
+    assert!(!ok, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.translation_key() == Some("commands.save.failed"))
+    );
+    assert!(admin_lines(&chats(&bob)).is_empty());
+    assert!(horizon_client::lan::playerdata::path(&dir, 7).is_file());
+    assert!(!horizon_client::lan::playerdata::path(&dir, 1).exists());
+
+    std::fs::remove_dir(blocked).unwrap();
+    let (ok, lines) = save_all(&mut game, 1, false);
+    assert!(ok, "{lines:?}");
+    assert!(horizon_client::lan::playerdata::path(&dir, 1).is_file());
+    assert_eq!(admin_lines(&chats(&bob)).len(), 1);
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_failed_periodic_save_has_no_success_callback_and_can_be_retried() {
+    use mod_api::{Hooks, ModEntry, ServerHost};
+    struct Probe(Arc<Mutex<Vec<u128>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Probe {
+        fn player_save_to_file(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut mod_api::PlayerSaveToFileEvent<'_>,
+        ) {
+            self.0.lock().unwrap().push(event.player);
+        }
+        fn world_saved(&self, _: &mut dyn ServerHost, _: &mut mod_api::WorldSavedEvent) {
+            self.0.lock().unwrap().push(0);
+        }
+    }
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let probe = Probe(events.clone());
+    mod_platform::testing::with_mods(vec![ModEntry::new("probe", Box::new(probe))].into(), || {
+        let dir = world("periodic-player");
+        let (mut game, _alice, _bob) = server_with_two_operators(&dir);
+        let blocked = block_alice(&dir);
+        game.message = None;
+        game.save_game_with(false).unwrap();
+        let _ = game.finish_player_autosaves(true);
+        assert_eq!(*events.lock().unwrap(), [7]);
+        assert!(game.message.is_none());
+
+        std::fs::remove_dir(blocked).unwrap();
+        game.save_game_with(false).unwrap();
+        game.finish_player_autosaves(true).unwrap();
+        assert_eq!(*events.lock().unwrap(), [7, 1, 7, 0]);
+        assert!(game.message.is_some());
+    });
 }

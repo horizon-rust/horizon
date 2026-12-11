@@ -435,7 +435,12 @@ impl Game<'_> {
                 }
                 Stage::Writes => {
                     let players = self.finish_player_autosaves(false)?;
-                    Ok(self.save.writes_finished()? && players)
+                    if !self.save.writes_finished()? || !players {
+                        return Ok(false);
+                    }
+                    self.check_player_saves()?;
+                    self.message = Some(("Saved the game".into(), Instant::now()));
+                    Ok(true)
                 }
             }
         })();
