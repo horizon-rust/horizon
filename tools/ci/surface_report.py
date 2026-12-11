@@ -85,9 +85,18 @@ def git(*args: str) -> str:
 
 def previous_sdk(base: str, run_git=git) -> str | None:
     """The nearest published SDK tag on `base`, or None when this checkout has no such tag."""
-    tags = run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines()
+    def tags() -> list[str]:
+        return run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines()
+
+    sdk_tags = tags()
+    if not sdk_tags:
+        try:
+            run_git("fetch", "-q", "--no-tags", "origin", "refs/tags/sdk-*:refs/tags/sdk-*")
+            sdk_tags = tags()
+        except subprocess.CalledProcessError:
+            pass
     candidates = []
-    for tag in tags:
+    for tag in sdk_tags:
         try:
             sha = run_git("rev-parse", f"{tag}^{{}}").strip()
             distance = int(run_git("rev-list", "--count", f"{sha}..{base}").strip())
