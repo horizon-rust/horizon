@@ -1857,3 +1857,37 @@ fn a_server_client_keeps_a_bundle_use_until_the_server_completes_it() {
         });
     });
 }
+
+/// Pouring a water bucket on a lit campfire from a remote client: the
+/// DryLevel prediction draws the twenty douse puffs of
+/// `CampfireBlock.douse` on this client's own copy, as the shovel's are
+/// drawn in `predict_campfire_douse` (the block change itself stays the
+/// server's, `SimpleWaterloggedBlock.placeLiquid` on the client).
+#[test]
+#[ignore = "daily"]
+fn pouring_water_on_a_lit_campfire_predicts_the_douse_puffs() {
+    use horizon_client::particles::ParticleType;
+    with_interaction_game(true, |game| {
+        let campfire = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:campfire")
+            .unwrap();
+        game.world.set(0, 64, 0, campfire).unwrap();
+        game.inventory[game.selected] = Some(ItemStack::new("minecraft:water_bucket", 1));
+        game.forced_hit = Some(hit());
+        game.particles.particle_level = 0;
+        game.particles.camera = [0.5, 65.0, 0.5];
+        game.particles.created_requests = Some(Vec::new());
+        // The campfire's own use passes (a water bucket is neither food nor
+        // a shovel); the bucket's `Item.use` is the next step of the click.
+        assert!(!use_block(game, true), "the block use passes");
+        game.forced_hit = Some(hit());
+        assert!(game.remote_use_item(Hand::Main), "the pour succeeds here");
+        let made = game.particles.created_requests.take().unwrap();
+        let count = |ty| made.iter().filter(|(o, ..)| o.ty == ty).count();
+        assert_eq!(count(ParticleType::CampfireCosySmoke), 20, "cosy puffs");
+        assert_eq!(count(ParticleType::Smoke), 20, "plain puffs");
+    });
+}

@@ -442,3 +442,30 @@ fn a_loaded_player_hurt_and_impulse_context_save_back() {
         "impact point outlives the memory"
     );
 }
+
+/// A player hit the game layer never recorded exact credit for (the mob
+/// layer only saw `Who::Player`): both records save the level's single
+/// player — the identity `singleplayer_uuid` names — not the offline
+/// single-player UUID, which on a migrated or dedicated save names nobody.
+#[test]
+#[ignore = "daily"]
+fn a_player_hit_without_exact_credit_saves_the_levels_player() {
+    use horizon_client::mobs::Who;
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.level.player_uuid = Some([9, 9, 9, 9]);
+    let victim = index(&mut game, VICTIM);
+    let victim_id = game.mobs[victim].id;
+    assert!(!game.last_hurt_by_player.contains_key(&victim_id), "no credit");
+    game.mobs[victim].ai.last_hurt_by = Some(Who::Player);
+    game.mobs[victim].ai.last_hurt_by_time = game.mobs[victim].age as i32;
+    game.mobs[victim].ai.last_hurt_by_player_ref = None;
+    game.mobs[victim].ai.last_hurt_by_player = 100;
+    let level_player = Some(Tag::IntArray(vec![9, 9, 9, 9]));
+    assert_eq!(fields(&mut game, victim).0, level_player, "mob record");
+    assert_eq!(
+        player_fields(&mut game, victim),
+        (level_player, Some(Tag::Int(100))),
+        "player record"
+    );
+}
