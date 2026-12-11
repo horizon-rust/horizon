@@ -10,10 +10,7 @@ use crate::{
     http::{self, Request, Response},
     panel, settings, update,
 };
-use horizon_server_launch::{
-    Install,
-    config::{self, Config},
-};
+use horizon_server_launch::{Install, config::Config};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -679,17 +676,8 @@ pub fn start(shared: Arc<Shared>) -> Result<Endpoint, String> {
         "" => random_token(),
         token => token.to_owned(),
     };
-    let public = !config::private(address.ip());
-    if public {
-        crate::supervisor::note(
-            &shared,
-            "WARN",
-            &format!(
-                "The control API listens on {address}, beyond this computer and the tailnet (api.allow_public): \
-                 only its token guards the server"
-            ),
-        );
-    }
+    // `settings.address()` has already refused every bind beyond loopback/tailnet: the API is plain
+    // HTTP, so its token never travels a public interface with no override left.
     let path = shared.dir.join(ENDPOINT);
     write_private(
         &path,
@@ -706,10 +694,9 @@ pub fn start(shared: Arc<Shared>) -> Result<Endpoint, String> {
         if !authorised {
             return Response::error(401, "missing or wrong token (see .horizon/api.json)");
         }
-        if !public
-            && !request
-                .header("host")
-                .is_some_and(|h| panel::host_allowed(h, address))
+        if !request
+            .header("host")
+            .is_some_and(|h| panel::host_allowed(h, address))
         {
             return Response::error(403, "wrong Host");
         }
@@ -1098,6 +1085,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_server_launch::config;
 
     #[cfg(unix)]
     #[test]
