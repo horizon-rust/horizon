@@ -3,10 +3,10 @@
 //! `hurtServer` (take the item out, then break the frame) and
 //! `ItemFrameRenderer` (the frame model and the item at a 45 degree step).
 use super::{Game, Hit, InteractTarget};
-use horizon_client::gfx::native_entity::EntityKind;
 use horizon_assets::{
     bake::bake_model, item_model::OwnerState, model::CuboidModel, resolve::ModelLibrary,
 };
+use horizon_client::gfx::native_entity::EntityKind;
 use horizon_client::{entities::ItemFrame, items::ItemStack, mesher::Vertex};
 use horizon_core::{
     geometry::{Aabb, Vec3},
