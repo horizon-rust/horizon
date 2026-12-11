@@ -2474,12 +2474,51 @@ impl Game<'_> {
         }
     }
 
+    /// `BlockPlaceContext.canPlace` for a click on the ore at `pos` through
+    /// `face`: the cell the block would go in can be replaced by the held
+    /// block item (the clicked cell included, which for an ore never is).
+    pub(super) fn redstone_ore_can_place(
+        &mut self,
+        pos: [i32; 3],
+        face: [i32; 3],
+        point: [f64; 3],
+        held: Option<&horizon_client::items::ItemStack>,
+    ) -> bool {
+        let Some(held) = held.filter(|s| {
+            self.res
+                .items()
+                .get(&s.item)
+                .is_some_and(|i| i.block.is_some())
+        }) else {
+            return false;
+        };
+        let dest = [pos[0] + face[0], pos[1] + face[1], pos[2] + face[2]];
+        let face = Direction::ALL
+            .into_iter()
+            .find(|d| d.normal() == face)
+            .unwrap_or(Direction::Up);
+        let ctx = horizon_world::level::PlaceContext {
+            clicked_pos: BlockPos::new(dest[0], dest[1], dest[2]),
+            face,
+            hit: Vec3::new(point[0], point[1], point[2]),
+            inside: false,
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            item: held.item.to_string(),
+            can_use_game_master_blocks: false,
+        };
+        self.with_level(|b, level, ticks| b.directional_can_place(level, ticks, &ctx))
+    }
+
     /// `RedStoneOreBlock.useItemOn`: a right-click lights the ore whatever the
-    /// hand holds. PASS when the hand holds a block item, which goes on
-    /// to be placed; SUCCESS otherwise.
+    /// hand holds, unless the hand holds a block item that can be placed
+    /// (`BlockPlaceContext.canPlace`), which goes on to be placed (PASS).
     pub(super) fn use_redstone_ore(
         &mut self,
         pos: [i32; 3],
+        face: [i32; 3],
+        point: [f64; 3],
         held: Option<&horizon_client::items::ItemStack>,
     ) -> Result<Option<mod_api::InteractionResult>> {
         use mod_api::InteractionResult as Answer;
@@ -2489,19 +2528,12 @@ impl Game<'_> {
         ) {
             return Ok(None);
         }
+        if self.redstone_ore_can_place(pos, face, point, held) {
+            return Ok(Some(Answer::Pass));
+        }
         self.redstone_ore_particles(pos);
         self.attack_block(pos)?;
-        let block_item = held.is_some_and(|s| {
-            self.res
-                .items()
-                .get(&s.item)
-                .is_some_and(|i| i.block.is_some())
-        });
-        Ok(Some(if block_item {
-            Answer::Pass
-        } else {
-            Answer::Success
-        }))
+        Ok(Some(Answer::Success))
     }
 
     pub(super) fn tick_mob_sculk_events(&mut self) {
@@ -3069,6 +3101,66 @@ mod tests {
             Some(99)
         );
         assert_eq!(event_cause(None, Some(42)), None);
+    }
+
+    /// `RedStoneOreBlock.useItemOn`: PASS (the block is placed, the ore stays
+    /// dark) only for a block item whose placement cell can be replaced;
+    /// a solid cell or a non-block item lights the ore (SUCCESS).
+    #[test]
+    #[ignore = "daily"]
+    fn redstone_ore_passes_only_when_the_held_block_can_be_placed() {
+        use crate::game::native_entity_refs::tests::with_game;
+        use horizon_client::{chunk::Chunk, items::ItemStack};
+        use mod_api::InteractionResult;
+        use std::sync::Arc;
+
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let registry = game.pack.assets.registry;
+            let ore = registry.default_state("minecraft:redstone_ore").unwrap();
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            let air = registry.default_state("minecraft:air").unwrap();
+            let lit = |game: &Game<'_>| {
+                game.pack
+                    .assets
+                    .registry
+                    .state(game.world.block(1, 64, 1))
+                    .and_then(|s| s.properties.get("lit").cloned())
+                    == Some("true".into())
+            };
+            let block_item = ItemStack::new("minecraft:stone", 1);
+            let stick = ItemStack::new("minecraft:stick", 1);
+            game.world.set(1, 64, 1, ore).unwrap();
+            assert_eq!(
+                game.use_redstone_ore([1, 64, 1], [0, 1, 0], [1.5, 65.0, 1.5], Some(&block_item))
+                    .unwrap(),
+                Some(InteractionResult::Pass),
+                "a block item with air above passes to placement"
+            );
+            assert!(!lit(game), "passing leaves the ore dark");
+
+            game.world.set(1, 65, 1, stone).unwrap();
+            assert_eq!(
+                game.use_redstone_ore([1, 64, 1], [0, 1, 0], [1.5, 65.0, 1.5], Some(&block_item))
+                    .unwrap(),
+                Some(InteractionResult::Success),
+                "a solid cell above cannot take the block: the ore lights"
+            );
+            assert!(lit(game), "the ore lit");
+
+            game.world.set(1, 64, 1, ore).unwrap();
+            game.world.set(1, 65, 1, air).unwrap();
+            assert_eq!(
+                game.use_redstone_ore([1, 64, 1], [0, 1, 0], [1.5, 65.0, 1.5], Some(&stick))
+                    .unwrap(),
+                Some(InteractionResult::Success),
+                "a non-block item lights the ore whatever stands above"
+            );
+            assert!(lit(game), "the ore lit");
+        });
     }
 
     #[test]
