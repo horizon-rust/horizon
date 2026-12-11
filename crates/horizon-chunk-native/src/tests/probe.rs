@@ -1,6 +1,9 @@
 use super::*;
 use horizon_chunk_store::vfs::{VFile, WriteClass};
-use std::{path::PathBuf, sync::atomic::AtomicUsize};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicUsize},
+};
 
 type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
@@ -10,6 +13,7 @@ pub(super) struct Probe {
     pub(super) lists: AtomicUsize,
     pub(super) syncs: Arc<AtomicUsize>,
     pub(super) relocations: Arc<AtomicUsize>,
+    pub(super) fail_relocations: Arc<AtomicBool>,
     after_sync: Hook,
 }
 
@@ -24,6 +28,7 @@ struct File {
     after_sync: Hook,
     syncs: Arc<AtomicUsize>,
     relocations: Arc<AtomicUsize>,
+    fail_relocations: Arc<AtomicBool>,
 }
 
 impl VFile for File {
@@ -40,6 +45,11 @@ impl VFile for File {
         class: WriteClass,
         padding: usize,
     ) -> io::Result<()> {
+        if matches!(class, WriteClass::SectorRelocation)
+            && self.fail_relocations.load(Ordering::Relaxed)
+        {
+            return Err(io::Error::other("injected maintenance relocation fault"));
+        }
         self.inner.write_classified(bytes, offset, class, padding)?;
         if matches!(class, WriteClass::SectorRelocation) {
             self.relocations.fetch_add(1, Ordering::Relaxed);
@@ -75,6 +85,7 @@ impl Vfs for Probe {
                 after_sync: Arc::clone(&self.after_sync),
                 syncs: Arc::clone(&self.syncs),
                 relocations: Arc::clone(&self.relocations),
+                fail_relocations: Arc::clone(&self.fail_relocations),
             }))
         } else {
             Ok(inner)

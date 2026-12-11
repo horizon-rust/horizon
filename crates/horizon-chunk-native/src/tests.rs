@@ -253,6 +253,37 @@ fn canonical_paths_share_one_backend_and_reopen_after_drop() {
 }
 
 #[test]
+fn second_open_refuses_a_failed_backend() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let root = world.join("dimension");
+    save::Level::default().write_new_native(world).unwrap();
+    let factory = factory();
+    let first = factory(world, &root, SHAPE).unwrap().unwrap();
+    let obstruction = root.join(STORE_DIR).join("r.0.0.sr");
+    fs::create_dir(&obstruction).unwrap();
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::Int(1),
+    };
+    assert!(
+        first
+            .write("entities", &[((0, 0), BackendRecord::Tag(&tag))])
+            .is_err()
+    );
+    let error = factory(world, &root, SHAPE)
+        .err()
+        .expect("second handle should not reuse a failed backend");
+    assert!(error.to_string().contains("write entities"), "{error}");
+    drop(first);
+    fs::remove_dir(&obstruction).unwrap();
+    let reopened = factory(world, &root, SHAPE).unwrap().unwrap();
+    reopened
+        .write("entities", &[((0, 0), BackendRecord::Tag(&tag))])
+        .unwrap();
+}
+
+#[test]
 fn native_world_savedir_round_trip_and_simultaneous_open() {
     install_once();
     let directory = tempfile::tempdir().unwrap();
@@ -1119,6 +1150,43 @@ fn batches_reclaim_space_without_an_explicit_maintenance_call() {
     assert_eq!(
         backend.read_tag("entities", 0, 0).unwrap().unwrap().tag,
         small.tag
+    );
+}
+
+#[test]
+fn maintenance_failure_acknowledges_synced_batch_and_stops_later_operations() {
+    let probe = Arc::new(Probe::default());
+    let backend = open(probe.clone());
+    let mut random = Rng::new(41);
+    let large = NamedTag {
+        name: "".into(),
+        tag: Tag::ByteArray((0..16_384).map(|_| random.next_u64() as u8).collect()),
+    };
+    backend
+        .write(
+            "entities",
+            &[
+                ((0, 0), BackendRecord::Tag(&large)),
+                ((1, 0), BackendRecord::Tag(&large)),
+            ],
+        )
+        .unwrap();
+    probe.fail_relocations.store(true, Ordering::Relaxed);
+    backend
+        .write("entities", &[((0, 0), BackendRecord::Delete)])
+        .expect("already-synced batch must not fail on post-commit maintenance");
+    assert!(backend.read_tag("entities", 1, 0).is_err());
+    assert!(
+        backend
+            .write("entities", &[((2, 0), BackendRecord::Tag(&large))])
+            .is_err()
+    );
+    drop(backend);
+    let reopened = open(probe.sim.clone());
+    assert!(reopened.read_tag("entities", 0, 0).unwrap().is_none());
+    assert_eq!(
+        reopened.read_tag("entities", 1, 0).unwrap().unwrap().tag,
+        large.tag
     );
 }
 
