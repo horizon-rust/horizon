@@ -113,6 +113,10 @@ pub const MAX_MATERIALS: usize = 1024;
 /// `[[textures]]` a pack may declare, and the side of the largest.
 pub const MAX_TEXTURES: usize = 8;
 pub const MAX_TEXTURE_SIZE: u32 = 2048;
+/// A `[[textures]]` entry with `depth`: its width, slice height and depth are each at most this.
+pub const MAX_TEXTURE_3D_SIZE: u32 = 256;
+/// And its texels, RGBA8, at most this many bytes.
+pub const MAX_TEXTURE_3D_BYTES: u64 = 16 << 20;
 /// `[[lights]]` entries a manifest may declare.
 pub const MAX_LIGHTS: usize = 256;
 /// `[[entity_materials]]` entries a manifest may declare.
@@ -352,6 +356,9 @@ pub struct PackTexture {
     pub linear: bool,
     /// Coordinates outside 0..1 repeat the image (else they clamp to its edges).
     pub repeat: bool,
+    /// `depth = N`: a `texture_3d<f32>` of N slices, the PNG holding them stacked top to bottom
+    /// (slice 0 first); 1, without the key, for a `texture_2d<f32>`.
+    pub depth: u32,
 }
 
 /// `[[particle_lights]]`: `particles` (names, as `firefly` or `minecraft:firefly`) light what's
@@ -535,8 +542,9 @@ pub struct Stage {
     /// and stars Minecraft draws over the sky. Within `SUN_PATH_ROTATIONS`.
     #[serde(default)]
     pub sun_path_rotation: Option<f32>,
-    /// A post pass only: its target's size against the world's, 1, 0.5 or 0.25 (1 when
-    /// absent); below 1 the pass writes an `output`.
+    /// A post pass, or the sky stage: its target's size against the world's, 1, 0.5 or 0.25 (1
+    /// when absent); below 1 a post pass writes an `output`, and the sky is drawn that small and
+    /// stretched over the world.
     #[serde(default)]
     pub scale: Option<f32>,
     /// A post pass only: the pack target it writes in place of the chain of passes. The
@@ -985,16 +993,26 @@ impl Manifest {
         }
         let entity_surface = raw.entity.as_ref().and_then(|s| s.surface) == Some(true);
         if raw
-            .sky
+            .material
             .iter()
-            .chain(&raw.material)
             .chain(&raw.vertex)
             .chain(&raw.tonemap)
             .chain(&raw.entity)
             .chain(&raw.before_world)
             .any(|s| s.scale.is_some() || s.output.is_some())
+            || raw.sky.iter().any(|s| s.output.is_some())
         {
-            return Err(err("`scale` and `output` are keys of [[post]] only".into()));
+            return Err(err(
+                "`scale` and `output` are keys of [[post]] only (and `scale` of [sky])".into(),
+            ));
+        }
+        // `[sky] scale`: the sky is drawn at that share of the world's size and stretched over it.
+        if let Some(scale) = raw.sky.as_ref().and_then(|s| s.scale)
+            && !POST_SCALES.contains(&scale)
+        {
+            return Err(err(format!(
+                "[sky] scale {scale} is not one of {POST_SCALES:?}"
+            )));
         }
         // Compute keys: `[[post]]` and `[[before_world]]` only, and `reads` the drawn stages'
         // too, which `kept::check` reads.
@@ -1239,11 +1257,21 @@ impl Manifest {
                 Some("clamp") => false,
                 Some(w) => return Err(err(format!("texture wrap {w:?}: repeat or clamp"))),
             };
+            let depth = match t.depth {
+                None => 1,
+                Some(d) if (2..=MAX_TEXTURE_3D_SIZE).contains(&d) => d,
+                Some(d) => {
+                    return Err(err(format!(
+                        "texture depth {d}: 2 to {MAX_TEXTURE_3D_SIZE} slices"
+                    )));
+                }
+            };
             textures.push(PackTexture {
                 id: t.id,
                 file: t.file,
                 linear,
                 repeat,
+                depth,
             });
         }
         // The entity stage reads the coloured lights and the shadow map as the material's does.
@@ -1791,6 +1819,8 @@ struct RawTexture {
     filter: Option<String>,
     #[serde(default)]
     wrap: Option<String>,
+    #[serde(default)]
+    depth: Option<u32>,
 }
 
 impl RawOption {
