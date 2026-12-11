@@ -854,14 +854,14 @@ fn refuses_short_pre_flattening_blocks_array() {
         (
             "Level",
             Tag::compound([
-                ("xPos", Tag::Int(FULL.0)),
-                ("zPos", Tag::Int(FULL.1)),
+                ("xPos", Tag::Int(TARGET.0)),
+                ("zPos", Tag::Int(TARGET.1)),
                 ("TerrainPopulated", Tag::Byte(1)),
                 ("Sections", Tag::List(vec![section])),
             ]),
         ),
     ]);
-    write(root, FULL_FILE, FULL, &legacy);
+    write(root, FULL_FILE, TARGET, &legacy);
     failure(root, Format::Native, "invalid pre-flattening Blocks array");
     assert!(!root.join(STORE_DIR).exists());
 }

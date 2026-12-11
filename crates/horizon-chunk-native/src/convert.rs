@@ -403,7 +403,7 @@ fn lock_session(root: &Path, world: &Path) -> Result<SessionLock> {
     check_lock_file(root)?;
     match SessionLock::acquire_existing(root)? {
         Some(lock) => Ok(lock),
-        None => SessionLock::acquire(root),
+        None => Ok(SessionLock::acquire(root)?),
     }
 }
 
