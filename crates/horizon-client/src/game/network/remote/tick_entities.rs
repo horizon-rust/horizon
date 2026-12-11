@@ -578,17 +578,17 @@ impl Game<'_> {
                 // `LivingEntity.updateUsingItem` on a client draws the use
                 // crumbs for every living copy, a wandering trader's drink
                 // included; the server's copies are host-window only.
-                let item = if m.extra.using_off_hand {
+                let stack = if m.extra.using_off_hand {
                     m.extra.slot_stack(horizon_items::equipment::OFFHAND)
                 } else {
                     m.extra.slot_stack(horizon_items::equipment::MAINHAND)
                 }
-                .map(|s| s.item.clone());
-                if let Some(item) = item {
+                .cloned();
+                if let Some(stack) = stack {
                     let eye = m.eye_height();
                     let at = [m.position.x, m.position.y, m.position.z];
                     using.push((
-                        item,
+                        stack,
                         m.extra.using_item as u32 - 1,
                         at,
                         eye,
@@ -767,8 +767,8 @@ impl Game<'_> {
             r.tick_standings = standings;
             r.tick_water_fx = mob_fx;
         }
-        for (item, ticks, at, eye, pitch, yaw) in using {
-            self.remote_player_eating(&item, ticks, at, eye, pitch, yaw);
+        for (stack, ticks, at, eye, pitch, yaw) in using {
+            self.remote_player_eating(&stack, ticks, at, eye, pitch, yaw);
         }
         // ClientLevel.tick: the sky flash fades in a frozen level too.
         self.flash = self.flash.saturating_sub(1);

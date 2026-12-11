@@ -5,3 +5,4 @@ horizon-client game::remote::interaction_event_tests::glass_bottle_on_a_full_hiv
 horizon-client game::remote::interaction_event_tests::powder_snow_bucket_fill_predicts_the_fill_sound lib daily resources
 horizon-client game::remote::level_sound_tests::a_powder_snow_fill_prediction_plays_on_the_players_source lib daily resources
 horizon-client game::remote::tests::a_remote_mobs_use_draws_its_crumbs lib daily resources
+horizon-client game::remote::tests::a_remote_mobs_use_with_particles_overridden_off_draws_no_crumbs lib daily resources

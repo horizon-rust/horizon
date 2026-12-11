@@ -5764,3 +5764,52 @@ fn a_remote_mobs_use_draws_its_crumbs() {
         );
     });
 }
+
+/// The equipped stack's own consumable wins over the item default: an apple
+/// whose override sets `has_consume_particles=false` draws no crumbs at the
+/// emit tick, where the plain apple above does.
+#[test]
+#[ignore = "daily"]
+fn a_remote_mobs_use_with_particles_overridden_off_draws_no_crumbs() {
+    use horizon_client::particles::ParticleType;
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "trader-client").unwrap();
+        let kind = game
+            .res
+            .mob_types()
+            .get("minecraft:wandering_trader")
+            .unwrap()
+            .clone();
+        let mut mob = horizon_client::mobs::Mob::new(
+            77,
+            kind,
+            horizon_core::geometry::Vec3::new(2.5, 64.0, 2.5),
+            0.0,
+        );
+        mob.extra.using_item = 9;
+        let mut stack = horizon_client::items::ItemStack::new("minecraft:apple", 1);
+        stack.data_mut().set_other(
+            "minecraft:consumable",
+            Some(
+                horizon_core::nbt::parse_snbt(
+                    "{consume_seconds:1.6f,has_consume_particles:0b,on_consume_effects:[]}",
+                )
+                .unwrap()
+                .0,
+            ),
+        );
+        mob.extra
+            .set_slot_stack(horizon_items::equipment::MAINHAND, Some(stack));
+        game.mobs.push(mob);
+        game.particles.requested = Some(Vec::new());
+        game.tick_remote_entities(true);
+        let requested = game.particles.requested.as_ref().unwrap();
+        assert!(
+            !requested
+                .iter()
+                .any(|(options, _, _)| options.ty == ParticleType::Item),
+            "{requested:?}"
+        );
+    });
+}
