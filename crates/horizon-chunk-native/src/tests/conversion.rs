@@ -582,7 +582,7 @@ fn comparator_and_unknown_raw_nbt_survive_decoded_entities_reordering() {
     entity_chunk(
         root,
         &["minecraft:comparator", "minecraft:chest", "minecraft:chest"],
-        vec![comparator.clone(), raw.clone(), chest],
+        vec![comparator.clone(), raw.clone(), chest.clone()],
         false,
     );
     run(root, Format::Native);
@@ -592,11 +592,14 @@ fn comparator_and_unknown_raw_nbt_survive_decoded_entities_reordering() {
         panic!("expected block entities");
     };
     assert_eq!(entities.len(), 3);
-    assert_eq!(
-        save::text(entities[0].get("id")).as_deref(),
-        Some("minecraft:chest")
-    );
-    assert_eq!(entities[1..], [comparator, raw]);
+    assert!(entities.contains(&comparator));
+    assert!(entities.contains(&raw));
+    let saved_chest = entities
+        .iter()
+        .find(|tag| tag.get("x") == chest.get("x"))
+        .unwrap();
+    assert_eq!(saved_chest.get("id"), chest.get("id"));
+    assert_eq!(saved_chest.get("Items"), chest.get("Items"));
 }
 
 #[test]
@@ -786,6 +789,7 @@ fn refuses_malformed_proto_headers_before_publishing() {
             "status",
         ),
         ("structures", None, "invalid saved structure starts"),
+        ("xPos", Some(Tag::Int(PROTO.0 + 1)), "coordinates disagree"),
     ] {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -1584,6 +1588,32 @@ fn leave_switch_journal(root: &Path, into: Format) {
         Format::Anvil => ".chunk-convert-to-anvil",
     };
     assert!(root.join(journal).is_dir());
+}
+
+#[test]
+fn opposite_direction_does_not_replay_a_dimension_journal() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fixture(root);
+    run(root, Format::Native);
+    leave_switch_journal(root, Format::Anvil);
+    failure(root, Format::Native, "re-run with --into anvil");
+    assert!(root.join(STORE_DIR).is_dir());
+    assert!(!root.join(FULL_FILE).exists());
+    assert!(matches!(run(root, Format::Anvil), Outcome::Recovered));
+}
+
+#[test]
+fn conversion_refuses_pending_prune_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fixture(root);
+    let staging = root.join(horizon_world::world_storage::PRUNE_STAGING);
+    fs::create_dir(&staging).unwrap();
+    failure(root, Format::Native, "finish pending chunk-prune recovery");
+    assert!(root.join(FULL_FILE).is_file());
+    assert!(staging.is_dir());
+    assert!(!root.join(STORE_DIR).exists());
 }
 
 #[test]

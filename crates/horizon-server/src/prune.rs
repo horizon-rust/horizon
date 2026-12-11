@@ -25,14 +25,14 @@ use {
     horizon_platform::world::{
         nbt,
         nbt::{Limits, Tag},
+        session_lock::SessionLock,
+        world_storage::{PRUNE_STAGING as STAGING, require_no_prune_transaction},
     },
 };
 
 mod transaction;
 
 const SECTOR: u64 = 4096;
-/// One recoverable region transaction, inside its dimension folder.
-const STAGING: &str = ".horizon-prune";
 /// The decoded bytes read first: `InhabitedTime` comes before the sections in vanilla's and Horizon's
 /// chunks, so most chunks are never decoded in full.
 const PREFIX: usize = 16 * 1024;
@@ -490,11 +490,17 @@ fn stage(path: &Path, staged: &Path, gone: &Bits) -> io::Result<()> {
 
 /// Finish or roll back interrupted pruning before any server start, even with mode now off.
 pub fn recover(world: &Path) -> Result<(), String> {
-    horizon_platform::world::world_storage::require_no_conversion_journal(world)
-        .map_err(|e| format!("{e}; the world was not opened"))?;
-    if horizon_platform::world::world_storage::is_native(world) {
+    if !world.try_exists().map_err(|error| error.to_string())? {
         return Ok(());
     }
+    let _session = SessionLock::acquire(world).map_err(|error| error.to_string())?;
+    recover_locked(world)
+}
+
+fn recover_locked(world: &Path) -> Result<(), String> {
+    horizon_platform::world::world_storage::require_no_conversion_journal(world)
+        .map_err(|e| format!("{e}; the world was not opened"))?;
+    let native = horizon_platform::world::world_storage::is_native(world);
     let folders = recovery_folders(world).map_err(|e| {
         format!(
             "Cannot discover pending chunk-prune recovery in {}: {e}; the world was not opened",
@@ -502,7 +508,12 @@ pub fn recover(world: &Path) -> Result<(), String> {
         )
     })?;
     for folder in folders {
-        transaction::recover(&folder).map_err(|e| {
+        let result = if native {
+            require_no_prune_transaction(&folder)
+        } else {
+            transaction::recover(&folder)
+        };
+        result.map_err(|e| {
             format!(
                 "Chunk-prune recovery in {} failed: {e}; the world was not opened",
                 folder.display()
@@ -553,10 +564,15 @@ pub fn run(
     delete: bool,
     threads: usize,
 ) -> Result<Outcome, String> {
+    let _session = if delete && world.try_exists().map_err(|error| error.to_string())? {
+        Some(SessionLock::acquire(world).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
     horizon_platform::world::world_storage::require_anvil(world, "prune world")
         .map_err(|error| error.to_string())?;
     if delete {
-        recover(world)?;
+        recover_locked(world)?;
     }
     let started = std::time::Instant::now();
     let mut notes = Vec::new();
@@ -951,6 +967,39 @@ pub(crate) mod tests {
             assert_eq!(region_snapshot(&ow), before);
             fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn native_startup_refuses_pending_prune_recovery() {
+        let world = temp("native-pending-prune");
+        fs::write(
+            world.join(horizon_platform::world::world_storage::NATIVE_LEVEL),
+            b"native",
+        )
+        .unwrap();
+        recover(&world).unwrap();
+        let staging = world.join("DIM-1").join(STAGING);
+        fs::create_dir_all(&staging).unwrap();
+        let error = recover(&world).unwrap_err();
+        assert!(
+            error.contains("finish pending chunk-prune recovery"),
+            "{error}"
+        );
+        assert!(staging.is_dir());
+        fs::remove_dir_all(world).unwrap();
+    }
+
+    #[test]
+    fn deleting_prune_refuses_an_open_world() {
+        let world = temp("open-prune");
+        let session = SessionLock::acquire(&world).unwrap();
+        assert!(run(&world, &settings(0), false, 1).is_ok());
+        assert!(
+            matches!(run(&world, &settings(0), true, 1), Err(error) if error.contains("already open"))
+        );
+        drop(session);
+        assert!(run(&world, &settings(0), true, 1).is_ok());
+        fs::remove_dir_all(world).unwrap();
     }
 
     #[test]

@@ -290,6 +290,11 @@ fn read_header_with(
             }
             offsets[i] = 0;
         }
+        if strict && u64::from(start + count) * SECTOR as u64 > len {
+            return Err(invalid(format!(
+                "invalid Anvil sector allocation at slot {i}: extends past end of file"
+            )));
+        }
     }
     if strict {
         let mut ordered = offsets;
@@ -1680,6 +1685,26 @@ mod tests {
                 Err(e) => panic!("no scratch folder: {e}"),
             }
         }
+    }
+
+    #[test]
+    fn strict_region_refuses_allocation_past_eof() {
+        let directory = scratch_folder();
+        let path = directory.join("r.0.0.mca");
+        let mut bytes = vec![0; SECTOR * 3];
+        bytes[..4].copy_from_slice(&0x201_u32.to_be_bytes());
+        bytes[SECTOR * 2..SECTOR * 2 + 6].copy_from_slice(&[0, 0, 0, 2, 3, 42]);
+        fs::write(&path, &bytes).unwrap();
+        let pos = ChunkPos::new(0, 0);
+        let read =
+            |file: io::Result<RegionFile>| file.unwrap().read(pos).unwrap().unwrap().compressed;
+        assert_eq!(read(RegionFile::open_strict(&path)), [42]);
+        bytes[3] = 2;
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(read(RegionFile::open(&path)), [42]);
+        assert!(
+            matches!(RegionFile::open_strict(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+        );
     }
 
     /// A record that names its chunk and version in its first six bytes,
