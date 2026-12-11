@@ -1714,6 +1714,9 @@ impl Hub {
         guest.position = ctx.spawn;
         guest.previous_position = ctx.spawn;
         guest.dimension = self.config.dimension.clone();
+        if let Some(ac) = self.anticheat.as_deref_mut() {
+            ac.admitted(&mut guest, self.ticks);
+        }
         self.guests.push(guest);
         conn
     }
@@ -2940,6 +2943,19 @@ impl Hub {
         }
         if std::env::var_os("HORIZON_NET_DEBUG").is_some() {
             log::info!("[lan] {} left: {reason}", g.name);
+        }
+        if let Some(ac) = self.anticheat.as_deref_mut() {
+            // The same player already in again (a second login took over): it goes on with the
+            // lower of the two credits; otherwise the credit waits for a reconnect.
+            if let Some(j) = self.guests.iter().position(|o| o.uuid == g.uuid) {
+                let lag =
+                    super::prediction::LagCredit::of(g.replay.as_deref(), g.record.as_deref());
+                self.guests.update(j, |o| {
+                    super::prediction::LagCredit::at_most(o, lag, self.ticks)
+                });
+            } else {
+                ac.keep_lag_credit(&g, self.ticks);
+            }
         }
         if !g.placed {
             return g;
@@ -5147,10 +5163,16 @@ impl Hub {
                             horizon_core::java_number::double_to_string(d[1]),
                             horizon_core::java_number::double_to_string(d[2])
                         )));
-                        let post_tp_lag = g.loading
-                            || (g.teleport_tick > 0
-                                && self.ticks.saturating_sub(g.teleport_tick) <= 400
-                                && g.pings.lock().is_ok_and(|p| p.len() >= 20));
+                        // A client this far behind the pings hears the server late and sends
+                        // its moves in a heap: vanilla still sends it back, but it is no
+                        // teleport, as long as the replay still has backlog ticks to excuse
+                        // ([`prediction::LAG_PINGS`], [`prediction::LAG_COST`]).
+                        use crate::lan::prediction::{LAG_COST, LAG_PINGS};
+                        let lagging = g.pings.lock().is_ok_and(|p| p.len() as u64 >= LAG_PINGS)
+                            && g.replay
+                                .as_deref()
+                                .is_some_and(|r| r.lag_credit >= LAG_COST);
+                        let post_tp_lag = g.loading || lagging;
                         // A Riptide launch the packets told of goes this far when its ticks
                         // are heard together: vanilla's limit still sends it back, but where it
                         // went the way the launch takes it, it is no jump that no one can make.
@@ -5179,7 +5201,11 @@ impl Hub {
                             .is_some_and(|ac| ac.config.runs(horizon_anticheat::Check::Blatant))
                     })
                     .is_some_and(|detail| {
-                        self.flag(i, horizon_anticheat::Check::Blatant, 15.0, &detail, events)
+                        let handled =
+                            self.flag(i, horizon_anticheat::Check::Blatant, 15.0, &detail, events);
+                        // A refused move weighs the most a gross tick does.
+                        self.blatant_shadow(i, 1, 5.0);
+                        handled
                     });
                 if resend && !handled {
                     self.resend_teleport(i, None);
@@ -5706,8 +5732,8 @@ impl Hub {
             // charge, its launch and the use the hub heard were the dead one's.
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
             // Nor does it spin: the replay starts anew at the teleport that places it, without
-            // the old player's launch or the old ticks still unplayed.
-            g.replay = None;
+            // the old player's launch or the old ticks still unplayed. Its backlog credit goes on.
+            super::prediction::LagCredit::park(g, self.ticks);
             // ServerLevel.removePlayerImmediately: the dead player's
             // Entity.setRemoved (KILLED) stops its riding; the new player rides
             // nothing.
@@ -5910,8 +5936,8 @@ impl Hub {
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
             // Nor does it spin: the replay starts anew at the teleport that places it, without
             // the old player's launch or the old ticks still unplayed (the recorder's keyframe in
-            // the new level has none).
-            g.replay = None;
+            // the new level has none). Its backlog credit goes on.
+            super::prediction::LagCredit::park(g, self.ticks);
             g.yaw = yaw;
             if let Some(pitch) = pitch {
                 g.pitch = pitch;
