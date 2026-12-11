@@ -150,9 +150,8 @@ impl Goal for SwimWithPlayer {
         // .ignoreLineOfSight(), dolphin): the nearest of every player of the
         // level, swimming and not its target.
         let at = m.position;
-        self.player = cx
-            .w
-            .nearest_player(m, at, |m, w| m.can_see_player_through_walls(w, 10.0));
+        self.player =
+            cx.w.nearest_player(m, at, |m, w| m.can_see_player_through_walls(w, 10.0));
         let Some(key) = self.player else {
             return false;
         };

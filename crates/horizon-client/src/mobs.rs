@@ -74,6 +74,7 @@ pub use neutral_anger::{
 };
 mod hit_attempt;
 mod knockback;
+pub mod level_players;
 pub mod nav;
 pub mod nether;
 pub mod panda;
@@ -83,7 +84,6 @@ pub mod path;
 pub mod phantom;
 pub mod piglin;
 pub mod player_selection;
-pub mod level_players;
 pub use level_players::PlayerKey;
 pub mod polar_bear;
 pub mod rabbit;

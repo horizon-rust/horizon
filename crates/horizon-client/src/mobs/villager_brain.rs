@@ -591,12 +591,7 @@ fn sync(m: &mut Mob, now: i64) {
 
 // ---- Sensors ------------------------------------------------------------
 
-fn tick_sensors(
-    m: &mut Mob,
-    w: &MobWorld,
-    lr: &mut LevelRandom,
-    events: &mut Vec<MobEvent>,
-) {
+fn tick_sensors(m: &mut Mob, w: &MobWorld, lr: &mut LevelRandom, events: &mut Vec<MobEvent>) {
     for i in 0..9 {
         let fire = {
             let b = brain_mut(m);

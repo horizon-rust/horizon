@@ -266,12 +266,11 @@ impl Goal for DefendVillage {
         // `getNearbyPlayers(attackTargeting, golem, box)`: every player of the
         // level in the box that the golem could attack (`forCombat().range(64)`).
         let free = cx.w.player_free(m);
-        let keys: Vec<super::PlayerKey> = cx
-            .w
-            .level_players()
-            .filter(|&(key, _)| free || cx.w.selected_key() == Some(key))
-            .map(|(key, _)| key)
-            .collect();
+        let keys: Vec<super::PlayerKey> =
+            cx.w.level_players()
+                .filter(|&(key, _)| free || cx.w.selected_key() == Some(key))
+                .map(|(key, _)| key)
+                .collect();
         let mut players = Vec::new();
         for key in keys {
             if cx.w.as_player(m, key, |m, w| defended_from(m, w, b))
@@ -288,18 +287,17 @@ impl Goal for DefendVillage {
         let near = b.inflate(Vec3::new(1.0, 1.0, 1.0));
         // The villagers come through the same `attackTargeting`
         // (`forCombat().range(64)`), so the golem must see them too.
-        let villagers: Vec<&super::Seen> = cx
-            .w
-            .others_near(near)
-            .filter(|s| {
-                s.species == Species::Villager
-                    && s.alive
-                    && s.villager.is_some()
-                    && b.contains(s.position)
-                    && s.position.distance_squared(m.position) <= 64.0 * 64.0
-                    && m.sees(cx.w, Who::Mob(s.id))
-            })
-            .collect();
+        let villagers: Vec<&super::Seen> =
+            cx.w.others_near(near)
+                .filter(|s| {
+                    s.species == Species::Villager
+                        && s.alive
+                        && s.villager.is_some()
+                        && b.contains(s.position)
+                        && s.position.distance_squared(m.position) <= 64.0 * 64.0
+                        && m.sees(cx.w, Who::Mob(s.id))
+                })
+                .collect();
         // For each villager, each player whose reputation with it
         // (`Villager.getPlayerReputation`, the gossips about their UUID) is -100
         // or worse becomes the potential target: the last such pair wins.

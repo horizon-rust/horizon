@@ -1004,9 +1004,9 @@ impl Goal for PufferfishPuff {
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         let area = m.bounds().inflate(Vec3::new(2.0, 2.0, 2.0));
         // `getEntitiesOfClass(LivingEntity.class, ...)`: any player of the level.
-        let player = cx.w.level_players().any(|(_, p)| {
-            p.alive && !p.creative && !p.spectator && area.intersects(p.bounds)
-        });
+        let player =
+            cx.w.level_players()
+                .any(|(_, p)| p.alive && !p.creative && !p.spectator && area.intersects(p.bounds));
         // TARGETING_CONDITIONS: not #not_scary_for_pufferfish, and alive.
         let mob = cx.w.others_near(area).any(|s| {
             s.id != m.id

@@ -2243,6 +2243,11 @@ impl Tempt {
             calm_down: 0,
         }
     }
+    /// `TemptGoal.player`: the player it follows, for a wrapper goal that
+    /// tracks them by identity (`CatTemptGoal.selectedPlayer`).
+    pub fn tempting_player(&self) -> Option<super::PlayerKey> {
+        self.player
+    }
     fn wants(&self, item: &Option<Arc<str>>) -> bool {
         item.as_ref()
             .is_some_and(|i| self.items.iter().any(|t| t.as_str() == &**i))

@@ -53,7 +53,12 @@ fn with_two_players(
 }
 
 fn mob(types: &MobTypes, id: &str) -> Mob {
-    Mob::new(1, Arc::new(types.types[id].clone()), Vec3::new(0.5, 64.0, 0.5), 0.0)
+    Mob::new(
+        1,
+        Arc::new(types.types[id].clone()),
+        Vec3::new(0.5, 64.0, 0.5),
+        0.0,
+    )
 }
 
 fn selected(selection: &PlayerSelection) -> Option<u32> {
@@ -99,10 +104,7 @@ fn the_nearest_player_is_tested_as_that_player_and_the_tick_keeps_its_own() {
             w.selected_player().is_some_and(|p| !p.creative)
         });
         assert_eq!(found, Some(PlayerKey(Some(B))));
-        assert_eq!(
-            tested,
-            [Some(PlayerKey(Some(A))), Some(PlayerKey(Some(B)))]
-        );
+        assert_eq!(tested, [Some(PlayerKey(Some(A))), Some(PlayerKey(Some(B)))]);
         assert_eq!(selected(selection), Some(A));
         assert!(!selection.has_switched());
         assert_eq!(m.ai.seen_cache, [(Who::Player, true)], "A's sight is kept");
@@ -169,6 +171,35 @@ fn a_cow_is_tempted_by_the_player_holding_wheat() {
     });
 }
 
+/// `TemptingSensor.doTick`'s passenger filter is per player
+/// (`!body.hasPassenger(player)`): a player on foot tempts an animal another
+/// player rides, and the rider does not tempt it.
+#[test]
+#[ignore = "daily"]
+fn a_player_on_foot_tempts_an_animal_another_player_rides() {
+    let mut a = player(1.5);
+    a.main_hand = Some("minecraft:wheat".into());
+    a.riding_vehicle = Some(1);
+    let mut b = player(3.5);
+    b.main_hand = Some("minecraft:wheat".into());
+    with_two_players(a, b, |w, types, _selection| {
+        let mut m = mob(types, "minecraft:cow");
+        m.extra.rider = Some(A);
+        assert!(
+            !w.as_player(&mut m, PlayerKey(Some(A)), |m, w| {
+                crate::mobs::animal_brain::tempts(m, w)
+            }),
+            "the rider does not tempt"
+        );
+        assert!(
+            w.as_player(&mut m, PlayerKey(Some(B)), |m, w| {
+                crate::mobs::animal_brain::tempts(m, w)
+            }),
+            "on foot beside it does"
+        );
+    });
+}
+
 /// `LookAtPlayerGoal`: the nearest player in range is looked at, whichever
 /// one the tick started with.
 #[test]
@@ -218,7 +249,8 @@ fn the_player_sensor_remembers_the_attackable_player() {
     let mut a = player(2.5);
     a.creative = true;
     with_two_players(a, player(5.5), |w, types, selection| {
-        let attackable = |_: &mut Mob, w: &MobWorld| w.selected_player().is_some_and(|p| !p.creative);
+        let attackable =
+            |_: &mut Mob, w: &MobWorld| w.selected_player().is_some_and(|p| !p.creative);
         let mut m = mob(types, "minecraft:piglin");
         let mut events = Vec::new();
         let seen = w.sense_players(&mut m, 16.0, false, &mut events, |_, _| true, attackable);
@@ -264,7 +296,8 @@ fn an_event_for_the_player_who_hurt_a_mob_reaches_them() {
         let killer = world.hurt_by_player(5);
         assert_eq!(killer, Some(PlayerKey(Some(B))));
         assert_eq!(world.hurt_by_player(6), None, "nobody hurt mob 6");
-        let event = world.route_to_player(killer.unwrap(), MobEvent::AxolotlSupportPlayer { mob: 9 });
+        let event =
+            world.route_to_player(killer.unwrap(), MobEvent::AxolotlSupportPlayer { mob: 9 });
         assert!(matches!(
             event,
             MobEvent::ForPlayer { conn: Some(7), ref event }

@@ -108,13 +108,14 @@ fn tempted(m: &Mob, w: &MobWorld) -> bool {
         item.as_deref()
             .is_some_and(|i| m.kind.food.iter().any(|f| f.as_str() == i))
     };
-    w.level_players().any(|(_, p)| {
+    w.level_players().any(|(key, p)| {
         p.alive
             && !p.spectator
             && m.distance_sqr(p.position) <= 100.0
             && (holds(&p.main_hand) || holds(&p.off_hand))
-            // `!body.hasPassenger(player)`.
-            && !(m.rider.is_some() && p.riding_vehicle.is_none_or(|v| v == m.id))
+            // `!body.hasPassenger(player)`: this player, not any rider.
+            && p.riding_vehicle != Some(m.id)
+            && m.extra.rider.is_none_or(|rider| key.0 != Some(rider))
     })
 }
 /// `AnimalMakeLove.checkExtraStartConditions`: the goat is in love and an

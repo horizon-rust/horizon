@@ -80,13 +80,12 @@ impl Goal for AttackPlayerTarget {
             (d.x - at.x).abs() <= reach && (d.y - at.y).abs() <= 64.0 && (d.z - at.z).abs() <= reach
         };
         let free = cx.w.player_free(m);
-        let mut list: Vec<(super::PlayerKey, f64)> = cx
-            .w
-            .level_players()
-            .filter(|&(key, _)| free || cx.w.selected_key() == Some(key))
-            .filter(|(_, p)| near(p.position))
-            .map(|(key, p)| (key, p.position.y))
-            .collect();
+        let mut list: Vec<(super::PlayerKey, f64)> =
+            cx.w.level_players()
+                .filter(|&(key, _)| free || cx.w.selected_key() == Some(key))
+                .filter(|(_, p)| near(p.position))
+                .map(|(key, p)| (key, p.position.y))
+                .collect();
         list.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (key, _) in list {
             if cx.w.as_player(m, key, can_attack_seen) {

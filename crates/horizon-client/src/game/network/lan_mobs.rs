@@ -725,14 +725,20 @@ mod tests {
         );
         // A creative guest is passed over for the host further away.
         let guests = vec![(7, view(3.0, true))];
-        assert_eq!(choose(MOB, false, false, false, Some(&host), &guests, None).0, None);
+        assert_eq!(
+            choose(MOB, false, false, false, Some(&host), &guests, None).0,
+            None
+        );
         // Nobody targetable: the nearest one is still seen.
         let host = view(10.0, true);
         assert_eq!(
             choose(MOB, false, false, false, Some(&host), &guests, None).0,
             Some(7)
         );
-        assert_eq!(choose(MOB, false, false, false, None, &Vec::new(), None).0, None);
+        assert_eq!(
+            choose(MOB, false, false, false, None, &Vec::new(), None).0,
+            None
+        );
     }
 
     /// A goal's or sensor's choice of player holds for its next ticks, over a
@@ -748,7 +754,16 @@ mod tests {
         let mut gone = view(12.0, false);
         gone.spectator = true;
         assert_eq!(
-            choose(MOB, false, false, true, Some(&host), &vec![(7, gone)], Some(7)).0,
+            choose(
+                MOB,
+                false,
+                false,
+                true,
+                Some(&host),
+                &vec![(7, gone)],
+                Some(7)
+            )
+            .0,
             None
         );
     }
@@ -789,19 +804,40 @@ mod tests {
             host.alive = alive;
             host.spectator = spectator;
             // The host it targets: kept, not swapped for the guest.
-            assert_eq!(choose(MOB, true, true, false, Some(&host), &guests, None).0, None);
+            assert_eq!(
+                choose(MOB, true, true, false, Some(&host), &guests, None).0,
+                None
+            );
             // A targeted guest in the same state: kept too.
             let mut guest = host.clone();
             guest.position = Vec3::new(18.0, 64.0, 0.0);
             let near = view(2.0, false);
             assert_eq!(
-                choose(MOB, true, true, false, Some(&near), &vec![(7, guest)], Some(7)).0,
+                choose(
+                    MOB,
+                    true,
+                    true,
+                    false,
+                    Some(&near),
+                    &vec![(7, guest)],
+                    Some(7)
+                )
+                .0,
                 Some(7)
             );
         }
         // A targeted guest who left: the mob looks again.
         assert_eq!(
-            choose(MOB, true, true, false, Some(&view(2.0, false)), &guests, Some(9)).0,
+            choose(
+                MOB,
+                true,
+                true,
+                false,
+                Some(&view(2.0, false)),
+                &guests,
+                Some(9)
+            )
+            .0,
             None
         );
     }

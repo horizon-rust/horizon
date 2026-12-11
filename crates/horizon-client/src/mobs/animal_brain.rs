@@ -791,9 +791,7 @@ fn sense_tempting(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if let Some(key) = found {
         w.see_player(m, key, super::level_players::SENSOR_HOLD, events);
     }
-    mem(m)
-        .tempting_player
-        .set_opt(found.map(|_| Who::Player));
+    mem(m).tempting_player.set_opt(found.map(|_| Who::Player));
 }
 /// `TemptingSensor.doTick`'s filters for the tick's player: not spectating,
 /// within the tempt range, holding the food, not riding the animal.
@@ -814,8 +812,9 @@ pub(super) fn tempts(m: &Mob, w: &MobWorld) -> bool {
             && !p.spectator
             && m.distance_sqr(p.position) <= range * range
             && (holds(&p.main_hand) || holds(&p.off_hand))
-            // `!body.hasPassenger(player)`.
-            && !(m.rider.is_some() && p.riding_vehicle.is_none_or(|v| v == m.id))
+            // `!body.hasPassenger(player)`: this player, not any rider.
+            && p.riding_vehicle != Some(m.id)
+            && m.extra.rider.is_none_or(|rider| w.selected_key().and_then(|k| k.0) != Some(rider))
     })
 }
 /// `AdultSensorAnyType`: the nearest visible adult of a followable friendly

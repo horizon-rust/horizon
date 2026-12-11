@@ -57,9 +57,7 @@ impl MobWorld<'_> {
     /// The tick's player, as a key.
     pub fn selected_key(&self) -> Option<PlayerKey> {
         match self.player_selection {
-            Some(selection) => selection
-                .selected()
-                .map(|p| PlayerKey(Some(p.entity_id))),
+            Some(selection) => selection.selected().map(|p| PlayerKey(Some(p.entity_id))),
             None => self
                 .player
                 .as_ref()
@@ -152,7 +150,8 @@ impl MobWorld<'_> {
     /// Whether any player of the level passes `test` (run as that player).
     pub fn any_player(&self, m: &mut Mob, mut test: impl FnMut(&mut Mob, &Self) -> bool) -> bool {
         let keys: Vec<PlayerKey> = self.level_players().map(|(key, _)| key).collect();
-        keys.into_iter().any(|key| self.as_player(m, key, &mut test))
+        keys.into_iter()
+            .any(|key| self.as_player(m, key, &mut test))
     }
 
     /// Make `key`'s player the tick's player, when the mob is free
@@ -256,7 +255,10 @@ impl MobWorld<'_> {
 
 /// Take the line-of-sight cache's entry for `Who::Player`.
 fn take_player_sight(m: &mut Mob) -> Option<(Who, bool)> {
-    let at = m.ai.seen_cache.iter().position(|(who, _)| *who == Who::Player)?;
+    let at =
+        m.ai.seen_cache
+            .iter()
+            .position(|(who, _)| *who == Who::Player)?;
     Some(m.ai.seen_cache.swap_remove(at))
 }
 
