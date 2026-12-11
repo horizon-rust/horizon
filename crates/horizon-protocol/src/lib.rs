@@ -58,9 +58,9 @@ pub enum Direction {
 /// matters here: `Error` rides in every recursive decode frame, and growing it
 /// overflowed `deeply_nested_bundles_still_decode`'s network stack.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(pub String, Option<ErrorDetail>);
+pub struct Error(pub String, Option<SizeRefusal>);
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ErrorDetail {
+enum SizeRefusal {
     Payload(packets::custom_payload::PayloadTooLarge),
     Frame(frame::FrameTooLarge),
     /// The server's host name has no addresses (`ServerNameResolver.resolveAddress` empty).
@@ -81,13 +81,13 @@ impl Error {
         };
         Self(
             format!("PayloadTooLarge {{ id: {id}, size: {size}, limit: {limit} }}"),
-            Some(ErrorDetail::Payload(detail)),
+            Some(SizeRefusal::Payload(detail)),
         )
     }
     /// Structured size refusal, retained for callers that expose their own error vocabulary.
     pub fn payload_limit(&self) -> Option<&packets::custom_payload::PayloadTooLarge> {
         match &self.1 {
-            Some(ErrorDetail::Payload(detail)) => Some(detail),
+            Some(SizeRefusal::Payload(detail)) => Some(detail),
             _ => None,
         }
     }
@@ -95,13 +95,13 @@ impl Error {
     pub fn frame_too_large(detail: frame::FrameTooLarge) -> Self {
         Self(
             format!("FrameTooLarge {detail:?}"),
-            Some(ErrorDetail::Frame(detail)),
+            Some(SizeRefusal::Frame(detail)),
         )
     }
     /// Structured whole-packet refusal, before any bytes are written.
     pub fn frame_limit(&self) -> Option<&frame::FrameTooLarge> {
         match &self.1 {
-            Some(ErrorDetail::Frame(detail)) => Some(detail),
+            Some(SizeRefusal::Frame(detail)) => Some(detail),
             _ => None,
         }
     }
@@ -130,10 +130,10 @@ impl Error {
             Some(detail) => format!("Unknown host {host}: {detail}"),
             None => format!("Unknown host {host}"),
         };
-        Self(text, Some(ErrorDetail::UnknownHost))
+        Self(text, Some(SizeRefusal::UnknownHost))
     }
     pub fn is_unknown_host(&self) -> bool {
-        matches!(self.1, Some(ErrorDetail::UnknownHost))
+        matches!(self.1, Some(SizeRefusal::UnknownHost))
     }
 }
 impl std::fmt::Display for Error {
