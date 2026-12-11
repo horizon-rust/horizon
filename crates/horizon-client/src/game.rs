@@ -1592,8 +1592,9 @@ struct Game<'a> {
     map_frame_model: frames::FrameModel,
     glow_map_frame_model: frames::FrameModel,
     armor_stands: horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>,
-    /// Worn armor as of the last equipment check (frost walker).
-    location_armor: [Option<ItemStack>; 4],
+    /// Every equipment slot as of the last equipment check (frost walker),
+    /// in `EquipmentSlot` order.
+    location_equipment: [Option<ItemStack>; 8],
     /// `Cushion` decoration entities (game/entities/cushions.rs).
     cushions: horizon_client::join_seq::JoinList<horizon_client::entities::Cushion>,
     /// Entities of types Horizon does not simulate.
@@ -11821,7 +11822,7 @@ impl<'a> Game<'a> {
             map_frame_model: prepared.map_frame_model,
             glow_map_frame_model: prepared.glow_map_frame_model,
             armor_stands: Default::default(),
-            location_armor: Default::default(),
+            location_equipment: Default::default(),
             cushions: Default::default(),
             others: Default::default(),
             armor_stand_assets: prepared.armor_stand_assets,

@@ -923,12 +923,42 @@ fn has_custom_name(stack: &horizon_client::items::ItemStack) -> bool {
 }
 
 /// `Entity.getDisplayName` of a mob: its custom name or its type's name.
-fn mob_name(m: &Mob) -> Text {
+pub(in crate::game) fn mob_name(m: &Mob) -> Text {
     match (&m.custom_name_text, &m.custom_name) {
         (Some(text), _) => text.clone(),
         (None, Some(name)) => Text::literal(name.clone()),
         (None, None) => Text::translate(&format!("entity.{}", m.kind.id.replace(':', ".")), &[]),
     }
+}
+
+/// `LivingEntity.die`'s server log line for a named entity: `Named entity `
+/// with `Entity.toString` (the class's simple name, its plain name and id,
+/// the level and the position at two decimals) and the combat tracker's
+/// death message as plain text.
+pub(in crate::game) fn named_death_line(m: &Mob, level_name: &str, message: &str) -> String {
+    let class = m
+        .kind
+        .class_id()
+        .rsplit(':')
+        .next()
+        .unwrap_or_default()
+        .split('_')
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<String>();
+    format!(
+        "Named entity {class}['{}'/{}, l='ServerLevel[{level_name}]', x={:.2}, y={:.2}, z={:.2}] died: {message}",
+        mob_name(m).plain(),
+        m.id,
+        m.position.x,
+        m.position.y,
+        m.position.z,
+    )
 }
 
 /// `Player.actuallyHurt`'s DAMAGE_TAKEN award: `dmg * 10.0F` rounded as Java

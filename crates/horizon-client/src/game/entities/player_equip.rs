@@ -116,6 +116,20 @@ impl Game<'_> {
 
     /// Equipment attribute modifiers (LivingEntity.collectEquipmentChanges).
     pub(super) fn apply_equipment(&mut self) {
+        let slots = ["head", "chest", "legs", "feet"];
+        let mut equipped: Vec<(Option<&ItemStack>, &str)> = self
+            .armor
+            .iter()
+            .zip(slots)
+            .map(|(s, n)| (s.as_ref(), n))
+            .collect();
+        equipped.push((self.inventory[self.selected].as_ref(), "mainhand"));
+        equipped.push((self.offhand.as_ref(), "offhand"));
+        // `collectEquipmentChanges`: a broken stack's modifiers never apply.
+        let broken: Vec<bool> = equipped
+            .iter()
+            .map(|(stack, _)| stack.is_some_and(|stack| self.stack_broken(stack)))
+            .collect();
         let Some(player) = self.player.as_mut() else {
             return;
         };
@@ -128,19 +142,13 @@ impl Game<'_> {
             }
             return;
         }
-        let slots = ["head", "chest", "legs", "feet"];
-        let mut equipped: Vec<(Option<&ItemStack>, &str)> = self
-            .armor
-            .iter()
-            .zip(slots)
-            .map(|(s, n)| (s.as_ref(), n))
-            .collect();
-        equipped.push((self.inventory[self.selected].as_ref(), "mainhand"));
-        equipped.push((self.offhand.as_ref(), "offhand"));
-        for (stack, slot) in equipped {
+        for ((stack, slot), broken) in equipped.into_iter().zip(broken) {
             let Some(stack) = stack else {
                 continue;
             };
+            if broken {
+                continue;
+            }
             for horizon_items::item_data::ModifierRow {
                 attribute,
                 id,
@@ -204,6 +212,41 @@ mod tests {
         game.tick_guests();
         let (speed, _) = charge(&mut game);
         assert!(speed < 4.0, "the spear's attack speed: {speed}");
+    }
+
+    /// `collectEquipmentChanges` applies a stack's modifiers only when it is
+    /// not broken: directly-set broken boots give no armour, intact ones do.
+    #[test]
+    #[ignore = "daily"]
+    fn broken_boots_give_no_armour_modifiers() {
+        let mut resources = None;
+        let mut game = game(&mut resources);
+        let max_damage = game.items().get("minecraft:iron_boots").unwrap().max_damage;
+        let boots = |damage: u32| {
+            let mut stack = ItemStack::new("minecraft:iron_boots", 1);
+            stack.damage = damage;
+            Some(stack)
+        };
+        game.armor[3] = boots(0);
+        game.apply_equipment();
+        assert_eq!(
+            game.player
+                .as_ref()
+                .unwrap()
+                .attribute_value("minecraft:armor"),
+            Some(2.0),
+            "intact iron boots: their vanilla armour"
+        );
+        game.armor[3] = boots(max_damage);
+        game.apply_equipment();
+        assert_eq!(
+            game.player
+                .as_ref()
+                .unwrap()
+                .attribute_value("minecraft:armor"),
+            Some(0.0),
+            "broken iron boots: no modifiers"
+        );
     }
     /// The other side of #15524: what a guest switches to or puts on applies by its next tick, as
     /// vanilla's `detectEquipmentUpdates` does: a mace's and an iron axe's attack speed (4 plus the
