@@ -215,7 +215,9 @@ pub fn legacy_item_pose(
             * Mat4::from_scale(Vec3::splat(0.4))
     };
     let m = match pose {
-        _ if block => {
+        // A sword in use with the BLOCK animation (a server's `blocks_attacks` sword) blocks as
+        // 1.8.9's did too.
+        _ if block || matches!(pose, ItemPose::Block) => {
             // doBlockTransformations.
             first_person(attack)
                 * Mat4::from_translation(Vec3::new(-0.5, 0.2, 0.0))
@@ -232,7 +234,7 @@ pub fn legacy_item_pose(
                 -0.2 * sin(attack * pi),
             )) * first_person(attack)
         }
-        ItemPose::Using | ItemPose::Block => first_person(0.0),
+        ItemPose::Using => first_person(0.0),
         ItemPose::Eat {
             remaining,
             duration,
@@ -1280,6 +1282,20 @@ mod tests {
         );
         let trident = ItemPose::Trident { ticks_used: 3.0 };
         assert!(legacy_item_pose(false, 0.0, 0.0, trident, false).is_none());
+    }
+
+    /// A sword really in use with the BLOCK animation (a server made it block) is held up as
+    /// 1.8.9 held a blocking sword, mid-swing too: the same pose as the sword Legacy holds up
+    /// while use is held.
+    #[test]
+    fn legacy_hand_holds_up_a_sword_that_really_blocks() {
+        for (left, attack) in [(false, 0.0), (true, 0.0), (false, 0.4)] {
+            let blocking = legacy_item_pose(left, 0.0, attack, ItemPose::Block, false).unwrap();
+            let held_up = legacy_item_pose(left, 0.0, attack, ItemPose::Using, true).unwrap();
+            assert!(blocking.abs_diff_eq(held_up, 1e-6), "{left} {attack}");
+            let plain = legacy_item_pose(left, 0.0, attack, ItemPose::Using, false).unwrap();
+            assert!(!blocking.abs_diff_eq(plain, 1e-3), "{left} {attack}");
+        }
     }
 
     #[test]
