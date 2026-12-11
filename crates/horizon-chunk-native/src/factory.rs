@@ -280,12 +280,7 @@ impl Dimensions {
             return match fs::symlink_metadata(&store) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
-                Ok(metadata)
-                    if metadata.is_dir()
-                        && !is_native_store_dir(&store)? =>
-                {
-                    Ok(None)
-                }
+                Ok(metadata) if metadata.is_dir() && !is_native_store_dir(&store)? => Ok(None),
                 Ok(_) => Err(format!(
                     "{} has a native store but no native world metadata",
                     root.display()
