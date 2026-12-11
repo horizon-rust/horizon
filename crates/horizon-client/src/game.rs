@@ -2795,11 +2795,15 @@ impl Game<'_> {
         let state = at_state.or_else(|| loaded.then(|| self.world.block(pos[0], pos[1], pos[2])));
         let facts = state.map(|state| self.res.facts().get(state));
         let packed = loaded.then(|| self.world.light(pos[0], pos[1], pos[2]));
-        let fluid = match facts.map(|facts| facts.fluid) {
-            Some(crate::blocks::Fluid::Water) => Some("minecraft:water".to_owned()),
-            Some(crate::blocks::Fluid::Lava) => Some("minecraft:lava".to_owned()),
-            _ => None,
-        };
+        // `Level.getFluidState` at the origin: a known block with no
+        // fluid is the captured empty fluid; no known block (unloaded,
+        // no supplied state) leaves it uncaptured so a fluid predicate
+        // fails there, as `FluidPredicate` does unloaded.
+        let fluid = facts.map(|facts| match facts.fluid {
+            crate::blocks::Fluid::Water => "minecraft:water".to_owned(),
+            crate::blocks::Fluid::Lava => "minecraft:lava".to_owned(),
+            _ => "minecraft:empty".to_owned(),
+        });
         horizon_world::loot::LootPlace {
             origin: Some(origin),
             block_entity,

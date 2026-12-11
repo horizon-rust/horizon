@@ -225,8 +225,11 @@ pub struct LootPlace {
     pub light: Option<i32>,
     /// `Level.canSeeSky` at [`Self::origin`]: sky light 15 there.
     pub can_see_sky: Option<bool>,
-    /// `Level.getFluidState` at [`Self::origin`]: `minecraft:water` or
-    /// `minecraft:lava`; `None` is the empty fluid.
+    /// `Level.getFluidState` at [`Self::origin`]: `minecraft:water`,
+    /// `minecraft:lava`, or `minecraft:empty` when the level was read and
+    /// holds no fluid there. None when no level was read, so a `fluid`
+    /// predicate fails there (`FluidPredicate` fails unloaded), as the
+    /// other captured facts do.
     pub fluid: Option<String>,
     /// `StructureManager.getStructureAt` / `getStructureWithPieceAt` at
     /// [`Self::origin`]: the structures whose start box reaches the position,
@@ -1576,7 +1579,13 @@ pub fn evaluate_location_check(
         if !fluid["state"].is_null() {
             return false;
         }
-        let have = place.fluid.as_deref().unwrap_or("minecraft:empty");
+        // `FluidPredicate.matches` fails where the level is not loaded:
+        // an uncaptured fluid is not the empty fluid, and only a captured
+        // empty (`minecraft:empty` read at this block) matches an empty
+        // fluids set.
+        let Some(have) = place.fluid.as_deref() else {
+            return false;
+        };
         let fluids = &fluid["fluids"];
         if !fluids.is_null() && !holder_set("fluid", fluids).iter().any(|f| f == have) {
             return false;
@@ -4338,8 +4347,10 @@ mod location_check_fields_tests {
         assert!(drops(&exact, p));
     }
 
-    /// `FluidPredicate.fluids` is a HolderSet of the captured fluid; the
-    /// empty fluid is any fluids-free predicate.
+    /// `FluidPredicate.fluids` is a HolderSet of the captured fluid. A
+    /// captured empty fluid is loaded and matches an empty fluids set (or
+    /// a fluids-free predicate); an uncaptured fluid fails either, as
+    /// `FluidPredicate.matches` fails where the level is not loaded.
     #[test]
     fn fluid_reads_the_captured_fluid() {
         let data = table(
@@ -4353,8 +4364,21 @@ mod location_check_fields_tests {
         assert!(!drops(&data, p.clone()));
 
         let any = table("fluid_any", r#""predicate":{"fluid":{}}"#);
-        p.fluid = None;
+        p.fluid = Some("minecraft:empty".to_owned());
         assert!(drops(&any, p.clone()));
+        p.fluid = None;
+        assert!(!drops(&any, p.clone()));
+
+        let empty = table(
+            "fluid_empty",
+            r#""predicate":{"fluid":{"fluids":"minecraft:empty"}}"#,
+        );
+        p.fluid = Some("minecraft:empty".to_owned());
+        assert!(drops(&empty, p.clone()));
+        p.fluid = Some("minecraft:water".to_owned());
+        assert!(!drops(&empty, p.clone()));
+        p.fluid = None;
+        assert!(!drops(&empty, p.clone()));
 
         let state = table(
             "fluid_state",
@@ -4962,8 +4986,9 @@ mod slots_predicate_tests {
 mod entity_place_tests {
     use super::*;
 
-    fn data() -> LootData {
-        let root = std::env::temp_dir().join(format!("loot-entity-place-{}", std::process::id()));
+    fn data(tag: &str) -> LootData {
+        let root =
+            std::env::temp_dir().join(format!("loot-entity-place-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
         fs::write(root.join("items.json"), "{}").unwrap();
@@ -4997,7 +5022,7 @@ mod entity_place_tests {
     /// they fail, as vanilla's do without a level or an origin.
     #[test]
     fn distance_location_and_player_read_the_place() {
-        let data = data();
+        let data = data("place");
         let player = placed_entity("minecraft:player");
         let near = place([0.5, 64.0, 0.5], "minecraft:overworld");
         let far = place([10.5, 64.0, 0.5], "minecraft:overworld");
@@ -5028,5 +5053,29 @@ mod entity_place_tests {
             &placed_entity("minecraft:zombie"),
             Some(&near)
         ));
+    }
+
+    /// `EntityLocationPredicate`'s fluid is `FluidPredicate` at the
+    /// entity. The place captured its fluid at ORIGIN, so it stands only
+    /// in the entity's own block: there a captured empty fluid passes an
+    /// empty fluids set and captured water does not. In another block,
+    /// or with no place, the fluid is uncaptured and fails closed even
+    /// against `minecraft:empty` — uncaptured is not the empty fluid.
+    #[test]
+    fn location_fluid_fails_closed_without_a_capture_at_the_entity() {
+        let data = data("fluid");
+        let player = placed_entity("minecraft:player");
+        let wants_empty = serde_json::json!({"minecraft:location": {
+            "fluid": {"fluids": "minecraft:empty"}}});
+        let mut same = place([0.5, 64.0, 0.5], "minecraft:overworld");
+        same.fluid = Some("minecraft:empty".to_owned());
+        assert!(data.entity_matches_at(&wants_empty, Some(&player), Some(&same)));
+        same.fluid = Some("minecraft:water".to_owned());
+        assert!(!data.entity_matches_at(&wants_empty, Some(&player), Some(&same)));
+
+        let mut far = place([10.5, 64.0, 0.5], "minecraft:overworld");
+        far.fluid = Some("minecraft:empty".to_owned());
+        assert!(!data.entity_matches_at(&wants_empty, Some(&player), Some(&far)));
+        assert!(!data.entity_matches_at(&wants_empty, Some(&player), None));
     }
 }
