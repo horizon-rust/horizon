@@ -576,6 +576,25 @@ fn conversion_time(m: &Mob) -> i32 {
         -1
     }
 }
+/// The freezing tracker's conversion time, same shape as [`conversion_time`].
+/// `ConversionTracker.addAdditionalSaveData`: the affliction time only while
+/// afflicted (`isInPowderSnow`, which a mob loaded and not yet ticked is not),
+/// else -1. Freeze-immune wear already holds the live counter at -1.
+fn freezing_time(m: &Mob) -> i32 {
+    if m.in_powder_snow {
+        m.extra.frostbite_time
+    } else {
+        -1
+    }
+}
+
+fn freezing_conversion_time(m: &Mob) -> i32 {
+    if m.extra.frostbite_conversion > 0 {
+        m.extra.frostbite_conversion - 1
+    } else {
+        -1
+    }
+}
 /// `BlockState.CODEC`: the block's name when the state is that block's
 /// default, `{id, properties}` for any other state.
 pub fn state_to_nbt(registry: &BlockRegistry, state: BlockStateId) -> Tag {
@@ -1418,6 +1437,18 @@ pub fn mob_to_nbt(
             for (key, value) in [
                 ("DrownedConversionTime", conversion_time(m)),
                 ("InWaterTime", m.extra.counter),
+                ("FrostbiteConversionTime", freezing_conversion_time(m)),
+                ("FreezingTime", freezing_time(m)),
+            ] {
+                map.insert(key.into(), Tag::Int(value));
+            }
+        }
+        // Frostbite.convertsInWater is true (to a zombie), but it does not
+        // convert when freezing, so only its water tracker is saved.
+        "minecraft:frostbite" => {
+            for (key, value) in [
+                ("DrownedConversionTime", conversion_time(m)),
+                ("InWaterTime", m.extra.counter),
             ] {
                 map.insert(key.into(), Tag::Int(value));
             }
@@ -1436,8 +1467,18 @@ pub fn mob_to_nbt(
             for (key, value) in [
                 ("DrownedConversionTime", Tag::Int(-1)),
                 ("InWaterTime", Tag::Int(-1)),
+                (
+                    "FrostbiteConversionTime",
+                    Tag::Int(freezing_conversion_time(m)),
+                ),
+                ("FreezingTime", Tag::Int(freezing_time(m))),
             ] {
-                map.entry(key.into()).or_insert(value);
+                // The water fields stay as loaded; the freezing tracker is live.
+                if key.starts_with("Fr") {
+                    map.insert(key.into(), value);
+                } else {
+                    map.entry(key.into()).or_insert(value);
+                }
             }
         }
         // Sheep.addAdditionalSaveData: its wool as it is now.
@@ -1492,6 +1533,7 @@ pub fn mob_to_nbt(
         id,
         "minecraft:zombie"
             | "minecraft:husk"
+            | "minecraft:frostbite"
             | "minecraft:drowned"
             | "minecraft:zombie_villager"
             | "minecraft:zombified_piglin"
@@ -2619,9 +2661,9 @@ fn mob_from_nbt_at(
     // affliction time (0 when absent) and starts a conversion from a saved time
     // other than -1, -1 stopping one (`setConverting(false)`).
     let tracker = match m.species() {
-        crate::mobs::Species::Zombie | crate::mobs::Species::Husk => {
-            Some(("InWaterTime", "DrownedConversionTime"))
-        }
+        crate::mobs::Species::Zombie
+        | crate::mobs::Species::Husk
+        | crate::mobs::Species::Frostbite => Some(("InWaterTime", "DrownedConversionTime")),
         crate::mobs::Species::Skeleton => Some(("FreezingTime", "StrayConversionTime")),
         _ => None,
     };
@@ -2631,6 +2673,16 @@ fn mob_from_nbt_at(
         // Any other time starts a conversion (`startConversion`), a negative
         // one spent on the next tick.
         m.extra.counter2 = if time == -1 { 0 } else { time.max(0) + 1 };
+    }
+    // The same tracker's freezing side for the zombies that convert in powder
+    // snow (not the Frostbite, which has convertsWhenFreezing false).
+    if matches!(
+        m.species(),
+        crate::mobs::Species::Zombie | crate::mobs::Species::Husk | crate::mobs::Species::Drowned
+    ) {
+        m.extra.frostbite_time = number(tag.get("FreezingTime")).unwrap_or(0) as i32;
+        let time = number(tag.get("FrostbiteConversionTime")).unwrap_or(-1) as i32;
+        m.extra.frostbite_conversion = if time == -1 { 0 } else { time.max(0) + 1 };
     }
     // SpellcasterIllager.readAdditionalSaveData: this is the same timer used
     // by casting goals and the existing customServerAiStep countdown.
@@ -3215,8 +3267,9 @@ fn put_projectile(tag: &mut Tag, p: &Projectile, owner: Option<[i32; 4]>) {
 
 /// The thrown item projectiles Horizon saves: each entity type's id is also
 /// the item it saves when none was loaded (`getDefaultItem`).
-const THROWABLE_ITEMS: [&str; 6] = [
+const THROWABLE_ITEMS: [&str; 7] = [
     "minecraft:snowball",
+    "minecraft:ice_ball",
     "minecraft:egg",
     "minecraft:ender_pearl",
     "minecraft:splash_potion",
@@ -3242,6 +3295,7 @@ pub fn throwable_kind(id: &str) -> Option<ProjectileKind> {
     }
     match id {
         "minecraft:snowball" => Some(ProjectileKind::Snowball),
+        "minecraft:ice_ball" => Some(ProjectileKind::IceBall),
         "minecraft:egg" => Some(ProjectileKind::Egg),
         "minecraft:ender_pearl" => Some(ProjectileKind::EnderPearl),
         // The entity type is the id; the `Item` read later may be another potion.
@@ -3267,6 +3321,7 @@ pub fn saved_with_chunk(p: &Projectile) -> bool {
         | ProjectileKind::BreezeWindCharge
         | ProjectileKind::WitherSkull { .. }
         | ProjectileKind::Snowball
+        | ProjectileKind::IceBall
         | ProjectileKind::Egg
         | ProjectileKind::EnderPearl
         | ProjectileKind::Potion(..)

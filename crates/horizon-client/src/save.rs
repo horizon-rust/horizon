@@ -30,7 +30,9 @@ use crate::{
     Result,
     beehive::BeehiveExt,
     biome::Biomes,
-    chunk::{BIOME_STRATEGY, Chunk, ColumnLayout, Light, Section, block_strategy},
+    chunk::{
+        BIOME_STRATEGY, BLOCK_BIOME_STRATEGY, Chunk, ColumnLayout, Light, Section, block_strategy,
+    },
     mobs::{spawner::SpawnerExt, trial_spawner::TrialSpawnerExt},
     streaming::ChunkGenerator,
 };
@@ -57,7 +59,7 @@ use {
         nbt::{Compound, JavaString, Limits, NamedTag, Tag},
     },
     horizon_world::{
-        DATA_VERSION,
+        WORLD_DATA_VERSION,
         chunk::{BlockState, block_entity_pos},
         chunk_status::ChunkStatus,
         compression::Compression,
@@ -334,7 +336,16 @@ pub fn upgrade_older_world_with(
     let Some(version) = saved_data_version(world) else {
         return Ok(());
     };
-    if version >= i64::from(DATA_VERSION) {
+    if world_format_too_new(version) {
+        return Err(format!(
+            "{} was saved in Minecraft 26.4's world format (DataVersion {version}), which this \
+             Horizon cannot read yet (#21350). Open it in vanilla 26.4; worlds saved by \
+             Horizon, 26.3 or older open as before.",
+            world.display()
+        )
+        .into());
+    }
+    if version >= i64::from(WORLD_DATA_VERSION) {
         return Ok(());
     }
     if version < i64::from(horizon_world::datafix::OLDEST_SUPPORTED) {
@@ -350,14 +361,20 @@ pub fn upgrade_older_world_with(
         .map_err(|e| format!("upgrading {}: {e}", world.display()))?;
     Ok(())
 }
+/// A world saved in a world format newer than the one Horizon saves but not newer than the game:
+/// 26.4's, which Horizon cannot read yet (#21350). Newer worlds still take vanilla's downgrade
+/// question.
+fn world_format_too_new(version: i64) -> bool {
+    version > i64::from(WORLD_DATA_VERSION) && version <= i64::from(horizon_world::DATA_VERSION)
+}
 /// Whether opening the world needs the data-fixer upgrade path. Saves of 1.8 and before have no
 /// DataVersion, which counts as an upgrade that currently fails with the supported-version error.
 pub fn needs_world_upgrade(world: &Path) -> bool {
-    saved_data_version(world).is_some_and(|version| version < i64::from(DATA_VERSION))
+    saved_data_version(world).is_some_and(|version| version < i64::from(WORLD_DATA_VERSION))
 }
 fn saved_data_version(world: &Path) -> Option<i64> {
     let root = read_dat(&world.join("level.dat"))?;
-    Some(root.get("Data").map_or(i64::from(DATA_VERSION), |d| {
+    Some(root.get("Data").map_or(i64::from(WORLD_DATA_VERSION), |d| {
         number(d.get("DataVersion")).unwrap_or(-1) // saves of 1.8 and before have none
     }))
 }
@@ -402,9 +419,9 @@ pub fn downgraded_from(world: &Path) -> Option<String> {
     let root = read_dat(&world.join("level.dat"))?;
     let version = root.get("Data")?.get("Version");
     let id = version.map_or(0, |v| {
-        number(v.get("Id")).unwrap_or_else(|| i64::from(DATA_VERSION))
+        number(v.get("Id")).unwrap_or_else(|| i64::from(WORLD_DATA_VERSION))
     });
-    if id <= i64::from(DATA_VERSION) {
+    if id <= i64::from(WORLD_DATA_VERSION) {
         return None;
     }
     Some(saved_version_name(version))
@@ -1438,7 +1455,7 @@ fn poi_root(sections: Compound) -> NamedTag {
     NamedTag {
         name: "".into(),
         tag: Tag::compound([
-            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ("Sections", Tag::Compound(sections)),
         ]),
     }
@@ -1920,7 +1937,7 @@ fn encode_root(
         .map(|e| Tag::Compound(e.root.clone()))
         .unwrap_or_else(|| Tag::Compound(Compound::new()));
     for (key, value) in [
-        ("DataVersion", Tag::Int(DATA_VERSION)),
+        ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
         ("xPos", Tag::Int(chunk.x)),
         ("zPos", Tag::Int(chunk.z)),
         ("yPos", Tag::Int(shape.min_section())),
@@ -2058,6 +2075,7 @@ fn decode_column(
     layout: ColumnLayout,
 ) -> Option<Chunk> {
     let tag = &root.tag;
+    let block_biomes = number(tag.get("DataVersion")).is_some_and(|v| v >= 5116);
     let Tag::Int(x) = tag.get("xPos")? else {
         return None;
     };
@@ -2115,12 +2133,17 @@ fn decode_column(
             };
             let palette: Vec<u32> = ids.iter().map(|&id| u32::from(id)).collect();
             let target = Arc::make_mut(&mut chunk.sections[si]);
+            let strategy = if block_biomes {
+                BLOCK_BIOME_STRATEGY
+            } else {
+                BIOME_STRATEGY
+            };
             if let Ok(container) =
-                PalettedContainer::from_packed(BIOME_STRATEGY, palette.clone(), data.as_deref())
+                PalettedContainer::from_packed(strategy, palette.clone(), data.as_deref())
             {
                 target.biomes = container;
             } else if let Some(&first) = palette.first() {
-                target.biomes = PalettedContainer::new(BIOME_STRATEGY, first);
+                target.biomes = PalettedContainer::new(strategy, first);
             }
         }
     }
@@ -2329,6 +2352,22 @@ pub fn encode_proto(
     shape: LevelShape,
 ) -> NamedTag {
     let mut root = encode_with(&proto.column, registry, biomes, tables, shape);
+    if let Some(noise_biomes) = &proto.noise_biomes
+        && let Some(Tag::List(sections)) = root.tag.get_mut("sections")
+    {
+        for (index, section) in sections.iter_mut().enumerate() {
+            let Tag::Compound(section) = section else {
+                continue;
+            };
+            let Some(noise) = noise_biomes.get(index) else {
+                continue;
+            };
+            section.insert(
+                "noise_biomes".into(),
+                noise.pack_nbt(None, |id| string(&biomes.saved_name(id as u16))),
+            );
+        }
+    }
     let status = if proto.decorated {
         ChunkStatus::Features
     } else {
@@ -2356,6 +2395,9 @@ pub fn encode_proto(
     ] {
         put(&mut root.tag, key, value);
     }
+    if let Some(retrogen) = &proto.retrogen {
+        put(&mut root.tag, "retrogen", retrogen.to_nbt());
+    }
     root
 }
 /// A proto chunk generation can resume: `terrain` (written to by a
@@ -2374,6 +2416,46 @@ pub fn decode_proto(
     }
     let mut column = decode_column(root, registry, biomes, tables, layout)?;
     column.block_entities.clear();
+    let noise_biomes = root.tag.get("sections").and_then(|tag| {
+        let Tag::List(sections) = tag else {
+            return None;
+        };
+        let mut values = vec![PalettedContainer::new(BIOME_STRATEGY, 0); layout.sections()];
+        for section in sections {
+            let Some(y) = number(section.get("Y")) else {
+                continue;
+            };
+            let Some(si) = layout.section_index(y as i32 * 16) else {
+                continue;
+            };
+            let Some(Tag::Compound(noise)) = section.get("noise_biomes") else {
+                continue;
+            };
+            let Some(Tag::List(palette)) = noise.get(&"palette".into()) else {
+                continue;
+            };
+            let ids: Vec<u16> = palette
+                .iter()
+                .map(|p| match p {
+                    Tag::String(s) => biomes.saved_id(&s.to_string_lossy()),
+                    _ => 0,
+                })
+                .collect();
+            let data = match noise.get(&"data".into()) {
+                Some(Tag::LongArray(data)) => {
+                    Some(data.iter().map(|&w| w as u64).collect::<Vec<_>>())
+                }
+                _ => None,
+            };
+            let palette: Vec<u32> = ids.iter().map(|&id| u32::from(id)).collect();
+            if let Ok(container) =
+                PalettedContainer::from_packed(BIOME_STRATEGY, palette, data.as_deref())
+            {
+                values[si] = container;
+            }
+        }
+        Some(values)
+    });
     let base = number(root.tag.get("yPos")).map_or(column.min_y(), |y| y as i32 * 16);
     if let Some(Tag::List(sections)) = root.tag.get("PostProcessing") {
         for (si, marks) in sections.iter().enumerate() {
@@ -2401,6 +2483,11 @@ pub fn decode_proto(
         decorated: status >= ChunkStatus::Features,
         block_entities: list("block_entities"),
         entities: list("entities"),
+        noise_biomes,
+        retrogen: root
+            .tag
+            .get("retrogen")
+            .and_then(|tag| horizon_world::retrogen::BelowZeroRetrogen::from_nbt(tag).ok()),
     })
 }
 
@@ -3014,7 +3101,7 @@ fn upgrade_record<'a>(
 ) -> Result<()> {
     use horizon_world::datafix::{self, schema::Ty};
     let default = if folder == Folder::Poi { 1945 } else { -1 };
-    if number(record.tag.get("DataVersion")).unwrap_or(default) >= i64::from(DATA_VERSION) {
+    if number(record.tag.get("DataVersion")).unwrap_or(default) >= i64::from(WORLD_DATA_VERSION) {
         return Ok(());
     }
     let context = match folder {
@@ -3221,7 +3308,7 @@ impl SaveDir {
             &path,
             Tag::compound([
                 ("data", Tag::Compound(data)),
-                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ]),
         )
     }
@@ -3453,7 +3540,7 @@ impl SaveDir {
             &path,
             Tag::compound([
                 ("data", Tag::compound([("tickets", Tag::List(list))])),
-                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ]),
         )
     }
@@ -3981,7 +4068,7 @@ impl SaveDir {
                 let tag = (!entities.is_empty()).then(|| NamedTag {
                     name: "".into(),
                     tag: Tag::compound([
-                        ("DataVersion", Tag::Int(DATA_VERSION)),
+                        ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
                         ("Position", Tag::IntArray(vec![x, z])),
                         ("Entities", Tag::List(entities)),
                     ]),
@@ -5199,7 +5286,7 @@ impl Level {
             .unwrap_or(Tag::Byte(0));
         let uuid = self.player_uuid.unwrap_or([0, 0, 0, 0]);
         let mut entries: Vec<(&str, Tag)> = vec![
-            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ("UUID", uuid_tag(uuid)),
             ("Rotation", floats(&self.rotation)),
             ("Motion", doubles(&self.motion)),
@@ -5471,8 +5558,8 @@ impl Level {
             Some(Tag::List(l)) => l.clone(),
             _ => Vec::new(),
         };
-        if history.last() != Some(&Tag::Int(DATA_VERSION)) {
-            history.push(Tag::Int(DATA_VERSION));
+        if history.last() != Some(&Tag::Int(WORLD_DATA_VERSION)) {
+            history.push(Tag::Int(WORLD_DATA_VERSION));
         }
         let mut brands: Vec<Tag> = match data.get("ServerBrands") {
             Some(Tag::List(l)) => l.clone(),
@@ -5505,12 +5592,12 @@ impl Level {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
         for (key, value) in [
-            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             (
                 "Version",
                 Tag::compound([
-                    ("Name", string(VERSION_NAME)),
-                    ("Id", Tag::Int(DATA_VERSION)),
+                    ("Name", string(horizon_world::WORLD_VERSION_NAME)),
+                    ("Id", Tag::Int(WORLD_DATA_VERSION)),
                     ("Snapshot", Tag::Byte(0)),
                     ("Series", string("main")),
                 ]),

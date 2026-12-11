@@ -11,9 +11,7 @@ use crate::{
 use horizon_core::nbt::{Compound, Tag};
 use horizon_protocol::{
     buf::{BitSet, Codec, List, Writer, check_network_nbt, set_bit},
-    chunk::{
-        BIOMES, BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy,
-    },
+    chunk::{BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy},
     packets::play::{ChunkBiomeData, LevelChunkWithLight},
     registry::{Builtin, ceil_log2},
 };
@@ -397,7 +395,7 @@ impl SectionCoder {
     }
 
     /// The section's biome container (`PalettedContainerRO.write`'s), in
-    /// network biome ids.
+    /// network biome ids: 26.4's, a biome per block.
     fn biomes(&self, section: &Section) -> Paletted {
         let net = |v: u32| {
             self.biome_ids
@@ -412,8 +410,8 @@ impl SectionCoder {
                 data: Vec::new(),
             };
         }
-        let values: Vec<i32> = (0..BIOMES).map(|j| net(section.biomes.get(j))).collect();
-        Paletted::from_values(&values, Strategy::Biomes, self.biome_bits)
+        let values: Vec<i32> = (0..BLOCKS).map(|j| net(section.biomes.get(j))).collect();
+        Paletted::from_values(&values, Strategy::BlockBiomes, self.biome_bits)
     }
 }
 
@@ -2098,6 +2096,7 @@ fn write_light(lights: &[(usize, SectionLight)], sky: bool, w: &mut Writer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk::BLOCK_BIOME_STRATEGY;
     use crate::chunk::{MIN_Y, SECTIONS};
     use horizon_core::nbt::JavaString;
     use horizon_protocol::packets::play;
@@ -2577,6 +2576,7 @@ mod tests {
             &[names[1].clone(), names[0].clone()],
         );
         let mut section = Section::default();
+        section.biomes = horizon_core::paletted::PalettedContainer::new(BLOCK_BIOME_STRATEGY, 0);
         assert_eq!(
             encoder.coder.biomes(&section),
             Paletted {
@@ -2586,11 +2586,11 @@ mod tests {
             }
         );
         section.biomes.set(13, 1);
-        let mut expected = [1; BIOMES];
+        let mut expected = [1; BLOCKS];
         expected[13] = 0;
         assert_eq!(
             encoder.coder.biomes(&section),
-            Paletted::from_values(&expected, Strategy::Biomes, 1)
+            Paletted::from_values(&expected, Strategy::BlockBiomes, 1)
         );
         section.biomes.set(13, 0);
         assert_eq!(
