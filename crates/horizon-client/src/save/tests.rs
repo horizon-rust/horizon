@@ -109,7 +109,12 @@ fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
     use super::*;
     let world = tempfile::tempdir().unwrap();
     let path = world.path();
-    write_level_guard(path).unwrap();
+    // A file where the saved data folder goes stops creation after the guard, before
+    // level.horizon.dat.
+    let obstruction = path.join("data");
+    fs::write(&obstruction, b"").unwrap();
+    assert!(Level::default().write_new_native(path).is_err());
+    fs::remove_file(&obstruction).unwrap();
     assert!(!path.join(NATIVE_LEVEL).exists());
     let guard = path.join("level.dat");
     assert!(fs::read(&guard).unwrap().starts_with(&[0x1f, 0x8b]));
