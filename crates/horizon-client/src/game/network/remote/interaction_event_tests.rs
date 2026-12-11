@@ -1889,8 +1889,11 @@ fn powder_snow_bucket_fill_predicts_the_fill_sound() {
 }
 
 /// `BeehiveBlock.useItemOn`'s bottle branch runs on this client too: the
-/// fill sound and the honey reset are predicted, while the shears branch
-/// stays the server's alone.
+/// fill sound and the honey reset are predicted through the real consumer
+/// (`predict_use`, the `startPrediction` applier the click path calls), so
+/// a hive the consumer refuses to apply — not a hand-operated block — fails
+/// here even though the dry level produced the change. The shears branch is
+/// server-only in vanilla: SUCCESS, and its consumer applies nothing.
 #[test]
 #[ignore = "daily"]
 fn glass_bottle_on_a_full_hive_predicts_fill_sound_and_emptying() {
@@ -1903,33 +1906,58 @@ fn glass_bottle_on_a_full_hive_predicts_fill_sound_and_emptying() {
         hive.properties.insert("honey_level".into(), "5".into());
         let full = registry.id(&hive).unwrap();
         game.world.set(0, 64, 0, full).unwrap();
+        let honey = |state| {
+            let state = registry.state(state).unwrap();
+            state
+                .properties
+                .get("honey_level")
+                .map(String::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
         let bottle = ItemStack::new("minecraft:glass_bottle", 1);
-        let (result, (changes, sounds)) =
-            game.remote_block_reacts_hand(Hand::Main, &hit(), Some(&bottle));
+        let (result, dry) = game.remote_block_reacts_hand(Hand::Main, &hit(), Some(&bottle));
         assert!(matches!(
             result,
             horizon_world::level::InteractionResult::Success
         ));
-        assert_eq!(sounds.len(), 1, "{sounds:?}");
-        assert_eq!(&*sounds[0].1, "minecraft:item.bottle.fill");
-        assert_eq!(sounds[0].0, horizon_core::position::BlockPos::new(0, 64, 0));
-        assert_eq!(changes.len(), 1, "{changes:?}");
-        let emptied = game.pack.assets.registry.state(changes[0].1).unwrap();
+        assert_eq!(dry.1.len(), 1, "{:?}", dry.1);
+        assert_eq!(&*dry.1[0].1, "minecraft:item.bottle.fill");
+        assert_eq!(dry.1[0].0, horizon_core::position::BlockPos::new(0, 64, 0));
+        assert_eq!(dry.0.len(), 1, "{:?}", dry.0);
+        assert_eq!(honey(dry.0[0].1), "0");
+        game.audio.heard.clear();
+        game.predict_use(&dry, 1);
         assert_eq!(
-            emptied.properties.get("honey_level").map(String::as_str),
-            Some("0")
+            honey(game.world.block(0, 64, 0)),
+            "0",
+            "the consumer applied the predicted honey reset"
         );
-        // Shears: SUCCESS with nothing predicted of vanilla's client branch.
+        assert_eq!(
+            game.audio.heard.get("minecraft:item.bottle.fill"),
+            Some(&1),
+            "the consumer played the predicted fill sound"
+        );
+        // Shears: SUCCESS with nothing of vanilla's client branch to apply.
+        game.world.set(0, 64, 0, full).unwrap();
         let shears = ItemStack::new("minecraft:shears", 1);
-        let (result, (changes, sounds)) =
-            game.remote_block_reacts_hand(Hand::Main, &hit(), Some(&shears));
+        let (result, dry) = game.remote_block_reacts_hand(Hand::Main, &hit(), Some(&shears));
         assert!(matches!(
             result,
             horizon_world::level::InteractionResult::Success
         ));
+        assert!(dry.0.is_empty() && dry.1.is_empty(), "{dry:?}");
+        game.audio.heard.clear();
+        game.predict_use(&dry, 2);
+        assert_eq!(
+            honey(game.world.block(0, 64, 0)),
+            "5",
+            "shears stay the server's"
+        );
         assert!(
-            changes.is_empty() && sounds.is_empty(),
-            "{changes:?} {sounds:?}"
+            game.audio.heard.get("minecraft:item.bottle.fill").is_none(),
+            "no fill sound is predicted for shears: {:?}",
+            game.audio.heard
         );
     });
 }

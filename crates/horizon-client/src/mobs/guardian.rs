@@ -749,17 +749,22 @@ mod tests {
                 mob.silent = silent;
                 let mut first = Vec::new();
                 ai_step(&mut mob, w, &mut first);
-                let bounced = mob.velocity.y > 0.0 && !mob.on_ground;
+                // The bounce is the premise this fixture exists for: a
+                // guardian that stops bouncing must fail here, never pass
+                // by having no result to assert on.
+                assert!(
+                    mob.velocity.y > 0.0 && !mob.on_ground,
+                    "{kind} silent={silent} did not bounce off the ground \
+                     (velocity.y={}, on_ground={})",
+                    mob.velocity.y,
+                    mob.on_ground
+                );
                 let mut second = Vec::new();
                 ai_step(&mut mob, w, &mut second);
-                if bounced {
-                    result = Some((mob, first, second));
-                }
+                result = Some((mob, first, second));
             },
         );
-        if !ran {
-            return None;
-        }
+        assert!(ran, "{kind} silent={silent} fixture world did not build");
         result
     }
 
@@ -775,9 +780,8 @@ mod tests {
             ("minecraft:elder_guardian", "entity.elder_guardian.flop"),
         ] {
             for silent in [false, true] {
-                let Some((_, first, second)) = flop(kind, silent) else {
-                    return;
-                };
+                let (_, first, second) =
+                    flop(kind, silent).expect("the flop fixture must run and bounce");
                 let flops = |events: &[MobEvent]| {
                     events
                         .iter()

@@ -354,6 +354,21 @@ fn a_guests_burp_reaches_the_guest_eater() {
         "burp captured without an exclusion: {captured:?}"
     );
     game.audio.capture = Some(captured);
+    // The burp's own holder, as the hub's packet for it carries it: only a
+    // packet naming this sound counts. Finishing the bite also sends the
+    // eat sound, and counting any Sound packet would pass on that alone if
+    // the burp itself were dropped from the broadcast.
+    let burp = match game.lan.as_ref().unwrap().hub.sound_packet(
+        "minecraft:entity.player.burp",
+        [8.5, 200.0, 8.5],
+        0.5,
+        1.0,
+        0,
+        0,
+    ) {
+        C::Sound(s) => s.sound,
+        _ => unreachable!("sound_packet builds a Sound packet"),
+    };
     game.lan_broadcast_effects();
     let mut sounds = 0;
     for out in eater_rx.try_iter() {
@@ -365,10 +380,15 @@ fn a_guests_burp_reaches_the_guest_eater() {
         for body in bodies {
             let mut reader = horizon_protocol::buf::Reader::new(&body);
             let id = reader.varint().unwrap();
-            if let Ok(C::Sound(_)) = C::decode(id, reader.rest()) {
+            if let Ok(C::Sound(s)) = C::decode(id, reader.rest())
+                && s.sound == burp
+            {
                 sounds += 1;
             }
         }
     }
-    assert!(sounds >= 1, "the eater guest was sent no sound packet");
+    assert!(
+        sounds >= 1,
+        "the eater guest was sent no burp sound packet (holder {burp:?})"
+    );
 }
