@@ -834,8 +834,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   runs as the console or grants op (`run_command`, `kick`, `ban`, `ban_ip`, `op`, `deop`,
   `delete_backup`, `restore`, `restart`, `stop`) needs `confirm: true` and carries MCP's
   `destructiveHint`. While No AI is on in the server folder's `horizon-extras.txt` (`noAi:true`),
-  `mcp` refuses to start and a running session refuses each call (docs/agent-control.md). It's the same idea as the game's `horizon-ctl`
-  (docs/agent-control.md): an AI can run and diagnose a server, and every action it takes shows in the log.
+  `mcp` refuses to start and a running session refuses each call (docs/agent-control.md). It's the
+  same idea as the game's `horizon-ctl` (docs/agent-control.md): an AI can run and diagnose a
+  server, and every action it takes shows in the log.
 - **RCON.** `enable-rcon`, `rcon.port` and `rcon.password` turn on vanilla's remote console, for the hosting panels,
   Discord bridges and scripts written for it. The supervisor serves it (`rcon.rs`, std only like `http.rs`), so it
   answers while the game restarts (a command then says the game isn't running), and it reads its settings as
