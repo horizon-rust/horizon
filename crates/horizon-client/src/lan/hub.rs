@@ -3404,7 +3404,7 @@ impl Hub {
                 (
                     g.conn,
                     super::RosterPlace {
-                        dimension: g.dimension.clone(),
+                        dimension: g.dimension,
                         position: g.position,
                         rotation: [g.yaw, g.pitch],
                         health: g.health,
