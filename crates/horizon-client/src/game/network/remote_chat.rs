@@ -112,7 +112,7 @@ pub(super) struct CommandPrompt {
 
 /// `FriendlyByteBuf.readUtf(256)` counts UTF-16 code units, not Unicode scalar
 /// values. Keep a whole scalar at the boundary so the wire string is valid.
-fn truncate_utf16(content: &str, max_units: usize) -> String {
+pub(super) fn truncate_utf16(content: &str, max_units: usize) -> String {
     let mut units = 0;
     content
         .chars()

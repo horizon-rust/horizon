@@ -424,12 +424,19 @@ impl Game<'_> {
             // ServerPlayer.die: with showDeathMessages, the message goes to
             // the dying player's death screen and to everyone the team lets
             // see it; without it, the death screen gets an empty one.
+            // The dying player's own kill packet, when the message is too
+            // long to deliver: `ServerPlayer.die`'s exceptionallySend
+            // fallback (death.attack.even_more_magic over a
+            // death.attack.message_too_long hover), built at the send. The
+            // broadcast keeps the full message, as vanilla's does.
+            let mut kill_message: Option<horizon_core::nbt::Tag> = None;
             let message = if self
                 .ui
                 .rules
                 .bool_at(horizon_client::gamerules::vanilla::SHOW_DEATH_MESSAGES)
             {
                 let me = self.player_text(&name, uuid);
+                let display_name = me.clone();
                 let text = match cause {
                     Some(key) => horizon_client::text::Text::translate(&key, &[me]),
                     None if at[1] < self.world.below_world_y() => {
@@ -438,6 +445,9 @@ impl Game<'_> {
                     None => self.guest_death_message(conn, me),
                 };
                 let message = horizon_client::lan::data::component_nbt(&text.component());
+                kill_message = Some(horizon_client::lan::data::component_nbt(
+                    &death_kill_message(&text, &display_name).component(),
+                ));
                 let board = &self.score.board;
                 let Some(host) = self.lan.as_ref() else {
                     return;
@@ -479,7 +489,10 @@ impl Game<'_> {
             };
             host.hub.send_to(
                 conn,
-                &C::PlayerCombatKill(play::PlayerCombatKill { id, message }),
+                &C::PlayerCombatKill(play::PlayerCombatKill {
+                    id,
+                    message: kill_message.unwrap_or(message),
+                }),
             );
             // LivingEntity.die: the death animation, the dying player included.
             host.hub.entity_event(id, 3);
@@ -875,6 +888,37 @@ impl Game<'_> {
     }
 }
 
+/// The message in a dying player's own `ClientboundPlayerCombatKillPacket`:
+/// `ServerPlayer.die`'s `PacketSendListener.exceptionallySend` fallback
+/// (ServerPlayer.java:901-911). Vanilla builds it only when the send fails;
+/// Horizon's in-process send reports no failure for a component, so the
+/// length vanilla itself strips to is the test here: a death message whose
+/// plain text runs past 256 (UTF-16 units, as `Component.getString(256)`
+/// counts) goes to the dying player as `death.attack.even_more_magic`
+/// under the display name, hovered by `death.attack.message_too_long`
+/// holding the truncated message in yellow. Every other recipient still
+/// gets the full message, as vanilla's broadcast does.
+fn death_kill_message(
+    text: &horizon_client::text::Text,
+    display_name: &horizon_client::text::Text,
+) -> horizon_client::text::Text {
+    use horizon_client::text::{Style, Text, YELLOW};
+    let plain = text.plain();
+    if plain.encode_utf16().count() <= 256 {
+        return text.clone();
+    }
+    let truncated = crate::game::remote_chat::truncate_utf16(&plain, 256);
+    let explanation = Text::translate(
+        "death.attack.message_too_long",
+        &[Text::colored(truncated, YELLOW)],
+    );
+    let name = display_name.clone();
+    Text::translate("death.attack.even_more_magic", &[name]).with_style(&Style {
+        hover: Some(std::sync::Arc::new(explanation)),
+        ..Style::default()
+    })
+}
+
 /// `ServerPlayer.die`'s `clearFire()` and `setTicksFrozen(0)` on a dying
 /// player's body. `Entity.clearFire` keeps a negative count
 /// (`Math.min(0, remainingFireTicks)`); the on-fire flag follows `fire_ticks`.
@@ -886,6 +930,9 @@ fn put_out_and_thaw(m: &mut horizon_client::motion::PlayerMotion) {
 #[cfg(test)]
 #[path = "tests/death_fire_frost_tests.rs"]
 mod death_fire_frost_tests;
+#[cfg(test)]
+#[path = "tests/death_message_fallback_tests.rs"]
+mod death_message_fallback_tests;
 #[cfg(test)]
 mod quarantine_tests {
     use super::*;

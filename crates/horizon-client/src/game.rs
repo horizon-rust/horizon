@@ -7713,6 +7713,12 @@ impl Game<'_> {
                     self.sculk_actor(),
                     None,
                 );
+                // `FlintAndSteelItem.useOn`: PLACED_BLOCK on the ServerPlayer at
+                // the fire, before the stack is hurt. A fire charge has no
+                // trigger in vanilla.
+                if item == "flint_and_steel" {
+                    self.trigger_block("minecraft:placed_block", target, stack);
+                }
                 self.award_stat("used", &stack.item, 1);
                 if item == "fire_charge" {
                     self.consume_held();
