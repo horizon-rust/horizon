@@ -1,5 +1,4 @@
 //! Byte layouts: region roots, region indexes, the commit file and record checksums.
-//! `research/design-sector.md` has the same layout as a table.
 use crate::Key;
 use xxhash_rust::xxh3::{xxh3_64, xxh3_64_with_seed};
 
