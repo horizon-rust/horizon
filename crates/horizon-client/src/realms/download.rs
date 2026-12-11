@@ -347,9 +347,21 @@ fn extract_archive_capped(
     on_extracting: impl FnOnce(),
 ) -> Result<PathBuf, DownloadError> {
     fs::create_dir_all(saves).map_err(DownloadError::failed)?;
-    let folder = world_folder(saves, name);
-    let world = saves.join(&folder);
-    fs::create_dir_all(&world).map_err(DownloadError::failed)?;
+    // Claim the folder with `create_dir`, not `create_dir_all` on the name
+    // `world_folder` probed earlier: if another extraction claimed that name
+    // in between, the TooLarge cleanup below must not remove its world. Only
+    // a folder this extraction created is ever removed.
+    let mut folder = world_folder(saves, name);
+    let world = loop {
+        let candidate = saves.join(&folder);
+        match fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                folder = world_folder(saves, name);
+            }
+            Err(e) => return Err(DownloadError::failed(e)),
+        }
+    };
     let result = extract_into(archive, &world, &folder, saves, cap, on_extracting);
     if result == Err(DownloadError::TooLarge) {
         let _ = fs::remove_dir_all(&world);
@@ -1015,6 +1027,29 @@ mod tests {
             fs::metadata(&archive).unwrap().len() < 1024,
             "the synthetic bomb must stay small compressed"
         );
+        let saves = dir.join("saves");
+        assert_eq!(
+            extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
+            Err(DownloadError::TooLarge)
+        );
+        assert!(!saves.join("Friends").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The extracted cap counts across entries, not per entry: two 800-byte entries
+    /// against a 1024-byte cap abort on the second, though each fits alone.
+    #[test]
+    fn an_archive_over_the_extracted_cap_across_entries_is_aborted_and_cleaned_up() {
+        let dir = scratch("extract-cap-cumulative");
+        let archive = dir.join("two.tar.gz");
+        let file = File::create(&archive).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        for name in ["world/a.bin", "world/b.bin"] {
+            write_test_header(&mut gz, name, 800, b'0');
+            write_test_data(&mut gz, &vec![0u8; 800]);
+        }
+        gz.write_all(&[0u8; 1024]).unwrap();
+        gz.finish().unwrap();
         let saves = dir.join("saves");
         assert_eq!(
             extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
