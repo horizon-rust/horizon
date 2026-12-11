@@ -12,7 +12,7 @@ use horizon_core::nbt::{Compound, Tag};
 use horizon_protocol::{
     buf::{BitSet, Codec, List, Writer, check_network_nbt, set_bit},
     chunk::{
-        BIOMES, BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy,
+        BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy,
     },
     packets::play::{ChunkBiomeData, LevelChunkWithLight},
     registry::{Builtin, ceil_log2},
@@ -397,7 +397,7 @@ impl SectionCoder {
     }
 
     /// The section's biome container (`PalettedContainerRO.write`'s), in
-    /// network biome ids.
+    /// network biome ids: 26.4's, a biome per block.
     fn biomes(&self, section: &Section) -> Paletted {
         let net = |v: u32| {
             self.biome_ids
@@ -412,8 +412,8 @@ impl SectionCoder {
                 data: Vec::new(),
             };
         }
-        let values: Vec<i32> = (0..BIOMES).map(|j| net(section.biomes.get(j))).collect();
-        Paletted::from_values(&values, Strategy::Biomes, self.biome_bits)
+        let values: Vec<i32> = (0..BLOCKS).map(|j| net(section.biomes.get(j))).collect();
+        Paletted::from_values(&values, Strategy::BlockBiomes, self.biome_bits)
     }
 }
 

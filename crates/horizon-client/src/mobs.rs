@@ -1223,6 +1223,10 @@ pub struct Extra {
     /// Some(MAX) is permanent, otherwise the remaining lifetime. The value is `counter`.
     pub nautilus_attack_cooldown_ttl: Option<i64>,
     pub counter2: i32,
+    /// `Zombie.freezingTracker`'s affliction time (`FreezingTime`, -1 outside
+    /// powder snow) and conversion time plus one (`FrostbiteConversionTime`).
+    pub frostbite_time: i32,
+    pub frostbite_conversion: i32,
     pub home: Option<[i32; 3]>,
     /// A copper golem's `openedChestPos`.
     pub opened_chest: Option<[i32; 3]>,
@@ -1982,6 +1986,15 @@ pub enum MobEvent {
         at: [f64; 3],
         volume: f32,
         spread: f32,
+    },
+    /// [`MobEvent::LevelEventSound`] for a level event whose pitch is one draw of
+    /// the client's random, `nextFloat() * scale + base`.
+    LevelEventSoundUniform {
+        sound: &'static str,
+        at: [f64; 3],
+        volume: f32,
+        scale: f32,
+        base: f32,
     },
     /// `Level.gameEvent` from a mob's own movement (`GameEvent.STEP`): the
     /// game's sculk layer tracks steps itself, the mob AI probe hears them
@@ -3588,6 +3601,10 @@ pub enum TargetChange {
     Keep,
 }
 impl MobWorld<'_> {
+    /// `LevelAccessor.getDifficulty`: the level's difficulty.
+    pub fn level_difficulty(&self) -> u8 {
+        self.difficulty.id
+    }
     /// `EntityType.is(TagKey)`: whether the entity type `id` is in the entity
     /// type tag `tag`, as the world's packs bind it.
     pub fn entity_type_is(&self, tag: &str, id: &str) -> bool {
