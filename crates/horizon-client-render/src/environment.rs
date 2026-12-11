@@ -69,6 +69,9 @@ pub struct Sky {
 pub struct Sample<'a> {
     /// The day clock's total ticks.
     pub day_time: i64,
+    /// A timeline track's own clock total (`ClockManager.getTotalTicks` of the
+    /// clock the timeline names), or the day clock's when unset.
+    pub clock: Option<&'a dyn Fn(&str) -> i64>,
     /// `Level.getRainLevel` and `getThunderLevel`, 0 where the dimension has no weather.
     pub rain: f32,
     pub thunder: f32,
@@ -1145,7 +1148,11 @@ impl Environment {
     pub fn value(&self, id: &str, at: &Sample) -> Option<Value> {
         let attribute = attribute(id)?;
         let biome = |_full_resolution: bool| at.biome;
-        let clock = |_clock: &str| at.day_time;
+        let day_time = at.day_time;
+        let clock = |clock: &str| match at.clock {
+            Some(resolve) => resolve(clock),
+            None => day_time,
+        };
         let post_biome = |_full_resolution: bool| at.post_biome;
         let conditions = Conditions {
             rain: at.rain,
@@ -1323,6 +1330,71 @@ mod tests {
             ..Sample::default()
         });
         assert_eq!(sky.moon_phase, 0);
+        // Every serialized name maps to its `MoonPhase` index (vanilla order).
+        for (name, index) in [
+            ("full_moon", 0),
+            ("waning_gibbous", 1),
+            ("third_quarter", 2),
+            ("waning_crescent", 3),
+            ("new_moon", 4),
+            ("waxing_crescent", 5),
+            ("first_quarter", 6),
+            ("waxing_gibbous", 7),
+        ] {
+            let pinned = load(&format!(
+                r#"{{"attributes":{{"minecraft:visual/moon_phase":"{name}"}}}}"#
+            ));
+            assert_eq!(
+                pinned.sample(&Sample::default()).moon_phase,
+                index,
+                "{name}"
+            );
+        }
+    }
+
+    /// A moon timeline naming its own clock is sampled on that clock, not the
+    /// day clock (`ClockManager.getInstance(timeline.clock)`), while a sample
+    /// with no resolver keeps reading the day clock.
+    #[test]
+    fn a_moon_timeline_reads_the_clock_it_names() {
+        use horizon_assets::resource_source::Resource;
+        let file = |json: &str| Resource::bytes(json.as_bytes().to_vec());
+        let source = ResourceSource::indexed(std::collections::BTreeMap::from([
+            (
+                "data/minecraft/dimension_type/overworld.json".into(),
+                file(r#"{"attributes":{},"timelines":["test:tide"]}"#),
+            ),
+            (
+                "data/test/timeline/tide.json".into(),
+                file(
+                    r#"{"clock":"test:tide","period_ticks":192000,"tracks":{"minecraft:visual/moon_phase":
+                    {"keyframes":[{"ticks":0,"value":"new_moon"},{"ticks":24000,"value":"first_quarter"}]}}}"#,
+                ),
+            ),
+        ]));
+        let environment = Environment::load(&source).unwrap();
+        // The tide clock is at 0 while the day clock is a day on: new moon.
+        let tide = |_: &str| 0;
+        let sky = environment.sample(&Sample {
+            day_time: 24_000,
+            clock: Some(&tide),
+            ..Sample::default()
+        });
+        assert_eq!(sky.moon_phase, 4, "the tide clock's phase, not the day's");
+        // The tide clock a day on, the day clock at 0: first quarter.
+        let tide = |_: &str| 24_000;
+        let sky = environment.sample(&Sample {
+            day_time: 0,
+            clock: Some(&tide),
+            ..Sample::default()
+        });
+        assert_eq!(sky.moon_phase, 6);
+        // No resolver: the day clock, as before.
+        let sky = environment.sample(&Sample {
+            day_time: 24_000,
+            ..Sample::default()
+        });
+        assert_eq!(sky.moon_phase, 6);
     }
 
     #[test]

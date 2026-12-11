@@ -27,6 +27,21 @@ mod tests {
     #[ignore = "daily"]
     fn client_cracks_clear_expire_and_do_not_cross_worlds() {
         super::super::native_entity_refs::tests::with_client_game(|game| {
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::with_layout(
+                    0,
+                    0,
+                    game.world.layout(),
+                )),
+            );
+            game.world.set(2, 64, 1, stone).unwrap();
             let t0 = game.world.game_time;
             game.destroy_block_progress(-10, [1, 64, 1], 4);
             game.destroy_block_progress(-11, [2, 64, 1], 9);
@@ -45,9 +60,19 @@ mod tests {
                 game.destroying.contains_key(&-11),
                 "not swept until a multiple-of-20 game time"
             );
+            // And it is still drawn then: the sweep, not an age filter at
+            // display time, owns the crack's visible lifetime.
+            let camera = glam::DVec3::new(2.5, 64.5, 1.5);
+            assert!(
+                game.cracks(camera)
+                    .iter()
+                    .any(|(pos, _)| *pos == [2, 64, 1]),
+                "drawn past 400 ticks until the sweep"
+            );
             game.world.game_time = sweep;
             game.tick().unwrap();
             assert!(game.destroying.is_empty());
+            assert!(game.cracks(camera).is_empty(), "gone once swept");
             game.destroy_block_progress(-11, [2, 64, 1], 3);
             game.reset_client_world(0);
             assert!(game.destroying.is_empty());

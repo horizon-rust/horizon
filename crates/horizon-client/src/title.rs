@@ -829,6 +829,31 @@ impl Mode {
     }
 }
 
+/// The account-status fetch `poll_account` starts once per launch, at module
+/// level so the game can still apply its result after the title has closed
+/// (a player who joins before the fetch lands never polls the title again).
+static ACCOUNT_STATUS: std::sync::OnceLock<crate::ban_notice::AccountStatus> =
+    std::sync::OnceLock::new();
+static ACCOUNT_FETCH_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static ACCOUNT_NOTICES_QUEUED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Apply the fetched account's social properties (`Minecraft`'s constructor:
+/// the friends service and the `CHAT_FRIENDS_ONLY` user flag) whenever the
+/// fetch has landed, from owner code that runs during play too. Idempotent:
+/// `social::init` starts once and the flag is a plain store.
+pub fn apply_fetched_account_properties() {
+    let Some(status) = ACCOUNT_STATUS.get() else {
+        return;
+    };
+    crate::social::init(
+        status.properties.friends_enabled,
+        status.properties.accept_friend_invites,
+    );
+    crate::social::set_chat_friends_only(status.properties.chat_friends_only);
+}
+
 impl Title {
     /// Opens `mode` (`Minecraft.setScreen`). While `gated`, a screen with a
     /// different id waits in `requested` for the game; the same screen again
@@ -3795,29 +3820,23 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
     /// `allowsMultiplayer` and queues `Gui.addInitialScreens`' ban notices, which open
     /// as soon as the title is showing.
     fn poll_account(&mut self) {
-        use crate::ban_notice::{AccountStatus, initial_notices};
-        use std::sync::{
-            OnceLock,
-            atomic::{AtomicBool, Ordering},
-        };
-        static STATUS: OnceLock<AccountStatus> = OnceLock::new();
-        static STARTED: AtomicBool = AtomicBool::new(false);
-        static QUEUED: AtomicBool = AtomicBool::new(false);
+        use crate::ban_notice::initial_notices;
+        use std::sync::atomic::Ordering;
         let Some(session) = crate::auth::current() else {
             return;
         };
-        if !STARTED.swap(true, Ordering::Relaxed) {
+        if !ACCOUNT_FETCH_STARTED.swap(true, Ordering::Relaxed) {
             let session = session.clone();
             let spawned = std::thread::Builder::new()
                 .name("Account status".into())
                 .spawn(move || {
-                    let _ = STATUS.set(crate::auth::fetch_account_status(&session));
+                    let _ = ACCOUNT_STATUS.set(crate::auth::fetch_account_status(&session));
                 });
             if spawned.is_err() {
                 log::warn!("Horizon: could not start the account status fetch");
             }
         }
-        let Some(status) = STATUS.get() else {
+        let Some(status) = ACCOUNT_STATUS.get() else {
             return;
         };
         self.allows_multiplayer = status.allows_multiplayer();
@@ -3825,14 +3844,8 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             self.multiplayer_disabled = reason;
         }
         self.disconnected_without_multiplayer();
-        // `Minecraft`'s constructor: the account's `friendsPreferences` decide whether
-        // the friends service starts (`Minecraft.friendsEnabled`).
-        crate::social::init(
-            status.properties.friends_enabled,
-            status.properties.accept_friend_invites,
-        );
-        crate::social::set_chat_friends_only(status.properties.chat_friends_only);
-        if !QUEUED.swap(true, Ordering::Relaxed) {
+        apply_fetched_account_properties();
+        if !ACCOUNT_NOTICES_QUEUED.swap(true, Ordering::Relaxed) {
             self.ban_queue
                 .extend(initial_notices(status, &session.name));
         }

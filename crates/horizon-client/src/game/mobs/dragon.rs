@@ -540,6 +540,11 @@ pub(in crate::game) struct Dragon {
     /// dragon reads its saved `Silent` instead (`Game::dragon_silent`).
     pub(super) silent: bool,
     random: LegacyRandom,
+    /// The client copy's own random (`EnderDragon` on a client is a second
+    /// entity with its own stream): the integrated dragon's client-only
+    /// draws (the dying puff's offsets) come from here, so they never shift
+    /// the server stream's rolls.
+    client_random: LegacyRandom,
 }
 /// A player in the fight: the window's own player, or a guest by
 /// connection (a LAN or server player).
@@ -779,6 +784,7 @@ impl Dragon {
             no_ai: false,
             silent: false,
             random: LegacyRandom::new(seed),
+            client_random: LegacyRandom::new(seed.wrapping_add(1)),
         }
     }
     /// DragonFlightHistory.record.
@@ -2790,7 +2796,7 @@ impl Game<'_> {
                 // server tick's increment. The remote copy draws the same
                 // puff in `remote_dragon_phase_tick`.
                 if *time % 10 == 0 {
-                    let r = &mut self.dragon.as_mut().expect("dragon").random;
+                    let r = &mut self.dragon.as_mut().expect("dragon").client_random;
                     let o = [
                         f64::from((r.next_float() - 0.5) * 8.0),
                         f64::from((r.next_float() - 0.5) * 4.0),

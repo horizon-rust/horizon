@@ -2261,6 +2261,18 @@ impl Remote {
         self.clock_time(self.overworld_clock)
     }
 
+    /// `ClientClockManager.getTotalTicks` of the named clock (0 for one this
+    /// client has no state for, as vanilla's fresh instance starts at 0).
+    pub(super) fn clock_time_by_name(&self, clock: &str) -> i64 {
+        if clock == "minecraft:overworld" {
+            return self.overworld_clock_time();
+        }
+        self.registries
+            .id("minecraft:world_clock", clock)
+            .and_then(|id| self.clocks.get(&id))
+            .map_or(0, |state| state.total_ticks)
+    }
+
     /// `Minecraft.level != null`: from `handleLogin` until the next
     /// `handleConfigurationStart` (`clearClientLevel`). Minecraft.tick sends
     /// CLIENT_TICK_END only then, so a client waiting for the server's Login
