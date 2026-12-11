@@ -61,7 +61,13 @@ fn new_tags_rebuild_a_pack_still_building_with_them() {
             stale = game.tick_native_shader_pack(&path);
         }
         assert!(!stale && !loading(game), "the second build installed");
-        assert!(translucent(game, "minecraft:block/birch_log"), "the new tag's log");
-        assert!(!translucent(game, "minecraft:block/oak_log"), "the old tag's log");
+        assert!(
+            translucent(game, "minecraft:block/birch_log"),
+            "the new tag's log"
+        );
+        assert!(
+            !translucent(game, "minecraft:block/oak_log"),
+            "the old tag's log"
+        );
     });
 }
