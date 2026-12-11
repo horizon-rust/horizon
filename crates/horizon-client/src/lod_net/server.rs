@@ -264,9 +264,7 @@ impl Player {
                 report
                     .tick
                     .add(now.saturating_duration_since(done.finished));
-                report
-                    .total
-                    .add(now.saturating_duration_since(done.queued));
+                report.total.add(now.saturating_duration_since(done.queued));
             }
         }
         false
@@ -351,7 +349,12 @@ impl Seat {
     /// The tick: the player is at `position` in `level`, whose far terrain is
     /// `source` (none: nothing is served, as when the terrain is protected).
     /// Requests that waited are judged, replies that waited go.
-    pub fn settle(self: &Arc<Self>, position: [f64; 3], level: &str, source: Option<Arc<dyn LodSource>>) {
+    pub fn settle(
+        self: &Arc<Self>,
+        position: [f64; 3],
+        level: &str,
+        source: Option<Arc<dyn LodSource>>,
+    ) {
         let Some(service) = self.service.upgrade() else {
             return;
         };
@@ -452,7 +455,8 @@ impl Seat {
     /// [`Player::drain`]; a connection with a backlog is looked at again
     /// soon, by the sampling threads, not at the next tick.
     fn drain(self: &Arc<Self>, player: &mut Player, service: &WorkerShared) {
-        if player.drain(&*self.wire, &service.report) && !std::mem::replace(&mut player.retrying, true)
+        if player.drain(&*self.wire, &service.report)
+            && !std::mem::replace(&mut player.retrying, true)
         {
             service.block(Arc::downgrade(self));
         }
@@ -467,7 +471,10 @@ impl Front {
     /// A player whose connection entered play, reached through `wire`.
     pub fn seat(&self, conn: u32, wire: Arc<dyn Wire>) -> Arc<Seat> {
         // A stopped service offered nothing: its seats refuse every request.
-        let offer = self.0.upgrade().map_or_else(|| Offer::new(0), |s| Offer::new(s.distance));
+        let offer = self
+            .0
+            .upgrade()
+            .map_or_else(|| Offer::new(0), |s| Offer::new(s.distance));
         Arc::new(Seat {
             conn,
             service: self.0.clone(),
@@ -733,7 +740,9 @@ impl WorkerShared {
         let conn = job.seat.conn;
         match queue.players.iter_mut().find(|(c, _)| *c == conn) {
             Some((_, jobs)) => jobs.push_back((job, now)),
-            None => queue.players.push_back((conn, VecDeque::from([(job, now)]))),
+            None => queue
+                .players
+                .push_back((conn, VecDeque::from([(job, now)]))),
         }
         drop(queue);
         self.wake.notify_one();
@@ -826,12 +835,17 @@ impl WorkerShared {
         jobs: &mut VecDeque<(Job, Instant)>,
         dropped: &mut Vec<(Job, Instant)>,
     ) -> Option<(Job, Instant)> {
-        let at = jobs.front().and_then(|(job, _)| lock(&job.seat.at).as_ref().map(|at| {
-            (at.position, at.level.clone(), at.serving)
-        }));
+        let at = jobs.front().and_then(|(job, _)| {
+            lock(&job.seat.at)
+                .as_ref()
+                .map(|at| (at.position, at.level.clone(), at.serving))
+        });
         let Some((position, level, serving)) = at else {
             // Not judged (changing level), but a player who left is not sampled for.
-            while jobs.front().is_some_and(|(job, _)| job.seat.gone.load(Ordering::Acquire)) {
+            while jobs
+                .front()
+                .is_some_and(|(job, _)| job.seat.gone.load(Ordering::Acquire))
+            {
                 jobs.pop_front();
             }
             return jobs.pop_front();
@@ -848,14 +862,20 @@ impl WorkerShared {
             }
         }
         *jobs = kept;
-        if jobs.front().is_some_and(|(_, queued)| queued.elapsed() >= MAX_WAIT) {
+        if jobs
+            .front()
+            .is_some_and(|(_, queued)| queued.elapsed() >= MAX_WAIT)
+        {
             return jobs.pop_front();
         }
         let nearest = jobs
             .iter()
             .enumerate()
             .min_by(|(_, (a, _)), (_, (b, _))| {
-                let (a, b) = (a.request.gap_squared(position), b.request.gap_squared(position));
+                let (a, b) = (
+                    a.request.gap_squared(position),
+                    b.request.gap_squared(position),
+                );
                 a.total_cmp(&b)
             })
             .map(|(at, _)| at)?;
@@ -905,9 +925,8 @@ impl WorkerShared {
                 Instant::now(),
                 self.workers,
                 self.allowed.load(Ordering::Relaxed),
-                || {
-                std::mem::take(&mut *lock(&self.worked))
-            });
+                || std::mem::take(&mut *lock(&self.worked)),
+            );
         }
     }
 }
@@ -1077,19 +1096,16 @@ mod tests {
             Admit::Refuse(_, Refused::Other)
         ));
         let mut spent = offer.in_flight as usize + 1;
-        while matches!(
-            one.admit(64, &request(0, 1 << 20), now),
-            Admit::Refuse(..)
-        ) {
+        while matches!(one.admit(64, &request(0, 1 << 20), now), Admit::Refuse(..)) {
             spent += 1;
         }
         // The burst spent, every request is a strike, up to a kick.
-        assert_eq!(spent, (BURST_SECONDS * f64::from(offer.per_second)) as usize);
+        assert_eq!(
+            spent,
+            (BURST_SECONDS * f64::from(offer.per_second)) as usize
+        );
         for _ in 1..STRIKES - 1 {
-            assert!(matches!(
-                one.admit(64, &request(0, 0), now),
-                Admit::Ignore
-            ));
+            assert!(matches!(one.admit(64, &request(0, 0), now), Admit::Ignore));
         }
         assert!(matches!(one.admit(64, b"junk", now), Admit::Kick));
         // A second later there are tokens again; a free slot serves.
@@ -1139,7 +1155,11 @@ mod tests {
         let now = Instant::now();
         // Junk takes a token each and is a strike each: the 64th kicks.
         let results: Vec<Handled> = (0..STRIKES).map(|_| seat.request(b"junk", now)).collect();
-        assert!(results[..STRIKES as usize - 1].iter().all(|h| *h == Handled::Ok));
+        assert!(
+            results[..STRIKES as usize - 1]
+                .iter()
+                .all(|h| *h == Handled::Ok)
+        );
         assert_eq!(results[STRIKES as usize - 1], Handled::Kick);
         // Nothing was answered: the client sent none it can read.
         assert_eq!(tap.count(), 0);
@@ -1156,7 +1176,11 @@ mod tests {
         // past the offer's burst each is a strike, and the 64th of them kicks.
         let burst = 4 * offer.per_second as usize;
         for i in 0..burst {
-            assert_eq!(seat.request(&request(0, 1 << 20), now), Handled::Ok, "request {i}");
+            assert_eq!(
+                seat.request(&request(0, 1 << 20), now),
+                Handled::Ok,
+                "request {i}"
+            );
         }
         wait_for("the burst refused", || tap.count() == burst);
         for _ in 1..STRIKES {
@@ -1382,7 +1406,9 @@ mod tests {
         wait_for("a thread starts sampling", || gate.arrived() == 1);
         // The tile is in the middle of being sampled: the other thread takes
         // these two and leaves them waiting for it.
-        service.shared.push(job(&seats[1].0, 300, -16, &source), now);
+        service
+            .shared
+            .push(job(&seats[1].0, 300, -16, &source), now);
         service.shared.push(job(&seats[2].0, 7, -16, &source), now);
         wait_for("the other thread takes both jobs", || {
             let queue = lock(&service.shared.queue);
@@ -1557,7 +1583,9 @@ mod tests {
         // The player is now 100,000 blocks away: past 64 chunks and `SLACK`.
         player.settle([100_000.0, 64.0, 0.0], OVERWORLD, Some(source.clone()));
         gate.open();
-        wait_for("all answered", || tap.count() == 3 && other_tap.count() == 1);
+        wait_for("all answered", || {
+            tap.count() == 3 && other_tap.count() == 1
+        });
         // The tile being sampled was not cancelled. The two waiting were refused, each under
         // its id, and not sampled; every slot is free. The other player's own request for
         // one of them is served: dropping one player's job takes nothing from another's.
@@ -1565,7 +1593,11 @@ mod tests {
         assert!(!refused(&got[0]) && refused(&got[1]) && refused(&got[2]));
         assert_eq!(
             other_tap.replies(),
-            [encode_reply(9, Some(&Counted(Arc::default()).grid(16, 0, 1, SIDE)), &names)]
+            [encode_reply(
+                9,
+                Some(&Counted(Arc::default()).grid(16, 0, 1, SIDE)),
+                &names
+            )]
         );
         assert_eq!(columns.load(Ordering::Relaxed), 2 * SIDE * SIDE);
         assert_eq!(lock(&player.player).in_flight, 0);
@@ -1632,7 +1664,12 @@ mod tests {
         // B asks for it meanwhile: the other thread leaves its job waiting for the sample.
         b.request(&request(2, -16), Instant::now());
         wait_for("B waits for it", || {
-            lock(&service.shared.queue).sampling.values().map(Vec::len).sum::<usize>() == 1
+            lock(&service.shared.queue)
+                .sampling
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+                == 1
         });
         a.settle([100_000.0, 64.0, 0.0], OVERWORLD, Some(source.clone()));
         gate.open();
@@ -1735,7 +1772,9 @@ mod tests {
         tap.backlog.store(BACKLOG + 1, Ordering::Relaxed);
         seat.request(&request(1, -16), Instant::now());
         seat.request(&request(2, 0), Instant::now());
-        wait_for("both sampled", || lock(&service.shared.worked).sample.count() == 2);
+        wait_for("both sampled", || {
+            lock(&service.shared.worked).sample.count() == 2
+        });
         // Nothing is sent to a connection with a backlog, and the slots stay taken.
         thread::sleep(Duration::from_millis(50));
         assert_eq!(tap.count(), 0);
