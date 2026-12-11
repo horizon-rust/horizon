@@ -3193,7 +3193,6 @@ fn native_world_list_and_rename_use_real_metadata() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn native_world_conversion_journal_refuses_title_open() {
     let saves = tempfile::tempdir().unwrap();
     let world = saves.path().join("converting");
