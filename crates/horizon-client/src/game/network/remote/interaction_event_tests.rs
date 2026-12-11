@@ -1955,7 +1955,7 @@ fn glass_bottle_on_a_full_hive_predicts_fill_sound_and_emptying() {
             "shears stay the server's"
         );
         assert!(
-            game.audio.heard.get("minecraft:item.bottle.fill").is_none(),
+            !game.audio.heard.contains_key("minecraft:item.bottle.fill"),
             "no fill sound is predicted for shears: {:?}",
             game.audio.heard
         );
