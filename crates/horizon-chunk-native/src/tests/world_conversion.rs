@@ -1185,3 +1185,19 @@ fn keep_staging_retains_every_unpublished_dimension_when_a_later_one_fails() {
     }
     assert!(!world.join(save::CONVERT_JOURNAL).exists());
 }
+
+#[test]
+fn anvil_world_converts_with_an_empty_folder_named_like_a_native_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (_, expected) = fixture_world(world);
+    let empty = save::dimension_dir(world, "test:a").join(STORE_DIR);
+    fs::create_dir_all(&empty).unwrap();
+    let report = run_world(world, Format::Native);
+    assert!(
+        report.dimensions.iter().all(|dim| dim.id != "test:a"),
+        "{:?}",
+        report.dimensions
+    );
+    verify_native_records(world, &expected);
+}
