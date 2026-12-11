@@ -101,7 +101,7 @@ pub struct Seen {
     pub stats: [f64; 3],
     /// `Wolf.isInSittingPose`.
     pub sitting: bool,
-    /// `TamableAnimal.isInSittingPose` (bit 1 of `DATA_FLAGS_ID`): the pose a
+    /// `TamableAnimal.isInSittingPose` (`DATA_FLAGS_ID & 1`): the pose a
     /// cat's chest/bed goal writes without an order to sit, which
     /// `ChestBlock.isCatSittingOnChest` reads.
     pub sitting_pose: bool,

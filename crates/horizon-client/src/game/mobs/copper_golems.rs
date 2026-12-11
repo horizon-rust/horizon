@@ -474,14 +474,11 @@ impl Game<'_> {
         }
         false
     }
-    /// `ItemStack.is(ItemTags.AXES)` against the loaded item tags (data packs
-    /// included), as the statue and golem axe interactions ask.
+    /// `ItemStack.is(ItemTags.AXES)` against the active item view (the
+    /// world's data packs and synced server tags included, via
+    /// [`Game::items`]), as the statue and golem axe interactions ask.
     pub(super) fn is_axe(&self, item: &str) -> bool {
-        self.res
-            .items()
-            .item_tags
-            .get("minecraft:axes")
-            .is_some_and(|t| t.contains(item))
+        self.items().item_in_tag("minecraft:axes", item)
     }
     /// `readyForShearing`: the antenna holds a flower shears take.
     pub(super) fn golem_shearable(&self, index: usize) -> bool {

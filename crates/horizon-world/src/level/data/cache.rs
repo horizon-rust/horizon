@@ -214,6 +214,26 @@ fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
         .collect::<io::Result<_>>()?;
     fluids.sort();
     paths.extend(fluids);
+    // The item tags the loader resolves (nested tag files included), like
+    // the fluid ones. A root without them resolves none, so a missing
+    // folder contributes no files instead of failing the digest.
+    let item_dir = root.join("data/minecraft/tags/item");
+    if item_dir.is_dir() {
+        let mut items = Vec::new();
+        let mut pending = vec![item_dir];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    items.push(path);
+                }
+            }
+        }
+        items.sort();
+        paths.extend(items);
+    }
     paths_digest(root, &paths)
 }
 
@@ -1065,7 +1085,27 @@ mod tests {
                 .unwrap();
             }
         }
+        copy_tree(
+            &source.join("data/minecraft/tags/item"),
+            &dir.join("data/minecraft/tags/item"),
+        );
         Some(FixtureDir(dir))
+    }
+
+    /// Copy a tag folder tree (nested tag files included) into the fixture.
+    fn copy_tree(source: &Path, dest: &Path) {
+        if !source.is_dir() {
+            return;
+        }
+        fs::create_dir_all(dest).unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &dest.join(entry.file_name()));
+            } else {
+                fs::copy(entry.path(), dest.join(entry.file_name())).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -1175,6 +1215,22 @@ mod tests {
         fs::write(&tags, bytes).unwrap();
         assert_ne!(sources_digest(&root.0).unwrap(), first);
         assert_eq!(entries(), 2);
+    }
+
+    /// An item tag file is a resolved source: changing one (here at the same
+    /// length) changes the digest, so a tag-only bundle update cannot serve
+    /// a stale snapshot.
+    #[test]
+    fn an_item_tag_change_changes_the_sources_digest() {
+        let Some(root) = fixture() else {
+            return;
+        };
+        let axes = root.0.join("data/minecraft/tags/item/axes.json");
+        let first = sources_digest(&root.0).unwrap();
+        let mut bytes = fs::read(&axes).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&axes, &bytes).unwrap();
+        assert_ne!(sources_digest(&root.0).unwrap(), first);
     }
 
     #[test]
