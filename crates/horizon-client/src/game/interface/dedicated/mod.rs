@@ -4474,9 +4474,11 @@ mod force_upgrade_tests {
             .unwrap();
         let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
         let error = force_upgrade_existing_world(&dir, upgrade)
-            .err()
-            .expect("native world should refuse --forceUpgrade");
+            .expect_err("native world should refuse --forceUpgrade");
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(error.to_string().contains("native Horizon chunk storage"), "{error}");
+        assert!(
+            error.to_string().contains("native Horizon chunk storage"),
+            "{error}"
+        );
     }
 }
