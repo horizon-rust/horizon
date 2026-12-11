@@ -495,7 +495,7 @@ impl Game<'_> {
         let Some(server) = &self.integrated else {
             return;
         };
-        let enabled = self.options.pregen || self.settings.extras.pregen;
+        let enabled = self.options.pregen || horizon_hooks::engine::pregen_command();
         // Check on the server, after earlier updates have run, so a later toggle
         // wins. Do not block the window when an unrelated setting changes.
         server.queue_pregen_option(enabled);
@@ -538,7 +538,7 @@ impl Game<'_> {
     ) -> Result<()> {
         self.client_logging_out();
         horizon_client::command::vanilla::set_horizon_commands(
-            self.options.pregen || self.settings.extras.pregen,
+            self.options.pregen || horizon_hooks::engine::pregen_command(),
         );
         let auth = horizon_client::auth::current();
         let player = auth
@@ -1422,6 +1422,7 @@ impl Game<'_> {
             log::info!("Changing view distance to {view}, from {old}");
             host.hub.set_view_distance(view);
             self.settings.render_distance = view;
+            self.streaming.radius = view;
             // The server's own view shrank: once it settles, give the peak's
             // memory back as the window does (`update_world`, #19332).
             if view < old {
@@ -1462,7 +1463,7 @@ impl Game<'_> {
                 host.hub.config.force_game_mode = settings.force_game_mode;
                 // IntegratedServer.setGuestCommandAccess, then updatePermissions.
                 host.hub.config.guest_commands = settings.guest_commands && allow_commands;
-                // The levels and the kept node answers follow, as on any op change.
+                // The levels, the kept node answers and the node sight follow, as on any op change.
                 self.resend_commands_filtered();
             }
             Publish::Close => {
@@ -1541,7 +1542,7 @@ impl Game<'_> {
             if published {
                 host.hub.config.guest_commands = allow && host.settings.guest_commands;
             }
-            // The levels and the kept node answers follow, as on any op change.
+            // The levels, the kept node answers and the node sight follow, as on any op change.
             self.resend_commands_filtered();
         }
     }
@@ -1805,6 +1806,82 @@ pub(super) mod tests {
                 assert_eq!(last_tree_offers_jail(&rx), Some(true), "commands allowed");
                 game.owner_allow_commands(false);
                 assert_eq!(last_tree_offers_jail(&rx), Some(false), "commands off");
+            })
+        });
+    }
+
+    /// RD-0037: lowering the window's view distance in an integrated server
+    /// shrinks the server's streaming radius at once, and the per-tick
+    /// streaming update keeps it there (raising it again restores it).
+    #[test]
+    #[ignore = "daily"]
+    fn integrated_server_streaming_radius_follows_the_windows_view_distance() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let flags = Flags::default();
+            for radius in [32, 8, 16] {
+                flags.render_distance.store(radius, Ordering::Relaxed);
+                game.follow_distances(&flags);
+                assert_eq!(game.streaming.radius, radius, "follow_distances {radius}");
+                game.update_dedicated_streaming();
+                assert_eq!(game.streaming.radius, radius, "tick update {radius}");
+                assert_eq!(game.settings.render_distance, radius);
+            }
+        });
+    }
+
+    fn see() -> mod_api::PermissionNode {
+        mod_api::PermissionNode::new("test.see", mod_api::PermissionValueType::Boolean)
+    }
+
+    /// Declares `test.see`, granted from admins.
+    struct Sight;
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Sight {
+        fn permission_gather_nodes(&self, event: &mut mod_api::PermissionGatherNodesEvent<'_>) {
+            event
+                .nodes
+                .add(
+                    see(),
+                    mod_api::NodeDefault::Level(mod_api::PermissionLevel::Admins),
+                )
+                .unwrap();
+        }
+    }
+
+    /// `setWorldAllowCommands` reaches node sight: the owner made an operator sees a player
+    /// hidden by an admins' node, and loses sight of them when commands are turned off again.
+    #[test]
+    #[ignore = "daily"]
+    fn allowing_commands_refreshes_who_sees_a_node_hidden_player() {
+        let mods = vec![mod_api::ModEntry::new("sight", Box::new(Sight))];
+        mod_platform::testing::with_mods(mods.into(), || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                game.gather_permission_nodes("");
+                let (_tasks, receiver) = channel::<Task>();
+                game.serving = Some(Serving {
+                    flags: Arc::new(Flags::default()),
+                    tasks: receiver,
+                    owner: 13,
+                    pending: None,
+                    load: LoadPhase::default(),
+                });
+                let hidden = game.player(12).unwrap();
+                assert!(game.player_hide_node(hidden, Some(&see())));
+                let sees = |game: &crate::game::Game<'_>| {
+                    game.lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .guest(13)
+                        .unwrap()
+                        .tracker
+                        .sees_hidden(12)
+                };
+                game.owner_allow_commands(true);
+                assert!(sees(game), "granted with the owner's new level");
+                game.owner_allow_commands(false);
+                assert!(!sees(game), "revoked with it");
             })
         });
     }

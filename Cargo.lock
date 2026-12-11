@@ -2289,6 +2289,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-antidupe"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "horizon-core",
+ "log",
+ "serde",
+ "sha2 0.10.9",
+ "toml",
+]
+
+[[package]]
 name = "horizon-assets"
 version = "0.1.0"
 dependencies = [
@@ -2345,6 +2357,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-chunk-store"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "horizon-client"
 version = "0.1.0"
 dependencies = [
@@ -2359,6 +2379,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-chat-filter",
@@ -2410,6 +2431,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2 0.5.10",
  "tempfile",
  "toml",
  "ureq",
@@ -2475,6 +2497,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-client-core",
@@ -2528,6 +2551,7 @@ dependencies = [
  "sha2 0.10.9",
  "shlex",
  "smallvec",
+ "socket2 0.5.10",
  "tempfile",
  "unicode-bidi",
  "ureq",
@@ -2631,6 +2655,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "ureq",
 ]
 
@@ -2891,6 +2916,7 @@ dependencies = [
 name = "horizon-mod-host"
 version = "0.1.0"
 dependencies = [
+ "horizon-antidupe",
  "horizon-client",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -3088,6 +3114,7 @@ dependencies = [
  "horizon-official-servers",
  "horizon-perf-share",
  "horizon-platform",
+ "horizon-pregen",
  "horizon-theme",
  "log",
  "winresource",
@@ -3208,6 +3235,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-pregen"
+version = "0.1.0"
+dependencies = [
+ "horizon-hooks",
+ "horizon-platform",
+]
+
+[[package]]
 name = "horizon-prepare"
 version = "0.1.0"
 dependencies = [
@@ -3270,7 +3305,6 @@ dependencies = [
  "getrandom 0.3.4",
  "horizon-addresses",
  "horizon-anticheat",
- "horizon-chat-filter",
  "horizon-mcp",
  "horizon-platform",
  "horizon-release-sign",
@@ -3314,7 +3348,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "horizon-anticheat",
- "horizon-chat-filter",
+ "horizon-antidupe",
  "horizon-core",
  "horizon-platform",
  "horizon-server-files",
@@ -3399,6 +3433,7 @@ dependencies = [
  "flate2",
  "horizon-assets",
  "horizon-core",
+ "horizon-mod-api-macros",
  "horizon-threads",
  "indexmap",
  "libm",
