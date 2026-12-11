@@ -51,7 +51,7 @@ impl Game<'_> {
     /// None outside a logged-in client world or before it arrives.
     pub(super) fn native_client_server_brand(&self) -> Option<String> {
         let remote = self.native_session()?;
-        (!remote.brand.is_empty()).then(|| remote.brand.clone())
+        remote.brand_received.then(|| remote.brand.clone())
     }
 
     /// The player list as the Tab overlay draws it ([`tab_list`]); None outside a logged-in
@@ -728,16 +728,23 @@ pub(super) mod tests {
         with_client_game(|game| {
             assert_eq!(game.client_session().client_server_brand(), None);
             let _server = logged_client(game);
-            game.remote.as_mut().unwrap().brand.clear();
             assert_eq!(
                 game.client_session().client_server_brand(),
                 None,
-                "not sent yet"
+                "not sent yet: the internal placeholder is not a received brand"
             );
-            game.remote.as_mut().unwrap().brand = "Paper".into();
+            let remote = game.remote.as_mut().unwrap();
+            remote.brand = "Paper".into();
+            remote.brand_received = true;
             assert_eq!(
                 game.client_session().client_server_brand().as_deref(),
                 Some("Paper")
+            );
+            game.remote.as_mut().unwrap().brand = String::new();
+            assert_eq!(
+                game.client_session().client_server_brand().as_deref(),
+                Some(""),
+                "an empty brand was still sent"
             );
             game.remote.as_mut().unwrap().logged_in = false;
             assert_eq!(game.client_session().client_server_brand(), None);
