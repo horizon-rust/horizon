@@ -39,8 +39,15 @@ pub fn for_url(url: &str) -> Option<ureq::Proxy> {
 
 /// Whether `url` is on this computer: `localhost` (or a name under it), a loopback IP, as the
 /// test fixtures serve plain http on the loopback. A DNS name that merely looks like one is not.
+/// The host is read with the HTTP clients' own URL parser (reqwest's `Url`, the same WHATWG
+/// parser ureq uses), not a raw-string split: the two disagree on a backslash in the authority
+/// (`http://evil.example\@localhost/x` connects to `evil.example`), and classifying by the
+/// string while fetching by the parse would let such an address pass as loopback.
 pub(crate) fn loopback(url: &str) -> bool {
-    let Some(host) = horizon_port_pack::net::host_of(url) else {
+    let Some(host) = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+    else {
         return false;
     };
     let host = host
@@ -185,9 +192,14 @@ mod tests {
             "file:///tmp/x.jar",
             "data/a.jar",
             "http://user@evil.example/x",
+            // A backslash ends the authority for the clients' parser, so these
+            // connect to the first host, not the loopback name after the `\@`.
+            "http://remote.example\\@localhost/org/lib/1.0/lib-1.0.jar",
+            "http://evil.example\\@127.0.0.1/x.jar",
         ] {
             assert!(!secure_url(url), "{url}");
         }
+        assert!(!loopback("http://remote.example\\@localhost/x.jar"));
         assert!(loopback("http://user@[::1]:9000/x"));
         assert!(!loopback("https://example.com/x"));
     }

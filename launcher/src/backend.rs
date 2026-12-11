@@ -1,6 +1,7 @@
 //! Everything that is not UI: GitHub, installs, resource preparation, the game's processes and
 //! updates. The GUI, the CLI and the MCP server all go through this module. Functions here
 //! block; the GUI runs them on threads and reads their messages.
+use crate::i18n::trf;
 use crate::{account, mojang, sources};
 use horizon_platform::{prepare, prepared_files};
 use std::fs;
@@ -498,7 +499,7 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
 /// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
 pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, String> {
     if !crate::proxy::secure_url(url) {
-        return Err(format!("{url} must use HTTPS"));
+        return Err(trf("{url} must use HTTPS", &[("url", url)]));
     }
     let mut request = agent(url).get(url);
     // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.

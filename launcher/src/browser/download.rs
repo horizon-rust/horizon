@@ -1,5 +1,6 @@
 //! Downloads that reach the game folder only when their checksum matches the source's.
 use super::{plain_name, FileRef};
+use crate::i18n::trf;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use std::fs;
@@ -221,7 +222,7 @@ pub(super) fn fetch_from(
         return Err(why);
     }
     if !crate::proxy::secure_url(&file.url) {
-        return Err(format!("{} must use HTTPS.", file.url));
+        return Err(trf("{url} must use HTTPS.", &[("url", file.url.as_str())]));
     }
     let response = agent(&file.url)
         .get(&file.url)
