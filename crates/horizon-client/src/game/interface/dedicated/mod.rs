@@ -396,9 +396,10 @@ pub(super) fn cached_user_by_name(name: &str) -> Option<NameAndId> {
 /// lower case, and cached on success as vanilla's callback caches it), else
 /// nobody; on an offline server, the offline player of the name as written.
 /// Installed at startup (`install_legacy_owner_resolver`); single player
-/// resolves no name through here and takes the offline player instead, as
-/// vanilla's singleplayer branch. The caller has already taken a UUID
-/// spelling, as vanilla's codec read takes it first.
+/// resolves no name through here and takes its session's known players
+/// first, then the offline player, as vanilla's cache-then-singleplayer
+/// branches. The caller has already taken a UUID spelling, as vanilla's
+/// codec read takes it first.
 pub(crate) fn legacy_mob_owner_uuid(name: &str) -> Option<u128> {
     let offline = horizon_protocol::crypto::offline_uuid(name);
     let mut guard = USER_CACHE

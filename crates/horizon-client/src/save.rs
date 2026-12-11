@@ -4326,9 +4326,42 @@ pub(crate) fn uuid_from_tag(tag: Option<&Tag>) -> Option<[i32; 4]> {
         _ => None,
     }
 }
+/// The players this process has seen join, by name as the user cache
+/// compares them (lower-cased): `PlayerList.placeNewPlayer`'s cache add, kept
+/// for the process. Vanilla checks its name-to-id cache before every other
+/// branch of `convertMobOwnerIfNecessary`, single player included; this is
+/// that cache where no usercache.json is loaded (single player loads none
+/// here, so a name known only from an earlier session's file still misses
+/// and converts offline). A dedicated server answers from its own cache
+/// instead (see `LEGACY_OWNER_RESOLVER`).
+static KNOWN_PLAYERS: Mutex<Vec<(String, u128)>> = Mutex::new(Vec::new());
+
+/// `PlayerList.placeNewPlayer`'s cache add for a joined player, remembered
+/// by name: a renamed player keeps their old name's entry too, as vanilla's
+/// cache keeps it, until this process ends.
+pub fn note_known_player(name: &str, uuid: u128) {
+    let key = name.to_lowercase();
+    let mut known = KNOWN_PLAYERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match known.iter_mut().find(|(n, _)| *n == key) {
+        Some(entry) => entry.1 = uuid,
+        None => known.push((key, uuid)),
+    }
+}
+fn known_player_uuid(name: &str) -> Option<u128> {
+    let key = name.to_lowercase();
+    KNOWN_PLAYERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(n, _)| *n == key)
+        .map(|(_, uuid)| *uuid)
+}
 /// How a legacy owner name becomes its player's UUID when nothing installed
-/// knows better: the offline player, vanilla's singleplayer answer. A
-/// dedicated server installs its resolver at startup
+/// knows better: the known player's UUID if one joined under this name,
+/// else the offline player — vanilla's cache-first order, then its
+/// singleplayer branch. A dedicated server installs its resolver at startup
 /// (`OldUsersConverter.convertMobOwnerIfNecessary` over its user cache and
 /// the profile service).
 static LEGACY_OWNER_RESOLVER: Mutex<Option<fn(&str) -> Option<u128>>> = Mutex::new(None);
@@ -4345,7 +4378,9 @@ fn legacy_owner_uuid(name: &str) -> Option<u128> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match *resolver {
         Some(resolve) => resolve(name),
-        None => Some(horizon_protocol::crypto::offline_uuid(name)),
+        None => Some(
+            known_player_uuid(name).unwrap_or_else(|| horizon_protocol::crypto::offline_uuid(name)),
+        ),
     }
 }
 /// `EntityReference.readWithOldOwnerConversion` for a `TamableAnimal` or

@@ -2449,6 +2449,12 @@ impl Game<'_> {
                         host.hub.former_names.insert(uuid, old.name);
                     }
                     self.lan_guest_joined(conn, entities, spawn);
+                    // PlayerList.placeNewPlayer caches the joiner by name, so
+                    // a legacy owner of theirs converts to their UUID before
+                    // the offline fallback (`convertMobOwnerIfNecessary`).
+                    if let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) {
+                        horizon_client::save::note_known_player(&g.name, g.uuid);
+                    }
                     let host = self.lan.as_ref()?;
                     if self.is_dedicated_server()
                         && let Some(g) = host.hub.guest(conn)

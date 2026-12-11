@@ -660,6 +660,46 @@ fn a_legacy_owner_name_converts_to_its_player() {
     }
 }
 
+/// `convertMobOwnerIfNecessary` checks the name-to-id cache before its
+/// singleplayer branch, and `PlayerList.placeNewPlayer` caches every joiner:
+/// a name a player joined under converts to that player's UUID (here a
+/// non-offline one), in any case, while a name nobody joined under takes the
+/// offline player.
+#[test]
+fn a_cached_owner_name_converts_to_the_cached_uuid_before_offline() {
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:wolf".into();
+    ty.species = crate::mobs::Species::Wolf;
+    let types = [("minecraft:wolf".into(), kind)].into();
+    let load = |owner: &str| {
+        let raw = Tag::compound([
+            ("id", string("minecraft:wolf")),
+            ("Pos", doubles(&[4.5, 220.0, 4.5])),
+            ("Owner", string(owner)),
+        ]);
+        mob_from_nbt(&raw, &types, 1, None).unwrap()
+    };
+    let cached = 0x069a79f444e94726a5befca90e38aaf5u128;
+    crate::save::note_known_player("CachedOwnerMike", cached);
+    for owner in ["CachedOwnerMike", "cachedownermike"] {
+        let wolf = load(owner);
+        assert_eq!(
+            wolf.extra.owner,
+            Some(crate::lan::playerdata::uuid_ints(cached)),
+            "{owner}"
+        );
+        assert!(wolf.extra.tame, "{owner}");
+    }
+    let uncached = horizon_protocol::crypto::offline_uuid("UncachedMike");
+    let wolf = load("UncachedMike");
+    assert_eq!(
+        wolf.extra.owner,
+        Some(crate::lan::playerdata::uuid_ints(uncached))
+    );
+    assert!(wolf.extra.tame);
+}
+
 /// `Wolf` and `Cat` read `CollarColor` with `DyeColor.LEGACY_ID_CODEC`: a
 /// byte through `DyeColor.byId`, whose out-of-range answer is the first
 /// colour, white (`OutOfBoundsStrategy.ZERO`). Nothing wraps.
