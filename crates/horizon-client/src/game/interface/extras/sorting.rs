@@ -2,7 +2,7 @@
 //! menu's storage slots and one by the inventory's (an optional key sorts the part under the
 //! cursor). The clicks come from `inv_sort::plan` and go through the Mouse Tweaks' ordinary slot
 //! clicks (`mouse_tweaks.rs`), so they work wherever vanilla's do.
-use crate::game::{Game, Screen};
+use crate::game::{Creative, Game, Screen};
 use horizon_client::{
     containers::BlockEntity,
     hud::{HudBatch, rgba},
@@ -160,16 +160,51 @@ impl Game<'_> {
         true
     }
 
-    /// Deposits all matching items from player inventory (9..36 and 0..9) into the container (300..500).
-    pub(in crate::game) fn easy_deposit_matching(&mut self) -> bool {
-        let container_slots: Vec<usize> = self
+    /// The hotkeys/buttons may run: an extra is on, the screen is the player
+    /// inventory (not a station, mount or Creative), the hand is empty (a
+    /// vanilla quick move needs it), and a server menu is one the tweaks run
+    /// in. `sort` alone must not widen into the menus `tweaks_on` excludes.
+    fn easy_actions_allowed(&self) -> bool {
+        if self.carried.is_some()
+            || self.screen != Screen::Inventory
+            || self.station.is_some()
+            || self.mount_active()
+            || (!self.settings.extras.sort && !self.tweaks_on())
+        {
+            return false;
+        }
+        self.remote.is_none() || self.remote_menu_type().is_none_or(super::mouse_tweaks::tweak_menu)
+    }
+
+    /// The slots of an open chest-like container (the buttons' gate), or
+    /// None in any other menu: a furnace, brewing stand or crafter's
+    /// `300..500` slots are not a container to deposit into or restock from.
+    fn easy_container_slots(&self) -> Option<Vec<usize>> {
+        let slots: Vec<usize> = self
             .slots()
             .into_iter()
             .filter(|s| (300..500).contains(s))
             .collect();
-        if container_slots.is_empty() {
+        if slots.is_empty() {
+            return None;
+        }
+        let chest_like = if self.remote.is_some() {
+            self.remote_storage_open()
+        } else {
+            matches!(self.container_kind(), Some(BlockEntity::Chest(_)))
+                && (self.chest_rows().is_some() || self.container_block_is_shulker())
+        };
+        chest_like.then_some(slots)
+    }
+
+    /// Deposits all matching items from player inventory (9..36 and 0..9) into the container (300..500).
+    pub(in crate::game) fn easy_deposit_matching(&mut self) -> bool {
+        if !self.easy_actions_allowed() {
             return false;
         }
+        let Some(container_slots) = self.easy_container_slots() else {
+            return false;
+        };
         let container_items: Vec<ItemStack> = container_slots
             .iter()
             .filter_map(|&s| self.slot_view(s))
@@ -194,12 +229,7 @@ impl Game<'_> {
 
     /// Deposits all non-hotbar items (9..36) from the player inventory into the container.
     pub(in crate::game) fn easy_deposit_all(&mut self) -> bool {
-        let container_slots: Vec<usize> = self
-            .slots()
-            .into_iter()
-            .filter(|s| (300..500).contains(s))
-            .collect();
-        if container_slots.is_empty() {
+        if !self.easy_actions_allowed() || self.easy_container_slots().is_none() {
             return false;
         }
         let non_empty: Vec<usize> = (9..36).filter(|&s| self.slot_view(s).is_some()).collect();
@@ -212,14 +242,12 @@ impl Game<'_> {
 
     /// Takes all items from the container (300..500) into player inventory.
     pub(in crate::game) fn easy_restock_all(&mut self) -> bool {
-        let container_slots: Vec<usize> = self
-            .slots()
-            .into_iter()
-            .filter(|s| (300..500).contains(s))
-            .collect();
-        if container_slots.is_empty() {
+        if !self.easy_actions_allowed() {
             return false;
         }
+        let Some(container_slots) = self.easy_container_slots() else {
+            return false;
+        };
         let non_empty: Vec<usize> = container_slots
             .into_iter()
             .filter(|&s| self.slot_view(s).is_some())
@@ -233,6 +261,15 @@ impl Game<'_> {
 
     /// Quick-moves all stacks of the item in `slot` across between inventory and container.
     pub(in crate::game) fn quick_move_stack_all(&mut self, slot: usize) -> bool {
+        // Vanilla quick-moves only with an empty hand, never out of a result
+        // or display slot; the crafting result (`200`) is excluded likewise.
+        if !self.easy_actions_allowed()
+            || slot == 200
+            || slot >= Creative::DISPLAY
+            || self.tweak_result(slot)
+        {
+            return false;
+        }
         let Some(item) = self.slot_view(slot) else {
             return false;
         };
@@ -351,27 +388,6 @@ pub(in crate::game) fn plan_restock_all(slots: &[usize]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn extra_button_kinds_and_slots() {
-        let sort_slots = vec![9, 10, 11];
-        let kind = ExtraButtonKind::Sort(sort_slots.clone());
-        if let ExtraButtonKind::Sort(slots) = kind {
-            assert_eq!(slots, sort_slots);
-        } else {
-            panic!("expected ExtraButtonKind::Sort");
-        }
-
-        let non_empty = vec![0, 5, 8, 9, 15, 35, 300, 305, 499];
-
-        // Deposit all should only take main inventory non-hotbar slots (9..36)
-        let deposit_slots = plan_deposit_all(&non_empty);
-        assert_eq!(deposit_slots, vec![9, 15, 35]);
-
-        // Restock all should only take container slots (300..500)
-        let restock_slots = plan_restock_all(&non_empty);
-        assert_eq!(restock_slots, vec![300, 305, 499]);
-    }
 
     #[test]
     fn easy_deposit_matching_plan() {

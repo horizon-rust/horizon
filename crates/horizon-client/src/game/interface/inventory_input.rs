@@ -178,13 +178,19 @@ impl Game<'_> {
             return;
         }
         let space = self.physical_keys.contains(&KeyCode::Space);
+        // Space+click takes the press only when it actually quick-moves:
+        // a carried stack, result or display slot keeps the ordinary press
+        // (and its Mouse Tweaks drag). Shift+Space+click stays vanilla's
+        // Shift+click; Shift+Space the deposit/restock keys are inventory_input's.
         if space
             && !right
+            && !shift
             && (self.settings.extras.sort || self.tweaks_on())
             && let Some(slot) = slot
             && slot != 200
+            && slot < Creative::DISPLAY
+            && self.quick_move_stack_all(slot)
         {
-            self.quick_move_stack_all(slot);
             self.inv_clicks.skip_release();
             self.tweak_release();
             return;

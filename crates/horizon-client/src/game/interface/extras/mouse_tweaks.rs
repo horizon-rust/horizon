@@ -254,7 +254,7 @@ impl Game<'_> {
         true
     }
     /// `slot` is a result slot of the open menu.
-    fn tweak_result(&mut self, slot: usize) -> bool {
+    pub(in crate::game) fn tweak_result(&mut self, slot: usize) -> bool {
         let mut result = false;
         self.menu_session(|menu, _, to_menu| {
             result = to_menu(slot).is_some_and(|i| menu.is_result(i));
