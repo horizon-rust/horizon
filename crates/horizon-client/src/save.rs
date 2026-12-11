@@ -4326,6 +4326,32 @@ pub(crate) fn uuid_from_tag(tag: Option<&Tag>) -> Option<[i32; 4]> {
         _ => None,
     }
 }
+/// `EntityReference.readWithOldOwnerConversion` with
+/// `OldUsersConverter.convertMobOwnerIfNecessary`: a saved `Owner` UUID (int
+/// array or UUID text) as it stands, and a pre-1.7.6 player name (non-empty,
+/// at most 16 characters) as that player's offline UUID — the branch vanilla
+/// takes in singleplayer and offline mode. Mob loading carries no server
+/// services here, so vanilla's name-cache hit and online profile lookup
+/// never apply. Anything else is no owner.
+pub(crate) fn owner_uuid_from_tag(tag: Option<&Tag>) -> Option<[i32; 4]> {
+    if let Some(uuid) = uuid_from_tag(tag) {
+        return Some(uuid);
+    }
+    let Tag::String(s) = tag? else {
+        return None;
+    };
+    let name = s.to_string_lossy();
+    if name.is_empty() || name.encode_utf16().count() > 16 {
+        return None;
+    }
+    let uuid = horizon_protocol::crypto::offline_uuid(&name);
+    Some([
+        (uuid >> 96) as i32,
+        (uuid >> 64) as i32,
+        (uuid >> 32) as i32,
+        uuid as i32,
+    ])
+}
 // `DoubleTag.valueOf` / `FloatTag.valueOf` store -0.0 as the shared +0.0
 // `ZERO`, so a resting entity's `Motion` reads `0.0d`, never `-0.0d`.
 pub(crate) fn doubles(values: &[f64]) -> Tag {

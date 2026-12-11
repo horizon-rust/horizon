@@ -2205,7 +2205,7 @@ fn mob_from_nbt_at(
         m.extra.bred = flag(tag, "Bred");
         // `setEating(getBooleanOr("EatingHaystack", false))`, every equine.
         m.extra.flag = flag(tag, "EatingHaystack");
-        m.extra.owner = crate::save::uuid_from_tag(tag.get("Owner"));
+        m.extra.owner = crate::save::owner_uuid_from_tag(tag.get("Owner"));
         let v = number(tag.get("Variant")).unwrap_or(0) as i32;
         (m.extra.variant, m.extra.variant2) = crate::mobs::equine::horse_look(v);
         if crate::mobs::llama::is_llama(m.species()) {
@@ -2308,7 +2308,7 @@ fn mob_from_nbt_at(
         m.extra.trusting = flag(tag, "Trusting");
     }
     if m.species() == crate::mobs::Species::Cat {
-        m.extra.owner = crate::save::uuid_from_tag(tag.get("Owner"));
+        m.extra.owner = crate::save::owner_uuid_from_tag(tag.get("Owner"));
         m.extra.tame = m.extra.owner.is_some();
         crate::mobs::tame::restore_sitting(&mut m, flag(tag, "Sitting"));
         let legacy = |c: i64| u8::try_from(c as i8).ok().filter(|c| *c < 16).unwrap_or(0);
@@ -2320,12 +2320,12 @@ fn mob_from_nbt_at(
         m.extra.variant2 = gene("HiddenGene");
     }
     if m.species() == crate::mobs::Species::Parrot {
-        m.extra.owner = crate::save::uuid_from_tag(tag.get("Owner"));
+        m.extra.owner = crate::save::owner_uuid_from_tag(tag.get("Owner"));
         m.extra.tame = m.extra.owner.is_some();
         crate::mobs::tame::restore_sitting(&mut m, flag(tag, "Sitting"));
     }
     if m.species() == crate::mobs::Species::Wolf {
-        m.extra.owner = crate::save::uuid_from_tag(tag.get("Owner"));
+        m.extra.owner = crate::save::owner_uuid_from_tag(tag.get("Owner"));
         // TamableAnimal.readAdditionalSaveData: with an owner `setTame(true,
         // false)`, the flag alone, so the max health stays as saved; without
         // one `setTame(false, true)`, whose side effect sets its base to 8.
