@@ -1655,6 +1655,16 @@ mod tests {
     /// included.
     #[test]
     fn item_crash_guard_names_the_item_while_it_draws_and_restores_after() {
+        // `mod_api` here is the vocab alias: its crash writes go nowhere
+        // until the platform backend is installed, which entering a mod
+        // call through the platform does (once, process-wide).
+        let _call = mod_platform::content::crash::enter_native_mod(
+            mod_platform::content::crash::ModCall {
+                id: "example:item-draw",
+                hook: "test",
+                part: None,
+            },
+        );
         let stack = ItemStack::new("minecraft:diamond", 5);
         assert_eq!(
             item_crash_details(&stack, true),
@@ -1676,7 +1686,16 @@ mod tests {
             assert_eq!(present, expected);
             panic!("item draw panic");
         }));
-        assert!(panicked.is_err());
+        // The presence assertion above must not be what panicked: only the
+        // deliberate panic counts (without a crash backend the details are
+        // empty and the assertion is the one that would fire).
+        let payload = panicked.expect_err("the draw panicked");
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("");
+        assert_eq!(message, "item draw panic");
         let left: Vec<_> = mod_api::content::crash::details()
             .into_iter()
             .filter(|(key, _)| ITEM_CRASH_KEYS.contains(key))

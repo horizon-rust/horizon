@@ -461,6 +461,22 @@ mod resume_tests {
             );
             game.set_screen(super::super::Screen::Playing);
             assert!(!game.audio.engine.game_paused(), "setScreen(null) resumes");
+            // Closing the pause screen before its first paused sound tick:
+            // the pending rising edge must not pause again afterwards.
+            game.set_screen(super::super::Screen::Paused);
+            game.pause = true;
+            game.set_screen(super::super::Screen::Playing);
+            game.tick_sound_engine();
+            assert!(
+                !game.audio.engine.game_paused(),
+                "no pending pause after returning to play"
+            );
+            game.pause = false;
+            game.tick_sound_engine();
+            assert!(
+                !game.audio.engine.game_paused(),
+                "still resumed once the pause flag falls"
+            );
         });
     }
 }
