@@ -258,24 +258,32 @@ when named and in the nightly audit (`--all`). LAN writes `results.json`
 with the host mode and each result beside its screenshots and logs. A skipped
 case is recorded explicitly and does not count as passing coverage.
 
-`known_flaky` in `tools/parity_hosts.json` lists harnesses that fail now and then for a
+The differences registry (`tools/differences/`, scored by
+`tools/parity_differences.py`) holds one file per excused case: its harness or
+field pattern, its kind, the reason it is excused, and the CONTRIBUTING clause
+that settles it (or none, for the temporary excuses below). An entry whose
+matched cases all pass in a run is reported stale (`python3
+tools/parity_differences.py --results FILE` lists every entry, its matches and
+the stale ones), so it comes off with the fix instead of excusing silently.
+
+A `known-flaky` registry entry lists a harness that fails now and then for a
 cause not fixed yet, each with its reason. One that fails runs once more from
 scratch, and a pass then counts. `parity.py` prints a `RETRIED` line for it
 in its summary and in the CI job's summary (PR parity and parity-main), so the
 flake stays visible. No other harness gets this retry. Fix the cause, then take
-the harness off the list.
+the entry off. One that passes without its retry gets a stale line saying so.
 
-`known_failing` in `tools/parity_hosts.json` lists harnesses, or single shards
-(`datafix#2`), that fail on main until an open issue is fixed, each as `"#issue:
+A `known-failing` registry entry lists a harness, or a single shard
+(`datafix#2`), that fails on main until an open issue is fixed, each as `"#issue:
 what differs"`. They still run and report (a `KNOWN FAILING` line in the summary
 and the CI job's summary), but their failure doesn't fail the run, so
 parity-main, and the Nightly it gates, stop only for new failures, and
-parity-main's bisect leaves them out. Without the list, one regression kept
+parity-main's bisect leaves them out. Without the entries, one regression kept
 every later parity-main red: each run rechecked every merge since the last green
 one, and no Nightly could ship (2026-11-15 to 11-17). An entry covers any
-failure of what it names, in pull requests' parity too, a new one included: list
+failure of what it names, in pull requests' parity too, a new one included: name
 the failing shard rather than the whole harness, and take the entry off with the
-fix. A listed harness that passes gets a line saying so. Add a harness only with
+fix. A listed harness that passes gets a line saying so. Add an entry only with
 its issue and only when the difference doesn't harm players (crashes, saves,
 multiplayer): those block.
 
