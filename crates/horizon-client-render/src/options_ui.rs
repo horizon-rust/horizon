@@ -5,6 +5,7 @@
 mod draw;
 mod pack_drop;
 
+use horizon_optifine::better_grass::Mode as BetterGrassMode;
 use std::time::Instant;
 
 pub use crate::settings::Opt;
@@ -182,9 +183,8 @@ impl Opt {
     pub(crate) fn available(self) -> bool {
         !matches!(
             self,
-            // Stored, but there are no blocked players or signed chat yet.
-            Opt::HideMatchedNames
-                | Opt::OnlySecureChat
+            // Stored, but signed chat is not enforced yet.
+            Opt::OnlySecureChat
                 // Saved, but no Horizon system reads them yet: no Realms, no
                 // friends list, no directional audio.
                 | Opt::RealmsNotifications
@@ -272,6 +272,7 @@ impl Opt {
             Opt::Particles => "options.particles",
             Opt::EntityDistance => "options.entityDistanceScaling",
             Opt::EntityShadows => "options.entityShadows",
+            Opt::BetterGrass => "horizon.options.better_grass",
             Opt::BiomeBlend => "options.biomeBlendRadius",
             Opt::Preset => "options.graphics.preset",
             Opt::Mipmaps => "options.mipmapLevels",
@@ -336,6 +337,8 @@ impl Opt {
             // the namespace the client bundles (assets/horizon/lang).
             Opt::PadEnabled => "horizon.options.controller",
             Opt::PadVibration => "horizon.options.vibration",
+            Opt::PadVibrationStrength => "horizon.options.vibration_strength",
+            Opt::PadImpulseStrength => "horizon.options.impulse_strength",
             Opt::PadPlayInBackground => "horizon.options.play_in_background",
             Opt::PadAdaptiveTriggers => "horizon.options.adaptive_triggers",
             Opt::PadLightbar => "horizon.options.lightbar",
@@ -434,12 +437,15 @@ impl Opt {
             Opt::ChatHeightUnfocused => Kind::Slider(s.chat_height_unfocused),
             Opt::ChatLineSpacing => Kind::Slider(s.chat_line_spacing),
             Opt::PadLookSensitivity => Kind::Slider(s.controller.look_sensitivity),
+            // A strength is already 0..1: the slider's position is the value.
+            Opt::PadVibrationStrength => Kind::Slider(s.controller.vibration_strength),
+            Opt::PadImpulseStrength => Kind::Slider(s.controller.impulse_strength),
             Opt::PadPointerSpeed => unit(s.controller.pointer_speed, 0.25, 3.0),
             Opt::PadScrollSpeed => unit(s.controller.scroll_speed, 1.0, 36.0),
             Opt::PadRepeatDelay => unit(s.controller.repeat_delay, 0.1, 1.0),
             Opt::PadRepeatInterval => unit(s.controller.repeat_interval, 0.03, 0.3),
-            Opt::PadMoveDeadzone => unit(s.controller.move_deadzone, 0.0, 0.5),
-            Opt::PadLookDeadzone => unit(s.controller.look_deadzone, 0.0, 0.5),
+            Opt::PadMoveDeadzone => unit(s.controller.move_deadzone, 0.0, gamepad::DEADZONE_MAX),
+            Opt::PadLookDeadzone => unit(s.controller.look_deadzone, 0.0, gamepad::DEADZONE_MAX),
             Opt::PadTriggerThreshold => unit(s.controller.trigger_threshold, 0.1, 0.9),
             Opt::SprintWindow => unit(s.sprint_window as f32, 0.0, 10.0),
             Opt::Page(page, row) => pages::slider_kind(page, row),
@@ -511,8 +517,10 @@ impl Opt {
             Opt::ChunkFade => Some(40),
             Opt::MenuBlur => Some(10),
             Opt::NotificationDisplayTime => Some(95),
-            Opt::PadMoveDeadzone | Opt::PadLookDeadzone => Some(50),
+            Opt::PadMoveDeadzone | Opt::PadLookDeadzone => Some(90),
             Opt::PadTriggerThreshold => Some(80),
+            // 5% a step, so "100%" is one of them.
+            Opt::PadVibrationStrength | Opt::PadImpulseStrength => Some(20),
             Opt::SprintWindow => Some(10),
             _ => None,
         }
@@ -735,10 +743,16 @@ impl Opt {
                     )],
                 ),
             ),
-            Opt::PadMoveDeadzone | Opt::PadLookDeadzone | Opt::PadTriggerThreshold => {
+            Opt::PadMoveDeadzone
+            | Opt::PadLookDeadzone
+            | Opt::PadTriggerThreshold
+            | Opt::PadVibrationStrength
+            | Opt::PadImpulseStrength => {
                 let v = match self {
                     Opt::PadMoveDeadzone => s.controller.move_deadzone,
                     Opt::PadLookDeadzone => s.controller.look_deadzone,
+                    Opt::PadVibrationStrength => s.controller.vibration_strength,
+                    Opt::PadImpulseStrength => s.controller.impulse_strength,
                     _ => s.controller.trigger_threshold,
                 };
                 Text::translate(
@@ -826,6 +840,12 @@ impl Opt {
                 "options.particles.minimal",
             ][usize::from(s.particles.min(2))]),
             Opt::EntityShadows => on_off(s.entity_shadows),
+            Opt::BetterGrass => tr(match s.better_grass_mode() {
+                BetterGrassMode::Auto => "horizon.options.better_grass.auto",
+                BetterGrassMode::Off => "options.off",
+                BetterGrassMode::Fast => "options.clouds.fast",
+                BetterGrassMode::Fancy => "options.clouds.fancy",
+            }),
             Opt::Vignette => on_off(s.vignette),
             Opt::Autosave => on_off(s.autosave_indicator),
             Opt::CutoutLeaves => on_off(s.cutout_leaves),
@@ -1023,9 +1043,11 @@ impl Opt {
             Opt::PadScrollSpeed => s.controller.scroll_speed = step(1.0, 36.0),
             Opt::PadRepeatDelay => s.controller.repeat_delay = step(100.0, 1000.0) / 1000.0,
             Opt::PadRepeatInterval => s.controller.repeat_interval = step(30.0, 300.0) / 1000.0,
-            Opt::PadMoveDeadzone => s.controller.move_deadzone = step(0.0, 50.0) / 100.0,
-            Opt::PadLookDeadzone => s.controller.look_deadzone = step(0.0, 50.0) / 100.0,
+            Opt::PadMoveDeadzone => s.controller.move_deadzone = step(0.0, 90.0) / 100.0,
+            Opt::PadLookDeadzone => s.controller.look_deadzone = step(0.0, 90.0) / 100.0,
             Opt::PadTriggerThreshold => s.controller.trigger_threshold = step(10.0, 90.0) / 100.0,
+            Opt::PadVibrationStrength => s.controller.vibration_strength = step(0.0, 20.0) / 20.0,
+            Opt::PadImpulseStrength => s.controller.impulse_strength = step(0.0, 20.0) / 20.0,
             Opt::SprintWindow => s.sprint_window = step(0.0, 10.0) as i32,
             Opt::Page(page, row) => pages::slide(page, row, v),
             _ => {}
@@ -1160,6 +1182,19 @@ impl Opt {
             }
             Opt::Particles => s.particles = next(s.particles, 3),
             Opt::EntityShadows => s.entity_shadows = !s.entity_shadows,
+            Opt::BetterGrass => {
+                let order = [
+                    BetterGrassMode::Auto,
+                    BetterGrassMode::Off,
+                    BetterGrassMode::Fast,
+                    BetterGrassMode::Fancy,
+                ];
+                let i = order
+                    .iter()
+                    .position(|&mode| mode == s.better_grass_mode())
+                    .unwrap();
+                s.better_grass = order[usize::from(next(i as u8, order.len() as u8))];
+            }
             Opt::Vignette => s.vignette = !s.vignette,
             Opt::Autosave => s.autosave_indicator = !s.autosave_indicator,
             Opt::CutoutLeaves => s.cutout_leaves = !s.cutout_leaves,
@@ -1475,7 +1510,7 @@ fn section_title(text: Text, y: f32, w: f32) -> Widget {
 }
 
 /// A registered key's binding as Controls shows it: its modifiers' key names, then its key's.
-fn binding_text(key: &str, modifiers: u32) -> Text {
+pub fn binding_text(key: &str, modifiers: u32) -> Text {
     let mut text = Text::empty();
     for (bit, name) in [
         (crate::mod_list::SHIFT, "key.keyboard.left.shift"),
@@ -1693,6 +1728,8 @@ pub enum Event {
     Close,
     /// Settings changed: apply and save them.
     Changed,
+    /// A player explicitly requested a local graphics benchmark action.
+    GraphicsBenchmark(crate::graphics_ui::BenchmarkAction),
     /// The reduced-debug-info option rebuilt the debug entry list.
     DebugEntriesChanged,
     /// A slider is being dragged: apply settings live but defer saving.
@@ -1838,6 +1875,9 @@ pub struct OptionsUi {
     data_pack_stamp: (Vec<(String, Option<std::time::SystemTime>)>, Instant),
     /// A reload failure, dismissed before returning to the current page.
     pub resource_error: Option<String>,
+    /// The title over `resource_error`, when it is not `resourcePack.load_fail`
+    /// (a pack drop's alert, `pack_drop::show_drop_outcome`).
+    resource_error_title: Option<Text>,
     /// When the pack screen's search box took the focus (its cursor blink).
     pack_focus: Instant,
     /// The selection carried over from a pack screen made again over a changed pack list
@@ -1951,6 +1991,7 @@ impl Default for OptionsUi {
             additional_data_pack_infos: Vec::new(),
             data_pack_stamp: (Vec::new(), Instant::now()),
             resource_error: None,
+            resource_error_title: None,
             pack_focus: Instant::now(),
             pack_reselected: false,
             in_world: false,
@@ -2468,6 +2509,14 @@ impl OptionsUi {
     pub fn reveal(&mut self, s: &Settings, size: (f32, f32), rect: [f32; 4]) -> Option<f32> {
         self.shell_mut()?.reveal(s, size, rect)
     }
+    pub fn set_graphics_benchmark(
+        &mut self,
+        view: Option<std::sync::Arc<crate::graphics_ui::BenchmarkView>>,
+    ) {
+        if horizon_extras() {
+            self.graphics.screen.benchmark = view;
+        }
+    }
     /// Whether a video settings screen is open, Horizon's or vanilla's: the fullscreen mode
     /// waits for it to close, and Ctrl with the wheel steps the GUI scale.
     pub fn video_open(&self) -> bool {
@@ -2708,30 +2757,49 @@ impl OptionsUi {
         let Some(page) = &m.native else {
             return rows;
         };
-        for (j, setting) in page.settings.iter().enumerate() {
-            let widget = match (&setting.value, u16::try_from(i), u16::try_from(j)) {
-                (crate::mod_list::NativeSettingValue::Range { .. }, Ok(i), Ok(j)) => Widget {
-                    x: 0.0,
-                    y: 0.0,
-                    w: 310.0,
-                    h: 20.0,
-                    kind: WKind::Slider {
-                        label: mod_setting_label(setting),
-                        value: setting.value.fraction(),
-                        opt: Opt::ModSetting(i, j),
+        // Settings sharing a category draw under one heading, even when registrations
+        // interleave categories: groups in first-appearance order, registration order
+        // within each, uncategorized settings headingless where they first appear. `j`
+        // stays the setting's index in the page, whatever order its row draws in.
+        let mut categories: Vec<Option<&str>> = Vec::new();
+        for setting in &page.settings {
+            let category = setting.category.as_deref();
+            if !categories.contains(&category) {
+                categories.push(category);
+            }
+        }
+        for group in categories {
+            if let Some(category) = group {
+                rows.push(Row::Heading(category.to_owned()));
+            }
+            for (j, setting) in page.settings.iter().enumerate() {
+                if setting.category.as_deref() != group {
+                    continue;
+                }
+                let widget = match (&setting.value, u16::try_from(i), u16::try_from(j)) {
+                    (crate::mod_list::NativeSettingValue::Range { .. }, Ok(i), Ok(j)) => Widget {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 310.0,
+                        h: 20.0,
+                        kind: WKind::Slider {
+                            label: mod_setting_label(setting),
+                            value: setting.value.fraction(),
+                            opt: Opt::ModSetting(i, j),
+                        },
+                        list: false,
+                        row: 0,
                     },
-                    list: false,
-                    row: 0,
-                },
-                _ => button(
-                    0.0,
-                    0.0,
-                    310.0,
-                    mod_setting_label(setting),
-                    Act::NativeSetting(i, j),
-                ),
-            };
-            rows.push(Row::Buttons(widget, None));
+                    _ => button(
+                        0.0,
+                        0.0,
+                        310.0,
+                        mod_setting_label(setting),
+                        Act::NativeSetting(i, j),
+                    ),
+                };
+                rows.push(Row::Buttons(widget, None));
+            }
         }
         rows
     }
@@ -2882,6 +2950,7 @@ impl OptionsUi {
                     Opt::Vignette,
                     Opt::AttackIndicator,
                     Opt::ChunkFade,
+                    Opt::BetterGrass,
                 ]));
                 self.filter_option_rows(rows)
             }
@@ -3169,6 +3238,7 @@ impl OptionsUi {
                 && ui::hovered((x, y), size.0 / 2.0 - 100.0, size.1 - 28.0, 200.0, 20.0)
             {
                 self.resource_error = None;
+                self.resource_error_title = None;
                 return vec![Event::ButtonClick];
             }
             return Vec::new();
@@ -3314,7 +3384,19 @@ impl OptionsUi {
                 self.pack_focus = Instant::now();
             }
             match action {
-                crate::pack_screen::Action::Import(paths) => events.push(Event::ImportPacks(paths)),
+                crate::pack_screen::Action::Import(paths) => match self.data_pack_dir.clone() {
+                    // The Data Packs screen copies into its own folder; its watcher
+                    // lists what arrived.
+                    Some(dir) => {
+                        let outcome = crate::packs::import_dropped(
+                            &paths,
+                            &dir,
+                            &crate::packs::DirectoryValidator::game(),
+                        );
+                        self.show_drop_outcome(&outcome);
+                    }
+                    None => events.push(Event::ImportPacks(paths)),
+                },
                 crate::pack_screen::Action::OpenFolder => events.push(match &self.data_pack_dir {
                     Some(dir) => Event::OpenDataPackFolder(dir.clone()),
                     None => Event::OpenPackFolder,
@@ -3476,11 +3558,11 @@ impl OptionsUi {
                         }
                         Act::Key(name) => self.selected_key = Some(*name),
                         Act::ResetKey(name) => {
-                            s.keys.set(name, KeyBinds::default_of(name));
+                            s.bind_key(name, KeyBinds::default_of(name));
                             events.push(Event::Changed);
                         }
                         Act::ResetKeys => {
-                            s.keys.reset_all();
+                            s.reset_bindings();
                             s.mods.keys.clear();
                             events.push(Event::Changed);
                         }
@@ -3942,6 +4024,7 @@ impl OptionsUi {
                 } else {
                     s.shader_options = None;
                 }
+                events.extend(self.shader.screen.flush_native(s));
             }
             Page::Language => {
                 if let Some(code) = self.language_choice.take()
@@ -4096,7 +4179,7 @@ impl OptionsUi {
             return vec![Event::Changed];
         }
         if !s.extras.set_key(name, value.clone()) {
-            s.keys.set(name, &value);
+            s.bind_key(name, &value);
         }
         vec![Event::Changed]
     }
@@ -4168,6 +4251,7 @@ impl OptionsUi {
         if self.resource_error.is_some() {
             if matches!(key, K::Escape | K::Enter | K::NumpadEnter) {
                 self.resource_error = None;
+                self.resource_error_title = None;
             }
             return Vec::new();
         }
@@ -4527,11 +4611,11 @@ impl OptionsUi {
                         }
                         Act::Key(name) => self.selected_key = Some(name),
                         Act::ResetKey(name) => {
-                            s.keys.set(name, KeyBinds::default_of(name));
+                            s.bind_key(name, KeyBinds::default_of(name));
                             events.push(Event::Changed);
                         }
                         Act::ResetKeys => {
-                            s.keys.reset_all();
+                            s.reset_bindings();
                             s.mods.keys.clear();
                             events.push(Event::Changed);
                         }
@@ -5118,13 +5202,13 @@ mod tests {
             Opt::ImprovedTransparency,
             Opt::ChatDelay,
             Opt::SaveChatDrafts,
+            Opt::HideMatchedNames,
             Opt::MusicToast,
             Opt::CtrlClickEmulatesRightClick,
         ] {
             assert!(opt.available(), "{opt:?} is read and must be clickable");
         }
         for opt in [
-            Opt::HideMatchedNames,
             Opt::OnlySecureChat,
             Opt::RealmsNotifications,
             Opt::InGameNotification,
@@ -5389,6 +5473,7 @@ mod tests {
                     label: "Trails".into(),
                     tooltip: None,
                     value: crate::mod_list::NativeSettingValue::Toggle(true),
+                    category: None,
                 }],
                 ..Default::default()
             }),
@@ -5424,10 +5509,11 @@ mod tests {
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
         let size = (480.0, 240.0);
-        let setting = |key: &str, value: V| NativeSetting {
+        let setting = |key: &str, category: Option<&str>, value: V| NativeSetting {
             key: key.into(),
             label: key.into(),
             tooltip: None,
+            category: category.map(str::to_owned),
             value,
         };
         s.mods.installed.push(crate::mod_list::Installed {
@@ -5438,9 +5524,10 @@ mod tests {
             dev: false,
             native: Some(crate::mod_list::NativePage {
                 settings: vec![
-                    setting("trails", V::Toggle(true)),
+                    setting("trails", None, V::Toggle(true)),
                     setting(
                         "speed",
+                        Some("test.movement"),
                         V::Range {
                             min: 0.0,
                             max: 4.0,
@@ -5448,11 +5535,51 @@ mod tests {
                             value: 1.0,
                         },
                     ),
+                    setting("jump", Some("test.movement"), V::Toggle(false)),
+                    setting("sneak", Some("test.safety"), V::Toggle(false)),
+                    // Registered after another category began: still draws under the
+                    // movement heading, not a second one.
+                    setting("grip", Some("test.movement"), V::Toggle(false)),
                 ],
                 ..Default::default()
             }),
         });
         ui.show(Page::NativeMod(0));
+        // One heading per category, at its first setting; each setting's (i, j)
+        // is its index in the page, headings never taking one.
+        let rows = ui.native_rows(&s, 0);
+        let summary: Vec<String> = rows
+            .iter()
+            .map(|row| match row {
+                Row::Note(_) => "note".to_string(),
+                Row::Heading(key) => format!("heading:{key}"),
+                Row::Buttons(widget, _) => match &widget.kind {
+                    WKind::Button {
+                        act: Act::NativeSetting(_, j),
+                        ..
+                    } => format!("button:{j}"),
+                    WKind::Slider {
+                        opt: Opt::ModSetting(_, j),
+                        ..
+                    } => format!("slider:{j}"),
+                    _ => "other".to_string(),
+                },
+                _ => "other".to_string(),
+            })
+            .collect();
+        assert_eq!(
+            summary.iter().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "note",
+                "button:0",
+                "heading:test.movement",
+                "slider:1",
+                "button:2",
+                "button:4",
+                "heading:test.safety",
+                "button:3",
+            ]
+        );
         let (widgets, ..) = ui.layout(&s, size.0, size.1);
         let toggle = widgets
             .iter()
@@ -5511,6 +5638,50 @@ mod tests {
                 step: 1.0,
                 value: 4.0
             }
+        );
+    }
+
+    #[test]
+    fn an_uncategorized_mod_page_has_no_headings() {
+        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
+        let mut s = Settings::default();
+        let ui = OptionsUi::default();
+        let setting = |key: &str, value: V| NativeSetting {
+            key: key.into(),
+            label: key.into(),
+            tooltip: None,
+            category: None,
+            value,
+        };
+        s.mods.installed.push(crate::mod_list::Installed {
+            id: "native".into(),
+            title: "Native 1.0".into(),
+            description: String::new(),
+            problem: None,
+            dev: false,
+            native: Some(crate::mod_list::NativePage {
+                settings: vec![
+                    setting("trails", V::Toggle(true)),
+                    setting(
+                        "speed",
+                        V::Range {
+                            min: 0.0,
+                            max: 4.0,
+                            step: 1.0,
+                            value: 1.0,
+                        },
+                    ),
+                ],
+                ..Default::default()
+            }),
+        });
+        let rows = ui.native_rows(&s, 0);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| matches!(row, Row::Heading(_)))
+                .count(),
+            0,
+            "uncategorized settings draw no headings"
         );
     }
 
@@ -6261,6 +6432,7 @@ mod tests {
                     label: "Trails".into(),
                     tooltip: None,
                     value: crate::mod_list::NativeSettingValue::Toggle(true),
+                    category: None,
                 }],
             }),
         });
@@ -6663,10 +6835,10 @@ mod tests {
         );
         assert!(s.extras.sort);
         assert_eq!(
-            press(&mut ui, &mut s, crate::extras::Item::Pregen),
+            press(&mut ui, &mut s, crate::extras::Item::ChatAnimation),
             vec![Event::ButtonClick, Event::Changed]
         );
-        assert!(s.extras.pregen);
+        assert!(s.extras.chat_animation);
         assert_eq!(
             press(&mut ui, &mut s, crate::extras::Item::SortKey),
             vec![Event::ButtonClick]
@@ -7738,6 +7910,8 @@ mod tests {
                     Item::Vanilla(o) => format!("{o:?}"),
                     Item::Horizon(h) => format!("graphics:{h:?}"),
                     Item::Extra(e) => format!("extra:{e:?}"),
+                    // Benchmark actions and measurements are not settings.
+                    Item::Benchmark(_) => continue,
                 };
                 graphics_rows.insert(id.clone());
                 put(id, "Graphics");
@@ -7878,17 +8052,42 @@ mod tests {
                 Page::ModBrowser,
             ]
         );
-        // No AI hides the AI Agent page.
+        // No AI greys AI Agent... out and moves neither it nor the switch (#18635).
+        let agent_and_switch = |ui: &mut OptionsUi, s: &Settings| {
+            let (widgets, _, _, _) = ui.layout(s, 427.0, 240.0);
+            widgets
+                .into_iter()
+                .filter_map(|w| match w.kind {
+                    WKind::Button {
+                        act: act @ (Act::Push(Page::Agent) | Act::Extra(crate::extras::Item::NoAi)),
+                        active,
+                        ..
+                    } => Some((act, active, [w.x, w.y, w.w, w.h])),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         let mut no_ai = Settings::default();
         no_ai.extras.no_ai = true;
-        let (widgets, _, _, _) = ui.layout(&no_ai, 427.0, 240.0);
-        assert!(!widgets.iter().any(|w| matches!(
-            &w.kind,
-            WKind::Button {
-                act: Act::Push(Page::Agent),
-                ..
-            }
-        )));
+        let off = agent_and_switch(&mut ui, &s);
+        let on = agent_and_switch(&mut ui, &no_ai);
+        let states = |buttons: &[(Act, bool, [f32; 4])]| -> Vec<(Act, bool)> {
+            buttons
+                .iter()
+                .map(|(act, active, _)| (act.clone(), *active))
+                .collect()
+        };
+        let agent = Act::Push(Page::Agent);
+        let switch = Act::Extra(crate::extras::Item::NoAi);
+        assert_eq!(
+            states(&off),
+            [(agent.clone(), true), (switch.clone(), true)]
+        );
+        assert_eq!(states(&on), [(agent, false), (switch, true)]);
+        let places = |buttons: &[(Act, bool, [f32; 4])]| -> Vec<[f32; 4]> {
+            buttons.iter().map(|b| b.2).collect()
+        };
+        assert_eq!(places(&on), places(&off));
         // The AI Agent page: the switch, Copy and the status the game sets.
         ui.push(Page::Agent);
         ui.agent_status = vec!["Waiting for an agent.".into()];
@@ -8256,6 +8455,8 @@ mod tests {
             Opt::PadMoveDeadzone,
             Opt::PadLookDeadzone,
             Opt::PadTriggerThreshold,
+            Opt::PadVibrationStrength,
+            Opt::PadImpulseStrength,
             Opt::SprintWindow,
         ];
         for opt in stepped_opts {

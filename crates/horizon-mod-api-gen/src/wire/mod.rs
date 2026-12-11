@@ -67,6 +67,7 @@ pub(super) const IMPORTS: &[&str] = &[
     "CauldronInteractions",
     "SectionGeometryRenderers",
     "SectionGeometryContext",
+    "SkinProcessors",
     "ParticleProviders",
     "EnchantmentDamageEffects",
     "PoiTypeExtensions",
@@ -80,6 +81,10 @@ pub(super) const IMPORTS: &[&str] = &[
     "CriterionContext",
     "UnspawnedMobEdits",
 ];
+
+/// Imported traits some calls hand over (a loot event lends its tags) and every other call
+/// reaches through another's method: the lent one first, else `(accessor, expression on h)`.
+pub(super) const LENT_OR_REACHED: &[(&str, &str, &str)] = &[("Tags", "host", "h.tags()")];
 
 /// Imported traits a call never hands over, each reached through another's method instead.
 pub(super) const REACHED: &[(&str, &str, &str)] = &[
@@ -154,6 +159,7 @@ const EXPORTS: &[&str] = &[
     "BlockTintSource",
     "Interaction",
     "SectionGeometry",
+    "SkinProcessor",
     "ParticleProvider",
     "EnchantmentDamageEffect",
     "CommandArgumentType",
@@ -195,7 +201,8 @@ const LOAD_CONTEXTS: &[&str] = &[
 
 /// The traits the game calls on its worker threads: a mod's structure types and their pieces on
 /// the worldgen workers, its block tint sources, colour resolvers and section geometry on the
-/// meshing workers. They keep no mutable state and get no `Host`.
+/// meshing workers, its skin processors on the skin download workers. They keep no mutable state and get
+/// no `Host`.
 const WORKERS: &[&str] = &[
     "BlockEntityTransform",
     "StructureType",
@@ -203,6 +210,7 @@ const WORKERS: &[&str] = &[
     "BlockTintSource",
     "BiomeColorResolver",
     "SectionGeometry",
+    "SkinProcessor",
 ];
 
 /// What a call of `method` is to the runtime, for its limits and its wait. A method given the
@@ -316,6 +324,15 @@ pub(super) struct Surface<'a> {
     pub(super) parts: Vec<(&'static str, String)>,
 }
 
+/// The calls a wasm mod is denied, with the reply the host gives a binary that still imports
+/// one. Their trait methods are `#[cfg(not(target_arch = "wasm32"))]`, so the wasm guest has no
+/// impl of them, and a mod that calls one fails to compile for wasm; the import names stay in the
+/// table so the runtime can refuse a binary built before (#20072).
+pub(super) const WASM_DENIED: &[(&str, &str, &str)] = &[
+    ("ClientHost", "clipboard_text", "None::<String>"),
+    ("ClientHost", "set_clipboard_text", "false"),
+];
+
 /// The line on a method's doc that keeps it off wasm, and says why.
 const NOT_ON_WASM: &str = "Not on wasm: ";
 
@@ -346,13 +363,25 @@ pub(super) fn surface<'a>(
     surface_reading(root, included, None)
 }
 
+/// Half-open private record ranges first allocated while resolving native-only hooks.
+pub(super) type NativeHookRecords = std::collections::BTreeMap<String, Vec<(usize, usize)>>;
+
 /// [`surface`]; with `missing`, a listed boundary trait the tree does not have is pushed there
 /// instead of refusing the tree (the surface export reads older trees whose API predates a
 /// listed trait; the build never does).
 pub(super) fn surface_reading<'a>(
     root: &'a Path,
     included: &'a [(&'a str, &'a str)],
+    missing: Option<&mut Vec<String>>,
+) -> Result<Surface<'a>, String> {
+    surface_with_records(root, included, missing, None)
+}
+
+fn surface_with_records<'a>(
+    root: &'a Path,
+    included: &'a [(&'a str, &'a str)],
     mut missing: Option<&mut Vec<String>>,
+    mut native_records: Option<&mut NativeHookRecords>,
 ) -> Result<Surface<'a>, String> {
     let mut types = Types::new(Index::new(root, included))?;
     let api = types.index.module("mod_api", &[])?;
@@ -432,15 +461,29 @@ pub(super) fn surface_reading<'a>(
             if hidden(&function.attrs) && !subscription {
                 continue;
             }
-            if not_on_wasm(&function.attrs) {
+            let native_only = not_on_wasm(&function.attrs);
+            if native_only {
                 excused.push((*owner, name.clone()));
             }
+            let record_hook = native_only
+                && native_records.is_some()
+                && exports().contains(owner)
+                && hooks.iter().any(|(_, hook_name)| hook_name == &name);
+            let first_record = types.defs.len();
             match method(&mut types, *module, owner, function, &subst) {
                 Ok(mut method) => {
                     method.via = via.clone();
                     methods.push(method);
                 }
                 Err(why) => unbound.push(Unbound { owner, name, why }),
+            }
+            if let Some(records) = native_records.as_deref_mut()
+                && record_hook
+            {
+                records
+                    .entry(function.sig.ident.to_string())
+                    .or_default()
+                    .push((first_record, types.defs.len()));
             }
         }
     }
@@ -638,10 +681,18 @@ pub struct Generated {
 }
 
 pub fn generate(root: &Path, included: &[(&str, &str)]) -> Result<Generated, String> {
+    generate_with_records(root, included, None)
+}
+
+pub(super) fn generate_with_records(
+    root: &Path,
+    included: &[(&str, &str)],
+    native_records: Option<&mut NativeHookRecords>,
+) -> Result<Generated, String> {
     let providers = crate::capability_providers::generate(root, included)?.0;
     let mut with_providers = included.to_vec();
     with_providers.push(("capability_providers_generated.rs", providers.as_str()));
-    let surface = surface(root, &with_providers)?;
+    let surface = surface_with_records(root, &with_providers, None, native_records)?;
     coverage(&surface)?;
     names::check_names(&surface.methods)?;
     let mut wire = borrowed::calls(&surface.types);
