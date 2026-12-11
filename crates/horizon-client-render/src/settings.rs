@@ -458,6 +458,7 @@ impl Settings {
                 ..Self::default()
             },
         };
+        settings.better_grass = settings.extras.better_grass;
         // Horizon's own key bindings live in horizon-extras.txt, not in options.txt.
         let emote = settings.extras.emote_key.clone();
         settings.keys.set("key.emote", &emote);
@@ -546,12 +547,7 @@ impl Settings {
             particles: f.int("particles") as u8,
             entity_distance: f.double("entityDistanceScaling") as f32,
             entity_shadows: f.bool("entityShadows"),
-            better_grass: match f.name("horizonBetterGrass").as_str() {
-                "off" => BetterGrassMode::Off,
-                "fast" => BetterGrassMode::Fast,
-                "fancy" => BetterGrassMode::Fancy,
-                _ => BetterGrassMode::Auto,
-            },
+            better_grass: BetterGrassMode::Auto,
             biome_blend: f.int("biomeBlendRadius"),
             graphics_preset: f.name("graphicsPreset"),
             mipmap_levels: f.int("mipmapLevels"),
@@ -668,16 +664,6 @@ impl Settings {
         put_i(&mut f, "particles", i32::from(self.particles));
         put_f(&mut f, "entityDistanceScaling", self.entity_distance);
         put_b(&mut f, "entityShadows", self.entity_shadows);
-        put_name(
-            &mut f,
-            "horizonBetterGrass",
-            match self.better_grass {
-                BetterGrassMode::Auto => "auto",
-                BetterGrassMode::Off => "off",
-                BetterGrassMode::Fast => "fast",
-                BetterGrassMode::Fancy => "fancy",
-            },
-        );
         put_i(&mut f, "biomeBlendRadius", self.biome_blend);
         put_name(&mut f, "graphicsPreset", &self.graphics_preset);
         put_name(
@@ -785,6 +771,7 @@ impl Settings {
             horizon,
             controller: self.controller.clone(),
             extras: self.extras.clone(),
+            better_grass: self.better_grass,
             mods: self.mods.clone(),
             video_modes: self.video_modes.clone(),
             ..parsed
@@ -821,6 +808,7 @@ impl Settings {
             // Written by its store below, with the other stores' own files.
             crate::gamepad::store::keep(&self.controller);
             let mut extras = self.extras.clone();
+            extras.better_grass = self.better_grass;
             extras.emote_key = self.keys.get("key.emote").to_owned();
             extras.fullbright_key = self.keys.get("key.fullbright").to_owned();
             extras.save(dir);
@@ -1042,7 +1030,7 @@ mod tests {
 
     #[test]
     fn better_grass_keeps_explicit_off_distinct_from_pack_default() {
-        let mut s = Settings::parse("");
+        let mut s = Settings::default();
         assert_eq!(s.better_grass_mode(), BetterGrassMode::Auto);
         for mode in [
             BetterGrassMode::Off,
@@ -1051,8 +1039,8 @@ mod tests {
             BetterGrassMode::Auto,
         ] {
             s.better_grass = mode;
-            s = Settings::parse(&s.serialize());
-            assert_eq!(s.better_grass_mode(), mode);
+            let extras = crate::extras::Extras::parse(&s.extras.serialize());
+            assert_eq!(extras.better_grass, mode);
         }
     }
 
