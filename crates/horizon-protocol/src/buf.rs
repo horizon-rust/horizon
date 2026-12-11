@@ -22,6 +22,67 @@ pub fn check_network_nbt(tag: &Tag) -> Result<()> {
     Reader::new(&bytes).nbt().map(drop)
 }
 
+/// How an NBT read error's text starts ([`Reader::nbt_within`]).
+pub const NBT_ERROR: &str = "NBT: ";
+
+/// Network NBT past this many bytes is reported when written (three quarters of [`NBT_QUOTA`]):
+/// vanilla writes it anyway and its reader, ours too, refuses a value past the quota, which
+/// ends the connection with no word of what was in it.
+pub const NBT_REPORT_BYTES: usize = NBT_QUOTA / 4 * 3;
+
+thread_local! {
+    /// Bytes of the large NBT values [`Writer::nbt`] wrote on this thread since the last
+    /// [`report_large_nbt`], for that report to name its packet.
+    static LARGE_NBT: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// [`Writer::nbt`] wrote `tag` in `bytes` (past [`NBT_REPORT_BYTES`]): log its largest parts now,
+/// and keep its size for the packet's own report.
+#[cold]
+fn note_large_nbt(tag: &Tag, bytes: usize) {
+    let parts = nbt::largest_parts(tag, 5)
+        .into_iter()
+        .map(|(path, size)| format!("{path} {size} B"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let verdict = if bytes > NBT_QUOTA {
+        "past the 2 MiB a client reads"
+    } else {
+        "near the 2 MiB a client reads"
+    };
+    log::warn!("network NBT of {bytes} bytes written, {verdict}; largest parts: {parts}");
+    LARGE_NBT.with_borrow_mut(|sizes| {
+        if sizes.len() >= 16 {
+            sizes.remove(0);
+        }
+        sizes.push(bytes);
+    });
+}
+
+/// A packet body of `len` bytes was encoded: name the packet of any large NBT value
+/// [`Writer::nbt`] reported for it.
+#[cold]
+pub fn report_large_nbt(ids: &str, variant: &str, len: usize) {
+    let sizes = LARGE_NBT.with_borrow_mut(std::mem::take);
+    if sizes.is_empty() {
+        return;
+    }
+    let packet = packet_label(ids, variant);
+    log::warn!(
+        "packet '{packet}' ({len} bytes) carries network NBT of {sizes:?} bytes: a client refuses a value past {NBT_QUOTA}"
+    );
+}
+
+/// `configuration/clientbound/RegistryData` for a packet enum's ids path
+/// (`crate::ids::configuration::clientbound`) and variant.
+pub(crate) fn packet_label(ids: &str, variant: &str) -> String {
+    let path: Vec<&str> = ids.split("::").map(str::trim).collect();
+    let mut label = path[path.len().saturating_sub(2)..].join("/");
+    label.push('/');
+    label.push_str(variant);
+    label
+}
+
 /// A cursor over a received packet body.
 pub struct Reader<'a> {
     data: &'a [u8],
@@ -195,8 +256,11 @@ impl<'a> Reader<'a> {
     }
     /// [`Self::nbt`] within `limits`, for a codec whose writer uses the same ones.
     pub fn nbt_within(&mut self, limits: nbt::Limits) -> Result<Tag> {
-        let (tag, used) = nbt::read_network(&self.data[self.pos..], limits)
-            .map_err(|e| Error::new(format!("NBT: {e}")))?;
+        let bytes = &self.data[self.pos..];
+        let (tag, used) = nbt::read_network(bytes, limits).map_err(|e| {
+            let path = nbt::path_at(bytes, e.offset);
+            Error::new(format!("{NBT_ERROR}{e} (reading {path})"))
+        })?;
         self.pos += used;
         Ok(tag)
     }
@@ -317,8 +381,13 @@ impl Writer {
     }
     pub fn nbt(&mut self, tag: &Tag) {
         // An unencodable tag is rolled back and sent as "no tag".
+        let start = self.data.len();
         if nbt::write_network_into(tag, nbt::Limits::default(), &mut self.data).is_err() {
             self.data.push(0);
+        }
+        let written = self.data.len() - start;
+        if written > NBT_REPORT_BYTES {
+            note_large_nbt(tag, written);
         }
     }
     pub fn long_array(&mut self, v: &[i64]) {
@@ -835,6 +904,32 @@ mod tests {
         );
         let refused = Reader::new(&over).nbt().unwrap_err().to_string();
         assert!(refused.contains("node limit"), "{refused}");
+    }
+
+    #[test]
+    fn nbt_past_the_quota_names_its_packet_and_path() {
+        use crate::packets::play::{Clientbound, SystemChat};
+        // Written as vanilla writes it; the reader refuses it, saying where.
+        let content = Tag::compound([(
+            "extra",
+            Tag::List(vec![Tag::compound([(
+                "big",
+                Tag::ByteArray(vec![0; NBT_QUOTA]),
+            )])]),
+        )]);
+        let packet = Clientbound::SystemChat(SystemChat {
+            content,
+            overlay: false,
+        });
+        let body = packet.encode();
+        let mut r = Reader::new(&body);
+        let id = r.varint().unwrap();
+        let error = Clientbound::decode(id, r.rest()).unwrap_err().to_string();
+        assert!(
+            error.starts_with("Failed to decode packet 'play/clientbound/SystemChat': NBT: "),
+            "{error}"
+        );
+        assert!(error.ends_with("(reading extra[0].big)"), "{error}");
     }
 
     #[test]

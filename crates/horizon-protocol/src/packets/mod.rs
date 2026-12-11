@@ -59,7 +59,8 @@ macro_rules! packet_enum {
             fn decode_reader(id: i32, mut r: $crate::buf::Reader<'_>) -> $crate::Result<Self> {
                 use $ids as ids;
                 let packet = match id {
-                    $(ids::$id => Self::$variant(<$crate::packet_codec!($ty $(, $codec)?) as $crate::buf::Codec<$ty>>::read(&mut r)?),)*
+                    $(ids::$id => Self::$variant(<$crate::packet_codec!($ty $(, $codec)?) as $crate::buf::Codec<$ty>>::read(&mut r)
+                        .map_err(|e| e.in_packet(stringify!($ids), stringify!($variant)))?),)*
                     _ => return Ok(Self::Unknown(id, r.rest().to_vec())),
                 };
                 if r.remaining() != 0 {
@@ -96,6 +97,9 @@ macro_rules! packet_enum {
                 match self {
                     $(Self::$variant(p) => <$crate::packet_codec!($ty $(, $codec)?) as $crate::buf::Codec<$ty>>::write(p, &mut w),)*
                     Self::Unknown(_, payload) => w.bytes(payload),
+                }
+                if w.data.len() > $crate::buf::NBT_REPORT_BYTES {
+                    $crate::buf::report_large_nbt(stringify!($ids), self.name(), w.data.len());
                 }
                 w.data
             }
