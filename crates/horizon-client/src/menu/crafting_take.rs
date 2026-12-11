@@ -41,11 +41,15 @@ impl Menu {
             // StonecutterMenu's result onTake: onCraftedBy, awardUsedRecipes,
             // one input used up, the result again for the selected recipe.
             self.crafted_by(taken, taken.count as i32);
-            if let Some(r) = self.state.stone.used {
-                self.state.crafted.push((
-                    env.station_recipes.stonecutting[r].id.clone(),
-                    vec![self.state.containers[MAIN][0].clone()],
-                ));
+            if let Some(r) = self
+                .state
+                .stone
+                .used
+                .and_then(|i| self.state.stone.recipes.get(i))
+            {
+                self.state
+                    .crafted
+                    .push((r.id.clone(), vec![self.state.containers[MAIN][0].clone()]));
             }
             if self.remove(env, 0, 1).is_some() {
                 self.stone_setup_result(env, self.state.data[0]);
@@ -156,6 +160,7 @@ impl Menu {
         }
         let n = self.state.grid_size;
         let grid = self.state.containers[GRID].clone();
+        let crafter = crate::crafting::Crafter::player(env.player);
         let map_scale = |id| {
             env.maps
                 .and_then(|maps| maps.state(id))
@@ -172,7 +177,7 @@ impl Menu {
         // ResultSlot.getRemainingItems asks again with no hint: the first match.
         let remaining = match env
             .recipes
-            .find_with(env.loop_context, &grid, n, &map_scale)
+            .find_for(env.loop_context, crafter, &grid, n, &map_scale)
         {
             Some((id, _))
                 if env.loop_context.side()

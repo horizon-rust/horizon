@@ -11,7 +11,8 @@ use horizon_protocol::packets::recipes::PlaceRecipe;
 #[ignore = "daily"]
 fn a_guest_takes_the_placed_recipe_where_another_matches_too() {
     crate::game::native_entity_refs::tests::with_game(|game| {
-        let dir = std::env::temp_dir().join(format!("horizon-recipe-hint-{}", std::process::id()));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let pack = dir.join("datapacks/hint");
         std::fs::create_dir_all(pack.join("data/hint_fixture/recipe")).unwrap();
         std::fs::write(
@@ -113,6 +114,5 @@ fn a_guest_takes_the_placed_recipe_where_another_matches_too() {
             "the click takes what the slot showed"
         );
         assert!(guest.craft_grid.iter().all(Option::is_none));
-        std::fs::remove_dir_all(dir).unwrap();
     });
 }
