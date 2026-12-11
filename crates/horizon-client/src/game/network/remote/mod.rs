@@ -368,20 +368,15 @@ impl CartLerp {
         )
     }
 
-    /// `NewMinecartBehavior.lerpClientPositionAndRotation`: once the steps
-    /// being played are used up, the queued ones become the current ones;
-    /// the cart then sits where the steps put it at the end of this tick.
-    /// False when it has no steps to play.
-    fn tick(&mut self, c: &mut super::minecarts::Minecart) -> bool {
+    /// `NewMinecartBehavior.lerpClientPositionAndRotation`'s batch swap:
+    /// once the steps being played are used up, the queued ones become the
+    /// current ones, played from `old` (where the cart was when they began:
+    /// the cart itself on a remote client, the last step played on the
+    /// integrated server, whose cart the server has already moved on).
+    fn advance(&mut self, old: CartStep) {
         self.delay -= 1;
         if self.delay <= 0 {
-            self.old = CartStep {
-                position: c.position,
-                movement: c.velocity,
-                yaw: c.yaw,
-                pitch: c.pitch,
-                weight: 0.0,
-            };
+            self.old = old;
             self.current.clear();
             if !self.pending.is_empty() {
                 self.current.append(&mut self.pending);
@@ -389,6 +384,19 @@ impl CartLerp {
                 self.delay = if self.total_weight == 0.0 { 0 } else { 3 };
             }
         }
+    }
+
+    /// `NewMinecartBehavior.lerpClientPositionAndRotation`: advance the
+    /// batch, then put the cart where the steps put it at the end of this
+    /// tick. False when it has no steps to play.
+    fn tick(&mut self, c: &mut super::minecarts::Minecart) -> bool {
+        self.advance(CartStep {
+            position: c.position,
+            movement: c.velocity,
+            yaw: c.yaw,
+            pitch: c.pitch,
+            weight: 0.0,
+        });
         if self.current.is_empty() {
             return false;
         }
@@ -638,6 +646,11 @@ pub(super) struct Remote {
     /// The minecarts the server moves with `ClientboundMoveMinecartPacket`
     /// (`NewMinecartBehavior`), which have no interpolation handler.
     pub(super) cart_lerps: HashMap<i32, CartLerp>,
+    /// The integrated server's own carts, played for this window's camera
+    /// only: no packet brings their steps to the host client, and the server
+    /// cart itself must not be moved by the playback (see
+    /// `Game::snapshot_integrated_cart`).
+    pub(super) integrated_cart_lerps: HashMap<i32, CartLerp>,
     /// Living entities' `SteppedInterpolationHandler`s.
     pub(super) stepped: HashMap<i32, SteppedInterpolation>,
     /// `LivingEntity.lerpHeadTo`: the head yaw and the ticks left to reach it.

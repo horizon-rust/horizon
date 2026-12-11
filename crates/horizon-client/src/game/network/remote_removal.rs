@@ -72,6 +72,7 @@ impl Game<'_> {
                 r.passenger_vehicles.remove(&(id as u32));
                 r.lerps.remove(&id);
                 r.cart_lerps.remove(&id);
+                r.integrated_cart_lerps.remove(&id);
                 r.stepped.remove(&id);
                 r.head_lerps.remove(&id);
                 r.pending_items.remove(&id);
