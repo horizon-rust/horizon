@@ -837,7 +837,11 @@ fn a_world_whose_folder_cannot_be_checked_is_an_access_failure_not_a_symlink_war
     f.world("Gone", "Gone");
     f.select();
     fs::remove_dir_all(f.title.saves.join("Gone")).unwrap();
-    assert_eq!(f.click("Play Selected World"), Action::None, "the world opened");
+    assert_eq!(
+        f.click("Play Selected World"),
+        Action::None,
+        "the world opened"
+    );
     assert!(
         matches!(&f.title.pending_toast, Some(WorldToast::AccessFailure(folder)) if folder == "Gone"),
         "the access-failure toast was not shown"
