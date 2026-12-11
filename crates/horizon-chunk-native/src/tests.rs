@@ -587,6 +587,21 @@ fn anvil_dimension_with_child_dimension_named_like_native_store_opens() {
 }
 
 #[test]
+fn anvil_dimension_with_empty_child_dimension_named_like_native_store_opens() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    save::Level::default().write(world).unwrap();
+    let parent = save::dimension_dir(world, "test:a");
+    let child = save::dimension_dir(world, "test:a/chunks.horizon");
+    fs::create_dir_all(parent.join("region")).unwrap();
+    fs::create_dir_all(&child).unwrap();
+    let factory = factory();
+    assert!(factory(world, &parent, SHAPE).unwrap().is_none());
+    fs::write(child.join("r.0.0.sr"), b"store").unwrap();
+    assert!(factory(world, &parent, SHAPE).is_err());
+}
+
+#[test]
 fn write_and_sync_faults_latch_and_reopen_on_the_durable_base() {
     for op in [Op::Write, Op::Sync] {
         let vfs = Arc::new(SimVfs::new());

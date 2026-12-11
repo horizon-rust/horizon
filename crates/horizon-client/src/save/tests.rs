@@ -48,6 +48,21 @@ fn dedicated_startup_accepts_anvil_dimension_named_like_a_native_store() {
 }
 
 #[test]
+fn dedicated_startup_and_upload_accept_empty_anvil_dimension_named_like_a_native_store() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    Level::default().write(world.path()).unwrap();
+    fs::create_dir_all(dimension_dir(world.path(), "pack:a").join("region")).unwrap();
+    let empty = dimension_dir(world.path(), "pack:a/chunks.horizon");
+    fs::create_dir_all(&empty).unwrap();
+    assert!(!dedicated_world_needs_creation(world.path()).unwrap());
+    require_anvil_upload(world.path()).unwrap();
+    fs::write(empty.join("commit.sec"), b"store").unwrap();
+    assert!(dedicated_world_needs_creation(world.path()).is_err());
+    assert!(require_anvil_upload(world.path()).is_err());
+}
+
+#[test]
 fn dedicated_startup_detects_native_store_under_backup_named_dimension() {
     use super::*;
     let world = tempfile::tempdir().unwrap();
