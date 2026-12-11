@@ -313,7 +313,7 @@ fn plan(outputs: &[Option<Writes>]) -> Vec<PassPlan> {
 }
 
 /// A pack target's size: `scale` of the world's `size`, at least a texel.
-fn scaled(size: [u32; 2], scale: f32) -> [u32; 2] {
+pub(super) fn scaled(size: [u32; 2], scale: f32) -> [u32; 2] {
     size.map(|s| ((s as f32 * scale).ceil() as u32).max(1))
 }
 
@@ -1823,6 +1823,7 @@ pub fn frame_inputs(
     shadow: Option<&horizon_shaders::Shadow>,
     tilt: f32,
 ) -> FrameInputs {
+    let block = frame.camera.floor();
     let view = crate::camera::view_matrix(frame.yaw, frame.pitch);
     let projection = lens * frame.bob * frame.spin;
     // A celestial body's direction at `angle` degrees (SkyRenderer: Y -90°, then X by the
@@ -1866,13 +1867,9 @@ pub fn frame_inputs(
         darkness: frame.darkness.1.clamp(0.0, 1.0),
         brightness: pack.brightness,
         eye_in: pack.eye_in as u32,
-        dimension: if frame.end_sky {
-            1
-        } else if frame.nether_lighting {
-            -1
-        } else {
-            0
-        },
+        // Where the camera is, not which sky or lighting draws: a mod's dimension is 2, and the
+        // End is 1 with Horizon's sky off.
+        dimension: pack.dimension,
         frame_index: index,
         hide_gui: u32::from(pack.hide_gui),
         precipitation: pack.biome_precipitation.clamp(0, 2) as u32,
@@ -1930,10 +1927,18 @@ pub fn frame_inputs(
         padding: [0; 1],
         // `NativeFrame::write` sets it from the renderer's lightmap.
         full_lightmap: [0.0; 3],
-        full_lightmap_padding: [0; 1],
+        darkness_factor: frame.darkness.0.clamp(0.0, 1.0),
         // `NativeFrame::next_inputs` sets them from the world's jitter.
         jitter: [0.0; 2],
         previous_jitter: [0.0; 2],
+        camera_block: block.as_ivec3().to_array(),
+        has_skylight: u32::from(pack.has_skylight),
+        camera_fraction: (frame.camera - block).as_vec3().to_array(),
+        has_ceiling: u32::from(pack.has_ceiling),
+        min_y: pack.min_y,
+        world_height: pack.height,
+        logical_height: pack.logical_height,
+        world_padding: [0; 1],
     }
 }
 
@@ -2092,6 +2097,29 @@ mod tests {
         assert!(Vec3::from(tilted.moon_direction).abs_diff_eq(-sun, 1e-5));
     }
     #[test]
+    fn world_and_darkness_fields_fill_from_frame() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.camera = glam::DVec3::new(-100_000.25, 64.75, 500_000.5);
+        frame.darkness = (0.65, 0.0);
+        frame.pack.min_y = -64;
+        frame.pack.height = 384;
+        frame.pack.logical_height = 256;
+        frame.pack.has_skylight = true;
+        frame.pack.has_ceiling = false;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
+        assert_eq!(inputs.camera_block, [-100_001, 64, 500_000]);
+        assert_eq!(inputs.camera_fraction, [0.75, 0.75, 0.5]);
+        assert_eq!(inputs.darkness_factor, 0.65);
+        assert_eq!(inputs.darkness, 0.0);
+        assert_eq!(inputs.min_y, -64);
+        assert_eq!(inputs.world_height, 384);
+        assert_eq!(inputs.logical_height, 256);
+        assert_eq!(inputs.has_skylight, 1);
+        assert_eq!(inputs.has_ceiling, 0);
+    }
+
+    #[test]
     fn eased_values_start_at_the_target_and_halve_the_distance() {
         use super::eased;
         assert_eq!(eased(f32::NAN, 0.25, 2.0, 0.0), 0.25);
@@ -2163,6 +2191,28 @@ mod tests {
         let inverse = m(&inputs.projection_inverse) * m(&inputs.projection);
         assert!(inverse.abs_diff_eq(Mat4::IDENTITY, 1e-4), "{inverse}");
         assert_eq!(inputs.resolution, [321.0, 181.0]);
+    }
+
+    /// The dimension comes from where the camera is, not from which sky or lighting Horizon
+    /// draws: a mod's dimension is 2 under either, and the End is 1 with Horizon's sky off.
+    #[test]
+    fn the_dimension_is_where_the_camera_is_not_which_sky_draws() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        for (dimension, end_sky, nether_lighting) in [
+            (2, true, false),
+            (2, false, true),
+            (1, false, false),
+            (0, false, false),
+            (-1, false, true),
+            // The Nether with Horizon's lighting off is still the Nether.
+            (-1, false, false),
+        ] {
+            (frame.pack.dimension, frame.end_sky, frame.nether_lighting) =
+                (dimension, end_sky, nether_lighting);
+            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
+            assert_eq!(inputs.dimension, dimension);
+        }
     }
 
     #[test]
