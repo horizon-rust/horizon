@@ -627,6 +627,10 @@ impl Game<'_> {
     /// inventory; for another entity the window is closed again.
     pub(super) fn remote_open_mount_body(&mut self, p: play::MountScreenOpen) {
         let columns = usize::try_from(p.columns).unwrap_or(0).min(5);
+        // Captured before `open_remote_mount_menu`: showing the mount menu
+        // already drops `self.container`, but the prior container's copied
+        // block-entity slots still need clearing (as `remote_close_local_body` does).
+        let prior_container = self.container;
         if !self.open_remote_mount_menu(p.entity as u32, columns) {
             self.remote_reject_container(p.container);
             return;
@@ -640,7 +644,7 @@ impl Game<'_> {
         self.craft_grid.fill(None);
         self.carried = None;
         self.craft_size = 2;
-        if let Some(key) = self.container.take()
+        if let Some(key) = prior_container
             && let Some(entity) = self.world.block_entities.get_mut(&key)
         {
             for s in entity.slots_mut() {
@@ -653,6 +657,7 @@ impl Game<'_> {
             r.menu
                 .set(Some((p.container, format!("{MOUNT_MENU}{columns}"))));
             r.menu_state_id = 0;
+            r.craft_result = None;
             r.set_menu_title(None);
         }
     }
