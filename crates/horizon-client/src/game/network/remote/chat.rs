@@ -343,4 +343,111 @@ mod tests {
             horizon_client::social::set_friend_list_enabled(was_enabled);
         });
     }
+
+    /// Regression: `hud_layers_into` returns from the Options screen before
+    /// `settle_title_toasts`, so a fetch landing while Options is open must
+    /// still restrict a stranger's chat before it shows. `poll_remote`
+    /// applies the fetched properties ahead of packet handling, whatever
+    /// the active screen.
+    #[test]
+    #[ignore = "daily"]
+    fn account_fetch_landing_while_options_open_restricts_queued_stranger_chat() {
+        with_client_game(|game| {
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "OptionsFetch").unwrap();
+            let stranger = 0x57_52_41_4e_47_45_52u128;
+            game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                actions: 1,
+                entries: vec![play::PlayerInfo {
+                    uuid: stranger,
+                    name: Some("Steve".into()),
+                    ..Default::default()
+                }],
+            }))
+            .unwrap();
+            game.screen = Screen::Options;
+            game.settings.chat_delay = 0.0;
+            game.settings.file.set(
+                "onlyShowSecureChat",
+                horizon_client::options_file::V::Bool(false),
+            );
+            let was_only = horizon_client::social::chat_friends_only();
+            horizon_client::social::set_chat_friends_only(false);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let player_chat = |global_index: i32, content: &str| {
+                C::PlayerChat(play::PlayerChat {
+                    global_index,
+                    sender: stranger,
+                    index: global_index,
+                    signature: None,
+                    content: content.into(),
+                    timestamp: now_ms,
+                    salt: 0,
+                    last_seen: Vec::new(),
+                    unsigned_content: None,
+                    filter: (0, Vec::new()),
+                    chat_type: play::ChatTypeBound {
+                        chat_type: play::ChatTypeHolder::Registry(0),
+                        name: Tag::String("Steve".into()),
+                        target: None,
+                    },
+                })
+            };
+            let queue = |game: &mut Game<'_>, packet: C| {
+                game.remote.as_mut().unwrap().backlog.push_back((
+                    Received::Event(Event::Packet(Box::new(packet)), None),
+                    Instant::now(),
+                ));
+            };
+            let lines = |game: &Game<'_>| -> Vec<String> {
+                game.remote
+                    .as_ref()
+                    .unwrap()
+                    .chat
+                    .iter()
+                    .map(|(line, _)| line.clone())
+                    .collect()
+            };
+
+            // Control: with no landed status the stranger's line shows, even
+            // with Options open.
+            queue(game, player_chat(0, "first"));
+            game.poll_remote().unwrap();
+            let shown = lines(game);
+            assert!(
+                shown.iter().any(|line| line.contains("first")),
+                "control line shows: {shown:?}"
+            );
+
+            // The fetch lands now: the next poll applies it before the
+            // queued packet shows, so this line is friend-restricted away.
+            crate::title::set_account_status_for_test(horizon_client::ban_notice::AccountStatus {
+                properties: horizon_client::ban_notice::UserProperties {
+                    chat_friends_only: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            queue(game, player_chat(1, "second"));
+            let polled = game.poll_remote();
+            crate::title::clear_account_status_for_test();
+            polled.unwrap();
+            assert!(
+                horizon_client::social::chat_friends_only(),
+                "the poll applied the fetched flag"
+            );
+            let shown = lines(game);
+            assert!(
+                shown.iter().any(|line| line.contains("first")),
+                "control line still there: {shown:?}"
+            );
+            assert!(
+                !shown.iter().any(|line| line.contains("second")),
+                "stranger chat fetched-restricted while Options open: {shown:?}"
+            );
+            horizon_client::social::set_chat_friends_only(was_only);
+        });
+    }
 }
