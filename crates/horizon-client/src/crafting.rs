@@ -76,7 +76,7 @@ pub struct Template {
     pub item: Option<Arc<str>>,
     pub count: u32,
     pub damage: u32,
-    pub extra: Option<Box<StackData>>,
+    pub extra: Option<Arc<StackData>>,
     /// Result patch before decoding defaults, including explicit removals/zeroes.
     pub components: Option<Tag>,
 }
@@ -114,6 +114,7 @@ impl Template {
     /// `ItemStackTemplate.create`.
     pub fn create(&self) -> ItemStack {
         ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: self
                 .item
                 .clone()
@@ -156,6 +157,7 @@ impl Template {
         }));
         let (damage, extra) = crate::item_data::decode_components(Some(&components));
         let mut out = ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: self.item.clone().unwrap_or_else(|| input.item.clone()),
             count: self.count + extra_count,
             damage,
@@ -2250,11 +2252,13 @@ impl Recipes {
     /// pack does not have (a save from another pack can name it).
     /// `id` with or without the `minecraft:` namespace (a furnace keeps the full id).
     pub fn cooking_experience(&self, id: &str) -> f32 {
+        self.cooking_recipe(id).map_or(0.0, |c| c.experience)
+    }
+    /// The cooking recipe with this file name, when this data pack has it
+    /// (`RecipeAccess.byKey`). `id` with or without the `minecraft:` namespace.
+    pub fn cooking_recipe(&self, id: &str) -> Option<&Cooking> {
         let id = id.strip_prefix("minecraft:").unwrap_or(id);
-        self.cooking
-            .iter()
-            .find(|c| c.id == id)
-            .map_or(0.0, |c| c.experience)
+        self.cooking.iter().find(|c| c.id == id)
     }
     /// The mod-created sets of this load, with fully qualified keys.
     pub fn custom_property_sets(&self) -> impl Iterator<Item = (&str, &HashSet<String>)> {
@@ -2346,6 +2350,7 @@ mod tests {
         }));
         let (damage, extra) = crate::item_data::decode_components(Some(&input_tag));
         let input = ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: "minecraft:wooden_sword".into(),
             count: 1,
             damage,
@@ -2816,6 +2821,7 @@ mod tests {
             Ingredient::parse(&serde_json::from_str::<Value>(s).unwrap(), &items).unwrap()
         };
         let stack = |n: &str| ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: n.into(),
             count: 1,
             damage: 0,
