@@ -137,6 +137,7 @@ impl Dimensions {
             if let Some(backend) = entry.upgrade() {
                 drop(open);
                 backend.check_shape(shape)?;
+                backend.check_failure()?;
                 return Ok(Some(backend));
             }
             open = self.closed.wait(open).unwrap();

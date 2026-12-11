@@ -236,8 +236,7 @@ impl Game<'_> {
         };
         let saved = match catch_unwind(AssertUnwindSafe(|| {
             if self.world_adopted && self.session_lock.is_some() {
-                self.save.check_storage()?;
-                self.save_game_with(true)
+                self.save_game_if_storage_healthy(true).map(drop)
             } else {
                 Ok(())
             }

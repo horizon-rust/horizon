@@ -462,7 +462,7 @@ fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
     let probe = Arc::new(Probe::default());
     let backend = open(probe.clone());
     let mut target = pair_with_delta(&backend, TARGET, 1);
-    let anchor_position = (0, 0);
+    let anchor_position = (TARGET.0 + 1, TARGET.1);
     let anchor = chunk(anchor_position, 2);
     write_chunk(&backend, &anchor).unwrap();
     change(&mut target, 3);
@@ -483,33 +483,46 @@ fn unrelated_reads_and_listing_finish_during_sync_while_same_position_waits() {
         let (same_tx, same) = mpsc::channel();
         let (other_tx, other) = mpsc::channel();
         let (list_tx, list) = mpsc::channel();
-        let (start_tx, start) = mpsc::channel();
-        scope.spawn(move || {
-            start_tx.send(()).unwrap();
-            same_tx.send(read(reference, TARGET)).unwrap();
-        });
+        let (waiting_tx, waiting) = mpsc::channel();
+        reference.positions.observe_wait(TARGET, waiting_tx);
+        scope.spawn(move || same_tx.send(read(reference, TARGET)).unwrap());
         scope.spawn(move || other_tx.send(read(reference, anchor_position)).unwrap());
         scope.spawn(move || {
-            let _ = list_tx.send(reference.region_chunks(0, 0).unwrap());
+            let _ = list_tx.send(reference.region_chunks(-1, 0).unwrap());
         });
-        let started = start.recv_timeout(Duration::from_secs(5));
+        let waited = waiting.recv_timeout(Duration::from_secs(5));
         let begin = Instant::now();
         let other = other.recv_timeout(Duration::from_secs(2));
         let listed = list.recv_timeout(Duration::from_secs(2));
         let elapsed = begin.elapsed();
-        let same_blocked = matches!(
-            same.recv_timeout(Duration::from_millis(50)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
+        let same_blocked = matches!(same.try_recv(), Err(mpsc::TryRecvError::Empty));
         resume.send(()).unwrap();
         write.join().unwrap();
-        started.unwrap();
+        waited.unwrap();
         assert_eq!(other.unwrap(), Export::Native(bytes(&export(anchor))));
-        assert_eq!(listed.unwrap(), [anchor_position]);
+        assert_eq!(listed.unwrap(), [TARGET, anchor_position]);
         assert!(same_blocked, "same-position load escaped before durability");
         assert_eq!(same.recv().unwrap(), Export::Native(bytes(&export(target))));
         eprintln!("Unrelated load completed during paused sync in {elapsed:?}");
     });
+}
+
+#[test]
+fn rejects_region_tag_with_wrong_coordinates_before_publication() {
+    let backend = open(Arc::new(SimVfs::new()));
+    let wrong = proto(chunk((TARGET.0 + 1, TARGET.1), 2));
+    assert!(
+        backend
+            .write("region", &[(TARGET, BackendRecord::Tag(&wrong))])
+            .is_err()
+    );
+    assert!(
+        backend
+            .read_tag("region", TARGET.0, TARGET.1)
+            .unwrap()
+            .is_none()
+    );
+    assert!(backend.storage_failure().is_none());
 }
 
 #[test]
@@ -1257,7 +1270,10 @@ fn acknowledged_replacement_does_not_depend_on_an_obsolete_part_after_power_loss
         vfs.lose_power_after(0);
         drop(backend);
         let recovered = open(Arc::new(vfs.crash(Crash::LoseAll, &mut Rng::new(variant))));
-        assert_eq!(recovered.store.contains_key(part(TARGET)).unwrap(), variant != 0);
+        assert_eq!(
+            recovered.store.contains_key(part(TARGET)).unwrap(),
+            variant != 0
+        );
         assert_eq!(read(&recovered, TARGET), expected);
         assert_eq!(read_tag_at(&recovered, TARGET), rest);
         write_chunk(&recovered, &replacement).unwrap();

@@ -60,12 +60,29 @@ fn unlock(file: &fs::File) -> std::io::Result<()> {
     file.unlock()
 }
 impl SessionLock {
+    fn open_options(path: &Path) -> io::Result<fs::OpenOptions> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(io::Error::other(format!(
+                    "{} is not a regular session lock",
+                    path.display()
+                )));
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        let mut options = fs::OpenOptions::new();
+        options.write(true);
+        #[cfg(target_os = "linux")]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NOFOLLOW);
+        Ok(options)
+    }
+
     /// Lock an existing world session file without rewriting it or creating a name.
     pub fn acquire_existing(world: &Path) -> io::Result<Option<Self>> {
-        let file = match fs::OpenOptions::new()
-            .write(true)
-            .open(world.join("session.lock"))
-        {
+        let path = world.join("session.lock");
+        let file = match Self::open_options(&path)?.open(&path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
@@ -82,11 +99,11 @@ impl SessionLock {
     pub fn acquire(world: &Path) -> io::Result<Self> {
         use std::io::Write;
         fs::create_dir_all(world)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
+        let path = world.join("session.lock");
+        let mut file = Self::open_options(&path)?
             .create(true)
             .truncate(false)
-            .open(world.join("session.lock"))?;
+            .open(&path)?;
         try_lock(&file).map_err(|_| {
             io::Error::other(format!(
                 "{} is already open in another instance",

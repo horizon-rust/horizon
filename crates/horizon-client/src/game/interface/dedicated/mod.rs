@@ -291,6 +291,7 @@ impl ForceUpgrade {
 fn force_upgrade_existing_world(world_dir: &Path, upgrade: ForceUpgrade) -> Result<()> {
     // First, as vanilla's `LevelStorageAccess`: a world another instance holds is left unchanged.
     let _lock = horizon_client::save::SessionLock::acquire(world_dir)?;
+    horizon_world::world_storage::require_anvil(world_dir, "force a world upgrade")?;
     if horizon_client::save::fall_back_to_level_dat_old(world_dir) {
         ::log::warn!(
             "Horizon: level.dat of \"{}\" did not read; level.dat_old took its place",
