@@ -1166,7 +1166,14 @@ impl Game<'_> {
                                     return;
                                 };
                                 let new = !m.has_effect(name);
+                                let at = [m.position.x, m.position.y, m.position.z];
                                 m.add_effect_from(name, instance);
+                                if new
+                                    && m.has_effect(name)
+                                    && let Some(sound) = sound_on_added(name)
+                                {
+                                    self.audio.play(sound, Some(at), 1.0, 1.0);
+                                }
                                 self.mod_effect_added(name, Some(id as i32), amp, new);
                                 self.effect_added_detail(
                                     name,
@@ -1249,6 +1256,14 @@ impl Game<'_> {
                         id,
                         1.0,
                     );
+                }
+            }
+            EffectAction::Freeze => {
+                // FreezingMobEffect.applyEffectTick -> Entity.freezeForTicks(1),
+                // which asks canFreeze (not on fire, no freeze-immune wearables).
+                if p.can_freeze() {
+                    p.ticks_frozen = (p.ticks_frozen + 1)
+                        .min(crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE);
                 }
             }
             EffectAction::Exhaust(amount) => {
@@ -2282,6 +2297,7 @@ impl Game<'_> {
                                     return;
                                 };
                                 let new = !m.has_effect(name);
+                                let at = [m.position.x, m.position.y, m.position.z];
                                 m.add_effect_with(
                                     name,
                                     scaled(*duration),
@@ -2289,6 +2305,13 @@ impl Game<'_> {
                                     ambient.contains(id),
                                     !hidden.contains(id),
                                 );
+                                // MobEffect.onEffectAdded, as for an arrow's effects.
+                                if new
+                                    && m.has_effect(name)
+                                    && let Some(sound) = sound_on_added(name)
+                                {
+                                    self.audio.play(sound, Some(at), 1.0, 1.0);
+                                }
                                 self.mod_effect_added(name, Some(mob as i32), *amp, new);
                                 self.effect_added_detail(
                                     name,
@@ -2661,6 +2684,14 @@ impl Game<'_> {
                             let mob = self.mobs[i].id;
                             let new = !self.mobs[i].has_effect(name);
                             self.mobs[i].add_effect_from(name, splash_instance(e, d));
+                            // MobEffect.onEffectAdded, as for an arrow's effects.
+                            if new
+                                && self.mobs[i].has_effect(name)
+                                && let Some(sound) = sound_on_added(name)
+                            {
+                                let p = self.mobs[i].position;
+                                self.audio.play(sound, Some([p.x, p.y, p.z]), 1.0, 1.0);
+                            }
                             self.mod_effect_added(name, Some(mob as i32), amp, new);
                             self.effect_added_detail(
                                 name,
@@ -3924,6 +3955,7 @@ pub(super) fn sound_on_added(effect: &str) -> Option<&'static str> {
         "bad_omen" => Some("minecraft:event.mob_effect.bad_omen"),
         "trial_omen" => Some("minecraft:event.mob_effect.trial_omen"),
         "raid_omen" => Some("minecraft:event.mob_effect.raid_omen"),
+        "freezing" => Some("minecraft:event.mob_effect.freezing"),
         _ => None,
     }
 }
@@ -3933,8 +3965,8 @@ mod sound_on_added_tests {
     use horizon_client::effects::EffectInstance;
 
     /// `LivingEntity.addEffect` → `MobEffect.onEffectAdded`: Bad Omen, Trial
-    /// Omen and Raid Omen sound once when they are new on the player, at its
-    /// feet; a renewal and any other effect are silent (#11373).
+    /// Omen, Raid Omen and Freezing sound once when they are new on the
+    /// player, at its feet; a renewal and any other effect are silent (#11373).
     #[test]
     #[ignore = "daily"]
     fn a_new_omen_sounds_once_at_the_feet() {
@@ -3953,6 +3985,7 @@ mod sound_on_added_tests {
                 ("speed", 0),
                 ("trial_omen", 0),
                 ("raid_omen", 0),
+                ("freezing", 0),
             ] {
                 game.add_player_effect(EffectInstance::new(id, 2400, amplifier));
             }
@@ -3971,6 +4004,7 @@ mod sound_on_added_tests {
                     ("minecraft:event.mob_effect.bad_omen".to_owned(), feet),
                     ("minecraft:event.mob_effect.trial_omen".to_owned(), feet),
                     ("minecraft:event.mob_effect.raid_omen".to_owned(), feet),
+                    ("minecraft:event.mob_effect.freezing".to_owned(), feet),
                 ]
             );
         });

@@ -1,5 +1,5 @@
 //! `SavedDataStorage`'s files under `data/minecraft/`, moved out of `save.rs` unchanged.
-use super::{DATA_VERSION, Tag, read_dat, write_dat};
+use super::{Tag, WORLD_DATA_VERSION, read_dat, write_dat};
 use std::path::{Component, Path, PathBuf};
 
 /// `SavedDataStorage.getDataFile`: the id's path under the data folder, with
@@ -46,7 +46,10 @@ pub(super) fn write_saved_data(world: &Path, name: &str, data: Tag) {
     let path = saved_data_path(world, name);
     if let Err(error) = write_dat(
         &path,
-        Tag::compound([("data", data), ("DataVersion", Tag::Int(DATA_VERSION))]),
+        Tag::compound([
+            ("data", data),
+            ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
+        ]),
     ) {
         log::warn!(
             "Horizon: could not save data to {}: {error}",
