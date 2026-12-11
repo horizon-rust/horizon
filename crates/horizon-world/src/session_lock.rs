@@ -60,6 +60,10 @@ fn unlock(file: &fs::File) -> std::io::Result<()> {
     file.unlock()
 }
 impl SessionLock {
+    pub fn file(&self) -> &fs::File {
+        &self.0
+    }
+
     fn open_options(path: &Path) -> io::Result<fs::OpenOptions> {
         match fs::symlink_metadata(path) {
             Ok(metadata) if !metadata.is_file() => {
