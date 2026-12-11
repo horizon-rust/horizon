@@ -358,17 +358,26 @@ impl ThrownTrident {
         self.turn_towards_movement();
         let m = self.velocity;
         let to = self.position.add_vector(m);
-        if !self.no_physics
-            && let Some((at, _, _)) = w.clip(self.position, to)
-        {
-            // AbstractArrow.onHitBlock's back-off, as the server's tick does it.
-            self.position = back_off(at, m);
-            self.velocity = Vec3::ZERO;
-            self.in_ground = true;
-            self.shake = 7;
-            return;
+        let (hit, border) = if self.no_physics {
+            (None, false)
+        } else {
+            w.clip_with_border_flag(self.position, to)
+        };
+        match hit {
+            // `hitTargetOrDeflectSelf` on the world border: a client's
+            // `deflect` turns nothing and `onHit` doesn't run, so it only
+            // stops on the border and flies on.
+            Some((at, _, _)) if border => self.position = at,
+            Some((at, _, _)) => {
+                // AbstractArrow.onHitBlock's back-off, as the server's tick does it.
+                self.position = back_off(at, m);
+                self.velocity = Vec3::ZERO;
+                self.in_ground = true;
+                self.shake = 7;
+                return;
+            }
+            None => self.position = to,
         }
-        self.position = to;
         // A trident's water inertia (0.99) equals the air drag.
         self.velocity = self.velocity.scale(0.99);
         if !self.no_physics && !self.no_gravity {
@@ -376,14 +385,15 @@ impl ThrownTrident {
         }
     }
 }
-/// `ThrownTrident.getLoyaltyFromItem`: `EnchantmentHelper.getTridentReturnToOwnerAcceleration`
-/// (the stack's `minecraft:trident_return_acceleration` effects from 0, cut to
-/// an int, at least 0), clamped to the synced byte's 0..=127.
-pub fn loyalty_from_item(
+/// `EnchantmentHelper.getTridentReturnToOwnerAcceleration`: the stack's
+/// `minecraft:trident_return_acceleration` effects from 0, cut to an int
+/// (`MutableFloat.intValue()`, truncating like `as i32`, NaN to 0), at least
+/// 0 — with no upper clamp, which is `getLoyaltyFromItem`'s alone.
+pub fn trident_return_acceleration(
     enchantments: &horizon_client::enchant::Enchantments,
     stack: &ItemStack,
     random: &mut horizon_core::random::LegacyRandom,
-) -> u32 {
+) -> i32 {
     // `Enchantment.entityContext`: the trident is `this`.
     let ctx = horizon_client::enchant::EffectContext {
         this: Some("minecraft:trident"),
@@ -396,8 +406,17 @@ pub fn loyalty_from_item(
         random,
         0.0,
     );
-    // `MutableFloat.intValue()` truncates like `as i32` (NaN to 0).
-    (acceleration as i32).clamp(0, 127) as u32
+    (acceleration as i32).max(0)
+}
+/// `ThrownTrident.getLoyaltyFromItem`: the acceleration clamped to the
+/// synced byte's 0..=127. On a client level vanilla reads 0; Horizon's
+/// loyalty is only ever read on the server side, as its callers stand.
+pub fn loyalty_from_item(
+    enchantments: &horizon_client::enchant::Enchantments,
+    stack: &ItemStack,
+    random: &mut horizon_core::random::LegacyRandom,
+) -> u32 {
+    trident_return_acceleration(enchantments, stack, random).clamp(0, 127) as u32
 }
 pub const HALF: f64 = 0.25;
 /// `Breeze.PROJECTILE_DEFLECTION`: `ProjectileDeflection.REVERSE` at power
@@ -411,6 +430,17 @@ pub fn breeze_deflect(t: &mut ThrownTrident, jitter: f32) {
         t.velocity.z * -0.5,
     );
     t.yaw += 170.0 + jitter * 20.0;
+    t.needs_sync = true;
+}
+/// The world border's branch of `Projectile.hitTargetOrDeflectSelf`
+/// (`AbstractArrow.shouldBounceOnWorldBorder`): `deflect(REVERSE, null,
+/// owner, false, 0.2)`, one draw from its random, and no `onHit`, so it
+/// neither sticks nor sounds. Loyalty still calls it back from the inside.
+pub fn border_bounce(t: &mut ThrownTrident) {
+    let (velocity, rotation) =
+        horizon_client::projectiles::border_bounce(t.velocity, &mut t.random);
+    t.velocity = velocity;
+    t.yaw += rotation;
     t.needs_sync = true;
 }
 /// The entry distance of a segment into a box, if it crosses it.
@@ -448,6 +478,56 @@ mod tests {
     use super::{ThrownTrident, breeze_deflect};
     use horizon_client::{mobs::Who, projectiles::ProjectileWorld};
     use horizon_core::geometry::{Aabb, Vec3};
+
+    /// `EnchantmentHelper.getTridentReturnToOwnerAcceleration` has no upper
+    /// clamp (a definition adding 200 reads 200); the 127 cap is
+    /// `ThrownTrident.getLoyaltyFromItem`'s alone, and a negative total
+    /// floors at 0 in the helper.
+    #[test]
+    fn loyalty_clamps_only_in_get_loyalty_from_item() {
+        use horizon_client::enchant::Enchantments;
+        use horizon_client::items::ItemStack;
+        let loyalty = |id: &str, base: f64| {
+            let definition = serde_json::json!({
+                "description": {"translate": "enchantment.minecraft.loyalty"},
+                "supported_items": "#minecraft:enchantable/trident",
+                "weight": 5,
+                "max_level": 3,
+                "min_cost": {"base": 12, "per_level_above_first": 7},
+                "max_cost": {"base": 50, "per_level_above_first": 0},
+                "anvil_cost": 2,
+                "slots": ["mainhand"],
+                "effects": {"minecraft:trident_return_acceleration": [{
+                    "effect": {"type": "minecraft:add", "value": {
+                        "type": "minecraft:linear",
+                        "base": base,
+                        "per_level_above_first": 0.0
+                    }}
+                }]}
+            });
+            Enchantments::default()
+                .with_entries([(id, &definition)])
+                .unwrap()
+                .unwrap()
+        };
+        let mut random = horizon_core::random::LegacyRandom::new(0);
+        let mut stack = ItemStack::new("minecraft:trident", 1);
+        stack.enchant("test:strong", 1);
+        let strong = loyalty("test:strong", 200.0);
+        assert_eq!(
+            super::trident_return_acceleration(&strong, &stack, &mut random),
+            200
+        );
+        assert_eq!(super::loyalty_from_item(&strong, &stack, &mut random), 127);
+        let mut stack = ItemStack::new("minecraft:trident", 1);
+        stack.enchant("test:weak", 1);
+        let weak = loyalty("test:weak", -3.0);
+        assert_eq!(
+            super::trident_return_acceleration(&weak, &stack, &mut random),
+            0
+        );
+        assert_eq!(super::loyalty_from_item(&weak, &stack, &mut random), 0);
+    }
 
     struct Air;
     impl ProjectileWorld for Air {
