@@ -244,6 +244,33 @@ fn canonical_entry(path: &Path) -> io::Result<PathBuf> {
     Ok(parent_dir(path).canonicalize()?.join(name))
 }
 
+#[cfg(windows)]
+fn tracked_windows_entry(creations: &BTreeMap<PathBuf, Creation>, name: &Path) -> Option<PathBuf> {
+    if creations.contains_key(name) {
+        return Some(name.to_owned());
+    }
+    let mut siblings = creations
+        .keys()
+        .filter(|candidate| parent_dir(candidate) == parent_dir(name))
+        .peekable();
+    siblings.peek()?;
+    if std::fs::symlink_metadata(name)
+        .ok()?
+        .file_type()
+        .is_symlink()
+    {
+        return None;
+    }
+    let canonical = name.canonicalize().ok()?;
+    siblings
+        .find(|candidate| {
+            std::fs::symlink_metadata(candidate)
+                .is_ok_and(|metadata| !metadata.file_type().is_symlink())
+                && candidate.canonicalize().is_ok_and(|path| path == canonical)
+        })
+        .cloned()
+}
+
 #[cfg(unix)]
 fn open_dir(dir: &Path) -> io::Result<File> {
     File::open(dir)
@@ -522,6 +549,8 @@ impl Vfs for RealVfs {
         }
         let name = canonical_entry(path)?;
         let mut creations = CREATIONS.lock().unwrap();
+        #[cfg(windows)]
+        let name = tracked_windows_entry(&creations, &name).unwrap_or(name);
         let removed = std::fs::remove_file(path);
         if removed.is_ok()
             || removed
@@ -644,6 +673,31 @@ impl Vfs for RealVfs {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn removing_a_case_alias_clears_the_failed_windows_creation() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let mut vfs = RealVfs::new(SyncMode::Full);
+    vfs.fail_dir_sync = Some(root.clone());
+    let file = root.join("Region");
+    let alias = root.join("region");
+    vfs.open(&file, true)?;
+    assert!(vfs.sync_dir(&root).is_err());
+    let durable = RealVfs::new(SyncMode::Full);
+    if alias.exists() {
+        durable.remove(&alias)?;
+    } else {
+        std::fs::write(&alias, [])?;
+        durable.remove(&alias)?;
+        assert!(durable.sync_dir(&root).is_err());
+        durable.remove(&file)?;
+    }
+    durable.sync_dir(&root)?;
+    assert!(!file.exists());
+    Ok(())
 }
 
 #[cfg(all(test, any(unix, windows)))]
