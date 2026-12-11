@@ -49,7 +49,7 @@ NearestLivingEntitySensor.doTick	port	crates/horizon-client/src/mobs/brain.rs::l
 NearestVisibleLivingEntitySensor.getNearestEntity	inline	crates/horizon-client/src/mobs/animal_brain.rs::sense_axolotl_attackables	find_closest over the visible list with the sensor's own test
 PiglinBruteSpecificSensor.doTick	inline	crates/horizon-client/src/mobs/piglin.rs::register_brute	gap: minor: nemesis is a NearestTarget on wither skeletons only, the wither boss is not one; alerting nearby adult piglins is HurtByTarget alert
 PiglinSpecificSensor.requires	skip:java		declares which memories the sensor fills
-PiglinSpecificSensor.doTick	inline	crates/horizon-client/src/mobs/piglin.rs::ai_step	gap: minor: only the repellent scan (every 20 ticks) is a sensor; nemesis, baby hoglin or piglin, player holding gold and adult counts are not remembered, so piglins do not attack wither skeletons or look at a player holding gold from 14 blocks
+PiglinSpecificSensor.doTick	inline	crates/horizon-client/src/mobs/piglin.rs::ai_step	gap: minor: a brute's PiglinBruteSpecificSensor memories (nemesis, nearby adult piglins) are not stored; its goals search live instead
 PiglinSpecificSensor.isValidRepellent	port	crates/horizon-client/src/mobs/piglin.rs::find_piglin_repellent	#piglin_repellents, a soul campfire only while lit
 PlayerSensor.doTick	port	crates/horizon-client/src/mobs/villager_brain.rs::sense_players	gap: minor: one player only, no other players of a shared level
 SecondaryPoiSensor.doTick	port	crates/horizon-client/src/mobs/villager_brain.rs::sense_secondary	farmer: farmland within 4 by 2 blocks; no other profession has secondary blocks

@@ -66,7 +66,7 @@ PiglinAi.getBarterResponseItems	port	crates/horizon-gameplay/src/piglins.rs::fin
 PiglinAi.wantsToStopRiding	port	crates/horizon-client/src/mobs/piglin.rs::wants_to_stop_riding	a ride target that is not a baby hoglin, or one that is too far or gone
 PiglinAi.isNearestValidAttackTarget	inline	crates/horizon-client/src/mobs/piglin.rs::ai_step	gap: minor: only drops a mob target that is dead or unseen; vanilla also re-picks the nearest valid target
 PiglinAi.isNearZombified	inline	crates/horizon-client/src/mobs/piglin.rs::register_piglin	gap: minor: the 6-block avoid is an AvoidEntity goal; the attack target is not erased near a zombified piglin
-PiglinAi.findNearestValidAttackTarget	port	crates/horizon-client/src/mobs/piglin.rs::hostile_to_player	gap: minor: decides player targets only; angry-at, nemesis and universal anger are not chosen here
+PiglinAi.findNearestValidAttackTarget	port	crates/horizon-client/src/mobs/piglin.rs::hostile_to_player	gap: minor: the branches are the target goals' gates (piglin_angry_or_universal_player, piglin_nemesis_gate, piglin_gold_less_player); a target already held is not switched when a higher branch appears, as StopAttackingIfTargetInvalid re-deriving does
 PiglinAi.canAdmire	port	crates/horizon-gameplay/src/piglins.rs::give_piglin	adult piglin takes a gold ingot from the hand
 PiglinAi.maybeRetaliate	inline	crates/horizon-client/src/mobs/goals.rs::HurtByTarget::start	gap: minor: the hurt mob becomes the target; the 600-tick anger timer and the too-far check are not kept
 PiglinAi.getSoundForActivity	port	crates/horizon-client/src/mobs/piglin.rs::piglin_sound	angry, retreat, admiring, celebrate, jealous and plain grunts, activity by activity

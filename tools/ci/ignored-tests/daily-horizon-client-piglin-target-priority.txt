@@ -1,0 +1,7 @@
+# Piglin and piglin-brute attack-target priority, the gold-less-player sensor
+# memory and the can't-reach stop, using prepared vanilla resources.
+horizon-client-lib mobs::piglin::target_priority_tests::a_piglin_picks_its_anger_then_a_nemesis_then_a_goldless_player lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brute_attacks_a_visible_wither_boss lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::the_sensor_remembers_a_goldless_player_only lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::a_brutes_anger_at_a_mob_comes_before_the_player lib daily resources
+horizon-client-lib mobs::piglin::target_priority_tests::an_unreachable_target_is_given_up_after_200_ticks lib daily resources

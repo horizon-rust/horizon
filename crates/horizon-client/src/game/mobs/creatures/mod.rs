@@ -3056,7 +3056,19 @@ impl Game<'_> {
                     // player target is the one the alerting mob saw when it sent this, not
                     // the receiver's nearest, nor whom an earlier alert in the batch rebound
                     // the alerting mob to.
-                    self.set_event_ai_target(mob, Some(target), player);
+                    let accepted = self.set_event_ai_target(mob, Some(target), player);
+                    // `PiglinAi.broadcastAngerTarget` (and a brute's): a piglin or
+                    // brute handed a target is angry at it, which outranks its
+                    // player and nemesis branches while it stands.
+                    if accepted
+                        && let Some(m) = self.mobs.iter_mut().find(|m| {
+                            m.id == mob
+                                && matches!(m.species(), Species::Piglin | Species::PiglinBrute)
+                        })
+                        && let Some(who) = m.ai.target
+                    {
+                        horizon_client::mobs::piglin::set_anger_target(m, who);
+                    }
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
                 MobEvent::PiglinUniversalAnger {
@@ -3081,7 +3093,13 @@ impl Game<'_> {
                             .as_ref()
                             .and_then(|host| host.mob_players.get(&mob).copied())
                             .or(self.lan_acting);
-                        self.set_event_ai_target(mob, Some(Who::Mob(target)), player);
+                        if self.set_event_ai_target(mob, Some(Who::Mob(target)), player)
+                            && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
+                        {
+                            // `StartHuntingHoglin`'s `broadcastAngerTarget`:
+                            // the joined piglin is angry at the hoglin too.
+                            horizon_client::mobs::piglin::set_anger_target(m, Who::Mob(target));
+                        }
                     }
                 }
                 MobEvent::Projectile(p) => self.launch_mob_projectile(p),
