@@ -3085,7 +3085,20 @@ impl io_pool::Session for PlayConn {
                                         == crate::lod_net::Handled::Kick
                                 });
                                 return if kicked {
-                                    kick(far_terrain_exceeded(&self.shared, &self.name))
+                                    let (reason, text) =
+                                        far_terrain_exceeded(&self.shared, &self.name);
+                                    // The disconnect below is connection-local and
+                                    // teardown publishes only `Left`; send the
+                                    // kick first so the game still publishes it
+                                    // once, with its reason, as `player_kicked`
+                                    // (the `Left` follows, in channel order).
+                                    let _ = self.shared.events.send_over_budget(NetEvent::Kicked {
+                                        conn: self.conn,
+                                        player: self.uuid,
+                                        name: self.name.clone(),
+                                        reason: text.clone(),
+                                    });
+                                    kick((reason, text))
                                 } else {
                                     Verdict::Go
                                 };

@@ -32,6 +32,12 @@ impl Span {
         self.total += d;
         self.max = self.max.max(d);
     }
+    /// Adds another span's count, total and longest to this one.
+    pub fn merge(&mut self, other: Self) {
+        self.count += other.count;
+        self.total += other.total;
+        self.max = self.max.max(other.max);
+    }
     #[cfg(test)]
     pub fn count(&self) -> u64 {
         self.count

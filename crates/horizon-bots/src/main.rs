@@ -404,7 +404,12 @@ fn options() -> Result<Options, String> {
                 }
             }
             "--far-after" => o.far_after = value.parse().map_err(|_| number("seconds"))?,
-            "--far-inflight" => o.far_inflight = value.parse().map_err(|_| number("1 or more"))?,
+            "--far-inflight" => {
+                o.far_inflight = value.parse().map_err(|_| number("1 or more"))?;
+                if o.far_inflight == 0 {
+                    return Err(format!("--far-inflight {value}: 1 or more"));
+                }
+            }
             "--far-dump" => o.far_dump = Some(value),
             "--give" => {
                 for part in value.split(',') {
@@ -1196,8 +1201,16 @@ fn read(
         let mut r = Reader::new(&body);
         let sent = match id {
             cb::SET_TIME => {
-                bot.far.time_packet();
                 *lock(&bot.server_time) = r.i64().ok();
+                // Only the periodic update (every 20 ticks, no clocks) samples
+                // the delay series: a clock jump or rate change also sends one,
+                // halfway between periodics, which is not packet delay.
+                if matches!(
+                    play::Clientbound::decode(id, &body),
+                    Ok(play::Clientbound::SetTime(t)) if t.clocks.is_empty()
+                ) {
+                    bot.far.time_packet();
+                }
                 Ok(())
             }
             cb::CUSTOM_PAYLOAD => {

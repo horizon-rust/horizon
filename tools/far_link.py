@@ -83,8 +83,26 @@ class Pipe(threading.Thread):
                 self.cond.notify_all()
 
 
+class Proxy:
+    """A listening socket and its accept thread, as `serve` started them."""
+
+    def __init__(self, sock, thread):
+        self.sock = sock
+        self.thread = thread
+
+    def close(self):
+        # Closing alone does not reliably wake a thread blocked in accept();
+        # shutdown first (its error when already closed is fine), then join.
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+        self.thread.join()
+
+
 def serve(listen, server, rate, delay):
-    """Forwards until killed; returns the listening socket's thread already started."""
+    """Forwards until killed; returns the Proxy, its accept thread already started."""
     sock = socket.socket()
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(('127.0.0.1', listen))
@@ -92,8 +110,17 @@ def serve(listen, server, rate, delay):
 
     def accept():
         while True:
-            client, _ = sock.accept()
-            upstream = socket.create_connection(('127.0.0.1', server))
+            try:
+                client, _ = sock.accept()
+            except OSError:
+                return  # The listener was shut down by Proxy.close.
+            try:
+                upstream = socket.create_connection(('127.0.0.1', server))
+            except OSError:
+                # No backend yet (it may start later): drop this client and
+                # keep accepting, instead of losing the only accept thread.
+                client.close()
+                continue
             for s in (client, upstream):
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             Pipe(client, upstream, 0, delay).start()
@@ -101,7 +128,7 @@ def serve(listen, server, rate, delay):
 
     t = threading.Thread(target=accept, daemon=True)
     t.start()
-    return sock
+    return Proxy(sock, t)
 
 
 def main():
