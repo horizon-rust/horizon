@@ -1207,15 +1207,22 @@ mod tests {
 
         let loaded = Settings::load(&options);
         assert_eq!(loaded.better_grass_mode(), BetterGrassMode::Fast);
-        assert_eq!(loaded.with_option("fov", "90").unwrap().better_grass_mode(), BetterGrassMode::Fast);
+        assert_eq!(
+            loaded.with_option("fov", "90").unwrap().better_grass_mode(),
+            BetterGrassMode::Fast
+        );
 
         loaded.save(&options);
-        assert!(!fs::read_to_string(&options)
-            .unwrap()
-            .contains("horizonBetterGrass"));
+        assert!(
+            !fs::read_to_string(&options)
+                .unwrap()
+                .contains("horizonBetterGrass")
+        );
         assert_eq!(
-            crate::extras::Extras::parse(&fs::read_to_string(dir.join(crate::extras::FILE)).unwrap())
-                .better_grass,
+            crate::extras::Extras::parse(
+                &fs::read_to_string(dir.join(crate::extras::FILE)).unwrap()
+            )
+            .better_grass,
             BetterGrassMode::Fast
         );
         let _ = fs::remove_dir_all(&dir);
