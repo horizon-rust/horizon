@@ -1591,20 +1591,26 @@ impl Title {
         // a symbolic link is refused before an access is made over it, and
         // `WorldOpenFlows.createWorldAccess` puts the symlink warning where
         // the world would have gone. A folder whose links cannot be checked
-        // is refused too: no access is made over a folder of unknown links.
-        if !matches!(
-            world_management::symlinks(&self.saves, &world.folder),
-            Ok(links) if links.is_empty()
-        ) {
-            self.set_mode(Mode::Error {
-                message: lang::get_or(
-                    "symlink_warning.message.world",
-                    "You are trying to open a world whose folder holds links to other files. That can be a risk to the rest of your files, so the world stays closed.",
-                ),
-                return_to: Box::new(return_to.clone()),
-                alert: Some(Alert::Symlink),
-            });
-            return Action::None;
+        // is refused too — no access is made over a folder of unknown links —
+        // but as vanilla routes that io failure: the access-failure toast,
+        // not the symlink warning.
+        match world_management::symlinks(&self.saves, &world.folder) {
+            Ok(links) if links.is_empty() => {}
+            Ok(_) => {
+                self.set_mode(Mode::Error {
+                    message: lang::get_or(
+                        "symlink_warning.message.world",
+                        "You are trying to open a world whose folder holds links to other files. That can be a risk to the rest of your files, so the world stays closed.",
+                    ),
+                    return_to: Box::new(return_to.clone()),
+                    alert: Some(Alert::Symlink),
+                });
+                return Action::None;
+            }
+            Err(_) => {
+                self.pending_toast = Some(WorldToast::AccessFailure(world.folder));
+                return Action::None;
+            }
         }
         if crate::save::SessionLock::acquire(&self.saves.join(&world.folder)).is_err() {
             self.pending_toast = Some(WorldToast::AccessFailure(world.folder));

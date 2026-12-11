@@ -828,6 +828,34 @@ fn a_world_folder_that_is_itself_a_link_is_not_opened_and_nothing_is_written_thr
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
 }
 
+/// A folder that vanishes (or cannot be read) between listing and Play cannot
+/// be checked for links: still refused, but with the access-failure toast
+/// vanilla gives an io failure, not the symlink warning.
+#[test]
+fn a_world_whose_folder_cannot_be_checked_is_an_access_failure_not_a_symlink_warning() {
+    let mut f = Fixture::new();
+    f.world("Gone", "Gone");
+    f.select();
+    fs::remove_dir_all(f.title.saves.join("Gone")).unwrap();
+    assert_eq!(f.click("Play Selected World"), Action::None, "the world opened");
+    assert!(
+        matches!(&f.title.pending_toast, Some(WorldToast::AccessFailure(folder)) if folder == "Gone"),
+        "the access-failure toast was not shown"
+    );
+    assert!(
+        !matches!(
+            &f.title.mode,
+            Mode::Error {
+                alert: Some(Alert::Symlink),
+                ..
+            }
+        ),
+        "{:?} is the symlink warning",
+        f.title.mode
+    );
+    assert!(!f.title.saves.join("Gone").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn backup_rejects_symlinks_and_removes_incomplete_archive() {

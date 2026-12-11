@@ -37,6 +37,12 @@ fn world_path(saves: &Path, folder: &str) -> crate::Result<PathBuf> {
 /// asks this before it makes an access, and a world holding any link is not
 /// opened at all (`ContentValidationException`), so a link planted in a
 /// downloaded world cannot point the game at the rest of the disk.
+///
+/// Deliberate divergence from vanilla: `validateDirectory(levelPath, true)`
+/// passes `allowTopSymlink` — it resolves a top-level link and walks its
+/// target, forbidding only inner links. Horizon refuses the top link itself
+/// (#21627): opening through it would write `session.lock` and saves into
+/// the target directory, outside `saves`.
 pub fn symlinks(saves: &Path, folder: &str) -> crate::Result<Vec<PathBuf>> {
     let path = world_folder_path(saves, folder)?;
     if fs::symlink_metadata(&path)?.file_type().is_symlink() {
