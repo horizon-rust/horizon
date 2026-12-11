@@ -3388,6 +3388,7 @@ pub(crate) mod tests {
             &mut inventory,
             0,
             false,
+            None,
             &items,
             &mut incoming
         ));
@@ -3407,6 +3408,7 @@ pub(crate) mod tests {
                 &mut inventory,
                 0,
                 false,
+                None,
                 &items,
                 &mut incoming
             ));
