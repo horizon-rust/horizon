@@ -121,6 +121,7 @@ impl Launcher {
             stable_failed: None,
             bar: (0., 0.),
             releases: Load::Loading,
+            stale_list: None,
             installed,
             installing: None,
             removing: Vec::new(),
@@ -263,7 +264,6 @@ impl Launcher {
             list_hover: None,
             list_menu: None,
             home_strip: Default::default(),
-            client_since: None,
             instance_mods: Default::default(),
             mod_preview: Default::default(),
             project_icons: Default::default(),
@@ -378,6 +378,36 @@ impl Launcher {
             telemetry::watch_playing(this.tx.clone());
             telemetry::watch_official(this.tx.clone());
         }
+        // `HORIZON_LAUNCHER_PAGE=new-instance`: the dialog open on Modded, for screenshots
+        // (`new-instance-horizon`, `new-instance-vanilla`: on those).
+        let kind = match std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() {
+            Ok("new-instance") => Some(new_instance::NewKind::Modded),
+            Ok("new-instance-horizon") => Some(new_instance::NewKind::Horizon),
+            Ok("new-instance-vanilla") => Some(new_instance::NewKind::Vanilla),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            this.open_instance_dialog(None);
+            this.pick_kind(kind, cx);
+        }
+        if std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() == Ok("edit-instance") {
+            this.sheet_tab = glass_sheet::SheetTab::from_env().unwrap_or_default();
+            this.open_instance_dialog(this.selected_instance().cloned());
+        }
+        if cfg!(debug_assertions)
+            && matches!(
+                std::env::var("HORIZON_LAUNCHER_PAGE").as_deref(),
+                Ok("wardrobe" | "shop")
+            )
+        {
+            this.wardrobe_preview();
+        }
+        // What the game and the launcher kept, if the player allows it and there is a server.
+        this.mod_preview_from_env();
+        telemetry::send_in_background();
+        telemetry::watch_playing(this.tx.clone());
+        telemetry::watch_official(this.tx.clone());
+        Self::read_controllers(window, cx);
         this
     }
 
@@ -416,8 +446,13 @@ impl Launcher {
                                 .flex_1()
                                 .min_w_0()
                                 .child(
-                                    shell::text(theme::night::UI, t.danger)
-                                        .child(tr("Settings were not saved.")),
+                                    shell::text(theme::night::UI, t.danger).child(tr(
+                                        if self.settings.instance_versions_migrated {
+                                            "Settings were not saved."
+                                        } else {
+                                            "Horizon cannot start until instance settings are saved."
+                                        },
+                                    )),
                                 )
                                 .child(
                                     shell::text(theme::night::CAPTION, t.ink_soft).child(trf(
