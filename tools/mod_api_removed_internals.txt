@@ -179,3 +179,4 @@ horizon_client::game::prediction::excused  #21543
 horizon_client::game::prediction::player_near  #21543
 horizon_client::game::load_conditions::Game<'_>::condition_root_needs_reload  #19801
 horizon_client::game::mods::Game<'_>::stage_enabled_inventory  #19801
+horizon_client_lib::save::SessionLock  #19801
