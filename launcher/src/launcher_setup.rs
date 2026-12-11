@@ -71,6 +71,11 @@ impl Launcher {
         }
         let installed = backend::installed();
         settings.keep_installed_selection(&installed);
+        // The one-time migration from the global native permission: mods turned on now are
+        // grandfathered per-mod, so only a new or changed native mod asks again.
+        if horizon_launcher::native_status::migrate_native_consents(&mut settings) {
+            let _ = settings.save();
+        }
         // Pin the window's chrome (macOS title bar) to the choice before the theme reads
         // `window.appearance()`, so both draw the same look.
         titlebar::apply_appearance(window, settings.appearance);
@@ -121,6 +126,7 @@ impl Launcher {
             stable_failed: None,
             bar: (0., 0.),
             releases: Load::Loading,
+            stale_list: None,
             installed,
             installing: None,
             removing: Vec::new(),
@@ -263,7 +269,6 @@ impl Launcher {
             list_hover: None,
             list_menu: None,
             home_strip: Default::default(),
-            client_since: None,
             instance_mods: Default::default(),
             mod_preview: Default::default(),
             project_icons: Default::default(),
@@ -374,6 +379,7 @@ impl Launcher {
         telemetry::send_in_background();
         telemetry::watch_playing(this.tx.clone());
         telemetry::watch_official(this.tx.clone());
+        Self::read_controllers(window, cx);
         this
     }
 
@@ -412,8 +418,13 @@ impl Launcher {
                                 .flex_1()
                                 .min_w_0()
                                 .child(
-                                    shell::text(theme::night::UI, t.danger)
-                                        .child(tr("Settings were not saved.")),
+                                    shell::text(theme::night::UI, t.danger).child(tr(
+                                        if self.settings.instance_versions_migrated {
+                                            "Settings were not saved."
+                                        } else {
+                                            "Horizon cannot start until instance settings are saved."
+                                        },
+                                    )),
                                 )
                                 .child(
                                     shell::text(theme::night::CAPTION, t.ink_soft).child(trf(
