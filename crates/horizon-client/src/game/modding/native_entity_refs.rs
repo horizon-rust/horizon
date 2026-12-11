@@ -490,6 +490,21 @@ impl Game<'_> {
         if !self.native_level_write_position(level, pos)? {
             return Ok(false);
         }
+        use horizon_client::block_entity_types::{WATER_CAULDRON, type_for};
+        if !self.transactions.is_empty() && type_for(WATER_CAULDRON).is_some() {
+            let old = self.world.block(pos[0], pos[1], pos[2]);
+            let facts = self.res.facts();
+            let was = facts.get(old).name.as_ref();
+            let now = facts.get(state).name.as_ref();
+            if was == WATER_CAULDRON || (was == "minecraft:cauldron" && now == WATER_CAULDRON) {
+                if self.world_debug {
+                    return Ok(false);
+                }
+                return Ok(
+                    old != state && self.journal_set_block_with_flags(pos, state, flags.bits())
+                );
+            }
+        }
         Ok(self.native_set_block(level.dimension_id(), pos, state, flags.bits()))
     }
     /// Remove a block in place (`Level.removeBlock`), preserving its fluid.
@@ -503,7 +518,9 @@ impl Game<'_> {
             return false;
         }
         let changed =
-            self.with_level(|_, level, ticks| level.remove_block_write(ticks, pos, moved));
+            horizon_world::level::change_cause::scope(super::block_change_cause::mod_cause, || {
+                self.with_level(|_, level, ticks| level.remove_block_write(ticks, pos, moved))
+            });
         let _ = self.process_level_events();
         changed
     }
@@ -550,6 +567,50 @@ impl Game<'_> {
         let _ = self.process_level_events();
         Ok(true)
     }
+    /// `level_update_shape`: the state `BlockState.updateShape` gives the block at `pos` for a
+    /// neighbour in `direction` that became `neighbour`. Writes nothing; ticks it asks for queue.
+    /// None off the level in place, for a position that isn't loaded and for a `neighbour` that is
+    /// no block state.
+    pub(super) fn level_update_shape(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        direction: horizon_core::geometry::Direction,
+        neighbour: BlockStateId,
+    ) -> Option<BlockStateId> {
+        if !self.native_level_write_allowed(level, pos)
+            || self.dim.key() != level.dimension()
+            || self.pack.assets.registry.state(neighbour).is_none()
+        {
+            return None;
+        }
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        let [dx, dy, dz] = direction.normal();
+        let beside = at.offset(dx, dy, dz);
+        let shaped = self.with_level(|b, level, ticks| {
+            b.update_shape(level, ticks, state, at, direction, beside, neighbour)
+        });
+        let _ = self.process_level_events();
+        Some(shaped)
+    }
+    /// `level_update_from_neighbour_shapes`: the state `Block.updateFromNeighbourShapes` gives the
+    /// block at `pos`. Writes nothing. None as for `level_update_shape`.
+    pub(super) fn level_update_from_neighbour_shapes(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<BlockStateId> {
+        if !self.native_level_write_allowed(level, pos) || self.dim.key() != level.dimension() {
+            return None;
+        }
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        let shaped = self
+            .with_level(|b, level, ticks| b.update_from_neighbour_shapes(level, ticks, at, state));
+        let _ = self.process_level_events();
+        Some(shaped)
+    }
     /// Destroy a block in the level in place (`Level.destroyBlock`), optionally dropping
     /// resources with `tool` (None is an empty hand). With `collect`, return the dropped
     /// stacks without spawning their item entities; otherwise return an empty list after
@@ -569,13 +630,17 @@ impl Game<'_> {
             return None;
         }
         let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
-        let (changed, drops) = self.with_level(|b, level, ticks| {
+        let (changed, mut drops) = self.with_level(|b, level, ticks| {
             level.drop_tool = Some(((pos[0], pos[1], pos[2]), tool.cloned()));
             level.drop_into = collect.then(Vec::new);
             let changed = b.destroy_block(level, ticks, at, drop);
             (changed, level.drop_into.take().unwrap_or_default())
         });
         let _ = self.process_level_events();
+        if changed && collect && self.provenance_on() {
+            use horizon_core::provenance::{Actor, MintSource};
+            self.provenance_minted(&mut drops, MintSource::BlockBreak, Actor::Server, pos);
+        }
         changed.then_some(drops)
     }
 
@@ -654,11 +719,40 @@ impl Game<'_> {
             return Ok(false);
         }
         let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
-        let placed = self
+        let (placed, entities) = self
             .with_level(|b, level, ticks| b.place_feature(level, ticks, feature, at))
             .ok_or(FeatureRefusal::UnknownFeature)?;
+        for entity in entities {
+            self.spawn_entity_from_nbt(horizon_core::nbt::Tag::Compound(entity));
+        }
         let _ = self.process_level_events();
         Ok(placed)
+    }
+    /// Place the registry structure `structure` with its start in the chunk of `pos`, as
+    /// `/place structure` does. Refusals are checked in order and named by [`StructureRefusal`];
+    /// an unloaded, out-of-world or locked position, a structure with no start there and a piece
+    /// that failed are `Ok(false)`.
+    pub(super) fn level_generate_structure(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        structure: &str,
+    ) -> Result<bool, mod_api::StructureRefusal> {
+        use mod_api::StructureRefusal;
+        if !self.is_logical_server() {
+            return Err(StructureRefusal::Client);
+        }
+        if !self.level_handle_current(level) {
+            return Err(StructureRefusal::Stale);
+        }
+        if self.dim.key() != level.dimension() {
+            return Err(StructureRefusal::NotInPlace);
+        }
+        if !self.native_level_write_allowed(level, pos) {
+            return Ok(false);
+        }
+        self.place_structure_for_mod(structure, pos)
+            .ok_or(StructureRefusal::UnknownStructure)
     }
     /// Apply bone meal to the block at `pos` as a dispenser does (`BoneMealItem.growCrop`, then
     /// `growWaterPlant`): the mods' `bonemeal` hook first, level event 1505 when something grew.
@@ -984,11 +1078,11 @@ impl Game<'_> {
             }
         }
     }
-    /// The entity's UUID (`Entity.getUUID`), the one it is saved with; an
-    /// entity that has none yet gets it now, as a new vanilla entity does.
-    /// On a client, the one the server added it with (a player's is its
-    /// profile's). API 373.
-    pub(super) fn entity_uuid(&mut self, entity: EntityRef) -> Option<u128> {
+    /// The entity's UUID as far as it is known (`Entity.getUUID`): a player's
+    /// profile, the one a saved entity has, or the one a writable host gave it
+    /// (`entity_uuid`). None for a mob that has none yet, and for a stale
+    /// handle. On a client, the one the server added it with. API 410.
+    pub(super) fn entity_known_uuid(&self, entity: EntityRef) -> Option<u128> {
         if let Some(r) = &self.remote {
             let id = i32::try_from(entity.id()).ok()?;
             if self.native_entity_read_target(entity).is_none()
@@ -1014,14 +1108,36 @@ impl Game<'_> {
         let words = match self.native_entity_target(entity)? {
             Target::Player => {
                 let dimension = self.current_player_resident_location()?.owner.dimension;
-                return self
-                    .known_resident_entity_uuid_at(dimension, entity.id())
-                    .map(uuid_from_words);
+                self.known_resident_entity_uuid_at(dimension, entity.id())?
             }
             Target::Guest(conn) => return self.command_guest(conn).map(|g| g.uuid),
-            _ => self.uuid_for(entity.id()),
+            _ => self.known_uuid_for(entity.id())?,
         };
         Some(uuid_from_words(words))
+    }
+    /// The UUID a server's entity that is not a player is known by: the one
+    /// it is saved with, else the one already minted for it.
+    fn known_uuid_for(&self, id: u32) -> Option<[i32; 4]> {
+        self.known_resident_entity_uuid_at(self.dim.key(), id)
+            .or_else(|| self.persist.uuids.get(&id).copied())
+    }
+    /// The entity's UUID (`Entity.getUUID`), the one it is saved with; an
+    /// entity that has none yet gets it now, as a new vanilla entity does.
+    /// On a client, the one the server added it with (a player's is its
+    /// profile's). API 373.
+    pub(super) fn entity_uuid(&mut self, entity: EntityRef) -> Option<u128> {
+        if let Some(uuid) = self.entity_known_uuid(entity) {
+            return Some(uuid);
+        }
+        // Only a server's mob (or another entity that is not a player or a
+        // guest) without a UUID gets one now; a client never mints one.
+        if self.remote.is_some() {
+            return None;
+        }
+        match self.native_entity_target(entity)? {
+            Target::Player | Target::Guest(_) => None,
+            _ => Some(uuid_from_words(self.uuid_for(entity.id()))),
+        }
     }
     /// The level the entity is in (`Entity.level`): on a client, the
     /// client's level. API 373.
@@ -1160,6 +1276,7 @@ pub(super) mod tests {
                 "XDG_DATA_HOME",
                 "XDG_CONFIG_HOME",
                 "XDG_RUNTIME_DIR",
+                "XDG_CACHE_HOME",
                 "HORIZON_LAUNCHER_TRASH",
                 "HORIZON_LAUNCHER_CLIPBOARD",
                 "HORIZON_LAUNCHER_DESKTOP",
@@ -1550,6 +1667,30 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_saved_uuid_reads_without_a_writable_host_as_entity_uuid_gives_it() {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.build_registries();
+            let uuid = (9u128 << 96) | 5;
+            assert!(game.as_console(|game| game.run_command(
+                "summon cow 8.5 70 8.5 {UUID:[I;9,0,0,5]}"
+            )));
+            let id = *game
+                .persist
+                .uuids
+                .iter()
+                .find(|(_, value)| **value == [9, 0, 0, 5])
+                .unwrap()
+                .0;
+            let entity = game.entity(id).unwrap();
+            // The read answers the saved UUID, the same one the writable read gives.
+            assert_eq!(game.entity_known_uuid(entity), Some(uuid));
+            assert_eq!(game.entity_uuid(entity), Some(uuid));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn block_part_allows_weak_power_in_real_game_level() {
         use horizon_client::chunk::Chunk;
         use horizon_core::position::BlockPos;
@@ -1830,6 +1971,107 @@ pub(super) mod tests {
                 game.level_generate_tree(level, [100_000, 64, 0], "minecraft:oak"),
                 Ok(false),
                 "unloaded"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_level_generates_a_structure_and_refuses_an_unknown_one() {
+        use horizon_client::chunk::Chunk;
+        use mod_api::StructureRefusal;
+        use std::sync::Arc;
+
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let level = game.level(game.dim.id()).unwrap();
+            assert_eq!(
+                game.level_generate_structure(level, [0, 64, 0], "minecraft:nope"),
+                Err(StructureRefusal::UnknownStructure)
+            );
+            assert_eq!(
+                game.level_generate_structure(level, [100_000, 64, 0], "minecraft:shipwreck"),
+                Ok(false),
+                "unloaded"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_level_uses_items_on_a_block_with_no_player() {
+        use horizon_core::geometry::Direction;
+        use horizon_items::items::ItemStack;
+        use mod_api::{InteractionResult, UseRefusal};
+
+        with_game(|game| {
+            // A server with its stone floor and a bystander fake; the actor is made per call.
+            crate::game::native_server::fake_action_tests::fake(game, None, 0);
+            let registry = game.pack.assets.registry;
+            let dirt = registry.default_state("minecraft:dirt").unwrap();
+            let copper = registry.default_state("minecraft:copper_block").unwrap();
+            game.world.set(-2, 64, 0, dirt).unwrap();
+            game.world.set(2, 64, 0, copper).unwrap();
+            let level = game.level(game.dim.id()).unwrap();
+            let stack = |item| ItemStack::new(item, 1);
+            // A hoe tills dirt with air above it.
+            assert_eq!(
+                game.level_use_item_on_block(
+                    level,
+                    [-2, 64, 0],
+                    stack("minecraft:iron_hoe"),
+                    Direction::Up
+                ),
+                Ok(InteractionResult::Success)
+            );
+            let tilled = game.world.block(-2, 64, 0);
+            assert_eq!(&*game.res.facts().get(tilled).name, "minecraft:farmland");
+            // Honeycomb waxes copper.
+            assert_eq!(
+                game.level_use_item_on_block(
+                    level,
+                    [2, 64, 0],
+                    stack("minecraft:honeycomb"),
+                    Direction::Up
+                ),
+                Ok(InteractionResult::Success)
+            );
+            let waxed = game.world.block(2, 64, 0);
+            assert_eq!(
+                &*game.res.facts().get(waxed).name,
+                "minecraft:waxed_copper_block"
+            );
+            // An item with no use on a block passes; an empty stack is refused; an unloaded
+            // position fails.
+            assert_eq!(
+                game.level_use_item_on_block(
+                    level,
+                    [-2, 64, 0],
+                    stack("minecraft:diamond"),
+                    Direction::Up
+                ),
+                Ok(InteractionResult::Pass)
+            );
+            assert_eq!(
+                game.level_use_item_on_block(
+                    level,
+                    [-2, 64, 0],
+                    ItemStack::new("minecraft:iron_hoe", 0),
+                    Direction::Up
+                ),
+                Err(UseRefusal::UnknownItem)
+            );
+            assert_eq!(
+                game.level_use_item_on_block(
+                    level,
+                    [100_000, 64, 0],
+                    stack("minecraft:iron_hoe"),
+                    Direction::Up
+                ),
+                Ok(InteractionResult::Fail)
             );
         });
     }
@@ -2786,6 +3028,7 @@ pub(super) mod tests {
                         ticks_frozen: 0,
                         invulnerable: false,
                         invulnerable_time: 0,
+                        impulse: Default::default(),
                     });
                 }
                 guest.inventory[0] = Some(ItemStack::new("minecraft:stone", 1));
@@ -4281,6 +4524,7 @@ pub(super) mod tests {
                 .unwrap()
         };
         game.inventory[game.selected] = Some(horizon_client::items::ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: "minecraft:light".into(),
             count: 1,
             damage: 0,
@@ -4590,6 +4834,7 @@ pub(super) mod tests {
                 panic!("chest block entity missing")
             };
             items[0] = Some(horizon_client::items::ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: "minecraft:diamond".into(),
                 count: 3,
                 damage: 0,

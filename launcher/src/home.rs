@@ -320,11 +320,7 @@ impl Launcher {
             PlayPress::PrepareThenPlay => {
                 play = play.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.picker.open = false;
-                    this.play_when_prepared = this
-                        .selected()
-                        .cloned()
-                        .zip(this.selected_instance().map(|i| i.id.clone()));
-                    this.prepare(backend::MinecraftFrom::Install);
+                    this.prepare_and_play();
                     cx.notify();
                 }))
             }
@@ -434,6 +430,7 @@ impl Launcher {
         let field = div()
             .id("friend-code")
             .track_focus(&self.friend_focus)
+            .child(crate::pad_nav::field(&self.friend_focus))
             .flex()
             .flex_1()
             .min_w_0()
