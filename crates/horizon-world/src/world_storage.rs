@@ -147,8 +147,8 @@ mod tests {
             Some("native")
         );
         fs::write(&journal, format!("native{}\n", " ".repeat(128))).unwrap();
-        let error = conversion_journal_target(&dir)
-            .expect_err("oversized journal must be rejected");
+        let error =
+            conversion_journal_target(&dir).expect_err("oversized journal must be rejected");
         assert!(error.to_string().contains("unreadable"), "{error}");
         let _ = fs::remove_dir_all(&dir);
     }
