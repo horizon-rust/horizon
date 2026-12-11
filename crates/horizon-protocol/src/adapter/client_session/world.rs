@@ -311,7 +311,7 @@ pub(super) fn swing(payload: &[u8]) -> Result<Vec<u8>> {
 mod tests {
     //! Each packet written in 26.2's layout here is read back with `translate`'s 26.2 reader, which brings
     //! it to the pinned layout again.
-    use super::super::super::{ServerVersion, translate};
+    use super::super::super::{ServerVersion, Session, translate};
     use super::*;
     use crate::State;
     use horizon_core::nbt::Tag;
@@ -544,7 +544,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let back = translate::light_update(&old).unwrap();
+        let back = translate::light_update(&Session::new(ServerVersion::V26_2), &old).unwrap();
         assert_eq!(play::LightUpdate::read(&mut Reader::new(&back)).unwrap(), p);
     }
 
@@ -604,10 +604,10 @@ mod tests {
             data: Some(ParticleData::State(5543)),
         };
         assert_eq!(send(block.clone()), block);
-        // 44 is new in 26.3: it shows as its stand-in, 41.
+        // 45 is new in 26.3: it shows as its stand-in, cherry_leaves (42).
         assert_eq!(
-            send(Particle { id: 44, data: None }),
-            Particle { id: 41, data: None }
+            send(Particle { id: 45, data: None }),
+            Particle { id: 42, data: None }
         );
     }
 
@@ -864,7 +864,7 @@ mod tests {
         let sent = s.clientbound(&p.encode()).unwrap().unwrap();
         let mut r = Reader::new(&sent);
         r.varint().unwrap();
-        let back = translate::light_update(r.rest()).unwrap();
+        let back = translate::light_update(&Session::new(s.version), r.rest()).unwrap();
         assert_eq!(
             play::Clientbound::decode(packet_ids::play::clientbound::LIGHT_UPDATE, &back).unwrap(),
             p
