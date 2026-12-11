@@ -2965,12 +2965,8 @@ fn resolve_poi(
         .and_then(|old| {
             old.map(|mut old| {
                 upgrade_record(Folder::Poi, &mut old, || None)?;
-                if backend.is_some()
-                    && !matches!(old.tag.get("Sections"), Some(Tag::Compound(sections))
-                        if sections.values().all(|section| matches!(section, Tag::Compound(_))
-                            && matches!(section.get("Records"), None | Some(Tag::List(_)))))
-                {
-                    return Err("invalid saved POI sections".into());
+                if backend.is_some() {
+                    validate_saved_poi_sections(&old)?;
                 }
                 Ok(old)
             })
@@ -4217,11 +4213,22 @@ pub enum DatIssue {
 
 pub use horizon_world::world_storage::{
     CONVERT_JOURNAL, NATIVE_LEVEL, NATIVE_STORE, conversion_journal_target, has_conversion_journal,
-    is_native as is_native_world, require_no_conversion_journal,
+    is_native as is_native_world, is_native_store_dir, require_no_conversion_journal,
 };
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
 const NATIVE_INITIALIZING: &str = "HorizonNativeInitializing";
+
+/// Validate the POI schema shared by native loading and offline conversion.
+pub fn validate_saved_poi_sections(record: &NamedTag) -> Result<()> {
+    if !matches!(record.tag.get("Sections"), Some(Tag::Compound(sections))
+        if sections.values().all(|section| matches!(section, Tag::Compound(_))
+            && matches!(section.get("Records"), None | Some(Tag::List(_)))))
+    {
+        return Err("invalid saved POI sections".into());
+    }
+    Ok(())
+}
 
 /// Validate the terrain fields shared by native loading and offline conversion.
 pub fn validate_saved_chunk_header(record: &NamedTag) -> Result<ChunkStatus> {
@@ -4302,8 +4309,7 @@ fn has_native_store(path: &Path) -> std::io::Result<bool> {
 
 fn is_converter_sidecar(name: &std::ffi::OsStr) -> bool {
     name.to_str().is_some_and(|name| {
-        matches!(name, "chunks.horizon.backup" | "chunks.anvil.backup")
-            || name.starts_with(".chunk-convert-staging-")
+        name == "chunks.horizon.backup" || name.starts_with(".chunk-convert-staging-")
     })
 }
 
@@ -4335,13 +4341,10 @@ fn scan_dimension_storage(path: &Path, depth: usize, journals: bool) -> std::io:
                     path.display()
                 )));
             }
-            let anvil_dimension = ["region", "entities", "poi"]
-                .iter()
-                .any(|folder| path.join(folder).is_dir());
-            if anvil_dimension && !path.join("commit.sec").exists() {
-                found |= scan_dimension_storage(&path, depth + 1, journals)?;
-            } else {
+            if horizon_world::world_storage::is_native_store_dir(&path)? {
                 found = true;
+            } else {
+                found |= scan_dimension_storage(&path, depth + 1, journals)?;
             }
         } else if kind.is_dir() && !(depth >= 2 && is_converter_sidecar(&name)) {
             found |= scan_dimension_storage(&path, depth + 1, journals)?;

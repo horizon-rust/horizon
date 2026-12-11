@@ -3,8 +3,8 @@ use horizon_chunk_store::vfs::{RealVfs, SyncMode};
 use horizon_client_lib::{
     Result,
     save::{
-        Backend, BackendChunk, BackendContext, BackendFactory, LevelShape, is_native_world,
-        require_no_conversion_journal, set_backend_factory, set_world_converter,
+        Backend, BackendChunk, BackendContext, BackendFactory, LevelShape, is_native_store_dir,
+        is_native_world, require_no_conversion_journal, set_backend_factory, set_world_converter,
         validate_native_guard,
     },
 };
@@ -275,10 +275,17 @@ impl Dimensions {
                 };
             }
             let validated_root = recoverable_root.expect("real dimension path");
-            convert::recover_switch(validated_root)?;
-            return match fs::symlink_metadata(validated_root.join(STORE_DIR)) {
+            recover_switch_checked(&canonical_world, validated_root)?;
+            let store = validated_root.join(STORE_DIR);
+            return match fs::symlink_metadata(&store) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
+                Ok(metadata)
+                    if metadata.is_dir()
+                        && !is_native_store_dir(&store)? =>
+                {
+                    Ok(None)
+                }
                 Ok(_) => Err(format!(
                     "{} has a native store but no native world metadata",
                     root.display()
@@ -323,7 +330,7 @@ impl Dimensions {
         if health.failure.get().is_some() {
             return Ok(Some(Arc::new(DisabledDimension(health.clone()))));
         }
-        convert::recover_switch(&root)?;
+        recover_switch_checked(&canonical_world, &root)?;
         match fs::symlink_metadata(&store) {
             Ok(entry) if entry.is_dir() => (),
             Ok(_) => {
@@ -369,6 +376,32 @@ impl Dimensions {
 enum DimensionPath {
     Real(PathBuf),
     Symlink(PathBuf),
+}
+
+fn recover_switch_checked(canonical_world: &Path, root: &Path) -> Result<()> {
+    if convert::has_switch_journal(root)? {
+        require_no_world_symlinks(canonical_world)?;
+        convert::recover_switch(root)?;
+    }
+    Ok(())
+}
+
+fn require_no_world_symlinks(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "refusing conversion recovery in a world with symbolic link {}",
+                entry.path().display()
+            )
+            .into());
+        }
+        if kind.is_dir() {
+            require_no_world_symlinks(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn check_relative_under_world(world: &Path, root: &Path) -> Result<()> {

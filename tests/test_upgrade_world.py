@@ -40,6 +40,13 @@ class UpgradeWorldTest(unittest.TestCase):
             root = Path(directory)
             dimension = root / 'dimensions/test/custom'
             (dimension / 'chunks.horizon/region').mkdir(parents=True)
+            (dimension / 'chunks.horizon/nested/region').mkdir(parents=True)
             (dimension / 'chunks.horizon.backup/chunks.horizon').mkdir(parents=True)
             (dimension / '.chunk-convert-staging-test/chunks.horizon').mkdir(parents=True)
             self.assertFalse(upgrade_world.uses_native_storage(root))
+
+    def test_native_dimension_under_backup_like_namespace_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dimensions/chunks.horizon.backup/custom/chunks.horizon').mkdir(parents=True)
+            self.assertTrue(upgrade_world.uses_native_storage(root))

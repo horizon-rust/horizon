@@ -4461,4 +4461,22 @@ mod force_upgrade_tests {
             Some("Forcing world upgrade!")
         );
     }
+
+    #[test]
+    fn force_upgrade_refuses_native_world() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-force-upgrade-native-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        horizon_client::save::Level::default()
+            .write_new_native(&dir)
+            .unwrap();
+        let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
+        let error = force_upgrade_existing_world(&dir, upgrade)
+            .err()
+            .expect("native world should refuse --forceUpgrade");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(error.to_string().contains("native Horizon chunk storage"), "{error}");
+    }
 }

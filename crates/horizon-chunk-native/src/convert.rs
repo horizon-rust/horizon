@@ -450,7 +450,7 @@ fn world_context(root: &Path) -> Result<Option<(&Path, Option<String>)>> {
 }
 
 fn world_files(root: &Path) -> bool {
-    ["level.dat", "level.horizon.dat"]
+    ["level.dat", "level.dat_old", "level.horizon.dat"]
         .iter()
         .any(|name| root.join(name).exists())
 }
@@ -780,6 +780,9 @@ impl Reader<'_> {
         {
             return Err("entity record has no Entities list".into());
         }
+        if self.folder == Folder::Poi {
+            save::validate_saved_poi_sections(&tag)?;
+        }
         if self.folder == Folder::Chunk {
             if !matches!(tag.tag.get("DataVersion"), Some(Tag::Int(DATA_VERSION))) {
                 return Err("chunk data fix did not produce the current DataVersion".into());
@@ -823,6 +826,15 @@ fn check_legacy_palettes(tag: &Tag, dimension_id: &str) -> Result<()> {
     };
     let padded = version >= 2527;
     for section in sections {
+        if let Some(blocks) = section.get("Blocks")
+            && !matches!(blocks, Tag::ByteArray(bytes) if bytes.len() == 4096)
+        {
+            return Err(format!(
+                "section Y {:?}: invalid pre-flattening Blocks array",
+                section.get("Y")
+            )
+            .into());
+        }
         let (palette, data) = (section.get("Palette"), section.get("BlockStates"));
         if palette.is_none() && data.is_none() {
             continue;

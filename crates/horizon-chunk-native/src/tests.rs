@@ -257,6 +257,37 @@ fn canonical_paths_share_one_backend_and_reopen_after_drop() {
 }
 
 #[test]
+fn second_open_refuses_a_failed_backend() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    let root = world.join("dimension");
+    save::Level::default().write_new_native(world).unwrap();
+    let factory = factory();
+    let first = factory(world, &root, SHAPE).unwrap().unwrap();
+    let obstruction = root.join(STORE_DIR).join("r.0.0.sr");
+    fs::create_dir(&obstruction).unwrap();
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::Int(1),
+    };
+    assert!(
+        first
+            .write("entities", &[((0, 0), BackendRecord::Tag(&tag))])
+            .is_err()
+    );
+    let error = factory(world, &root, SHAPE)
+        .err()
+        .expect("second handle should not reuse a failed backend");
+    assert!(error.to_string().contains("write entities"), "{error}");
+    drop(first);
+    fs::remove_dir(&obstruction).unwrap();
+    let reopened = factory(world, &root, SHAPE).unwrap().unwrap();
+    reopened
+        .write("entities", &[((0, 0), BackendRecord::Tag(&tag))])
+        .unwrap();
+}
+
+#[test]
 fn native_world_savedir_round_trip_and_simultaneous_open() {
     install_once();
     let directory = tempfile::tempdir().unwrap();
@@ -527,6 +558,33 @@ fn rejects_region_tag_with_wrong_coordinates_before_publication() {
             .is_none()
     );
     assert!(backend.storage_failure().is_none());
+}
+
+#[test]
+fn mismatched_read_context_does_not_latch_world_health() {
+    let backend = open(Arc::new(SimVfs::new()));
+    let mut wrong = context();
+    wrong.shape = LevelShape::NETHER;
+    assert!(backend.load_chunk(TARGET.0, TARGET.1, &wrong).is_err());
+    assert!(backend.storage_failure().is_none());
+    let expected = chunk(TARGET, 5);
+    write_chunk(&backend, &expected).unwrap();
+    assert_eq!(read(&backend, TARGET), Export::Native(bytes(&export(&expected))));
+}
+
+#[test]
+fn anvil_dimension_with_child_dimension_named_like_native_store_opens() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    save::Level::default().write(world).unwrap();
+    let parent = save::dimension_dir(world, "test:a");
+    let child = save::dimension_dir(world, "test:a/chunks.horizon");
+    fs::create_dir_all(parent.join("region")).unwrap();
+    fs::create_dir_all(child.join("region")).unwrap();
+    let factory = factory();
+    assert!(factory(world, &parent, SHAPE).unwrap().is_none());
+    fs::write(child.join("commit.sec"), b"store").unwrap();
+    assert!(factory(world, &parent, SHAPE).is_err());
 }
 
 #[test]
@@ -1123,6 +1181,43 @@ fn batches_reclaim_space_without_an_explicit_maintenance_call() {
     assert_eq!(
         backend.read_tag("entities", 0, 0).unwrap().unwrap().tag,
         small.tag
+    );
+}
+
+#[test]
+fn maintenance_failure_acknowledges_synced_batch_and_stops_later_operations() {
+    let probe = Arc::new(Probe::default());
+    let backend = open(probe.clone());
+    let mut random = Rng::new(41);
+    let large = NamedTag {
+        name: "".into(),
+        tag: Tag::ByteArray((0..16_384).map(|_| random.next_u64() as u8).collect()),
+    };
+    backend
+        .write(
+            "entities",
+            &[
+                ((0, 0), BackendRecord::Tag(&large)),
+                ((1, 0), BackendRecord::Tag(&large)),
+            ],
+        )
+        .unwrap();
+    probe.fail_relocations.store(true, Ordering::Relaxed);
+    backend
+        .write("entities", &[((0, 0), BackendRecord::Delete)])
+        .expect("already-synced batch must not fail on post-commit maintenance");
+    assert!(backend.read_tag("entities", 1, 0).is_err());
+    assert!(
+        backend
+            .write("entities", &[((2, 0), BackendRecord::Tag(&large))])
+            .is_err()
+    );
+    drop(backend);
+    let reopened = open(probe.sim.clone());
+    assert!(reopened.read_tag("entities", 0, 0).unwrap().is_none());
+    assert_eq!(
+        reopened.read_tag("entities", 1, 0).unwrap().unwrap().tag,
+        large.tag
     );
 }
 

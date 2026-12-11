@@ -283,6 +283,14 @@ impl ChunkCodec {
             return Err(invalid("native rest NBT is not a full chunk"));
         }
         if strict {
+            if rest.tag.get("LastUpdate").is_some_and(|value| {
+                !matches!(
+                    value,
+                    Tag::Byte(_) | Tag::Short(_) | Tag::Int(_) | Tag::Long(_)
+                )
+            }) {
+                return Err(invalid("invalid LastUpdate"));
+            }
             if rest
                 .tag
                 .get("entities")
