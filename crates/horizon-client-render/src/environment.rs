@@ -1825,10 +1825,23 @@ mod tests {
                 "data/custom/worldgen/biome/null_attrs.json".into(),
                 file(r##"{"attributes": null}"##),
             ),
+            (
+                "data/custom/worldgen/biome/modded.json".into(),
+                file(r##"{"temperature": 0.8}"##),
+            ),
         ]));
-        let env = Environment::load_dimension_with(&world, "overworld", &PackModifiers::default())
-            .unwrap();
+        let pack = ResourceSource::indexed(std::collections::BTreeMap::from([(
+            "assets/mypack/polytone/biome_modifiers/modded_fog.json".into(),
+            file(
+                r##"{"targets": "custom:modded", "attributes_modifiers": {"visual/fog_color": "#ff0000"}}"##,
+            ),
+        )]));
+        let modifiers = PackModifiers::read(&pack);
+        let env = Environment::load_dimension_with(&world, "overworld", &modifiers).unwrap();
         assert!(env.biome("custom:no_attrs").is_none());
         assert!(env.biome("custom:null_attrs").is_none());
+        // A matching modifier still applies on top of absent local attributes.
+        let modded = sky_at(&env, "custom:modded", 0.0);
+        assert_eq!(modded.fog_color, [1.0, 0.0, 0.0]);
     }
 }
