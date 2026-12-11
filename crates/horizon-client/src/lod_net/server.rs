@@ -260,12 +260,14 @@ impl Player {
                 wire.send(data);
             }
             self.in_flight = self.in_flight.saturating_sub(1);
-            report
-                .tick
-                .add(now.saturating_duration_since(done.finished));
-            report
-                .total
-                .add(now.saturating_duration_since(done.queued));
+            if done.sampled {
+                report
+                    .tick
+                    .add(now.saturating_duration_since(done.finished));
+                report
+                    .total
+                    .add(now.saturating_duration_since(done.queued));
+            }
         }
         false
     }
@@ -502,6 +504,9 @@ struct Completed {
     /// When the job was pushed, and when its reply was ready.
     queued: Instant,
     finished: Instant,
+    /// A tile was sampled for it. An unsampled refusal is counted as dropped,
+    /// not in the sent tiles' totals and spans.
+    sampled: bool,
 }
 
 impl Service {
@@ -790,6 +795,9 @@ impl WorkerShared {
                 drop(queue);
                 self.refuse(dropped);
                 queue = lock(&self.queue);
+                if queue.stop {
+                    continue;
+                }
             }
             let Some((job, queued)) = picked else {
                 continue;
@@ -822,6 +830,10 @@ impl WorkerShared {
             (at.position, at.level.clone(), at.serving)
         }));
         let Some((position, level, serving)) = at else {
+            // Not judged (changing level), but a player who left is not sampled for.
+            while jobs.front().is_some_and(|(job, _)| job.seat.gone.load(Ordering::Acquire)) {
+                jobs.pop_front();
+            }
             return jobs.pop_front();
         };
         let mut kept = VecDeque::with_capacity(jobs.len());
@@ -863,6 +875,7 @@ impl WorkerShared {
                     data: refusal(job.request.id),
                     queued,
                     finished: now,
+                    sampled: false,
                 },
             );
         }
@@ -882,6 +895,7 @@ impl WorkerShared {
                     data: reply(job.request.id, tile),
                     queued,
                     finished,
+                    sampled: true,
                 },
             );
         }
@@ -1556,6 +1570,30 @@ mod tests {
         assert_eq!(columns.load(Ordering::Relaxed), 2 * SIDE * SIDE);
         assert_eq!(lock(&player.player).in_flight, 0);
         assert_eq!(lock(&service.shared.report).dropped, 2);
+        // The two refusals are not among the sent tiles the timing spans describe:
+        // only the sampled tile and the other player's count there.
+        wait_for("sent totals settled", || {
+            lock(&service.shared.report).total.count() == 2
+        });
+    }
+
+    #[test]
+    fn a_player_who_left_while_changing_level_is_not_sampled_for() {
+        let source = counted().1;
+        let shared = Arc::new(WorkerShared::new(64, 1));
+        let front = Front(Arc::downgrade(&shared));
+        let now = Instant::now();
+        let gone = front.seat(1, Arc::new(Tap::default()));
+        gone.settle([0.0; 3], OVERWORLD, Some(source.clone()));
+        shared.push(job(&gone, 0, 640, &source), now);
+        let staying = front.seat(2, Arc::new(Tap::default()));
+        staying.settle([0.0; 3], OVERWORLD, Some(source.clone()));
+        shared.push(job(&staying, 0, 320, &source), now);
+        // Changing level (unsettled, so no `Where` to judge by), then gone:
+        // its queued tile is dropped, not sampled, and the other player's is taken.
+        gone.unsettle();
+        gone.close();
+        assert_eq!(takes(&shared, 1), [320]);
     }
 
     #[test]
