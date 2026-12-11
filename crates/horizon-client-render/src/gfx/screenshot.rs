@@ -161,17 +161,17 @@ impl PendingScreenshot {
         }
         refuse_symlink(&self.path)?;
         let mut hdr_path = None;
-        if let Some(hdr) = &self.hdr {
-            if !skip_hdr {
-                let path = hdr_screenshot_path(&self.path);
-                match hdr.save(&path) {
-                    Ok(()) => {
-                        log::info!("Saved HDR screenshot to {}", path.display());
-                        hdr_path = Some(path);
-                    }
-                    Err(e) => {
-                        log::warn!("Horizon renderer: HDR screenshot {}: {e}", path.display())
-                    }
+        if let Some(hdr) = &self.hdr
+            && !skip_hdr
+        {
+            let path = hdr_screenshot_path(&self.path);
+            match hdr.save(&path) {
+                Ok(()) => {
+                    log::info!("Saved HDR screenshot to {}", path.display());
+                    hdr_path = Some(path);
+                }
+                Err(e) => {
+                    log::warn!("Horizon renderer: HDR screenshot {}: {e}", path.display())
                 }
             }
         }
