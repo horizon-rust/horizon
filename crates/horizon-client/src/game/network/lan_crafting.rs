@@ -243,6 +243,9 @@ impl Game<'_> {
         load_player(menu, &host.hub.guests[gi]);
         menu.brewed_potion_hook = !mod_api::__private::mods().is_empty();
         menu.item_smelted_hook = menu.brewed_potion_hook;
+        // Takes from a mod menu's result slots, only for a menu type a part listens on.
+        menu.mod_result_hook = matches!(menu.kind(), Kind::Mod(t)
+            if mod_api::__private::menu_listens(mod_api::HookId::MenuResultTake, t.id));
         let result = op(menu, &env);
         drop(parts);
         self.guest_bundle_sounds(gi, std::mem::take(&mut menu.player_sounds));
@@ -689,6 +692,26 @@ impl Game<'_> {
             && !changed.contains(&slot)
         {
             changed.push(slot);
+        }
+        // `Slot.onTake` of a mod menu's result slot, once the block entity and its linked
+        // containers hold what the click left: a listener reads the machine after the take,
+        // and nothing of the click writes over what it changes.
+        let takes = std::mem::take(&mut menu.mod_result_takes);
+        if !takes.is_empty()
+            && let Some(menu_type) = mod_type.map(|t| t.id)
+        {
+            self.as_guest(conn, |g| {
+                for (slot, stack) in &takes {
+                    g.native_menu_result_take(
+                        uuid,
+                        entity_id,
+                        menu_type,
+                        [pos.0, pos.1, pos.2],
+                        *slot,
+                        stack,
+                    );
+                }
+            });
         }
         if let Some(host) = self.lan.as_mut() {
             *host.menus.entry(conn).or_default().crafting.machine = Some((p.container, menu));
