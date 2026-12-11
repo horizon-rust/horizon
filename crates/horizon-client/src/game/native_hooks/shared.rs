@@ -2890,7 +2890,7 @@ impl Game<'_> {
                     g.conn,
                     g.uuid,
                     g.name.clone(),
-                    crate::game::Dim::from_id(&g.dimension),
+                    crate::game::Dim::from_name(g.dimension),
                 )
             })
             .collect();
