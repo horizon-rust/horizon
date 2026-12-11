@@ -2752,6 +2752,64 @@ mod tests {
         });
     }
 
+    /// `AbstractArrow`'s constructor is the only projectile constructor that
+    /// applies a stack's implicit components: a dispensed snowball from a
+    /// `can_break` stack saves no predicate, a dispensed arrow saves its
+    /// stack's.
+    #[test]
+    #[ignore = "daily"]
+    fn a_dispensed_snowball_gains_no_can_break_but_a_dispensed_arrow_keeps_its_stacks() {
+        use horizon_client::chunk::Chunk;
+        use std::sync::Arc;
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let predicate =
+                horizon_core::nbt::parse_snbt("{blocks:\"minecraft:chorus_flower\"}")
+                    .unwrap()
+                    .0;
+            let stack_with = |item: &str| {
+                let mut stack = ItemStack::new(item, 1);
+                stack
+                    .data_mut()
+                    .set_other("minecraft:can_break", Some(predicate.clone()));
+                stack
+            };
+            let dispensed = |game: &mut Game<'_>, item: &str| {
+                let before = game.creatures.projectiles.iter().count();
+                game.dispense_item((5, 64, 5), Direction::East, stack_with(item))
+                    .unwrap();
+                game.creatures
+                    .projectiles
+                    .iter()
+                    .nth(before)
+                    .unwrap()
+                    .clone()
+            };
+            let snowball = dispensed(game, "minecraft:snowball");
+            assert!(matches!(snowball.kind, ProjectileKind::Snowball));
+            assert!(snowball.can_break.is_none());
+            assert!(
+                horizon_client::entity_nbt::throwable_to_nbt(&snowball, [1; 4], None, None)
+                    .unwrap()
+                    .get("can_break")
+                    .is_none()
+            );
+            let arrow = dispensed(game, "minecraft:arrow");
+            assert!(matches!(arrow.kind, ProjectileKind::Arrow { .. }));
+            assert_eq!(arrow.can_break.as_ref(), Some(&predicate));
+            assert_eq!(
+                horizon_client::entity_nbt::arrow_to_nbt(&arrow, [1; 4], None, None, None)
+                    .unwrap()
+                    .get("can_break"),
+                Some(&predicate)
+            );
+        });
+    }
+
     /// Dresses only the entity type it is told to: what the part of an iron helmet answers to
     /// `can_equip`, and what it was asked as `(slot, entity, kind, position)`, the position read
     /// from the entity's handle through the read-only `Host`.

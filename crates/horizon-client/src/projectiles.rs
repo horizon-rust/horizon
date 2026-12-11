@@ -1164,11 +1164,14 @@ impl Projectile {
     /// `AbstractArrow(type, mob, level, pickupItemStack, ...)`: the stack the
     /// arrow (or a mob's trident) was shot as, with the implicit components it
     /// carries applied (`Projectile.canBreak` from `minecraft:can_break`).
+    /// Only an arrow-family projectile applies them, as vanilla's
+    /// `AbstractArrow` constructor does; a throwable or hurting projectile
+    /// dispensed from the same stack (`set_thrown_stack`) never does.
     pub fn set_arrow_item(&mut self, item: &crate::items::ItemStack) {
         if let Some(a) = self.arrow.as_mut() {
             a.set_item(item);
+            self.can_break = can_break_from_stack(item);
         }
-        self.can_break = can_break_from_stack(item);
     }
     /// `Snowball(level, owner, stack)` / `ThrownEgg(level, owner, stack)`:
     /// the stack it is thrown or dispensed as (`ThrowableItemProjectile.setItem`),
