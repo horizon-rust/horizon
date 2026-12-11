@@ -6,6 +6,9 @@ use mod_api::DimensionTransitionCause;
 impl Game<'_> {
     pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
         self.observe_client_packet(&packet);
+        if let Some(r) = self.remote.as_mut() {
+            r.entity_mirror.apply(&packet);
+        }
         match packet {
             // ClientCommonPacketListenerImpl.handlePing runs on the game
             // thread, after all preceding packets (especially teleports).
@@ -1783,7 +1786,7 @@ impl Game<'_> {
                     trust,
                     narration,
                     sender: p.sender,
-                    chat_type: p.chat_type.chat_type,
+                    chat_type: p.chat_type.chat_type.registry_id(),
                     player,
                 });
             }
@@ -1799,7 +1802,7 @@ impl Game<'_> {
                     trust: ChatTrust::Secure,
                     narration,
                     sender: 0,
-                    chat_type: p.chat_type.chat_type,
+                    chat_type: p.chat_type.chat_type.registry_id(),
                     player: None,
                 });
             }
