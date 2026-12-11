@@ -1152,7 +1152,14 @@ const ITEM_CRASH_KEYS: [&str; 3] = ["Item Type", "Item Components", "Item Foil"]
 fn item_crash_details(stack: &ItemStack, foil: bool) -> [(&'static str, String); 3] {
     [
         ("Item Type", stack.item.to_string()),
-        ("Item Components", format!("{:?}", stack.extra)),
+        // Vanilla's `DataComponentMap.toString`: `{}` when default.
+        (
+            "Item Components",
+            stack.extra.as_ref().map_or_else(
+                || "{}".to_string(),
+                |extra| format!("{extra:?}"),
+            ),
+        ),
         ("Item Foil", foil.to_string()),
     ]
 }
@@ -1643,7 +1650,7 @@ mod tests {
             item_crash_details(&stack, true),
             [
                 ("Item Type", "minecraft:diamond".to_string()),
-                ("Item Components", "None".to_string()),
+                ("Item Components", "{}".to_string()),
                 ("Item Foil", "true".to_string()),
             ]
         );
