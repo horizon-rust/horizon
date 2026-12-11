@@ -128,7 +128,9 @@ def check_committed(root, base=None, against="HEAD", worktree=False):
     if worktree:
         if target != revision(root, "HEAD"):
             raise ValueError("--worktree requires the candidate to be HEAD")
-        if git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", RECORDS):
+        dirty = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", RECORDS)
+        # Status -z includes both paths of a rename; either JSON name needs committing.
+        if any(name.endswith(b".json") for name in dirty.split(b"\0")):
             raise ValueError("uncommitted review records; commit them before checking the candidate")
     if base is None:
         names = git(root, "ls-tree", "-r", "--name-only", "-z", target, "--", RECORDS)

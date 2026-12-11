@@ -159,6 +159,18 @@ class ScopedReviewTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("uncommitted reviewed source", result.stderr)
 
+    def test_non_json_documentation_does_not_require_committing_review_records(self):
+        path = self.root / "docs/security-reviews/README.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("Documentation, not a review record.\n", encoding="utf-8")
+        for staged in (False, True):
+            with self.subTest(staged=staged):
+                if staged:
+                    self.git("add", str(path.relative_to(self.root)))
+                result = self.cli("--base", self.commit, "--worktree")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("0 changed candidate review record(s)", result.stdout)
+
     def test_missing_base_and_nonregular_candidate_records_fail(self):
         self.commit_record()
         result = self.cli("--base", "0" * 40)
