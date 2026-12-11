@@ -89,6 +89,8 @@ pub(super) struct ModsState {
     /// the window and its server. A later data reload must not overlay an
     /// already generated root recursively.
     pub(super) content_base: Arc<std::sync::OnceLock<PathBuf>>,
+    /// Shared checks from this launch, including for the integrated server's installed-mod list.
+    pub(super) startup_packages: Option<Arc<horizon_mod_package::selection::StartupPackages>>,
     /// `--dev-mod PATH`: content mods always on.
     pub(super) dev: Vec<PathBuf>,
     pub(super) native: std::sync::Arc<horizon_mod_package::runtime::Runtime>,
@@ -183,15 +185,19 @@ impl ModsState {
         game_dir: &std::path::Path,
         enabled: &std::collections::BTreeSet<String>,
     ) {
-        self.selected =
-            horizon_mod_package::selection::content_packages(game_dir, enabled, &self.dev)
-                .filter(|selected| {
-                    let id = &selected.package.manifest.id;
-                    // A refused wasm mod's content stays out with its code.
-                    !self.native.built().iter().any(|built| built.id == *id)
-                        && !crate::entry::code_startup_refused(id)
-                })
-                .collect();
+        self.selected = horizon_mod_package::selection::content_packages_with_snapshot(
+            game_dir,
+            enabled,
+            &self.dev,
+            self.startup_packages.as_deref(),
+        )
+        .filter(|selected| {
+            let id = &selected.package.manifest.id;
+            // A refused wasm mod's content stays out with its code.
+            !self.native.built().iter().any(|built| built.id == *id)
+                && !crate::entry::code_startup_refused(id)
+        })
+        .collect();
         self.refused = Default::default();
     }
 
@@ -554,7 +560,7 @@ fn register_special_model_renderers() {
             );
         }
     }
-    let (mut renderers, replaced) = registry.into_renderers();
+    let (mut renderers, replaced) = registry.into_renderers_with_context();
     for replaced in replaced {
         let name = |id: Option<&str>| id.unwrap_or("the game").to_owned();
         log::warn!(
@@ -568,9 +574,13 @@ fn register_special_model_renderers() {
     let kept = horizon_assets::item_model::register_special_model_types(
         renderers.keys().cloned().collect(),
     );
-    super::native_special_renderers::register(
+    super::native_special_renderers::register_with_context(
         kept.into_iter()
-            .filter_map(|kind| renderers.remove(&kind).map(|renderer| (kind, renderer)))
+            .filter_map(|kind| {
+                renderers
+                    .remove(&kind)
+                    .map(|(context, renderer)| (kind, context, renderer))
+            })
             .collect(),
     );
 }
@@ -631,6 +641,7 @@ pub(super) fn register_meshing(role: ExecutionRole) {
     register_color_resolvers(role);
     register_block_tint_sources(role);
     add_section_geometry(role);
+    register_skin_processors(role);
 }
 
 /// The native mods' colour resolvers (`native_register_color_resolvers`), kept once at start,
@@ -663,6 +674,16 @@ fn add_section_geometry(role: ExecutionRole) {
     let mut registry = mod_api::SectionGeometryRegistry::default();
     Game::native_add_section_geometry(&RegistrationContext::new(), &mut registry);
     horizon_client::mesher::register_section_geometry(registry.into_renderers());
+}
+/// The native mods' skin processors (`native_register_skin_processors`), kept once at start, before
+/// resources load; every skin the game refuses is offered to them.
+fn register_skin_processors(role: ExecutionRole) {
+    if !role.is_client() {
+        return;
+    }
+    let mut registry = mod_api::SkinProcessorRegistry::default();
+    Game::native_register_skin_processors(&RegistrationContext::new(), &mut registry);
+    horizon_client::skins::register_skin_processors(registry.into_processors());
 }
 /// The native mods' entity renderers (`native_register_entity_renderers`), kept once at start,
 /// before resources load; every resource load resolves each type's renderer.
@@ -1083,6 +1104,13 @@ pub(super) fn content_root(
         |id| horizon_client_core::potions::effect(id).map(|def| def.index),
     )
     .map_err(|errors| errors.join("\n"))?;
+    for def in horizon_client_core::potions::mod_effects() {
+        if let Some(owner) = def.owner
+            && let Some(key) = mod_api::__private::effect_key_by_index(def.index)
+        {
+            mod_api::__private::set_effect_owner(key, owner);
+        }
+    }
     let behavior: serde_json::Value =
         horizon_world::json_file::read(&overlay.root.prepared().join("block-behaviours.json"))?;
     let fluids = behavior["fluids"]
@@ -1170,6 +1198,12 @@ fn register_block_entity_types(
     for block in mods.iter().flat_map(|m| &m.content.blocks) {
         if let Some(kind) = horizon_client::lan::chunks::block_entity_type(&block.template) {
             types.template(block.id.clone(), block.template.clone(), kind.to_owned());
+            // A template whose vanilla block holds items holds them here too, so a
+            // content mod's chest opens as a chest.
+            if horizon_client::containers::BlockEntity::has_builtin_item_container(&block.template)
+            {
+                types.add_valid(&block.id, kind)?;
+            }
         }
     }
     mod_api::__private::resolve_block_entity_types(types.names(), |id| types.key(id))
@@ -1248,6 +1282,14 @@ fn register_block_entity_types(
         if blocks.id(block).is_none() {
             return Err(format!("unknown block {block}").into());
         }
+        if block == block_entity_types::WATER_CAULDRON
+            && let Some(owner) = types.type_for(block)
+            && owner != kind
+        {
+            return Err(
+                format!("block {block} is already owned by block entity type {owner}").into(),
+            );
+        }
         if let Some(base) = bases.get(kind)
             && !classes
                 .get(block)
@@ -1289,18 +1331,24 @@ fn announced_entry(
 fn register_mob_effects(mods: &[horizon_client::mod_content::ContentMod]) {
     use horizon_client::brewing::{self, Category};
     use horizon_mod_package::content::EffectCategory;
-    let effects = horizon_client::mod_content::mob_effects(mods);
+    let effects = horizon_client::mod_content::mob_effects_with_owners(mods);
     if effects.is_empty() {
         return;
     }
-    let ids: Vec<String> = effects.iter().map(|e| e.id.clone()).collect();
-    let set = brewing::register_mod_effects(effects.into_iter().map(|e| {
+    let ids: Vec<String> = effects.iter().map(|(_, e)| e.id.clone()).collect();
+    let set = brewing::register_mod_effects_owned(effects.into_iter().map(|(owner, e)| {
         let category = match e.category {
             EffectCategory::Beneficial => Category::Beneficial,
             EffectCategory::Harmful => Category::Harmful,
             EffectCategory::Neutral => Category::Neutral,
         };
-        (e.id.clone(), e.color, category, e.sort_order)
+        (
+            owner.to_owned(),
+            e.id.clone(),
+            e.color,
+            category,
+            e.sort_order,
+        )
     }));
     if !set
         && brewing::mod_effects()
@@ -1378,6 +1426,7 @@ fn register_menu_types(
     {
         log::warn!("Horizon: the mods' menu types changed; restart the game to use them");
     }
+    containers::register_mod_block_menus(horizon_client::mod_content::block_menus(mods));
     Ok(())
 }
 
@@ -1617,7 +1666,20 @@ impl Game<'_> {
             .iter()
             .map(|path| {
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
-                let package = match horizon_mod_package::Package::read(path) {
+                let package;
+                let read = match self
+                    .mods
+                    .startup_packages
+                    .as_ref()
+                    .and_then(|reads| reads.get(path))
+                {
+                    Some(read) => read.map(Arc::as_ref),
+                    None => {
+                        package = horizon_mod_package::Package::read(path);
+                        package.as_ref().map_err(String::as_str)
+                    }
+                };
+                let package = match read {
                     Ok(package) => package,
                     Err(e) => {
                         return Installed {
@@ -1634,7 +1696,7 @@ impl Game<'_> {
                 let refused = crate::entry::code_refusal(&m.id);
                 live_switch_of(
                     path,
-                    &package,
+                    package,
                     self.mods.dev.contains(path),
                     &mut content_ids,
                     &mut live_ids,
@@ -1768,6 +1830,7 @@ impl Game<'_> {
             g.settings.mods.enabled = enabled.clone();
             g.mods.applied = Some(enabled);
             g.mods.selected = selected;
+            g.mods.startup_packages = None;
             g.mods.refused = refused;
             g.mods.data_switched = true;
             if g.world_root.as_os_str().is_empty() {
@@ -3089,7 +3152,7 @@ mod tests {
                 .map(|id| {
                     let path = f.0.join(format!("{id}.hmod"));
                     horizon_mod_package::selection::SelectedPackage {
-                        package: horizon_mod_package::Package::read(&path).unwrap(),
+                        package: horizon_mod_package::Package::read(&path).unwrap().into(),
                         path,
                     }
                 })

@@ -85,6 +85,8 @@ pub struct Metadata {
     pub particle_lights: Vec<horizon_shader_api::manifest::ParticleLight>,
     /// `[[lights]]`, for the colour of held and dropped items' light.
     pub light_colors: Vec<horizon_shader_api::manifest::LightColor>,
+    /// `[[entity_materials]]`, for `EntityInput.entity_material`.
+    pub entity_materials: Vec<horizon_shader_api::manifest::EntityMaterial>,
 }
 
 impl Metadata {
@@ -93,6 +95,7 @@ impl Metadata {
             name: report.manifest.name.clone(),
             particle_lights: report.manifest.particle_lights.clone(),
             light_colors: report.manifest.lights.clone(),
+            entity_materials: report.manifest.entity_materials.clone(),
         }
     }
 }
@@ -430,12 +433,23 @@ impl NativePack {
         frame.epochs = (kept.as_ref()).map(|_| super::native_post::kept::Epochs::new(reach));
         check_cancelled(cancel)?;
         // `[displacement]`, unless its option is off; nothing to displace without heights.
+        let compute_supported = device.limits().max_compute_invocations_per_workgroup > 0
+            && device.limits().max_storage_textures_per_shader_stage >= 1;
         let displacement = report
             .manifest
             .displacement
             .as_ref()
             .filter(|d| option_on(constants, d.option.as_ref()))
             .filter(|_| terrain.pbr.is_some())
+            .filter(|_| {
+                if !compute_supported {
+                    log::warn!(
+                        "Horizon native shader: skipping [displacement] because compute shaders \
+                         are unsupported on this GPU/backend"
+                    );
+                }
+                compute_supported
+            })
             .map(|d| {
                 // No more cells than the height maps have texels.
                 let texels = terrain.pbr.map_or(16, |p| p[0].width());
@@ -541,7 +555,16 @@ impl NativePack {
                     report.manifest.sky.as_ref(),
                     &frame,
                 );
-                NativeSky::new(device, globals, (&frame, kept), stage, constants, format)
+                let scale = report.manifest.sky.as_ref().and_then(|s| s.scale);
+                NativeSky::new(
+                    device,
+                    globals,
+                    (&frame, kept),
+                    stage,
+                    constants,
+                    format,
+                    scale,
+                )
             })
             .transpose()?;
         check_cancelled(cancel)?;
@@ -712,11 +735,16 @@ impl NativePack {
         if let (Some(r), Some(_)) = (&mut self.frame.ray_lights, &scene) {
             r.update(queue, frame.camera, (lights, min_y), light_revision);
         }
-        let Some(t) = &mut self.timing else {
-            return false;
-        };
-        t.begin(device, queue);
-        self.sky.is_some() && t.recording() && sky_visible && frame.skybox
+        // A small sky (`[sky] scale`) is drawn in a pass of its own, as is a timed frame's sky.
+        let small = (self.sky.as_mut())
+            .and_then(|s| s.small.as_mut())
+            .map(|s| s.world = size)
+            .is_some();
+        let timed = self.timing.as_mut().is_some_and(|t| {
+            t.begin(device, queue);
+            t.recording()
+        });
+        self.sky.is_some() && (timed || small) && sky_visible && frame.skybox
     }
 
     /// Binds the water mirror the renderer drew this frame, and outside the title screen
@@ -1013,6 +1041,60 @@ file = \"material.wgsl\"
             Default::default(),
         );
         assert!(built.is_err(), "the pack should be refused");
+    }
+
+    /// The check passes 16 quarter-size `[[post]]` outputs and the pass that draws the picture
+    /// (they fit the target memory), but each pass's layout then binds every output beside the
+    /// frame's textures, past the 16 sampled textures a stage a device may expose: such a device
+    /// refuses the pack with its error, as the docs' limits say, and one with room builds it.
+    #[test]
+    fn sixteen_post_outputs_are_refused_by_a_device_with_sixteen_textures_a_stage() {
+        use horizon_shader_api::{MANIFEST, Pack, check};
+        let _gpu = crate::gfx::test_gpu::lock();
+        let instance = crate::gfx::test_gpu::instance();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let mut manifest =
+            String::from("schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n");
+        let mut files = std::collections::BTreeMap::new();
+        let post = "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n";
+        for i in 0..17 {
+            manifest += &format!("[[post]]\nfile = \"p{i}.wgsl\"\n");
+            if i < 16 {
+                manifest += &format!("output = \"o{i}\"\nscale = 0.25\n");
+            }
+            files.insert(format!("p{i}.wgsl"), post.as_bytes().to_vec());
+        }
+        files.insert(MANIFEST.to_owned(), manifest.into_bytes());
+        let report = || check(&Pack::from_files(files.clone()).unwrap()).unwrap();
+        let build = |limit: u32| {
+            let mut limits = adapter.limits();
+            if limits.max_sampled_textures_per_shader_stage < limit {
+                return None;
+            }
+            limits.max_sampled_textures_per_shader_stage = limit;
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    required_limits: limits,
+                    ..Default::default()
+                }))
+                .ok()?;
+            let (globals, empty) = terrain_layouts(&device);
+            let shape = terrain_shape(&globals, &empty);
+            Some(
+                NativePack::new(&device, &queue, &shape, report(), &[], Default::default()).is_ok(),
+            )
+        };
+        if let Some(built) = build(16) {
+            assert!(
+                !built,
+                "a device with 16 textures a stage should refuse the pack"
+            );
+        }
+        if let Some(built) = build(32) {
+            assert!(built, "a device with 32 textures a stage builds the pack");
+        }
     }
 
     /// OpenGL can't translate a stage that loads from a depth texture (naga's GLSL writer has
