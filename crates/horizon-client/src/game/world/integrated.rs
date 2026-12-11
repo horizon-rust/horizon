@@ -1810,6 +1810,25 @@ pub(super) mod tests {
         });
     }
 
+    /// RD-0037: lowering the window's view distance in an integrated server
+    /// shrinks the server's streaming radius at once, and the per-tick
+    /// streaming update keeps it there (raising it again restores it).
+    #[test]
+    #[ignore = "daily"]
+    fn integrated_server_streaming_radius_follows_the_windows_view_distance() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let flags = Flags::default();
+            for radius in [32, 8, 16] {
+                flags.render_distance.store(radius, Ordering::Relaxed);
+                game.follow_distances(&flags);
+                assert_eq!(game.streaming.radius, radius, "follow_distances {radius}");
+                game.update_dedicated_streaming();
+                assert_eq!(game.streaming.radius, radius, "tick update {radius}");
+                assert_eq!(game.settings.render_distance, radius);
+            }
+        });
+    }
+
     fn see() -> mod_api::PermissionNode {
         mod_api::PermissionNode::new("test.see", mod_api::PermissionValueType::Boolean)
     }
