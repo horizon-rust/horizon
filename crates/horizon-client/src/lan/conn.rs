@@ -2516,7 +2516,13 @@ fn undrained_exceeded(shared: &Shared, name: &str) -> (horizon_core::nbt::Tag, S
 fn far_terrain_exceeded(shared: &Shared, name: &str) -> (horizon_core::nbt::Tag, String) {
     let reason = translatable("multiplayer.disconnect.invalid_packet", &[]);
     let Some(log) = &shared.config.log else {
-        return (reason, String::new());
+        // No log (`NetConfig::lan`'s default): no line to write, but the
+        // kick event's reason still gets `Hub::english`'s fallback text,
+        // as the old `Hub::kick` path gave it, not an empty string.
+        return (
+            reason.clone(),
+            horizon_protocol::text::plain(&reason, &Default::default()),
+        );
     };
     let line = format!("{name} broke the far terrain limits");
     (log.write)("Server thread", "WARN", &line);
@@ -5246,6 +5252,59 @@ mod tests {
             .collect();
         assert_eq!(verdicts.iter().filter(|kicked| **kicked).count(), 1);
         assert!(verdicts[crate::lod_net::STRIKES as usize - 1]);
+    }
+
+    /// A far terrain kick's hook reason keeps its text with no log
+    /// (`NetConfig::lan`'s default, `Hub::english`'s fallback) and with one
+    /// (the log's language), as the old `Hub::kick` path gave it.
+    #[test]
+    fn a_far_terrain_kick_keeps_its_reason_with_and_without_a_log() {
+        let key = "multiplayer.disconnect.invalid_packet";
+        // Without a log: the fallback renders the key itself, not "".
+        let lan = crate::lan::Lan::start_with(
+            Arc::new(SyncData::empty()),
+            crate::lan::NetConfig {
+                announce: false,
+                listen: false,
+                ..crate::lan::NetConfig::loopback(0, "Far".into(), 8)
+            },
+        )
+        .unwrap();
+        let (reason, text) = far_terrain_exceeded(&lan.shared, "Alex");
+        assert_eq!(text, key);
+        assert_eq!(
+            horizon_protocol::text::plain(&reason, &Default::default()),
+            key
+        );
+        // With a log: the log's language renders it, and the line is written.
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = lines.clone();
+        let mut lang = horizon_protocol::text::Language::new();
+        lang.insert(key.into(), "Invalid packet (test)".into());
+        let lan = crate::lan::Lan::start_with(
+            Arc::new(SyncData::empty()),
+            crate::lan::NetConfig {
+                announce: false,
+                listen: false,
+                log: Some(crate::lan::NetLog {
+                    write: Arc::new(move |_, _, line| into.lock().unwrap().push(line.to_owned())),
+                    lang: Arc::new(lang),
+                    log_ips: false,
+                }),
+                ..crate::lan::NetConfig::loopback(0, "Far".into(), 8)
+            },
+        )
+        .unwrap();
+        let (reason, text) = far_terrain_exceeded(&lan.shared, "Alex");
+        assert_eq!(text, "Invalid packet (test)");
+        assert_eq!(
+            horizon_protocol::text::plain(&reason, &Default::default()),
+            key
+        );
+        assert_eq!(
+            *lines.lock().unwrap(),
+            ["Alex broke the far terrain limits"]
+        );
     }
 
     /// A client that answers no keep-alive is timed out 30 s after the last
