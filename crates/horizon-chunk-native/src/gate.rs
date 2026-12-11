@@ -14,14 +14,32 @@ struct State {
 pub(super) struct Positions {
     state: Mutex<State>,
     changed: Condvar,
+    #[cfg(test)]
+    waiting: Mutex<Option<(Position, std::sync::mpsc::Sender<()>)>>,
 }
 
 impl Positions {
+    #[cfg(test)]
+    pub(super) fn observe_wait(&self, position: Position, signal: std::sync::mpsc::Sender<()>) {
+        *self.waiting.lock().unwrap() = Some((position, signal));
+    }
+
     pub(super) fn read(&self, position: Position) -> Read<'_> {
         let state = self.state.lock().unwrap();
         let mut state = self
             .changed
-            .wait_while(state, |state| state.writing.contains(&position))
+            .wait_while(state, |state| {
+                let blocked = state.writing.contains(&position);
+                #[cfg(test)]
+                if blocked {
+                    let mut waiting = self.waiting.lock().unwrap();
+                    if waiting.as_ref().is_some_and(|(key, _)| *key == position) {
+                        let (_, signal) = waiting.take().unwrap();
+                        let _ = signal.send(());
+                    }
+                }
+                blocked
+            })
             .unwrap();
         *state.readers.entry(position).or_default() += 1;
         Read {

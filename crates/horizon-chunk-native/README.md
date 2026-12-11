@@ -27,7 +27,9 @@ loads can proceed during encode and sync. Encoding large batches uses a persiste
 
 A replacement base, deletion or NBT record is synced before removing its old delta. After
 an interruption between commits, a native base ignores the old stamp; deletion and NBT
-reads ignore the part key entirely. Cleanup rides on the next batch's sync. If that batch
+reads ignore the part key entirely. A replacement native base also syncs removal of the
+obsolete delta before acknowledging the write. For deletion and NBT, cleanup rides on the
+next batch's sync. If that batch
 writes a new delta at the same position, the delta wins; if it replaces the base again,
 cleanup waits. After a reopen, the next base write to that position queues cleanup again.
 Only a durable write can seed the tracker. An encode failure writes nothing, forgets the
@@ -41,7 +43,8 @@ player files (`save_game_metadata`, `save_game_if_storage_healthy`), whereas a p
 logout save (`save_guest`) and other standalone saves outside the store still write.
 
 Each successful batch runs a maintenance pass with a 1 MiB relocation budget, plus at
-most one record beyond that budget. Pending relocations sync with the next batch or on
+most one record beyond that budget. A maintenance failure does not invalidate a batch
+already synced. Pending relocations sync with the next batch or on a best-effort
 store close, unless the store flushes earlier to stay within its open-file limit. The
 allocator keeps their old extents reserved until the flush. A later pass can truncate
 the released tail. Only touched regions are maintained. Region listings

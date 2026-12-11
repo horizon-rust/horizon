@@ -270,6 +270,7 @@ impl Dimensions {
                     if let Some(backend) = backend.upgrade() {
                         drop(open);
                         backend.check_shape(shape)?;
+                        backend.check_failure()?;
                         return Ok(Some(backend));
                     }
                 }
