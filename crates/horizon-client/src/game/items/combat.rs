@@ -225,6 +225,16 @@ impl CombatTracker {
         let end = if self.in_combat { now } else { self.combat_end };
         (end - self.combat_start) as i32
     }
+    /// `LivingEntity.remove`'s recheck at death: a fight the death ends
+    /// leaves combat, its end packet owed at removal. Arming is every
+    /// death's, whatever route the death message takes, and idempotent:
+    /// `take_death_leave` sends it once.
+    pub(super) fn note_death_in_combat(&mut self, now: i64) {
+        if self.in_combat && !self.death_leave_pending {
+            self.combat_end = now;
+            self.death_leave_pending = true;
+        }
+    }
     /// The end packet owed at removal for a fight death ended, taken once.
     pub(super) fn take_death_leave(&mut self) -> Option<i32> {
         if self.death_leave_pending {
@@ -737,14 +747,11 @@ impl Game<'_> {
     pub(super) fn combat_death_message_for(&mut self, me: Text) -> Text {
         self.recheck_combat();
         let entries = std::mem::take(&mut self.combat.entries);
-        if self.combat.in_combat {
-            // `LivingEntity.remove`'s recheck leaves combat at death; the
-            // packet waits for removal (`guest_respawn`), so only the end
-            // time and the debt are kept here. A mob's borrowed tracker is
-            // discarded by its caller, debt and all.
-            self.combat.combat_end = self.world.game_time;
-            self.combat.death_leave_pending = true;
-        }
+        // `LivingEntity.remove`'s recheck leaves combat at death; the
+        // packet waits for removal (`guest_respawn`), so only the end
+        // time and the debt are kept here. A mob's borrowed tracker is
+        // discarded by its caller, debt and all.
+        self.combat.note_death_in_combat(self.world.game_time);
         self.combat.in_combat = false;
         let Some(killing) = entries.last() else {
             return Text::translate("death.attack.generic", &[me]);

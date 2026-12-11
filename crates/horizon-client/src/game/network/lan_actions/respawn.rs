@@ -398,6 +398,13 @@ impl Game<'_> {
             });
             let g = &host.hub.guests[gi];
             let (id, at) = (g.entity_id, g.position);
+            // `LivingEntity.remove` rechecks the combat tracker on any
+            // death, whatever route the death message takes below (an
+            // explicit cause, below the world, messages off): a fight this
+            // death ends leaves combat at removal, in `guest_respawn`.
+            if let Some(tracker) = self.guest_combat.get_mut(&conn) {
+                tracker.note_death_in_combat(self.world.game_time);
+            }
             let reward = Experience {
                 level: g.xp_level,
                 progress: g.xp_progress,
@@ -897,6 +904,9 @@ fn put_out_and_thaw(m: &mut horizon_client::motion::PlayerMotion) {
     m.ticks_frozen = 0;
 }
 
+#[cfg(test)]
+#[path = "tests/combat_death_leave_tests.rs"]
+mod combat_death_leave_tests;
 #[cfg(test)]
 #[path = "tests/death_fire_frost_tests.rs"]
 mod death_fire_frost_tests;
