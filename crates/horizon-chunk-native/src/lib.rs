@@ -289,11 +289,11 @@ impl Backend for NativeBackend {
         z: i32,
         context: &BackendContext<'_>,
     ) -> Result<Option<BackendChunk>> {
+        self.check_shape(context.shape)?;
         let _read = self.positions.read((x, z));
         self.read(
             || format!("load chunk {x},{z}"),
             || {
-                self.check_shape(context.shape)?;
                 let Some((base, delta)) = self.pair(x, z)? else {
                     return Ok(None);
                 };

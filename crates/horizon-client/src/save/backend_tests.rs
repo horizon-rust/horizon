@@ -337,6 +337,7 @@ fn synchronous_forceload_generates_after_a_native_read_error() {
         part_tables: Default::default(),
     });
     let full_key = (0, 0);
+    let full_control = (2, 0);
     let proto_key = (1, 0);
     let corrupt_key = (0, 1);
     let valid_key = (1, 1);
@@ -353,8 +354,13 @@ fn synchronous_forceload_generates_after_a_native_read_error() {
             ),
         ]),
     };
-    let originals = [
-        (full_key, terrain(full_key)),
+    let full_chunk = |(x, z)| {
+        let mut chunk = Chunk::empty(x, z);
+        chunk.generated = true;
+        chunk.set(0, 64, 0, 1);
+        chunk
+    };
+    let proto_cases = [
         (proto_key, terrain(proto_key)),
         (corrupt_key, terrain((2, 0))),
         (valid_key, terrain(valid_key)),
@@ -364,7 +370,10 @@ fn synchronous_forceload_generates_after_a_native_read_error() {
         fail_tag_read: Some(proto_key),
         ..Default::default()
     });
-    for (key, tag) in &originals {
+    for key in [full_key, full_control] {
+        backend.chunks.lock().unwrap().insert(key, full_chunk(key));
+    }
+    for (key, tag) in &proto_cases {
         backend.seed_tag("region", *key, tag.clone());
         backend.chunk_tags.lock().unwrap().insert(*key, tag.clone());
     }
@@ -383,11 +392,14 @@ fn synchronous_forceload_generates_after_a_native_read_error() {
     let mut streaming = Streaming::new(generator, context, 1);
     streaming.radius = 4;
     let mut world = World::new(BlockStateId(0), 0);
-    for ((x, z), _) in originals {
+    for (x, z) in [full_key, full_control, proto_key, corrupt_key, valid_key] {
         assert!(streaming.set_forced_loaded(&mut world, x, z, true));
         assert!(world.chunks[&(x, z)].generated);
     }
+    assert_eq!(world.chunks[&full_control].get(0, 64, 0), 1);
     assert_eq!(world.chunks[&valid_key].get(0, 64, 0), 1);
+    assert_eq!(world.chunks[&full_key].get(0, 64, 0), 0);
+    assert_eq!(world.chunks[&proto_key].get(0, 64, 0), 0);
     assert_eq!(world.chunks[&corrupt_key].get(0, 64, 0), 0);
 }
 

@@ -1618,8 +1618,24 @@ impl Title {
         }
         // openWorldLoadLevelData: a level.dat that does not read opens
         // RecoverWorldDataScreen instead of the world.
-        let issues = recover_issues(&self.saves.join(&world.folder));
-        if issues[0].is_some() {
+        let world_dir = self.saves.join(&world.folder);
+        let issues = recover_issues(&world_dir);
+        if let Some(issue) = &issues[0] {
+            if crate::save::is_native_world(&world_dir) {
+                let why = match issue {
+                    crate::save::DatIssue::Missing => "level.dat is missing".to_owned(),
+                    crate::save::DatIssue::Unreadable(why) => why.clone(),
+                };
+                self.set_mode(Mode::Error {
+                    message: format!(
+                        "Failed to load native world \"{}\": {why}. Restore a whole-world backup.",
+                        world.folder
+                    ),
+                    return_to: Box::new(return_to),
+                    alert: None,
+                });
+                return Action::None;
+            }
             self.set_mode(Mode::Recover { world, issues });
             return Action::None;
         }

@@ -137,3 +137,27 @@ impl SessionLock {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::SessionLock;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn session_lock_refuses_symlink_without_modifying_target() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-session-lock-symlink-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let world = dir.join("world");
+        fs::create_dir_all(&world).unwrap();
+        let target = dir.join("important.txt");
+        fs::write(&target, b"keep-me").unwrap();
+        symlink(&target, world.join("session.lock")).unwrap();
+        assert!(SessionLock::acquire(&world).is_err());
+        assert!(SessionLock::acquire_existing(&world).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep-me");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

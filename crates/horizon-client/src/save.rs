@@ -4086,7 +4086,9 @@ pub enum DatIssue {
     Unreadable(String),
 }
 
-pub use horizon_world::world_storage::{NATIVE_LEVEL, NATIVE_STORE, is_native as is_native_world};
+pub use horizon_world::world_storage::{
+    NATIVE_LEVEL, NATIVE_STORE, is_native as is_native_world, is_native_store_dir,
+};
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
 const NATIVE_INITIALIZING: &str = "HorizonNativeInitializing";
@@ -4175,20 +4177,12 @@ fn scan_dimension_storage(path: &Path, depth: usize, journals: bool) -> std::io:
                     path.display()
                 )));
             }
-            let anvil_dimension = ["region", "entities", "poi"]
-                .iter()
-                .any(|folder| path.join(folder).is_dir());
-            if anvil_dimension && !path.join("commit.sec").exists() {
-                found |= scan_dimension_storage(&path, depth + 1, journals)?;
-            } else {
+            if horizon_world::world_storage::is_native_store_dir(&path)? {
                 found = true;
+            } else {
+                found |= scan_dimension_storage(&path, depth + 1, journals)?;
             }
-        } else if kind.is_dir()
-            && !matches!(
-                name.to_str(),
-                Some("chunks.anvil.backup" | "chunks.horizon.backup")
-            )
-        {
+        } else if kind.is_dir() && !(depth >= 2 && name == "chunks.horizon.backup") {
             found |= scan_dimension_storage(&path, depth + 1, journals)?;
         }
     }

@@ -40,9 +40,22 @@ fn dedicated_startup_accepts_anvil_dimension_named_like_a_native_store() {
     Level::default().write(world.path()).unwrap();
     let dimension = dimension_dir(world.path(), "pack:chunks.horizon");
     fs::create_dir_all(dimension.join("region")).unwrap();
+    let nested = dimension_dir(world.path(), "pack:a/chunks.horizon/b");
+    fs::create_dir_all(nested.join("region")).unwrap();
     assert!(!dedicated_world_needs_creation(world.path()).unwrap());
     fs::create_dir(dimension.join(NATIVE_STORE)).unwrap();
     assert!(dedicated_world_needs_creation(world.path()).is_err());
+}
+
+#[test]
+fn dedicated_startup_detects_native_store_under_backup_named_dimension() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    Level::default().write_new_native(world.path()).unwrap();
+    finish_native_creation(world.path()).unwrap();
+    let dimension = dimension_dir(world.path(), "pack:parent/chunks.anvil.backup");
+    fs::create_dir_all(dimension.join(NATIVE_STORE)).unwrap();
+    assert!(!dedicated_world_needs_creation(world.path()).unwrap());
 }
 
 #[test]
