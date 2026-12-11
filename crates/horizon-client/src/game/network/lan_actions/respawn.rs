@@ -31,6 +31,20 @@ impl Game<'_> {
         // The new `ServerPlayer` is filed where it is placed, untold.
         self.entity_section_forget(entity_id as u32);
         // PlayerList.respawn removes the dead player (Player.remove).
+        // `LivingEntity.remove` rechecks the combat tracker, so a fight
+        // death ended leaves combat here, before the Respawn packet.
+        let combat_duration = self
+            .guest_combat
+            .get_mut(&conn)
+            .and_then(|tracker| tracker.take_death_leave());
+        if let Some(duration) = combat_duration
+            && let Some(host) = self.lan.as_ref()
+        {
+            host.hub.send_to(
+                conn,
+                &C::PlayerCombatEnd(play::PlayerCombatEnd { duration }),
+            );
+        }
         self.guest_drop_carried(i);
         // AbstractContainerScreen.tick / ServerPlayer.closeContainer: the dead
         // player's open container goes with it, so a chest's lid (its opener
