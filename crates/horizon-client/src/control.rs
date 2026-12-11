@@ -275,38 +275,32 @@ fn check_socket_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Make the bound socket owner-only (0600) on its file descriptor and check
-/// it is so, without ever chmodding by path: a path-based chmod follows a
-/// symlink planted in the window after bind, and would chmod the symlink's
-/// target instead. `fchmod` on the listener fd cannot be redirected.
-/// The socket takes console commands with no auth line, so its file
-/// permissions are the only thing keeping other users out.
+/// Make a bound socket owner-only (0600) and check it is so. Only ever
+/// called on the staging socket inside the fresh 0700 folder
+/// [`bind_unix_private`] binds in: no other user can traverse that folder,
+/// so nobody can swap the staging path for a symlink between bind and chmod
+/// (a path-based chmod follows symlinks, and on Linux `fchmod` on a socket
+/// fd does not change the pathname mode at all). The socket takes console
+/// commands with no auth line, so its file permissions are the only thing
+/// keeping other users out.
 #[cfg(unix)]
-fn restrict_socket(listener: &UnixListener, path: &Path) -> io::Result<()> {
-    use std::os::fd::AsFd;
-    rustix::fs::fchmod(
-        listener.as_fd(),
-        rustix::fs::Mode::from_bits_truncate(0o600),
-    )
-    .map_err(|error| {
+fn restrict_socket(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|error| {
         io::Error::new(
-            io::Error::from_raw_os_error(error.raw_os_error()).kind(),
-            format!("fchmod 0600 on control socket {}: {error}", path.display()),
+            error.kind(),
+            format!("chmod 0600 on control socket {}: {error}", path.display()),
         )
     })?;
-    let stat = rustix::fs::fstat(listener.as_fd()).map_err(|error| {
-        io::Error::new(
-            io::Error::from_raw_os_error(error.raw_os_error()).kind(),
-            format!("fstat on control socket {}: {error}", path.display()),
-        )
-    })?;
-    if stat.st_mode & 0o777 != 0o600 {
+    let meta = std::fs::symlink_metadata(path)?;
+    let mode = meta.permissions().mode();
+    if !meta.file_type().is_socket() || mode & 0o777 != 0o600 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "fchmod 0600 on control socket {} left mode {:04o}",
+                "chmod 0600 on control socket {} left mode {:04o}",
                 path.display(),
-                stat.st_mode & 0o7777
+                mode & 0o7777
             ),
         ));
     }
@@ -316,8 +310,8 @@ fn restrict_socket(listener: &UnixListener, path: &Path) -> io::Result<()> {
 /// Bind the Unix listener so it is owner-only before anyone can connect:
 /// bind it inside a fresh 0700 folder of this user's own beside the endpoint
 /// (no other user can traverse in and connect during the window a
-/// bind-then-chmod would leave), fchmod it there, then rename it into place.
-/// The listener keeps accepting on the renamed inode.
+/// bind-then-chmod at the endpoint would leave), chmod it there, then
+/// rename it into place. The listener keeps accepting on the renamed inode.
 #[cfg(unix)]
 fn bind_unix_private(path: &Path) -> io::Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
@@ -354,7 +348,7 @@ fn bind_unix_private(path: &Path) -> io::Result<UnixListener> {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let staging = dir.join("s");
         let listener = UnixListener::bind(&staging)?;
-        restrict_socket(&listener, path)?;
+        restrict_socket(&staging)?;
         std::fs::rename(&staging, path)?;
         Ok(listener)
     })();
@@ -889,28 +883,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Restricting a bound socket chmods its descriptor, never its path: a
-    /// symlink planted at the path does not redirect the chmod to its target.
+    /// Binding never chmods through a symlink at the endpoint path: the
+    /// socket is made owner-only at its staging path inside the private
+    /// folder, and the rename replaces the symlink itself, leaving its
+    /// target's mode untouched.
     #[cfg(unix)]
     #[test]
-    fn restricting_a_socket_never_chmods_through_a_symlink() {
-        use std::os::unix::fs::PermissionsExt;
+    fn binding_a_socket_never_chmods_through_a_symlink() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
         let dir = std::env::temp_dir().join(format!("hz-sock-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = dir.join("c.sock");
-        let listener = UnixListener::bind(&path).unwrap();
         let victim = dir.join("victim");
         std::fs::write(&victim, b"x").unwrap();
         std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
-        std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&victim, &path).unwrap();
-        restrict_socket(&listener, &path).unwrap();
+        let listener = bind_unix_private(&path).unwrap();
         assert_eq!(
             std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
             0o644,
             "the symlink target keeps its mode"
         );
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(meta.file_type().is_socket(), "the endpoint is the socket");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        drop(listener);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
