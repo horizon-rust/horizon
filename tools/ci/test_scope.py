@@ -52,11 +52,18 @@ READERS = {
         "Cargo.lock", "crates/horizon-mod-api", "crates/horizon-mod-package/src/sdk/fixture.tar.xz",
         "crates/horizon-mod-package/tests/index", "docs/modding/src/how-to/native-mods.md", "tools/ci/rust-version",
     ],
+    # The recorder settings' test reads the documented `[anticheat.recorder]` section.
+    "horizon-anticheat": ["docs/anticheat.md"],
     "horizon-client": HORIZON_CLIENT,
     # Shares horizon-client's sources, so its unit tests run the same reads.
     "horizon-client-lib": HORIZON_CLIENT,
-    # lang.rs embeds the bundled language files.
-    "horizon-client-core": ["crates/horizon-client/assets/horizon/lang"],
+    # lang.rs embeds the bundled language files; its tests read the unformattable keys, and text.rs's the
+    # template cases tools/lang_coverage.py shares.
+    "horizon-client-core": [
+        "crates/horizon-client/assets/horizon/lang", "tests/fixtures/translation_templates.json",
+        "tests/fixtures/translation_text_rules.json", "tools/lang_unicode_tables.json",
+        "tools/lang_unformattable.json",
+    ],
     # The world's shaders include the HDR look from its pack, and the look pack's tests load the pack.
     "horizon-client-render": [
         "crates/horizon-client/assets/horizon/lang", "crates/horizon-client/assets/horizon/textures/gui",
@@ -107,8 +114,9 @@ READERS = {
     ],
 }
 # What a package's tests only read at run time and nothing else uses: the package is selected, its dependents are not.
-# horizon-client-core's lang.rs tests read the sources of every crate for the language keys the code names.
-SCANNED = {"horizon-client-core": ["crates"]}
+# horizon-client-core's lang.rs tests read the sources of every crate for the language keys the code names, and so do
+# horizon-client-render's lang_key_tests.rs (which also needs that crate's pvp::Opt).
+SCANNED = {"horizon-client-core": ["crates"], "horizon-client-render": ["crates"]}
 # Literals the scan takes for a walk up to crates/ that are not one (a ".." among path-traversal checks).
 # "machines/.." in a test's sample paths, "mods/" in an instance's file names: no read either.
 NOT_READS = {
