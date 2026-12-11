@@ -9,6 +9,7 @@ into a prepared resource tree.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -99,9 +100,14 @@ def prepare(version_json: Path, assets: Path) -> int:
     if not selected:
         raise RuntimeError("asset index has no sound or language assets")
 
-    for _, checksum in sorted(selected):
+    checksums = sorted({checksum for _, checksum in selected})
+
+    def fetch(checksum: str) -> None:
         destination = assets / "objects" / checksum[:2] / checksum
         download(f"{RESOURCES_URL}/{checksum[:2]}/{checksum}", destination, checksum)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(fetch, checksums))
     return len(selected)
 
 

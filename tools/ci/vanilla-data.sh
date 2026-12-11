@@ -94,10 +94,13 @@ if [ "$persistent" = true ] && [ -f "$prepared/.entries" ] && grep -qx horizon-c
   rm -rf "$prepared"
 fi
 
-if ! python3 tools/ci/preparation_step.py download-extras "$RUNNER_TEMP/vanilla-extras.log" \
+if python3 tools/ci/preparation_step.py download-extras "$RUNNER_TEMP/vanilla-extras.log" \
   python3 tools/ci/prepare_vanilla_extras.py --version-json "$version_json" --assets-dir "$asset_store/assets"; then
+  :
+else
+  status=$?
   rm -rf "$prepared"
-  exit 1
+  exit "$status"
 fi
 if [ "$persistent" = true ]; then
   echo "prepared key $key stale"
