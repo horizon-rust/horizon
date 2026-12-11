@@ -358,7 +358,7 @@ impl Game<'_> {
                     .map(attribute_modifiers);
             }
             Target::Dragon(id) => {
-                let d = self.dragon.as_ref().filter(|d| d.id == id)?;
+                let d = self.dragon.get(id)?;
                 return d
                     .live
                     .modifiers(catalog, "minecraft:ender_dragon", name, Vec::new)
@@ -414,7 +414,7 @@ impl Game<'_> {
                     .read(catalog, "minecraft:armor_stand", name, kind, Vec::new);
             }
             Target::Dragon(id) => {
-                let d = self.dragon.as_ref().filter(|d| d.id == id)?;
+                let d = self.dragon.get(id)?;
                 return d
                     .live
                     .read(catalog, "minecraft:ender_dragon", name, kind, Vec::new);
@@ -492,25 +492,21 @@ impl Game<'_> {
         }
     }
 
-    /// `LivingEntity.canBreatheUnderwater`: the species' own breath — a
-    /// fish's, an axolotl's, a construct's (`breathes_water`, the
-    /// `#can_breathe_under_water` tag); a player answers false (no player
-    /// kind is in the tag). The tag read only, not the whole drown
+    /// `LivingEntity.canBreatheUnderwater`: the world's
+    /// `#can_breathe_under_water` tag, a data pack's changes included — a
+    /// fish, an axolotl, a construct by default; a player is in it only when a
+    /// pack adds `minecraft:player`. The tag read only, not the whole drown
     /// decision: the air tick itself also keeps the air up behind Water
     /// Breathing, the conduit's power and a player's invulnerability,
     /// which this read does not carry. None for a stale handle, an armor
     /// stand or the dragon.
     pub(super) fn living_can_breathe_underwater(&self, living: LivingRef) -> Option<bool> {
         match self.native_living_read_target(living)? {
-            Target::Mob(id) => Some(
-                self.mobs
-                    .iter()
-                    .find(|m| m.id == id && !m.removed)?
-                    .kind
-                    .flags
-                    .breathes_water,
-            ),
-            Target::Player | Target::Guest(_) => Some(false),
+            Target::Mob(id) => Some(horizon_client::mobs::ai::type_breathes_under_water(
+                &self.mobs.iter().find(|m| m.id == id && !m.removed)?.kind,
+                self.entity_type_tags(),
+            )),
+            Target::Player | Target::Guest(_) => Some(self.player_breathes_under_water()),
             _ => None,
         }
     }
@@ -946,6 +942,118 @@ impl Game<'_> {
     /// transaction — an abort stays quiet — while the equipment and the
     /// attribute map change at once, as later steps of the same transaction
     /// read them.
+    /// Update only the changed components of a living entity's live equipment stack in place
+    /// (keeping its item and count), without re-equipping it (no equip sound, game event or
+    /// attribute re-application), matching vanilla's `ItemStack.set`.
+    pub(super) fn edit_living_equipment_in_place(
+        &mut self,
+        living: LivingRef,
+        slot: EquipmentSlot,
+        resource: &ItemStack,
+    ) -> bool {
+        if self.remote.is_some() {
+            return false;
+        }
+        let Some(t) = self.native_living_target(living) else {
+            return false;
+        };
+        match t {
+            Target::Mob(id) => {
+                let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id) else {
+                    return false;
+                };
+                let old = if (slot as usize) <= 5 {
+                    horizon_client::mobs::finalize::item_stack(mob, slot as usize)
+                } else {
+                    mob.equipment_stacks()[slot as usize].clone()
+                };
+                let Some(old) = old.filter(|s| s.count > 0 && s.item == resource.item) else {
+                    return false;
+                };
+                let updated = ItemStack {
+                    count: old.count,
+                    ..resource.clone()
+                };
+                mob.set_equipment_stack(slot as usize, Some(updated))
+            }
+            Target::Stand(id) => {
+                let Some(stand) = self.armor_stands.iter_mut().find(|a| a.id == id) else {
+                    return false;
+                };
+                let Some(old) = stand
+                    .equipment
+                    .get(slot as usize)
+                    .filter(|s| s.count > 0 && s.item == resource.item)
+                else {
+                    return false;
+                };
+                let updated = ItemStack {
+                    count: old.count,
+                    ..resource.clone()
+                };
+                stand.equipment.set(slot as usize, Some(updated));
+                true
+            }
+            Target::Dragon(id) => {
+                let Some(dragon) = self.dragon.as_mut().filter(|d| d.id == id) else {
+                    return false;
+                };
+                let Some(old) = dragon
+                    .equipment
+                    .get(slot as usize)
+                    .filter(|s| s.count > 0 && s.item == resource.item)
+                else {
+                    return false;
+                };
+                let updated = ItemStack {
+                    count: old.count,
+                    ..resource.clone()
+                };
+                dragon.equipment.set(slot as usize, Some(updated));
+                true
+            }
+            Target::Player | Target::Guest(_) => self
+                .for_player(t, |g| {
+                    let old = match slot {
+                        EquipmentSlot::MainHand => {
+                            g.inventory.get(g.selected).and_then(Option::as_ref)
+                        }
+                        EquipmentSlot::OffHand => g.offhand.as_ref(),
+                        EquipmentSlot::Head => g.armor[0].as_ref(),
+                        EquipmentSlot::Chest => g.armor[1].as_ref(),
+                        EquipmentSlot::Legs => g.armor[2].as_ref(),
+                        EquipmentSlot::Feet => g.armor[3].as_ref(),
+                        EquipmentSlot::Body => g.equipment.get(6),
+                        EquipmentSlot::Saddle => g.equipment.get(7),
+                    };
+                    let Some(old) = old.filter(|s| s.count > 0 && s.item == resource.item) else {
+                        return false;
+                    };
+                    let updated = ItemStack {
+                        count: old.count,
+                        ..resource.clone()
+                    };
+                    match slot {
+                        EquipmentSlot::MainHand => g.inventory[g.selected] = Some(updated),
+                        EquipmentSlot::OffHand => g.offhand = Some(updated),
+                        EquipmentSlot::Head => g.armor[0] = Some(updated),
+                        EquipmentSlot::Chest => g.armor[1] = Some(updated),
+                        EquipmentSlot::Legs => g.armor[2] = Some(updated),
+                        EquipmentSlot::Feet => g.armor[3] = Some(updated),
+                        EquipmentSlot::Body => {
+                            let _ = g.equipment.set(6, Some(updated));
+                        }
+                        EquipmentSlot::Saddle => {
+                            let _ = g.equipment.set(7, Some(updated));
+                        }
+                    }
+                    true
+                })
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
     pub(super) fn write_living_equipment(
         &mut self,
         living: LivingRef,
@@ -1022,7 +1130,7 @@ impl Game<'_> {
                     a.first_tick,
                 )
             }),
-            Target::Dragon(id) => self.dragon.as_ref().filter(|d| d.id == id).map(|d| {
+            Target::Dragon(id) => self.dragon.get(id).map(|d| {
                 (
                     d.equipment.get(slot as usize).cloned(),
                     d.position,
@@ -3039,4 +3147,3 @@ mod set_tamed_tests {
         });
     }
 }
-

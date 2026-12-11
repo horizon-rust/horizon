@@ -182,6 +182,8 @@ impl Game<'_> {
             Ok(v) => v,
             Err(e) => return json!({ "error": format!("the request is not JSON: {e}") }),
         };
+        // The record's stacks are built against this world's item prototypes.
+        let prototypes = self.items().component_defaults.clone();
         let Some(host) = self.lan.as_mut() else {
             return json!({ "error": "the server is not open to players" });
         };
@@ -204,6 +206,7 @@ impl Game<'_> {
         let result = horizon_client::lan::import::import_player(
             &mut host.hub,
             &self.motion.attributes,
+            &prototypes,
             uuid,
             &request,
         );
@@ -311,15 +314,28 @@ impl Game<'_> {
         let host = self.lan.as_mut().expect("server host is present");
         let i = host.hub.imported_arrival(uuid, id)?;
         let g = host.hub.guests.take_for_save(i);
+        let provenance = host.hub.provenance_on();
         let written =
-            horizon_client::lan::playerdata::save_now(&g, &self.world_root).and_then(|()| {
-                self.write_arrival_records(self.lan.as_ref().expect("server host is present"), &g)
-            });
+            horizon_client::lan::playerdata::save_now_disk(&g, &self.world_root, provenance)
+                .and_then(|()| {
+                    self.write_arrival_records(
+                        self.lan.as_ref().expect("server host is present"),
+                        &g,
+                    )
+                });
         let name = g.name.clone();
         let host = self.lan.as_mut().expect("server host is present");
         host.hub.guests.insert(i, g);
         written?;
         let announced = host.hub.confirm_arrival(uuid, id)?;
+        if let Some(conn) = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guests.iter().find(|g| g.uuid == uuid))
+            .map(|g| g.conn)
+        {
+            self.send_held_initial_tree(conn);
+        }
         let directory = horizon_client::lan::playerdata::directory(&self.world_root);
         self.native_player_save_to_file(uuid, &name, &directory);
         self.arrival_placed(uuid, &name, announced);

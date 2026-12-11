@@ -2,7 +2,6 @@
 #[doc(hidden)]
 pub mod game;
 pub use crate::game::NbtUpgradeError;
-pub use crate::game::TerrainColumn;
 pub use crate::game::{
     BlockEdit, BlockRun, Clock, ColumnBlocks, Config, ConfigFile, ConfigKind, CubeFace,
     DataMapType, ExperienceOrb, Falling, Heightmap, HeldItemSlot, Hit, MapDecoration, MapInfo,
@@ -10,6 +9,8 @@ pub use crate::game::{
     Shake, SleepProblem,
 };
 pub use crate::game::{DataFixError, DataKind};
+pub use crate::game::{LodColumnFootprint, LodTileFootprint};
+pub use crate::game::{SurfaceColumn, TerrainColumn};
 mod __private {
     mod built {
         pub use crate::game::built::ConfigFile;

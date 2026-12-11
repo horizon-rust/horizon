@@ -4,6 +4,9 @@
 mod loading;
 #[path = "functions/registry_graph.rs"]
 mod registry_graph;
+#[path = "functions/slot_sources.rs"]
+mod slot_sources;
+
 use super::{
     Game,
     commands::{
@@ -148,6 +151,12 @@ pub(super) struct FnState {
     schedule_loaded: bool,
     /// A dedicated server's `function-permission-level`.
     pub permission: Option<u8>,
+    /// A `/reload` asked inside a permission answer, done at the next tick
+    /// (`run_deferred_reload`).
+    pub(in crate::game) reload_deferred: bool,
+    /// The `/datapack enable` and `disable` commands asked inside a permission answer, in order:
+    /// done against the live selection at the next tick (`run_deferred_reload`).
+    pack_changes_waiting: Vec<(String, Context)>,
 }
 impl FnState {
     /// Installs a reloaded store; what was resolved from the old one is dropped.
@@ -209,6 +218,7 @@ pub(super) struct PackStack {
     pub(super) content: DataPack,
     pub packs: Vec<Arc<DataPack>>,
     pub enabled: Vec<String>,
+    pub(super) feature_flags: Box<[String]>,
     /// The predicate tags `PackStack::validate` bound (loading.rs).
     tags: std::sync::OnceLock<registry_graph::BoundTags>,
 }
@@ -239,6 +249,7 @@ pub(super) fn pack_stack(
         builtin,
         packs: packs.into_iter().map(Arc::new).collect(),
         enabled,
+        feature_flags: enabled_features.into(),
         tags: Default::default(),
     }
 }
@@ -281,10 +292,39 @@ pub(super) fn overlay_files(
         files.entry(path).or_default().push(bytes);
     }
     let packs = stack.enabled_packs().collect::<Vec<_>>();
-    for (path, versions) in DataStore::load(&packs).files {
+    let store = DataStore::load(&packs);
+    // The world's packs' filters hide what they match of the content and
+    // the mods' files below them, as of each other's (`DataStore::load`).
+    files.retain(|key, _| {
+        !store
+            .filters
+            .iter()
+            .any(|filter| datapack::hides_content(filter, key))
+    });
+    for (path, versions) in store.files {
         files.entry(path).or_default().extend(versions);
     }
     files.into_iter().collect()
+}
+/// The `/datapack disable` and `enable` suggestions: the selected packs after
+/// the built-in one, and the packs found but not selected.
+fn datapack_names(enabled: &[String], packs: &[Arc<DataPack>]) -> (Vec<String>, Vec<String>) {
+    let selected = std::iter::once("vanilla".to_owned())
+        .chain(enabled.iter().cloned())
+        .collect();
+    let available = packs
+        .iter()
+        .filter(|p| !enabled.contains(&p.id))
+        .map(|p| p.id.clone())
+        .collect();
+    (selected, available)
+}
+
+/// The `pack.mcmeta` filters of the world's enabled packs, lowest first: all
+/// of them sit above the resource root, so each hides what it matches of the
+/// root's own data (`PackOverlay::hidden`).
+pub(super) fn pack_filters(stack: &PackStack) -> Vec<horizon_world::pack_filter::PackFilter> {
+    stack.enabled_packs().filter_map(DataPack::filter).collect()
 }
 
 impl FnState {
@@ -313,7 +353,6 @@ impl FnState {
     }
 
     /// Enabled pack ids, in load order (later overrides earlier).
-    #[cfg(test)]
     pub(super) fn enabled(&self) -> &[String] {
         &self.enabled
     }
@@ -379,6 +418,7 @@ impl Game<'_> {
         horizon_client::mod_content::check_jars(
             &self.options.resources,
             &horizon_client::logging::game_home().join("jars"),
+            self.options.mods.jar_side,
         )
         .map_err(|error| {
             ReloadStageError::OriginalJars(
@@ -386,7 +426,7 @@ impl Game<'_> {
             )
         })?;
         let next_root = self
-            .stage_condition_inventory()
+            .stage_condition_inventory(enabled_features)
             .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
         let resources = next_root
             .as_ref()
@@ -438,6 +478,7 @@ impl Game<'_> {
             self.options.resources = root.prepared().to_owned();
             self.pack.data_source = root.data().clone();
             self.pack.data_changes = root.data_changes().clone();
+            self.mods.root_feature_flags = self.mods.candidate_feature_flags();
             self.mods.data_switched = true;
         }
         self.install_loop_context(context);
@@ -488,7 +529,15 @@ impl Game<'_> {
         // `ServerFunctionLibrary` compiles its functions: an item or block
         // argument's `#tag` resolves against them.
         self.sync_pack_tag_ids();
-        let mut registries = self.ui.registries.clone();
+        // The same candidate the prepare step checked: on a world's first open its item tags
+        // are not in the live tables yet.
+        let mut registries = match self.candidate_slot_source_registries(&store) {
+            Ok(registries) => registries,
+            Err(error) => {
+                log::error!("Horizon: slot sources changed after their check: {error}");
+                return;
+            }
+        };
         registries.permission = self.fns.command_level();
         registries.functions = store.functions.keys().cloned().collect();
         registries.function_tags = store.function_tags.keys().cloned().collect();
@@ -504,17 +553,6 @@ impl Game<'_> {
             .extend(pack_tables.map(str::to_owned));
         registries.loot_tables.sort();
         registries.loot_tables.dedup();
-        let sources = registries
-            .by_registry
-            .entry("minecraft:slot_source".into())
-            .or_default();
-        sources.ids = store.slot_sources.keys().cloned().collect();
-        sources.tags = store
-            .slot_source_tags
-            .keys()
-            .filter(|id| store.slot_source_tag(id).is_ok())
-            .cloned()
-            .collect();
         for (id, ids) in [
             ("minecraft:predicate", &registries.predicates),
             ("minecraft:item_modifier", &registries.item_modifiers),
@@ -563,6 +601,12 @@ impl Game<'_> {
         };
         let item_tags = tags(&self.items().item_tags);
         let block_tags = tags(&self.items().block_tags);
+        if self.world_adopted
+            && self.remote.is_none()
+            && let Some(tables) = self.save.tables.get()
+        {
+            tables.install_component_item_tags(&item_tags);
+        }
         let reg = &mut self.ui.registries;
         reg.item_tags.clone_from(&item_tags);
         reg.block_tags.clone_from(&block_tags);
@@ -611,16 +655,8 @@ impl Game<'_> {
             .cloned()
             .collect();
 
-        reg.datapacks_enabled = std::iter::once("vanilla".to_owned())
-            .chain(self.fns.enabled.iter().cloned())
-            .collect();
-        reg.datapacks_disabled = self
-            .fns
-            .packs
-            .iter()
-            .filter(|p| !self.fns.enabled.contains(&p.id))
-            .map(|p| p.id.clone())
-            .collect();
+        (reg.datapacks_enabled, reg.datapacks_disabled) =
+            datapack_names(&self.fns.enabled, &self.fns.packs);
         // A pack's worldgen ids join the completion registries
         // (`command-registries.json` lists only the game's own), and so do
         // its worldgen tag ids for the `#tag` completions. The packs are the
@@ -843,7 +879,19 @@ impl Game<'_> {
         if let Err((key, a)) = self.parse_macro_lines(f, &lines) {
             return Err(failure(&key, &a));
         }
-        if self.exec.functions.len() >= 128 {
+        // `CallFunction.execute` queues the body one frame deeper with no depth
+        // limit; vanilla only stops it at the command quota
+        // (`ExecutionContext.runCommandQueue`). Here each call is a native
+        // frame, so `max_command_sequence_length` (up to `i32::MAX`) alone
+        // could overflow the guest stack. One level (`run_function`,
+        // `execute_line`, `run_chain` and the `function` command) measured
+        // about 9.7 KiB in a debug build; at a 16 KiB budget the guest stack
+        // holds 8192 levels. A deeper call returns `NoReturn` and its body does
+        // not run.
+        const FUNCTION_CALL_STACK_BYTES: usize = 16 * 1024;
+        const MAX_FUNCTION_DEPTH: usize =
+            horizon_guest_stack::GUEST_STACK_BYTES / FUNCTION_CALL_STACK_BYTES;
+        if self.exec.functions.len() >= MAX_FUNCTION_DEPTH {
             return Ok(Outcome::NoReturn);
         }
         self.exec.functions.push(f.id.clone());
@@ -949,11 +997,19 @@ impl Game<'_> {
         let source = self.command_source.unwrap_or_else(|| self.player_source());
         let mut out = Vec::new();
         for f in functions {
-            out.push(match self.run_function(&f, args, source)? {
+            let result = match self.run_function(&f, args, source)? {
                 Outcome::NoReturn => None,
                 Outcome::Value(v) => Some(v),
                 Outcome::Fail => Some(0),
-            });
+            };
+            out.push(result);
+            // `ExecuteCommand.addIsolatedCall` queues the tag's functions with
+            // `returnParentFrame`: a `return` (value or fail) runs
+            // `Frame.discard` on the isolated frame, so the tag's remaining
+            // functions never start.
+            if result.is_some() {
+                break;
+            }
         }
         Ok(out)
     }
@@ -1206,12 +1262,60 @@ impl Game<'_> {
         self.sync_schedule_registry();
         Ok((tick_time.rem_euclid(i64::from(i32::MAX))) as i32)
     }
-    /// ReloadCommand: the message, then the (asynchronous) reload; returns 0.
+    /// ReloadCommand: the message, then the (asynchronous) reload; returns 0. Asked inside a
+    /// permission answer (a handler that reloads), the handler's service is out of the game: the
+    /// mods' commands could not be rebuilt, and the functions would be admitted against the old
+    /// ones. The whole reload waits for the next tick then (`run_deferred_reload`).
     pub(super) fn cmd_reload(&mut self) -> R<i32> {
         self.feedback(Text::translate("commands.reload.success", &[]));
+        if self.permission_query_state.is_active() {
+            log::warn!(
+                "Horizon: a reload asked inside a permission answer is done at the next tick"
+            );
+            self.fns.reload_deferred = true;
+            return Ok(0);
+        }
         self.reload_datapacks(true, &self.level.enabled_features.clone())
             .map_err(Self::reload_failure)?;
         Ok(0)
+    }
+
+    /// The reload `cmd_reload` and the pack change `finish_pack_change` left for the next tick,
+    /// once no permission answer runs. A failure is logged: the command that asked for it has
+    /// already answered. Only the changes waiting when the drain starts are done, each taken off
+    /// the front as it is done, so a change asked while one is applied is checked with the ones
+    /// not done yet (`cmd_datapack`) and waits for the next drain.
+    pub(in crate::game) fn run_deferred_reload(&mut self) {
+        if self.permission_query_state.is_active() {
+            return;
+        }
+        let quiet = Source {
+            silent: true,
+            ..self.server_source()
+        };
+        let waiting = self.fns.pack_changes_waiting.len();
+        for _ in 0..waiting {
+            if self.fns.pack_changes_waiting.is_empty() {
+                break;
+            }
+            let (id, ctx) = self.fns.pack_changes_waiting.remove(0);
+            if let Err(error) = self.with_source(quiet, |game| game.datapack_command(&id, &ctx)) {
+                log::warn!(
+                    "Horizon: the datapack change asked inside a permission answer failed: {}",
+                    error.message.plain()
+                );
+            }
+        }
+        if !self.fns.reload_deferred {
+            return;
+        }
+        self.fns.reload_deferred = false;
+        if let Err(error) = self.reload_datapacks(true, &self.level.enabled_features.clone()) {
+            log::warn!(
+                "Horizon: the reload asked inside a permission answer failed: {}",
+                Self::reload_failure(error).message.plain()
+            );
+        }
     }
     /// `PackLocationInfo.createChatLink`: the id decorated with its source
     /// (`pack.nameAndSource`, grey) in brackets, green when enabled.
@@ -1354,11 +1458,48 @@ impl Game<'_> {
             })
             .unwrap_or_default()
     }
+    /// `/datapack`. An `enable` or `disable` asked inside a permission answer waits for the next
+    /// tick, as `cmd_reload` does: its functions would be admitted against the old commands now.
+    /// It is checked and answered now against the selection the changes already waiting make,
+    /// while the live selection, which `list` shows, stays as it is.
     pub(super) fn cmd_datapack(&mut self, id: &str, ctx: &Context) -> R<i32> {
+        if !matches!(id, "datapack.enable" | "datapack.disable")
+            || !self.permission_query_state.is_active()
+        {
+            return self.datapack_command(id, ctx);
+        }
+        let live = (self.fns.enabled.clone(), self.cmds.vanilla_disabled);
+        let waiting = std::mem::take(&mut self.fns.pack_changes_waiting);
+        let quiet = Source {
+            silent: true,
+            ..self.command_source.unwrap_or_else(|| self.server_source())
+        };
+        for (id, ctx) in &waiting {
+            let _ = self.with_source(quiet, |game| game.datapack_command(id, ctx));
+        }
+        let answer = self.datapack_command(id, ctx);
+        self.fns.pack_changes_waiting = waiting;
+        if answer.is_ok() {
+            log::warn!(
+                "Horizon: a datapack change asked inside a permission answer is done at the next tick"
+            );
+            self.fns
+                .pack_changes_waiting
+                .push((id.to_owned(), ctx.clone()));
+        }
+        (self.fns.enabled, self.cmds.vanilla_disabled) = live;
+        answer
+    }
+    fn datapack_command(&mut self, id: &str, ctx: &Context) -> R<i32> {
         let name = match ctx.get("name") {
             Some(Arg::Str(n)) => Some(n.clone()),
             _ => None,
         };
+        if id == "datapack.list" {
+            // `DataPackCommand.listEnabledPacks`/`listAvailablePacks` start
+            // with `repository.reload()`; enable and disable do not.
+            self.rescan_pack_repository();
+        }
         let selected = self.selected_packs();
         let previous_enabled = self.fns.enabled.clone();
         let previous_vanilla_disabled = self.cmds.vanilla_disabled;
@@ -1465,8 +1606,7 @@ impl Game<'_> {
                     "commands.datapack.modify.enable",
                     &[self.pack_link(&name, true)],
                 ));
-                self.apply_pack_change(previous_enabled, previous_vanilla_disabled)?;
-                Ok(self.selected_packs().len() as i32)
+                self.finish_pack_change(previous_enabled, previous_vanilla_disabled)
             }
             _ => {
                 let name = name.unwrap_or_default();
@@ -1512,14 +1652,55 @@ impl Game<'_> {
                     "commands.datapack.modify.disable",
                     &[self.pack_link(&name, true)],
                 ));
-                self.apply_pack_change(previous_enabled, previous_vanilla_disabled)?;
-                Ok(self.selected_packs().len() as i32)
+                self.finish_pack_change(previous_enabled, previous_vanilla_disabled)
             }
         }
+    }
+    /// `PackRepository.reload`: find the world's packs again
+    /// (`discoverAvailable`, every pack finder) and keep the selected ones
+    /// that are still there, with any required pack added
+    /// (`rebuildSelected`). The loaded data stays until the next reload, so
+    /// a selected pack keeps the copy it was loaded from.
+    fn rescan_pack_repository(&mut self) {
+        let additional = super::pack_finders::data_packs(&self.mods);
+        let packs: Vec<Arc<DataPack>> = super::pack_finders::data_repository(
+            &self.world_root,
+            &self.options.resources,
+            &additional,
+        )
+        .into_iter()
+        .map(|pack| {
+            self.fns
+                .packs
+                .iter()
+                .find(|loaded| loaded.id == pack.id && self.fns.enabled.contains(&loaded.id))
+                .cloned()
+                .unwrap_or_else(|| Arc::new(pack))
+        })
+        .collect();
+        self.fns.enabled = datapack::selected_ids(packs.iter().map(Arc::as_ref), &self.fns.enabled);
+        self.fns.packs = packs;
+        // `/datapack enable` and `disable` suggest from the repository the
+        // reload left (`getAvailablePacks`, `getSelectedPacks`).
+        let reg = &mut self.ui.registries;
+        (reg.datapacks_enabled, reg.datapacks_disabled) =
+            datapack_names(&self.fns.enabled, &self.fns.packs);
     }
     /// `ReloadCommand.reloadPacks`: no message of its own. It reloads the
     /// server's data as `/reload` does (`reload_datapacks`), the content
     /// tables with the functions.
+    /// Applies the selection a `/datapack enable` or `disable` just made and answers the selected
+    /// packs' count. Inside a permission answer the change is only checked (`cmd_datapack`).
+    fn finish_pack_change(
+        &mut self,
+        previous_enabled: Vec<String>,
+        previous_vanilla_disabled: bool,
+    ) -> R<i32> {
+        if !self.permission_query_state.is_active() {
+            self.apply_pack_change(previous_enabled, previous_vanilla_disabled)?;
+        }
+        Ok(self.selected_packs().len() as i32)
+    }
     fn apply_pack_change(
         &mut self,
         previous_enabled: Vec<String>,
@@ -3854,7 +4035,9 @@ mod required_tag_tests {
             }
             store.function_tags.insert(
                 "minecraft:tick".into(),
-                ids.iter().map(|id| ((*id).to_owned(), true, false)).collect(),
+                ids.iter()
+                    .map(|id| ((*id).to_owned(), true, false))
+                    .collect(),
             );
             store
         };
@@ -3942,3 +4125,7 @@ mod schedule_reload_tests;
 #[cfg(test)]
 #[path = "functions/loading_tests.rs"]
 mod loading_tests;
+
+#[cfg(test)]
+#[path = "functions/recursion_tests.rs"]
+mod recursion_tests;
