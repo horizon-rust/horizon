@@ -268,4 +268,24 @@ mod tests {
         assert!(d.scale(70) < 100);
         assert!(d.scale(70) >= 70);
     }
+
+    #[test]
+    fn a_stalled_partial_gpu_buffer_does_not_block_the_frame_fallback() {
+        let mut d = DynamicResolution::new();
+        // Climb to 100% while timestamps are available.
+        run(&mut d, 30_000.0, 8.0, 8.0, 70, Pace::Quick);
+        assert_eq!(d.scale(70), 100);
+        // Timestamp readback stalls after a few samples: the partial GPU buffer
+        // must not stop the whole-frame fallback from stepping down.
+        for _ in 0..3 {
+            d.observe(Some(8.0), 8.0, 70, 60, Pace::Quick);
+        }
+        let mut t = 0.0;
+        while t < 40_000.0 {
+            d.observe(None, 25.0, 70, 60, Pace::Quick);
+            t += 25.0;
+        }
+        assert!(d.scale(70) < 100);
+        assert!(d.scale(70) >= 70);
+    }
 }
