@@ -1539,7 +1539,11 @@ pub fn available_port() -> u16 {
 }
 
 fn available_port_on(bind: &str) -> u16 {
-    TcpListener::bind((bind, 0))
+    available_port_from(TcpListener::bind((bind, 0)))
+}
+
+fn available_port_from(bound: std::io::Result<TcpListener>) -> u16 {
+    bound
         .and_then(|l| l.local_addr())
         // HttpUtil.getAvailablePort's fallback when binding port 0 fails.
         .map_or(25564, |a| a.port())
@@ -1573,12 +1577,23 @@ mod tests {
     }
 
     /// `HttpUtil.getAvailablePort`: when binding port 0 fails the fallback is
-    /// 25564, not the server's usual 25565.
+    /// 25564, not the server's usual 25565; a successful bind returns the
+    /// bound port itself.
     #[test]
     #[ignore = "daily"]
     fn a_failed_port_bind_falls_back_to_25564() {
         assert_eq!(super::available_port_on("256.256.256.256"), 25564);
-        assert_ne!(super::available_port_on("127.0.0.1"), 0);
+        assert_eq!(
+            super::available_port_from(Err(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "controlled bind failure",
+            ))),
+            25564,
+        );
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let expected = listener.local_addr().unwrap().port();
+        assert_ne!(expected, 0);
+        assert_eq!(super::available_port_from(Ok(listener)), expected);
     }
 
     use super::conn::MEMORY_ADDRESS;
