@@ -60,6 +60,9 @@ stars = true               # optional: false when the pack draws its own stars
 sun_path_rotation = 0.0    # optional: the sun's and moon's path tilted by this many degrees (-90 to 90), as
                            # `sunPathRotation`: sun_direction, moon_direction, light_direction, the shadow
                            # camera and Minecraft's sun, moon and stars turn with it
+scale = 1.0                # optional: 1, 0.5 or 0.25 (1 when absent): draw the sky stage at that share of
+                           # the world's size and stretch it over the world; Minecraft's sun, moon and stars
+                           # stay sharp over it
 
 [material]
 file = "material.wgsl"
@@ -311,6 +314,15 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-10: API 0.2 (addition, experimental): `[sky] scale`, 1, 0.5 or 0.25 (1 when absent): the pack's sky stage
+  is drawn at that share of the world's size and stretched over the world, at the frame's own format, so a float
+  frame keeps its values; Minecraft's sun, moon and stars stay sharp over it (#21385). A pack without the key is
+  unchanged. Older 0.2 builds refuse unknown `[sky]` keys, so a pack that sets it doesn't load there.
+- 2026-12-10: API 0.2 (addition, experimental): `Frame` gets `camera_block` and `camera_fraction` (the camera's
+  block as integers and its place in it, for world-anchored noise far from the origin), `has_skylight`,
+  `has_ceiling`, `min_y`, `world_height` and `logical_height`, and `darkness_factor`, the Darkness effect's
+  strength without its pulse, times the Darkness Effect option (#21385). Only a pack whose files name them has
+  them, so other packs' `Frame` is unchanged.
 - 2026-12-10: API 0.2 (addition, experimental): `[[materials]] blocks` take block tags, `#name` or
   `#namespace:name` (`#logs`, `#c:ores`), resolved against the world's tags, a server's when connected. The first
   entry that matches wins, a tag's blocks where the tag stands. A pack that names a tag is built again when the
