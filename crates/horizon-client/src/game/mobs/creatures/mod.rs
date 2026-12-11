@@ -5268,12 +5268,24 @@ impl Game<'_> {
         );
         use horizon_client::arrows::OwnerLookup;
         // `Projectile.canBreakBlockInAdventureMode`'s predicate branch: the
-        // projectile's own `can_break` matching this block.
+        // projectile's own `can_break` matching this block. List entries are
+        // alternatives, so each supported entry may match independently; an
+        // unsupported entry never matches, and a list with no supported
+        // matching entry is denied.
         let predicate_allows = |p: &Projectile| {
-            p.can_break.as_ref().is_some_and(|predicate| {
-                super::game_mode::projectile_predicate_supported(predicate)
-                    && self.adventure_predicate_at(predicate, pos)
-            })
+            let Some(predicate) = p.can_break.as_ref() else {
+                return false;
+            };
+            use horizon_core::nbt::Tag;
+            let entry_allows = |entry: &Tag| {
+                matches!(entry, Tag::Compound(_))
+                    && super::game_mode::projectile_predicate_supported(entry)
+                    && self.adventure_predicate_at(entry, pos)
+            };
+            match predicate {
+                Tag::List(entries) => entries.iter().any(entry_allows),
+                single => entry_allows(single),
+            }
         };
         let shooter_may_break = match p.owner {
             // ServerPlayer.mayInteract (this runs as the shooter), then
@@ -11186,6 +11198,34 @@ mod projectile_can_break_tests {
             for wrong in [Some(predicate("stone")), None] {
                 place(game, "minecraft:chorus_flower");
                 snowball.can_break = wrong;
+                game.projectile_breaks_block(&snowball, POS);
+                assert_eq!(block(game), "minecraft:chorus_flower");
+            }
+            // A supported list entry matches independently of an unsupported
+            // sibling; an unsupported entry never matches on its own.
+            let unsupported_stone = horizon_core::nbt::parse_snbt(
+                "{blocks:\"minecraft:stone\",nbt:{x:1}}",
+            )
+            .unwrap()
+            .0;
+            let unsupported_chorus = horizon_core::nbt::parse_snbt(
+                "{blocks:\"minecraft:chorus_flower\",nbt:{x:1}}",
+            )
+            .unwrap()
+            .0;
+            snowball.can_break = Some(horizon_core::nbt::Tag::List(vec![
+                predicate("chorus_flower"),
+                unsupported_stone,
+            ]));
+            place(game, "minecraft:chorus_flower");
+            game.projectile_breaks_block(&snowball, POS);
+            assert_eq!(block(game), "minecraft:air");
+            for denied in [
+                horizon_core::nbt::Tag::List(vec![unsupported_chorus.clone()]),
+                horizon_core::nbt::Tag::List(vec![predicate("stone"), unsupported_chorus]),
+            ] {
+                place(game, "minecraft:chorus_flower");
+                snowball.can_break = Some(denied);
                 game.projectile_breaks_block(&snowball, POS);
                 assert_eq!(block(game), "minecraft:chorus_flower");
             }
