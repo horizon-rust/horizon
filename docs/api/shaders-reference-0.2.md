@@ -744,7 +744,7 @@ One point of the surface of an entity, a block entity, an item or a particle, fo
 | `position` | `vec3<f32>` | The point, camera-relative, in blocks. |
 | `full_light` | `bool` | The surface's light is full, block and sky light both 15 as the vertices carry them (before dynamic light): so are the layers vanilla draws at full brightness (spider and enderman eyes, the warden's glow), and any surface standing in full block and sky light (a blaze in daylight). There `lightmap` is full light; `shade` stays vanilla's, which shades the warden's glow and not the eyes. Ender chests and other block entities have no terrain `emission`. |
 | `normal` | `vec3<f32>` | The surface's geometric normal, a unit vector in world axes, facing the camera, from the position's screen derivatives (as `MaterialInput.normal`, without its snap to the axes). |
-| `kind` | `u32` | What is drawn: 0 an entity (mobs, players, armour, vehicles), 1 a block entity (chests, banners, bells, shulker boxes), 2 a dropped or framed item, 3 the first-person hand and what it holds, 4 a particle, 5 an additive glow (the dragon's death rays, a resource pack's glowing particle). |
+| `kind` | `u32` | What is drawn: 0 an entity (mobs, players, armour, vehicles), 1 a block entity (chests, banners, bells, shulker boxes), 2 a dropped or framed item, 3 the first-person hand and what it holds, 4 a particle. |
 | `colored_light` | `vec3<f32>` | As `MaterialInput.colored_light`: the frame's coloured lights at this point, 0..1; 0 where none reaches. |
 | `translucent` | `bool` | Drawn with blending. |
 | `light` | `vec2<f32>` | Block and sky light, 0..1. |
@@ -760,24 +760,22 @@ texture and the layer's opacity, or under `"pack"` on the returned alpha), then 
 then fog (the pack's own under `[frame] fog = "pack"`). A pack without `[entity]` is drawn as before, and sees
 none of this stage's names; the rule for new names holds for the stage as for the others.
 
-**What the game draws through the stage so far: entities, block entities, items, the hand, particles and glows**
-(`kind` 0 to 5): dropped items and those in item frames and item displays, the first-person hand and what it holds
-(`kind` 3), particles, glows added onto the picture (`kind` 5: a resource pack's glowing particles, no depth writes,
-and the ender dragon's death rays, which write depth; fog fades them out, or gives a glowing particle its colour as
-it gives particles theirs), and translucent ones (stained glass, ice, a slime block; spell and cloud particles)
-blended as Horizon blends them (Improved Transparency doesn't run under a Horizon
-pack). The dragon's eyes, unlit as vanilla draws them, stay Horizon's, like the sun and moon. Under `[entity]
-surface = true` the translucent ones, the glows and the hand write the colour alone, not the surface. Until a later
-release brings them in, Horizon lights the rest itself, exactly as without the stage: what a block shows of an item
-(a campfire's food, a shelf's items), what flies as its item (a snowball, a potion, a fireball, an eye of ender),
-firework rockets, the fire on a burning entity, a guardian's beam, a lead's rope, name tags and text. Some draws
-stay Horizon's for good: beacon beams, the beams of End crystals, End portals and gateways, breaking cracks, energy
-swirls and lightning.
+**What the game draws through the stage so far: entities, block entities, items, the hand and particles**
+(`kind` 0 to 4): dropped items and those in item frames and item displays, the first-person hand and what it holds
+(`kind` 3), particles, and translucent ones (stained glass, ice, a slime block; spell and cloud particles) blended as
+Horizon blends them (Improved Transparency doesn't run under a Horizon pack). Under `[entity] surface = true` the
+translucent ones and the hand write the colour alone, not the surface. Until a later release brings them in, Horizon
+lights the rest itself, exactly as without the stage: what a block shows of an item (a campfire's food, a shelf's
+items), what flies as its item (a snowball, a potion, a fireball, an eye of ender), firework rockets, the fire on a
+burning entity, a guardian's beam, a lead's rope, name tags and text. Some draws stay Horizon's for good: beacon
+beams, the beams of End crystals, End portals and gateways, breaking cracks, energy swirls, lightning and other
+additive glows (a resource pack's glowing particles, the dragon's death rays).
 
-The first-person hand is drawn last in the world, before the post stages, with its depth in the nearest half of the
-range: in front of the whole world, and read by `scene_depth` and the post stages as within a tenth of a block. With
-frame generation, or a native mod's hook after the world, Horizon draws it over the finished frame instead, as
-without the stage. What it holds has its item's `entity_material`, the arm 0.
+The first-person hand is drawn where Horizon draws it, over the finished frame after the post stages, with its own
+projection and a depth of its own: `scene_depth` and the post stages don't see it, and temporal passes and upscaling
+leave it alone. What it holds has its item's `entity_material`, the arm 0. Where that frame isn't in the world's
+format and gamma (`[frame] blend = "linear"`), and with HDR output or frame generation, Horizon lights the hand
+itself, as without the stage.
 
 An item an entity holds or wears as its model (a sword in a hand, a block on a head) reaches the stage with the
 entity, unless its texture has see-through pixels (stained glass, ice, a slime block): that one is drawn with the
@@ -894,9 +892,17 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `fog_environment` | `vec2<f32>` | 808 | Where the fog of where the camera is starts and where it is full (x, y), in blocks along the straight line from the camera: the dimension's and the biome's, thickened by rain, or that of water, lava, powder snow, blindness, darkness or a boss. |
 | `fog_render` | `vec2<f32>` | 816 | Where the render distance's fog starts and where it is full (x, y), in blocks along the larger of the horizontal distance and the height difference from the camera. Vanilla's fog is the larger of the two (`vanilla_fog`, under `[frame] fog = "pack"`). |
 | `moon_phase` | `u32` | 824 | The moon's phase, as Horizon draws the moon: 0 full, 1 waning gibbous, 2 third quarter, 3 waning crescent, 4 new, 5 waxing crescent, 6 first quarter, 7 waxing gibbous. It moves on by one each day. Only a pack whose files name `moon_phase` has this field. |
-| `full_lightmap` | `vec3<f32>` | 832 | Vanilla's light colour at full block and sky light (15 and 15) this frame, linear: what `MaterialInput.lightmap` and `EntityInput.lightmap` are where light is full. Its brightest channel is 1 unless something dims all light (the Darkness effect, a wither's bar). Only a pack whose files name `full_lightmap` has this field. |
+| `full_lightmap` | `vec3<f32>` | 832 | Vanilla's light colour at full block and sky light (15 and 15) this frame, linear: what `MaterialInput.lightmap` and `EntityInput.lightmap` are where light is full. Its brightest channel is 1 unless a boss's bar darkens the world (a wither's). The Darkness effect leaves it at 1: vanilla takes its pulse off the light and clamps, so full light stays full; `darkness` has the pulse. Only a pack whose files name `full_lightmap` or `darkness_factor` has this field. |
+| `darkness_factor` | `f32` | 844 | The Darkness effect's own strength, 0..1, without its pulse: it fades in and out with the effect and holds while the effect lasts, as vanilla's fog does, times the Darkness Effect accessibility option (`darkness` is the pulsing light factor, which is 0 for half of each beat). Only a pack whose files name `full_lightmap` or `darkness_factor` has this field. |
 | `jitter` | `vec2<f32>` | 848 | This frame's sub-pixel offset of the world, added to clip `xy / w` (y up): the offset `projection` leaves out. Rebuilding a point from the depth subtracts it before `projection_inverse` (`vec4<f32>(ndc.xy - frame.jitter, depth, 1.0)`); projecting a point to sample what the world drew this frame adds it to `xy / w` after `projection`. `(0, 0)` while the world isn't jittered. Only a pack whose files name `jitter` or `previous_jitter` has this field. |
 | `previous_jitter` | `vec2<f32>` | 856 | Last frame's `jitter`: reprojecting a `keep = "view"` resource adds it to `xy / w` after `previous_view_projection`. `(0, 0)` where `previous_view_projection` is this frame's (the first frame, after a pause or a reset) and while the world isn't jittered. Only a pack whose files name `jitter` or `previous_jitter` has this field. |
+| `camera_block` | `vec3<i32>` | 864 | The block the camera is in: `floor(camera_position)` as integers, exact at any distance from the origin. World-anchored noise takes `camera_block` and `camera_fraction` apart (wrapping the block by the noise's period first) instead of `camera_position`, whose float loses steps far out. Only a pack whose files name one of `camera_block`, `camera_fraction`, `has_skylight`, `has_ceiling`, `min_y`, `world_height` or `logical_height` has them. |
+| `has_skylight` | `u32` | 876 | 1 when the dimension has sky light (the Overworld's), else 0 (the Nether's or the End's). |
+| `camera_fraction` | `vec3<f32>` | 880 | The camera's place in its block, 0..1 each (`camera_position - floor(camera_position)`). |
+| `has_ceiling` | `u32` | 892 | 1 when the dimension has a bedrock ceiling (the Nether's), else 0. |
+| `min_y` | `i32` | 896 | The dimension's lowest block y. |
+| `world_height` | `i32` | 900 | How many blocks tall the dimension is, from `min_y`. |
+| `logical_height` | `i32` | 904 | How tall the dimension is for portals and chorus fruit (vanilla's `logical_height`). |
 
 ## Anti-aliasing
 

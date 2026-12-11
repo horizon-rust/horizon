@@ -39,19 +39,7 @@ pub enum EntityKind {
     Hand = 3,
     /// The particles (`ParticleEngine.extract`'s camera-facing quads), opaque and translucent.
     Particle = 4,
-    /// Glows added onto the picture (`EntityBatch::stage_glows`): a resource pack's glowing
-    /// particles and the ender dragon's death rays, which write depth (beams hide the rays
-    /// behind them, as `RenderPipelines.DRAGON_RAYS`). The dragon's eyes are added with them but
-    /// unlit (overlay 2), so they stay Horizon's (`horizon_entity_vertex`'s `unlit`).
-    Glow = 5,
 }
-
-/// A glow's blend (`EntityKind::Glow`): src alpha, one.
-const ADDED: wgpu::BlendComponent = wgpu::BlendComponent {
-    src_factor: wgpu::BlendFactor::SrcAlpha,
-    dst_factor: wgpu::BlendFactor::One,
-    operation: wgpu::BlendOperation::Add,
-};
 
 /// The bits of a quad's `Vertex::layer`, above `OIT_ENTITY`, that hold its kind: 0 for one
 /// Horizon draws itself, else [`EntityKind`] + 1. Only in the batch's copy of the vertices
@@ -310,8 +298,8 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
     // Full light in the vertex itself (`mobs::render::FULL_BRIGHT`), whatever a dynamic light
     // adds: how every full-bright layer is drawn.
     let full = u32(light.x == 240u && light.y == 240u);
-    // Blended: a translucent render type, and a translucent item or particle (overlays 32, 33 and 15), which
-    // blends without taking the transparency path.
+    // Blended: a translucent render type, and a translucent item or particle (overlays 32, 33
+    // and 15), which blends without taking the transparency path.
     let blended = ((layer >> 24u) & 1u) | u32(o == 15u || o == 32u || o == 33u);
     out.flags = v.cull | (full << 1u) | (blended << 2u) | (staged << 3u)
         | (((layer >> 16u) & 0xffu) << 8u)@entity_material_flags@;
@@ -375,6 +363,10 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
         tint.a = 1.0;
     }
     if (in.flags & 1u) != 0u && !front { discard; }
+    // Under `[entity] coverage = engine` the cut below needs nothing the stage returns: made
+    // before the light, a texel lost to it (a sleeve layer's, an item's clear ones) samples no
+    // lightmap and sums no coloured light, and the stage doesn't run.
+    if !horizon_entity_coverage_pack && albedo.a * tint.a < 0.1 { discard; }
     let shade = select(in.back_color.y, in.back_color.x, front);
     let light = in.light_color.xy;
     let position = in.proj.xyz;
@@ -393,9 +385,7 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
     // opacity (the vertex alpha, 1 past a dissolve mask), unless the pack's `[entity] coverage`
     // is `pack` and its returned alpha decides.
     let alpha = select(albedo.a * tint.a, lit.a, horizon_entity_coverage_pack);
-    // A glow (kind 5, 6 in the flags) is added on, as Horizon draws it: no cutoff, so faint
-    // texels and the death rays' fading ends still add up.
-    if alpha < 0.1 && (horizon_entity_coverage_pack || kind != 6u) { discard; }
+    if alpha < 0.1 { discard; }
     // Vanilla's order from here: the glint, then fog, both in vanilla's gamma.
     var color = vec4(horizon_encode(lit.rgb), alpha);
 ";
@@ -415,14 +405,8 @@ const FOG: &str = "    let fog = horizon_vanilla_globals.fog;
     let f = max(horizon_vanilla_linear_fog(in.fog_distance.x, fog.x, fog.y),
         horizon_vanilla_linear_fog(in.fog_distance.y, fog.z, fog.w));
     let fog_color = horizon_vanilla_globals.fog_color;
-    // A glow (kind 5, 6 in the flags) is added on, so it fades out as vanilla's eyes do; a
-    // resource pack's glowing particle (overlay 45) takes the fog's colour as particles do.
-    let glow = ((in.flags >> 3u) & 7u) == 6u && o != 45u;
-    let toward = select(fog_color.rgb, vec3(0.0), glow);
-    // The death rays (overlay 37) fade their alpha too, as rendertype_lightning does.
-    let fade = select(1.0, 1.0 - f * fog_color.a, o == 37u);
     return horizon_vanilla_frame_stored(
-        vec4(mix(color.rgb, toward, f * fog_color.a), color.a * fade));
+        vec4(mix(color.rgb, fog_color.rgb, f * fog_color.a), color.a));
 }
 ";
 
@@ -536,7 +520,7 @@ const SURFACE: &str = "struct horizon_entity_surfaced {
     return out;
 }
 // The colour alone, for what draws after the entities where the pass has no surface target:
-// translucent items and particles, and glows.
+// translucent items and particles.
 @fragment fn horizon_entity_fs_colour(in: horizon_entity_out, @builtin(front_facing) front: bool)
     -> @location(0) vec4<f32> {
     return horizon_entity_color(in, front);
@@ -568,11 +552,6 @@ pub struct EntityPipelines {
     /// Under `[entity] surface`: `entities` without the surface target, for the translucent
     /// items and particles, which draw where the pass has the colour alone.
     colour: Option<wgpu::RenderPipeline>,
-    /// The glows (`EntityKind::Glow`): added on, as Horizon's own `additive_pipeline`.
-    glows: wgpu::RenderPipeline,
-    /// The dragon's death rays, glows too: as `glows`, writing depth and culling back faces,
-    /// as Horizon's own `dragon_rays_pipeline`.
-    rays: wgpu::RenderPipeline,
 }
 
 /// The pack's entity stage: its pipelines, and for a stage that calls a trace function, where
@@ -710,13 +689,8 @@ impl NativeEntity {
             .then(|| super::looks::layout(device));
         // Each as the renderer's own pipeline for the same quads (gfx.rs's `entity_pipeline`
         // and `static_entity_pipeline`): its depth bias and its blend. `surface`: writing the
-        // surface target too (`[entity] surface`), else the colour alone. `glow`: added on,
-        // without depth writes but for `rays`, which cull back faces.
-        let pipeline = |vertex: &str,
-                        retained: Option<&wgpu::BindGroupLayout>,
-                        surface: bool,
-                        glow: bool,
-                        rays: bool| {
+        // surface target too (`[entity] surface`), else the colour alone.
+        let pipeline = |vertex: &str, retained: Option<&wgpu::BindGroupLayout>, surface: bool| {
             let mut groups: [Option<&wgpu::BindGroupLayout>; GROUP as usize + 1] =
                 Default::default();
             groups[0] = Some(entities);
@@ -741,13 +715,10 @@ impl NativeEntity {
                     compilation_options: options.clone(),
                     buffers: &buffers[..1 + usize::from(retained.is_some())],
                 },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: rays.then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
+                primitive: Default::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(!glow || rays),
+                    depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                     stencil: Default::default(),
                     bias: wgpu::DepthBiasState {
@@ -767,15 +738,9 @@ impl NativeEntity {
                     targets: &[
                         Some(wgpu::ColorTargetState {
                             format,
-                            // BlendFunction.LIGHTNING for the glows: src alpha, one.
-                            blend: match (retained, glow) {
-                                (_, true) => Some(wgpu::BlendState {
-                                    color: ADDED,
-                                    alpha: ADDED,
-                                }),
-                                (None, false) => Some(wgpu::BlendState::ALPHA_BLENDING),
-                                (Some(_), false) => None,
-                            },
+                            blend: retained
+                                .is_none()
+                                .then_some(wgpu::BlendState::ALPHA_BLENDING),
                             write_mask: wgpu::ColorWrites::ALL,
                         }),
                         // `[entity] surface`: the surface target, the frontmost point's.
@@ -792,17 +757,9 @@ impl NativeEntity {
         };
         let surface = manifest.entity_surface;
         let built = EntityPipelines {
-            entities: pipeline("horizon_entity_vs", None, surface, false, false),
-            retained: pipeline(
-                "horizon_entity_vs_static",
-                Some(retained),
-                surface,
-                false,
-                false,
-            ),
-            colour: surface.then(|| pipeline("horizon_entity_vs", None, false, false, false)),
-            glows: pipeline("horizon_entity_vs", None, false, true, false),
-            rays: pipeline("horizon_entity_vs", None, false, true, true),
+            entities: pipeline("horizon_entity_vs", None, surface),
+            retained: pipeline("horizon_entity_vs_static", Some(retained), surface),
+            colour: surface.then(|| pipeline("horizon_entity_vs", None, false)),
         };
         let internal = pollster::block_on(internal.pop());
         if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
@@ -823,8 +780,6 @@ impl super::native_pack::NativePack {
             entities: &stage.entities,
             retained: &stage.retained,
             colour: stage.colour.as_ref().unwrap_or(&stage.entities),
-            glows: &stage.glows,
-            rays: &stage.rays,
             frame,
             surface: writes.then_some(&self.frame.surface_view),
             materials,

@@ -201,10 +201,6 @@ pub(super) struct EntityBatch {
     oit: bool,
     /// Where the last `update` put the first-person hand's vertices in `combined`.
     hand: std::ops::Range<usize>,
-    /// Where the last `update` put the additive quads, and whether `stage_glows` gave them their
-    /// kind since.
-    additive: std::ops::Range<usize>,
-    pub(super) glows_staged: bool,
 }
 
 impl EntityBatch {
@@ -350,7 +346,6 @@ impl EntityBatch {
                 }
             }
         }
-        let additive_start = self.combined.len();
         if self.moved_additive == 0 {
             self.combined.extend_from_slice(additive);
         } else {
@@ -360,7 +355,6 @@ impl EntityBatch {
                 }
             }
         }
-        (self.additive, self.glows_staged) = (additive_start..self.combined.len(), false);
         self.hand = self.combined.len()..self.combined.len() + hand.len();
         self.combined.extend_from_slice(hand);
         self.combined.extend_from_slice(see_through);
@@ -393,16 +387,6 @@ impl EntityBatch {
                 ids.fill(id);
             }
         }
-    }
-
-    /// After `update`: the additive quads take the glows' kind, for the entity stage's additive
-    /// pipelines (`EntityLayers::glows`, and `rays` for the dragon's death rays).
-    pub(super) fn stage_glows(&mut self) {
-        let bits = super::native_entity::kind_bits(super::native_entity::EntityKind::Glow);
-        for vertex in &mut self.combined[self.additive.clone()] {
-            vertex.layer |= bits;
-        }
-        self.glows_staged = true;
     }
 
     /// Writes into each quad's layer of the materials the stage draws (`STAGED`) the kind of the
@@ -483,48 +467,6 @@ mod tests {
         batch.quad_ids.clear();
         batch.stage_hand(&[(0, 0)]);
         assert!(batch.quad_ids.is_empty());
-    }
-
-    /// The additive quads, glowing particles and the dragon's death rays alike, take the stage's
-    /// glow kind once staged; the entities before them keep theirs, and a new frame starts
-    /// unstaged.
-    #[test]
-    fn glows_take_their_kind_the_rays_too() {
-        let quad = |layer| {
-            [Vertex {
-                layer,
-                ..geometry(1, false)[0]
-            }; 4]
-        };
-        let additive: Vec<_> = [ADDITIVE_PARTICLE_OVERLAY, DRAGON_RAYS_OVERLAY, 2]
-            .into_iter()
-            .flat_map(quad)
-            .collect();
-        let mut batch = EntityBatch::default();
-        batch.update(&quad(0), &additive, &quad(0), &[], false);
-        assert!(!batch.glows_staged);
-        batch.stage_glows();
-        assert!(batch.glows_staged);
-        let kind = |v: &Vertex| v.layer >> super::super::native_entity::KIND_SHIFT;
-        let glows: Vec<u32> = batch.combined[batch.additive.clone()]
-            .iter()
-            .step_by(4)
-            .map(kind)
-            .collect();
-        let glow = super::super::native_entity::EntityKind::Glow as u32 + 1;
-        assert_eq!(glows, [glow; 3]);
-        assert!(
-            batch.combined[..batch.additive.start]
-                .iter()
-                .all(|v| kind(v) == 0)
-        );
-        assert!(
-            batch.combined[batch.additive.end..]
-                .iter()
-                .all(|v| kind(v) == 0)
-        );
-        batch.update(&quad(0), &additive, &quad(0), &[], false);
-        assert!(!batch.glows_staged);
     }
 
     #[test]

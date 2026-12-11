@@ -465,24 +465,22 @@ texture and the layer's opacity, or under `\"pack\"` on the returned alpha), the
 then fog (the pack's own under `[frame] fog = \"pack\"`). A pack without `[entity]` is drawn as before, and sees
 none of this stage's names; the rule for new names holds for the stage as for the others.
 
-**What the game draws through the stage so far: entities, block entities, items, the hand, particles and glows**
-(`kind` 0 to 5): dropped items and those in item frames and item displays, the first-person hand and what it holds
-(`kind` 3), particles, glows added onto the picture (`kind` 5: a resource pack's glowing particles, no depth writes,
-and the ender dragon's death rays, which write depth; fog fades them out, or gives a glowing particle its colour as
-it gives particles theirs), and translucent ones (stained glass, ice, a slime block; spell and cloud particles)
-blended as Horizon blends them (Improved Transparency doesn't run under a Horizon
-pack). The dragon's eyes, unlit as vanilla draws them, stay Horizon's, like the sun and moon. Under `[entity]
-surface = true` the translucent ones, the glows and the hand write the colour alone, not the surface. Until a later
-release brings them in, Horizon lights the rest itself, exactly as without the stage: what a block shows of an item
-(a campfire's food, a shelf's items), what flies as its item (a snowball, a potion, a fireball, an eye of ender),
-firework rockets, the fire on a burning entity, a guardian's beam, a lead's rope, name tags and text. Some draws
-stay Horizon's for good: beacon beams, the beams of End crystals, End portals and gateways, breaking cracks, energy
-swirls and lightning.
+**What the game draws through the stage so far: entities, block entities, items, the hand and particles**
+(`kind` 0 to 4): dropped items and those in item frames and item displays, the first-person hand and what it holds
+(`kind` 3), particles, and translucent ones (stained glass, ice, a slime block; spell and cloud particles) blended as
+Horizon blends them (Improved Transparency doesn't run under a Horizon pack). Under `[entity] surface = true` the
+translucent ones and the hand write the colour alone, not the surface. Until a later release brings them in, Horizon
+lights the rest itself, exactly as without the stage: what a block shows of an item (a campfire's food, a shelf's
+items), what flies as its item (a snowball, a potion, a fireball, an eye of ender), firework rockets, the fire on a
+burning entity, a guardian's beam, a lead's rope, name tags and text. Some draws stay Horizon's for good: beacon
+beams, the beams of End crystals, End portals and gateways, breaking cracks, energy swirls, lightning and other
+additive glows (a resource pack's glowing particles, the dragon's death rays).
 
-The first-person hand is drawn last in the world, before the post stages, with its depth in the nearest half of the
-range: in front of the whole world, and read by `scene_depth` and the post stages as within a tenth of a block. With
-frame generation, or a native mod's hook after the world, Horizon draws it over the finished frame instead, as
-without the stage. What it holds has its item's `entity_material`, the arm 0.
+The first-person hand is drawn where Horizon draws it, over the finished frame after the post stages, with its own
+projection and a depth of its own: `scene_depth` and the post stages don't see it, and temporal passes and upscaling
+leave it alone. What it holds has its item's `entity_material`, the arm 0. Where that frame isn't in the world's
+format and gamma (`[frame] blend = \"linear\"`), and with HDR output or frame generation, Horizon lights the hand
+itself, as without the stage.
 
 An item an entity holds or wears as its model (a sword in a hand, a block on a head) reaches the stage with the
 entity, unless its texture has see-through pixels (stained glass, ice, a slime block): that one is drawn with the
