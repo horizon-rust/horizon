@@ -432,6 +432,15 @@ def signatures(result):
         return ['crash']
     return [] if result['invalid'] else list(dict.fromkeys(failure[0] for failure in result['failures']))
 
+
+def stale_differences(results):
+    """Ids of deliberate registry entries seen equal and never excusing a difference, over valid scenarios
+    only: an invalid scenario (signatures() discards it too) neither makes an entry look stale nor hides a
+    stale one through its excused set, and a crash carries no observations at all."""
+    valid = [result for result in results if not result.get('invalid')]
+    return sorted({entry_id for result in valid for entry_id in result.get('stale', ())}
+                  - {entry_id for result in valid for entry_id in result.get('excused', ())})
+
 def classify(groups):
     """(known, new, not_observed): signatures by known issue, the groups no entry names, and entries whose
     pattern did not match this round.
@@ -588,8 +597,7 @@ def main():
     # One bug, one shrink: each new group's smallest scenario stands for it.
     shrunk = shrink(runner, {sig: min(members, key=lambda m: len(json.dumps(m[0])))
                              for sig, members in new_groups.items()}, args.shrink_rounds)
-    stale = sorted({entry_id for result in results for entry_id in result.get('stale', ())}
-                   - {entry_id for result in results for entry_id in result.get('excused', ())})
+    stale = stale_differences(results)
     report = {'scenarios': len(scenarios), 'invalid': invalid, 'refused': refused, 'diverging': len(failing),
               'stale_differences': stale,
               'known': [{'issue': issue, 'signatures': signatures} for issue, signatures in sorted(known.items())],

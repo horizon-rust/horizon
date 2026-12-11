@@ -48,6 +48,7 @@ def validate(entries):
     """Raise ValueError on the first malformed entry: unknown fields or kinds, a missing/duplicate id, a bad
     pattern, an unknown predicate, or a kind without the pattern its consumers match on."""
     seen = set()
+    seen_names = set()
     for entry in entries:
         where = entry.get("id", "<no id>")
         unknown = set(entry) - FIELDS
@@ -59,6 +60,11 @@ def validate(entries):
         if entry["id"] in seen:
             raise ValueError(f"{where}: duplicate id")
         seen.add(entry["id"])
+        if isinstance(entry.get("name"), str):
+            name_key = (entry.get("kind"), entry["name"])
+            if name_key in seen_names:
+                raise ValueError(f"{where}: duplicate {entry.get('kind')} entry for name {entry['name']!r}")
+            seen_names.add(name_key)
         if entry["kind"] not in KINDS:
             raise ValueError(f"{where}: kind {entry['kind']!r} is not one of {', '.join(KINDS)}")
         if "contributing" not in entry:
@@ -167,8 +173,10 @@ def _passed(observation):
 def score_observations(observations, entries):
     """One report row per entry: the observations it matches, split by outcome. An observation is
     {"case": id, "passed"/"status": ..., "field": path, "vanilla"/"horizon": values}. A row is stale when it
-    matched something and everything matched passed; excused counts the failures it covers (for a field entry,
-    only where its predicate accepts the two values). Rows keep the entry's id, kind, reason and pattern."""
+    matched something and everything matched passed on its first attempt (a pass that needed a retry -- an
+    observation carrying "retried" -- still passes, but does not make its entry stale); excused counts the
+    failures it covers (for a field entry, only where its predicate accepts the two values). Rows keep the
+    entry's id, kind, reason and pattern."""
     sourced = validate(list(entries))
     rows = []
     for entry in sourced:
@@ -185,13 +193,15 @@ def score_observations(observations, entries):
                      "pattern": entry.get("harness") or entry.get("field"),
                      "matched": [o.get("case") or o.get("field") for o in matched],
                      "passed": len(passed), "failed": len(failed),
-                     "stale": bool(matched) and len(passed) == len(matched)})
+                     "stale": bool(matched) and len(passed) == len(matched)
+                     and not any(o.get("retried") for o in matched)})
     return rows
 
 
 def score_results(results, entries=None):
     """Score a run's results ({case: "pass"/"fail"} or a parity record) against the registry."""
-    observations = [{"case": name, "status": record.get("status")} if isinstance(record, dict)
+    observations = [{"case": name, "status": record.get("status"), "retried": record.get("retried")}
+                    if isinstance(record, dict)
                     else {"case": name, "passed": record} for name, record in results.items()]
     return score_observations(observations, entries if entries is not None else load())
 

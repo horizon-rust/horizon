@@ -82,6 +82,9 @@ class RegistryTests(unittest.TestCase):
                 differences.validate([bad])
         with self.assertRaises(ValueError):
             differences.validate([entry(), entry()])
+        # A second entry for the same (kind, name) would silently overwrite the first in harness_reasons.
+        with self.assertRaises(ValueError):
+            differences.validate([entry(), entry(id="known-failing-crafter-again")])
 
 
 class ScorerTests(unittest.TestCase):
@@ -101,6 +104,20 @@ class ScorerTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("STALE known-failing-crafter:") for line in lines), lines)
         self.assertTrue(any(line.startswith("ENTRY known-failing-crafter (known-failing): 1 passed, 0 excused")
                             for line in lines), lines)
+
+    def test_a_pass_that_needed_its_retry_is_not_stale_but_a_first_attempt_pass_is(self):
+        retried = self.rows({"server_wool_vibration": {"status": "pass", "retried": "known flaky"}})
+        row = retried["known-flaky-server_wool_vibration"]
+        self.assertEqual((row["matched"], row["passed"], row["stale"]), (["server_wool_vibration"], 1, False))
+        # One retried shard keeps the whole harness's entry live, even if another shard passed outright.
+        flaky = {"id": "known-flaky-lunge", "kind": "known-flaky", "name": "lunge_motion",
+                 "harness": r"lunge_motion(#\d+)?", "reason": "flaky", "contributing": None}
+        shard_row = differences.score_results(
+            {"lunge_motion#1": {"status": "pass"}, "lunge_motion#2": {"status": "pass", "retried": "known flaky"}},
+            [flaky])[0]
+        self.assertFalse(shard_row["stale"])
+        first = self.rows({"server_wool_vibration": {"status": "pass"}})
+        self.assertTrue(first["known-flaky-server_wool_vibration"]["stale"])
 
     def test_an_entry_that_matched_nothing_is_not_stale(self):
         rows = self.rows({"sculk": "pass"})
@@ -152,6 +169,17 @@ class FuzzFieldTests(unittest.TestCase):
                                                            '{LastGossipDecay: 0L}')),
                          [('LastGossipDecay', '6612L', '0L')])
 
+    def test_invalid_scenarios_neither_make_nor_hide_a_stale_deliberate_entry(self):
+        from tools import parity_fuzz as fuzz
+        results = [
+            {"invalid": None, "stale": {"deliberate-last-gossip-decay"}, "excused": set()},
+            # Invalid: its equal field must not make an entry stale, nor its excused set hide one.
+            {"invalid": "villager stayed loaded", "stale": {"deliberate-next-weather-age"},
+             "excused": {"deliberate-last-gossip-decay"}},
+            {"crash": "boom"},
+        ]
+        self.assertEqual(fuzz.stale_differences(results), ["deliberate-last-gossip-decay"])
+
 
 class FlakyStaleTests(unittest.TestCase):
     def test_a_flaky_harness_passing_without_a_retry_is_reported_stale(self):
@@ -170,6 +198,22 @@ class FlakyStaleTests(unittest.TestCase):
         self.assertNotIn("world_reopen", text)
         self.assertNotIn("server_wool_vibration", text)
         self.assertTrue(any("KNOWN FLAKY lunge_motion" in str(call) for call in shown.call_args_list))
+
+    def test_a_flaky_harness_with_a_retried_shard_is_not_reported_as_passing_without_a_retry(self):
+        # One shard passed outright, another only on its retry: the harness did need a retry.
+        results = {"lunge_motion#1": {"status": "pass"},
+                   "lunge_motion#2": {"status": "pass", "retried": "known flaky"},
+                   "world_reopen#1": {"status": "pass"}, "world_reopen#2": {"status": "pass"}}
+        flaky = parity.known_flaky(parity.host_config())
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
+                    mock.patch("builtins.print"):
+                passed = parity.report_flaky_passed(results, flaky)
+            text = summary.read_text()
+        self.assertEqual(passed, ["world_reopen"])
+        self.assertIn("KNOWN FLAKY world_reopen", text)
+        self.assertNotIn("lunge_motion", text)
 
 
 class CliTests(unittest.TestCase):

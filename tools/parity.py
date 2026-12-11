@@ -2299,7 +2299,8 @@ def report_flaky_passed(results, flaky):
                      if record["status"] == "pass" and not record.get("retried")
                      and base_name(name) in flaky}
                     - {base_name(name) for name, record in results.items()
-                       if record["status"] != "pass" and base_name(name) in flaky})
+                       if (record["status"] != "pass" or record.get("retried"))
+                       and base_name(name) in flaky})
     lines = [f"KNOWN FLAKY {name} passed here without a retry: stale if it keeps passing, take its entry off "
              f"the differences registry in tools/differences/ ({flaky[name]})" for name in passed]
     for line in lines:
