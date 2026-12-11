@@ -267,7 +267,7 @@ mod tier_tests {
     }
 
     #[test]
-    fn ultra_low_legacy_gl_sets_rd6_sim4() {
+    fn ultra_low_legacy_gl_sets_rd6_sim5() {
         let gl = adapter(
             "Mesa Intel(R) HD Graphics 4000",
             wgpu::DeviceType::IntegratedGpu,
