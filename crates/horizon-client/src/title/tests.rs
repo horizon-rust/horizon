@@ -3393,7 +3393,7 @@ fn corrupted_native_world_shows_whole_world_backup_guidance() {
 fn open_refusal_names_refused_worlds_but_not_ones_the_recovery_screen_takes() {
     let saves = tempfile::tempdir().unwrap();
     let anvil = |name: &str| {
-        let level = crate::save::Level {
+        let mut level = crate::save::Level {
             name: name.into(),
             ..Default::default()
         };

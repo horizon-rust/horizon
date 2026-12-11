@@ -483,6 +483,7 @@ fn convert_world_refuses_already_in_target_format_and_mixed_worlds() {
     fixture_world(world);
     let nether = save::dimension_dir(world, "minecraft:the_nether");
     fs::create_dir(nether.join(STORE_DIR)).unwrap();
+    fs::write(nether.join(STORE_DIR).join("commit.sec"), b"store").unwrap();
     fail_world(world, Format::Native, "mixed world");
 
     // Mixed: Native world with one Anvil dimension
