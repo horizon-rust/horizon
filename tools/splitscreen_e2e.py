@@ -42,6 +42,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -108,6 +109,7 @@ class Game:
         if saved_split:
             (self.home / 'horizon-extras.txt').write_text('splitscreen:true\n')
         self.sockets = Path(tempfile.mkdtemp(prefix='hzse-'))  # short: Unix socket paths
+        self.pid = None
         if pick:
             env['HORIZON_SPLIT_PICK'] = '1'
         self.env = lab.game_env(HORIZON_HOME=self.home, HORIZON_SPLIT=str(players), **env)
@@ -245,11 +247,40 @@ class Game:
             self.ctl(1, 'quit')
             self.wait(lambda: not self.alive(1), 'the game to quit')
         except (RuntimeError, json.JSONDecodeError):
-            # Not answering (still starting, or stuck): kill it by its socket (`--control-socket`).
-            # A hung game may not act on a SIGTERM.
-            with contextlib.suppress(OSError):  # no pkill on Windows
-                subprocess.run(['pkill', '-KILL', '-f', str(self.sockets)], capture_output=True)
+            # Not answering (still starting, or stuck): kill it. A hung game may not act on a
+            # SIGTERM, so it gets SIGKILL (taskkill /F on Windows).
+            self.kill()
         shutil.rmtree(self.sockets, ignore_errors=True)
+
+    def kill(self):
+        """Kill the game and wait until it is gone, so the next scenario starts clean."""
+        if self.pid is not None:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.pid)], capture_output=True)
+            else:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(self.pid, signal.SIGKILL)
+        if os.name != 'nt':
+            # A launch that never answered left no pid: find the game by its socket (`--control-socket`).
+            with contextlib.suppress(OSError):
+                subprocess.run(['pkill', '-KILL', '-f', str(self.sockets)], capture_output=True)
+        if self.pid is not None:
+            with contextlib.suppress(RuntimeError):
+                self.wait(lambda: not process_running(self.pid), 'the killed game to go', seconds=10)
+
+
+def process_running(pid):
+    """Whether a process with this pid still runs."""
+    if os.name == 'nt':
+        listed = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/NH'], capture_output=True, text=True)
+        return str(pid) in listed.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def scenario_join():

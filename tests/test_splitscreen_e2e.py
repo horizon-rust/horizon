@@ -80,33 +80,31 @@ class Runner(unittest.TestCase):
         self.assertIn('monitor', self.lines[-1])
         self.assertNotEqual(self.lines[-1], 'splitscreen: every check passed')
 
-    @unittest.skipIf(os.name == 'nt', 'needs a POSIX shell script and pkill')
+    @unittest.skipIf(os.name == 'nt', 'needs a POSIX shell script')
     def test_a_game_that_stops_answering_fails_its_scenario_and_the_next_one_runs(self):
         folder = Path(tempfile.mkdtemp(prefix='hz-split-e2e-test-'))
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
-        # horizon-ctl as a hung game leaves it: the launch answers, then nothing does.
-        ctl = folder / 'ctl'
-        ctl.write_text('#!/bin/sh\ncase "$*" in *launch*) echo \'{"pid": 1}\';; *) exec sleep 600;; esac\n')
+        # horizon-ctl as a hung game leaves it: the launch starts a game (a process that never
+        # answers) and reports its pid, then no call answers.
+        ctl, pid_file = folder / 'ctl', folder / 'game.pid'
+        ctl.write_text('#!/bin/sh\ncase "$*" in\n'
+                       f'*launch*) sleep 600 </dev/null >/dev/null 2>&1 & echo $! > "{pid_file}"; '
+                       'echo "{\\"pid\\": $!}";;\n'
+                       '*) exec sleep 600;;\nesac\n')
         ctl.chmod(0o755)
-        ran, kills = [], []
-        real = subprocess.run
-
-        def run(words, **kwargs):
-            if words[0] == 'pkill':
-                kills.append(words)
-                return None
-            return real(words, **kwargs)
-
+        ran = []
         scenarios = {'hung': lambda: e.Game(1), 'after': lambda: ran.append('after')}
         start = time.monotonic()
         with mock.patch.object(e, 'CTL', ctl), mock.patch.object(e, 'CALL_SECONDS', 0.2), \
-                mock.patch.object(e.subprocess, 'run', run), self.assertRaises(SystemExit) as stopped:
+                self.assertRaises(SystemExit) as stopped:
             self.run_main(scenarios)
+        game = int(pid_file.read_text())
+        self.addCleanup(lambda: e.process_running(game) and os.kill(game, 9))
         self.assertLess(time.monotonic() - start, 10)
         self.assertEqual(ran, ['after'])
         self.assertEqual(str(stopped.exception.code), '1 check(s) failed: hung')
-        # The hung game is killed, not left behind.
-        self.assertEqual(len(kills), 1)
+        # The hung game is gone before the next scenario, not left behind.
+        self.assertFalse(e.process_running(game))
 
     def test_a_launcher_scenario_that_fails_leaves_no_accounts_for_the_next_one(self):
         folder = Path(tempfile.mkdtemp(prefix='hz-split-e2e-test-'))
