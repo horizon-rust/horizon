@@ -91,7 +91,7 @@ def previous_sdk(base: str, run_git=git) -> str | None:
     sdk_tags = tags()
     if not sdk_tags:
         try:
-            run_git("fetch", "-q", "--no-tags", "origin", "refs/tags/sdk-*:refs/tags/sdk-*")
+            run_git("fetch", "-q", "--tags", "origin")
             sdk_tags = tags()
         except subprocess.CalledProcessError:
             pass
