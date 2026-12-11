@@ -1598,7 +1598,7 @@ fn summarize_global_section(
     let mut below_buf = [0u8; 256];
     let mut above_buf = [0u8; 256];
     section.blocks.unpack(&mut blocks);
-    section.biomes.unpack(&mut biomes);
+    section.quart_biomes(&mut biomes);
     let block_layers = blocks.as_chunks::<256>().0;
     if let crate::chunk::Light::Uniform(v) = section.light {
         let below = below_boundary(sections, sy, &mut below_buf);
@@ -1749,7 +1749,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
                             }
                         }
                     } else {
-                        section.biomes.unpack(&mut biomes);
+                        section.quart_biomes(&mut biomes);
                         for (col, column) in columns.iter_mut().enumerate() {
                             let l0 = pack_span_light(max_light(v, below.get(col)), emission);
                             let l15 = pack_span_light(max_light(v, above.get(col)), emission);
@@ -1779,7 +1779,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
                         }
                     }
                 } else {
-                    section.biomes.unpack(&mut biomes);
+                    section.quart_biomes(&mut biomes);
                     let light_slice = unpack_section_light(&section.light, &mut light_buf);
                     let below = below_light_slice(sections, sy, &mut below_buf);
                     let above = above_light_slice(sections, sy, &mut above_buf);
@@ -1796,7 +1796,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
             }
             SectionBlocks::Paletted => {
                 section.blocks.unpack_ids_mapped(&mut ids, &IDENTITY_256);
-                section.biomes.unpack(&mut biomes);
+                section.quart_biomes(&mut biomes);
                 let id_layers = ids.as_chunks::<256>().0;
                 if let crate::chunk::Light::Uniform(v) = section.light {
                     let below = below_boundary(sections, sy, &mut below_buf);
@@ -2835,6 +2835,7 @@ fn summarize_observed(
 /// bounded set of visited summaries are retained.
 pub struct Lod {
     shared: Arc<Shared>,
+    source: Option<Arc<dyn LodSource>>,
     thread: Option<thread::JoinHandle<()>>,
     mesh_threads: Vec<thread::JoinHandle<()>>,
     results: mpsc::Receiver<Done>,
@@ -2967,6 +2968,16 @@ impl Lod {
     pub fn new(source: Arc<dyn LodSource>, context: Arc<WorkerContext>) -> Self {
         Self::assemble(Some(source), Some(context), true)
     }
+    pub fn source_invalidated(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.invalidated())
+    }
+    pub fn source_validation_accepted(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.validation_accepted())
+    }
     /// Scheduler-only instance for tests: no worker threads, so a test can
     /// pop the jobs it queued and finish samples itself.
     #[cfg(test)]
@@ -2981,6 +2992,7 @@ impl Lod {
         let keeps_observed = source
             .as_ref()
             .is_some_and(|source| source.keeps_observed());
+        let source_for_status = source.clone();
         let cores = horizon_threads::worker_count();
         let shared = Arc::new(Shared {
             jobs: Mutex::new(VecDeque::new()),
@@ -3221,6 +3233,7 @@ impl Lod {
 
         Self {
             shared,
+            source: source_for_status,
             thread: handle,
             mesh_threads,
             results,

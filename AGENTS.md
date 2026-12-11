@@ -1,6 +1,6 @@
 # Horizon
 
-Minecraft: Java Edition 26.3 in Rust (wgpu). Vanilla is the spec; internal perf changes stay vanilla-compatible ([CONTRIBUTING.md](CONTRIBUTING.md#when-it-doesnt-have-to-be-11)).
+Minecraft: Java Edition 26.4 in Rust (wgpu). Vanilla is the spec; internal perf changes stay vanilla-compatible ([CONTRIBUTING.md](CONTRIBUTING.md#when-it-doesnt-have-to-be-11)).
 Crates, file map, `Game` layout, and server-thread details: [docs/architecture.md](docs/architecture.md).
 
 ## Rules
@@ -66,7 +66,7 @@ python3 tools/lang_coverage.py --summary --show-keys
 - Harness = `tools/test_<name>_parity.py` + `mods/horizon/src/test/java/dev/horizonlab/parity/Vanilla*Oracle.java` + `crates/<crate>/examples/<name>_{probe,fixture}.rs` (or game binary fixture env var).
 - Native mods: `horizon-launcher settings native-profile dev` (~6× faster mod rebuilds; use `performance` for play/releases: [docs/native-mods.md](docs/native-mods.md)).
 - Linux deps: `libasound2-dev libudev-dev`; `--no-default-features` drops audio, controllers, `discord`, `friends`, `heartbeat` (server build).
-- Drive the game ([docs/horizon-ctl-commands.md](docs/horizon-ctl-commands.md)): `target/fast/horizon-ctl --socket $PWD/ctl.sock launch --world W --creative --offscreen --wait --resources $PWD/.local/horizon-client/26.3`, then `horizon-ctl --socket … state|keys|turn|command|screenshot|quit`.
+- Drive the game ([docs/horizon-ctl-commands.md](docs/horizon-ctl-commands.md)): `target/fast/horizon-ctl --socket $PWD/ctl.sock launch --world W --creative --offscreen --wait --resources $PWD/.local/horizon-client/26.4`, then `horizon-ctl --socket … state|keys|turn|command|screenshot|quit`.
 
 ## Vanilla reference
 

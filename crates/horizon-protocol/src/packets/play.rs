@@ -29,7 +29,10 @@ mod merchant;
 mod player_info;
 mod waypoints;
 pub use advancements::{Advancement, AdvancementDisplay, SeenAdvancements, UpdateAdvancements};
-pub use commands::{ARGUMENT_TYPES, ArgumentProperties, CommandNode, Commands, MAX_COMMAND_NODES};
+pub use commands::{
+    ARGUMENT_TYPES, ArgumentProperties, CommandNode, Commands, MAX_COMMAND_NODES, NodeSuggestions,
+    SUGGESTION_TYPES,
+};
 pub use hud::{
     BossAction, BossEvent, NumberFormat, ResetScore, SetDisplayObjective, SetObjective,
     SetPlayerTeam, SetScore, TeamParameters,
@@ -46,14 +49,13 @@ packet!(
     GlobalPos { dimension: String => Ident, pos: [i32; 3] => Pos }
 );
 packet!(
-    /// CommonPlayerSpawnInfo.
+    /// CommonPlayerSpawnInfo. 26.4 dropped the hashed biome seed (biomes come zoomed in the chunks) and
+    /// `isDebug`; the adapters keep both for older servers and clients.
     SpawnInfo {
         dimension_type: i32 => VarInt,
         dimension: String => Ident,
-        seed: i64 => Long,
         game_type: i32 => VarInt,
         previous_game_type: Option<i32> => OptVarInt,
-        debug: bool => Bool,
         flat: bool => Bool,
         last_death: Option<GlobalPos> => Opt<GlobalPos>,
         portal_cooldown: i32 => VarInt,
@@ -87,6 +89,10 @@ packet!(AddEntity {
     head_yaw: i8 => Byte,
     data: i32 => VarInt,
 });
+packet!(
+    /// ClientboundAddEntityMotionPacket: an impulse applied to an entity that already exists.
+    AddEntityMotion { id: i32 => VarInt, impulse: [f64; 3] => LpVec3 }
+);
 packet!(Animate { id: i32 => VarInt, action: u8 => UByte });
 packet!(BlockChangedAck { sequence: i32 => VarInt });
 packet!(
@@ -346,13 +352,27 @@ packet!(
 );
 impl ChunkBiomeData {
     /// `LevelChunk.replaceBiomes`' read: `count` sections' biome
-    /// containers, one after another.
+    /// containers, one after another, a biome per block.
     pub fn biomes(&self, count: usize, biome_bits: u8) -> Result<Vec<crate::chunk::Paletted>> {
+        self.biomes_with(count, crate::chunk::Strategy::BlockBiomes, biome_bits)
+    }
+    /// The same from a server through 26.3, a biome per quart cell.
+    pub fn noise_biomes(
+        &self,
+        count: usize,
+        biome_bits: u8,
+    ) -> Result<Vec<crate::chunk::Paletted>> {
+        self.biomes_with(count, crate::chunk::Strategy::Biomes, biome_bits)
+    }
+    fn biomes_with(
+        &self,
+        count: usize,
+        strategy: crate::chunk::Strategy,
+        biome_bits: u8,
+    ) -> Result<Vec<crate::chunk::Paletted>> {
         let mut r = Reader::new(&self.buffer);
         (0..count)
-            .map(|_| {
-                crate::chunk::Paletted::read(&mut r, crate::chunk::Strategy::Biomes, biome_bits)
-            })
+            .map(|_| crate::chunk::Paletted::read(&mut r, strategy, biome_bits))
             .collect()
     }
     /// `extractChunkData`: the sections' biome containers, in order.
@@ -771,7 +791,14 @@ impl Codec<(i32, Option<(String, Option<f32>)>)> for SoundHolder {
     }
     fn write(v: &(i32, Option<(String, Option<f32>)>), w: &mut Writer) {
         match &v.1 {
-            None => w.varint(v.0 + 1),
+            None if v.0 >= 0 => w.varint(v.0 + 1),
+            // A sound the other side's registry lacks (26.4 dropped `intentionally_empty`): the
+            // silent location inline, not a bare 0 with no location after it.
+            None => {
+                w.varint(0);
+                w.string("minecraft:intentionally_empty");
+                w.bool(false);
+            }
             Some((location, range)) => {
                 w.varint(0);
                 w.string(location);
@@ -1054,6 +1081,7 @@ impl Codec<Vec<(i32, i32, i32)>> for StatList {
 packet_enum!(Clientbound, crate::ids::play::clientbound {
     BundleDelimiter(Empty) = BUNDLE_DELIMITER,
     AddEntity(AddEntity) = ADD_ENTITY,
+    AddEntityMotion(AddEntityMotion) = ADD_ENTITY_MOTION,
     Animate(Animate) = ANIMATE,
     AwardStats(AwardStats) = AWARD_STATS,
     BlockChangedAck(BlockChangedAck) = BLOCK_CHANGED_ACK,
