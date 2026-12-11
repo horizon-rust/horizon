@@ -162,13 +162,21 @@ pub fn update_using_item(m: &mut Mob, cx: &mut Cx) {
     if m.species() != Species::WanderingTrader || m.extra.using_item == 0 {
         return;
     }
+    // `LivingEntity.updatingUsingItem`: a hand that no longer holds the
+    // item being used stops the use (`stopUsingItem`), so `DrinkItem`'s
+    // `can_continue` fails and its `stop` (hand emptied, finish sound)
+    // follows in this tick's goal cleanup instead of the use hanging.
     let Some(stack) = m.extra.main_hand_stack().cloned() else {
+        m.extra.using_item = 0;
         return;
     };
     let dark = match &*stack.item {
         "minecraft:potion" => true,
         "minecraft:milk_bucket" => false,
-        _ => return,
+        _ => {
+            m.extra.using_item = 0;
+            return;
+        }
     };
     let item = stack.item.clone();
     let consumable = drink_consumable(cx.w, &stack);
@@ -600,6 +608,48 @@ mod use_overflow_tests {
             }),
             "prepared mob resources required"
         );
+    }
+}
+
+#[cfg(test)]
+mod hand_swap_tests {
+    use super::*;
+    use crate::mobs::world::with_test_world;
+    use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
+
+    /// `LivingEntity.updatingUsingItem`: when the hand no longer holds the
+    /// item being used (an administrator swaps it mid-drink), the use stops
+    /// instead of hanging with `using_item` set and no counting.
+    #[test]
+    #[ignore = "daily"]
+    fn a_drink_stops_when_the_hand_no_longer_holds_the_drink() {
+        assert!(with_test_world(&[], |w, types| {
+            let kind = Arc::new(types.types["minecraft:wandering_trader"].clone());
+            let mut m = Mob::new(1, kind, Vec3::new(0.5, 80.0, 0.5), 0.0);
+            let mut goal = DrinkItem {
+                item: "minecraft:potion",
+                finish_sound: "entity.wandering_trader.disappeared",
+                dark: true,
+            };
+            let mut fixture = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            let mut cx = Cx {
+                w,
+                level: &mut fixture.level(),
+                events: &mut events,
+            };
+            for hand in [
+                Some(crate::items::ItemStack::new("minecraft:stone", 1)),
+                None,
+            ] {
+                goal.start(&mut m, &mut cx);
+                assert_eq!(m.extra.using_item, 1);
+                m.extra.set_main_hand_stack(hand);
+                update_using_item(&mut m, &mut cx);
+                assert_eq!(m.extra.using_item, 0, "the use must stop, not hang");
+            }
+        }));
     }
 }
 
