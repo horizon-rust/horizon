@@ -1075,6 +1075,7 @@ impl Game<'_> {
     }
     /// The highest map id this game knows was handed out, without loading it from disk:
     /// what a save would write for `last_id` once the shared counter is synced into it.
+    #[cfg(test)]
     pub(super) fn known_last_map_id(&self) -> i32 {
         self.maps.last_id.unwrap_or(-1)
     }

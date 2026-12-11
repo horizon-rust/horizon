@@ -225,6 +225,12 @@ impl Hub {
         self.provenance_lock()
     }
 
+    /// The shared host itself, for a caller that locks it per use instead of holding the guard
+    /// across its work (`MintHost` in the game): the server's and its regions' one host.
+    pub fn provenance_shared(&self) -> Option<Arc<std::sync::Mutex<ProvenanceHost>>> {
+        self.provenance.clone()
+    }
+
     pub fn provenance_host_mut(&mut self) -> Option<std::sync::MutexGuard<'_, ProvenanceHost>> {
         self.provenance_lock()
     }
