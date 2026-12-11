@@ -5721,3 +5721,44 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
         }
     });
 }
+
+/// The listed players' skins at the Remote level: a resolved skin reads the model
+/// `update_remote_skins` kept (`skin_slim`), the launcher's offline skin included,
+/// and a skin still downloading reads the profile's default with the model the
+/// default's path names.
+#[test]
+#[ignore = "daily"]
+fn listed_player_skins_read_the_resolved_and_default_models() {
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "listed-skins-test").unwrap();
+        let remote = game.remote.as_mut().unwrap();
+        // Resolved skins: 1 slim, 2 wide, 3 the launcher's offline skin, slim,
+        // which `skin_textures` never holds, so its model lives only in
+        // `skin_slim`. 4 and 9 are still downloading: their defaults are slim
+        // and wide. 5 has a resolved skin but is not listed, so it is not read.
+        remote.listed = [1, 2, 3, 4, 9].into_iter().collect();
+        remote.skins = [
+            (1, "skins/abc123".to_owned()),
+            (2, "skins/def456".to_owned()),
+            (3, "horizon/offline_skin".to_owned()),
+            (5, "skins/unlisted".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        remote.skin_slim = [1, 3].into_iter().collect();
+        remote.skin_textures.clear();
+        let mut skins = remote.listed_player_skins();
+        skins.sort_by_key(|(uuid, _, _)| *uuid);
+        assert_eq!(
+            skins,
+            vec![
+                (1, "skins/abc123".to_owned(), true),
+                (2, "skins/def456".to_owned(), false),
+                (3, "horizon/offline_skin".to_owned(), true),
+                (4, "entity/player/slim/makena".to_owned(), true),
+                (9, "entity/player/wide/alex".to_owned(), false),
+            ]
+        );
+    });
+}
