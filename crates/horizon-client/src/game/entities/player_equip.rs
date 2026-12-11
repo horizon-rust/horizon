@@ -133,6 +133,7 @@ impl Game<'_> {
         let Some(player) = self.player.as_mut() else {
             return;
         };
+        self.equipment_modifiers_applied = true;
         for (attribute, id) in std::mem::take(&mut self.applied_modifiers) {
             let _ = player.set_modifier_unclamped(&attribute, &id, 0.0, "add_value", false);
         }
@@ -247,6 +248,96 @@ mod tests {
             Some(0.0),
             "broken iron boots: no modifiers"
         );
+    }
+    /// A broken axe's attack-speed modifier never applies, on its own or
+    /// beside armour: once equipment has been processed the computed value
+    /// stands, even when no modifier was applied for it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_broken_axe_gives_no_attack_speed_modifier() {
+        let mut resources = None;
+        let mut game = game(&mut resources);
+        let max_damage = game.items().get("minecraft:iron_axe").unwrap().max_damage;
+        let axe = |damage: u32| {
+            let mut stack = ItemStack::new("minecraft:iron_axe", 1);
+            stack.damage = damage;
+            Some(stack)
+        };
+        game.selected = 0;
+        game.attack_item = Some("minecraft:iron_axe".into());
+        game.inventory[0] = axe(max_damage);
+        game.apply_equipment();
+        assert!(
+            (game.main_hand_attack_speed() - 4.0).abs() < 1e-9,
+            "broken axe alone: the base speed, {}",
+            game.main_hand_attack_speed()
+        );
+        game.inventory[0] = axe(0);
+        game.apply_equipment();
+        let intact = 4.0 + f64::from(-3.1f32);
+        assert!(
+            (game.main_hand_attack_speed() - intact).abs() < 1e-9,
+            "intact axe: its speed modifier, {}",
+            game.main_hand_attack_speed()
+        );
+        game.inventory[0] = axe(max_damage);
+        game.armor[1] = Some(ItemStack::new("minecraft:diamond_chestplate", 1));
+        game.apply_equipment();
+        assert!(
+            (game.main_hand_attack_speed() - 4.0).abs() < 1e-9,
+            "broken axe beside armour: still the base speed, {}",
+            game.main_hand_attack_speed()
+        );
+    }
+
+    /// The guest-turn equipment cache compares stacks ignoring wear, apart
+    /// from the broken boundary: boots mended below broken (only their
+    /// damage changed) apply their modifiers on the guest's next turn, and
+    /// worn back to broken lose them.
+    #[test]
+    #[ignore = "daily"]
+    fn a_guests_mended_boots_apply_their_modifiers_on_its_next_turn() {
+        let mut resources = None;
+        let mut game = game(&mut resources);
+        let max_damage = game.items().get("minecraft:iron_boots").unwrap().max_damage;
+        let boots = |damage: u32| {
+            let mut stack = ItemStack::new("minecraft:iron_boots", 1);
+            stack.damage = damage;
+            Some(stack)
+        };
+        let armor = |game: &mut Game<'_>| {
+            game.as_guest(2, |g| {
+                g.player
+                    .as_ref()
+                    .unwrap()
+                    .attribute_value("minecraft:armor")
+            })
+            .unwrap()
+        };
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |guest| guest.armor[3] = boots(max_damage));
+        game.tick_guests();
+        assert_eq!(armor(&mut game), Some(0.0), "broken boots: no armour");
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |guest| guest.armor[3] = boots(max_damage - 1));
+        game.tick_guests();
+        assert_eq!(armor(&mut game), Some(2.0), "mended boots: their armour");
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |guest| guest.armor[3] = boots(max_damage));
+        game.tick_guests();
+        assert_eq!(armor(&mut game), Some(0.0), "broken again: no armour");
     }
     /// The other side of #15524: what a guest switches to or puts on applies by its next tick, as
     /// vanilla's `detectEquipmentUpdates` does: a mace's and an iron axe's attack speed (4 plus the

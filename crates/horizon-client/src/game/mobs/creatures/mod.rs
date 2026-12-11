@@ -1642,11 +1642,15 @@ impl Game<'_> {
             .filter(|body| horizon_client::mobs::spear_use::is_using_item(body))
             .map(|body| body.extra.using_off_hand);
         if let Some(off_hand) = using_off_hand {
-            if let Some(stack) = self.mob_hand_stack(m.id, off_hand) {
-                self.mob_use_vibration(m.id, &stack, "minecraft:item_interact_finish");
-            }
+            // The use ends before the finish vibration (vanilla clears the
+            // using flag first): a listener the vibration runs synchronously
+            // must find no active use to release a second time.
+            let stack = self.mob_hand_stack(m.id, off_hand);
             if let Some(body) = self.mobs.iter_mut().find(|body| body.id == m.id) {
                 horizon_client::mobs::spear_use::stop_using_item(body);
+            }
+            if let Some(stack) = stack {
+                self.mob_use_vibration(m.id, &stack, "minecraft:item_interact_finish");
             }
         }
         // `LivingEntity.die`: a named entity's death reaches the server log.

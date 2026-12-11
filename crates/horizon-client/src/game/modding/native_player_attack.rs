@@ -61,10 +61,20 @@ fn guest_attack_speed(
                 .map(|value| value.base_value())
         })
         .unwrap_or(BASE_ATTACK_SPEED);
+    // `collectEquipmentChanges`: a broken stack's modifiers never apply, so
+    // its attack speed is not added either.
+    let broken = guest
+        .inventory
+        .get(guest.selected)
+        .and_then(Option::as_ref)
+        .is_some_and(|stack| game.stack_broken(stack));
     let value = base
-        + item
-            .and_then(|id| game.items().get(id))
-            .map_or(0.0, |info| f64::from(info.attack_speed));
+        + if broken {
+            0.0
+        } else {
+            item.and_then(|id| game.items().get(id))
+                .map_or(0.0, |info| f64::from(info.attack_speed))
+        };
     game.sanitize_attack_speed(
         guest
             .effects

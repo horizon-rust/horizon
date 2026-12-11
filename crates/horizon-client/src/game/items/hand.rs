@@ -972,6 +972,7 @@ impl Game<'_> {
                 .computed_value_of("minecraft:attack_speed")
                 .ok()
         }) && (self.remote.is_some()
+            || self.equipment_modifiers_applied
             || !self.applied_modifiers.is_empty()
             || !self.potions.applied.is_empty())
         {

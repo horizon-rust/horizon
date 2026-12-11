@@ -935,13 +935,61 @@ pub(in crate::game) fn mob_name(m: &Mob) -> Text {
 /// with `Entity.toString` (the class's simple name, its plain name and id,
 /// the level and the position at two decimals) and the combat tracker's
 /// death message as plain text.
-pub(in crate::game) fn named_death_line(m: &Mob, level_name: &str, message: &str) -> String {
-    let class = m
-        .kind
-        .class_id()
-        .rsplit(':')
-        .next()
-        .unwrap_or_default()
+/// `Entity.getClass().getSimpleName()` for an entity type id: the registry
+/// id in PascalCase, excepting the types whose class is named differently
+/// (`EntityTypes.java`: `mooshroom` is `MushroomCow`, `wither` is
+/// `WitherBoss`).
+fn entity_class_name(class_id: &str) -> String {
+    let short = class_id.rsplit(':').next().unwrap_or_default();
+    let exception = match short {
+        "acacia_boat" => "Boat",
+        "acacia_chest_boat" => "ChestBoat",
+        "bamboo_chest_raft" => "ChestRaft",
+        "bamboo_raft" => "Raft",
+        "birch_boat" => "Boat",
+        "birch_chest_boat" => "ChestBoat",
+        "cherry_boat" => "Boat",
+        "cherry_chest_boat" => "ChestBoat",
+        "chest_minecart" => "MinecartChest",
+        "command_block_minecart" => "MinecartCommandBlock",
+        "dark_oak_boat" => "Boat",
+        "dark_oak_chest_boat" => "ChestBoat",
+        "egg" => "ThrownEgg",
+        "ender_pearl" => "ThrownEnderpearl",
+        "experience_bottle" => "ThrownExperienceBottle",
+        "falling_block" => "FallingBlockEntity",
+        "fireball" => "LargeFireball",
+        "firework_rocket" => "FireworkRocketEntity",
+        "fishing_bobber" => "FishingHook",
+        "furnace_minecart" => "MinecartFurnace",
+        "hopper_minecart" => "MinecartHopper",
+        "item" => "ItemEntity",
+        "jungle_boat" => "Boat",
+        "jungle_chest_boat" => "ChestBoat",
+        "lingering_potion" => "ThrownLingeringPotion",
+        "mangrove_boat" => "Boat",
+        "mangrove_chest_boat" => "ChestBoat",
+        "mooshroom" => "MushroomCow",
+        "oak_boat" => "Boat",
+        "oak_chest_boat" => "ChestBoat",
+        "pale_oak_boat" => "Boat",
+        "pale_oak_chest_boat" => "ChestBoat",
+        "poplar_boat" => "Boat",
+        "poplar_chest_boat" => "ChestBoat",
+        "spawner_minecart" => "MinecartSpawner",
+        "splash_potion" => "ThrownSplashPotion",
+        "spruce_boat" => "Boat",
+        "spruce_chest_boat" => "ChestBoat",
+        "tnt" => "PrimedTnt",
+        "tnt_minecart" => "MinecartTNT",
+        "trident" => "ThrownTrident",
+        "wither" => "WitherBoss",
+        _ => "",
+    };
+    if !exception.is_empty() {
+        return exception.to_owned();
+    }
+    short
         .split('_')
         .map(|part| {
             let mut chars = part.chars();
@@ -950,7 +998,11 @@ pub(in crate::game) fn named_death_line(m: &Mob, level_name: &str, message: &str
                 None => String::new(),
             }
         })
-        .collect::<String>();
+        .collect()
+}
+
+pub(in crate::game) fn named_death_line(m: &Mob, level_name: &str, message: &str) -> String {
+    let class = entity_class_name(m.kind.class_id());
     format!(
         "Named entity {class}['{}'/{}, l='ServerLevel[{level_name}]', x={:.2}, y={:.2}, z={:.2}] died: {message}",
         mob_name(m).plain(),
@@ -1002,6 +1054,28 @@ pub(super) fn killed_by_player(m: &Mob) -> bool {
 /// `playerAttack`, a mace's or a spear's, a ram's no-aggro blow, a sting, a
 /// sonic boom, thorns): the fork's one answer lives with the damage sources.
 pub(super) use horizon_client::health::melee;
+
+#[cfg(test)]
+mod entity_class_name_tests {
+    use super::entity_class_name;
+
+    /// `Entity.toString` names the class, not the registry id: the types
+    /// whose class name is not the id in PascalCase keep their class name
+    /// (`EntityTypes.java`), the rest are the id title-cased.
+    #[test]
+    fn class_names_follow_the_vanilla_classes() {
+        for (id, want) in [
+            ("minecraft:mooshroom", "MushroomCow"),
+            ("minecraft:wither", "WitherBoss"),
+            ("minecraft:sheep", "Sheep"),
+            ("minecraft:polar_bear", "PolarBear"),
+            ("minecraft:zombified_piglin", "ZombifiedPiglin"),
+            ("minecraft:tnt", "PrimedTnt"),
+        ] {
+            assert_eq!(entity_class_name(id), want, "{id}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod fall_location_tests {

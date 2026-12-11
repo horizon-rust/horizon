@@ -1474,6 +1474,12 @@ struct Game<'a> {
     /// autosave, counted down a tick at a time.
     ticks_until_autosave: i64,
     applied_modifiers: Vec<(String, String)>,
+    /// `apply_equipment` has run for the player in place: its equipment
+    /// modifiers (an empty set included, e.g. only a broken stack worn) are
+    /// on the attributes, so `main_hand_attack_speed` reads the computed
+    /// value instead of adding the held item's speed itself. Swapped per
+    /// guest with `applied_modifiers`.
+    equipment_modifiers_applied: bool,
     experience: Experience,
     orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
     xp_delay: u32,
@@ -11793,6 +11799,7 @@ impl<'a> Game<'a> {
             // `computeNextAutosaveInterval` at the clock's 20 ticks a second.
             ticks_until_autosave: 6000,
             applied_modifiers: Vec::new(),
+            equipment_modifiers_applied: false,
             experience: Experience::default(),
             orbs: Default::default(),
             xp_delay: 0,
