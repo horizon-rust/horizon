@@ -35,7 +35,9 @@ pub mod world_upgrader;
 use dynamic::{as_str, string};
 use horizon_core::nbt::Tag;
 use schema::{Key, Ty, key, walk};
-pub use single::{MAX_DEPTH, UpgradeError, upgrade_block_entity, upgrade_entity};
+pub use single::{
+    MAX_DEPTH, UpgradeError, upgrade_block_entity, upgrade_block_state, upgrade_entity,
+};
 pub use tables::{available as tables_available, set_resources};
 
 /// The DataVersion of the game.
@@ -350,6 +352,22 @@ pub fn update_region_tag_to(root: Ty, tag: &mut Tag, to: i32) {
     }
     update(root, tag, version, to);
     dynamic::set(tag, "DataVersion", Tag::Int(to));
+}
+
+/// `DataFixTypes.LEVEL_SUMMARY.updateToCurrentVersion` over a level.dat root: the world
+/// list reads the summary from the tag its datafix made, so a world from before
+/// `difficulty_settings` gets it from its legacy `Difficulty`, `hardcore` and
+/// `DifficultyLocked` keys (`LevelDatDifficultyFix`).
+pub fn summary(mut root: Tag) -> Tag {
+    if let Some(data) = root.get_mut("Data") {
+        let version = dynamic::as_int(data.get("DataVersion"), -1);
+        // Data from before 1.13 needs the data fixers' tables of the prepared resources;
+        // without them it stays as it is, as everywhere else.
+        if version >= FLATTENING || tables_available() {
+            update(Ty::LightweightLevel, data, version, CURRENT);
+        }
+    }
+    root
 }
 
 /// `PlayerDataStorage.load`: the DataVersion field stays as loaded.

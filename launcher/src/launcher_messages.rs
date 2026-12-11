@@ -42,6 +42,7 @@ impl Launcher {
                     }
                     self.releases = r.map_or_else(Load::Failed, Load::Ready);
                     self.notes.clear();
+                    self.stale_list = stale_list();
                 }
                 Msg::ReleasesFromNetwork(list) => {
                     horizon_launcher::nightly::note_published(&list);
@@ -49,10 +50,10 @@ impl Launcher {
                     self.stable_failed = None;
                     self.releases = Load::Ready(list);
                     self.notes.clear();
+                    self.stale_list = stale_list();
                 }
                 Msg::StableRetry(next) => {
-                    // The same download under its new build: it stays the instance's, and keeps
-                    // the version picked on Versions.
+                    // The same download under its new tag still belongs to the instance's update.
                     if self.stable_install.take().is_some() {
                         self.instance_install = Some(next.tag.clone());
                         self.stable_install = Some(next);
@@ -186,8 +187,9 @@ impl Launcher {
                     self.installing = None;
                     self.bar = (0., 0.);
                     self.installed = backend::installed();
-                    let as_update = self.update_install.take().filter(|t| *t == tag);
+                    let as_update = self.update_install.take_if(|t| *t == tag);
                     let for_instance = self.instance_install.take_if(|t| *t == tag).is_some();
+                    let manual_target = self.manual_install_for.take();
                     let stable = self.stable_install.take_if(|r| r.tag == tag);
                     if let (Ok(()), Some(started)) = (&result, self.install_started.take()) {
                         let name = if as_update.is_some() {
@@ -215,12 +217,8 @@ impl Launcher {
                                 .filter(|t| **t != tag)
                                 .cloned()
                                 .collect();
-                            // Judged on the selection as saved now, not when the download
-                            // started: a version picked on Versions or with `settings
-                            // selected-version` meanwhile stays picked. A file from before
-                            // `following` is read against the list before this install.
-                            // A saved selection that isn't installed is the one the window
-                            // replaced at start: the window's stays then.
+                            // Keep compatibility fields current for older launchers, including
+                            // changes saved by the command line during the download.
                             let saved = Settings::load_for_install(&before);
                             if self.settings_save_error.is_none()
                                 && saved
@@ -242,21 +240,35 @@ impl Launcher {
                                             && i.version.as_deref() == Some(tag.as_str())
                                     })
                             });
-                            self.settings.apply_install(
-                                &tag,
-                                &before,
-                                &self.installed,
-                                backend::InstallCause {
-                                    update: as_update.is_some(),
-                                    instance,
-                                },
-                            );
-                            // Pruning reads settings from disk: protect the selection only once
-                            // it has been saved there. A failed save leaves all versions in place.
-                            if self.save_settings() {
+                            let saved = if let Some(target) = manual_target {
+                                match horizon_launcher::instances::finish_manual_install(
+                                    &target, &tag,
+                                ) {
+                                    Ok(()) => {
+                                        self.reload_instances();
+                                        true
+                                    }
+                                    Err(e) => {
+                                        self.install_error = Some((tag.clone(), e));
+                                        false
+                                    }
+                                }
+                            } else {
+                                self.settings.apply_install(
+                                    &tag,
+                                    &before,
+                                    &self.installed,
+                                    backend::InstallCause {
+                                        update: as_update.is_some(),
+                                        instance,
+                                    },
+                                );
+                                self.save_settings()
+                            };
+                            if saved {
                                 let tx = self.tx.clone();
                                 std::thread::spawn(move || {
-                                    let _ = tx.send(Msg::Pruned(backend::prune_old_versions()));
+                                    let _ = tx.send(Msg::Pruned(backend::prune_old_versions(&tag)));
                                 });
                             }
                         }
@@ -268,9 +280,7 @@ impl Launcher {
                             self.install_error = Some((tag, e));
                         }
                     }
-                    if let Some(next) = self.install_next.take() {
-                        self.install_for_instance(next);
-                    }
+                    self.start_next_install();
                     // After the selection and the queued install: a build waiting for this
                     // install sees both.
                     self.native_look_again(None, None);
@@ -285,6 +295,7 @@ impl Launcher {
                     if let Err(e) = result {
                         self.install_error = Some((tag, e));
                     }
+                    self.start_next_install();
                 }
                 Msg::DiskUse(disk) => self.disk = disk,
                 Msg::Storage(result) => self.storage_arrived(result),
@@ -292,8 +303,8 @@ impl Launcher {
                     self.importing_build = false;
                     self.installed = backend::installed();
                     match result {
-                        // `build_import::import` saved the selection; this keeps the window's copy.
-                        Ok(tag) => self.settings.pick(tag),
+                        // Import already used the build for the selected instance on disk.
+                        Ok(_) => self.reload_instances(),
                         Err(e) => self.import_error = Some(e),
                     }
                 }
@@ -463,6 +474,7 @@ impl Launcher {
                                 tag.map(|t| backend::prepared_in(&t)),
                                 self.prepare_error.clone(),
                             );
+                            self.start_next_install();
                             self.native_look_again(ended.as_deref(), error.as_deref());
                         }
                         Job::Client => {
@@ -503,18 +515,33 @@ impl Launcher {
                                     since
                                         .and_then(|since| backend::crash_report_since(&home, since))
                                 });
-                            let switched = if native_crash && report.is_none() {
-                                self.switched_after_start_crash()
+                            let start_crash = if native_crash && report.is_none() {
+                                self.start_crash_action()
                             } else {
                                 None
                             };
-                            if let Some((crashed, api)) = switched {
-                                self.client_error = Some(trf(
-                                    "Horizon's {crashed} renderer crashed while starting on this \
-                                     graphics card, so the game now uses {api}. Press Play to \
-                                     start it again. Video Settings > Graphics API switches back.",
-                                    &[("crashed", crashed), ("api", api)],
-                                ));
+                            // The game may have changed its graphics settings, or the launcher
+                            // just did: the instance's notice is read again.
+                            self.api_notice.replace(None);
+                            if let Some(action) = start_crash {
+                                if let backend::StartCrashAction::Switched { crashed, api_label } =
+                                    action
+                                {
+                                    let line = format!(
+                                        "Horizon launcher: the {crashed} renderer crashed while starting in {}, so graphicsApi was switched from auto to {api_label}",
+                                        home.display()
+                                    );
+                                    // Windows only, as the record and the notice are.
+                                    if std::env::consts::OS == "windows" {
+                                        eprintln!("{line}");
+                                        console_page::keep_line(
+                                            &mut self.prepare_log,
+                                            &mut self.log_revision,
+                                            line,
+                                        );
+                                    }
+                                }
+                                self.client_error = Some(format_start_crash_action(action, &home));
                             } else if error.is_some() || report.is_some() {
                                 let summary = report
                                     .as_ref()
@@ -581,7 +608,7 @@ impl Launcher {
         }
         // A Play that waited for its version, or for another start (a pre-launch command's
         // Stop among it) to finish, starts as soon as nothing else is starting.
-        self.start_queued_play();
+        changed |= self.start_queued_play();
         if changed {
             cx.notify();
         }
@@ -632,6 +659,151 @@ fn not_prepared_after(tag: &str) -> String {
     )
 }
 
+/// The stale notice for the releases list the window just read, if it is old.
+fn stale_list() -> Option<String> {
+    let snapshot = horizon_launcher::dist::snapshot().ok()?;
+    let issued_at = snapshot
+        .list(horizon_release_sign::dist::Kind::Releases)
+        .ok()?
+        .issued_at
+        .clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    horizon_launcher::dist::stale_notice(issued_at.as_deref(), now)
+}
+
+fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path::Path) -> String {
+    let home_str = home.display().to_string();
+    match action {
+        backend::StartCrashAction::Switched { crashed, api_label } => trf(
+            "Horizon's {crashed} renderer crashed while starting on this graphics card, so the \
+             game now uses {api}. Press Play to start it again. Video Settings > Graphics API \
+             switches back.",
+            &[("crashed", crashed), ("api", api_label)],
+        ),
+        backend::StartCrashAction::EnvOverride { crashed, var_name } => trf(
+            "Horizon's {crashed} renderer crashed while starting on this graphics card. Settings \
+             in {home} were left unchanged because environment variable {var_name} is set; unset \
+             or change {var_name} before starting again.",
+            &[
+                ("crashed", crashed),
+                ("home", &home_str),
+                ("var_name", var_name),
+            ],
+        ),
+        backend::StartCrashAction::Manual {
+            crashed,
+            chosen,
+            source,
+            fallback,
+        } => match (crashed == chosen, source, fallback) {
+            (
+                true,
+                backend::ManualApiSource::HorizonGraphics,
+                Some((fallback_key, fallback_label)),
+            ) => trf(
+                "Horizon's {crashed} renderer crashed while starting on this graphics card. \
+                 {chosen} was kept because it is set in your graphics settings; change \
+                 graphicsApi:{fallback_key} in {home}/horizon-graphics.txt to use \
+                 {fallback_label}.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("fallback_key", fallback_key),
+                    ("home", &home_str),
+                    ("fallback_label", fallback_label),
+                ],
+            ),
+            (
+                true,
+                backend::ManualApiSource::OptionsTxt,
+                Some((fallback_key @ ("opengl" | "vulkan"), fallback_label)),
+            ) => trf(
+                "Horizon's {crashed} renderer crashed while starting on this graphics card. \
+                 {chosen} was kept because preferredGraphicsBackend is set in {home}/options.txt; \
+                 change preferredGraphicsBackend to \"{fallback_key}\" in {home}/options.txt \
+                 (or set graphicsApi:{fallback_key} in {home}/horizon-graphics.txt) to use \
+                 {fallback_label}.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                    ("fallback_key", fallback_key),
+                    ("fallback_label", fallback_label),
+                ],
+            ),
+            (true, backend::ManualApiSource::OptionsTxt, Some((fallback_key, fallback_label))) => {
+                trf(
+                    "Horizon's {crashed} renderer crashed while starting on this graphics card. \
+                 {chosen} was kept because preferredGraphicsBackend is set in {home}/options.txt; \
+                 set graphicsApi:{fallback_key} in {home}/horizon-graphics.txt to use \
+                 {fallback_label}.",
+                    &[
+                        ("crashed", crashed),
+                        ("chosen", chosen),
+                        ("home", &home_str),
+                        ("fallback_key", fallback_key),
+                        ("fallback_label", fallback_label),
+                    ],
+                )
+            }
+            (
+                false,
+                backend::ManualApiSource::HorizonGraphics,
+                Some((fallback_key, fallback_label)),
+            ) => trf(
+                "Horizon's {crashed} fallback renderer crashed while starting on this graphics \
+                 card ({chosen} is set in {home}/horizon-graphics.txt and could not start). Set \
+                 graphicsApi:{fallback_key} in {home}/horizon-graphics.txt to use \
+                 {fallback_label}.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                    ("fallback_key", fallback_key),
+                    ("fallback_label", fallback_label),
+                ],
+            ),
+            (false, backend::ManualApiSource::OptionsTxt, Some((fallback_key, fallback_label))) => {
+                trf(
+                    "Horizon's {crashed} fallback renderer crashed while starting on this graphics \
+                 card ({chosen} is set in {home}/options.txt and could not start). Set \
+                 graphicsApi:{fallback_key} in {home}/horizon-graphics.txt to use \
+                 {fallback_label}.",
+                    &[
+                        ("crashed", crashed),
+                        ("chosen", chosen),
+                        ("home", &home_str),
+                        ("fallback_key", fallback_key),
+                        ("fallback_label", fallback_label),
+                    ],
+                )
+            }
+            (true, _, None) => trf(
+                "Horizon's {crashed} renderer crashed while starting on this graphics card. \
+                 {chosen} was kept in {home}; no other working graphics API is available in your \
+                 settings.",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                ],
+            ),
+            (false, _, None) => trf(
+                "Horizon's {crashed} fallback renderer crashed while starting on this graphics \
+                 card ({chosen} is set in {home} and could not start).",
+                &[
+                    ("crashed", crashed),
+                    ("chosen", chosen),
+                    ("home", &home_str),
+                ],
+            ),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,5 +852,48 @@ mod tests {
             prepare_outcome(None, Some("v1"), |_| false),
             Some(not_prepared_after("v1"))
         );
+    }
+
+    #[test]
+    fn start_crash_guidance_names_explicit_fallback_without_auto_or_default() {
+        let home = std::path::Path::new("/tmp/horizon-inst");
+        // Manual Vulkan on Windows via options.txt must recommend graphicsApi:dx12, never "default".
+        let msg = format_start_crash_action(
+            backend::StartCrashAction::Manual {
+                crashed: "Vulkan",
+                chosen: "Vulkan",
+                source: backend::ManualApiSource::OptionsTxt,
+                fallback: Some(("dx12", "DirectX 12")),
+            },
+            home,
+        );
+        assert!(msg.contains("graphicsApi:dx12"), "{msg}");
+        assert!(msg.contains("/tmp/horizon-inst"), "{msg}");
+        assert!(!msg.contains("default"), "{msg}");
+        assert!(!msg.contains("auto"), "{msg}");
+
+        // Manual Vulkan on Linux via horizon-graphics.txt must recommend graphicsApi:opengl, never "auto".
+        let linux_msg = format_start_crash_action(
+            backend::StartCrashAction::Manual {
+                crashed: "Vulkan",
+                chosen: "Vulkan",
+                source: backend::ManualApiSource::HorizonGraphics,
+                fallback: Some(("opengl", "OpenGL")),
+            },
+            home,
+        );
+        assert!(linux_msg.contains("graphicsApi:opengl"), "{linux_msg}");
+        assert!(!linux_msg.contains("auto"), "{linux_msg}");
+
+        // Two env vars set names both.
+        let env_msg = format_start_crash_action(
+            backend::StartCrashAction::EnvOverride {
+                crashed: "OpenGL",
+                var_name: "WGPU_BACKEND and HORIZON_GRAPHICS_API",
+            },
+            home,
+        );
+        assert!(env_msg.contains("WGPU_BACKEND"), "{env_msg}");
+        assert!(env_msg.contains("HORIZON_GRAPHICS_API"), "{env_msg}");
     }
 }
