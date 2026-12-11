@@ -332,7 +332,12 @@ impl Game<'_> {
             std::collections::HashMap::new();
         if let Some(host) = &self.lan {
             for guest in &host.hub.guests {
-                *players.entry(guest.dimension.clone()).or_default() += 1;
+                // Only a placed online guest is one of the level's players
+                // (`Guest::placed_in`, `ServerLevel.players`): a mod's fake
+                // player or an unplaced guest is not counted.
+                if guest.placed_in(&guest.dimension) {
+                    *players.entry(guest.dimension.clone()).or_default() += 1;
+                }
             }
         }
         let level_stats = self
