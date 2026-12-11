@@ -224,7 +224,27 @@ fn valid_resource_id(s: &str) -> bool {
 }
 
 fn valid_text_component(value: &Value) -> bool {
-    matches!(value, Value::String(_) | Value::Object(_) | Value::Array(_))
+    // Vanilla `ComponentSerialization.CODEC`: a string, a non-empty list of
+    // components, or a contents record (never an empty list or object).
+    match value {
+        Value::String(_) => true,
+        Value::Array(items) => !items.is_empty() && items.iter().all(valid_text_component),
+        Value::Object(map) => !map.is_empty(),
+        _ => false,
+    }
+}
+
+/// A JSON number vanilla's `Codec.INT` accepts: an integer, or a float with
+/// no fractional part (`2.0`).
+fn json_int(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+        .or_else(|| match value.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 9.0e18 => Some(f as i64),
+            _ => None,
+        })
 }
 
 fn validate_painting_variant(value: &Value) -> Result<(), String> {
@@ -238,18 +258,14 @@ fn validate_painting_variant(value: &Value) -> Result<(), String> {
     {
         return Err("painting_variant requires a valid asset_id".to_owned());
     }
-    let width = obj
-        .get("width")
-        .and_then(Value::as_i64)
+    let width = json_int(obj.get("width"))
         .ok_or_else(|| "painting_variant requires an integer width".to_owned())?;
     if !(1..=16).contains(&width) {
         return Err(format!(
             "painting_variant width {width} out of range 1..=16"
         ));
     }
-    let height = obj
-        .get("height")
-        .and_then(Value::as_i64)
+    let height = json_int(obj.get("height"))
         .ok_or_else(|| "painting_variant requires an integer height".to_owned())?;
     if !(1..=16).contains(&height) {
         return Err(format!(
@@ -283,20 +299,28 @@ fn validate_instrument(value: &Value) -> Result<(), String> {
             {
                 return Err("instrument sound_event requires a valid sound_id".to_owned());
             }
+            // Vanilla `SoundEvent.DIRECT_CODEC`: `range` is a lenient optional
+            // float with no positivity bound.
             if let Some(range) = sound.get("range")
-                && !range.as_f64().is_some_and(|r| r.is_finite() && r > 0.0)
+                && !range.as_f64().is_some_and(|r| r.is_finite())
             {
-                return Err("instrument sound_event range must be a positive number".to_owned());
+                return Err("instrument sound_event range must be a number".to_owned());
             }
         }
         _ => return Err("instrument requires a valid sound_event".to_owned()),
     }
+    // Vanilla `Instrument.DIRECT_CODEC`: `use_duration` is NON_NEGATIVE_FLOAT.
     if !obj
         .get("use_duration")
         .and_then(Value::as_f64)
-        .is_some_and(|d| d.is_finite() && d > 0.0)
+        .is_some_and(|d| d.is_finite() && d >= 0.0)
     {
-        return Err("instrument requires a positive use_duration".to_owned());
+        return Err("instrument requires a non-negative use_duration".to_owned());
+    }
+    if let Some(damage) = obj.get("durability_damage")
+        && !json_int(Some(damage)).is_some_and(|d| d >= 0)
+    {
+        return Err("instrument durability_damage must be a non-negative integer".to_owned());
     }
     if !obj
         .get("range")
@@ -322,12 +346,10 @@ fn validate_banner_pattern(value: &Value) -> Result<(), String> {
     {
         return Err("banner_pattern requires a valid asset_id".to_owned());
     }
-    if !obj
-        .get("translation_key")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty())
-    {
-        return Err("banner_pattern requires a non-empty translation_key".to_owned());
+    // Vanilla `BannerPattern.DIRECT_CODEC`: plain `Codec.STRING`, so an
+    // empty translation key is loaded.
+    if obj.get("translation_key").and_then(Value::as_str).is_none() {
+        return Err("banner_pattern requires a translation_key".to_owned());
     }
     Ok(())
 }
@@ -369,14 +391,17 @@ fn pack_entries(
                 continue;
             }
         };
+        let key = (ns.to_owned(), path.to_owned());
         if !overlay.conditions.allows_id(&value, dir, id) {
+            // The winning pack file is disabled, so the lower definition it
+            // overrides must not resurface.
+            entries.retain(|(k, ..)| *k != key);
             continue;
         }
         if let Err(e) = validate_pack_entry(dir, &value) {
             refusals.push(format!("{dir} {id}: {e}"));
             continue;
         }
-        let key = (ns.to_owned(), path.to_owned());
         match entries.iter_mut().find(|(k, ..)| *k == key) {
             Some(entry) => {
                 entry.1 = value;
@@ -2177,6 +2202,97 @@ mod tests {
                 "grouped refusal should mention {expected}; got:\n{err}"
             );
         }
+    }
+
+    #[test]
+    fn pack_validators_follow_vanilla_codec_bounds() {
+        // Accepted by vanilla's codecs (`PaintingVariant`, `Instrument`,
+        // `SoundEvent`, `BannerPattern` DIRECT_CODECs in 26.3).
+        for (dir, body) in [
+            (
+                "painting_variant",
+                r#"{"asset_id":"test:p","width":2.0,"height":16}"#,
+            ),
+            (
+                "instrument",
+                r#"{"sound_event":{"sound_id":"test:horn","range":0},"use_duration":0.0,"range":1.0,"durability_damage":0,"description":"Horn"}"#,
+            ),
+            (
+                "instrument",
+                r#"{"sound_event":{"sound_id":"test:horn","range":-2.5},"use_duration":0,"range":1,"description":["Horn"]}"#,
+            ),
+            (
+                "banner_pattern",
+                r#"{"asset_id":"test:b","translation_key":""}"#,
+            ),
+        ] {
+            let value: Value = serde_json::from_str(body).unwrap();
+            assert!(
+                validate_pack_entry(dir, &value).is_ok(),
+                "{dir} should accept vanilla-valid {body}"
+            );
+        }
+        // Refused by vanilla's codecs.
+        for (dir, body) in [
+            (
+                "painting_variant",
+                r#"{"asset_id":"test:p","width":2.5,"height":1}"#,
+            ),
+            (
+                "instrument",
+                r#"{"sound_event":"test:horn","use_duration":-1.0,"range":1.0,"description":"Horn"}"#,
+            ),
+            (
+                "instrument",
+                r#"{"sound_event":"test:horn","use_duration":1.0,"range":0.0,"description":"Horn"}"#,
+            ),
+            (
+                "instrument",
+                r#"{"sound_event":"test:horn","use_duration":1.0,"range":1.0,"durability_damage":-1,"description":"Horn"}"#,
+            ),
+            (
+                "instrument",
+                r#"{"sound_event":"test:horn","use_duration":1.0,"range":1.0,"description":[]}"#,
+            ),
+            (
+                "instrument",
+                r#"{"sound_event":"test:horn","use_duration":1.0,"range":1.0,"description":{}}"#,
+            ),
+        ] {
+            let value: Value = serde_json::from_str(body).unwrap();
+            assert!(
+                validate_pack_entry(dir, &value).is_err(),
+                "{dir} should refuse vanilla-invalid {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn condition_disabled_pack_override_removes_lower_entry_without_refusal() {
+        use horizon_world::loot::PackOverlay;
+        // A broken definition whose load conditions disable it: no refusal,
+        // and the root entry it overrides does not resurface.
+        let mut entries = vec![(
+            ("minecraft".to_owned(), "kebab".to_owned()),
+            serde_json::json!({"asset_id": "minecraft:kebab", "width": 1, "height": 1}),
+            false,
+        )];
+        let files = vec![(
+            "painting_variant/minecraft:kebab".to_owned(),
+            vec![
+                br#"{"asset_id":"minecraft:kebab","width":0,"height":1,"neoforge:conditions":[{"type":"neoforge:false"}]}"#
+                    .to_vec(),
+            ],
+        )];
+        let mut refusals = Vec::new();
+        pack_entries(
+            "painting_variant",
+            &PackOverlay::new(&files),
+            &mut entries,
+            &mut refusals,
+        );
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(entries.is_empty(), "{entries:?}");
     }
 }
 
