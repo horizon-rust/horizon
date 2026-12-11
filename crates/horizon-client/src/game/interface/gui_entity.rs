@@ -31,6 +31,7 @@ use mod_api::{
 use std::{
     cell::RefCell,
     sync::{Arc, Weak},
+    time::{Duration, Instant},
 };
 
 /// How many entities made for `GuiEntity::Kind` are kept: a mob page shows a
@@ -61,6 +62,7 @@ thread_local! {
 
 /// Full bright, as `renderEntityInInventory` draws (`LightTexture.FULL_BRIGHT`).
 const FULL_BRIGHT: u32 = 240 | 240 << 8;
+const PROFILE_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// An on-demand preview shares the normal account fetch and holds no session token of its own.
 /// The weak identity prevents a completed lookup from being reused after changing accounts.
@@ -68,6 +70,7 @@ const FULL_BRIGHT: u32 = 240 | 240 << 8;
 pub(super) struct PlayerPreviewAccount {
     session: Weak<AuthSession>,
     lookup: OwnProfile,
+    retry_at: Option<Instant>,
 }
 
 impl PlayerPreviewAccount {
@@ -79,13 +82,52 @@ impl PlayerPreviewAccount {
         if !self.session.ptr_eq(&session) {
             self.session = session;
             self.lookup = OwnProfile::Idle;
+            self.retry_at = None;
         }
-        self.lookup.poll(Some(auth));
+        self.poll_textures(Instant::now(), |lookup| lookup.poll(Some(auth)))
+    }
+
+    fn poll_textures(
+        &mut self,
+        now: Instant,
+        poll: impl FnOnce(&mut OwnProfile),
+    ) -> Result<skins::Textures, GuiPlayerProfileError> {
+        if self.retry_at.is_some_and(|retry_at| now >= retry_at) {
+            self.lookup = OwnProfile::Idle;
+            self.retry_at = None;
+        }
+        poll(&mut self.lookup);
         match &self.lookup {
             OwnProfile::Done(Some(textures)) => Ok(textures.clone()),
-            OwnProfile::Done(None) => Err(GuiPlayerProfileError::BadProfile),
+            OwnProfile::Done(None) => {
+                self.retry_at.get_or_insert(now + PROFILE_RETRY_DELAY);
+                Err(GuiPlayerProfileError::Pending)
+            }
             _ => Err(GuiPlayerProfileError::Pending),
         }
+    }
+}
+
+fn preview_profile_textures(
+    value: &str,
+    signature: skins::Signature,
+) -> Result<skins::Textures, GuiPlayerProfileError> {
+    let textures = skins::unpack_known(value, signature);
+    if textures.signed {
+        return Ok(textures);
+    }
+    // The shared unpacker returns the same empty value for absent textures and invalid data.
+    // A valid signed empty map selects the default skin, while a malformed payload is refused.
+    let signed_empty = signature == skins::Signature::Signed
+        && skins::base64_decode(value)
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|json| {
+                matches!(json.get("textures"), Some(serde_json::Value::Object(map)) if map.is_empty())
+            });
+    if signed_empty {
+        Ok(textures)
+    } else {
+        Err(GuiPlayerProfileError::BadTexture)
     }
 }
 
@@ -239,10 +281,7 @@ impl Game<'_> {
         let Some((value, signature)) = profile.textures() else {
             return self.default_profile_sprite(profile.id);
         };
-        let textures = skins::unpack_known(&value, signature);
-        if !textures.signed {
-            return Err(GuiPlayerProfileError::BadTexture);
-        }
+        let textures = preview_profile_textures(&value, signature)?;
         self.profile_texture_sprite(profile.id, &textures)
     }
 
@@ -598,6 +637,54 @@ mod tests {
     }
 
     #[test]
+    fn signed_empty_preview_textures_select_the_default_skin() {
+        let empty = skins::pack(&skins::Textures::default());
+        assert_eq!(
+            preview_profile_textures(&empty, skins::Signature::Signed),
+            Ok(skins::Textures::default())
+        );
+        assert_eq!(
+            preview_profile_textures(&empty, skins::Signature::Unsigned),
+            Err(GuiPlayerProfileError::BadTexture)
+        );
+        assert_eq!(
+            preview_profile_textures("invalid payload", skins::Signature::Signed),
+            Err(GuiPlayerProfileError::BadTexture)
+        );
+    }
+
+    #[test]
+    fn local_preview_retries_a_failed_lookup_after_a_delay_and_keeps_success() {
+        let now = Instant::now();
+        let mut account = PlayerPreviewAccount::default();
+        let mut fetches = 0;
+        let mut complete = |lookup: &mut OwnProfile| {
+            if matches!(lookup, OwnProfile::Idle) {
+                fetches += 1;
+                let textures = (fetches > 1).then(skins::Textures::default);
+                *lookup = OwnProfile::Done(textures);
+            }
+        };
+        assert_eq!(
+            account.poll_textures(now, &mut complete),
+            Err(GuiPlayerProfileError::Pending)
+        );
+        assert_eq!(
+            account.poll_textures(now + Duration::from_secs(1), &mut complete),
+            Err(GuiPlayerProfileError::Pending)
+        );
+        assert_eq!(
+            account.poll_textures(now + PROFILE_RETRY_DELAY, &mut complete),
+            Ok(skins::Textures::default())
+        );
+        assert_eq!(
+            account.poll_textures(now + 2 * PROFILE_RETRY_DELAY, &mut complete),
+            Ok(skins::Textures::default())
+        );
+        assert_eq!(fetches, 2);
+    }
+
+    #[test]
     #[ignore = "daily"]
     fn title_profile_previews_draw_a_cached_skin_without_opening_a_world() {
         use crate::game::host::draw::GameDrawContext;
@@ -614,6 +701,7 @@ mod tests {
             *game.player_preview_account.borrow_mut() = PlayerPreviewAccount {
                 session: Arc::downgrade(&auth),
                 lookup: OwnProfile::Fetching(receive),
+                retry_at: None,
             };
             let size = [64, 64];
             let view = GuiEntityView::new(
