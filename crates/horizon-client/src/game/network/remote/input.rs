@@ -34,6 +34,11 @@ impl Game<'_> {
         if !ready {
             // A screen's opening released the keys (`KeyMapping.releaseAll`).
             self.hotbar_presses.clear();
+            self.mod_hotbar_stamps.clear();
+            self.physical_hotbar_presses.clear();
+            self.physical_hotbar_stamps
+                .iter_mut()
+                .for_each(std::collections::VecDeque::clear);
             return;
         }
         let (attack, use_item) = (self.left, self.right);
