@@ -344,7 +344,12 @@ fn validates_117_biomes_before_the_fixer_can_replace_them() {
         (Tag::IntArray(vec![-255; 1024]), false),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
+        let world = directory.path();
+        fs::File::create(world.join("level.dat")).unwrap();
+        fs::File::create(world.join("session.lock")).unwrap();
+        save::write_world_gen_settings(world, 42, Default::default()).unwrap();
+        let dimension = world.join("dimensions/minecraft/overworld");
+        let root = dimension.as_path();
         let mut chunk = legacy_chunk(TARGET, "full", Some(vec![0; 256]));
         let Some(Tag::Compound(level)) = chunk.tag.get_mut("Level") else {
             panic!("expected a legacy Level")
@@ -470,7 +475,12 @@ fn rejects_lossy_full_anvil_decodes() {
     ];
     for (reason, corrupt) in cases {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
+        let world = directory.path();
+        fs::File::create(world.join("level.dat")).unwrap();
+        fs::File::create(world.join("session.lock")).unwrap();
+        save::write_world_gen_settings(world, 42, Default::default()).unwrap();
+        let dimension = world.join("dimensions/minecraft/overworld");
+        let root = dimension.as_path();
         let [mut full, ..] = fixture(root);
         corrupt(&mut full.tag);
         let context = tables();
@@ -794,7 +804,12 @@ fn refuses_malformed_proto_headers_before_publishing() {
         ("xPos", Some(Tag::Int(PROTO.0 + 1)), "coordinates disagree"),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
+        let world = directory.path();
+        fs::File::create(world.join("level.dat")).unwrap();
+        fs::File::create(world.join("session.lock")).unwrap();
+        save::write_world_gen_settings(world, 42, Default::default()).unwrap();
+        let dimension = world.join("dimensions/minecraft/overworld");
+        let root = dimension.as_path();
         let mut malformed = proto(chunk(PROTO, 1));
         let Tag::Compound(fields) = &mut malformed.tag else {
             panic!("expected a chunk compound");
@@ -1273,7 +1288,12 @@ fn native_tick_outside_its_chunk_is_refused() {
 fn verification_refuses_changed_nbt_in_either_direction() {
     for into in [Format::Native, Format::Anvil] {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
+        let world = directory.path();
+        fs::File::create(world.join("level.dat")).unwrap();
+        fs::File::create(world.join("session.lock")).unwrap();
+        save::write_world_gen_settings(world, 42, Default::default()).unwrap();
+        let dimension = world.join("dimensions/minecraft/overworld");
+        let root = dimension.as_path();
         fixture(root);
         if into == Format::Anvil {
             run(root, Format::Native);
