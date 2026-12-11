@@ -886,6 +886,7 @@ fn invalid_later_dimension_does_not_publish_world_conversion() {
     } else {
         panic!("expected a compound proto");
     }
+    fs::remove_file(last.join(PROTO_FILE)).unwrap();
     write(&last, PROTO_FILE, PROTO, &invalid);
     fail_world(world, Format::Native, "coordinate");
     assert_eq!(fs::read(world.join("level.dat")).unwrap(), level);
