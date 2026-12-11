@@ -933,8 +933,14 @@ fn check_source(source: &str) -> Result<(), String> {
     {
         return Err(REFUSED.into());
     }
+    // Lowercase scheme only, as the index's own https check wants it: `Url::parse` would
+    // accept `HTTPS://` and let the submission fail later instead of here.
     match url::Url::parse(source) {
-        Ok(url) if url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty()) => {
+        Ok(url)
+            if source.starts_with("https://")
+                && url.scheme() == "https"
+                && url.host_str().is_some_and(|h| !h.is_empty()) =>
+        {
             Ok(())
         }
         _ => Err(REFUSED.into()),
@@ -1125,6 +1131,12 @@ pub fn publish(
         },
     )
     .map_err(|errors| bad(errors.join("; ")))?;
+    // A modpack manifest's dependency versions reach the review body too (the `requires`
+    // list below), and only their being non-empty was checked: hold them to the form
+    // fields' rule, before anything is staged or written.
+    for r in &project.versions[0].requires {
+        check_shown("dependency version", &r.version).map_err(bad)?;
+    }
     let text = entry.to_toml().map_err(bad)?;
     gh.stage(&format!("{sha256}.{extension}"), file)
         .map_err(github_down)?;
@@ -1191,7 +1203,7 @@ pub fn publish(
     let requires: Vec<String> = v
         .requires
         .iter()
-        .map(|r| format!("- needs {} {}", r.id, r.version))
+        .map(|r| format!("- needs {} `{}`", r.id, r.version))
         .collect();
     let body = format!(
         "<!-- submitted-by: {login} -->\n🤖 Submitted through [{site}]({public}/mods/submit) by @{login}. The form opens the pull request for \
@@ -1626,6 +1638,7 @@ mod tests {
             "https://x/`[a](https://evil.invalid)`",
             "https://x/|forged",
             "http://example.com/",
+            "HTTPS://example.com/",
             "javascript:alert(1)",
             "https://",
         ] {
@@ -1635,6 +1648,9 @@ mod tests {
         for game in ["26.3 <!--\n", "`x`", "26.3 | forged"] {
             assert!(check_shown("game", game).is_err(), "{game:?} was taken");
         }
+        // A modpack dependency's version is shown in the same body, under the same rule.
+        assert_eq!(check_shown("dependency version", "1.2.3"), Ok(()));
+        assert!(check_shown("dependency version", "1.2.3\n<!-- hidden").is_err());
     }
 
     #[test]
