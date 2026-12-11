@@ -1,5 +1,5 @@
 use crate::NativeBackend;
-use horizon_chunk_store::vfs::{RealVfs, SyncMode};
+use horizon_chunk_store::vfs::{RealVfs, SyncMode, Vfs};
 use horizon_client_lib::{
     Result,
     save::{Backend, BackendFactory, LevelShape, set_backend_factory},
@@ -59,13 +59,14 @@ impl Dimensions {
         shape: LevelShape,
         new_worlds: NewWorlds,
     ) -> Result<Option<Arc<dyn Backend>>> {
+        let vfs = Arc::new(RealVfs::new(SyncMode::Full));
         let root = match fs::canonicalize(root) {
             Ok(root) => root,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if new_worlds == NewWorlds::Anvil {
                     return Ok(None);
                 }
-                fs::create_dir_all(root)?;
+                vfs.create_dir_all_durable(root)?;
                 fs::canonicalize(root)?
             }
             Err(err) => return Err(err.into()),
@@ -99,12 +100,12 @@ impl Dimensions {
             if let Some(backend) = entry.upgrade() {
                 drop(open);
                 backend.check_shape(shape)?;
+                backend.check_failure()?;
                 return Ok(Some(backend));
             }
             open = self.closed.wait(open).unwrap();
         }
-        let mut backend =
-            NativeBackend::open(Arc::new(RealVfs::new(SyncMode::Full)), &store, shape)?;
+        let mut backend = NativeBackend::open(vfs, &store, shape)?;
         backend.lease = Some(Lease {
             dimensions: Arc::clone(self),
             root: root.clone(),

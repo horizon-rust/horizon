@@ -18,7 +18,7 @@ use horizon_client_lib::{
 };
 use horizon_core::{nbt::NamedTag, provenance};
 use horizon_threads::sizing::{self, Pool};
-use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder, prelude::*};
+use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -37,21 +37,27 @@ type Pair = (Vec<u8>, Option<Vec<u8>>);
 const MIN_PARALLEL_RECORDS: usize = 4;
 const MAINTENANCE_BYTES: u64 = 1 << 20;
 
-fn encode_pool() -> io::Result<&'static ThreadPool> {
-    static POOL: OnceLock<std::result::Result<ThreadPool, ThreadPoolBuildError>> = OnceLock::new();
-    POOL.get_or_init(|| {
+fn encode_pool() -> Option<&'static ThreadPool> {
+    static POOL: OnceLock<ThreadPool> = OnceLock::new();
+    static START: Mutex<()> = Mutex::new(());
+    if let Some(pool) = POOL.get() {
+        return Some(pool);
+    }
+    let _start = START.lock().unwrap();
+    if POOL.get().is_none() {
         let workers = std::env::var("HORIZON_SAVE_THREADS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|&count| count > 0)
             .unwrap_or_else(|| sizing::for_pool(Pool::SaveCompression));
-        ThreadPoolBuilder::new()
+        let pool = ThreadPoolBuilder::new()
             .num_threads(workers)
             .thread_name(|index| format!("horizon-native-save-{index}"))
             .build()
-    })
-    .as_ref()
-    .map_err(|error| io::Error::other(error.to_string()))
+            .ok()?;
+        return Some(POOL.get_or_init(|| pool));
+    }
+    POOL.get()
 }
 
 struct NativeBackend {
@@ -62,7 +68,6 @@ struct NativeBackend {
     positions: gate::Positions,
     writer: Mutex<BTreeSet<Key>>,
     failed: AtomicBool,
-    encoders: &'static ThreadPool,
     lease: Option<factory::Lease>,
 }
 
@@ -107,7 +112,6 @@ impl Staged {
 
 impl NativeBackend {
     fn open(vfs: Arc<dyn Vfs>, root: &Path, shape: LevelShape) -> io::Result<Self> {
-        let encoders = encode_pool()?;
         let tracker = DeltaCodec::new(Codec::default());
         Ok(Self {
             store: SectorStore::open(vfs, root, SectorOptions::default())?,
@@ -117,7 +121,6 @@ impl NativeBackend {
             positions: gate::Positions::default(),
             writer: Mutex::default(),
             failed: AtomicBool::new(false),
-            encoders,
             lease: None,
         })
     }
@@ -135,7 +138,7 @@ impl NativeBackend {
     fn check_failure(&self) -> io::Result<()> {
         if self.failed.load(Ordering::Acquire) {
             return Err(io::Error::other(
-                "native backend stopped after a failed store operation; reopen the dimension",
+                "native backend stopped after a failed store operation; close all dimension handles and reopen",
             ));
         }
         Ok(())
@@ -169,11 +172,11 @@ impl NativeBackend {
                 })
                 .collect::<io::Result<Vec<_>>>()?
         };
-        if plans.len() < MIN_PARALLEL_RECORDS {
-            plans.into_iter().map(Planned::encode).collect()
-        } else {
+        if plans.len() >= MIN_PARALLEL_RECORDS
+            && let Some(encoders) = encode_pool()
+        {
             let disk_codec = provenance::in_disk_codec();
-            self.encoders.install(|| {
+            encoders.install(|| {
                 plans
                     .into_par_iter()
                     .map(|plan| {
@@ -185,6 +188,8 @@ impl NativeBackend {
                     })
                     .collect()
             })
+        } else {
+            plans.into_iter().map(Planned::encode).collect()
         }
     }
 
@@ -221,7 +226,6 @@ impl NativeBackend {
             self.store.sync()?;
         }
         *pending_cleanup = cleanup_after_sync;
-        self.store.maintain(MAINTENANCE_BYTES)?;
         Ok(())
     }
 }
@@ -318,6 +322,13 @@ impl Backend for NativeBackend {
             self.failed.store(true, Ordering::Release);
             tracker.clear();
             return Err(err.into());
+        }
+        if let Err(error) = self.store.maintain(MAINTENANCE_BYTES) {
+            let mut tracker = self.tracker.lock().unwrap();
+            self.failed.store(true, Ordering::Release);
+            tracker.clear();
+            eprintln!("Native chunk storage stopped after post-commit maintenance failed: {error}");
+            return Ok(());
         }
         if kind == KIND_CHUNK {
             let mut tracker = self.tracker.lock().unwrap();
