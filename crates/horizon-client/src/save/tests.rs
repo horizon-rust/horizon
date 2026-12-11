@@ -5142,7 +5142,9 @@ fn the_owners_older_player_file_is_upgraded_as_it_is_read() {
 
 /// #20903 `SavedDataStorage.readTagFromDisk`: a map saved by 1.20.2 (DataVersion 3578) in a world
 /// whose level.dat is current is upgraded as it is read: its banner's `Pos` compound is 26.3's
-/// `pos` int array, `Color` is `color`. A file of Horizon's own is read as it is.
+/// `pos` int array, `Color` is `color`. A file of Horizon's own is read as it is, a file already
+/// at the current DataVersion is left as it is even for a known type, and command storage in a
+/// namespace named `data` still resolves to its type.
 #[test]
 fn an_older_saved_data_file_is_upgraded_as_it_is_read() {
     let tmp = tempfile::tempdir().unwrap();
@@ -5164,5 +5166,30 @@ fn an_older_saved_data_file_is_upgraded_as_it_is_read() {
     assert!(banners[0].get("color").is_some());
     let own = dir.join("data/horizon/attachments.dat");
     super::write_dat(&own, old.clone()).unwrap();
-    assert_eq!(super::read_saved_dat(&own), Some(old));
+    assert_eq!(super::read_saved_dat(&own), Some(old.clone()));
+    // Already current: the version gate leaves a known type's file as it is,
+    // old field names and all.
+    let mut current = old.clone();
+    super::put(&mut current, "DataVersion", Tag::Int(super::DATA_VERSION));
+    let current_file = dir.join("data/minecraft/maps/1.dat");
+    super::write_dat(&current_file, current.clone()).unwrap();
+    assert_eq!(super::read_saved_dat(&current_file), Some(current));
+    // A namespace named `data`: the type resolves below the first `data`
+    // folder, so the file is stamped current on the upgrade path.
+    let storage = dir.join("data/data/command_storage.dat");
+    super::write_dat(&storage, old.clone()).unwrap();
+    assert_eq!(
+        super::read_saved_dat(&storage).and_then(|t| t.get("DataVersion").cloned()),
+        Some(Tag::Int(super::DATA_VERSION))
+    );
+}
+
+/// An upgrade whose fix fails leaves the tag as it was read (and logs it):
+/// the fallback `read_player_dat`/`read_saved_dat` read the file as saved.
+#[test]
+fn a_failed_upgrade_leaves_the_tag_as_read() {
+    let mut tag = Tag::compound([("DataVersion", Tag::Int(1))]);
+    let before = tag.clone();
+    super::upgrade_tag(&mut tag, -1, "player file", |_| panic!("fix failed"));
+    assert_eq!(tag, before);
 }

@@ -4,7 +4,10 @@ use super::guest::{Guest, SavedBody};
 use super::provenance::maybe_disk_codec;
 use crate::{
     items::ItemStack,
-    save::{Level, put, read_dat, read_player_dat, uuid_from_tag, uuid_tag, write_dat},
+    save::{
+        Level, put, read_dat, read_player_dat, upgrade_player_tag, uuid_from_tag, uuid_tag,
+        write_dat,
+    },
 };
 use horizon_protocol::crypto::uuid_string;
 use std::{
@@ -217,6 +220,10 @@ pub fn migrate_owner(world: &Path, level: &mut Level, old: u128, new: u128) -> b
         return false;
     }
     if let Some(mut tag) = source {
+        // `PlayerDataStorage.load` (#20903): an older file is upgraded as it is
+        // read, here on the file that won, before it is written under the
+        // account's name and loaded into `level`.
+        upgrade_player_tag(&mut tag);
         // The player file is named after its `UUID` (`PlayerDataStorage.save`).
         put(&mut tag, "UUID", uuid_tag(new_ints));
         if let Err(e) = write_dat(&new_file, tag.clone()) {

@@ -1401,7 +1401,9 @@ fn upgrade_player_json(text: &str, ty: Ty) -> Option<String> {
     if !matches!(parsed, Json::Obj(_)) {
         return None;
     }
-    let version = super::dynamic::as_int(json_to_tag(&parsed).get("DataVersion"), 1343);
+    // Only the version field converts here: a current file is read as it is,
+    // without converting the whole tree to NBT first.
+    let version = super::dynamic::as_int(parsed.get("DataVersion").map(json_to_tag).as_ref(), 1343);
     if version >= CURRENT {
         return None;
     }

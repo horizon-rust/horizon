@@ -1,5 +1,8 @@
 //! A saved player file (`players/data/<uuid>.dat`) read and written whole for native server mods,
-//! for a player who is not online: the vanilla player compound `PlayerDataStorage` keeps.
+//! for a player who is not online: the vanilla player compound `PlayerDataStorage` keeps. An
+//! older file is upgraded to the current format as it is read (`read_player_dat`), so the
+//! compound returned here carries the current `DataVersion`, and writing it back through
+//! `set_offline_player_data` rewrites the file in the current format.
 use super::Game;
 use horizon_client::{
     lan::playerdata,

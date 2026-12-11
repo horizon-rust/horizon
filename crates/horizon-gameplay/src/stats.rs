@@ -386,13 +386,14 @@ pub fn write_player_json(path: &Path, json: &serde_json::Value) -> Result<(), St
         .map_err(|e| format!("{} is not saved: {e}", path.display()))
 }
 /// `ServerStatsCounter.parse`: a statistics file's JSON with `DataFixTypes.STATS` run on it when it
-/// was saved by an older version (#20903). None for a missing file or one that isn't JSON.
+/// was saved by an older version (#20903). None for a missing file or one that isn't JSON; a file
+/// whose upgrade fails is read as saved (the failure is logged).
 pub fn read_stats_json(path: &Path) -> Option<serde_json::Value> {
     read_player_json(path, horizon_world::datafix::files::upgrade_stats_json)
 }
 /// `PlayerAdvancements.load`: an advancements file's JSON with `DataFixTypes.ADVANCEMENTS` run on
 /// it when it was saved by an older version (#20903). None for a missing file or one that isn't
-/// JSON.
+/// JSON; a file whose upgrade fails is read as saved (the failure is logged).
 pub fn read_advancements_json(path: &Path) -> Option<serde_json::Value> {
     read_player_json(
         path,

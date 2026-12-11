@@ -4028,16 +4028,24 @@ pub fn read_saved_dat(path: &Path) -> Option<Tag> {
     }
     Some(tag)
 }
-/// The saved data type of `path`, from its name below the last `data` folder in it.
+/// The saved data type of `path`, from its name below a `data` folder in it.
+/// Every `data` folder is tried, so a namespace itself named `data`
+/// (`data/data/command_storage.dat`) resolves instead of being read from the
+/// last folder alone.
 fn saved_data_type_of(path: &Path) -> Option<horizon_world::datafix::schema::Ty> {
     let parts: Vec<_> = path.components().collect();
-    let data = parts.iter().rposition(|c| c.as_os_str() == "data")?;
-    let relative = parts[data + 1..]
+    parts
         .iter()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
-    horizon_world::datafix::saved_data_type(&relative)
+        .enumerate()
+        .filter_map(|(i, c)| (c.as_os_str() == "data").then_some(i))
+        .find_map(|data| {
+            let relative = parts[data + 1..]
+                .iter()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            horizon_world::datafix::saved_data_type(&relative)
+        })
 }
 fn upgrade_tag(tag: &mut Tag, default: i64, what: &str, fix: impl FnOnce(&mut Tag)) {
     if number(tag.get("DataVersion")).unwrap_or(default) >= i64::from(DATA_VERSION) {
