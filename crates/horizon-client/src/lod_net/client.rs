@@ -36,8 +36,12 @@ pub enum SinkOutcome {
     Gone,
 }
 
-/// Sends a request's payload to the server from any thread.
-pub type Sink = Arc<dyn Fn(&[u8]) -> SinkOutcome + Send + Sync>;
+/// Sends a request's payload to the server from any thread. `flush` hands it
+/// the inbox and the epoch the request was queued at: a sink that sends must
+/// do so inside [`Inbox::send_if_current`] under that epoch (holding its own
+/// connection lock in there too), so a cancellation that completes first
+/// means the request is never sent.
+pub type Sink = Arc<dyn Fn(&[u8], &Inbox, u64) -> SinkOutcome + Send + Sync>;
 
 /// A connection's far terrain requests: their replies come in on the network
 /// thread ([`Self::deliver`]) and go to the sampler waiting for each. One per
@@ -49,6 +53,12 @@ pub struct Inbox {
     changed: Condvar,
     /// Where requests go as soon as they are queued, once the connection is made.
     sink: Mutex<Option<Sink>>,
+    /// Serializes a sink accepting a request ([`Inbox::send_if_current`],
+    /// which holds it while the request goes onto the connection) with
+    /// [`Inbox::cancel`] bumping the epoch: acceptance either happens wholly
+    /// before the cancellation (the request is away, its slot kept till the
+    /// reply) or wholly after it (the send never runs).
+    accept: Mutex<()>,
 }
 #[derive(Default)]
 struct InboxState {
@@ -96,24 +106,28 @@ impl Inbox {
     /// Requests being handed to the sink are tracked in `sending` (with the
     /// epoch they were handed at), because the sink runs without the state
     /// lock: a [`Self::cancel`] in that interval bumps the epoch and stops
-    /// its samplers, but cannot recall what the sink is holding. When the
-    /// sink settles each request: one it accepted before the cancellation
-    /// keeps its waiting slot (the late reply frees it, as for any sent
-    /// request); one it declined is requeued only if its epoch is still
-    /// current (and its slot still there), otherwise it is forgotten; one
-    /// reported gone releases its waiter and frees its slot at once.
+    /// its samplers, but cannot recall what the sink is holding. A sink that
+    /// sends goes through [`Self::send_if_current`], which holds the accept
+    /// lock across its epoch check and the send itself, so a cancellation
+    /// cannot complete between the two: a request the sink was holding
+    /// before acceptance is declined there and never sent. When the sink
+    /// settles each request: one it accepted before the cancellation keeps
+    /// its waiting slot (the late reply frees it, as for any sent request);
+    /// one it declined is requeued only if its epoch is still current (and
+    /// its slot still there), otherwise it is forgotten; one reported gone
+    /// releases its waiter and frees its slot at once.
     fn flush(&self) {
         let Some(sink) = self.sink.lock().unwrap().clone() else {
             return;
         };
-        let batch = {
+        let (batch, epoch) = {
             let mut state = self.state.lock().unwrap();
             let epoch = state.epoch;
             let batch = std::mem::take(&mut state.outbox);
             for (id, _) in &batch {
                 state.sending.insert(*id, epoch);
             }
-            batch
+            (batch, epoch)
         };
         if batch.is_empty() {
             return;
@@ -122,7 +136,7 @@ impl Inbox {
         let mut declined = Vec::new();
         let mut gone = Vec::new();
         for (id, data) in batch {
-            match sink(&data) {
+            match sink(&data, self, epoch) {
                 SinkOutcome::Sent => sent.push(id),
                 SinkOutcome::Declined => declined.push((id, data)),
                 SinkOutcome::Gone => gone.push(id),
@@ -153,10 +167,30 @@ impl Inbox {
             self.changed.notify_all();
         }
     }
+    /// Runs `send` (putting one request on the connection) only if `epoch`
+    /// is still the inbox's, holding the accept lock across both the check
+    /// and `send`: [`Self::cancel`] takes the same lock to bump the epoch,
+    /// so the two cannot interleave — either the request goes before the
+    /// cancel (its slot stays till the reply frees it) or the cancel wins
+    /// and `send` never runs (reported [`SinkOutcome::Declined`], which
+    /// `flush` then forgets for the stale epoch). The connection's own lock
+    /// (its writer's) is taken inside `send`, under this one.
+    pub fn send_if_current(&self, epoch: u64, send: impl FnOnce() -> SinkOutcome) -> SinkOutcome {
+        let _accept = self.accept.lock().unwrap();
+        let current = self.state.lock().unwrap().epoch == epoch;
+        if !current {
+            return SinkOutcome::Declined;
+        }
+        send()
+    }
     /// The far terrain ends (another dimension, a disconnect): its samplers
     /// stop waiting at once. Requests still at the server keep their slot
     /// until it answers; those not sent yet never go.
     pub fn cancel(&self) {
+        // Take the accept lock first, so a sink mid-acceptance finishes (or
+        // is refused) before the epoch bumps: after cancel returns, no
+        // not-yet-accepted request can be sent.
+        let _accept = self.accept.lock().unwrap();
         let mut state = self.state.lock().unwrap();
         state.epoch += 1;
         for (id, _) in std::mem::take(&mut state.outbox) {
@@ -327,6 +361,7 @@ impl LodSampler for RemoteSampler {
 mod tests {
     use super::*;
     use crate::lod_net::refusal;
+    use std::sync::atomic::AtomicBool;
 
     fn request(x: i32) -> Request {
         Request {
@@ -372,13 +407,15 @@ mod tests {
         let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
         inbox.attach({
             let (sent, open) = (sent.clone(), open.clone());
-            Arc::new(move |data: &[u8]| {
-                if open.load(Ordering::Relaxed) {
-                    sent.lock().unwrap().push(data.to_vec());
-                    SinkOutcome::Sent
-                } else {
-                    SinkOutcome::Declined
-                }
+            Arc::new(move |data: &[u8], inbox: &Inbox, epoch: u64| {
+                inbox.send_if_current(epoch, || {
+                    if open.load(Ordering::Relaxed) {
+                        sent.lock().unwrap().push(data.to_vec());
+                        SinkOutcome::Sent
+                    } else {
+                        SinkOutcome::Declined
+                    }
+                })
             })
         });
         let offer = Offer::new(64);
@@ -418,9 +455,11 @@ mod tests {
             let sent = Arc::new(Mutex::new(Vec::new()));
             inbox.attach({
                 let sent = sent.clone();
-                Arc::new(move |data: &[u8]| {
-                    sent.lock().unwrap().push(Request::decode(data).unwrap().x);
-                    SinkOutcome::Sent
+                Arc::new(move |data: &[u8], inbox: &Inbox, epoch: u64| {
+                    inbox.send_if_current(epoch, || {
+                        sent.lock().unwrap().push(Request::decode(data).unwrap().x);
+                        SinkOutcome::Sent
+                    })
                 })
             });
             let source = RemoteSource::new(inbox.clone(), offer, HashMap::new(), 10);
@@ -457,49 +496,107 @@ mod tests {
     #[test]
     fn a_request_cancelled_while_the_sink_holds_it_is_not_sent_late() {
         // The sink cancels the inbox (the far terrain ends) while it holds
-        // the request, then settles it either way.
-        for outcome in [SinkOutcome::Declined, SinkOutcome::Sent] {
+        // the request, before or after acceptance, then settles it.
+        for cancel_first in [true, false] {
             let inbox = Arc::new(Inbox::default());
             let handed = Arc::new(Mutex::new(None));
+            let wire = Arc::new(Mutex::new(Vec::new()));
             inbox.attach({
-                let (weak, handed) = (Arc::downgrade(&inbox), handed.clone());
-                Arc::new(move |data: &[u8]| {
+                let (handed, wire) = (handed.clone(), wire.clone());
+                Arc::new(move |data: &[u8], inbox: &Inbox, epoch: u64| {
                     *handed.lock().unwrap() = Some(Request::decode(data).unwrap().id);
-                    if let Some(inbox) = weak.upgrade() {
+                    let accept = |inbox: &Inbox| {
+                        inbox.send_if_current(epoch, || {
+                            wire.lock().unwrap().push(data.to_vec());
+                            SinkOutcome::Sent
+                        })
+                    };
+                    if cancel_first {
                         inbox.cancel();
+                        accept(inbox)
+                    } else {
+                        let outcome = accept(inbox);
+                        inbox.cancel();
+                        outcome
                     }
-                    outcome
                 })
             });
             let offer = Offer::new(64);
             let epoch = inbox.epoch();
-            let sent = inbox.send(epoch, offer, request(0)).unwrap();
+            let reply = inbox.send(epoch, offer, request(0)).unwrap();
             let id = handed.lock().unwrap().unwrap();
             // Never requeued for the game thread to send after the cancel.
-            assert!(inbox.requests().is_empty(), "{outcome:?}");
+            assert!(inbox.requests().is_empty(), "{cancel_first}");
             assert!(
                 inbox.state.lock().unwrap().sending.is_empty(),
-                "{outcome:?}"
+                "{cancel_first}"
             );
-            if outcome == SinkOutcome::Sent {
+            if cancel_first {
+                // Cancelled before acceptance: the send never ran, and the
+                // declined request is forgotten, its slot freed.
+                assert!(wire.lock().unwrap().is_empty(), "{cancel_first}");
+                assert!(inbox.state.lock().unwrap().waiting.is_empty());
+                assert!(reply.recv_timeout(Duration::from_secs(1)).is_err());
+            } else {
                 // Accepted before the cancel: its slot is kept, freed by the
                 // late reply, and its sampler was already stopped.
+                assert_eq!(wire.lock().unwrap().len(), 1);
                 assert_eq!(inbox.state.lock().unwrap().waiting.len(), 1);
-                assert!(sent.recv_timeout(Duration::from_secs(1)).is_err());
+                assert!(reply.recv_timeout(Duration::from_secs(1)).is_err());
                 inbox.deliver(refusal(id));
                 assert!(inbox.state.lock().unwrap().waiting.is_empty());
-            } else {
-                // Declined after the cancel: forgotten, slot freed.
-                assert!(inbox.state.lock().unwrap().waiting.is_empty());
-                assert!(sent.recv_timeout(Duration::from_secs(1)).is_err());
             }
         }
     }
 
     #[test]
+    fn a_request_cancelled_before_the_sink_accepts_it_is_never_sent() {
+        // The sink is held before acceptance (it has the request, but has
+        // not yet taken the connection lock and called `send_if_current`)
+        // while the inbox is cancelled on another thread. When it goes on,
+        // the epoch check refuses: nothing reaches the wire.
+        let inbox = Arc::new(Inbox::default());
+        let wire = Arc::new(Mutex::new(Vec::new()));
+        let held = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        inbox.attach({
+            let (held, release, wire) = (held.clone(), release.clone(), wire.clone());
+            Arc::new(move |data: &[u8], inbox: &Inbox, epoch: u64| {
+                held.store(true, Ordering::Relaxed);
+                while !release.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                inbox.send_if_current(epoch, || {
+                    wire.lock().unwrap().push(data.to_vec());
+                    SinkOutcome::Sent
+                })
+            })
+        });
+        let offer = Offer::new(64);
+        let epoch = inbox.epoch();
+        let thread_inbox = inbox.clone();
+        let queued = std::thread::spawn(move || thread_inbox.send(epoch, offer, request(0)));
+        let start = Instant::now();
+        while !held.load(Ordering::Relaxed) {
+            assert!(start.elapsed() < Duration::from_secs(5), "sink held");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        inbox.cancel();
+        release.store(true, Ordering::Relaxed);
+        let reply = queued.join().unwrap().unwrap();
+        assert!(
+            wire.lock().unwrap().is_empty(),
+            "a request cancelled before acceptance was sent"
+        );
+        assert!(reply.recv_timeout(Duration::from_secs(1)).is_err());
+        assert!(inbox.requests().is_empty());
+        assert!(inbox.state.lock().unwrap().waiting.is_empty());
+    }
+
+    #[test]
     fn a_request_reported_gone_by_the_sink_releases_its_waiter() {
         let inbox = Arc::new(Inbox::default());
-        inbox.attach(Arc::new(|_| SinkOutcome::Gone));
+        inbox.attach(Arc::new(|_, _, _| SinkOutcome::Gone));
         let offer = Offer::new(64);
         let epoch = inbox.epoch();
         let sent = inbox.send(epoch, offer, request(0)).unwrap();

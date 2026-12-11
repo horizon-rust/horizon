@@ -234,9 +234,13 @@ impl Player {
     /// is elsewhere now, or its terrain is protected), and a refusal is
     /// never held for the connection's backlog: a reply that becomes
     /// ineligible when the seat settles in another level is refused then,
-    /// so it is not sent if the seat later returns to its level. One sent
-    /// frees its slot. True when the connection's backlog stopped it:
-    /// replies wait for it to drain.
+    /// so it is not sent if the seat later returns to its level. The whole
+    /// queue is swept for those, including ineligible replies standing
+    /// behind an eligible one the backlog is holding: they are refused at
+    /// once (freeing their slots), while the held eligible replies keep
+    /// their order for when the backlog drains. One sent frees its slot.
+    /// True when the connection's backlog stopped it: replies wait for it
+    /// to drain.
     ///
     /// The shared timing report is merged only after the sends, in one
     /// short lock: holding it through `wire.send` (encoding and queueing)
@@ -249,19 +253,21 @@ impl Player {
         let Some(view) = &self.view else {
             return false;
         };
+        let level = view.level.clone();
+        let has_source = view.source.is_some();
         let now = Instant::now();
         let mut tick = timing::Span::default();
         let mut total = timing::Span::default();
-        let mut busy = 0;
-        while let Some(front) = self.ready.front() {
-            let tile = front.level == view.level && view.source.is_some();
-            if tile && wire.backlog() > BACKLOG {
-                busy += 1;
-                break;
+        // Eligible replies the backlog holds, in their order.
+        let mut held = VecDeque::new();
+        let mut busy = false;
+        for mut done in std::mem::take(&mut self.ready) {
+            let tile = done.level == level && has_source;
+            if tile && (busy || wire.backlog() > BACKLOG) {
+                busy = true;
+                held.push_back(done);
+                continue;
             }
-            let Some(mut done) = self.ready.pop_front() else {
-                break;
-            };
             let data = if tile {
                 Some(std::mem::take(&mut done.data))
             } else {
@@ -276,11 +282,12 @@ impl Player {
                 total.add(now.saturating_duration_since(done.queued));
             }
         }
+        self.ready = held;
         let mut report = lock(report);
-        report.busy += busy;
+        report.busy += u64::from(busy);
         report.tick.merge(tick);
         report.total.merge(total);
-        busy > 0
+        busy
     }
 }
 
@@ -1837,6 +1844,60 @@ mod tests {
         seat.settle([0.0; 3], OVERWORLD, Some(source));
         thread::sleep(Duration::from_millis(30));
         assert_eq!(tap.count(), 1);
+        assert_eq!(lock(&seat.player).in_flight, 0);
+    }
+
+    #[test]
+    fn replies_behind_a_backlogged_reply_are_refused_when_the_seat_settles_in_another_level() {
+        // The ready queue holds replies of both levels, `[A1, B1, A2]`
+        // (B1 a late completion from an earlier visit to the other level),
+        // while the player is in A with a backlogged connection. Settling
+        // in B refuses the A replies — A2 too, though it stands behind the
+        // eligible B1 the backlog holds — so no tile is sent when the seat
+        // later returns to A.
+        let (_, source) = counted();
+        let service = Service::with_workers(64, Vec::new(), 1);
+        let (seat, tap) = seat(&service, 1, OVERWORLD, &source);
+        let now = Instant::now();
+        {
+            let mut player = lock(&seat.player);
+            player.in_flight = 3;
+            for (id, level) in [(1, OVERWORLD), (2, NETHER), (3, OVERWORLD)] {
+                player.ready.push_back(Completed {
+                    level: level.into(),
+                    data: reply(id, b"tile"),
+                    queued: now,
+                    finished: now,
+                    sampled: true,
+                });
+            }
+        }
+        tap.backlog.store(BACKLOG + 1, Ordering::Relaxed);
+        seat.unsettle();
+        seat.settle([0.0; 3], NETHER, Some(source.clone()));
+        // Both A replies refused at once; B1 held for the backlog, its slot kept.
+        let refusals: Vec<_> = tap
+            .replies()
+            .iter()
+            .map(|r| (reply_id(r), refused(r)))
+            .collect();
+        assert_eq!(refusals, [(Some(1), true), (Some(3), true)]);
+        {
+            let player = lock(&seat.player);
+            assert_eq!(player.ready.len(), 1);
+            assert_eq!(player.in_flight, 1);
+        }
+        // Back in A with room: only B1's refusal follows. A2 is not sent
+        // as a tile on the return to its level.
+        tap.backlog.store(0, Ordering::Relaxed);
+        seat.unsettle();
+        seat.settle([0.0; 3], OVERWORLD, Some(source));
+        let got: Vec<_> = tap
+            .replies()
+            .iter()
+            .map(|r| (reply_id(r), refused(r)))
+            .collect();
+        assert_eq!(got, [(Some(1), true), (Some(2), true), (Some(3), true)]);
         assert_eq!(lock(&seat.player).in_flight, 0);
     }
 
