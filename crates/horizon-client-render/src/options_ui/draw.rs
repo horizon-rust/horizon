@@ -469,7 +469,17 @@ impl OptionsUi {
                             .key(crate::widgets::key_of(&(list_key, wd.row)))
                             .child_of(list_key, wd.row)
                     });
-                    if is_focused {
+                    // The registering helper, not narration alone: the
+                    // keyboard/controller focus (`key_focus::drawn_targets`)
+                    // tabs through registered targets, so a header it never
+                    // registered is skipped whenever the screen's own keys
+                    // never run. A press on it is a click `OptionsUi::click`
+                    // focuses, with no activation.
+                    crate::widgets::target_as(rect, crate::widgets::Kind::Button);
+                    // `hover` carries both focus paths: this screen's own
+                    // Tab sets `is_focused`, the shared keyboard/pad focus
+                    // moves the pointer onto the target instead.
+                    if hover {
                         batch.fill(atlas, rect[0], rect[1], rect[2], rect[3], u32::MAX);
                         batch.fill(
                             atlas,
