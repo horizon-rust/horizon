@@ -627,6 +627,7 @@ impl Launcher {
                     placeholder.into(),
                 )
             })
+            .child(crate::pad_nav::field(&self.cert_focus))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 window.focus(&this.cert_focus, cx);
                 cx.notify();
@@ -730,7 +731,7 @@ impl Launcher {
         if !value.is_empty() {
             let path = std::path::Path::new(&value);
             if !path.exists() || !path.is_file() {
-                self.cert_error = Some("Certificate file not found.".to_string());
+                self.cert_error = Some(tr("Certificate file not found.").to_string());
                 return;
             }
         }

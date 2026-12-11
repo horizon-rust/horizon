@@ -264,27 +264,27 @@ impl Downloader {
     }
     /// A pool is tied to its route. Changing Settings must never reuse an old proxy tunnel.
     fn client_for_proxy(&self, proxy: Option<String>) -> Result<Client, Failure> {
+        let (cert_path, disable_check) = crate::proxy::cert_config();
+        let key = format!("{:?}|{:?}|{}", proxy, cert_path, disable_check);
+
         {
             let clients = self.clients.lock().unwrap();
-            match &proxy {
-                None => return Ok(clients.direct.clone()),
-                Some(spec) => {
-                    if let Some((kept, client)) = &clients.proxy {
-                        if spec == kept {
-                            return Ok(client.clone());
-                        }
-                    }
+
+            if proxy.is_none() && cert_path.is_none() && !disable_check {
+                return Ok(clients.direct.clone());
+            }
+
+            if let Some((kept_key, client)) = &clients.proxy {
+                if kept_key == &key {
+                    return Ok(client.clone());
                 }
             }
         }
+
         let client = build_client(&self.config, proxy.as_deref())?;
         let mut clients = self.clients.lock().unwrap();
-        if let Some((spec, kept)) = &clients.proxy {
-            if Some(spec) == proxy.as_ref() {
-                return Ok(kept.clone());
-            }
-        }
-        clients.proxy = proxy.map(|spec| (spec, client.clone()));
+
+        clients.proxy = Some((key, client.clone()));
         Ok(client)
     }
     async fn request(
@@ -942,9 +942,32 @@ fn build_client(config: &Config, proxy: Option<&str>) -> Result<Client, Failure>
         .pool_max_idle_per_host(config.per_host)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
-    // ==========================================
-    if let Ok(cert_path) = env::var("SSL_CERT_FILE") {
-        if let Ok(cert_bytes) = std::fs::read(cert_path) {
+
+    let (cert_path, disable_check) = crate::proxy::cert_config();
+
+    if disable_check {
+        builder = builder.danger_accept_invalid_certs(true);
+    } else if let Some(path_str) = cert_path {
+        if let Ok(cert_bytes) = std::fs::read(&path_str) {
+            let mut added = false;
+            if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&cert_bytes) {
+                for cert in certs {
+                    builder = builder.add_root_certificate(cert);
+                    added = true;
+                }
+            }
+            if !added {
+                if let Ok(cert) = reqwest::Certificate::from_der(&cert_bytes) {
+                    builder = builder.add_root_certificate(cert);
+                    added = true;
+                }
+            }
+            if !added {
+                return Err(Failure::permanent("Failed to parse cert"));
+            }
+        }
+    } else if let Ok(env_path) = std::env::var("SSL_CERT_FILE") {
+        if let Ok(cert_bytes) = std::fs::read(env_path) {
             if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&cert_bytes) {
                 for cert in certs {
                     builder = builder.add_root_certificate(cert);
@@ -952,7 +975,7 @@ fn build_client(config: &Config, proxy: Option<&str>) -> Result<Client, Failure>
             }
         }
     }
-    // ==========================================
+
     if let Some(proxy) = proxy {
         let url = Url::parse(proxy).map_err(Failure::permanent)?;
         if !matches!(
