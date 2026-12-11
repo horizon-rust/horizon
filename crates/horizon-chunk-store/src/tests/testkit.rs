@@ -231,13 +231,16 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
     }
     let versions = Mutex::new((initial, vec![0; keys.len()]));
     let stop = AtomicBool::new(false);
+    let start = std::sync::Barrier::new(5);
     let result: Result<(), String> = std::thread::scope(|scope| {
         let stop_on_exit = StopReaders(&stop);
         let readers: Vec<_> = (0..4)
             .map(|t| {
-                let (store, keys, versions, stop) = (&store, &keys, &versions, &stop);
+                let (store, keys, versions, stop, start) =
+                    (&store, &keys, &versions, &stop, &start);
                 scope.spawn(move || -> Result<(), String> {
                     let mut rng = Rng::new(t);
+                    start.wait();
                     loop {
                         let index = rng.below(keys.len() as u64) as usize;
                         let key = keys[index];
@@ -272,6 +275,7 @@ pub fn conformance(factory: Factory, kinds: &[u8]) -> Result<(), String> {
                 })
             })
             .collect();
+        start.wait();
         let mut rng = Rng::new(7);
         let mut written = Ok(());
         for version in 1..300u32 {
@@ -890,6 +894,14 @@ pub fn corruption_check(
         }
     }
     report
+}
+
+#[cfg(test)]
+#[test]
+fn corruption_campaign_reopens_without_a_same_boot_cache() {
+    let factory = crate::tests::reference_factory(crate::tests::Defect::None);
+    let report = corruption_check(&factory, crate::KIND_CHUNK, 0..16);
+    assert!(report.silent > 0, "{report:?}");
 }
 
 #[cfg(test)]
