@@ -658,6 +658,23 @@ fn strict_decode_refuses_inline_entities_in_native_rest() {
 }
 
 #[test]
+fn strict_decode_refuses_non_integer_last_update() {
+    let codec = ChunkCodec::new(Codec::None);
+    let bad = record_with_rest_field(&codec, "LastUpdate", Tag::String("bad".into()));
+    let error = codec
+        .decode_with_delta_strict(&bad, None, &context())
+        .err()
+        .expect("strict decode should reject non-integer LastUpdate");
+    assert!(error.to_string().contains("LastUpdate"), "{error}");
+    let good = record_with_rest_field(&codec, "LastUpdate", Tag::Long(42));
+    assert!(
+        codec
+            .decode_with_delta_strict(&good, None, &context())
+            .is_ok()
+    );
+}
+
+#[test]
 fn rest_nbt_that_is_not_a_full_chunk_rejected() {
     let codec = ChunkCodec::new(Codec::None);
     let record = record_with_rest_status(&codec, Tag::String("minecraft:features".into()));

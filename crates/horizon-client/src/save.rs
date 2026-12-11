@@ -2883,12 +2883,8 @@ fn resolve_poi(
         .and_then(|old| {
             old.map(|mut old| {
                 upgrade_record(Folder::Poi, &mut old, || None)?;
-                if backend.is_some()
-                    && !matches!(old.tag.get("Sections"), Some(Tag::Compound(sections))
-                        if sections.values().all(|section| matches!(section, Tag::Compound(_))
-                            && matches!(section.get("Records"), None | Some(Tag::List(_)))))
-                {
-                    return Err("invalid saved POI sections".into());
+                if backend.is_some() {
+                    validate_saved_poi_sections(&old)?;
                 }
                 Ok(old)
             })
@@ -4138,6 +4134,17 @@ pub use horizon_world::world_storage::{
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
 const NATIVE_INITIALIZING: &str = "HorizonNativeInitializing";
+
+/// Validate the POI schema shared by native loading and offline conversion.
+pub fn validate_saved_poi_sections(record: &NamedTag) -> Result<()> {
+    if !matches!(record.tag.get("Sections"), Some(Tag::Compound(sections))
+        if sections.values().all(|section| matches!(section, Tag::Compound(_))
+            && matches!(section.get("Records"), None | Some(Tag::List(_)))))
+    {
+        return Err("invalid saved POI sections".into());
+    }
+    Ok(())
+}
 
 /// Validate the terrain fields shared by native loading and offline conversion.
 pub fn validate_saved_chunk_header(record: &NamedTag) -> Result<ChunkStatus> {

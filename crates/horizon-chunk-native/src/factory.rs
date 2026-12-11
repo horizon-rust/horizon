@@ -239,7 +239,7 @@ impl Dimensions {
                 };
             }
             let validated_root = recoverable_root.expect("real dimension path");
-            convert::recover_switch(validated_root)?;
+            recover_switch_checked(&canonical_world, validated_root)?;
             let store = validated_root.join(STORE_DIR);
             return match fs::symlink_metadata(&store) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -294,7 +294,7 @@ impl Dimensions {
         if health.failure.get().is_some() {
             return Ok(Some(Arc::new(DisabledDimension(health.clone()))));
         }
-        convert::recover_switch(&root)?;
+        recover_switch_checked(&canonical_world, &root)?;
         match fs::symlink_metadata(&store) {
             Ok(entry) if entry.is_dir() => (),
             Ok(_) => {
@@ -340,6 +340,32 @@ impl Dimensions {
 enum DimensionPath {
     Real(PathBuf),
     Symlink(PathBuf),
+}
+
+fn recover_switch_checked(canonical_world: &Path, root: &Path) -> Result<()> {
+    if convert::has_switch_journal(root)? {
+        require_no_world_symlinks(canonical_world)?;
+        convert::recover_switch(root)?;
+    }
+    Ok(())
+}
+
+fn require_no_world_symlinks(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "refusing conversion recovery in a world with symbolic link {}",
+                entry.path().display()
+            )
+            .into());
+        }
+        if kind.is_dir() {
+            require_no_world_symlinks(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn check_relative_under_world(world: &Path, root: &Path) -> Result<()> {

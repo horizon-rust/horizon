@@ -827,6 +827,58 @@ fn refuses_anvil_entity_record_without_an_entity_list() {
 }
 
 #[test]
+fn refuses_anvil_poi_record_with_invalid_sections() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let malformed = tag([
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        ("Sections", Tag::Int(1)),
+    ]);
+    write(root, POI_FILE, POI, &malformed);
+    failure(root, Format::Native, "invalid saved POI sections");
+    assert_eq!(read(root, POI_FILE, POI), malformed);
+    assert!(!root.join(STORE_DIR).exists());
+}
+
+#[test]
+fn refuses_short_pre_flattening_blocks_array() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let section = Tag::compound([
+        ("Y", Tag::Byte(0)),
+        ("Blocks", Tag::ByteArray(vec![1; 16])),
+        ("Data", Tag::ByteArray(vec![0; 2048])),
+    ]);
+    let legacy = tag([
+        ("DataVersion", Tag::Int(1343)),
+        (
+            "Level",
+            Tag::compound([
+                ("xPos", Tag::Int(FULL.0)),
+                ("zPos", Tag::Int(FULL.1)),
+                ("TerrainPopulated", Tag::Byte(1)),
+                ("Sections", Tag::List(vec![section])),
+            ]),
+        ),
+    ]);
+    write(root, FULL_FILE, FULL, &legacy);
+    failure(root, Format::Native, "invalid pre-flattening Blocks array");
+    assert!(!root.join(STORE_DIR).exists());
+}
+
+#[test]
+fn installed_dimension_with_only_level_dat_old_requires_world_session_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    fs::write(world.join("level.dat_old"), b"old").unwrap();
+    let root = world.join("dimensions/minecraft/the_nether");
+    fixture(&root);
+    failure(&root, Format::Native, "has no session.lock");
+    assert!(!root.join("session.lock").exists());
+    assert!(!root.join(STORE_DIR).exists());
+}
+
+#[test]
 fn native_nbt_full_chunk_gets_the_strict_export_checks() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -1631,6 +1683,25 @@ fn conversion_refuses_pending_prune_recovery() {
     assert!(root.join(FULL_FILE).is_file());
     assert!(staging.is_dir());
     assert!(!root.join(STORE_DIR).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn factory_recovery_refuses_world_with_sibling_symlink() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path().join("world");
+    let overworld = world.join("dimensions/minecraft/overworld");
+    let target = directory.path().join("outside");
+    fs::create_dir_all(&target).unwrap();
+    fixture(&overworld);
+    leave_switch_journal(&overworld, Format::Native);
+    std::os::unix::fs::symlink(&target, world.join("dimensions/pack")).unwrap();
+    let error = factory()(&world, &overworld, SHAPE)
+        .err()
+        .expect("factory recovery should refuse a world with a sibling symlink");
+    assert!(error.to_string().contains("symbolic link"), "{error}");
+    assert!(overworld.join(".chunk-convert-to-native").is_dir());
+    assert!(!overworld.join(STORE_DIR).exists());
 }
 
 #[test]
