@@ -2243,6 +2243,12 @@ impl Game<'_> {
                                 ) && owner == Some(Who::Player)
                                     && let Some(uuid) = self.player_uuid_of(guest)
                                 {
+                                    // The exact acting player stands in the
+                                    // mob's own reference too, as
+                                    // `remember_mob_player_credit` leaves it,
+                                    // so a conversion copies the player, not
+                                    // a placeholder.
+                                    m.ai.last_hurt_by_player_ref = Some(uuid);
                                     self.last_hurt_by_player.insert(
                                         mob,
                                         super::combat::PlayerCredit(
@@ -2678,6 +2684,13 @@ impl Game<'_> {
                                 horizon_client::lan::playerdata::ints_uuid(uuid),
                             ),
                         );
+                        // The exact acting player stands in the mob's own
+                        // reference too, as `remember_mob_player_credit`
+                        // leaves it, so a conversion copies the player, not
+                        // a placeholder.
+                        if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
+                            m.ai.last_hurt_by_player_ref = Some(uuid);
+                        }
                     }
                     // What the mob's Resistance and absorption took goes to the thrower.
                     if owner.player {

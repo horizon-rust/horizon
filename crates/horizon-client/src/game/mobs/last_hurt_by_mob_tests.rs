@@ -468,4 +468,45 @@ fn a_player_hit_without_exact_credit_saves_the_levels_player() {
         (level_player, Some(Tag::Int(100))),
         "player record"
     );
+    // The retained reference outlives an expired credit entry: a guest's hit
+    // keeps the guest's UUID in both records, not the level's single player.
+    game.mobs[victim].ai.last_hurt_by_player_ref = Some([0, 0, 0, 99]);
+    let guest = Some(Tag::IntArray(vec![0, 0, 0, 99]));
+    assert_eq!(fields(&mut game, victim).0, guest, "mob record: retained");
+    assert_eq!(
+        player_fields(&mut game, victim),
+        (guest, Some(Tag::Int(100))),
+        "player record: retained"
+    );
+}
+
+/// A mob loaded already dead: its saved player credit is restored before
+/// death processing reads its killer from the credit map, so being dead at
+/// the first pass does not lose the credit.
+#[test]
+#[ignore = "daily"]
+fn a_dead_loaded_mob_regains_its_player_credit() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let player = game.acting_player_uuid();
+    assert!(game.run_command(&format!(
+        "summon pig 8.5 100 12.5 {{NoAI:1b,PersistenceRequired:1b,Health:0f,UUID:[I;24724,0,0,7],\
+         last_hurt_by_player:[I;{},{},{},{}],last_hurt_by_player_memory_time:50}}",
+        player[0], player[1], player[2], player[3]
+    )));
+    let pig = index(&mut game, "00006094-0000-0000-0000-000000000007");
+    assert!(!game.mobs[pig].alive(), "loaded dead");
+    let pig_id = game.mobs[pig].id;
+    assert!(
+        !game.last_hurt_by_player.contains_key(&pig_id),
+        "no credit before the restore"
+    );
+    game.resolve_last_hurt_by_refs();
+    assert_eq!(
+        game.last_hurt_by_player.get(&pig_id),
+        Some(&crate::game::combat::PlayerCredit(
+            horizon_client::lan::playerdata::ints_uuid(player),
+        )),
+        "dead mob's loaded credit restored"
+    );
 }

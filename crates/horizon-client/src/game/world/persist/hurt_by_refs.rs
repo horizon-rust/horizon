@@ -46,9 +46,13 @@ impl Game<'_> {
                 // A player's hit sets both records in vanilla
                 // (`resolveMobResponsibleForDamage` names any living source):
                 // the mob reference is that player's UUID — the exact credit
-                // where one stands, else the level's single player (the
-                // identity `singleplayer_uuid` names), never a made-up one.
-                Some(Who::Player) if since <= 100 => credit_uuid.or(self.level.player_uuid),
+                // where one stands, else the retained player reference (it
+                // outlives the credit map's hundred-tick entry), else the
+                // level's single player (the identity `singleplayer_uuid`
+                // names), never a made-up one.
+                Some(Who::Player) if since <= 100 => credit_uuid
+                    .or(m.ai.last_hurt_by_player_ref)
+                    .or(self.level.player_uuid),
                 _ => None,
             };
             match reference {
@@ -109,10 +113,12 @@ impl Game<'_> {
         // stands, the credit map names that player again, as a hit in this
         // session left it (`remember_mob_player_credit`). An entry already
         // standing (the exact acting player) wins.
+        // A mob already dead on its first pass keeps its credit too: the
+        // death processing that runs next reads its killer from this map.
         let restored: Vec<(u32, [i32; 4])> = self
             .mobs
             .iter()
-            .filter(|m| m.alive() && m.ai.last_hurt_by_player > 0)
+            .filter(|m| m.ai.last_hurt_by_player > 0)
             .filter_map(|m| Some((m.id, m.ai.last_hurt_by_player_ref?)))
             .filter(|(id, _)| !self.last_hurt_by_player.contains_key(id))
             .collect();
