@@ -8060,6 +8060,7 @@ impl Renderer {
             sprite_views: self.sprite_views.clone(),
             format: self.output.frame.format,
             linear: self.output.frame.linear_light,
+            overlay: self.output.frame.overlay_format,
             msaa: self.msaa.built(),
             entities: self.entity_bindings.clone(),
             retained_entities: self.static_entity_pipeline.get_bind_group_layout(1),
@@ -8242,6 +8243,7 @@ impl Renderer {
             sprite_views: &self.sprite_views,
             format: self.output.frame.format,
             linear: self.output.frame.linear_light,
+            overlay: self.output.frame.overlay_format,
             msaa: self.msaa.built(),
             sprite_tags: &sprite_tags,
             sprite_materials: &sprite_materials,
@@ -10992,18 +10994,18 @@ impl Renderer {
             oit_on,
         );
         // A Horizon pack's entity stage lights the first-person hand where Horizon draws it, over
-        // the finished frame (`draw_overlay`), with the stage's colour-only pipeline. Only where
-        // that frame is in the world's format and gamma (`overlay_hand` none: no linear blend)
-        // and is the real one alone (no HDR output, no frame generation): else the hand stays
-        // Horizon's.
+        // the finished frame (`draw_overlay`), with the stage's colour-only pipeline built in the
+        // overlays' format. Only where that frame holds vanilla's gamma (no linear blend) and is
+        // the real one alone (no HDR output, no frame generation): else the hand stays Horizon's.
         let stage_hand = frame.hand.len() >= 4
             && !pack_draws_hand
             && fg_frames.is_none()
             && self.hdr.is_none()
-            && self.overlay_hand.is_none()
+            && !self.output.frame.linear_light
             && (self.external.as_deref())
                 .filter(|_| !frame.title)
                 .and_then(|n| n.entity_layers())
+                .and_then(|l| l.hand(self.output.frame.overlay_format))
                 .is_some();
         if stage_hand {
             self.entity_batch.stage_hand(&self.hand_materials);
@@ -14606,7 +14608,7 @@ impl Renderer {
             let stage = (self.external.as_deref())
                 .filter(|_| overlay.stage_hand)
                 .and_then(|n| n.entity_layers());
-            let stage = stage.map(external::EntityLayers::colour_only);
+            let stage = stage.and_then(|l| l.hand(self.output.frame.overlay_format));
             external::set_entity_pipeline(&mut pass, stage, own, false, self.entity_quads.group());
             pass.set_bind_group(0, &self.hand_group, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
