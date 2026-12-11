@@ -318,17 +318,18 @@ impl Game<'_> {
     /// `key.fullscreen` or `key.screenshot` (`Minecraft.handleGlobalKeyPress`,
     /// in that order) takes the press before any screen, grab or mapping
     /// sees it, as the keyboard's do. The debug modifier suppresses both,
-    /// as it does on the keyboard, and while the Options screen waits for
-    /// the very binding a press would set, the press is the capture's.
+    /// as it does on the keyboard. The capture guard mirrors the keyboard
+    /// arms too: fullscreen yields while the Options screen waits for the
+    /// very binding a press would set, screenshot does not.
     /// Returns whether the press was taken.
     pub(super) fn global_mouse_press(&mut self, button: MouseButton) -> bool {
-        if self.debug_keys.modifier_down
-            || (self.screen == Screen::Options && self.options_waiting_for_key())
-        {
+        if self.debug_keys.modifier_down {
             return false;
         }
         let name = horizon_client::keybinds::mouse_name(button);
-        if name == self.settings.keys.get("key.fullscreen") {
+        if name == self.settings.keys.get("key.fullscreen")
+            && !(self.screen == Screen::Options && self.options_waiting_for_key())
+        {
             self.toggle_fullscreen();
             return true;
         }
@@ -592,6 +593,11 @@ mod global_mouse_tests {
                 !game.keys.raw(&KeyCode::KeyW),
                 "a taken press sets no mapping"
             );
+            assert_eq!(
+                game.drag_button,
+                Some(MouseButton::Other(6)),
+                "a taken press is still the drag button, as in vanilla"
+            );
 
             game.handle_window_event_inner(
                 &Loop,
@@ -638,6 +644,21 @@ mod global_mouse_tests {
             assert!(
                 !game.global_mouse_press(MouseButton::Other(5)),
                 "an unbound button is no global key"
+            );
+            // While Options waits for a binding, fullscreen is the capture's
+            // (as on the keyboard) but screenshot still fires (as on the
+            // keyboard, whose screenshot arm has no capture guard).
+            game.screen = Screen::Options;
+            game.ui.options.selected_key = Some("key.forward");
+            let was = game.settings.fullscreen;
+            assert!(
+                !game.global_mouse_press(MouseButton::Other(6)),
+                "fullscreen yields to the Options capture"
+            );
+            assert_eq!(game.settings.fullscreen, was);
+            assert!(
+                game.global_mouse_press(MouseButton::Other(7)),
+                "screenshot is taken while Options waits for a binding"
             );
         });
     }
