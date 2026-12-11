@@ -364,7 +364,7 @@ impl Run<'_> {
                     self.report.crash.unrecoverable += 1;
                     self.report.crash.note(self.seed, format!("{name} succeeded after the store refused a mutation on a healthy disk without reopening"));
                 }
-                if mutating && !fired {
+                if name == "sync" && !fired {
                     inst.unresolved_mutation = false;
                 }
                 if fired {
@@ -441,11 +441,15 @@ impl Run<'_> {
                         .note(self.seed, format!("{key:?}: read panicked {what}"));
                 }
                 Ok(Err(e)) => {
-                    if synced_floor_requires_read(versions, synced) {
+                    if self.acknowledged.contains(&key)
+                        || synced_floor_requires_read(versions, synced)
+                    {
                         report.unreadable_durable += 1;
                         report.note(
                             self.seed,
-                            format!("{key:?}: synced version unreadable {what}: {e}"),
+                            format!(
+                                "{key:?}: acknowledged or synced version unreadable {what}: {e}"
+                            ),
                         );
                     } else {
                         report.unreadable_unsynced += 1;
@@ -574,15 +578,10 @@ impl Run<'_> {
             Outcome::Ok(store) => return Some(store),
             Outcome::Failed(_, true) => self.report.opens_failed_under_faults += 1,
             Outcome::Failed(e, false) => {
-                if inst.faulted {
-                    // Faults fired in earlier opens: try once more on a healthy disk.
-                    self.report.opens_failed_under_faults += 1;
-                } else {
-                    self.report
-                        .crash
-                        .note(self.seed, format!("open failed: {e}"));
-                    return None;
-                }
+                self.report
+                    .crash
+                    .note(self.seed, format!("open failed: {e}"));
+                return None;
             }
             Outcome::Panicked | Outcome::PowerLost => return None,
         }
@@ -646,10 +645,8 @@ impl Run<'_> {
         let outcome = self.op("sync", inst, || store.sync());
         match outcome {
             Outcome::Ok(()) => {
-                if inst.faulted {
-                    for &key in &self.acknowledged {
-                        history.synced.insert(key, history.versions[&key].len() - 1);
-                    }
+                for &key in &self.acknowledged {
+                    history.synced.insert(key, history.versions[&key].len() - 1);
                 }
                 let keys: Vec<_> = history.versions.keys().copied().collect();
                 self.observe_values(store, history, &keys, "at a sync", Some(allow_rollback));
@@ -734,6 +731,41 @@ fn fault_oracle_rejects_live_rollback_after_clean_sync() {
     );
     assert!(!inst.faulted);
     assert!(!report.safe(), "{report}");
+}
+
+#[test]
+fn fault_oracle_rejects_read_errors_for_acknowledged_values() {
+    use crate::tests::{Defect, reference_factory};
+
+    let mut report = FaultReport::default();
+    let mut run = Run {
+        seed: 0,
+        report: &mut report,
+        vfs: Arc::new(SimVfs::new()),
+        acknowledged: BTreeSet::new(),
+    };
+    let factory = reference_factory(Defect::UnreadableRecord);
+    let mut inst = Instance::default();
+    let store = run.open(&factory, Path::new("/world"), &mut inst).unwrap();
+    let key = Key::chunk(0, 0);
+    let mut history = History::default();
+    assert!(matches!(
+        run.write(
+            &*store,
+            &mut history,
+            &mut inst,
+            vec![(key, Some(b"new".to_vec()))]
+        ),
+        Outcome::Ok(())
+    ));
+    run.observe(&*store, &mut history, &[key], "after a healthy reopen");
+    assert_eq!(run.report.crash.unreadable_durable, 1);
+    assert!(matches!(
+        run.sync(&*store, &mut history, &mut inst),
+        Outcome::Ok(())
+    ));
+    assert_eq!(run.report.crash.unreadable_durable, 2);
+    assert_eq!(history.synced.get(&key), Some(&0));
 }
 
 #[test]
@@ -1408,7 +1440,10 @@ fn run_campaign(
                     }
                     _ => {
                         let faults_live = plan.is_some() && step >= arm_at && step < clear_at;
-                        if !campaign.reopen || (faults_live && !reopen_under_faults) {
+                        if !campaign.reopen
+                            || (!reopen_under_faults
+                                && (faults_live || run.vfs.has_unresolved_names(root)))
+                        {
                             continue;
                         }
                         // A close and reopen in the same boot. Nothing is synced by it.
@@ -1438,7 +1473,6 @@ fn run_campaign(
                             }
                         }
                         let mut fresh = Instance {
-                            faulted: inst.faulted,
                             cleared: inst.cleared,
                             ..Instance::default()
                         };
