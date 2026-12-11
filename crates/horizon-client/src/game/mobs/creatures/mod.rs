@@ -6588,6 +6588,7 @@ impl Game<'_> {
                     speed: [0.0; 3],
                     count: 2,
                     randomization: 0,
+                    force: false,
                 });
                 self.audio
                     .play("minecraft:entity.shulker_bullet.hit", Some(atp), 1.0, 1.0);
@@ -7561,6 +7562,7 @@ impl Game<'_> {
                 speed: [0.2; 3],
                 count: count as i32,
                 randomization: 0,
+                force: false,
             });
         }
         // PlayerInteractTrigger: the item used on the mob, once the interaction took.

@@ -89,6 +89,26 @@ impl Game<'_> {
         };
         serde_json::to_string(&json).ok()
     }
+    /// The most a stats file may be for `offline_player_statistics` to read it.
+    const OFFLINE_STATS_LIMIT: u64 = 4 << 20;
+
+    /// The statistics file of the player `uuid` (`players/stats/<uuid>.json`), read strictly as
+    /// `player_set_statistics` takes a snapshot and written out as `player_statistics` does.
+    pub(super) fn offline_player_statistics(&self, uuid: u128) -> Option<String> {
+        if self.remote.is_some() {
+            return None;
+        }
+        let path = super::stats::player_json(
+            &self.world_root,
+            "stats",
+            horizon_client::lan::playerdata::uuid_ints(uuid),
+        );
+        if std::fs::metadata(&path).ok()?.len() > Self::OFFLINE_STATS_LIMIT {
+            return None;
+        }
+        let json = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        serde_json::to_string(&Stats::from_snapshot(&json)?.to_json()).ok()
+    }
     /// `ServerStatsCounter.parseLocal`'s counters of `json` in place of the player's own,
     /// each set as `StatsCounter.setValue` sets it.
     pub(super) fn player_set_statistics(&mut self, player: PlayerRef, json: &str) -> bool {
