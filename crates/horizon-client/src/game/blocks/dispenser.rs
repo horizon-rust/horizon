@@ -2782,12 +2782,7 @@ mod tests {
                 let before = game.creatures.projectiles.iter().count();
                 game.dispense_item((5, 64, 5), Direction::East, stack_with(item))
                     .unwrap();
-                game.creatures
-                    .projectiles
-                    .iter()
-                    .nth(before)
-                    .unwrap()
-                    .clone()
+                game.creatures.projectiles[before].clone()
             };
             let snowball = dispensed(game, "minecraft:snowball");
             assert!(matches!(snowball.kind, ProjectileKind::Snowball));
