@@ -137,9 +137,9 @@ fn a_pack_disabled_in_level_dat_lists_as_off_and_forget_clears_it() {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(&bytes).unwrap();
     fs::write(world.join("level.dat"), gz.finish().unwrap()).unwrap();
-    assert_eq!(list(&world)[0].enabled, false);
+    assert!(!list(&world)[0].enabled);
     forget(&world, "folder pack").unwrap();
-    assert_eq!(list(&world)[0].enabled, true);
+    assert!(list(&world)[0].enabled);
     assert!(!world.join("datapacks.json").exists());
     fs::remove_dir_all(&root).unwrap();
 }

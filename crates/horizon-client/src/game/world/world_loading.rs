@@ -2189,9 +2189,11 @@ mod tests {
         }
         horizon_client::datapack::install(&pack_dir, &save_root).unwrap();
         std::fs::remove_dir_all(&pack_dir).unwrap();
-        let mut create = horizon_client::title::WorldOptions::default();
-        create.data_packs = vec!["vanilla".into(), "file/on".into()];
-        create.pack_dir = Some(pack_dir);
+        let create = horizon_client::title::WorldOptions {
+            data_packs: vec!["vanilla".into(), "file/on".into()],
+            pack_dir: Some(pack_dir),
+            ..Default::default()
+        };
         let request = WorldRequest {
             save_root: save_root.clone(),
             folder: "world".into(),
