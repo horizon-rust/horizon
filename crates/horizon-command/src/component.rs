@@ -446,6 +446,26 @@ mod tests {
             "Malformed escape pair at index 12: https://a.b/%zz"
         );
         assert_eq!(
+            reason(r#"{text:"x",click_event:{action:"open_url",url:"http://u[v]@[::1]/"}}"#),
+            "Illegal character in user info at index 8: http://u[v]@[::1]/"
+        );
+        assert_eq!(
+            reason(r#"{text:"x",click_event:{action:"open_url",url:"http://[::1]:9999999999/"}}"#),
+            "Malformed port number at index 13: http://[::1]:9999999999/"
+        );
+        assert_eq!(
+            reason(r#"{text:"x",click_event:{action:"open_url",url:"http://[::1]:12a3/"}}"#),
+            "Illegal character in port number at index 15: http://[::1]:12a3/"
+        );
+        assert_eq!(
+            reason(r#"{text:"x",click_event:{action:"open_url",url:"http://[::1%]/"}}"#),
+            "scope id expected: http://[::1%]/"
+        );
+        assert_eq!(
+            reason(r#"{text:"x",click_event:{action:"open_url",url:"http://[::1%a+b]/"}}"#),
+            "Illegal character in scope id at index 13: http://[::1%a+b]/"
+        );
+        assert_eq!(
             reason(r#"{text:"x",click_event:{action:"change_page",page:0}}"#),
             "Value must be positive: 0"
         );
@@ -460,5 +480,14 @@ mod tests {
             ),
             Ok(())
         );
+        // A scoped IPv6 literal, and a port at (not over) `i32::MAX`, decode.
+        for url in [
+            "http://[::1%eth0]/",
+            "http://[::1]:2147483647/",
+            "http://[::1]:/",
+        ] {
+            let snbt = format!(r#"{{text:"x",click_event:{{action:"open_url",url:"{url}"}}}}"#);
+            assert_eq!(decode(&parse_fully(&snbt).unwrap()), Ok(()), "{url}");
+        }
     }
 }

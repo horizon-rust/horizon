@@ -96,7 +96,11 @@ impl Game<'_> {
         if let Some(message) = invalid_selector(&value, &self.ui.registries) {
             return Err(err("argument.component.invalid", &[&message]));
         }
-        let mut resolved: Vec<(serde_json::Map<String, serde_json::Value>, Text)> = Vec::new();
+        // Keyed by component-object identity, so two equal objects at
+        // different places (each its own occurrence, as in vanilla) do not
+        // share the first one's resolution.
+        let mut resolved: Vec<(*const serde_json::Map<String, serde_json::Value>, Text)> =
+            Vec::new();
         self.resolve_component_contents(&value, target, &mut resolved)?;
         let mut resolve = |raw: &str| format_list(self.selector_names(raw), &default_separator());
         Ok(horizon_client::component::to_text_with(
@@ -105,7 +109,7 @@ impl Game<'_> {
             &mut |o| {
                 resolved
                     .iter()
-                    .find(|(k, _)| k == o)
+                    .find(|(k, _)| std::ptr::eq(*k, o))
                     .map(|(_, t)| t.clone())
             },
         ))
@@ -119,38 +123,47 @@ impl Game<'_> {
         &mut self,
         v: &serde_json::Value,
         target: Option<Target>,
-        out: &mut Vec<(serde_json::Map<String, serde_json::Value>, Text)>,
+        out: &mut Vec<(*const serde_json::Map<String, serde_json::Value>, Text)>,
     ) -> R<()> {
         match v {
             serde_json::Value::Object(o) => {
                 for (_, x) in o {
                     self.resolve_component_contents(x, target, out)?;
                 }
-                // ComponentSerialization's FuzzyCodec tries the contents codecs
-                // in order, so a `text`, `translate` or `keybind` beside a
-                // `score`, `selector` or `nbt` is the component's contents and
-                // the rest are ignored.
-                if ["text", "translate", "keybind"]
-                    .iter()
-                    .any(|k| o.get(*k).is_some_and(serde_json::Value::is_string))
+                // ComponentSerialization.StrictEither: with a `type` field
+                // only the typed codec decodes, so only that contents
+                // resolves. Without one, the FuzzyCodec tries the contents
+                // codecs in bootstrap order (text, translatable, keybind,
+                // score, selector, nbt, object), so a `text`, `translate` or
+                // `keybind` beside a `score`, `selector` or `nbt` is the
+                // component's contents and the rest are ignored.
+                let typed = o.get("type").and_then(serde_json::Value::as_str);
+                if typed.is_none()
+                    && ["text", "translate", "keybind"]
+                        .iter()
+                        .any(|k| o.get(*k).is_some_and(serde_json::Value::is_string))
                 {
                     return Ok(());
                 }
-                // ComponentSerialization.bootstrap: `score`, then `selector`,
-                // then `nbt`.
-                let text = if o.contains_key("score") {
+                let text = if (typed == Some("score") || typed.is_none())
+                    && o.contains_key("score")
+                {
                     self.resolve_score_component(o, target)?
-                } else if o.contains_key("selector") {
+                } else if (typed == Some("selector") || typed.is_none())
+                    && o.contains_key("selector")
+                {
                     let mut lookup = |m: &serde_json::Map<String, serde_json::Value>| {
-                        out.iter().find(|(k, _)| k == m).map(|(_, t)| t.clone())
+                        out.iter()
+                            .find(|(k, _)| std::ptr::eq(*k, m))
+                            .map(|(_, t)| t.clone())
                     };
                     self.resolve_selector_component(o, &mut lookup)
-                } else if o.contains_key("nbt") {
+                } else if (typed == Some("nbt") || typed.is_none()) && o.contains_key("nbt") {
                     self.resolve_nbt_component(o)
                 } else {
                     return Ok(());
                 };
-                out.push((o.clone(), text));
+                out.push((o as *const _, text));
             }
             serde_json::Value::Array(a) => {
                 for x in a {

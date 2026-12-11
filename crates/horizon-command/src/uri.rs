@@ -43,6 +43,11 @@ const SERVER_PERCENT: Class = Class {
     chars: ";:&=+$,.@[]%",
     ..URIC
 };
+/// `parseUserInfo`'s class: like `SERVER`, but no brackets (or `@`).
+const USER_INFO: Class = Class {
+    chars: ";:&=+$,",
+    ..URIC
+};
 
 struct Parser<'a> {
     input: &'a str,
@@ -188,7 +193,7 @@ impl Parser<'_> {
         let mut p = start;
         let at = (p..n).find(|&q| self.chars[q] == '@');
         if let Some(at) = at {
-            self.check(p, at, SERVER, "user info")?;
+            self.check(p, at, USER_INFO, "user info")?;
             p = at + 1;
         }
         if !self.at(p, '[') {
@@ -199,20 +204,52 @@ impl Parser<'_> {
             return Err(self.fail("Expected closing bracket for IPv6 address", n));
         };
         let address: String = self.chars[p..close].iter().collect();
-        // An IPv6 literal may carry a `%scope` after the address.
-        let address = address.split_once('%').map_or(&*address, |(a, _)| a);
+        // An IPv6 literal may carry a `%scope` after the address; the address
+        // is parsed (and refused) before the scope is looked at.
+        let (address, scope) = match address.split_once('%') {
+            Some((a, s)) => (a, Some(s)),
+            None => (&*address, None),
+        };
         if address.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(self.fail("Malformed IPv6 address", p));
         }
-        p = close + 1;
-        if self.at(p, ':') {
-            p += 1;
-            while p < n && self.chars[p].is_ascii_digit() {
-                p += 1;
+        if let Some(scope) = scope {
+            // `scope id expected` carries no index in java.net.URI.
+            if scope.is_empty() {
+                return Err(format!("scope id expected: {}", self.input));
+            }
+            let pct = p + address.chars().count();
+            for (i, c) in scope.chars().enumerate() {
+                if !(c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+                    return Err(self.fail("Illegal character in scope id", pct + 1 + i));
+                }
             }
         }
+        p = close + 1;
         if p < n {
-            return Err(self.fail("Expected end of authority", p));
+            // `parseServer`'s port: `:` then digits fitting an `int` (an
+            // empty port is allowed); `Integer.parseInt` overflow is a
+            // malformed port, not a range check.
+            if !self.at(p, ':') {
+                return Err(self.fail("Expected port number", p));
+            }
+            p += 1;
+            let start = p;
+            let mut port: i64 = 0;
+            let mut overflow = false;
+            while p < n && self.chars[p].is_ascii_digit() {
+                if !overflow {
+                    port = port * 10 + i64::from(self.chars[p] as u32 - '0' as u32);
+                    overflow = port > i64::from(i32::MAX);
+                }
+                p += 1;
+            }
+            if p < n {
+                return Err(self.fail("Illegal character in port number", p));
+            }
+            if overflow {
+                return Err(self.fail("Malformed port number", start));
+            }
         }
         Ok(())
     }

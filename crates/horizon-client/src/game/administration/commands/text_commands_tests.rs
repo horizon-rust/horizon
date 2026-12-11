@@ -101,6 +101,23 @@ fn a_selector_joins_with_its_own_separator_and_a_gray_comma_space_by_default() {
         game.titles.overlay.as_ref().map(Text::plain).as_deref(),
         Some("5")
     );
+    // ComponentSerialization.StrictEither: with a `type`, only the typed
+    // codec decodes, so a typed `score` beside a `text` is the score, and a
+    // typed `text` beside a `score` is the text.
+    assert!(game.run_command(
+        r#"title @s actionbar {"type":"score","text":"x","score":{"name":"Holder","objective":"pts"}}"#
+    ));
+    assert_eq!(
+        game.titles.overlay.as_ref().map(Text::plain).as_deref(),
+        Some("5")
+    );
+    assert!(game.run_command(
+        r#"title @s actionbar {"type":"text","text":"x","score":{"name":"Holder","objective":"pts"}}"#
+    ));
+    assert_eq!(
+        game.titles.overlay.as_ref().map(Text::plain).as_deref(),
+        Some("x")
+    );
 }
 
 #[test]
