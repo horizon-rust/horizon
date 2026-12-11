@@ -271,15 +271,19 @@ impl VariantLook {
     }
 }
 
-/// How many texture and model names one session's looks may intern between
-/// them. A server names them, so the pool is bounded: past it an entry has no
-/// look. Installing a session's looks clears the pool (see
-/// [`install_synced_looks`]), so one server filling it cannot starve the next.
+/// How many texture and model names the intern pool tracks at once. A server
+/// names them, so the pool is bounded: past it an entry has no look. The pool
+/// is process-wide and a name already in it is reused as the very same copy
+/// by the next session (see [`intern`]), so repeated configurations of the
+/// same names allocate nothing; it is reset only at a session boundary once
+/// full (see [`install_synced_looks`]), so one server filling it cannot
+/// starve the next.
 const MAX_INTERNED: usize = 8192;
 
-/// One copy of each name the current session's looks name; None when the pool
-/// is full. The copies are leaked, so a reference a look handed out stays
-/// valid after the pool is cleared for the next session.
+/// One copy of each tracked name; None when the pool is full. The copies are
+/// leaked, so a reference a look handed out stays valid after the pool is
+/// reset for a later session. Reuse is what bounds the leaking: a name is
+/// copied only when it is not already interned.
 static INTERNED: RwLock<std::collections::BTreeSet<&'static str>> =
     RwLock::new(std::collections::BTreeSet::new());
 
@@ -303,8 +307,9 @@ fn intern(name: &str) -> Option<&'static str> {
     Some(n)
 }
 
-/// Drops every interned name, so the next session starts with a full pool.
-/// References already handed out still point at their (leaked) copies.
+/// Drops every tracked name, so the next session starts with a full pool.
+/// References already handed out still point at their (leaked) copies; this
+/// frees pool slots, not those copies.
 fn clear_interned() {
     INTERNED
         .write()
@@ -367,9 +372,18 @@ pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    // The pool goes with the session that filled it: a server that exhausted
-    // it must not leave the next server's entries without looks.
-    clear_interned();
+    // The pool survives the session (the copies are leaked either way, so
+    // clearing it would only re-copy the same names next time), except when
+    // it is full: a server that exhausted it must not leave the next
+    // server's entries without looks, so a full pool resets here.
+    if INTERNED
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len()
+        >= MAX_INTERNED
+    {
+        clear_interned();
+    }
     for dir in LOOK_REGISTRIES {
         let registry = format!("minecraft:{dir}");
         if !registries.registries.contains_key(&registry) {
@@ -546,6 +560,49 @@ mod tests {
         let got =
             look("frog_variant", "looks:replacement").expect("the next session keeps its look");
         assert_eq!(got.texture(false, 0), "looks:entity/frog/replacement");
+        install_synced_looks(&horizon_protocol::registry::Dynamic::default());
+    }
+
+    /// Repeated configurations of the same names reuse the copies already
+    /// interned instead of leaking a fresh one per session.
+    #[test]
+    fn repeated_configurations_reuse_interned_names() {
+        let _guard = looks_test_guard();
+        clear_interned();
+        let mut registries = horizon_protocol::registry::Dynamic::default();
+        registries.registries.insert(
+            "minecraft:frog_variant".to_owned(),
+            vec![(
+                "looks:pond".to_owned(),
+                Some(
+                    horizon_core::json_nbt::json_to_tag(
+                        &json!({"asset_id": "looks:entity/frog/pond"}),
+                    )
+                    .unwrap(),
+                ),
+            )],
+        );
+        install_synced_looks(&registries);
+        let first = look("frog_variant", "looks:pond").expect("the frog keeps its look");
+        let pooled = INTERNED
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        install_synced_looks(&registries);
+        let second = look("frog_variant", "looks:pond").expect("the frog keeps its look");
+        assert_eq!(
+            first.texture(false, 0).as_ptr(),
+            second.texture(false, 0).as_ptr(),
+            "the second configuration reuses the first's copy"
+        );
+        assert_eq!(
+            INTERNED
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+            pooled,
+            "no name was copied again"
+        );
         install_synced_looks(&horizon_protocol::registry::Dynamic::default());
     }
 }
