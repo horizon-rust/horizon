@@ -375,6 +375,25 @@ fn specialize_continues_past_unfollowable_function() {
 }
 
 #[test]
+fn skipped_outer_sampler_fn_does_not_specialize_inner_helper_with_local_param() {
+    let text = "uniform sampler2D Sampler0;\n\
+        vec4 inner(sampler2D t, vec2 uv) { return texture(t, uv); }\n\
+        vec4 outer(sampler2D s, vec2 uv) { return inner(s, uv); }\n\
+        void main() {\n\
+            vec4 a = outer(get_sampler(), vec2(0.0));\n\
+        }\n";
+    let out = specialize_sampler_params(text);
+    assert!(
+        out.contains("vec4 inner(sampler2D t, vec2 uv)"),
+        "inner must not be specialized with outer's local parameter `s`: {out}"
+    );
+    assert!(
+        !out.contains("inner_hz_s"),
+        "must not emit invalid top-level reference to local param `s`: {out}"
+    );
+}
+
+#[test]
 fn fixups_handles_shaders_larger_than_64_kib() {
     let padding = "// pad\n".repeat(12_000); // > 64 KiB
     let text = format!(

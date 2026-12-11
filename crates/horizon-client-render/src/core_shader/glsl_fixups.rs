@@ -403,12 +403,9 @@ fn specialize_sampler_params(original: &str) -> String {
         let functions = sampler_functions(&text);
         // From the outside in: no call inside another function still to be copied.
         let inside_another = |f: &SamplerFn, at: usize| {
-            functions.iter().any(|g| {
-                g.name != f.name
-                    && g.body.is_some()
-                    && !skipped.contains(&g.name)
-                    && (g.start..g.end).contains(&at)
-            })
+            functions
+                .iter()
+                .any(|g| g.name != f.name && g.body.is_some() && (g.start..g.end).contains(&at))
         };
         let spans_of = |f: &SamplerFn| -> Vec<(usize, usize)> {
             functions
