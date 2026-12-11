@@ -3,8 +3,8 @@ use horizon_chunk_store::vfs::{RealVfs, SyncMode};
 use horizon_client_lib::{
     Result,
     save::{
-        Backend, BackendChunk, BackendContext, BackendFactory, LevelShape, is_native_world,
-        set_backend_factory, validate_native_guard,
+        Backend, BackendChunk, BackendContext, BackendFactory, LevelShape, is_native_store_dir,
+        is_native_world, set_backend_factory, validate_native_guard,
     },
 };
 use horizon_core::nbt::NamedTag;
@@ -240,9 +240,16 @@ impl Dimensions {
             }
             let validated_root = recoverable_root.expect("real dimension path");
             convert::recover_switch(validated_root)?;
-            return match fs::symlink_metadata(validated_root.join(STORE_DIR)) {
+            let store = validated_root.join(STORE_DIR);
+            return match fs::symlink_metadata(&store) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
+                Ok(metadata)
+                    if metadata.is_dir()
+                        && !is_native_store_dir(&store)? =>
+                {
+                    Ok(None)
+                }
                 Ok(_) => Err(format!(
                     "{} has a native store but no native world metadata",
                     root.display()

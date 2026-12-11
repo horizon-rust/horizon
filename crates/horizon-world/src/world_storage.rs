@@ -46,6 +46,27 @@ pub fn is_native(world: &Path) -> bool {
     !matches!(fs::symlink_metadata(world.join(NATIVE_LEVEL)), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
+/// Whether `path` (an existing directory named `chunks.horizon`) looks like a native
+/// chunk store rather than an Anvil dimension folder or intermediate dimension path.
+pub fn is_native_store_dir(path: &Path) -> io::Result<bool> {
+    let mut has_subdir = false;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "commit.sec"
+            || Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sr"))
+        {
+            return Ok(true);
+        }
+        if entry.file_type()?.is_dir() {
+            has_subdir = true;
+        }
+    }
+    Ok(!has_subdir)
+}
+
 pub fn require_anvil(world: &Path, operation: &str) -> io::Result<()> {
     if is_native(world) {
         return Err(io::Error::other(format!(

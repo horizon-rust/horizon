@@ -3191,3 +3191,20 @@ fn native_world_list_and_rename_use_real_metadata() {
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), guard);
     assert!(!world.join("level.dat_old").exists());
 }
+
+#[test]
+fn corrupted_native_world_shows_whole_world_backup_guidance() {
+    let saves = tempfile::tempdir().unwrap();
+    let world = saves.path().join("native");
+    crate::save::Level::default()
+        .write_new_native(&world)
+        .unwrap();
+    std::fs::write(world.join(crate::save::NATIVE_LEVEL), b"not gzip").unwrap();
+    let worlds = super::list_worlds(saves.path());
+    assert_eq!(worlds.len(), 1);
+    assert!(worlds[0].corrupted);
+    let mut title = Title::new(saves.path().to_path_buf(), saves.path(), "");
+    let _ = title.play_from(worlds[0].clone(), Mode::Main);
+    assert!(matches!(title.mode, Mode::Error { message, .. }
+        if message.contains("Restore a whole-world backup")));
+}

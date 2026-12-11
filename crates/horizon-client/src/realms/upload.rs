@@ -236,7 +236,14 @@ fn add_tree(
     if progress.is_cancelled() {
         return Err(UploadError::Cancelled);
     }
-    let metadata = std::fs::metadata(path).map_err(|e| UploadError::Failed(e.to_string()))?;
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|e| UploadError::Failed(e.to_string()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(UploadError::Failed(format!(
+            "Cannot upload to Realms: {} contains a symbolic link",
+            path.display()
+        )));
+    }
     let modified = metadata
         .modified()
         .ok()
@@ -566,4 +573,21 @@ fn realms_packing_refuses_active_stores_journals_and_open_worlds() {
     );
     drop(session);
     assert!(pack_world(world.path(), &progress).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn realms_packing_refuses_symlinked_dimension() {
+    let outer = tempfile::tempdir().unwrap();
+    let linked = outer.path().join("linked-native");
+    std::fs::create_dir_all(linked.join("chunks.horizon")).unwrap();
+    let world = outer.path().join("world");
+    let dimensions = world.join("dimensions/pack");
+    std::fs::create_dir_all(&dimensions).unwrap();
+    std::os::unix::fs::symlink(&linked, dimensions.join("realm")).unwrap();
+    let progress = UploadProgress::default();
+    assert!(
+        matches!(pack_world(&world, &progress), Err(UploadError::Failed(message))
+        if message.contains("symbolic link"))
+    );
 }

@@ -23,6 +23,18 @@ ROOT = Path(__file__).resolve().parent.parent
 SERVER = lab.GAME / 'jars' / 'server.jar'
 
 
+def is_native_store_dir(store):
+    if not store.is_dir():
+        return True
+    has_subdir = False
+    for entry in store.iterdir():
+        if entry.name == 'commit.sec' or entry.suffix.lower() == '.sr':
+            return True
+        if entry.is_dir():
+            has_subdir = True
+    return not has_subdir
+
+
 def uses_native_storage(source):
     if (source / 'level.horizon.dat').exists() or any(
         (root / 'chunks.horizon').exists()
@@ -32,13 +44,11 @@ def uses_native_storage(source):
     for store in (source / 'dimensions').rglob('chunks.horizon'):
         parents = store.relative_to(source).parts[:-1]
         if len(parents) < 3 or any(
-            name in ('chunks.anvil.backup', 'chunks.horizon.backup')
-            or name.startswith('.chunk-convert-staging-') for name in parents
+            name == 'chunks.horizon.backup'
+            or name.startswith('.chunk-convert-staging-') for name in parents[3:]
         ):
             continue
-        if (store / 'commit.sec').exists() or not any(
-            (store / folder).is_dir() for folder in ('region', 'entities', 'poi')
-        ):
+        if is_native_store_dir(store):
             return True
     return False
 

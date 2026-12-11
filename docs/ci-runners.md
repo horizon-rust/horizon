@@ -70,7 +70,7 @@ per part, side by side, each on a size that fits it:
 
 Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
-fresh GitHub runner without a build cache. The chunk-store step runs all its tests, the `power_cut_windows` checker
+fresh GitHub runner without a build cache. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
 tests included, with `CARGO_PROFILE_TEST_OPT_LEVEL=2` so the crash and fault campaigns fit the job's budget. `verify`
 accepts a skipped part when `verify-scope` answers exactly `false`
 or the event excludes that part. A failed or cancelled `verify-scope` fails `verify`. The Linux build parts end with a
