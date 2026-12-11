@@ -15,6 +15,7 @@ pub(crate) mod download_retry;
 pub mod downloads;
 pub mod effects;
 pub mod export;
+pub(crate) mod file_safety;
 #[cfg(unix)]
 pub mod game_app;
 pub mod game_log;
