@@ -470,8 +470,8 @@ none of this stage's names; the rule for new names holds for the stage as for th
 (`kind` 3), particles, glows added onto the picture (`kind` 5: a resource pack's glowing particles, no depth writes,
 and the ender dragon's death rays, which write depth; fog fades them out, or gives a glowing particle its colour as
 it gives particles theirs), and translucent ones (stained glass, ice, a slime block; spell and cloud particles)
-blended as Horizon blends them, through improved transparency where it runs (only for a pack without `[[post]]`
-passes). The dragon's eyes, unlit as vanilla draws them, stay Horizon's, like the sun and moon. Under `[entity]
+blended as Horizon blends them (Improved Transparency doesn't run under a Horizon
+pack). The dragon's eyes, unlit as vanilla draws them, stay Horizon's, like the sun and moon. Under `[entity]
 surface = true` the translucent ones, the glows and the hand write the colour alone, not the surface. Until a later
 release brings them in, Horizon lights the rest itself, exactly as without the stage: what a block shows of an item
 (a campfire's food, a shelf's items), what flies as its item (a snowball, a potion, a fireball, an eye of ender),
