@@ -64,6 +64,9 @@ pub struct Rocket {
     pub was_touching_water: bool,
     /// `Entity.firstTick`: no splash on the tick it appears in water.
     pub first_tick: bool,
+    /// `Projectile.canBreak`: from its save's `can_break` (a rocket's
+    /// constructor applies no components from its item stack).
+    pub can_break: Option<horizon_core::nbt::Tag>,
 }
 impl Rocket {
     /// A rocket a server sent (`handleAddEntity`): placed and moved by it.
@@ -99,6 +102,7 @@ impl Rocket {
             stuck: Vec3::ZERO,
             was_touching_water: false,
             first_tick: true,
+            can_break: None,
         }
     }
     /// `Projectile.setOwner`; the UUID is kept only for an owner `who` can't name.
@@ -132,6 +136,7 @@ impl Rocket {
                 on_ground: self.on_ground,
                 has_been_shot: self.has_been_shot,
                 fall_distance: self.fall_distance,
+                can_break: self.can_break.as_ref(),
             },
             uuid,
             raw,
@@ -171,6 +176,7 @@ impl Rocket {
             stuck: Vec3::ZERO,
             was_touching_water: false,
             first_tick: true,
+            can_break: r.can_break,
         }
     }
     /// `Entity.load` over a live rocket (`/data merge`, `/data modify`): what
@@ -192,6 +198,7 @@ impl Rocket {
         self.left_owner = loaded.left_owner;
         self.on_ground = loaded.on_ground;
         self.fall_distance = loaded.fall_distance;
+        self.can_break = loaded.can_break;
     }
     /// One tick of a server's client: the rocket flies on by itself between
     /// the server's updates (a rocket that follows an entity is placed by the

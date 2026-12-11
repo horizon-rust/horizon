@@ -298,6 +298,8 @@ impl Game<'_> {
             &thrown,
             &mut self.world.random,
         );
+        // `AbstractArrow`'s constructor applies the stack's implicit components.
+        let can_break = horizon_client::projectiles::can_break_from_stack(&thrown);
         self.tridents.push(ThrownTrident {
             attachment_lifetime: Default::default(),
             join: Default::default(),
@@ -339,6 +341,7 @@ impl Game<'_> {
             first_tick: true,
             canceled_impact_inside: false,
             last_state: None,
+            can_break,
         });
         self.player_projectile_shot();
         // level.playSound(null, trident, sound, PLAYERS, 1, 1).
@@ -376,6 +379,8 @@ impl Game<'_> {
             &one,
             &mut self.world.random,
         );
+        // `AbstractArrow`'s constructor applies the stack's implicit components.
+        t.can_break = horizon_client::projectiles::can_break_from_stack(&one);
         t.stack = one;
         t.pickup = Pickup::Allowed;
         let mut shot = horizon_client::projectiles::Projectile::new(

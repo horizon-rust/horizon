@@ -1,0 +1,1 @@
+horizon-client game::creatures::projectile_can_break_tests::stored_can_break_gates_mob_and_adventure_projectiles lib daily resources
