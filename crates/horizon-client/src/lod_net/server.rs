@@ -1235,7 +1235,8 @@ mod tests {
     }
 
     #[test]
-    fn a_request_that_waited_for_the_tick_is_refused_when_the_player_settles_on_protected_terrain() {
+    fn a_request_that_waited_for_the_tick_is_refused_when_the_player_settles_on_protected_terrain()
+    {
         let service = Service::with_workers(64, Vec::new(), 1);
         let tap = Arc::new(Tap::default());
         let seat = service.front().seat(1, tap.clone());

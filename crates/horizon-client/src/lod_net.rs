@@ -641,7 +641,10 @@ mod tests {
         // 0 on disk keeps nothing there; memory keeps room for the biggest reply it may hold.
         let none = Caches::from_properties(Some("0"), Some("0"));
         assert_eq!((none.memory, none.disk), (4 * MAX_REPLY, 0));
-        assert_eq!(Caches::from_properties(None, Some("999999999")).disk, MAX_CACHE_MIB << 20);
+        assert_eq!(
+            Caches::from_properties(None, Some("999999999")).disk,
+            MAX_CACHE_MIB << 20
+        );
     }
 
     #[test]
