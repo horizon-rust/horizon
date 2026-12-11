@@ -251,25 +251,28 @@ impl Socket {
     /// the client has now been silent for the whole idle timeout, which is a
     /// [`io::ErrorKind::TimedOut`] error for the caller to close on. Any
     /// bytes restart both clocks. 0 once the client closed the connection.
+    /// Bytes the client sent while the caller was processing the previous
+    /// message are queued on the link, not yet read, so an overdue deadline
+    /// still gets one bounded read before it is declared: only a read that
+    /// finds nothing times out.
     fn fill(&self, pending: &mut VecDeque<u8>, next_ping: &mut Instant) -> io::Result<usize> {
         loop {
             let now = Instant::now();
             let last_seen = *self.last_seen.lock().unwrap();
             let idle_deadline = last_seen + self.idle_timeout;
-            if now >= idle_deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the client has been idle too long",
-                ));
-            }
-            if now >= *next_ping {
+            let overdue = now >= idle_deadline;
+            if !overdue && now >= *next_ping {
                 self.send(PING, &[])?;
                 *next_ping = now + self.ping_every;
                 continue;
             }
-            let wait = (*next_ping)
-                .min(idle_deadline)
-                .saturating_duration_since(now);
+            let wait = if overdue {
+                Duration::from_millis(1)
+            } else {
+                (*next_ping)
+                    .min(idle_deadline)
+                    .saturating_duration_since(now)
+            };
             if wait.is_zero() {
                 continue;
             }
@@ -288,6 +291,12 @@ impl Socket {
                     if e.kind() == io::ErrorKind::WouldBlock
                         || e.kind() == io::ErrorKind::TimedOut =>
                 {
+                    if Instant::now() >= *self.last_seen.lock().unwrap() + self.idle_timeout {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "the client has been idle too long",
+                        ));
+                    }
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -522,6 +531,25 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_frame_queued_while_processing_is_not_idle() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let socket = Socket::with_timeouts(
+            Link::plain(&listener.accept().unwrap().0).unwrap(),
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        client.write_all(&frame(true, TEXT, b"queued")).unwrap();
+        // The caller comes back for the next message only after the idle
+        // timeout: the frame was queued on the link meanwhile, so it counts
+        // as activity instead of a timeout.
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(socket.read_text().unwrap().as_deref(), Some("queued"));
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn pongs_keep_an_idle_client_alive_past_the_timeout() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -532,7 +560,7 @@ mod tests {
             Socket::with_timeouts(
                 Link::plain(&listener.accept().unwrap().0).unwrap(),
                 Duration::from_millis(50),
-                Duration::from_millis(250),
+                Duration::from_millis(400),
             )
             .unwrap(),
         );
@@ -540,9 +568,9 @@ mod tests {
             let socket = socket.clone();
             std::thread::spawn(move || socket.read_text())
         };
-        // Eight ping/pong rounds take at least 8 * 50 ms of silence each
-        // restarted: longer than the 250 ms timeout a silent client gets.
-        for _ in 0..8 {
+        // Twelve ping/pong rounds take at least 12 * 50 ms of silence each
+        // restarted: longer than the 400 ms timeout a silent client gets.
+        for _ in 0..12 {
             assert_eq!(server_frame(&mut client), (PING, Vec::new()));
             client.write_all(&frame(true, 0x0a, b"")).unwrap();
         }
