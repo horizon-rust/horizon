@@ -282,7 +282,9 @@ mod tests {
             fs::create_dir_all(dir).unwrap();
             fs::write(
                 dir.join(crate::manifest::MANIFEST),
-                format!("id='{id}'\nname='{id}'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n"),
+                format!(
+                    "id='{id}'\nname='{id}'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n"
+                ),
             )
             .unwrap();
         };
@@ -294,14 +296,10 @@ mod tests {
         let late = home.0.join("late");
         write(&late, "late");
         let dev = [scanned, late.clone()];
-        let selected: Vec<_> = content_packages_with_snapshot(
-            &home.0,
-            &BTreeSet::new(),
-            &dev,
-            Some(&startup),
-        )
-        .map(|p| p.path)
-        .collect();
+        let selected: Vec<_> =
+            content_packages_with_snapshot(&home.0, &BTreeSet::new(), &dev, Some(&startup))
+                .map(|p| p.path)
+                .collect();
         assert_eq!(selected.len(), 2);
         assert!(selected.contains(&late));
     }
