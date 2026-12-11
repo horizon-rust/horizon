@@ -294,11 +294,13 @@ impl OptionsUi {
                                     ..Style::default()
                                 });
                         // `KeyBindsList.CategoryEntry`: a FocusableTextWidget
-                        // bottom-aligned in its 20-tall entry, so the widget
-                        // sits at y+3 (17 tall, text 4 down at y+7).
+                        // bottom-aligned in its entry's content box
+                        // (`getContentBottom()` is entryY+18 for the 20-tall
+                        // entry), so the 17-tall widget sits at y+1 (text 4
+                        // down, at y+5).
                         out.push(Widget {
                             x: 0.0,
-                            y: y + 3.0,
+                            y: y + 1.0,
                             w,
                             h: 17.0,
                             kind: WKind::Header { text: label },

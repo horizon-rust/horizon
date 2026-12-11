@@ -7719,8 +7719,9 @@ mod tests {
     fn tab_reaches_a_keybinds_category_header() {
         // `KeyBindsList.CategoryEntry` is the same `FocusableTextWidget` as
         // `OptionsList.HeaderEntry`: in its 20-tall entry it is
-        // bottom-aligned, so the 17-tall widget sits at entry y+3 (its text,
-        // 4 down, keeps the y+7 the plain text had).
+        // bottom-aligned in the content box (`getContentBottom()` is
+        // entryY+18), so the 17-tall widget sits at entry y+1 (its text,
+        // 4 down, at y+5).
         use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
@@ -7731,7 +7732,7 @@ mod tests {
             .iter()
             .find(|w| matches!(w.kind, WKind::Header { .. }))
             .expect("the vanilla categories are header widgets");
-        assert_eq!(header.y, top + 2.0 + 3.0);
+        assert_eq!(header.y, top + 2.0 + 1.0);
         assert_eq!(header.h, 17.0);
         let mut saw_header = false;
         for _ in 0..60 {
