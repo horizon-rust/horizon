@@ -542,9 +542,11 @@ only. To reach it from your other devices:
 Any other address, such as `0.0.0.0`, a LAN address or a public IP, is refused, and no setting opens it:
 `allow_public` is kept only so older files still parse. The panel is plain HTTP, so a public bind would
 carry sign-in over a public interface in cleartext. To reach it from elsewhere, use your tailnet or SSH
-forwarding (above), or put a TLS reverse proxy in front of a loopback or tailnet bind. It has no
-passwords to leak: whoever can read the server folder can make a login link, and no one else can. Never
-put it on the open internet.
+forwarding (above), or put a TLS reverse proxy in front of a loopback or tailnet bind. Such a proxy must
+send the backend its `Host` as the listener's address and port (`127.0.0.1:8130` here): the panel refuses
+any other `Host` (`403 wrong Host`), so keep hostname validation at the proxy and rewrite the forwarded
+`Host` to the upstream's. It has no passwords to leak: whoever can read the server folder can make a
+login link, and no one else can. Never put it on the open internet.
 
 ### A bot or a tool of your own
 
@@ -561,8 +563,10 @@ token = "b0t-0nly-2f9c41a7d8e35b60"   # 16 characters or more, no spaces
 
 The same rules as the panel's hold: only a tailnet or loopback address — the token travels over plain
 HTTP, so no setting (`allow_public` is legacy and ignored) opens the API to a LAN or the internet; use
-Tailscale, SSH forwarding, or a TLS reverse proxy in front of a loopback/tailnet bind. The API can't
-change `[engine]`, `[panel]`, `[api]` or
+Tailscale, SSH forwarding, or a TLS reverse proxy in front of a loopback/tailnet bind. A proxy there
+must likewise forward the backend `Host` as the listener's address and port (`127.0.0.1:8131` here), or
+the API answers `403 wrong Host` even with a valid token; validate the public hostname at the proxy
+and rewrite `Host` to the upstream's. The API can't change `[engine]`, `[panel]`, `[api]` or
 `[discord]`, nor turn on RCON or another remote console.
 
 ### Chat in a Discord channel
