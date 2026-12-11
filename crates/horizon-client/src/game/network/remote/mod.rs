@@ -1084,7 +1084,7 @@ impl Game<'_> {
     }
 
     // level_state.rs
-    fn set_registries(&mut self, registries: Arc<Dynamic>) {
+    pub(super) fn set_registries(&mut self, registries: Arc<Dynamic>) {
         self.set_registries_body(registries)
     }
     pub(in crate::game) fn enter_remote_dimension(
@@ -2173,6 +2173,9 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
     }
     fn use_delay(&self) -> u32 {
         self.0.use_delay
+    }
+    fn held_repeat_input(&mut self, attack_down: bool, use_down: bool) -> (bool, bool) {
+        self.0.remote_held_repeat_click_input(attack_down, use_down)
     }
     fn continue_attack(&mut self, down: bool) {
         self.0.remote_continue_attack(down);
