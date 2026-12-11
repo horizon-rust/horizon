@@ -1340,6 +1340,58 @@ fn features_enabled(pack: &DataPack, enabled_features: &[String]) -> bool {
         .all(|f| enabled_features.iter().any(|e| e == f))
 }
 
+/// A new world's first selection, from server.properties' `initial-enabled-packs` and
+/// `initial-disabled-packs` (`MinecraftServer.configurePackRepository` in init mode, which
+/// `Main.loadOrCreateConfig` asks for when the world has no level.dat): every flag is allowed,
+/// the listed packs come first in their order (a name no pack has is warned about and left
+/// out), then every other world pack (`file/`) the disabled list doesn't name, by name; the
+/// built-in feature packs come on only when listed. With nothing selected, `vanilla` is.
+///
+/// `packs` are the world's and the feature packs (`discover_with_features`), without the
+/// built-in `vanilla`, which is always available. Returns the selection, lowest priority
+/// first; every available pack left out; the world's flags (`minecraft:vanilla` and the
+/// selected packs' `features.enabled`, sorted); and the warnings to log.
+pub fn initial_selection(
+    packs: &[DataPack],
+    enabled: &[String],
+    disabled: &[String],
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let available = |id: &str| id == "vanilla" || packs.iter().any(|p| p.id == id);
+    let mut selected: Vec<String> = Vec::new();
+    let mut warnings = Vec::new();
+    for id in enabled.iter().filter(|id| !id.is_empty()) {
+        if !available(id) {
+            warnings.push(format!("Missing data pack {id}"));
+        } else if !selected.contains(id) {
+            selected.push(id.clone());
+        }
+    }
+    for p in packs {
+        // PackSource.shouldAddAutomatically: world packs only, never the feature packs.
+        if p.id.starts_with("file/") && !selected.contains(&p.id) && !disabled.contains(&p.id) {
+            selected.push(p.id.clone());
+        }
+    }
+    if selected.is_empty() {
+        selected.push("vanilla".to_owned());
+    }
+    let left_out: Vec<String> = std::iter::once("vanilla")
+        .chain(packs.iter().map(|p| p.id.as_str()))
+        .filter(|id| !selected.iter().any(|s| s == id))
+        .map(str::to_owned)
+        .collect();
+    let mut features = vec!["minecraft:vanilla".to_owned()];
+    features.extend(
+        packs
+            .iter()
+            .filter(|p| selected.contains(&p.id))
+            .flat_map(DataPack::features),
+    );
+    features.sort();
+    features.dedup();
+    (selected, left_out, features, warnings)
+}
+
 /// The ids of `packs` (a world's, from `discover`) that are enabled, lowest
 /// priority first: those `<world>/datapacks.json` lists as enabled, in its
 /// order, then every pack it lists neither way, in name order.
@@ -2165,6 +2217,59 @@ mod tests {
             o.level_height("minecraft:overworld").map(|h| h.height),
             Some(2096)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// server.properties' initial packs, for a world with no level.dat
+    /// (`configurePackRepository` in init mode): the listed packs in their order, then the world
+    /// packs the disabled list doesn't name; a feature pack only when listed, and its flags.
+    #[test]
+    fn a_new_worlds_initial_packs_follow_server_properties() {
+        let dir = std::env::temp_dir().join(format!("hz-datapack-initial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |path: &Path, mcmeta: &str| {
+            std::fs::create_dir_all(path).unwrap();
+            std::fs::write(path.join("pack.mcmeta"), mcmeta).unwrap();
+        };
+        for pack in ["a", "b", "mine"] {
+            write(
+                &dir.join("datapacks").join(pack),
+                r#"{"pack":{"description":"fixture"}}"#,
+            );
+        }
+        write(
+            &dir.join("feature"),
+            r#"{"pack":{"description":"f"},"features":{"enabled":["minecraft:trade_rebalance"]}}"#,
+        );
+        let mut packs = discover(&dir);
+        packs.push(DataPack::from_source(
+            "trade_rebalance".into(),
+            ResourceSource::directory(dir.join("feature")),
+        ));
+        let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        // server.properties' defaults: vanilla, then every world pack; no experiment.
+        let (enabled, disabled, features, warnings) =
+            initial_selection(&packs, &ids(&["vanilla"]), &ids(&[""]));
+        assert_eq!(enabled, ["vanilla", "file/a", "file/b", "file/mine"]);
+        assert_eq!(disabled, ["trade_rebalance"]);
+        assert_eq!(features, ["minecraft:vanilla"]);
+        assert!(warnings.is_empty());
+
+        // An experiment turned on, a world pack kept off, a pack that isn't there.
+        let (enabled, disabled, features, warnings) = initial_selection(
+            &packs,
+            &ids(&["vanilla", "trade_rebalance", "file/missing"]),
+            &ids(&["file/mine"]),
+        );
+        assert_eq!(enabled, ["vanilla", "trade_rebalance", "file/a", "file/b"]);
+        assert_eq!(disabled, ["file/mine"]);
+        assert_eq!(features, ["minecraft:trade_rebalance", "minecraft:vanilla"]);
+        assert_eq!(warnings, ["Missing data pack file/missing"]);
+
+        // A listed pack is selected even when the disabled list names it too, in list order.
+        let (enabled, _, _, _) =
+            initial_selection(&packs, &ids(&["file/b", "vanilla"]), &ids(&["file/b"]));
+        assert_eq!(enabled, ["file/b", "vanilla", "file/a", "file/mine"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// A world as a vanilla server saved it: the selection is in level.dat, and the world
