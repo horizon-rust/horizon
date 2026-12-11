@@ -90,6 +90,39 @@ impl Game<'_> {
         *capture = keep;
     }
 
+    /// A fill sound this guest's client already played from its prediction
+    /// (`BucketItem.use`'s pickup sound, `BeehiveBlock.useItemOn`'s bottle
+    /// fill: `level.playSound(player, ...)`) leaves the capture for the
+    /// guest's own list, so the others hear it and the guest is not sent it
+    /// back. The sound keeps the category it was captured with.
+    pub(in crate::game) fn keep_guest_actor_sound(&mut self, name: &str) {
+        if self.lan_acting.is_none() {
+            return;
+        }
+        let Some(capture) = self.audio.capture.as_mut() else {
+            return;
+        };
+        let mut keep = Vec::with_capacity(capture.len());
+        for entry in capture.drain(..) {
+            if entry.event == name {
+                let source = SoundSource::ALL
+                    .get(entry.source)
+                    .copied()
+                    .unwrap_or(SoundSource::Master);
+                self.guest_level_sounds.push((
+                    entry.event,
+                    entry.position,
+                    entry.volume,
+                    entry.pitch,
+                    source,
+                ));
+            } else {
+                keep.push(entry);
+            }
+        }
+        *capture = keep;
+    }
+
     /// `bucket_contents` for the pour a server's client predicts: none for an
     /// item whose `empty_contents` Part answers on the server, whose result
     /// stands.
