@@ -18,8 +18,10 @@ pub struct DeclaredGameCode {
     pub functions: Vec<String>,
     /// Published loop names from `[[native.loop]]` (`game:loop:<name>`).
     pub loops: Vec<String>,
-    /// Declared game internals from `[[internals]]`: `(kind, path, hash)` (`game:internal:<kind>:<path>`).
-    pub internals: Vec<(Option<String>, String, Option<String>)>,
+    /// Declared game internals from `[[internals]]`: `(kind, path)` (`game:internal:<kind>:<path>`).
+    /// The manifest's optional pinned `hash` is not kept: the fingerprint written is the pinned
+    /// build's own, from its build data.
+    pub internals: Vec<(Option<String>, String)>,
 }
 
 impl DeclaredGameCode {
@@ -322,11 +324,7 @@ pub fn declared_game_code(manifest: &toml::Table) -> DeclaredGameCode {
                     .get("kind")
                     .and_then(toml::Value::as_str)
                     .map(str::to_owned);
-                let hash = row
-                    .get("hash")
-                    .and_then(toml::Value::as_str)
-                    .map(str::to_owned);
-                code.internals.push((kind, path.to_owned(), hash));
+                code.internals.push((kind, path.to_owned()));
             }
         }
     }
@@ -483,7 +481,7 @@ mod tests {
         assert_eq!(input.game_code.loops, ["block_entities.tick"]);
         assert_eq!(
             input.game_code.internals,
-            [(Some("fn".into()), "game::foo".into(), Some("h1".into()))]
+            [(Some("fn".into()), "game::foo".into())]
         );
     }
 

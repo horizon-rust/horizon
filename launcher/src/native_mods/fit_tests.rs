@@ -676,6 +676,7 @@ fn judge_all_loads_build_data_game_fingerprints_for_mixin_mod() {
         let bd_dir = sdk_dir.join("build-data");
         std::fs::create_dir_all(&bd_dir).unwrap();
         std::fs::write(bd_dir.join(build_data::FUNCTIONS), &fn_json).unwrap();
+        std::fs::write(sdk_dir.join("surface.json"), &surf_bytes).unwrap();
         let stamp_json = serde_json::json!({
             "index": "test-index",
             "asset": build_data::ARCHIVE,
@@ -740,7 +741,7 @@ fn judge_all_loads_build_data_game_fingerprints_for_mixin_mod() {
         (
             root,
             sdk_cache::Sdk::test_sdk(index, sdk_dir),
-            sdk_cache::Base::Folder(base_dir),
+            sdk_cache::Base::test_base(base_dir),
         )
     };
 

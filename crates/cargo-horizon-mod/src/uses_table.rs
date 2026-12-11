@@ -46,9 +46,18 @@ fn read(root: &Path) -> Result<Result<ModInput, Scanned>, String> {
     }
 }
 
-/// What the mod at `root` uses of `surface`.
-pub(crate) fn scan(entry: ChildEntry, root: &Path, surface: &Surface) -> Result<Scanned, String> {
-    scan_with_game(entry, root, surface, &BTreeMap::new())
+/// `build`'s game-code fingerprints, loaded only when one of `ids` is a `game:*` entry (an
+/// API-only table never downloads build data); an empty map when none is.
+pub(crate) fn game_fingerprints_for<'a>(
+    project: &Path,
+    build: &str,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeMap<String, String>, String> {
+    if !ids.into_iter().any(mod_surface::uses::is_game_code_id) {
+        return Ok(BTreeMap::new());
+    }
+    let dir = crate::sdk_fetch::build_data(project, build)?;
+    mod_surface::build_data::game_fingerprints(&dir)
 }
 
 /// What the mod at `root` uses of `surface`, including `game:*` entries resolved from
@@ -98,7 +107,7 @@ fn attach_game_code(
     for name in &game_code.loops {
         required_ids.push(game_loop_id(name));
     }
-    for (kind, path, _) in &game_code.internals {
+    for (kind, path) in &game_code.internals {
         required_ids.push(game_internal_id(kind.as_deref().unwrap_or("any"), path));
     }
     for id in required_ids {

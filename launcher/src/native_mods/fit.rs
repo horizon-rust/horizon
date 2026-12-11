@@ -140,10 +140,26 @@ pub(super) fn judge_with_game_loader(
     }
     let manifest = &project.bundle.manifest;
     if let Some(native) = &manifest.native {
+        // Every row kind by name: a new one does not compile until it is routed here. Mixins,
+        // loops, permissions and the rest are not exact-build-only: mixins and loops (and
+        // declared internals) are judged by their `game:*` fingerprints below.
+        let horizon_platform::mod_package::manifest::Native {
+            game: _,
+            horizon: _,
+            mixins: _,
+            mixin: _,
+            module,
+            bridge,
+            state,
+            r#loop: _,
+            world_control: _,
+            level_reset: _,
+            http: _,
+        } = native;
         for (empty, table) in [
-            (native.module.is_empty(), "[[native.module]]"),
-            (native.bridge.is_empty(), "[[native.bridge]]"),
-            (native.state.is_empty(), "[[native.state]]"),
+            (module.is_empty(), "[[native.module]]"),
+            (bridge.is_empty(), "[[native.bridge]]"),
+            (state.is_empty(), "[[native.state]]"),
         ] {
             if !empty {
                 let age = sdk_cache::age(&made_for, build);
