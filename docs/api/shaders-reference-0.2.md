@@ -619,8 +619,8 @@ One invocation of a dispatch, for `fn compute(input: ComputeInput)`.
 | `size` | `vec3<u32>` | The dispatch's cells: its `dispatch`, or the render size and 1 for `"pixels"`. |
 | `in_bounds` | `bool` | Whether `cell` is within `size`. Every invocation of every workgroup runs: one beyond `size` touches no resource, but still reaches every `workgroupBarrier()`. |
 
-A pass's prelude declares the resources it lists, the pack's resource i at binding 64 + 2i of group
-3 and its `_previous` at 65 + 2i: a buffer `var<storage, read_write> x: array<element>` where written,
+A pass's prelude declares the resources it lists, the pack's resource i at binding 96 + 2i of group
+3 and its `_previous` at 97 + 2i: a buffer `var<storage, read_write> x: array<element>` where written,
 `var<storage, read>` where only read (an `atomic<u32>` buffer then reads as `array<u32>`); a texture
 `texture_storage_2d<format, write>` where written, else `texture_2d<f32>` (`texture_2d<u32>` for
 `rgba32uint` and `r32uint`, which only a compute pass writes). An `r32float`, `rgba32float`, `rgba32uint` or
@@ -656,7 +656,7 @@ says the world changed, not the camera's distance or `frame_index`.
 | `REASON_DISPLAY` | 64 | view | The output turned HDR or SDR. |
 | `REASON_OPTION` | 128 | its `resets` | The player changed an option marked `resets`. |
 
-Limits: 8 resources, 4 `[[before_world]]` entries, 8 compute
+Limits: 16 resources, 4 `[[before_world]]` entries, 8 compute
 `[[post]]` entries; 32 MiB of buffers and 32 MiB of fixed-size textures, both versions counted; each R-relative
 kept texture takes its two versions' size of the post targets' budget (Limits); a workgroup of up to [256, 256, 64] and
 256 invocations; 33554432 invocations a dispatch and 67108864 a frame over every
@@ -885,9 +885,17 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `fog_environment` | `vec2<f32>` | 808 | Where the fog of where the camera is starts and where it is full (x, y), in blocks along the straight line from the camera: the dimension's and the biome's, thickened by rain, or that of water, lava, powder snow, blindness, darkness or a boss. |
 | `fog_render` | `vec2<f32>` | 816 | Where the render distance's fog starts and where it is full (x, y), in blocks along the larger of the horizontal distance and the height difference from the camera. Vanilla's fog is the larger of the two (`vanilla_fog`, under `[frame] fog = "pack"`). |
 | `moon_phase` | `u32` | 824 | The moon's phase, as Horizon draws the moon: 0 full, 1 waning gibbous, 2 third quarter, 3 waning crescent, 4 new, 5 waxing crescent, 6 first quarter, 7 waxing gibbous. It moves on by one each day. Only a pack whose files name `moon_phase` has this field. |
-| `full_lightmap` | `vec3<f32>` | 832 | Vanilla's light colour at full block and sky light (15 and 15) this frame, linear: what `MaterialInput.lightmap` and `EntityInput.lightmap` are where light is full. Its brightest channel is 1 unless something dims all light (the Darkness effect, a wither's bar). Only a pack whose files name `full_lightmap` has this field. |
+| `full_lightmap` | `vec3<f32>` | 832 | Vanilla's light colour at full block and sky light (15 and 15) this frame, linear: what `MaterialInput.lightmap` and `EntityInput.lightmap` are where light is full. Its brightest channel is 1 unless a boss's bar darkens the world (a wither's). The Darkness effect leaves it at 1: vanilla takes its pulse off the light and clamps, so full light stays full; `darkness` has the pulse. Only a pack whose files name `full_lightmap` or `darkness_factor` has this field. |
+| `darkness_factor` | `f32` | 844 | The Darkness effect's own strength, 0..1, without its pulse: it fades in and out with the effect and holds while the effect lasts, as vanilla's fog does, times the Darkness Effect accessibility option (`darkness` is the pulsing light factor, which is 0 for half of each beat). Only a pack whose files name `full_lightmap` or `darkness_factor` has this field. |
 | `jitter` | `vec2<f32>` | 848 | This frame's sub-pixel offset of the world, added to clip `xy / w` (y up): the offset `projection` leaves out. Rebuilding a point from the depth subtracts it before `projection_inverse` (`vec4<f32>(ndc.xy - frame.jitter, depth, 1.0)`); projecting a point to sample what the world drew this frame adds it to `xy / w` after `projection`. `(0, 0)` while the world isn't jittered. Only a pack whose files name `jitter` or `previous_jitter` has this field. |
 | `previous_jitter` | `vec2<f32>` | 856 | Last frame's `jitter`: reprojecting a `keep = "view"` resource adds it to `xy / w` after `previous_view_projection`. `(0, 0)` where `previous_view_projection` is this frame's (the first frame, after a pause or a reset) and while the world isn't jittered. Only a pack whose files name `jitter` or `previous_jitter` has this field. |
+| `camera_block` | `vec3<i32>` | 864 | The block the camera is in: `floor(camera_position)` as integers, exact at any distance from the origin. World-anchored noise takes `camera_block` and `camera_fraction` apart (wrapping the block by the noise's period first) instead of `camera_position`, whose float loses steps far out. Only a pack whose files name one of `camera_block`, `camera_fraction`, `has_skylight`, `has_ceiling`, `min_y`, `world_height` or `logical_height` has them. |
+| `has_skylight` | `u32` | 876 | 1 when the dimension has sky light (the Overworld's), else 0 (the Nether's or the End's). |
+| `camera_fraction` | `vec3<f32>` | 880 | The camera's place in its block, 0..1 each (`camera_position - floor(camera_position)`). |
+| `has_ceiling` | `u32` | 892 | 1 when the dimension has a bedrock ceiling (the Nether's), else 0. |
+| `min_y` | `i32` | 896 | The dimension's lowest block y. |
+| `world_height` | `i32` | 900 | How many blocks tall the dimension is, from `min_y`. |
+| `logical_height` | `i32` | 904 | How tall the dimension is for portals and chorus fruit (vanilla's `logical_height`). |
 
 ## Anti-aliasing
 
