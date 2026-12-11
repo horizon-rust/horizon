@@ -4567,7 +4567,7 @@ pub fn write_dat_durable(path: &Path, tag: Tag) -> Result<()> {
     write_dat_as(path, tag, true)
 }
 
-/// `bytes` written to `path` through `<name>_new` and a rename, synced to the disk as
+/// `bytes` written to `path` through a fresh sibling and a rename, synced to the disk as
 /// [`write_dat_durable`] syncs: never a half-written file in place.
 pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(write_durable_io(path, bytes)?)
@@ -4575,13 +4575,16 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// [`write_durable`], keeping the operating system's error (its kind and code).
 pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
-    let temporary = path.with_file_name(format!("{file}_new"));
-    write_synced(&temporary, bytes)?;
-    fs::rename(&temporary, path)?;
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
     sync_folder(path)
 }
 

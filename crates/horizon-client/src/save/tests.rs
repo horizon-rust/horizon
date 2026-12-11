@@ -50,9 +50,7 @@ fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
     use super::*;
     let world = tempfile::tempdir().unwrap();
     let path = world.path();
-    let obstruction = path.join("level.horizon.dat_new");
-    fs::create_dir(&obstruction).unwrap();
-    assert!(Level::default().write_new_native(path).is_err());
+    write_level_guard(path).unwrap();
     assert!(!path.join(NATIVE_LEVEL).exists());
     let guard = path.join("level.dat");
     assert!(fs::read(&guard).unwrap().starts_with(&[0x1f, 0x8b]));
@@ -71,10 +69,19 @@ fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
     assert!(Level::default().write(path).is_err());
     assert!(!path.join("level.dat_old").exists());
     assert!(dedicated_world_needs_creation(path).unwrap());
-    fs::remove_dir(&obstruction).unwrap();
     Level::default().write_new_native(path).unwrap();
     assert!(Level::read(path).is_some());
     assert!(!dedicated_world_needs_creation(path).unwrap());
+}
+
+#[test]
+fn native_metadata_save_leaves_an_existing_sibling_untouched() {
+    let world = tempfile::tempdir().unwrap();
+    let sibling = world.path().join("level.horizon.dat_new");
+    fs::write(&sibling, b"unrelated data").unwrap();
+    Level::default().write_new_native(world.path()).unwrap();
+    assert!(Level::read(world.path()).is_some());
+    assert_eq!(fs::read(sibling).unwrap(), b"unrelated data");
 }
 
 #[test]
