@@ -2654,6 +2654,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "ureq",
 ]
 
@@ -3112,6 +3113,7 @@ dependencies = [
  "horizon-official-servers",
  "horizon-perf-share",
  "horizon-platform",
+ "horizon-pregen",
  "horizon-theme",
  "log",
  "winresource",
@@ -3229,6 +3231,14 @@ version = "0.1.0"
 dependencies = [
  "horizon-addresses",
  "horizon-port-pack",
+]
+
+[[package]]
+name = "horizon-pregen"
+version = "0.1.0"
+dependencies = [
+ "horizon-hooks",
+ "horizon-platform",
 ]
 
 [[package]]
@@ -3419,6 +3429,7 @@ dependencies = [
  "flate2",
  "horizon-assets",
  "horizon-core",
+ "horizon-mod-api-macros",
  "horizon-threads",
  "indexmap",
  "libm",

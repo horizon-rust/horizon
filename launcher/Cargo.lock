@@ -3089,6 +3089,7 @@ dependencies = [
  "png 0.18.1",
  "serde",
  "serde_json",
+ "sha1",
  "ureq",
 ]
 
@@ -3509,6 +3510,7 @@ dependencies = [
  "flate2",
  "horizon-assets",
  "horizon-core",
+ "horizon-mod-api-macros",
  "horizon-threads",
  "indexmap",
  "libm",
