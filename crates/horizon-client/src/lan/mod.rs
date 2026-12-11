@@ -661,7 +661,10 @@ impl Shared {
             if !kicked {
                 // Only a kick the hub received counts: a dropped one is retried until the
                 // deadline, never assumed sent.
-                kicked = self.events.send_over_budget(NetEvent::Duplicate(uuid)).is_ok();
+                kicked = self
+                    .events
+                    .send_over_budget(NetEvent::Duplicate(uuid))
+                    .is_ok();
             }
             if std::time::Instant::now() > deadline.unwrap() {
                 return Some(translatable("multiplayer.disconnect.slow_login", &[]));
@@ -1893,9 +1896,15 @@ mod tests {
                     })
                 })
                 .collect();
-            let results: Vec<_> = logins.into_iter().map(|login| login.join().unwrap()).collect();
+            let results: Vec<_> = logins
+                .into_iter()
+                .map(|login| login.join().unwrap())
+                .collect();
             assert_eq!(
-                results.iter().filter(|(admitted, _)| admitted.is_none()).count(),
+                results
+                    .iter()
+                    .filter(|(admitted, _)| admitted.is_none())
+                    .count(),
                 1,
                 "two logins of one profile were in at once: {results:?}"
             );
