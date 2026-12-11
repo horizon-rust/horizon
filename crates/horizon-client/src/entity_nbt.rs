@@ -1892,7 +1892,13 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
-                "minecraft:max_health" => m.attrs.max_health = v as f32,
+                "minecraft:max_health" => {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::MaxHealth,
+                    );
+                    m.attrs.max_health = v as f32
+                }
                 "minecraft:movement_speed"
                     if cube
                         || crate::mobs::finalize::default_value(
@@ -1906,7 +1912,13 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
-                "minecraft:movement_speed" => m.attrs.speed = v,
+                "minecraft:movement_speed" => {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::MovementSpeed,
+                    );
+                    m.attrs.speed = v
+                }
                 "minecraft:attack_damage"
                     if cube
                         || crate::mobs::finalize::default_value(
@@ -1920,13 +1932,21 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
-                "minecraft:attack_damage" => m.attrs.attack_damage = v as f32,
+                "minecraft:attack_damage" => {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::AttackDamage,
+                    );
+                    m.attrs.attack_damage = v as f32
+                }
                 "minecraft:attack_knockback" => m.attrs.attack_knockback = v,
                 // Every modelled attribute's saved base the same way: a base
                 // other than the type's default is the store's base (which
                 // also refreshes the field gameplay reads); the default
-                // itself needs no entry. Armor is the store's too, except a
-                // sulfur cube's, whose own map keeps it.
+                // itself needs no entry, and clears one an earlier entry for
+                // the same attribute stored, so the last entry wins as
+                // `AttributeMap.apply` leaves it. Armor is the store's too,
+                // except a sulfur cube's, whose own map keeps it.
                 "minecraft:follow_range"
                     if crate::mobs::finalize::default_value(
                         &m,
@@ -1939,7 +1959,13 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
-                "minecraft:follow_range" => m.attrs.follow_range = v,
+                "minecraft:follow_range" => {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::FollowRange,
+                    );
+                    m.attrs.follow_range = v
+                }
                 "minecraft:knockback_resistance"
                     if crate::mobs::finalize::default_value(
                         &m,
@@ -1952,7 +1978,13 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
-                "minecraft:knockback_resistance" => m.attrs.knockback_resistance = v,
+                "minecraft:knockback_resistance" => {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::KnockbackResistance,
+                    );
+                    m.attrs.knockback_resistance = v
+                }
                 "minecraft:spawn_reinforcements"
                     if crate::mobs::finalize::default_value(
                         &m,
@@ -1973,6 +2005,10 @@ fn mob_from_nbt_at(
                     )
                     .is_some() =>
                 {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::SpawnReinforcements,
+                    );
                     m.attrs.spawn_reinforcements = v
                 }
                 "minecraft:jump_strength"
@@ -1987,7 +2023,13 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
-                "minecraft:jump_strength" => m.attrs.jump_strength = v,
+                "minecraft:jump_strength" => {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::JumpStrength,
+                    );
+                    m.attrs.jump_strength = v
+                }
                 "minecraft:burning_time"
                     if crate::mobs::finalize::default_value(
                         &m,
@@ -2000,6 +2042,12 @@ fn mob_from_nbt_at(
                         v,
                     )
                 }
+                "minecraft:burning_time" => {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::BurningTime,
+                    )
+                }
                 "minecraft:armor"
                     if cube
                         || (m.species() != crate::mobs::Species::SulfurCube
@@ -2009,6 +2057,9 @@ fn mob_from_nbt_at(
                             ) != Some(v)) =>
                 {
                     crate::mobs::finalize::set_base(&mut m, crate::mobs::finalize::Attr::Armor, v)
+                }
+                "minecraft:armor" if m.species() != crate::mobs::Species::SulfurCube => {
+                    crate::mobs::finalize::clear_base(&mut m, crate::mobs::finalize::Attr::Armor)
                 }
                 "minecraft:flying_speed"
                     if crate::mobs::finalize::default_value(
@@ -2020,6 +2071,12 @@ fn mob_from_nbt_at(
                         &mut m,
                         crate::mobs::finalize::Attr::FlyingSpeed,
                         v,
+                    )
+                }
+                "minecraft:flying_speed" => {
+                    crate::mobs::finalize::clear_base(
+                        &mut m,
+                        crate::mobs::finalize::Attr::FlyingSpeed,
                     )
                 }
                 _ => {}

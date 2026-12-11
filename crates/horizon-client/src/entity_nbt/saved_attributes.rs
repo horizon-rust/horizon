@@ -299,6 +299,51 @@ mod saved_attribute_modifier_tests {
         assert_eq!(float(modifiers[0].get("amount")), Some(2.0));
     }
 
+    /// A saved list with two entries for one attribute leaves the last
+    /// one's base: a default-valued last entry clears the base an earlier
+    /// non-default entry stored (and stores none itself), so the save
+    /// writes no entry for it.
+    #[test]
+    fn a_default_valued_last_entry_clears_an_earlier_stored_base() {
+        let m = load(
+            r#"[{id:"minecraft:follow_range",base:99d},
+              {id:"minecraft:follow_range",base:40d},
+              {id:"minecraft:knockback_resistance",base:0.5d},
+              {id:"minecraft:knockback_resistance",base:0d},
+              {id:"minecraft:jump_strength",base:0.9d},
+              {id:"minecraft:jump_strength",base:0.42d},
+              {id:"minecraft:spawn_reinforcements",base:0.75d},
+              {id:"minecraft:spawn_reinforcements",base:0d},
+              {id:"minecraft:burning_time",base:3d},
+              {id:"minecraft:burning_time",base:1d},
+              {id:"minecraft:armor",base:5d},
+              {id:"minecraft:armor",base:0d}]"#,
+            "",
+        );
+        assert_eq!(finalize::value(&m, Attr::FollowRange), 40.0);
+        assert_eq!(m.attrs.follow_range, 40.0);
+        assert_eq!(finalize::value(&m, Attr::KnockbackResistance), 0.0);
+        assert_eq!(m.attrs.knockback_resistance, 0.0);
+        assert_eq!(finalize::value(&m, Attr::JumpStrength), 0.42);
+        assert_eq!(m.attrs.jump_strength, 0.42);
+        assert_eq!(finalize::value(&m, Attr::SpawnReinforcements), 0.0);
+        assert_eq!(m.attrs.spawn_reinforcements, 0.0);
+        assert_eq!(finalize::value(&m, Attr::BurningTime), 1.0);
+        assert_eq!(crate::mobs::armor::values(&m), (0.0, 0.0));
+        let saved = mob_to_nbt(&m, [1, 0, 0, 1], None, None, |_| None);
+        let text = format!("{saved:?}");
+        for id in [
+            "minecraft:follow_range",
+            "minecraft:knockback_resistance",
+            "minecraft:jump_strength",
+            "minecraft:spawn_reinforcements",
+            "minecraft:burning_time",
+            "minecraft:armor",
+        ] {
+            assert!(!text.contains(id), "{id} in {text}");
+        }
+    }
+
     #[test]
     fn absorption_amount_loads_and_saves_unclamped() {
         for (saved, expected) in [
