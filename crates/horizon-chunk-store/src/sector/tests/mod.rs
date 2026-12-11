@@ -700,7 +700,7 @@ fn flips_after_several_flushes(options: SectorOptions, close: bool, seeds: u64) 
         let paths = vfs.paths();
         let path = &paths[rng.below(paths.len() as u64) as usize];
         let len = vfs.open(path, false).unwrap().len().unwrap();
-        // Half the flips go to the headers and indexes, half anywhere.
+        // Half the flips go to the headers, half anywhere in the file.
         let position = if rng.chance(50) {
             rng.below(2048.min(len) * 8)
         } else {
@@ -731,8 +731,9 @@ fn a_clean_close_needs_no_scan_and_reopens_with_everything() {
     let value = testkit::record(key, 1, 5000);
     store.write(&[(key, Some(&value))]).unwrap();
     drop(store);
-    let store = SectorStore::open(vfs.clone(), root, SectorOptions::default()).unwrap();
-    assert!(store.writer.lock().unwrap().commit.clean);
+    let (vfs, handles) = open_limit::counted(vfs);
+    let store = SectorStore::open(vfs, root, SectorOptions::default()).unwrap();
+    assert_eq!(handles.lists.load(std::sync::atomic::Ordering::Relaxed), 0);
     assert_eq!(store.read(key).unwrap().as_deref(), Some(value.as_slice()));
 }
 
@@ -770,6 +771,28 @@ fn maintenance_shrinks_files_after_churn() {
     for (key, value) in &model {
         assert_eq!(store.read(*key).unwrap().as_deref(), Some(value.as_slice()));
     }
+}
+
+#[test]
+fn maintenance_durably_truncates_a_tail_without_moving_records() {
+    let vfs = Arc::new(SimVfs::new());
+    let root = Path::new("/w");
+    let store = SectorStore::open(vfs.clone(), root, SectorOptions::default()).unwrap();
+    let key = Key::chunk(0, 0);
+    store.write(&[(key, Some(b"first"))]).unwrap();
+    store.sync().unwrap();
+    let path = root.join("r.0.0.sr");
+    let file = vfs.open(&path, false).unwrap();
+    file.set_len(1 << 20).unwrap();
+    file.sync().unwrap();
+    assert_eq!(store.maintain(4096).unwrap(), 0);
+    store.sync().unwrap();
+    let shortened = file.len().unwrap();
+    assert!(shortened < (1 << 20));
+    let boot = testkit::cut_power(&vfs, crate::sim::Crash::LoseAll, &mut Rng::new(0));
+    assert_eq!(boot.open(&path, false).unwrap().len().unwrap(), shortened);
+    let reopened = SectorStore::open(boot, root, SectorOptions::default()).unwrap();
+    assert_eq!(reopened.read(key).unwrap().as_deref(), Some(&b"first"[..]));
 }
 
 /// The same store code on the real filesystem, single-threaded and small: write, sync,
@@ -1595,15 +1618,16 @@ mod open_limit {
     /// Counts the region files open through it: a handle is open until its last
     /// reference is dropped, as a file descriptor would be.
     #[derive(Default)]
-    struct Handles {
+    pub(super) struct Handles {
         open: AtomicUsize,
         peak: AtomicUsize,
+        pub(super) lists: AtomicUsize,
     }
     impl Handles {
         fn open(&self) -> usize {
             self.open.load(Relaxed)
         }
-        fn peak(&self) -> usize {
+        pub(super) fn peak(&self) -> usize {
             self.peak.load(Relaxed)
         }
         fn reset_peak(&self) {
@@ -1672,6 +1696,7 @@ mod open_limit {
             self.inner.rename(from, to)
         }
         fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+            self.handles.lists.fetch_add(1, Relaxed);
             self.inner.list(dir)
         }
         fn create_dir_all(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -1688,7 +1713,7 @@ mod open_limit {
         }
     }
 
-    fn counted(inner: Arc<dyn Vfs>) -> (Arc<dyn Vfs>, Arc<Handles>) {
+    pub(super) fn counted(inner: Arc<dyn Vfs>) -> (Arc<dyn Vfs>, Arc<Handles>) {
         let handles = Arc::new(Handles::default());
         (
             Arc::new(CountingVfs {
@@ -2167,6 +2192,41 @@ mod structural {
     }
 
     #[test]
+    fn recovery_repairs_more_regions_than_the_handle_cap() {
+        let vfs = Arc::new(SimVfs::new());
+        let root = Path::new(DIR);
+        let keys = [Key::chunk(0, 0), Key::chunk(32, 0), Key::chunk(64, 0)];
+        let store = open(&vfs);
+        store
+            .write(&keys.map(|key| (key, Some(&b"before"[..]))))
+            .unwrap();
+        store.sync().unwrap();
+        store
+            .write(&keys.map(|key| (key, Some(&b"newest"[..]))))
+            .unwrap();
+        let boot = testkit::cut_power(&vfs, crate::sim::Crash::KeepAll, &mut Rng::new(0));
+        drop(store);
+        for key in keys {
+            let (_, bytes) = region_file(&boot, key.region());
+            let newest = roots(&bytes, key.region())[0].1;
+            let (unit, _) = format::unpack(entry(&mut index_of(&bytes, &newest), key).0);
+            let (rx, rz) = key.region();
+            let bit = (u64::from(unit) << newest.unit_shift) * 8;
+            assert!(boot.corrupt_bit(&root.join(format!("r.{rx}.{rz}.sr")), bit));
+        }
+        let (boot, handles) = open_limit::counted(boot);
+        let options = SectorOptions {
+            max_open_regions: 1,
+            ..SectorOptions::default()
+        };
+        let store = SectorStore::open(boot, root, options).unwrap();
+        assert_eq!(handles.peak(), 1);
+        for key in keys {
+            assert_eq!(store.read(key).unwrap().as_deref(), Some(&b"before"[..]));
+        }
+    }
+
+    #[test]
     fn review_recovery_rejects_an_overflowing_extent_in_both_indexes() {
         let vfs = Arc::new(SimVfs::new());
         let key = Key::chunk(0, 0);
@@ -2315,6 +2375,57 @@ mod structural {
         file.sync().unwrap();
         assert_eq!(
             open(&rebooted).read(key).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn stats_refuses_a_store_with_an_unreadable_committed_index() {
+        let vfs = Arc::new(SimVfs::new());
+        let store = open(&vfs);
+        store.write(&[(Key::chunk(0, 0), Some(b"first"))]).unwrap();
+        store.close().unwrap();
+        drop(store);
+        let (file, bytes) = region_file(&vfs, (0, 0));
+        let root = roots(&bytes, (0, 0))[0].1;
+        let offset = u64::from(root.index_unit) << root.unit_shift;
+        file.write_at(&[bytes[offset as usize] ^ 1], offset)
+            .unwrap();
+        file.sync().unwrap();
+        assert_eq!(
+            open(&vfs).stats().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn recovery_does_not_count_an_unchanged_extent_past_eof_as_free_space() {
+        let vfs = Arc::new(SimVfs::new());
+        let key = Key::chunk(0, 0);
+        let store = open(&vfs);
+        store.write(&[(key, Some(b"first"))]).unwrap();
+        store.close().unwrap();
+        drop(store);
+        edit_newest(
+            &vfs,
+            (0, 0),
+            |tables, _| *entry(tables, key) = (format::pack(1 << 20, 32), 1),
+            |_| {},
+        );
+        let (file, bytes) = region_file(&vfs, (0, 0));
+        let (old_slot, mut root) = roots(&bytes, (0, 0))[0];
+        root.seq += 1;
+        root.committed = root.flush;
+        root.flush += 1;
+        put_root(&*file, (0, 0), 1 - old_slot, &root);
+        file.sync().unwrap();
+        let dir = Path::new(DIR);
+        vfs.remove(&dir.join(COMMIT_FILE)).unwrap();
+        vfs.sync_dir(dir).unwrap();
+        let store = open(&vfs);
+        assert!(store.free_space().unwrap().0 <= file.len().unwrap());
+        assert_eq!(
+            store.read(key).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
     }

@@ -31,31 +31,24 @@ pub fn corrupt(message: impl Into<String>) -> io::Error {
 }
 
 /// The entries of one kind: `w0, w1` per chunk slot (see `format::pack`).
-pub struct KindTable(RwLock<KindEntries>);
-
-struct KindEntries {
-    generation: u64,
-    slots: Box<[(u64, u64)]>,
-}
+type EntrySnapshot = ((u64, u64), u64);
+pub struct KindTable(RwLock<Box<[EntrySnapshot]>>);
 
 impl KindTable {
     fn new() -> Self {
-        Self(RwLock::new(KindEntries {
-            generation: 0,
-            slots: vec![(0, 0); SLOTS].into_boxed_slice(),
-        }))
+        Self(RwLock::new(vec![((0, 0), 0); SLOTS].into_boxed_slice()))
     }
     pub fn load(&self, slot: usize) -> (u64, u64) {
-        self.0.read().unwrap().slots[slot]
+        self.0.read().unwrap()[slot].0
     }
     fn snapshot(&self, slot: usize) -> ((u64, u64), u64) {
-        let entries = self.0.read().unwrap();
-        (entries.slots[slot], entries.generation)
+        self.0.read().unwrap()[slot]
     }
     fn store(&self, slot: usize, entry: (u64, u64)) {
         let mut entries = self.0.write().unwrap();
-        entries.slots[slot] = entry;
-        entries.generation = entries.generation.wrapping_add(1);
+        let (stored, generation) = &mut entries[slot];
+        *stored = entry;
+        *generation = generation.wrapping_add(1);
     }
 }
 
@@ -595,6 +588,7 @@ impl Region {
     /// a repair is committed and the extents kept for it are no longer needed.
     pub fn rebuild_free_space(&self) -> io::Result<()> {
         let mut w = self.w.lock().unwrap();
+        let file_units = self.file.len()?.div_ceil(1 << self.shift);
         let mut used: Vec<(u32, u32)> = w.durable_index.into_iter().collect();
         used.extend(w.pending_free.iter().copied());
         for table in self.tables.iter().filter_map(|t| t.get()) {
@@ -602,7 +596,10 @@ impl Region {
                 let (w0, _) = table.load(slot);
                 if w0 != 0 {
                     let (unit, len) = unpack(w0);
-                    used.push((unit, units_for(len as usize, self.shift)));
+                    let units = units_for(len as usize, self.shift);
+                    if u64::from(extent_end(unit, units)?) <= file_units {
+                        used.push((unit, units));
+                    }
                 }
             }
         }

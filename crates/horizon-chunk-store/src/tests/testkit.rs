@@ -729,17 +729,15 @@ pub(crate) fn verify(
             }
         }
     }
-    let regions: BTreeSet<_> = history
-        .versions
-        .keys()
-        .map(|key| (key.kind, key.x.div_euclid(32), key.z.div_euclid(32)))
-        .collect();
-    for (kind, region_x, region_z) in regions {
-        for slot in 0..1024 {
-            let key = Key::new(kind, region_x * 32 + slot % 32, region_z * 32 + slot / 32);
-            if !history.versions.contains_key(&key) && matches!(store.read(key), Ok(Some(_))) {
-                report.garbage += 1;
-                report.note(seed, format!("{key:?}: recovered a never-written slot"));
+    let regions: BTreeSet<_> = history.versions.keys().map(|key| key.region()).collect();
+    for (region_x, region_z) in regions {
+        for &kind in kinds {
+            for slot in 0..1024 {
+                let key = Key::new(kind, region_x * 32 + slot % 32, region_z * 32 + slot / 32);
+                if !history.versions.contains_key(&key) && matches!(store.read(key), Ok(Some(_))) {
+                    report.garbage += 1;
+                    report.note(seed, format!("{key:?}: recovered a never-written slot"));
+                }
             }
         }
     }
@@ -876,7 +874,8 @@ pub fn corruption_check(
             continue;
         }
         report.flipped += 1;
-        let Ok(store) = factory(vfs.clone(), root) else {
+        let rebooted = cut_power(&vfs, Crash::LoseAll, &mut rng);
+        let Ok(store) = factory(rebooted, root) else {
             report.rejected_reopens += 1;
             continue;
         };

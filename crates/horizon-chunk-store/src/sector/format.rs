@@ -145,8 +145,12 @@ pub fn decode_index(b: &[u8]) -> Option<Tables> {
     }
     let mut at = 8;
     let mut tables = Vec::with_capacity(tables_count);
+    let mut kinds = [false; 256];
     for _ in 0..tables_count {
         let kind = *b.get(at)?;
+        if std::mem::replace(&mut kinds[kind as usize], true) {
+            return None;
+        }
         let sparse = *b.get(at + 1)?;
         let count = u32_at(at + 4)? as usize;
         at += 8;
@@ -159,9 +163,13 @@ pub fn decode_index(b: &[u8]) -> Option<Tables> {
                 }
             }
             1 if count <= SLOTS => {
+                let mut slots = [false; SLOTS];
                 for _ in 0..count {
                     let slot = u32_at(at)? as usize;
-                    *entries.get_mut(slot)? = (u64_at(at + 4)?, u64_at(at + 12)?);
+                    if std::mem::replace(slots.get_mut(slot)?, true) {
+                        return None;
+                    }
+                    entries[slot] = (u64_at(at + 4)?, u64_at(at + 12)?);
                     at += 20;
                 }
             }
@@ -170,6 +178,21 @@ pub fn decode_index(b: &[u8]) -> Option<Tables> {
         tables.push((kind, entries));
     }
     (at == b.len()).then_some(tables)
+}
+
+#[cfg(test)]
+#[test]
+fn sparse_indexes_reject_duplicate_slots_and_duplicate_kinds() {
+    let mut index = b"MCSI\x01\x00\x00\x00".to_vec();
+    let table = b"\x02\x01\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x08\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00";
+    index.extend_from_slice(table);
+    assert!(decode_index(&index).is_some());
+    index[36] = 0;
+    assert!(decode_index(&index).is_none());
+    index[36] = 1;
+    index[4] = 2;
+    index.extend_from_slice(table);
+    assert!(decode_index(&index).is_none());
 }
 
 pub fn index_hash(bytes: &[u8], rx: i32, rz: i32) -> u64 {
