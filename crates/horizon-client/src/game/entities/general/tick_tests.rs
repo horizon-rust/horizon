@@ -104,7 +104,9 @@ impl EntityPart for Counter {
                 let none = mod_api::ExplosionInteraction::None;
                 let settings = mod_api::ExplosionSettings::default();
                 let blast = [8.5, 64.0, 8.5];
-                level.explode(host, None, blast, 1.0, false, none, settings).unwrap();
+                level
+                    .explode(host, None, blast, 1.0, false, none, settings)
+                    .unwrap();
             }
         }
         self.events

@@ -76,7 +76,6 @@ impl<'a> MintHost<'a> {
         }
     }
 
-    #[allow(dead_code)] // Called by the item ledger hooks of WIRE-4 (#21543).
     pub(super) fn furnace_result(
         &self,
         items: &Items,
@@ -158,7 +157,6 @@ impl Game<'_> {
         })
     }
 
-    #[allow(dead_code)] // Called by the item ledger hooks of WIRE-4 (#21543).
     pub(super) fn provenance_minted<'s>(
         &self,
         stacks: impl IntoIterator<Item = &'s mut ItemStack>,
@@ -175,7 +173,6 @@ impl Game<'_> {
         }
     }
 
-    #[allow(dead_code)] // Called by the item ledger hooks of WIRE-4 (#21543).
     pub(super) fn provenance_minted_count_by(
         &self,
         stack: &mut ItemStack,

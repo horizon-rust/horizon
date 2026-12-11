@@ -3172,7 +3172,7 @@ pub(super) struct RegionPart {
     pub(super) rockets: Vec<super::fireworks::Rocket>,
     pub(super) ominous_spawners: Vec<super::ominous_item_spawner::OminousItemSpawner>,
     pub(super) tnts: Vec<super::tnt::PrimedTnt>,
-    pub(super) hoppers: HashMap<(i32, i32, i32), super::machines::HopperState>,
+    pub(super) hoppers: FxHashMap<(i32, i32, i32), super::machines::HopperState>,
     pub(super) jukebox_sounds: HashMap<(i32, i32, i32), u64>,
     pub(super) lid_openers: HashMap<(i32, i32, i32), i32>,
     pub(super) knot_ids: HashMap<[i32; 3], u32>,
@@ -3324,7 +3324,7 @@ impl Game<'_> {
             ominous_spawners =
                 split_resident(&mut self.ominous_spawners, regions, |o| a3(&o.position));
             tnts = split_list(&mut self.tnts, regions, |t| v3(&t.position));
-            hoppers = split_map(&mut self.hoppers, regions, |p| block_chunk(*p));
+            hoppers = fx_split(&mut self.hoppers, regions, |p| block_chunk(*p));
             jukebox_sounds = split_map(&mut self.jukebox_sounds, regions, |p| block_chunk(*p));
             lid_openers = split_map(&mut self.lid_openers, regions, |p| block_chunk(*p));
             knot_ids = split_map(&mut self.knot_ids, regions, array_chunk);
@@ -3730,44 +3730,44 @@ pub(super) mod tests {
     fn a_map_survives_the_watchdog_letting_go(hung: bool) {
         crate::game::region_teleport_tests::on_server_stack(move || {
             crate::game::native_guest_turn_tests::with_guests(|game| {
-            let mut spent = spare_game(game);
-            game.lend_maps(&mut spent);
-            let id = spent.new_map_id(crate::game::maps::MapData::fresh(
-                8.0,
-                8.0,
-                0,
-                "minecraft:overworld",
-            ));
-            let mut slot = Slot::new(spent, 9);
-            if hung {
-                // As when its tick hangs: the thread still holds the game, the slot none.
-                std::mem::forget(slot.game.take());
-            }
-            let mut set = ResidentSet {
-                games: vec![slot],
-                lent: Arc::default(),
-                shared: Arc::new(SetShared::default()),
-            };
-            game.let_region_go(&mut set, 0, None, "its tick failed (test)");
-            assert!(set.games.is_empty(), "the region was not let go");
-            assert_eq!(
-                game.with_map(id, |m| m.dimension.clone()),
-                Some("minecraft:overworld".to_owned()),
-                "the watchdog region's map did not survive in the server's table"
-            );
-            assert!(
-                game.known_last_map_id() >= id,
-                "the server's saved last map id {} is behind the abandoned region's map {id}",
-                game.known_last_map_id()
-            );
-            let next = game.new_map_id(crate::game::maps::MapData::fresh(
-                0.0,
-                0.0,
-                0,
-                "minecraft:overworld",
-            ));
-            assert_ne!(next, id, "the next map reuses the abandoned region's id");
-            assert!(next > id, "the next map id {next} is not past {id}");
+                let mut spent = spare_game(game);
+                game.lend_maps(&mut spent);
+                let id = spent.new_map_id(crate::game::maps::MapData::fresh(
+                    8.0,
+                    8.0,
+                    0,
+                    "minecraft:overworld",
+                ));
+                let mut slot = Slot::new(spent, 9);
+                if hung {
+                    // As when its tick hangs: the thread still holds the game, the slot none.
+                    std::mem::forget(slot.game.take());
+                }
+                let mut set = ResidentSet {
+                    games: vec![slot],
+                    lent: Arc::default(),
+                    shared: Arc::new(SetShared::default()),
+                };
+                game.let_region_go(&mut set, 0, None, "its tick failed (test)");
+                assert!(set.games.is_empty(), "the region was not let go");
+                assert_eq!(
+                    game.with_map(id, |m| m.dimension.clone()),
+                    Some("minecraft:overworld".to_owned()),
+                    "the watchdog region's map did not survive in the server's table"
+                );
+                assert!(
+                    game.known_last_map_id() >= id,
+                    "the server's saved last map id {} is behind the abandoned region's map {id}",
+                    game.known_last_map_id()
+                );
+                let next = game.new_map_id(crate::game::maps::MapData::fresh(
+                    0.0,
+                    0.0,
+                    0,
+                    "minecraft:overworld",
+                ));
+                assert_ne!(next, id, "the next map reuses the abandoned region's id");
+                assert!(next > id, "the next map id {next} is not past {id}");
             });
         });
     }
@@ -3788,46 +3788,49 @@ pub(super) mod tests {
     fn a_spent_regions_waiting_pearl_goes_back_to_the_server() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             crate::game::native_guest_turn_tests::with_guests(|game| {
-            let mut spent = spare_game(game);
-            spent.world.chunks.clear();
-            let shell = game.lan.as_ref().unwrap().region_shell();
-            spent.lan = Some(shell);
-            let tag = horizon_core::nbt::parse_snbt(
-                "{id:\"minecraft:ender_pearl\",Pos:[1000.5d,101.0d,2000.5d],Motion:[0d,0d,0d],\
+                let mut spent = spare_game(game);
+                spent.world.chunks.clear();
+                let shell = game.lan.as_ref().unwrap().region_shell();
+                spent.lan = Some(shell);
+                let tag = horizon_core::nbt::parse_snbt(
+                    "{id:\"minecraft:ender_pearl\",Pos:[1000.5d,101.0d,2000.5d],Motion:[0d,0d,0d],\
                  UUID:[I;7,7,7,3],Owner:[I;0,0,0,1]}",
-            )
-            .unwrap()
-            .0;
-            spent.lan.as_mut().unwrap().ender_pearls.push(
-                crate::game::lan_ender_pearls::WaitingPearl {
-                    owner: [0, 0, 0, 1],
-                    dim: Dim::Overworld,
-                    chunk: (62, 125),
-                    tag,
-                },
-            );
-            let mut set = ResidentSet {
-                games: vec![Slot::new(spent, 9)],
-                lent: Arc::default(),
-                shared: Arc::new(SetShared::default()),
-            };
-            assert!(
-                game.end_spent_region(&mut set, 0),
-                "the spent region did not end"
-            );
-            let host = game.lan.as_ref().unwrap();
-            assert_eq!(
-                host.ender_pearls.len(),
-                1,
-                "the pearl did not come back to the server's host"
-            );
-            assert_eq!(host.ender_pearls[0].chunk, (62, 125));
-            assert!(
-                host.ender_pearls[0].dim == Dim::Overworld
-                    && game.tickets.ender_pearl_tickets().iter().any(|t| t.chunk
-                        == (62, 125)),
-                "the pearl back home lost its ticket or level"
-            );
+                )
+                .unwrap()
+                .0;
+                spent.lan.as_mut().unwrap().ender_pearls.push(
+                    crate::game::lan_ender_pearls::WaitingPearl {
+                        owner: [0, 0, 0, 1],
+                        dim: Dim::Overworld,
+                        chunk: (62, 125),
+                        tag,
+                    },
+                );
+                let mut set = ResidentSet {
+                    games: vec![Slot::new(spent, 9)],
+                    lent: Arc::default(),
+                    shared: Arc::new(SetShared::default()),
+                };
+                assert!(
+                    game.end_spent_region(&mut set, 0),
+                    "the spent region did not end"
+                );
+                let host = game.lan.as_ref().unwrap();
+                assert_eq!(
+                    host.ender_pearls.len(),
+                    1,
+                    "the pearl did not come back to the server's host"
+                );
+                assert_eq!(host.ender_pearls[0].chunk, (62, 125));
+                assert!(
+                    host.ender_pearls[0].dim == Dim::Overworld
+                        && game
+                            .tickets
+                            .ender_pearl_tickets()
+                            .iter()
+                            .any(|t| t.chunk == (62, 125)),
+                    "the pearl back home lost its ticket or level"
+                );
             });
         });
     }

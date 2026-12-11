@@ -1372,7 +1372,7 @@ impl ChunkEncoder {
                 .or_else(|| pot_tag(chunk, hidden.pos))
                 .map(|tag| (kind, tag));
         }
-        let entities = chunk.block_entities.iter().cloned().collect();
+        let entities: FxHashMap<_, _> = chunk.block_entities.iter().cloned().collect();
         let body = self
             .prepare_view(chunk, &entities, SectionMask::ALL, Some(&wires))
             .write();
@@ -1509,29 +1509,29 @@ impl ChunkEncoder {
         }
     }
 
-    fn body(
+    fn body<E: std::hash::BuildHasher>(
         &self,
         chunk: &Chunk,
-        block_entities: &HashMap<(i32, i32, i32), BlockEntity>,
+        block_entities: &HashMap<(i32, i32, i32), BlockEntity, E>,
         around: SectionMask,
     ) -> Vec<u8> {
         self.prepare(chunk, block_entities, around).write()
     }
 
     /// What of a column's body reads the level or the caches.
-    fn prepare(
+    fn prepare<E: std::hash::BuildHasher>(
         &self,
         chunk: &Chunk,
-        block_entities: &HashMap<(i32, i32, i32), BlockEntity>,
+        block_entities: &HashMap<(i32, i32, i32), BlockEntity, E>,
         around: SectionMask,
     ) -> Prepared {
         self.prepare_view(chunk, block_entities, around, None)
     }
 
-    fn prepare_view(
+    fn prepare_view<E: std::hash::BuildHasher>(
         &self,
         chunk: &Chunk,
-        block_entities: &HashMap<(i32, i32, i32), BlockEntity>,
+        block_entities: &HashMap<(i32, i32, i32), BlockEntity, E>,
         around: SectionMask,
         view: Option<&TerrainWires>,
     ) -> Prepared {
@@ -1617,10 +1617,10 @@ impl ChunkEncoder {
         .encode()
     }
 
-    pub fn encode(
+    pub fn encode<E: std::hash::BuildHasher>(
         &self,
         chunk: &Chunk,
-        block_entities: &HashMap<(i32, i32, i32), BlockEntity>,
+        block_entities: &HashMap<(i32, i32, i32), BlockEntity, E>,
     ) -> LevelChunkWithLight {
         let mut packet = self.encode_blocks(chunk, block_entities);
         packet.light = self.light_data(chunk, SectionMask::ALL);
@@ -1628,10 +1628,10 @@ impl ChunkEncoder {
     }
 
     /// The packet without its light.
-    fn encode_blocks(
+    fn encode_blocks<E: std::hash::BuildHasher>(
         &self,
         chunk: &Chunk,
-        block_entities: &HashMap<(i32, i32, i32), BlockEntity>,
+        block_entities: &HashMap<(i32, i32, i32), BlockEntity, E>,
     ) -> LevelChunkWithLight {
         let (wires, block_entities) = self.blocks(chunk, block_entities, None);
         LevelChunkWithLight {
@@ -1662,10 +1662,10 @@ impl ChunkEncoder {
 
     /// The level's sections on the wire, and the column's block entities in
     /// the packet's order.
-    fn blocks(
+    fn blocks<E: std::hash::BuildHasher>(
         &self,
         chunk: &Chunk,
-        block_entities: &HashMap<(i32, i32, i32), BlockEntity>,
+        block_entities: &HashMap<(i32, i32, i32), BlockEntity, E>,
         view: Option<&TerrainWires>,
     ) -> (Vec<Arc<[u8]>>, Vec<BlockEntityInfo>) {
         let mut wires = Vec::with_capacity(self.sections.len());
@@ -1691,10 +1691,10 @@ impl ChunkEncoder {
         (wires, entity_infos)
     }
 
-    fn chunk_entity_info(
+    fn chunk_entity_info<E: std::hash::BuildHasher>(
         &self,
         chunk: &Chunk,
-        block_entities: &HashMap<(i32, i32, i32), BlockEntity>,
+        block_entities: &HashMap<(i32, i32, i32), BlockEntity, E>,
         section: usize,
         index: u16,
         state: u32,

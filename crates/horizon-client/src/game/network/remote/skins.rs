@@ -382,16 +382,16 @@ impl Game<'_> {
                     (None, Some(id)) => Some(horizon_client::skins::NameOrId::Id(id)),
                     _ => None,
                 };
-                key.and_then(|key| {
-                    match self.skin_profiles.borrow_mut().state_for_game(&key) {
+                key.and_then(
+                    |key| match self.skin_profiles.borrow_mut().state_for_game(&key) {
                         horizon_client::skins::Resolve::Done(Some(resolved_profile)) => {
                             resolved_profile.textures().map(|(value, signature)| {
                                 horizon_client::skins::unpack_known(&value, signature)
                             })
                         }
                         _ => None,
-                    }
-                })
+                    },
+                )
                 .unwrap_or_default()
             };
             let skin = {
@@ -400,9 +400,7 @@ impl Game<'_> {
                     downloads.state(kind, url)
                 })
             };
-            let slim = profile
-                .slim
-                .unwrap_or(skin.is_some() && textures.slim);
+            let slim = profile.slim.unwrap_or(skin.is_some() && textures.slim);
             resolved.push((i, skin, slim));
         }
         for (i, skin, slim) in resolved {

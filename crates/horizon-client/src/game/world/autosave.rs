@@ -152,10 +152,13 @@ impl Game<'_> {
                         guests.iter().find(|g| g.conn == conn).map(|g| (g, held))
                     })
                     .collect();
-                self.player_autosaves
-                    .save_disk_sealed(players, &self.world_root, |player, held| {
+                self.player_autosaves.save_disk_sealed(
+                    players,
+                    &self.world_root,
+                    |player, held| {
                         provenance.census(tick, Pass::Save, Place::Player(player.uuid), &held)
-                    });
+                    },
+                );
             }
         }
         if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer

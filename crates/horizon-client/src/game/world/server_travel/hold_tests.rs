@@ -518,14 +518,19 @@ fn a_cross_level_tp_finds_the_sleeper_again_after_a_listener_removes_a_fake() {
     struct Removes(Arc<Mutex<Option<PlayerRef>>>);
     #[mod_api::__subscriptions]
     impl Hooks for Removes {
-        fn player_bed_leave(&self, host: &mut dyn ServerHost, _event: &mut PlayerBedLeaveEvent<'_>) {
+        fn player_bed_leave(
+            &self,
+            host: &mut dyn ServerHost,
+            _event: &mut PlayerBedLeaveEvent<'_>,
+        ) {
             if let Some(fake) = *self.0.lock().unwrap() {
                 fake.remove_fake(host);
             }
         }
     }
     let fake = Arc::new(Mutex::new(None));
-    let mods: mod_api::Mods = vec![ModEntry::new("removes", Box::new(Removes(fake.clone())))].into();
+    let mods: mod_api::Mods =
+        vec![ModEntry::new("removes", Box::new(Removes(fake.clone())))].into();
     mod_platform::testing::with_mods(mods, || {
         let mut resources = None;
         let (mut game, _rx) = server(&mut resources);
