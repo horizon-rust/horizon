@@ -2393,6 +2393,7 @@ mod tests {
             fire_ticks: 0,
             health: 0,
             fall_distance: 0,
+            gravity: 0,
             support: stand.support,
             flags: [false; 7],
             blocks: game.world.region_stamp([0; 3], [1; 3]).unwrap(),

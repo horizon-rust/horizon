@@ -2003,10 +2003,11 @@ pub struct ArmorStand {
     pub nameplate: crate::entities::nameplate::NameplateDistances,
 }
 /// Everything the physics and environment phases of a stand's tick read: its own movement state,
-/// the identity and write count of the block containers around it, and the world border. A tick
-/// that starts from a key and ends at the same key is a fixed point of those phases: they are
-/// functions of the key alone (when no mod listens and nothing can stop it), so the next tick from
-/// that key does nothing either.
+/// the gravity its fall reads (`get_gravity`: the `minecraft:gravity` attribute, or none under
+/// `NoGravity`), the identity and write count of the block containers around it, and the world
+/// border. A tick that starts from a key and ends at the same key is a fixed point of those
+/// phases: they are functions of the key alone (when no mod listens and nothing can stop it), so
+/// the next tick from that key does nothing either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StandRestKey {
     pub position: [u64; 3],
@@ -2015,6 +2016,7 @@ pub struct StandRestKey {
     pub fire_ticks: i32,
     pub health: u32,
     pub fall_distance: u64,
+    pub gravity: u64,
     pub support: horizon_world::ground_support::GroundState,
     /// marker, no_gravity, invisible, small, leather boots, no_physics set, no_physics value.
     pub flags: [bool; 7],

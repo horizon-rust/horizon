@@ -211,24 +211,10 @@ impl Game<'_> {
             // Looked at without a `&mut`, which the list counts as a touch: most stands wear
             // nothing and never did.
             let stand = &self.armor_stands[i];
-            if stand.equipment.is_empty()
-                && !stand.live.has_worn()
-                && !stand.live.unbuilt_names("minecraft:gravity")
-            {
+            if stand.equipment.is_empty() && !stand.live.has_worn() {
                 continue;
             }
             let a = &mut self.armor_stands[i];
-            // A stand whose saved or written gravity no map holds yet builds
-            // its map here, so its fall reads the attribute from the first tick.
-            if a.live.unbuilt_names("minecraft:gravity") {
-                let _ = a.live.read(
-                    &catalog,
-                    "minecraft:armor_stand",
-                    "minecraft:gravity",
-                    horizon_world::attribute_map::ValueKind::Computed,
-                    Vec::new,
-                );
-            }
             let changed = a.live.collect_equipment_changes(
                 &catalog,
                 "minecraft:armor_stand",
@@ -251,6 +237,31 @@ impl Game<'_> {
                 Vec::new,
             );
             warn_failed(d.id, "minecraft:ender_dragon", changed);
+        }
+    }
+
+    /// Builds the live map of every stand whose saved or written gravity no
+    /// map holds yet, before the stands tick: a stand's fall reads
+    /// `LivingEntity.getDefaultGravity` (the `minecraft:gravity` attribute)
+    /// from its first tick, not the 0.08 a mapless stand answers. The stands
+    /// tick before the equipment pass, which then reuses the built maps. A
+    /// built map is kept, so a stand that names no gravity costs one check,
+    /// looked at without a `&mut` (which the list counts as a touch).
+    pub(in crate::game) fn build_stand_gravity_maps(&self) {
+        if self.remote.is_some() || self.options.execution_role.is_client() {
+            return;
+        }
+        let catalog = self.motion.attributes.clone();
+        for a in &self.armor_stands {
+            if a.live.built().is_none() && a.live.unbuilt_names("minecraft:gravity") {
+                let _ = a.live.read(
+                    &catalog,
+                    "minecraft:armor_stand",
+                    "minecraft:gravity",
+                    horizon_world::attribute_map::ValueKind::Computed,
+                    Vec::new,
+                );
+            }
         }
     }
 
