@@ -250,7 +250,7 @@ impl Request {
     /// The squared distance in blocks from `position` to the tile's nearest
     /// point (0 inside it): how near a player is to what the tile shows, as the
     /// client orders its tiles.
-    pub fn gap_squared(&self, position: [f64; 3]) -> f64 {
+    pub(crate) fn gap_squared(&self, position: [f64; 3]) -> f64 {
         let size = self.stride.saturating_mul(SIDE as i32);
         let gap = |c: f64, lo: i32| {
             (f64::from(lo) - c)
