@@ -127,3 +127,30 @@ pub fn require_anvil(world: &Path, operation: &str) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversion_journal_target_rejects_oversized_journal() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-world-storage-journal-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join(CONVERT_JOURNAL);
+        fs::write(&journal, b"native\n").unwrap();
+        assert_eq!(
+            conversion_journal_target(&dir).unwrap().as_deref(),
+            Some("native")
+        );
+        fs::write(&journal, format!("native{}\n", " ".repeat(128))).unwrap();
+        let error = conversion_journal_target(&dir)
+            .err()
+            .expect("oversized journal must be rejected");
+        assert!(error.to_string().contains("unreadable"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

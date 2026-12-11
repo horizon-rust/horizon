@@ -943,6 +943,36 @@ fn convert_world_resume_to_native_preserves_newer_anvil_metadata() {
 }
 
 #[test]
+fn converts_nested_dimension_named_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fixture_world(world);
+    let nested = save::dimension_dir(world, "test:foo/data");
+    fixture_dimension(&nested, LevelShape::OVERWORLD, 99);
+    let report = run_world(world, Format::Native);
+    assert!(
+        report
+            .dimensions
+            .iter()
+            .any(|dim| dim.id == "test:foo/data"),
+        "expected test:foo/data in {:?}",
+        report.dimensions
+    );
+    assert!(nested.join(STORE_DIR).is_dir());
+    let report = run_world(world, Format::Anvil);
+    assert!(
+        report
+            .dimensions
+            .iter()
+            .any(|dim| dim.id == "test:foo/data"),
+        "expected test:foo/data in {:?}",
+        report.dimensions
+    );
+    assert!(!nested.join(STORE_DIR).exists());
+    assert!(nested.join(FULL_FILE).is_file());
+}
+
+#[test]
 fn convert_world_resume_to_anvil_preserves_newer_level_dat_saved_before_cleanup() {
     install_once();
     let dir = tempfile::tempdir().unwrap();
