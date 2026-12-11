@@ -2,7 +2,7 @@
 //! The controller keeps at most one batch in flight beyond the last ACK.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
+    env, fs,
     io::{self, BufRead, Write as _},
     path::Path,
     sync::Arc,
@@ -123,12 +123,22 @@ fn check(root: &Path, seed: u32, ack: u32, expected_digest: u64, sent: u32) -> i
     };
     keys.extend(later.keys().copied());
     verify_recovered(&store, &expected, &later, keys, ack)?;
+    drop(store);
+    let absolute = std::path::absolute(root)?;
+    let scratch = tempfile::tempdir_in(absolute.parent().unwrap_or(&absolute))?;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::copy(entry.path(), scratch.path().join(entry.file_name()))?;
+        }
+    }
+    let store = open(scratch.path())?;
     let probe = Key::chunk(-1, 0);
     store.write(&[(probe, Some(b"after recovery"))])?;
     store.sync()?;
     drop(store);
     assert_eq!(
-        open(root)?.read(probe)?.as_deref(),
+        open(scratch.path())?.read(probe)?.as_deref(),
         Some(b"after recovery".as_slice())
     );
     println!("CHECK {ack} OK");
@@ -240,6 +250,18 @@ fn checker_accepts_a_missing_root_only_before_the_first_ack() {
     advance(&mut model, batch(seed, 1));
     let err = check(&temp.path().join("lost"), seed, 1, digest(&model), 1).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn recovery_check_can_run_twice_on_the_same_store() {
+    let root = tempfile::tempdir().unwrap();
+    let hash = digest(&Model::new());
+    check(root.path(), 7, 0, hash, 0).unwrap();
+    check(root.path(), 7, 0, hash, 0).unwrap();
+    assert_eq!(
+        open(root.path()).unwrap().read(Key::chunk(-1, 0)).unwrap(),
+        None
+    );
 }
 
 fn main() -> io::Result<()> {
