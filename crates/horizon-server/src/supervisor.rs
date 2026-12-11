@@ -696,46 +696,6 @@ fn mark_running(shared: &Shared, pid: u32) -> bool {
     true
 }
 
-/// After vanilla's startup line, wait for a usable status reply. Older game builds do not have the
-/// temporary startup endpoint, and No AI deliberately omits the control endpoint, so a missing or
-/// refused endpoint is a valid readiness signal only before this process has answered once.
-fn wait_for_ready(shared: Arc<Shared>, pid: u32) {
-    let mut seen_endpoint = false;
-    loop {
-        let starting = {
-            let state = shared.state.lock().unwrap();
-            state.engine_pid == Some(pid) && state.phase == Phase::Starting
-        };
-        if !starting {
-            return;
-        }
-
-        match engine::Control::connect(&shared.dir) {
-            Ok(mut control) => {
-                seen_endpoint = true;
-                if control
-                    .ask("server-status")
-                    .is_ok_and(|reply| reply.get("error").is_none())
-                {
-                    mark_running(&shared, pid);
-                    return;
-                }
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                ) && !seen_endpoint =>
-            {
-                mark_running(&shared, pid);
-                return;
-            }
-            Err(_) => {}
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-}
-
 fn pump(shared: &Arc<Shared>, pid: u32, from: impl Read + Send + 'static, to_stderr: bool) {
     let shared = shared.clone();
     let _ = thread::Builder::new()
@@ -753,10 +713,10 @@ fn pump(shared: &Arc<Shared>, pid: u32, from: impl Read + Send + 'static, to_std
                     let message = info_message(&line);
                     if is_done_message(message) && !readiness_started {
                         readiness_started = true;
-                        let ready = shared.clone();
-                        let _ = thread::Builder::new()
-                            .name("engine-readiness".into())
-                            .spawn(move || wait_for_ready(ready, pid));
+                        // Done is vanilla's authoritative startup boundary. Marking it here closes
+                        // the race where management connects after Done while the readiness probe
+                        // still reports the game as starting.
+                        mark_running(&shared, pid);
                     } else if (message.starts_with("Stopping server")
                         || message.starts_with("Stopping in "))
                         && shared.state.lock().unwrap().engine_pid == Some(pid)
@@ -1390,167 +1350,7 @@ mod tests {
     }
 
     #[test]
-    fn pump_waits_for_a_non_error_status_after_done() {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-            sync::mpsc,
-        };
-
-        let dir =
-            std::env::temp_dir().join(format!("horizon-server-readiness-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".horizon")).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::fs::write(
-            launch::control_path(&dir),
-            json!({ "port": port, "token": "t" }).to_string(),
-        )
-        .unwrap();
-
-        let (error_tx, error_rx) = mpsc::channel();
-        let (continue_tx, continue_rx) = mpsc::channel();
-        let server = thread::spawn(move || {
-            let mut first = listener.accept().unwrap().0;
-            let mut reader = BufReader::new(first.try_clone().unwrap());
-            let mut request = String::new();
-            reader.read_line(&mut request).unwrap();
-            first.write_all(b"{\"ok\":true}\n").unwrap();
-            request.clear();
-            reader.read_line(&mut request).unwrap();
-            assert_eq!(request.trim(), "server-status");
-            first
-                .write_all(b"{\"error\":\"the dedicated server is still starting\"}\n")
-                .unwrap();
-            error_tx.send(()).unwrap();
-            continue_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            drop(reader);
-            drop(first);
-
-            let mut second = listener.accept().unwrap().0;
-            let mut reader = BufReader::new(second.try_clone().unwrap());
-            request.clear();
-            reader.read_line(&mut request).unwrap();
-            second.write_all(b"{\"ok\":true}\n").unwrap();
-            request.clear();
-            reader.read_line(&mut request).unwrap();
-            assert_eq!(request.trim(), "server-status");
-            second.write_all(b"{\"tps\":20.0}\n").unwrap();
-        });
-
-        let shared = Shared::with_install(&dir, None);
-        let pid = std::process::id();
-        shared.state.lock().unwrap().engine_pid = Some(pid);
-        pump(
-            &shared,
-            pid,
-            std::io::Cursor::new(b"[12:00:00] [Server thread/INFO]: Done (2.1s)!\n".to_vec()),
-            false,
-        );
-        error_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(shared.phase(), Phase::Starting);
-        continue_tx.send(()).unwrap();
-
-        let state = shared.state.lock().unwrap();
-        let (state, timeout) = shared
-            .event_added
-            .wait_timeout_while(state, Duration::from_secs(3), |state| {
-                state.phase != Phase::Running
-            })
-            .unwrap();
-        assert!(
-            !timeout.timed_out(),
-            "the successful status reply marks ready"
-        );
-        assert_eq!(state.phase, Phase::Running);
-        server.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn pump_does_not_mark_ready_after_a_seen_endpoint_disappears() {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-            sync::mpsc,
-        };
-
-        let dir = std::env::temp_dir().join(format!(
-            "horizon-server-lost-readiness-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".horizon")).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let control_path = launch::control_path(&dir);
-        std::fs::write(
-            &control_path,
-            json!({ "port": port, "token": "t" }).to_string(),
-        )
-        .unwrap();
-
-        let (error_tx, error_rx) = mpsc::channel();
-        let (close_tx, close_rx) = mpsc::channel();
-        let (closed_tx, closed_rx) = mpsc::channel();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            reader.read_line(&mut request).unwrap();
-            stream.write_all(b"{\"ok\":true}\n").unwrap();
-            request.clear();
-            reader.read_line(&mut request).unwrap();
-            assert_eq!(request.trim(), "server-status");
-            stream
-                .write_all(b"{\"error\":\"the dedicated server is still starting\"}\n")
-                .unwrap();
-            error_tx.send(()).unwrap();
-            close_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            drop(reader);
-            drop(stream);
-            drop(listener);
-            closed_tx.send(()).unwrap();
-        });
-
-        let shared = Shared::with_install(&dir, None);
-        let pid = std::process::id();
-        shared.state.lock().unwrap().engine_pid = Some(pid);
-        pump(
-            &shared,
-            pid,
-            std::io::Cursor::new(b"[12:00:00] [Server thread/INFO]: Done (2.1s)!\n".to_vec()),
-            false,
-        );
-        error_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(shared.phase(), Phase::Starting);
-
-        close_tx.send(()).unwrap();
-        closed_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        std::fs::remove_file(control_path).unwrap();
-
-        let state = shared.state.lock().unwrap();
-        let (state, timeout) = shared
-            .event_added
-            .wait_timeout_while(state, Duration::from_millis(800), |state| {
-                state.phase == Phase::Starting
-            })
-            .unwrap();
-        assert!(
-            timeout.timed_out(),
-            "lost endpoint must not mark the game ready"
-        );
-        assert_eq!(state.phase, Phase::Starting);
-        drop(state);
-
-        shared.state.lock().unwrap().phase = Phase::Stopping;
-        server.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn pump_accepts_done_when_no_control_endpoint_exists() {
+    fn pump_marks_running_immediately_after_done() {
         let dir = std::env::temp_dir().join(format!(
             "horizon-server-no-control-readiness-{}",
             std::process::id()
