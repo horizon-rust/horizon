@@ -1355,7 +1355,7 @@ impl Launcher {
                                 url,
                             );
                         }
-                        return Ok(trf(
+                        let mut text = trf(
                             "Installed {pack} {version} as its own profile with {mods}, each \
                              checked. Play it from the list above.",
                             &[
@@ -1363,7 +1363,18 @@ impl Launcher {
                                 ("version", &pack.version),
                                 ("mods", &pack.mods.join(", ")),
                             ],
-                        ));
+                        )
+                        .to_string();
+                        if !pack.held_off.is_empty() {
+                            text.push_str(&format!(
+                                " {}",
+                                trf(
+                                    "Native mods left off until you allow them: {mods}.",
+                                    &[("mods", &pack.held_off.join(", "))]
+                                )
+                            ));
+                        }
+                        return Ok(text);
                     }
                     if modpack {
                         let folder = modpacks::downloads()?;
@@ -1457,6 +1468,7 @@ impl Launcher {
         let field = div()
             .id("mods-search")
             .track_focus(&m.focus)
+            .child(crate::pad_nav::field(&m.focus))
             .flex()
             .items_center()
             .gap(px(10.))

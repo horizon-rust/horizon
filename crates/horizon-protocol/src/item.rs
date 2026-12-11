@@ -66,6 +66,8 @@ pub mod component {
     pub const CUSTOM_NAME: i32 = 6;
     pub const ITEM_NAME: i32 = 9;
     pub const ITEM_MODEL: i32 = 10;
+    /// `minecraft:tooltip_style`: an `Identifier` naming the tooltip sprites.
+    pub const TOOLTIP_STYLE: i32 = 35;
     pub const LORE: i32 = 11;
     pub const RARITY: i32 = 12;
     pub const ENCHANTMENTS: i32 = 13;
@@ -277,6 +279,24 @@ impl FireworkExplosion {
     }
 }
 
+/// `n` elements read one at a time, reserving only a capped capacity up
+/// front (see [`Reader::initial_capacity`]): a truncated packet claiming
+/// many elements is refused as soon as its bytes run out, without first
+/// allocating for all of them. A free function, not inline loops in
+/// [`Component::read`], so the reading loop stays out of that recursive
+/// function's debug frame (the nested-bundle stack tests measure it).
+fn counted<T>(
+    r: &mut Reader,
+    n: usize,
+    mut read: impl FnMut(&mut Reader) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut out = Vec::with_capacity(r.initial_capacity(n));
+    for _ in 0..n {
+        out.push(read(r)?);
+    }
+    Ok(out)
+}
+
 /// `Filterable.streamCodec`: the raw value, then an optional filtered one.
 fn filterable<T>(
     r: &mut Reader,
@@ -376,9 +396,7 @@ impl Component {
                 let author = r.string(32767)?;
                 let generation = r.varint()?;
                 let n = r.count(r.remaining())?;
-                let mut pages = (0..n)
-                    .map(|_| filterable(r, |r| r.nbt()))
-                    .collect::<Result<Vec<_>>>()?;
+                let mut pages = counted(r, n, |r| filterable(r, |r| r.nbt()))?;
                 let (pages, pages_filtered) = filtered_variants(&mut pages);
                 Self::WrittenBook(WrittenBook {
                     title,
@@ -399,7 +417,10 @@ impl Component {
             ENCHANTMENT_GLINT_OVERRIDE => Self::Bool(r.bool()?),
             CUSTOM_NAME | ITEM_NAME => Self::Text(r.nbt()?),
             CUSTOM_DATA => Self::Nbt(r.nbt()?),
-            ITEM_MODEL => Self::Ident(r.string(32767)?),
+            // `item_model` and `tooltip_style` (which names the style's
+            // `tooltip/<path>_background` and `_frame` sprites): an `Identifier`.
+            // One arm: each arm adds to this recursive function's debug frame.
+            ITEM_MODEL | TOOLTIP_STYLE => Self::Ident(r.string(32767)?),
             LORE => {
                 let n = r.count(256)?;
                 Self::Lore((0..n).map(|_| r.nbt()).collect::<Result<_>>()?)
@@ -408,23 +429,15 @@ impl Component {
             // (the registry id), then the duration, both varints.
             SUSPICIOUS_STEW_EFFECTS => {
                 let n = r.count(r.remaining())?;
-                Self::StewEffects(
-                    (0..n)
-                        .map(|_| Ok((r.varint()?, r.varint()?)))
-                        .collect::<Result<_>>()?,
-                )
+                Self::StewEffects(counted(r, n, |r| Ok((r.varint()?, r.varint()?)))?)
             }
             // An older client's enchantments in its own numbering are read as the pinned ones (ids::synced_up).
             ENCHANTMENTS | STORED_ENCHANTMENTS => {
                 let n = r.count(r.remaining())?;
-                Self::Enchantments(
-                    (0..n)
-                        .map(|_| {
-                            let e = ids::synced_up("minecraft:enchantment", r.varint()?);
-                            Ok((e, r.varint()?))
-                        })
-                        .collect::<Result<_>>()?,
-                )
+                Self::Enchantments(counted(r, n, |r| {
+                    let e = ids::synced_up("minecraft:enchantment", r.varint()?);
+                    Ok((e, r.varint()?))
+                })?)
             }
             POTION_CONTENTS => {
                 let potion = if r.bool()? { Some(r.varint()?) } else { None };
@@ -452,7 +465,7 @@ impl Component {
             PROFILE => {
                 fn properties(r: &mut Reader) -> Result<Vec<(String, String, Option<String>)>> {
                     let n = r.count(1024)?;
-                    let mut out = Vec::with_capacity(n);
+                    let mut out = Vec::with_capacity(r.initial_capacity(n));
                     for _ in 0..n {
                         let name = r.string(32767)?;
                         let value = r.string(32767)?;
@@ -495,13 +508,13 @@ impl Component {
                     });
                 }
                 let n = r.count(r.remaining())?;
-                let floats = (0..n).map(|_| r.f32()).collect::<Result<_>>()?;
+                let floats = counted(r, n, |r| r.f32())?;
                 let n = r.count(r.remaining())?;
-                let flags = (0..n).map(|_| r.bool()).collect::<Result<_>>()?;
+                let flags = counted(r, n, |r| r.bool())?;
                 let n = r.count(r.remaining())?;
-                let strings = (0..n).map(|_| r.string(32767)).collect::<Result<_>>()?;
+                let strings = counted(r, n, |r| r.string(32767))?;
                 let n = r.count(r.remaining())?;
-                let colors = (0..n).map(|_| r.i32()).collect::<Result<_>>()?;
+                let colors = counted(r, n, |r| r.i32())?;
                 Self::CustomModelData {
                     floats,
                     flags,
@@ -563,7 +576,9 @@ impl Component {
                 let bytes = r.since(start);
                 let mut ids = Reader::new(bytes);
                 match ids.varint() {
-                    Ok(id @ 1..) if ids.remaining() == 0 => Self::Instrument(id - 1),
+                    Ok(id @ 1..) if ids.remaining() == 0 => {
+                        Self::Instrument(ids::synced_up("minecraft:instrument", id - 1))
+                    }
                     _ => Self::Raw(bytes.to_vec()),
                 }
             }
@@ -607,7 +622,7 @@ impl Component {
     fn banner_layers(bytes: &[u8]) -> Option<Vec<(i32, i32)>> {
         let mut r = Reader::new(bytes);
         let n = r.count(r.remaining() / 2).ok()?;
-        let mut layers = Vec::with_capacity(n);
+        let mut layers = Vec::with_capacity(r.initial_capacity(n));
         for _ in 0..n {
             let pattern = r.varint().ok()?;
             let color = r.varint().ok()?;
@@ -663,7 +678,9 @@ impl Component {
                 material.write(w, TrimMaterial::write);
                 pattern.write(w, TrimPattern::write);
             }
-            Self::Instrument(id) => w.varint(id + 1),
+            Self::Instrument(id) => {
+                w.varint(ids::synced_down_or_first("minecraft:instrument", *id) + 1)
+            }
             Self::PaintingVariant(id) => {
                 w.varint(ids::synced_down_or_first("minecraft:painting_variant", *id) + 1)
             }
@@ -847,7 +864,7 @@ fn read_optional_profile(r: &mut Reader) -> Result<Profile> {
     let name = if r.bool()? { Some(r.string(16)?) } else { None };
     let id = if r.bool()? { Some(r.uuid()?) } else { None };
     let n = r.count(16)?;
-    let mut properties = Vec::with_capacity(n);
+    let mut properties = Vec::with_capacity(r.initial_capacity(n));
     for _ in 0..n {
         let name = r.string(64)?;
         let value = r.string(32767)?;
@@ -1983,6 +2000,19 @@ mod tests {
         assert!(!rest.is_empty());
         let mut again = Writer::new();
         read.write(component::POTION_CONTENTS, &mut again);
+        assert_eq!(again.data, w.data);
+    }
+
+    #[test]
+    fn tooltip_style_reads_as_an_identifier() {
+        let mut w = Writer::new();
+        w.string("sunfall:rare");
+        let mut r = Reader::new(&w.data);
+        let read = Component::read(component::TOOLTIP_STYLE, &mut r).unwrap();
+        assert_eq!(read, Component::Ident("sunfall:rare".into()));
+        assert_eq!(r.remaining(), 0);
+        let mut again = Writer::new();
+        read.write(component::TOOLTIP_STYLE, &mut again);
         assert_eq!(again.data, w.data);
     }
 

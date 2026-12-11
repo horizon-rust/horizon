@@ -244,10 +244,11 @@ def ask(s, port, name, label, bots, layout, distance, out, dump, bots_bin, secon
     if dump:
         dump_dir = out / 'tiles' / name
         dump_dir.mkdir(parents=True)
+    link_sock = None
     if link:
         # The bots reach the server over a link of that many bytes a second and milliseconds each way (far_link.py).
         listen = lab.free_port()
-        far_link.serve(listen, port, link[0], link[1] / 1000)
+        link_sock = far_link.serve(listen, port, link[0], link[1] / 1000)
         port = listen
     command = [bots_bin, '--server', f'127.0.0.1:{port}', '--bots', bots, '--behaviour', 'idle',
                '--brand', 'horizon', '--far', distance, '--far-after', FAR_AFTER, '--join-every', 0.25,
@@ -259,44 +260,49 @@ def ask(s, port, name, label, bots, layout, distance, out, dump, bots_bin, secon
     if dump_dir:
         command += ['--far-dump', dump_dir]
     command += list(bot_args)
-    # Both counters start before any request; whole-server CPU includes bot joins and setup.
-    pid = s.process.pid
-    far0, cpu0 = thread_cpu(pid, 'Far terrain')
-    t0 = time.time()
-    # The bots write to their own copy of the handle: this one closes once they started.
-    with open(out / f'{name}-bots.err', 'w') as errors:
-        bots_proc = subprocess.Popen([str(c) for c in command], stdout=subprocess.PIPE, text=True,
-                                     stderr=errors)
-    done = threading.Event()
+    try:
+        # Both counters start before any request; whole-server CPU includes bot joins and setup.
+        pid = s.process.pid
+        far0, cpu0 = thread_cpu(pid, 'Far terrain')
+        t0 = time.time()
+        # The bots write to their own copy of the handle: this one closes once they started.
+        with open(out / f'{name}-bots.err', 'w') as errors:
+            bots_proc = subprocess.Popen([str(c) for c in command], stdout=subprocess.PIPE, text=True,
+                                         stderr=errors)
+        done = threading.Event()
 
-    def watch():
-        # The bots print a line a second; far_done counts the bots whose pass is over.
-        for line in bots_proc.stdout:
-            try:
-                if json.loads(line).get('far_done') == bots:
-                    done.set()
-            except ValueError:
-                pass
+        def watch():
+            # The bots print a line a second; far_done counts the bots whose pass is over.
+            for line in bots_proc.stdout:
+                try:
+                    if json.loads(line).get('far_done') == bots:
+                        done.set()
+                except ValueError:
+                    pass
 
-    threading.Thread(target=watch, daemon=True).start()
-    s.wait_for(rf'{bot_name}{bots - 1} joined the game', 120)
-    if layout == 'apart':
-        for i in range(bots):
-            s.console(f'tp {bot_name}{i} {i * 10000} 200 0')
-    time.sleep(FAR_AFTER - 1)
-    ticks = []
-    rss_before = rss_mb(pid)
-    rss_peak = rss_before or 0.0
-    # Until every bot's pass is over (or the bots stop at --seconds): MSPT and CPU while tiles are served.
-    while bots_proc.poll() is None and not done.is_set():
-        t = tick_query(s)
-        if t:
-            ticks.append(t)
-        rss_peak = max(rss_peak, rss_mb(pid) or 0.0)
-        done.wait(4)
-    far1, cpu1 = thread_cpu(pid, 'Far terrain')
-    t1 = time.time()
-    bots_proc.wait()
+        threading.Thread(target=watch, daemon=True).start()
+        s.wait_for(rf'{bot_name}{bots - 1} joined the game', 120)
+        if layout == 'apart':
+            for i in range(bots):
+                s.console(f'tp {bot_name}{i} {i * 10000} 200 0')
+        time.sleep(FAR_AFTER - 1)
+        ticks = []
+        rss_before = rss_mb(pid)
+        rss_peak = rss_before or 0.0
+        # Until every bot's pass is over (or the bots stop at --seconds): MSPT and CPU while tiles are served.
+        while bots_proc.poll() is None and not done.is_set():
+            t = tick_query(s)
+            if t:
+                ticks.append(t)
+            rss_peak = max(rss_peak, rss_mb(pid) or 0.0)
+            done.wait(4)
+        far1, cpu1 = thread_cpu(pid, 'Far terrain')
+        t1 = time.time()
+        bots_proc.wait()
+    finally:
+        # The link socket is ours alone: the server and its folder are the caller's to stop and remove.
+        if link_sock is not None:
+            link_sock.close()
     data = json.loads(report.read_text())
     server_timing = timing(log or out / f'{name}.log', log_start)
     per = [b['far'] for b in data['per_bot'] if b.get('far')]

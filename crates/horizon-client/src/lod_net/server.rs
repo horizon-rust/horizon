@@ -145,7 +145,7 @@ struct Player {
     held: Vec<Request>,
     /// Replies sampled, not sent: no view, or the connection has a backlog.
     ready: VecDeque<Completed>,
-    /// Listed in [`WorkerShared::blocked`] to be tried again.
+    /// Listed in the queue's blocked players to be tried again.
     retrying: bool,
 }
 
@@ -598,8 +598,6 @@ struct WorkerShared {
     tiles: Mutex<TileCache>,
     /// Queue and sampling times since the last timing summary.
     worked: Mutex<Worked>,
-    /// Players with replies held for their connection's backlog.
-    blocked: Mutex<Vec<Weak<Seat>>>,
     /// Where the time goes, logged while `HORIZON_FAR_TIMING` is set.
     report: Mutex<timing::Report>,
     timing: bool,
@@ -611,6 +609,10 @@ struct Queue {
     /// The tiles a thread is sampling now, with the jobs that asked for them
     /// meanwhile: they are answered by that sample, not sampled again.
     sampling: HashMap<TileKey, Vec<(Job, Instant)>>,
+    /// Players with replies held for their connection's backlog. Under this
+    /// queue's lock, the one `wake` is waited on with, so a player blocked
+    /// between an idle thread's check and its wait is not missed.
+    blocked: Vec<Weak<Seat>>,
     stop: bool,
 }
 /// A tile as the cache keeps it: its level under one source, and what the
@@ -648,7 +650,6 @@ impl WorkerShared {
             allowed: AtomicUsize::new(workers),
             tiles: Mutex::new(TileCache::new(super::caches().memory)),
             worked: Mutex::default(),
-            blocked: Mutex::default(),
             report: Mutex::new(timing::Report::starting_at(Instant::now())),
             timing: timing::enabled(),
         }
@@ -722,13 +723,13 @@ impl WorkerShared {
 
     /// A player whose replies wait for their connection's backlog.
     fn block(&self, seat: Weak<Seat>) {
-        lock(&self.blocked).push(seat);
+        lock(&self.queue).blocked.push(seat);
         // An idle thread waits with a timeout from now on.
         self.wake.notify_one();
     }
     /// Try again for every player whose replies waited for their backlog.
     fn retry_blocked(&self) {
-        let seats = std::mem::take(&mut *lock(&self.blocked));
+        let seats = std::mem::take(&mut lock(&self.queue).blocked);
         for seat in seats.iter().filter_map(Weak::upgrade) {
             seat.retry(self);
         }
@@ -755,6 +756,9 @@ impl WorkerShared {
     /// (thread 0 too, but it goes on retrying the connections with a backlog).
     fn take(&self, n: usize) -> Option<(Job, Instant, TileKey)> {
         let mut queue = lock(&self.queue);
+        // When the blocked players are next retried: set on first finding
+        // them, kept across wakeups (a pushed job must not put it off).
+        let mut retry_at: Option<Instant> = None;
         loop {
             if queue.stop {
                 return None;
@@ -773,24 +777,31 @@ impl WorkerShared {
                 None
             };
             let Some((conn, mut jobs)) = next else {
-                if lock(&self.blocked).is_empty() {
+                if queue.blocked.is_empty() {
+                    retry_at = None;
                     queue = self
                         .wake
                         .wait(queue)
                         .unwrap_or_else(PoisonError::into_inner);
                     continue;
                 }
-                // Idle with a connection's replies held back: look at it again soon.
-                let (idle, timeout) = self
-                    .wake
-                    .wait_timeout(queue, RETRY)
-                    .unwrap_or_else(PoisonError::into_inner);
-                queue = idle;
-                if timeout.timed_out() {
+                // Idle with a connection's replies held back: look at it again
+                // soon, at the deadline set when first found, however often a
+                // pushed job wakes this thread meanwhile.
+                let deadline = *retry_at.get_or_insert_with(|| Instant::now() + RETRY);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    retry_at = None;
                     drop(queue);
                     self.retry_blocked();
                     queue = lock(&self.queue);
+                    continue;
                 }
+                let (idle, _) = self
+                    .wake
+                    .wait_timeout(queue, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+                queue = idle;
                 continue;
             };
             // The player's nearest tile now; tiles nobody needs any more are refused, unsampled.
@@ -1814,9 +1825,13 @@ mod tests {
         b.close();
         gate.open();
         wait_for("a is answered", || tap_a.count() == 1);
-        thread::sleep(Duration::from_millis(50));
-        // Only a's tile was sampled; b's was dropped from the queue, unsent.
-        assert_eq!(columns.load(Ordering::Relaxed), SIDE * SIDE);
+        // A third player, queued behind b: answered only once the thread has
+        // been past b's tile, so no fixed wait is needed to know it was dropped.
+        let (c, tap_c) = seat(&service, 3, OVERWORLD, &source);
+        c.request(&request(1, 32), Instant::now());
+        wait_for("c is answered", || tap_c.count() == 1);
+        // Only a's and c's tiles were sampled; b's was dropped, unsent.
+        assert_eq!(columns.load(Ordering::Relaxed), 2 * SIDE * SIDE);
         assert_eq!(tap_b.count(), 0);
         assert!(lock(&service.shared.queue).players.is_empty());
     }

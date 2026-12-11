@@ -163,7 +163,10 @@ fn write_potion(value: &Component, w: &mut Writer) -> Result<()> {
 fn read_instrument(r: &mut Reader) -> Result<Component> {
     let holder = r.varint()?;
     if holder != 0 {
-        return Ok(Component::Instrument(holder.wrapping_sub(1)));
+        return Ok(Component::Instrument(ids::synced_up(
+            "minecraft:instrument",
+            holder.wrapping_sub(1),
+        )));
     }
     let mut w = Writer::new();
     w.varint(0);
@@ -392,7 +395,7 @@ fn write_food(stack: &Stack, value: &Component) -> Result<Vec<u8>> {
             match r.varint()? {
                 0 => {
                     let n = r.count(65536)?;
-                    let mut group = Vec::with_capacity(n);
+                    let mut group = Vec::with_capacity(r.initial_capacity(n));
                     for _ in 0..n {
                         let mut value = Writer::new();
                         effect(&mut r, &mut value, false)?;
