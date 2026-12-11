@@ -5346,6 +5346,17 @@ mod texture_table_tests {
             json!({"asset_id": "looks:entity/cat/void",
                 "baby_asset_id": "looks:entity/cat/void_baby"}),
         );
+        sync(
+            "chicken_variant",
+            "looks:plump",
+            json!({"asset_id": "looks:entity/chicken/plump",
+                "baby_asset_id": "looks:entity/chicken/plump_baby", "model": "cold"}),
+        );
+        sync(
+            "frog_variant",
+            "looks:pond",
+            json!({"asset_id": "looks:entity/frog/pond"}),
+        );
         crate::mobs::pack_variants::install_synced_looks(&registries);
         let of = |species, name| {
             let mut m = mob_of_species(species);
@@ -5382,6 +5393,27 @@ mod texture_table_tests {
                 "zombie_nautilus_coral#main".into(),
                 "looks:entity/nautilus/reef".into()
             )
+        );
+        let mut chicken = of(Species::Chicken, "looks:plump");
+        assert_eq!(
+            body(&chicken),
+            (
+                "cold_chicken#main".into(),
+                "looks:entity/chicken/plump".into()
+            )
+        );
+        chicken.extra.age = -24_000;
+        assert_eq!(
+            body(&chicken),
+            (
+                "chicken_baby#main".into(),
+                "looks:entity/chicken/plump_baby".into()
+            )
+        );
+        let frog = of(Species::Frog, "looks:pond");
+        assert_eq!(
+            body(&frog),
+            ("frog#main".into(), "looks:entity/frog/pond".into())
         );
     }
 
@@ -5521,7 +5553,9 @@ mod texture_table_tests {
         }
 
         let mut frog = mob_of_species(Species::Frog);
-        for variant in [0u8, 1, 2, 3, 255] {
+        // Past the game's own entries only 255: the indices after them are the
+        // entries packs add (`pack_variants`), which draw with their own textures.
+        for variant in [0u8, 1, 2, 255] {
             frog.extra.variant = variant;
             let name = match variant {
                 1 => "warm",

@@ -2180,8 +2180,6 @@ fn configure(
                 }
                 crate::datapack_net::finish_transfer().map_err(Reason::plain)?;
                 registries.custom_components = content_verified;
-                // The renderers draw each mob variant with its entry's textures and model.
-                crate::mobs::pack_variants::install_synced_looks(&registries);
                 // A failed write keeps its exception for the disconnect report.
                 let mut lost = None;
                 payloads
@@ -2202,6 +2200,9 @@ fn configure(
                         Ok(())
                     })
                     .map_err(|text| lost.take().unwrap_or_else(|| Reason::plain(text)))?;
+                // Configuration succeeded: the renderers draw each mob variant
+                // with its entry's textures and model.
+                crate::mobs::pack_variants::install_synced_looks(&registries);
                 return Ok(registries);
             }
             _ => {}

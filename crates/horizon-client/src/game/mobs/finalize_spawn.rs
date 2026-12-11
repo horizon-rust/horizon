@@ -44,8 +44,14 @@ impl finalize::FinalizeLevel for FinalizeGame<'_, '_> {
         biome_or_plains(self.biome_name(pos))
     }
     fn biome_tag(&self, tag: &str, pos: [i32; 3]) -> bool {
-        self.biome_name(pos)
-            .is_some_and(|b| self.game.res.mob_data().biome_has(tag, &b))
+        self.biome_name(pos).is_some_and(|b| {
+            // The world's tags with its packs' over the game's own; the
+            // resource-level table is the fall-back for a tag they don't define.
+            self.game
+                .spawn_registries()
+                .biome_has(tag, &b)
+                .unwrap_or_else(|| self.game.res.mob_data().biome_has(tag, &b))
+        })
     }
     fn structures_with_piece_at(&self, pos: [i32; 3]) -> Vec<String> {
         self.game.structures_at(pos)

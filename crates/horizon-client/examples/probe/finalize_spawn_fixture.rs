@@ -14,7 +14,7 @@ use horizon_client::{
         Mob, MobTypes, Species,
         data::MobData,
         finalize::{self, Attr, Ctx, FinalizeLevel, SpawnData, SpawnRegistries},
-        gear,
+        gear, pack_variants,
         render::{DYE_NAMES, VILLAGER_TYPES},
         spawn_rules::Reason,
         spawning::LocalDifficulty,
@@ -170,9 +170,9 @@ fn variant(m: &Mob, v: &mut Vec<String>) {
     let s = m.species();
     let named = |i: Option<u8>| {
         let name = i.map_or("classic", |i| finalize::sound_name(s, i).unwrap_or("?"));
-        format!("minecraft:{name}")
+        pack_variants::qualified(name)
     };
-    let var = format!("minecraft:{}", finalize::variant_name(s, m.extra.variant));
+    let var = pack_variants::qualified(finalize::variant_name(s, m.extra.variant));
     match s {
         S::Pig => {
             v.push(var);

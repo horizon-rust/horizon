@@ -623,7 +623,6 @@ impl Game<'_> {
                     .registry_order(),
             ));
         drop(registries);
-        conditions.check_errors()?;
         // The variant registries are the server's, frozen when it starts: a `/reload` keeps them.
         let spawn_registries = match self.world_tables.as_ref().filter(|_| reload) {
             Some(tables) => tables.spawn_registries.clone(),
@@ -633,8 +632,13 @@ impl Game<'_> {
                 pack_tags
                     .get("worldgen/structure")
                     .unwrap_or(&HashMap::new()),
+                pack_tags
+                    .get("worldgen/biome")
+                    .unwrap_or(&HashMap::new()),
             )),
         };
+        // After the variant load: filtering its entries records condition errors.
+        conditions.check_errors()?;
         Ok((
             Some(WorldTables {
                 conditions,

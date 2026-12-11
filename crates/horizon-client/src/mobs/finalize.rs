@@ -279,6 +279,10 @@ pub struct SpawnRegistries {
     /// The sound variant registries with the sound sets packs and mods give
     /// ([`SpawnRegistries::install_sounds`]).
     sound_sets: Vec<(&'static str, super::pack_variants::SoundRegistry)>,
+    /// The world's `worldgen/biome` tags with its packs' over the game's own
+    /// (`TagLoader.loadTagsForExistingRegistries`), by tag id: a variant's
+    /// `#tag` biome condition reads these, as the server's tags read.
+    biome_tags: std::collections::HashMap<String, std::collections::HashSet<String>>,
 }
 impl SpawnRegistries {
     /// The variant registries of a resources directory alone (every namespace
@@ -290,18 +294,32 @@ impl SpawnRegistries {
             &horizon_world::loot::PackOverlay::NONE,
         )
         .unwrap_or_default();
-        Self::load_with(root, &horizon_world::loot::PackOverlay::NONE, &tags)
+        let biome_tags = crate::items::load_tags(
+            root,
+            "worldgen/biome",
+            &horizon_world::loot::PackOverlay::NONE,
+        )
+        .unwrap_or_default();
+        Self::load_with(
+            root,
+            &horizon_world::loot::PackOverlay::NONE,
+            &tags,
+            &biome_tags,
+        )
     }
     /// `RegistryDataLoader.WORLDGEN_REGISTRIES`' variant registries of a world:
     /// the resource root's entries with the world's packs' over them (a pack's
     /// entry is added, and the same id in a higher pack replaces the game's).
     /// `structure_tags` are the world's structure tags, which a `structure`
-    /// spawn condition's `#tag` names. Each entry beyond the game's own gets
-    /// the index its mobs keep (`pack_variants::add`).
+    /// spawn condition's `#tag` names, and `biome_tags` its biome tags, which
+    /// a `biome` condition's `#tag` names ([`SpawnRegistries::biome_has`]).
+    /// Each entry beyond the game's own gets the index its mobs keep
+    /// (`pack_variants::add`).
     pub fn load_with(
         root: &Path,
         overlay: &horizon_world::loot::PackOverlay,
         structure_tags: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+        biome_tags: &std::collections::HashMap<String, std::collections::HashSet<String>>,
     ) -> Self {
         let structure_tag = |tag: &str| -> Vec<String> {
             let id = super::pack_variants::qualified(tag);
@@ -317,14 +335,13 @@ impl SpawnRegistries {
         let mut sound_sets = Vec::new();
         let mut r = |dir: &'static str| {
             let entries = super::pack_variants::entries(root, dir, overlay);
-            let packed: std::collections::HashSet<&str> =
-                overlay.kind(dir).map(|(id, _)| id).collect();
             let mut sounds = std::collections::HashMap::new();
             for (id, value) in &entries {
                 add_variant_entry(dir, id);
-                if dir.ends_with("_sound_variant")
-                    && (packed.contains(id.as_str()) || !id.starts_with("minecraft:"))
-                {
+                // Every winning entry file's sounds, the game's own included:
+                // a mod may replace a game file in the resource root, and the
+                // game's files name the sounds derived from the entry's name.
+                if dir.ends_with("_sound_variant") {
                     sounds.insert(
                         super::pack_variants::short(id).to_owned(),
                         super::pack_variants::SoundSet::from_json(value),
@@ -360,6 +377,7 @@ impl SpawnRegistries {
             cat_sound: r("cat_sound_variant"),
             wolf_sound: r("wolf_sound_variant"),
             sound_sets: Vec::new(),
+            biome_tags: biome_tags.clone(),
         };
         registries.sound_sets = sound_sets;
         registries
@@ -371,6 +389,15 @@ impl SpawnRegistries {
         for (dir, sounds) in &self.sound_sets {
             super::pack_variants::install_sound_registry(dir, sounds.clone());
         }
+    }
+    /// Whether `biome` is in the world's `worldgen/biome` tag `tag` (a
+    /// condition's `#tag`, with or without its namespace): Some when the
+    /// world's tags define the tag, None when they don't, so a caller with
+    /// its own tag table keeps the fall-back.
+    pub fn biome_has(&self, tag: &str, biome: &str) -> Option<bool> {
+        self.biome_tags
+            .get(&super::pack_variants::qualified(tag))
+            .map(|members| members.contains(biome))
     }
 }
 
@@ -2878,6 +2905,53 @@ pub fn villager_type(biome: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mod's replacement of a game sound file in the resource root is the
+    /// winning file, so its sounds are the entry's; the game's own files
+    /// still give the sounds their names derive.
+    #[test]
+    fn a_root_replacement_of_a_game_sound_file_supplies_its_sounds() {
+        let root =
+            std::env::temp_dir().join(format!("horizon-sound-variant-root-{}", std::process::id()));
+        let cow = root.join("data/minecraft/cow_sound_variant");
+        let pig = root.join("data/minecraft/pig_sound_variant");
+        std::fs::create_dir_all(&cow).unwrap();
+        std::fs::create_dir_all(&pig).unwrap();
+        std::fs::write(
+            cow.join("classic.json"),
+            r#"{"ambient_sound": "test:moo", "death_sound": "test:moo_death"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pig.join("classic.json"),
+            r#"{"adult_sounds": {"ambient_sound": "minecraft:entity.pig.ambient"},
+                "baby_sounds": {"ambient_sound": "minecraft:entity.baby_pig.ambient"}}"#,
+        )
+        .unwrap();
+        let registries = SpawnRegistries::load(&root);
+        std::fs::remove_dir_all(&root).ok();
+        let set = |dir: &'static str, name: &str, kind: &str, baby: bool| {
+            registries
+                .sound_sets
+                .iter()
+                .find(|(d, _)| *d == dir)
+                .and_then(|(_, sounds)| sounds.sets.get(name))
+                .and_then(|sounds| sounds.sound(kind, baby))
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            set("cow_sound_variant", "classic", "ambient", false).as_deref(),
+            Some("test:moo")
+        );
+        assert_eq!(
+            set("pig_sound_variant", "classic", "ambient", false).as_deref(),
+            Some("entity.pig.ambient")
+        );
+        assert_eq!(
+            set("pig_sound_variant", "classic", "ambient", true).as_deref(),
+            Some("entity.baby_pig.ambient")
+        );
+    }
 
     #[test]
     fn wolves_refresh_health_boost_with_default_and_stored_bases() {

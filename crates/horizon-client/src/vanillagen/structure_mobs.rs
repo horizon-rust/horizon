@@ -177,9 +177,14 @@ impl FinalizeLevel for Level<'_> {
         self.biome.to_owned()
     }
     fn biome_tag(&self, tag: &str, _: [i32; 3]) -> bool {
+        // The world's tags with its packs' over the game's own, when the
+        // world gave them; this finalizer's root-only table otherwise.
+        if let Some(has) = self.registries.biome_has(tag, self.biome) {
+            return has;
+        }
         self.data
             .biome_tags
-            .get(tag)
+            .get(&crate::mobs::pack_variants::qualified(tag))
             .is_some_and(|b| b.contains(self.biome))
     }
     fn structures_with_piece_at(&self, _: [i32; 3]) -> Vec<String> {

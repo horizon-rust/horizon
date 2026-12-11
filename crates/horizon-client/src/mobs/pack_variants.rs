@@ -162,9 +162,9 @@ impl SoundSet {
 }
 
 /// The open world's sound variant registries: the entry names in registration
-/// order, and the sound sets a pack or a mod defines (an added entry, or one of
-/// the game's a pack replaces), by entry name. The game's own files keep the
-/// sounds the game derives from the name.
+/// order, and the sound sets the winning entry files give, by entry name. The
+/// game's own files name the sounds the game derives from the name, so a mod
+/// that replaces one of them in the root is heard the same way.
 #[derive(Clone, Debug, Default)]
 pub struct SoundRegistry {
     pub names: Vec<String>,
@@ -237,7 +237,7 @@ impl VariantLook {
     pub const ANGRY: usize = 2;
     /// An entry's data as its codec reads it; None when it names no texture.
     pub fn from_json(value: &Value) -> Option<Self> {
-        let id = |v: &Value| v.as_str().map(|s| intern(short(s)));
+        let id = |v: &Value| v.as_str().and_then(|s| intern(short(s)));
         let wolf = |v: &Value| Some([id(&v["wild"])?, id(&v["tame"])?, id(&v["angry"])?]);
         if let Some(assets) = value.get("assets") {
             return Some(Self {
@@ -250,10 +250,10 @@ impl VariantLook {
         Some(Self {
             adult: [adult; 3],
             baby: value.get("baby_asset_id").and_then(id).map(|b| [b; 3]),
-            model: value
-                .get("model")
-                .and_then(Value::as_str)
-                .map_or("normal", intern),
+            model: match value.get("model").and_then(Value::as_str) {
+                Some(model) => intern(model)?,
+                None => "normal",
+            },
         })
     }
     /// The texture of an adult or a baby: `kind` is [`Self::WILD`], [`Self::TAME`]
@@ -265,8 +265,14 @@ impl VariantLook {
     }
 }
 
-/// One copy of each texture and model name the looks name, for the rest of the process.
-fn intern(name: &str) -> &'static str {
+/// How many texture and model names the looks may intern between them. A
+/// server names them, and an interned copy is kept for the rest of the
+/// process, so the pool is bounded: past it an entry has no look.
+const MAX_INTERNED: usize = 8192;
+
+/// One copy of each texture and model name the looks name, for the rest of the
+/// process; None when the pool is full.
+fn intern(name: &str) -> Option<&'static str> {
     static NAMES: RwLock<std::collections::BTreeSet<&'static str>> =
         RwLock::new(std::collections::BTreeSet::new());
     if let Some(n) = NAMES
@@ -274,15 +280,53 @@ fn intern(name: &str) -> &'static str {
         .unwrap_or_else(PoisonError::into_inner)
         .get(name)
     {
-        return n;
+        return Some(n);
     }
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     if let Some(n) = names.get(name) {
-        return n;
+        return Some(n);
+    }
+    if names.len() >= MAX_INTERNED {
+        return None;
     }
     let n: &'static str = Box::leak(name.to_owned().into_boxed_str());
     names.insert(n);
-    n
+    Some(n)
+}
+
+/// Whether `value` is an entry of `registry` as its `NETWORK_CODEC` (and
+/// `DIRECT_CODEC`) reads it: the baby textures a record requires are there,
+/// and a `model` is one of the registry's `ModelType` names. An entry a
+/// vanilla server could not sync has no look, rather than the adult's
+/// textures standing in for a baby's. The frog and the zombie nautilus have
+/// no baby field.
+fn codec_valid(registry: &str, value: &Value) -> bool {
+    let text = |k: &str| value.get(k).and_then(Value::as_str);
+    let model = |allowed: &[&str]| text("model").is_none_or(|m| allowed.contains(&m));
+    let wolf_set = |k: &str| {
+        value.get(k).is_some_and(|v| {
+            ["wild", "tame", "angry"]
+                .iter()
+                .all(|f| v.get(f).and_then(Value::as_str).is_some())
+        })
+    };
+    match registry {
+        "wolf_variant" => wolf_set("assets") && wolf_set("baby_assets"),
+        "pig_variant" | "chicken_variant" => {
+            text("asset_id").is_some()
+                && text("baby_asset_id").is_some()
+                && model(&["normal", "cold"])
+        }
+        "cow_variant" => {
+            text("asset_id").is_some()
+                && text("baby_asset_id").is_some()
+                && model(&["normal", "cold", "warm"])
+        }
+        "cat_variant" => text("asset_id").is_some() && text("baby_asset_id").is_some(),
+        "zombie_nautilus_variant" => text("asset_id").is_some() && model(&["normal", "warm"]),
+        "frog_variant" => text("asset_id").is_some(),
+        _ => false,
+    }
 }
 
 /// The looks of the registries the client last received, by registry, then entry name.
@@ -296,10 +340,15 @@ pub fn install_looks(registry: &'static str, looks: HashMap<String, VariantLook>
 }
 
 /// The looks of the variant registries a server synchronized
-/// (`ClientboundRegistryDataPacket`): every entry with data (the client fills
-/// a known pack's from its own resources), by name. A registry the server
-/// didn't send keeps what it had.
+/// (`ClientboundRegistryDataPacket`): every codec-valid entry with data (the
+/// client fills a known pack's from its own resources), by name. One server's
+/// looks replace the last one's outright: a registry it didn't send has none,
+/// so no look outlives the session that named it.
 pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
+    LOOKS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
     for dir in LOOK_REGISTRIES {
         let registry = format!("minecraft:{dir}");
         if !registries.registries.contains_key(&registry) {
@@ -309,7 +358,11 @@ pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
             .filter_map(|i| {
                 let id = i32::try_from(i).ok()?;
                 let name = registries.name(&registry, id)?;
-                let look = VariantLook::from_json(&registries.entry_json(&registry, id)?)?;
+                let value = registries.entry_json(&registry, id)?;
+                if !codec_valid(dir, &value) {
+                    return None;
+                }
+                let look = VariantLook::from_json(&value)?;
                 Some((short(name).to_owned(), look))
             })
             .collect();
@@ -367,6 +420,45 @@ mod tests {
         let ids: Vec<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["mypack:ghost", "minecraft:pale", "minecraft:woods"]);
         assert_eq!(entries[2].1["spawn_conditions"][0]["priority"], 7);
+    }
+
+    #[test]
+    fn only_codec_valid_entries_have_looks() {
+        // `PigVariant.NETWORK_CODEC` requires `baby_asset_id` and a known model.
+        assert!(!codec_valid(
+            "pig_variant",
+            &json!({"asset_id": "minecraft:entity/pig/pig_cold", "model": "cold"})
+        ));
+        assert!(!codec_valid(
+            "pig_variant",
+            &json!({"asset_id": "minecraft:entity/pig/pig_cold",
+                "baby_asset_id": "minecraft:entity/pig/pig_cold_baby", "model": "warm"})
+        ));
+        assert!(codec_valid(
+            "pig_variant",
+            &json!({"asset_id": "minecraft:entity/pig/pig_cold",
+                "baby_asset_id": "minecraft:entity/pig/pig_cold_baby", "model": "cold"})
+        ));
+        // The cow's model type also knows `warm`.
+        assert!(codec_valid(
+            "cow_variant",
+            &json!({"asset_id": "minecraft:entity/cow/cow_warm",
+                "baby_asset_id": "minecraft:entity/cow/cow_warm_baby", "model": "warm"})
+        ));
+        // A wolf needs both texture sets complete.
+        let wolf = json!({"wild": "minecraft:entity/wolf/a", "tame": "minecraft:entity/wolf/b",
+            "angry": "minecraft:entity/wolf/c"});
+        assert!(!codec_valid("wolf_variant", &json!({"assets": wolf})));
+        assert!(codec_valid(
+            "wolf_variant",
+            &json!({"assets": wolf, "baby_assets": wolf})
+        ));
+        // The frog has no baby field to require.
+        assert!(codec_valid(
+            "frog_variant",
+            &json!({"asset_id": "minecraft:entity/frog/frog_temperate"})
+        ));
+        assert!(!codec_valid("frog_variant", &json!({})));
     }
 
     #[test]
