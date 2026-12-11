@@ -53,6 +53,16 @@ const LIST_BOTTOM: f32 = 60.0;
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_WIDTH: f32 = 270.0;
 
+/// Native world metadata has no `level.dat_old` to recover from: only a whole-world backup brings
+/// it back, whether the world was picked from the list or opened directly.
+fn native_recovery_message(folder: &str, issue: &crate::save::DatIssue) -> String {
+    let why = match issue {
+        crate::save::DatIssue::Missing => "level.dat is missing",
+        crate::save::DatIssue::Unreadable(why) => why.as_str(),
+    };
+    format!("Failed to load native world \"{folder}\": {why}. Restore a whole-world backup.")
+}
+
 fn edit_top(h: f32) -> f32 {
     ((h.ceil() - 234.0) / 2.0).floor()
 }
@@ -1588,6 +1598,14 @@ impl Title {
         let Some(issue) = crate::save::level_data_needs_recovery(&dir) else {
             return false;
         };
+        if crate::save::is_native_world(&dir) {
+            self.set_mode(Mode::Error {
+                message: native_recovery_message(folder, &issue),
+                return_to: Box::new(Mode::Main),
+                alert: None,
+            });
+            return true;
+        }
         let world = list_worlds(&self.saves)
             .into_iter()
             .find(|w| w.folder == folder)
@@ -1660,15 +1678,8 @@ impl Title {
         let issues = recover_issues(&world_dir);
         if let Some(issue) = &issues[0] {
             if crate::save::is_native_world(&world_dir) {
-                let why = match issue {
-                    crate::save::DatIssue::Missing => "level.dat is missing".to_owned(),
-                    crate::save::DatIssue::Unreadable(why) => why.clone(),
-                };
                 self.set_mode(Mode::Error {
-                    message: format!(
-                        "Failed to load native world \"{}\": {why}. Restore a whole-world backup.",
-                        world.folder
-                    ),
+                    message: native_recovery_message(&world.folder, issue),
                     return_to: Box::new(return_to),
                     alert: None,
                 });
@@ -1767,18 +1778,26 @@ impl Title {
         *self.recent.borrow_mut() = None;
         self.set_mode(Mode::Recovered { world, success });
     }
+    /// Show why a native world can't be optimized. True when it was refused.
+    fn refuse_native_optimize(&mut self, world: &WorldEntry) -> bool {
+        let dir = self.saves.join(&world.folder);
+        let Err(error) = horizon_world::world_storage::require_anvil(&dir, "optimize world") else {
+            return false;
+        };
+        self.set_mode(Mode::Error {
+            message: error.to_string(),
+            return_to: Box::new(Mode::Main),
+            alert: None,
+        });
+        true
+    }
     /// `OptimizeWorldScreen.create`: a world that still needs its file fixes or whose level data
     /// does not read can't be optimized (vanilla logs and `setScreen(null)`, the main menu here).
     /// Horizon stamps level.dat when the run finishes, not before: opening a world with an
     /// older DataVersion is what converts it whole.
     fn begin_optimize(&mut self, world: WorldEntry, erase_cache: bool) {
         let dir = self.saves.join(&world.folder);
-        if let Err(error) = horizon_world::world_storage::require_anvil(&dir, "optimize world") {
-            self.set_mode(Mode::Error {
-                message: error.to_string(),
-                return_to: Box::new(Mode::Main),
-                alert: None,
-            });
+        if self.refuse_native_optimize(&world) {
             return;
         }
         // `getUnfixedDataTagWithFallback`: level.dat_old stands in for a level.dat that does not read.
@@ -2762,6 +2781,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 Some(43),
             ) => {
                 let (world, erase_cache) = (world.clone(), *erase_cache);
+                // Optimize refuses a native world: no backup for an operation that won't run.
+                if self.refuse_native_optimize(&world) {
+                    return Action::None;
+                }
                 self.optimize_after_backup = Some(erase_cache);
                 self.start_backup(world);
                 Action::None

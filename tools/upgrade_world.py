@@ -24,15 +24,14 @@ SERVER = lab.GAME / 'jars' / 'server.jar'
 
 
 def is_native_store_dir(store):
+    """Whether a chunks.horizon folder holds native records. An empty one holds none: it may
+    be an Anvil dimension named like a store that has not saved yet."""
     if not store.is_dir():
         return True
-    has_subdir = False
-    for entry in store.iterdir():
-        if entry.name == 'commit.sec' or entry.suffix.lower() == '.sr':
-            return True
-        if entry.is_dir():
-            has_subdir = True
-    return not has_subdir
+    entries = list(store.iterdir())
+    if any(entry.name == 'commit.sec' or entry.suffix.lower() == '.sr' for entry in entries):
+        return True
+    return bool(entries) and not any(entry.is_dir() for entry in entries)
 
 
 def uses_native_storage(source):

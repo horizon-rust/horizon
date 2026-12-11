@@ -192,6 +192,7 @@ fn factory_refuses_unguarded_or_mixed_native_worlds() {
     let factory = factory();
     let orphan = world.join("orphan");
     fs::create_dir_all(orphan.join(STORE_DIR)).unwrap();
+    fs::write(orphan.join(STORE_DIR).join("commit.sec"), b"store").unwrap();
     assert!(factory(world, &orphan, SHAPE).is_err());
     save::Level::default().write_new_native(world).unwrap();
     for folder in ["region", "entities", "poi"] {
@@ -587,6 +588,21 @@ fn anvil_dimension_with_child_dimension_named_like_native_store_opens() {
     let factory = factory();
     assert!(factory(world, &parent, SHAPE).unwrap().is_none());
     fs::write(child.join("commit.sec"), b"store").unwrap();
+    assert!(factory(world, &parent, SHAPE).is_err());
+}
+
+#[test]
+fn anvil_dimension_with_empty_child_dimension_named_like_native_store_opens() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    save::Level::default().write(world).unwrap();
+    let parent = save::dimension_dir(world, "test:a");
+    let child = save::dimension_dir(world, "test:a/chunks.horizon");
+    fs::create_dir_all(parent.join("region")).unwrap();
+    fs::create_dir_all(&child).unwrap();
+    let factory = factory();
+    assert!(factory(world, &parent, SHAPE).unwrap().is_none());
+    fs::write(child.join("r.0.0.sr"), b"store").unwrap();
     assert!(factory(world, &parent, SHAPE).is_err());
 }
 

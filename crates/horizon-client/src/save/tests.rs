@@ -9,6 +9,7 @@ fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
     let store_path = |world: &Path| dimension_dir(world, "minecraft:overworld").join(NATIVE_STORE);
     assert!(dedicated_world_needs_creation(&orphan).unwrap());
     fs::create_dir_all(store_path(&orphan)).unwrap();
+    fs::write(store_path(&orphan).join("commit.sec"), b"store").unwrap();
     assert!(dedicated_world_needs_creation(&orphan).is_err());
 
     Level::default().write_new_native(&incomplete).unwrap();
@@ -90,7 +91,23 @@ fn dedicated_startup_accepts_anvil_dimension_named_like_a_native_store() {
     fs::create_dir_all(nested.join("region")).unwrap();
     assert!(!dedicated_world_needs_creation(world.path()).unwrap());
     fs::create_dir(dimension.join(NATIVE_STORE)).unwrap();
+    fs::write(dimension.join(NATIVE_STORE).join("r.0.0.sr"), b"store").unwrap();
     assert!(dedicated_world_needs_creation(world.path()).is_err());
+}
+
+#[test]
+fn dedicated_startup_and_upload_accept_empty_anvil_dimension_named_like_a_native_store() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    Level::default().write(world.path()).unwrap();
+    fs::create_dir_all(dimension_dir(world.path(), "pack:a").join("region")).unwrap();
+    let empty = dimension_dir(world.path(), "pack:a/chunks.horizon");
+    fs::create_dir_all(&empty).unwrap();
+    assert!(!dedicated_world_needs_creation(world.path()).unwrap());
+    require_anvil_upload(world.path()).unwrap();
+    fs::write(empty.join("commit.sec"), b"store").unwrap();
+    assert!(dedicated_world_needs_creation(world.path()).is_err());
+    assert!(require_anvil_upload(world.path()).is_err());
 }
 
 #[test]
