@@ -265,7 +265,7 @@ struct horizon_entity_out {
     @location(8) @interpolate(flat) wrap: vec2<f32>,
     @location(9) glint_uv: vec2<f32>,
     // Bit 0: back faces are dropped (entity.wgsl's `cull`). Bit 1: the vertex has full light.
-    // Bit 2: a translucent render type (`OIT_ENTITY`). Bits 3 to 5: what the stage lights the
+    // Bit 2: drawn with blending (`OIT_ENTITY`, or a translucent item). Bits 3 to 5: what the stage lights the
     // quad as, `EntityInput.kind` + 1, or 0 for one Horizon draws itself. Bit 6: a retained
     // block entity's, which Horizon draws without HDR's mark. From bit 8: entity.wgsl's `tier`.
     @location(10) @interpolate(flat) flags: u32,
@@ -309,7 +309,10 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
     // Full light in the vertex itself (`mobs::render::FULL_BRIGHT`), whatever a dynamic light
     // adds: how every full-bright layer is drawn.
     let full = u32(light.x == 240u && light.y == 240u);
-    out.flags = v.cull | (full << 1u) | (((layer >> 24u) & 1u) << 2u) | (staged << 3u)
+    // Blended: a translucent render type, and a translucent item or particle (overlays 32, 33 and 15), which
+    // blends without taking the transparency path.
+    let blended = ((layer >> 24u) & 1u) | u32(o == 15u || o == 32u || o == 33u);
+    out.flags = v.cull | (full << 1u) | (blended << 2u) | (staged << 3u)
         | (((layer >> 16u) & 0xffu) << 8u)@entity_material_flags@;
     return out;
 }
@@ -389,7 +392,9 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
     // opacity (the vertex alpha, 1 past a dissolve mask), unless the pack's `[entity] coverage`
     // is `pack` and its returned alpha decides.
     let alpha = select(albedo.a * tint.a, lit.a, horizon_entity_coverage_pack);
-    if alpha < 0.1 { discard; }
+    // A glow (kind 5, 6 in the flags) is added on, as Horizon draws it: no cutoff, so faint
+    // texels and the death rays' fading ends still add up.
+    if alpha < 0.1 && (horizon_entity_coverage_pack || kind != 6u) { discard; }
     // Vanilla's order from here: the glint, then fog, both in vanilla's gamma.
     var color = vec4(horizon_encode(lit.rgb), alpha);
 ";
@@ -413,8 +418,10 @@ const FOG: &str = "    let fog = horizon_vanilla_globals.fog;
     // resource pack's glowing particle (overlay 45) takes the fog's colour as particles do.
     let glow = ((in.flags >> 3u) & 7u) == 6u && o != 45u;
     let toward = select(fog_color.rgb, vec3(0.0), glow);
+    // The death rays (overlay 37) fade their alpha too, as rendertype_lightning does.
+    let fade = select(1.0, 1.0 - f * fog_color.a, o == 37u);
     return horizon_vanilla_frame_stored(
-        vec4(mix(color.rgb, toward, f * fog_color.a), color.a));
+        vec4(mix(color.rgb, toward, f * fog_color.a), color.a * fade));
 }
 ";
 

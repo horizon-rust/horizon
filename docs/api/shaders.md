@@ -204,9 +204,9 @@ keeps drawing. What a pack works with:
 - **`[entity]`**, `fn entity(input: EntityInput) -> Surface`: the lit colour of what is no block terrain (entities,
   block entities, dropped and framed items, particles; `input.kind` says which), from its texture, tint, vanilla's
   shade and hurt flash, its light and a normal, with the material stage's shadow maps and coloured lights. It returns
-  the material stage's `Surface`, so a pack lights both with one function. The game draws entities and block
-  entities through it so far (`kind` 0 and 1); items and particles keep Horizon's lighting until later releases, and
-  the reference lists what stays Horizon's.
+  the material stage's `Surface`, so a pack lights both with one function. The game draws entities, block
+  entities, items, particles and glows through it so far (`kind` 0, 1, 2, 4 and 5); the first-person hand keeps
+  Horizon's lighting until a later release, and the reference lists what stays Horizon's.
 - **`[frame] primaries`**: `"bt709"` (the default) or `"bt2020"`, the primaries of every colour a stage reads or
   returns. BT.2020 holds colours outside sRGB, which HDR displays show. It needs `blend = "linear"`. `Frame` says
   which in `primaries`, with that space's luminance weights in `luminance`, after `black_level`. `"bt2020"` passes
@@ -242,7 +242,7 @@ file = "tonemap.wgsl"
 file = "material.wgsl"
 coverage = "engine"        # optional: engine (default) or pack, when the material cuts its own holes
 
-[entity]                   # optional: the colour of entities and block entities (items and particles later)
+[entity]                   # optional: the colour of entities, block entities, items and particles (the first-person hand later)
 file = "entity.wgsl"
 coverage = "engine"        # optional: engine (default) or pack, when the stage cuts or fades entities itself
 surface = true             # optional, default false: the stage gets `set_surface`, and `surface_at` reads entities too
