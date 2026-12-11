@@ -46,17 +46,26 @@ impl Game<'_> {
         // off, a non-operator guest gets the unknown-command answer instead of every name
         // and UUID. Operators (the integrated owner included) keep it, as they keep the
         // native commands below.
-        let words: Vec<&str> = command.split(' ').collect();
+        // `split_whitespace`, not `split(' ')`: brigadier skips runs of any
+        // whitespace, so `list  uuids` and `list<TAB>uuids` reach the
+        // dispatcher as `list`; the gate must recognise them too.
+        let words: Vec<&str> = command.split_whitespace().collect();
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        if words[0] == "list"
+        if words.first() == Some(&"list")
             && (words.len() == 1 || words[1..] == ["uuids"])
             && self.native_commands.taken("list").is_none()
         {
             let allowed = self.options.dedicated.is_some() || self.allow_commands();
-            let guest_commands = host.hub.guest(conn).is_some_and(|g| g.permission > 0)
-                || if host.hub.config.integrated {
+            // Operators keep `list` even at permission level zero (an ops.json
+            // entry, `admin_feedback::is_op`), and so do local splitscreen
+            // seats: neither is the remote LAN guest this gate targets.
+            let guest_commands = host.hub.guest(conn).is_some_and(|g| {
+                g.permission > 0
+                    || host.hub.split_players.contains(&g.uuid)
+                    || admin_feedback::is_op(&host.hub, g.uuid)
+            }) || if host.hub.config.integrated {
                     host.hub.config.guest_commands
                 } else {
                     host.settings.guest_commands && allowed

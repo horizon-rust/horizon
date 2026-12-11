@@ -376,4 +376,34 @@ fn a_guest_without_command_access_cannot_list_players() {
         game.lan.as_ref().unwrap().commands.is_empty(),
         "the denied list is not queued either"
     );
+
+    // Brigadier skips runs of any whitespace: the spaced and tabbed spellings
+    // reach the dispatcher as `list`, so the gate must refuse them too.
+    for spaced in ["list  uuids", "list\tuuids", "  list   uuids"] {
+        game.guest_command(BYSTANDER, spaced, None);
+        assert_eq!(
+            system_translates(&guest_rx),
+            ["command.unknown.command".to_owned()],
+            "{spaced:?} with command access off is denied"
+        );
+    }
+    assert!(
+        game.lan.as_ref().unwrap().commands.is_empty(),
+        "no spaced spelling queues the command either"
+    );
+
+    // A level-zero operator (an ops entry at level 0) keeps vanilla's `list`
+    // even with guest command access off; an ordinary guest does not.
+    game.lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .ops
+        .insert(100 + u128::from(BYSTANDER), 0);
+    game.guest_command(BYSTANDER, "list uuids", None);
+    assert_eq!(
+        system_translates(&guest_rx),
+        ["commands.list.players".to_owned()],
+        "a level-zero operator lists the players"
+    );
 }
