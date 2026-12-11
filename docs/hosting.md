@@ -643,8 +643,9 @@ warning in the log, and a port already in use is a warning too, not a server tha
 shorter than 16 characters does the same, with a warning saying so and where to set a longer one: an existing
 short password therefore loses only RCON on the next start (the server and game still run); lengthen
 `"rcon.password"` in `server.toml` (or `rcon.password` in `server.properties`) to 16 characters or more and
-restart the server to get RCON back. The settings are
-read when the server starts. To turn it off again, set `enable-rcon = false`: taking the lines out of
+restart the `horizon-server` process to get RCON back — a game restart (`horizon-server restart`, the API
+or the panel) does not recreate the RCON listener, which only a new supervisor process starts. The
+settings are read when the server starts. To turn it off again, set `enable-rcon = false`: taking the lines out of
 `server.toml` leaves what `server.properties` already holds, as for any other key.
 
 Where it differs from vanilla: a password under 16 characters is refused, a connection that hasn't logged in

@@ -839,7 +839,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   `RconThread.create` does: no password or a port outside 1 to 65535 leaves it off with vanilla's warning, and
   a password shorter than 16 characters leaves it off with a warning naming the length and where to set a
   longer one (`rcon.password` in `server.properties`, or `"rcon.password"` in `server.toml`) — an existing
-  short password loses only RCON, not the server start, until it is lengthened and the server restarted. The
+  short password loses only RCON, not the server start, until it is lengthened and the `horizon-server`
+  supervisor process restarted (a game restart via the CLI, API or panel does not recreate the listener;
+  `rcon::start` runs once, before the game loop). The
   packets are `RconClient`'s: login (3), command (2), the output in packets of 4096 UTF-16 units, `-1` for a refused
   login, `Unknown request <hex>` for another type, `Error executing: <command> (<reason>)` for a command that failed.
   A command goes to the game as an `rcon <line>` request on the control endpoint (`horizon-server cmd` sends
