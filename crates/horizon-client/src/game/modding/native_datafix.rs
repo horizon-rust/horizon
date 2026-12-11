@@ -23,7 +23,7 @@ impl Game<'_> {
         from_version: i32,
         to_version: i32,
     ) -> Result<Compound, DataFixError> {
-        if to_version != horizon_core::version::DATA_VERSION {
+        if to_version != horizon_world::WORLD_DATA_VERSION {
             return Err(DataFixError::TargetNotCurrent(to_version));
         }
         match kind {
@@ -84,15 +84,15 @@ mod tests {
     fn data_fix_names_its_refusals_and_keeps_current_data() {
         with_game(|game| {
             assert_eq!(
-                game.data_fix(DataKind::BlockState, state(), 5023, 5024),
-                Err(DataFixError::TargetNotCurrent(5024))
+                game.data_fix(DataKind::BlockState, state(), 5136, 5137),
+                Err(DataFixError::TargetNotCurrent(5137))
             );
             assert_eq!(
-                game.data_fix(DataKind::BlockState, state(), -1, 5023),
+                game.data_fix(DataKind::BlockState, state(), -1, 5136),
                 Err(DataFixError::Upgrade(NbtUpgradeError::NegativeVersion(-1)))
             );
             assert_eq!(
-                game.data_fix(DataKind::BlockState, state(), 5023, 5023),
+                game.data_fix(DataKind::BlockState, state(), 5136, 5136),
                 Ok(state())
             );
         });
