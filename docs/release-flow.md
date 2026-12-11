@@ -216,7 +216,7 @@ which runs them on main a batch of merges at a time, on the Mac mini's runner:
 
 A pull request still runs its own parity job when it changes a harness script, an oracle
 (`mods/horizon/src/test/`), a probe (`crates/*/examples/`, `game/*_fixture.rs`, `game/*_harness.rs`), the runner
-(`tools/parity*.py`, `tools/lab.py`, `tools/parity_hosts.json`, `parity*.yml`), or carries the `run-parity` label
+(`tools/parity*.py`, `tools/lab.py`, `tools/parity_hosts.json`, `tools/differences/`, `parity*.yml`), or carries the `run-parity` label
 (`run-parity.yml` runs it when the label is added).
 
 ## Game releases

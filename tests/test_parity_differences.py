@@ -48,6 +48,10 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(parity.known_flaky(parity.host_config()), KNOWN_FLAKY)
         deliberate = {e["field"]: e["reason"] for e in entries if e["kind"] == "deliberate"}
         self.assertEqual(deliberate, DELIBERATE_FIELDS)
+        # Each deliberate file itself marks its citation as closest-fit, pending the user's decision.
+        for e in entries:
+            if e["kind"] == "deliberate":
+                self.assertTrue(e.get("contributing_status", "").startswith("closest-fit"), e["id"])
         for e in entries:
             self.assertEqual((differences.REGISTRY / f"{e['id']}.json").exists(), True, e["id"])
 
@@ -68,6 +72,7 @@ class RegistryTests(unittest.TestCase):
         for bad in (entry(kind="sometimes"),
                     entry(id=""),
                     {k: v for k, v in entry().items() if k != "contributing"},
+                    entry(contributing=""),
                     entry(harness="crafter("),
                     entry(predicate="close_enough"),
                     entry(field="LastGossipDecay"),

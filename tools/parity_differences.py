@@ -5,7 +5,9 @@ applies it.
 Each entry names one case (a harness/shard id pattern under "harness", or a normalised saved-data field pattern
 under "field" for the fuzzers), its "kind", the verbatim reason it is excused, and the CONTRIBUTING clause that
 settles it ("contributing": the quoted words, or null where CONTRIBUTING settles nothing -- those entries are
-temporary excuses for open bugs and flakes, listed for the user, not allowed differences). Kinds:
+temporary excuses for open bugs and flakes, listed for the user, not allowed differences). An entry whose
+citation is only the closest fit says so in "contributing_status", in the file itself, for the user to settle.
+Kinds:
 
 - "deliberate": an allowed exception under CONTRIBUTING's "When it doesn't have to be 1:1". A differing case it
   matches (with its named predicate, where it has one) does not count as a divergence.
@@ -29,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "tools" / "differences"
 KINDS = ("deliberate", "quarantine", "known-failing", "known-flaky")
-FIELDS = {"id", "kind", "name", "harness", "field", "predicate", "reason", "contributing"}
+FIELDS = {"id", "kind", "name", "harness", "field", "predicate", "reason", "contributing", "contributing_status"}
 
 
 def set_alike(vanilla, horizon):
@@ -61,9 +63,10 @@ def validate(entries):
             raise ValueError(f"{where}: kind {entry['kind']!r} is not one of {', '.join(KINDS)}")
         if "contributing" not in entry:
             raise ValueError(f"{where}: contributing is required (the CONTRIBUTING clause, or null)")
-        if entry["contributing"] is not None and not isinstance(entry["contributing"], str):
-            raise ValueError(f"{where}: contributing must be a string or null")
-        for key in ("harness", "field", "predicate", "name"):
+        if entry["contributing"] is not None and (not isinstance(entry["contributing"], str)
+                                                  or not entry["contributing"]):
+            raise ValueError(f"{where}: contributing must be a non-empty string or null")
+        for key in ("harness", "field", "predicate", "name", "contributing_status"):
             if key in entry and (not isinstance(entry[key], str) or not entry[key]):
                 raise ValueError(f"{where}: {key} must be a non-empty string")
         for key in ("harness", "field"):
