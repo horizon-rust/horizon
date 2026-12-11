@@ -26,3 +26,7 @@ mod tests;
 #[cfg(test)]
 #[path = "runtime_environment/server_data_version_tests.rs"]
 mod server_data_version_tests;
+
+#[cfg(test)]
+#[path = "runtime_environment/protocol_version_tests.rs"]
+mod protocol_version_tests;

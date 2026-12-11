@@ -273,6 +273,50 @@ mod tests {
         });
     }
 
+    /// A stats file is read by UUID, whole and strictly, and written out as `player_statistics`
+    /// writes them; a missing, malformed, partly valid or oversized file is None.
+    #[test]
+    #[ignore = "daily"]
+    fn offline_statistics_are_read_from_the_stats_file() {
+        with_game(|game| {
+            let dir =
+                std::env::temp_dir().join(format!("horizon-offline-stats-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            game.world_root = dir.clone();
+            let path = super::super::stats::player_json(&dir, "stats", [0, 0, 0, 7]);
+            assert_eq!(game.offline_player_statistics(7), None, "no file yet");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                r#"{"stats":{"minecraft:custom":{"minecraft:jump":9},"minecraft:killed":{"minecraft:zombie":1},"minecraft:mined":{}},"DataVersion":4000}"#,
+            )
+            .unwrap();
+            let read: serde_json::Value =
+                serde_json::from_str(&game.offline_player_statistics(7).unwrap()).unwrap();
+            assert_eq!(read["stats"]["minecraft:custom"]["minecraft:jump"], 9);
+            assert_eq!(read["stats"]["minecraft:killed"]["minecraft:zombie"], 1);
+            assert!(
+                read["stats"].get("minecraft:mined").is_none(),
+                "empty types are left out"
+            );
+            assert_eq!(read["DataVersion"], horizon_world::WORLD_DATA_VERSION);
+            assert_eq!(game.offline_player_statistics(8), None, "another UUID");
+            for bad in [
+                "not json",
+                "[]",
+                r#"{"DataVersion":1}"#,
+                r#"{"stats":{"minecraft:custom":{"minecraft:jump":"x"}}}"#,
+                r#"{"stats":{"minecraft:custom":{"minecraft:jump":4294967297}}}"#,
+            ] {
+                std::fs::write(&path, bad).unwrap();
+                assert_eq!(game.offline_player_statistics(7), None, "{bad}");
+            }
+            std::fs::write(&path, vec![b' '; (4 << 20) + 1]).unwrap();
+            assert_eq!(game.offline_player_statistics(7), None, "over 4 MiB");
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
     /// All statistics read as the stats file has them go back in whole: one the text lacks
     /// is 0 again, each change is reset then set for the scoreboard criteria, and the client
     /// is told on its next request.
