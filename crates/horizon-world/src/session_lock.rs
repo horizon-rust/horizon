@@ -85,7 +85,7 @@ impl SessionLock {
         let file = match Self::open_options(&path)?.open(&path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(err),
         };
         try_lock(&file).map_err(|_| {
             io::Error::other(format!(
