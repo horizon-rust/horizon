@@ -396,14 +396,40 @@ impl Game<'_> {
             {
                 continue;
             }
-            let Some((kind, mod_type)) = this
+            let ticked = this
                 .world
                 .block_entities
                 .get(&pos)
-                .and_then(TickedKind::with_type)
-            else {
+                .and_then(TickedKind::with_type);
+            let Some((kind, mod_type)) = ticked else {
+                // `BoundTickingBlockEntity.tick`: a block entity whose type
+                // is invalid for the block state at its position is skipped
+                // with one warning per ticker; a removed one (no entity
+                // here) stays silent, as vanilla's `isRemoved` check does.
+                if this.world.block_entities.get(&pos).is_some()
+                    && this.world.block_entities.warn_invalid_once(ticker)
+                {
+                    let kind_name = this
+                        .world
+                        .block_entities
+                        .get(&pos)
+                        .map_or("?", ticker_name);
+                    let state = this.world.block(pos.0, pos.1, pos.2);
+                    let state_name = this
+                        .pack
+                        .assets
+                        .registry
+                        .state(state)
+                        .map_or("?", |definition| &*definition.name);
+                    log::warn!(
+                        "Horizon: Block entity {kind_name} @ ({}, {}, {}) state {state_name} invalid for ticking:",
+                        pos.0, pos.1, pos.2
+                    );
+                }
                 continue;
             };
+            // A valid tick resets the invalid-state warning.
+            this.world.block_entities.clear_invalid_warned(ticker);
             match slot.before(&mut BlockEntityTick {
                 game: this,
                 pos,
@@ -437,6 +463,7 @@ impl Game<'_> {
                     this.pack.assets.registry,
                     this.world.block(pos.0, pos.1, pos.2),
                 );
+            let timer = crate::game::native_profile_session::block_entity_timer();
             match kind {
                 // A mod block's template ticker (a furnace burning its fuel and input) is the
                 // template's own: it waits while the block's mod is off. The slots still run.
@@ -471,6 +498,12 @@ impl Game<'_> {
                     }
                 }
             }
+            crate::game::native_profile_session::block_entity_done(
+                timer,
+                || this.world.block_entities.get(&pos).map_or("", ticker_name),
+                this.dim.id(),
+                chunk,
+            );
             slot.after(&mut BlockEntityTick {
                 game: this,
                 pos,
@@ -637,6 +670,11 @@ impl Game<'_> {
     /// `AbstractFurnaceBlockEntity.serverTick` of the furnace at `pos`, and
     /// its block's `lit` following it.
     pub(super) fn tick_furnace(&mut self, pos: Pos) -> Result<()> {
+        if matches!(self.world.block_entities.get(&pos), Some(BlockEntity::Furnace(f))
+            if f.items[..2].iter().flatten().any(|stack| self.quarantine_holds(stack)))
+        {
+            return Ok(());
+        }
         // What the hooks need from before the tick, without cloning stacks: the
         // fuel's id only while the furnace is out (it can light this tick), the
         // input's id (a last item is gone after it smelts) and the result count.
@@ -722,6 +760,14 @@ impl Game<'_> {
         }
         if let Some((Some(item), result)) = smelted {
             self.native_furnace_smelt([pos.0, pos.1, pos.2], &item, &result);
+            if let Some(mint) = super::provenance_mint::MintHost::new(self.lan.as_ref(), self.dim)
+                && let Some(BlockEntity::Furnace(furnace)) = self.world.block_entities.get_mut(&pos)
+                && let Some(stack) = &mut furnace.items[2]
+                && stack.item == result
+                && stack.count > before.3
+            {
+                mint.furnace_result(world_items!(self), stack, [pos.0, pos.1, pos.2], before.3);
+            }
         }
         for stack in drops {
             self.campfire_drop(pos, stack);
