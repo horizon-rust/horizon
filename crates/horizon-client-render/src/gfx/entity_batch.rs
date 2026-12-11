@@ -469,9 +469,11 @@ mod tests {
     #[test]
     fn the_hand_takes_its_items_ids() {
         use bytemuck::Zeroable;
-        let mut batch = EntityBatch::default();
-        batch.combined = vec![Vertex::zeroed(); 4 * 5];
-        batch.hand = 4..20;
+        let mut batch = EntityBatch {
+            combined: vec![Vertex::zeroed(); 4 * 5],
+            hand: 4..20,
+            ..Default::default()
+        };
         batch.stage_hand(&[(0, 0), (4, 7), (12, 0)]);
         assert_eq!(batch.quad_ids, [0, 0, 7, 7, 0]);
         let kind = super::super::native_entity::KIND_SHIFT;
