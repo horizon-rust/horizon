@@ -72,6 +72,14 @@ pub fn is_native_store_dir(path: &Path) -> io::Result<bool> {
     Ok(store_dir_kind(path)? == StoreDir::Native)
 }
 
+/// Whether `path`, a `chunks.horizon` folder directly in a level's folder, is that level's own
+/// store rather than the folder of a level below it. Only a native world has stores, empty
+/// ones included, and a store holds no folders: a level below named `…/chunks.horizon` keeps
+/// its own store one folder further down.
+pub fn is_own_native_store(path: &Path, native_world: bool) -> io::Result<bool> {
+    Ok(native_world && store_dir_kind(path)? != StoreDir::Dimension)
+}
+
 pub fn require_anvil(world: &Path, operation: &str) -> io::Result<()> {
     if is_native(world) {
         return Err(io::Error::other(format!(
@@ -80,4 +88,28 @@ pub fn require_anvil(world: &Path, operation: &str) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_level_owns_its_native_store_but_not_a_level_below_named_like_one() {
+        let root = std::env::temp_dir().join(format!("horizon-own-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = root.join(NATIVE_STORE);
+        fs::create_dir_all(&store).unwrap();
+        assert!(is_own_native_store(&store, true).unwrap(), "empty store");
+        fs::write(store.join("r.0.0.sr"), b"store").unwrap();
+        assert!(
+            is_own_native_store(&store, true).unwrap(),
+            "store with records"
+        );
+        assert!(!is_own_native_store(&store, false).unwrap(), "Anvil world");
+        let below = root.join("below").join(NATIVE_STORE);
+        fs::create_dir_all(below.join(NATIVE_STORE)).unwrap();
+        assert!(!is_own_native_store(&below, true).unwrap(), "level below");
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
