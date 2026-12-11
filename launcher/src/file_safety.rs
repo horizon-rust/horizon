@@ -3,14 +3,24 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// A new file at `path` (any old one there removed first) only its owner can read, holding `bytes`.
+/// Writes `bytes` to `path`, replacing any file already there: the caller passes its own
+/// temporary name (as `Settings::save` does, under its lock), never a shared path.
+/// On Unix the file is owner-only (`0600`), set before the bytes are written and also
+/// when it replaces an existing file. On Windows no ACL is set here: the file inherits
+/// its folder's ACLs (only this account for the default per-user data folder, but
+/// possibly more for a user-chosen one), so callers must not claim more than that there.
 pub(crate) fn write_owner_only(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let _ = fs::remove_file(path);
     let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
+    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    io::Write::write_all(&mut options.open(path)?, bytes)
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    io::Write::write_all(&mut file, bytes)
 }
 
 /// Where to copy `name` into `dir` before renaming it into place: its own name per copy, so two

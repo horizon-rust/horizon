@@ -204,7 +204,8 @@ impl Settings {
 
     /// The saved settings. Only reads: a file from before `following` is migrated in memory
     /// ([`Settings::adopt_legacy_selection`] against what is installed now), and written as such
-    /// at the next save.
+    /// at the next save. A file that cannot be read — including one another account made
+    /// unreadable on Unix — silently loads as defaults.
     pub fn load() -> Self {
         Self::load_from(&data_dir().join("settings.json"))
     }
@@ -420,7 +421,8 @@ impl Settings {
         let tmp = dir.join(format!("settings.{}.tmp", std::process::id()));
         let json =
             serde_json::to_vec_pretty(self).map_err(|e| format!("{}: {e}", path.display()))?;
-        // Owner only: it can hold a proxy's user name and password.
+        // Owner-only on Unix (`0600`): it can hold a proxy's user name and password. On
+        // Windows the file inherits the data folder's ACLs (see `file_safety`).
         let written = fs::create_dir_all(&dir)
             .and_then(|()| crate::file_safety::write_owner_only(&tmp, &json))
             .and_then(|()| fs::rename(&tmp, &path));
@@ -429,5 +431,59 @@ impl Settings {
             return Err(format!("{}: {e}", path.display()));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// `Settings::save` writes `settings.json` owner-only on Unix (it can hold a proxy
+    /// password): the renamed file, not just the helper's temporary, must be `0600`.
+    /// Re-executes itself with a scratch data dir, like the other `save` tests, because
+    /// `save` resolves the folder from the environment.
+    #[cfg(unix)]
+    #[test]
+    fn saved_settings_json_is_owner_only_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        const HERE: &str = "backend::settings::tests::saved_settings_json_is_owner_only_on_unix";
+        let Some(root) = std::env::var_os("HORIZON_TEST_SETTINGS_OWNER_ONLY") else {
+            let root = tempfile::tempdir().unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--include-ignored", "--exact", HERE])
+                .env("HORIZON_TEST_SETTINGS_OWNER_ONLY", root.path())
+                .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
+                .env("HORIZON_HOME", root.path().join("game"))
+                .env(
+                    "HORIZON_LAUNCHER_LOCATION_FILE",
+                    root.path().join("location.json"),
+                )
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let root = PathBuf::from(root);
+        let settings = Settings {
+            proxy: Some("http://user:pass@127.0.0.1:7890".into()),
+            ..Settings::default()
+        };
+        settings.save().unwrap();
+        let path = crate::backend::data_dir().join("settings.json");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+            0,
+            "{} (scratch {})",
+            path.display(),
+            root.display()
+        );
     }
 }
