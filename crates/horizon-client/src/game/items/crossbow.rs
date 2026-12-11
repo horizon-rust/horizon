@@ -492,11 +492,13 @@ impl Game<'_> {
             }
         }
         // CrossbowItem.performShooting: SHOT_CROSSBOW with the crossbow, which
-        // is an empty stack (no match) when the shots broke it.
+        // is an empty stack (no match) when the shots broke it. The used
+        // statistic is awarded for the weapon shot either way, so a volley
+        // that breaks the crossbow still counts its use.
         if let Some(stack) = self.held().cloned() {
             self.trigger_item("minecraft:shot_crossbow", &stack);
-            self.award_stat("used", &stack.item, 1);
         }
+        self.award_stat("used", &weapon.item, 1);
     }
 }
 
@@ -623,6 +625,27 @@ mod tests {
             .map(|s| s.position)
             .collect();
         assert_eq!(at, vec![feet]);
+    }
+
+    /// `CrossbowItem.performShooting` awards the used statistic for the
+    /// weapon it shot with, even when that volley's wear breaks the
+    /// crossbow and the hand comes up empty.
+    #[test]
+    #[ignore = "daily"]
+    fn a_volley_that_breaks_the_crossbow_still_awards_its_use() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let mut resources = None;
+        let (mut game, _) = game_with_player(&mut resources, &root);
+        game.creative = false;
+        let max_damage = game.items().get(CROSSBOW).unwrap().max_damage;
+        let mut crossbow = ItemStack::new(CROSSBOW, 1);
+        crossbow.damage = max_damage - 1;
+        crossbow.data_mut().charged = vec![ItemStack::new(ARROW, 1)];
+        *game.held_mut() = Some(crossbow);
+        assert_eq!(game.stats.get("used", CROSSBOW), 0);
+        game.shoot_crossbow();
+        assert!(game.held().is_none());
+        assert_eq!(game.stats.get("used", CROSSBOW), 1);
     }
 
     /// `AbstractArrow(type, owner, level, ...)` and
