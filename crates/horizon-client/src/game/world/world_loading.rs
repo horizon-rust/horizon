@@ -1637,6 +1637,7 @@ mod tests {
         with_game(|game| {
             let request = WorldRequest {
                 owner: None,
+                initial_features: None,
                 save_root: dir.clone(),
                 folder: "test".into(),
                 name: Some("test".into()),
@@ -2098,6 +2099,7 @@ mod tests {
                     with_game_role(root.clone(), role, |game| {
                         let request = WorldRequest {
                             owner: None,
+                            initial_features: None,
                             save_root: world.clone(),
                             folder: "world".into(),
                             name: Some("Region fixture".into()),
@@ -2245,6 +2247,7 @@ mod unused_feature_startup_tests {
                 creative: false,
                 create: None,
                 owner: None,
+                initial_features: None,
                 rule_registry: Level::default().rule_registry,
             };
             let result = request.prepare(
@@ -2360,6 +2363,7 @@ mod unused_feature_preservation_tests {
             creative: false,
             create: None,
             owner: None,
+            initial_features: None,
             rule_registry: Level::default().rule_registry,
         };
         assert!(
