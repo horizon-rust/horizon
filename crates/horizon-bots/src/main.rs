@@ -1387,8 +1387,16 @@ fn run_bot(
         println!("{}", json!({ "spawn": spawn }));
     }
     // Nothing of the play state goes out while a proxy has the connection in configuration again.
-    let send =
-        |body: Vec<u8>| bot.configuring.load(Ordering::SeqCst) || lock(&writer).send(&body).is_ok();
+    // The flag is read under the writer's lock: the acknowledgement takes that lock too, so a packet
+    // either goes out in play before it, or is dropped here instead of landing in configuration.
+    let send = |body: Vec<u8>| {
+        let mut writer = lock(&writer);
+        if bot.configuring.load(Ordering::SeqCst) {
+            true
+        } else {
+            writer.send(&body).is_ok()
+        }
+    };
     if !o.no_loaded {
         send(raw(sb::PLAYER_LOADED, |_| {}));
     }

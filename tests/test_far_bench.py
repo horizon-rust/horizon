@@ -115,5 +115,41 @@ class FarDiskTests(unittest.TestCase):
         self.assertEqual(got, {'dimensions/minecraft/overworld/horizon_lod': {'bytes': 120, 'files': 2}})
 
 
+class FarRestartsTests(unittest.TestCase):
+    def test_a_server_that_never_started_does_not_mask_why(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            out = base / 'out'
+            out.mkdir()
+            with patch.object(bench, 'server', side_effect=RuntimeError('no server')):
+                with self.assertRaisesRegex(RuntimeError, 'no server'):
+                    bench.restarts(None, 'test', 1, 'together', 32, None, base / 'scratch', out, False,
+                                   'horizon-bots', 90)
+
+    def test_kept_folders_of_each_dimension_stay_apart(self):
+        def server(binary, folder, out, name, extra):
+            (out / f'{name}.log').write_text('')
+            for dimension in ('overworld', 'the_nether'):
+                kept = folder / 'world' / 'dimensions' / 'minecraft' / dimension / 'horizon_lod'
+                kept.mkdir(parents=True, exist_ok=True)
+                (kept / 'which.txt').write_text(dimension)
+            return SimpleNamespace(stop=lambda: None), 25565
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            out = base / 'out'
+            out.mkdir()
+            with patch.object(bench, 'server', side_effect=server), \
+                    patch.object(bench, 'ask', return_value={}), \
+                    patch.object(bench, 'disk_use', return_value={}):
+                bench.restarts(None, 'test', 1, 'together', 32, None, base / 'scratch', out, False,
+                               'horizon-bots', 90, keep=True)
+            kept = {p.name: (p / 'which.txt').read_text()
+                    for p in out.glob('*-cold-*horizon_lod') if p.is_dir()}
+        self.assertTrue(kept)
+        self.assertEqual(sorted(kept.values()), ['overworld', 'the_nether'])
+        self.assertEqual(len(kept), 2)
+
+
 if __name__ == '__main__':
     unittest.main()

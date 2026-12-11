@@ -5739,7 +5739,7 @@ impl SaveDir {
         self.root
             .ancestors()
             .nth(3)
-            .and_then(|world| read_saved_data(world, "world_gen_settings"))
+            .and_then(world_gen_settings)
             .map_or_else(String::new, |settings| {
                 sha2::Sha256::digest(format!("{settings:?}"))
                     .iter()

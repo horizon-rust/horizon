@@ -219,14 +219,17 @@ def restarts(binary, label, bots, layout, distance, world, scratch, out, dump, b
             r['pass'] = kind
             r['disk'] = disk_use(folder / 'world')
             if keep:
-                # What the server left on disk after this pass, for looking at.
+                # What the server left on disk after this pass, for looking at (each dimension's
+                # own copy, named by where in the world it lies, so they don't merge into one).
                 for d in (folder / 'world').rglob('horizon_*'):
                     if d.is_dir() and d.parent.name != 'data':
-                        shutil.copytree(d, out / f'{name}-{kind}-{d.name}', dirs_exist_ok=True)
+                        where = d.relative_to(folder / 'world').as_posix().replace('/', '-')
+                        shutil.copytree(d, out / f'{name}-{kind}-{where}', dirs_exist_ok=True)
             found.append(r)
             print(json.dumps(r), flush=True)
     finally:
-        s.stop()
+        if s:
+            s.stop()
         shutil.rmtree(folder, ignore_errors=True)
     return found
 
