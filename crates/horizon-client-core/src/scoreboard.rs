@@ -752,7 +752,8 @@ impl ScoreEntry {
     }
 }
 
-/// The most objectives one scoreboard keeps through [`Scoreboard::add_objective`].
+/// The most objectives a peer builds through
+/// [`Scoreboard::try_add_objective`] (the peer-facing add; see its docs).
 /// Vanilla servers use a handful (a sidebar, a list, below-name slots);
 /// plugin-heavy servers stay in the low hundreds, so 1024 is generous. The
 /// cap also bounds the scan-and-sort each add performs.
@@ -807,6 +808,10 @@ fn team_charge(team: &Team) -> usize {
         .saturating_add(team.players.iter().fold(0usize, |sum, p| {
             sum.saturating_add(p.len().saturating_add(16))
         }))
+        // The bucket table a team grew keeps its storage after its players
+        // leave, so it stays charged: moving players between teams must not
+        // free the budget while the allocation remains.
+        .saturating_add(team.players.retained_bytes())
         .saturating_add(64)
 }
 
@@ -865,6 +870,18 @@ impl Scoreboard {
                     .iter()
                     .fold(0usize, |sum, t| sum.saturating_add(team_charge(t))),
             )
+            // Memberships naming no kept team (only a local caller can still
+            // make one; `add_to_team` refuses) stay charged too.
+            .saturating_add(
+                self.team_of
+                    .iter()
+                    .filter(|(_, team)| self.team(team).is_none())
+                    .fold(0usize, |sum, (player, team)| {
+                        sum.saturating_add(
+                            player.len().saturating_add(team.len()).saturating_add(32),
+                        )
+                    }),
+            )
     }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
@@ -879,7 +896,32 @@ impl Scoreboard {
             .filter_map(|n| self.objective(n))
             .collect()
     }
+    /// Uncapped for the local simulation and save loading (the operator's
+    /// own boards, which must round-trip as saved). False when the name is
+    /// already kept. Peers go through [`Self::try_add_objective`].
     pub fn add_objective(
+        &mut self,
+        name: &str,
+        criteria: &str,
+        display_name: Comp,
+        render_type: RenderType,
+        display_auto_update: bool,
+        number_format: Option<NumberFormat>,
+    ) -> bool {
+        self.insert_objective(Objective {
+            name: name.to_owned(),
+            criteria: criteria.to_owned(),
+            display_name,
+            render_type,
+            display_auto_update,
+            number_format,
+        })
+    }
+    /// [`Self::add_objective`] for state a peer builds: false past
+    /// [`MAX_OBJECTIVES`] objectives or [`MAX_SCOREBOARD_BYTES`] charged
+    /// bytes, so the caller can refuse the connection instead of growing
+    /// without bound.
+    pub fn try_add_objective(
         &mut self,
         name: &str,
         criteria: &str,
@@ -906,12 +948,18 @@ impl Scoreboard {
         {
             return false;
         }
-        self.objectives.push(objective);
-        self.objective_order.insert(name);
+        self.insert_objective(objective)
+    }
+    fn insert_objective(&mut self, objective: Objective) -> bool {
+        if self.objective(&objective.name).is_some() {
+            return false;
+        }
+        self.objective_order.insert(&objective.name);
         self.by_criteria
-            .entry(criteria.to_owned())
+            .entry(objective.criteria.clone())
             .or_default()
-            .push(name.to_owned());
+            .push(objective.name.clone());
+        self.objectives.push(objective);
         self.reorder();
         true
     }
@@ -1116,8 +1164,14 @@ impl Scoreboard {
         self.team(self.team_of.get(player)?)
     }
     /// `addPlayerToTeam`: leaves the old team first (even when it is the
-    /// same one); false when the team already listed the player.
+    /// same one); false when the team already listed the player, or when
+    /// there is no such team (vanilla takes the team itself, so a missing
+    /// one cannot be joined; nothing is mutated then, and no uncharged
+    /// membership is retained).
     pub fn add_to_team(&mut self, player: &str, team: &str) -> bool {
+        if self.team(team).is_none() {
+            return false;
+        }
         self.remove_from_team(player);
         self.team_of.insert(player.to_owned(), team.to_owned());
         match self.team_mut(team) {
@@ -1431,7 +1485,7 @@ mod tests {
     fn objectives_and_teams_are_capped_by_count_and_bytes() {
         let mut sb = Scoreboard::default();
         for i in 0..MAX_OBJECTIVES {
-            assert!(sb.add_objective(
+            assert!(sb.try_add_objective(
                 &format!("o{i}"),
                 "dummy",
                 literal("x"),
@@ -1440,7 +1494,7 @@ mod tests {
                 None,
             ));
         }
-        assert!(!sb.add_objective(
+        assert!(!sb.try_add_objective(
             "one-too-many",
             "dummy",
             literal("x"),
@@ -1449,6 +1503,15 @@ mod tests {
             None,
         ));
         assert_eq!(sb.objectives.len(), MAX_OBJECTIVES);
+        // The local add (save loading, commands) stays uncapped.
+        assert!(sb.add_objective(
+            "local-extra",
+            "dummy",
+            literal("x"),
+            RenderType::Integer,
+            false,
+            None,
+        ));
 
         let mut sb = Scoreboard::default();
         for i in 0..MAX_TEAMS {
@@ -1459,7 +1522,7 @@ mod tests {
         assert!(sb.try_add_team("t0").is_some());
 
         let mut sb = Scoreboard::default();
-        assert!(!sb.add_objective(
+        assert!(!sb.try_add_objective(
             "big",
             "dummy",
             literal(&"x".repeat(MAX_SCOREBOARD_BYTES + 1)),
@@ -1473,6 +1536,30 @@ mod tests {
                 .is_none()
         );
         assert!(sb.teams.is_empty());
+    }
+
+    #[test]
+    fn memberships_for_missing_teams_and_emptied_teams_stay_bounded() {
+        let mut sb = Scoreboard::default();
+        // Joining a team that does not exist retains nothing.
+        assert!(!sb.add_to_team("Steve", "missing"));
+        assert!(sb.team_members().next().is_none());
+        assert!(sb.players_team("Steve").is_none());
+
+        // A team emptied after churn keeps its bucket storage charged, so
+        // moving the same players through successive teams cannot free the
+        // budget while the allocation remains.
+        sb.try_add_team("churn");
+        for i in 0..4000 {
+            assert!(sb.add_to_team(&format!("p{i}"), "churn"));
+        }
+        for i in 0..4000 {
+            assert!(sb.remove_from_team(&format!("p{i}")));
+        }
+        let team = sb.team("churn").unwrap();
+        assert!(team.players.is_empty());
+        assert!(team.players.retained_bytes() > 0);
+        assert!(sb.state_bytes() >= team.players.retained_bytes());
     }
 
     fn board() -> Scoreboard {

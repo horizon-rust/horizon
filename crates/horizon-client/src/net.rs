@@ -992,6 +992,11 @@ impl Reason {
         r.text = r.text.replacen("%s", arg, 1);
         r
     }
+    /// A peer-state cap refusal (cookies, registries): keyed permanent, so
+    /// auto-reconnect never retries a server that will only hit it again.
+    fn peer_limit(lang: &Language, detail: String) -> Self {
+        Self::keyed_arg("horizon.multiplayer.peer_state_too_large", lang, &detail)
+    }
     /// Wraps the session service's reason in vanilla's login failure message.
     /// Auto-reconnect uses the reason key, treating rate limits like temporary
     /// outages and other plain-text refusals as permanent.
@@ -1611,7 +1616,17 @@ fn receive_play(
                 }));
             }
             play::Clientbound::StoreCookie(p) => {
-                store_cookie(cookies, p.key, p.payload).map_err(Reason::plain)?;
+                if let Err(detail) = store_cookie(cookies, p.key, p.payload) {
+                    // The payload arm's rule: a closed bundle's staged
+                    // events before this packet are published first, then
+                    // the refusal ends the connection.
+                    if let Some(events) = batch.take()
+                        && !events.is_empty()
+                    {
+                        publish_bundle(send, events)?;
+                    }
+                    return Err(Reason::peer_limit(lang, detail));
+                }
             }
             play::Clientbound::ServerLinks(p) => {
                 let _ = emit(send, &mut batch, Event::ServerLinks(p.links));
@@ -2014,7 +2029,9 @@ fn configure(
             }
             cfg::Clientbound::RegistryData(mut r) => {
                 fill_known_entries(&mut r, resources.root());
-                registries.try_add(r).map_err(Reason::plain)?;
+                registries
+                    .try_add(r)
+                    .map_err(|detail| Reason::peer_limit(lang, detail))?;
             }
             cfg::Clientbound::UpdateTags(t) => registries.add_tags(&t),
             cfg::Clientbound::CodeOfConduct(c) => {
@@ -2042,7 +2059,8 @@ fn configure(
                 }))?
             }
             cfg::Clientbound::StoreCookie(p) => {
-                store_cookie(cookies, p.key, p.payload).map_err(Reason::plain)?;
+                store_cookie(cookies, p.key, p.payload)
+                    .map_err(|detail| Reason::peer_limit(lang, detail))?;
             }
             cfg::Clientbound::ServerLinks(p) => {
                 let _ = send.send(Event::ServerLinks(p.links));

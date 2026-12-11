@@ -22,7 +22,7 @@ impl Game<'_> {
                 let format = format.as_ref().map(number_format);
                 if method == 0 {
                     let existed = board.objective(&p.name).is_some();
-                    if !board.add_objective(
+                    if !board.try_add_objective(
                         &p.name,
                         "dummy",
                         tag_to_json(&name),
@@ -61,6 +61,12 @@ impl Game<'_> {
         }
         if p.method == 0 && board.try_add_team(&p.name).is_none() {
             return Err("server exceeded the scoreboard team limits".into());
+        }
+        // Vanilla's `ClientPacketListener.handleSetPlayerTeamPacket` returns
+        // early for a non-ADD action naming an unknown team. Without this,
+        // method 3 would call `add_to_team` for a team that does not exist.
+        if p.method != 0 && board.team(&p.name).is_none() {
+            return Ok(());
         }
         if let Some(params) = &p.parameters
             && let Some(team) = board.team_mut(&p.name)
