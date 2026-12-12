@@ -32,6 +32,16 @@ impl Interval {
 }
 
 impl SamplerContext {
+    /// One range query: a fresh memo for this cell under this context,
+    /// dropped when the query returns.
+    fn cell_range_query(
+        &self,
+        sampler: &dyn DensitySampler,
+        cell: DensityVolume,
+    ) -> Option<Interval> {
+        sampler.cell_range_shared(self, cell, &mut CellRangeMemo::default())
+    }
+
     /// Like sample_volume, but positive values may be replaced by 1, and
     /// negative values strictly above negative_limit by -1.
     pub fn sample_terrain(
@@ -65,7 +75,7 @@ impl SamplerContext {
                 DensityVolume::new([w as i32, h as i32, w as i32], volume.minimum(), [1; 3])?;
             // Before capture, walk every branch to reject graphs that cannot
             // be split. NAI means splittable but without a proof for this cell.
-            if sampler.cell_range(self, cell).is_none() {
+            if self.cell_range_query(sampler, cell).is_none() {
                 continue;
             }
             let coarse = DensityVolume::new(
@@ -119,7 +129,9 @@ impl SamplerContext {
                         0
                     } else {
                         let cell = DensityVolume::new(coarse.steps(), pos(y), [1; 3])?;
-                        let range = sampler.cell_range(self, cell).unwrap_or(Interval::NAI);
+                        let range = self
+                            .cell_range_query(sampler, cell)
+                            .unwrap_or(Interval::NAI);
                         if range.min() > 1e-4 {
                             1
                         } else if range.max() < -1e-4 && cell.minimum()[1] > negative_limit {

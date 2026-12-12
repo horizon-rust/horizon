@@ -165,11 +165,44 @@ impl SamplerContext {
     }
 }
 
+/// Per-query results of [`DensitySampler::cell_range`], keyed by sampler
+/// identity. One query covers one cell under an unchanging context, so the
+/// memo is created fresh for each query and dropped with it: a result from
+/// before interpolation corners were captured can never be reused after.
+pub type CellRangeMemo = crate::fast_hash::FxHashMap<usize, Option<Interval>>;
+
 pub trait DensitySampler: std::fmt::Debug + Send + Sync {
     /// Bound a terrain cell. None rejects tiling the graph. NAI keeps the
     /// cell on the bulk path. Before capture every child must be checked.
-    fn cell_range(&self, _context: &SamplerContext, _cell: DensityVolume) -> Option<Interval> {
+    /// Children are reached through [`Self::cell_range_shared`], adding
+    /// `memo` to every entry in the graph.
+    fn cell_range(
+        &self,
+        _context: &SamplerContext,
+        _cell: DensityVolume,
+        _memo: &mut CellRangeMemo,
+    ) -> Option<Interval> {
         None
+    }
+    /// [`Self::cell_range`] with each distinct sampler evaluated at most
+    /// once per query. A sampler shared by several parents (the same `Arc`
+    /// reached along several paths) is otherwise re-walked on every path,
+    /// which turns a shared subgraph into a tree and can cost exponential
+    /// time in the sharing depth. Composite samplers must route child
+    /// queries through this helper instead of calling `cell_range`.
+    fn cell_range_shared(
+        &self,
+        context: &SamplerContext,
+        cell: DensityVolume,
+        memo: &mut CellRangeMemo,
+    ) -> Option<Interval> {
+        let key = std::ptr::from_ref(self) as *const () as usize;
+        if let Some(range) = memo.get(&key) {
+            return *range;
+        }
+        let range = self.cell_range(context, cell, memo);
+        memo.insert(key, range);
+        range
     }
     fn sample_value(
         &self,
@@ -308,7 +341,12 @@ fn visit(
 #[derive(Clone, Copy, Debug)]
 pub struct ConstantSampler(pub f32);
 impl DensitySampler for ConstantSampler {
-    fn cell_range(&self, _: &SamplerContext, _: DensityVolume) -> Option<Interval> {
+    fn cell_range(
+        &self,
+        _: &SamplerContext,
+        _: DensityVolume,
+        _: &mut CellRangeMemo,
+    ) -> Option<Interval> {
         Some(Interval::exact(self.0).ok()?.widened())
     }
 
@@ -395,7 +433,12 @@ impl GradientSampler {
     }
 }
 impl DensitySampler for GradientSampler {
-    fn cell_range(&self, _: &SamplerContext, cell: DensityVolume) -> Option<Interval> {
+    fn cell_range(
+        &self,
+        _: &SamplerContext,
+        cell: DensityVolume,
+        _: &mut CellRangeMemo,
+    ) -> Option<Interval> {
         let axis = self.axis as usize;
         let mut lo = f32::INFINITY;
         let mut hi = f32::NEG_INFINITY;

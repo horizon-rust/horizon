@@ -489,7 +489,12 @@ fn lerp(alpha: f32, first: f32, second: f32) -> f32 {
     first + alpha * (second - first)
 }
 impl DensitySampler for InterpolatedSampler {
-    fn cell_range(&self, context: &SamplerContext, cell: DensityVolume) -> Option<Interval> {
+    fn cell_range(
+        &self,
+        context: &SamplerContext,
+        cell: DensityVolume,
+        _: &mut CellRangeMemo,
+    ) -> Option<Interval> {
         if cell.sizes() != self.cell_size.map(|s| s as usize) {
             return None;
         }

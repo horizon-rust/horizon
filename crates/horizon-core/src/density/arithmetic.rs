@@ -227,9 +227,14 @@ pub struct UnarySampler {
     pub operation: UnaryOp,
 }
 impl DensitySampler for UnarySampler {
-    fn cell_range(&self, context: &SamplerContext, cell: DensityVolume) -> Option<Interval> {
+    fn cell_range(
+        &self,
+        context: &SamplerContext,
+        cell: DensityVolume,
+        memo: &mut CellRangeMemo,
+    ) -> Option<Interval> {
         use UnaryOp::*;
-        let a = self.input.cell_range(context, cell)?;
+        let a = self.input.cell_range_shared(context, cell, memo)?;
         let range = match self.operation {
             Abs => a.abs(),
             Square => a.square(),
@@ -361,9 +366,14 @@ pub struct BinarySampler {
     pub operation: BinaryOp,
 }
 impl DensitySampler for BinarySampler {
-    fn cell_range(&self, context: &SamplerContext, cell: DensityVolume) -> Option<Interval> {
-        let a = self.left.cell_range(context, cell)?;
-        let b = self.right.cell_range(context, cell)?;
+    fn cell_range(
+        &self,
+        context: &SamplerContext,
+        cell: DensityVolume,
+        memo: &mut CellRangeMemo,
+    ) -> Option<Interval> {
+        let a = self.left.cell_range_shared(context, cell, memo)?;
+        let b = self.right.cell_range_shared(context, cell, memo)?;
         Some(
             match self.operation {
                 BinaryOp::Add => a.add_range(b),

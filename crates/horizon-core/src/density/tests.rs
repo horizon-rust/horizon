@@ -1444,3 +1444,53 @@ fn terrain_signs_keep_pressure_samples_and_ambiguous_cells_exact() {
         }
     }
 }
+
+#[test]
+fn cell_range_evaluates_a_shared_sampler_once_per_query() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Debug)]
+    struct Counting {
+        calls: Arc<AtomicUsize>,
+    }
+    impl DensitySampler for Counting {
+        fn cell_range(
+            &self,
+            _: &SamplerContext,
+            _: DensityVolume,
+            _: &mut CellRangeMemo,
+        ) -> Option<Interval> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Some(Interval::exact(1.0).ok()?.widened())
+        }
+        fn sample_value(&self, _: &mut SamplerContext, _: [i32; 3]) -> Result<f32, SampleError> {
+            Ok(1.0)
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut sampler: Arc<dyn DensitySampler> = Arc::new(Counting {
+        calls: calls.clone(),
+    });
+    // Doubling a shared child must not double the walk below it.
+    for _ in 0..20 {
+        sampler = Arc::new(BinarySampler {
+            left: sampler.clone(),
+            right: sampler,
+            operation: BinaryOp::Add,
+        });
+    }
+    let cell = DensityVolume::new([4, 8, 4], [0, 0, 0], [1, 1, 1]).unwrap();
+    let context = SamplerContext::default();
+    assert!(
+        sampler
+            .cell_range_shared(&context, cell, &mut CellRangeMemo::default())
+            .is_some()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // A fresh memo is a fresh query: the leaf is evaluated again.
+    assert!(
+        sampler
+            .cell_range_shared(&context, cell, &mut CellRangeMemo::default())
+            .is_some()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
