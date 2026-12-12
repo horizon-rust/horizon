@@ -10,7 +10,7 @@
 //! random of its own, seeded with the brain's `shuffle_seed` when it is
 //! built.
 use super::{
-    Mob, MobEvent, MobWorld, Species, Who,
+    Mob, MobEvent, MobWorld, Species, Who, allay,
     brain::{Timed, living_near},
     path::{Path, PathNode},
     sniffer,
@@ -1867,10 +1867,17 @@ impl B {
                 let finished = t.timed_out(now);
                 transition(m, cx, sniffer::IDLING);
                 if finished {
-                    // onDiggingComplete: storeExploredPosition(getOnPos()).
+                    // onDiggingComplete: storeExploredPosition(
+                    // GlobalPos.of(level.dimension(), getOnPos())).
                     let p = sniffer::on_pos(m);
-                    m.extra.positions.truncate(EXPLORED_MAX);
-                    m.extra.positions.insert(0, p);
+                    m.extra.explored_positions.truncate(EXPLORED_MAX);
+                    m.extra.explored_positions.insert(
+                        0,
+                        allay::GlobalPos {
+                            dimension: allay::dimension(cx.w),
+                            pos: p,
+                        },
+                    );
                 }
                 let mm = mem(m);
                 mm.sniffer_digging.clear();
@@ -2098,7 +2105,7 @@ fn can_dig_at(m: &mut Mob, w: &MobWorld, p: [i32; 3]) -> bool {
     w.has_tag(
         "minecraft:sniffer_diggable_block",
         w.block_name(p[0], p[1], p[2]),
-    ) && !m.extra.positions.contains(&p)
+    ) && !sniffer::is_explored(m, allay::dimension(w), p)
         && m.create_path_to(w, p, 1).is_some_and(|path| path.reached)
 }
 /// `Sniffer.canDig()`.
@@ -3072,10 +3079,10 @@ pub fn describe(m: &Mob) -> Option<(String, String)> {
         mm.unreachable_transport_block_positions,
         |l: &Vec<[i32; 3]>| format!("n{}", l.len())
     );
-    if b.kind == Kind::Sniffer && !m.extra.positions.is_empty() {
+    if b.kind == Kind::Sniffer && !m.extra.explored_positions.is_empty() {
         put(
             "sniffer_explored_positions",
-            format!("n{}", m.extra.positions.len()),
+            format!("n{}", m.extra.explored_positions.len()),
             NEVER,
         );
     }
