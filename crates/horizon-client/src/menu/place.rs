@@ -706,7 +706,7 @@ impl Menu {
         if stack.count == 0 {
             return;
         }
-        if Self::damageable(env, stack) && stack.damage > 0 {
+        if Self::damaged(env, stack) {
             self.state.containers[PLAYER][slot] = Some(stack.clone());
             stack.count = 0;
             return;
