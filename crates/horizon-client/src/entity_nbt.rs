@@ -4157,7 +4157,9 @@ fn read_villager(m: &mut Mob, tag: &Tag) {
         crate::mobs::villager::read_nbt(m, tag);
     }
     if m.species() == crate::mobs::Species::WanderingTrader {
-        // WanderingTrader.readAdditionalSaveData: both default to idle.
+        // WanderingTrader.readAdditionalSaveData: both default to idle,
+        // and a trader's age is clamped to an adult on load.
+        m.extra.age = m.extra.age.max(0);
         m.extra.ints[5] = number(tag.get("DespawnDelay")).unwrap_or(0) as i32;
         m.extra.point = match tag.get("wander_target") {
             Some(Tag::IntArray(a)) if a.len() == 3 => {
@@ -4655,6 +4657,20 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
             .position(|c| *c == name.trim_start_matches("minecraft:"))
     {
         m.extra.color = i as u8;
+    }
+    // Villager and ZombieVillager.applyImplicitComponent(VILLAGER_VARIANT):
+    // the egg's type replaces the one `finalizeSpawn` took from the biome,
+    // and `setVillagerDataFinalized(true)`.
+    if matches!(
+        species,
+        crate::mobs::Species::Villager | crate::mobs::Species::ZombieVillager
+    ) && let Some(name) = text(components.other("minecraft:villager/variant"))
+        && let Some(t) = crate::mobs::render::VILLAGER_TYPES
+            .iter()
+            .position(|v| *v == name.trim_start_matches("minecraft:"))
+    {
+        m.extra.variant = t as u8;
+        crate::mobs::villager::ext_mut(m).data_finalized = true;
     }
 }
 
