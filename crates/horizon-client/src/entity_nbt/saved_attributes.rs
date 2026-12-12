@@ -5,10 +5,11 @@ use crate::mobs::finalize::Attr;
 
 /// The save keeps the entry the mob was loaded with, so its modifier list is
 /// stale where the mob holds none now (a saved `minecraft:baby` that `setBaby`
-/// removed). Armor is not read by the load, so its list is kept.
-pub(super) fn forget_stale_modifiers(list: &mut [Tag], attr: Attr) {
+/// removed). A sulfur cube's armor is not read into the store (its own map
+/// keeps it), so its list is kept.
+pub(super) fn forget_stale_modifiers(list: &mut [Tag], attr: Attr, sulfur_cube: bool) {
     let id = format!("minecraft:{}", attr.name());
-    if attr != Attr::Armor
+    if !(attr == Attr::Armor && sulfur_cube)
         && let Some(Tag::Compound(entry)) = list
             .iter_mut()
             .find(|t| text(t.get("id")).as_deref() == Some(id.as_str()))
@@ -35,8 +36,8 @@ pub(super) fn read_attribute_modifiers(m: &mut Mob, tag: &Tag) {
         let Some(Tag::List(modifiers)) = a.get("modifiers") else {
             continue;
         };
-        // Armor lives in the sulfur cube's own map, not this store.
-        if attr == Attr::Armor {
+        // A sulfur cube's armor lives in its own map, not this store.
+        if attr == Attr::Armor && m.species() == crate::mobs::Species::SulfurCube {
             continue;
         }
         for x in modifiers {
@@ -81,6 +82,12 @@ mod saved_attribute_modifier_tests {
             ("minecraft:max_health".to_owned(), 20.0),
             ("minecraft:movement_speed".to_owned(), 0.23),
             ("minecraft:attack_damage".to_owned(), 3.0),
+            ("minecraft:follow_range".to_owned(), 40.0),
+            ("minecraft:knockback_resistance".to_owned(), 0.0),
+            ("minecraft:spawn_reinforcements".to_owned(), 0.0),
+            ("minecraft:jump_strength".to_owned(), 0.42),
+            ("minecraft:burning_time".to_owned(), 1.0),
+            ("minecraft:armor".to_owned(), 0.0),
         ]));
         HashMap::from([("minecraft:zombie".to_owned(), Arc::new(zombie))])
     }
@@ -197,7 +204,8 @@ mod saved_attribute_modifier_tests {
                 .unwrap()
         };
         // The speed entry stays with its base and no modifiers, as vanilla
-        // packs it; the unread armor entry is kept as it was saved.
+        // packs it; the armor entry is written from the store the load read
+        // it into, modifiers kept.
         let speed = entry("minecraft:movement_speed");
         assert_eq!(float(speed.get("base")), Some(0.23));
         assert!(speed.get("modifiers").is_none());
@@ -234,6 +242,108 @@ mod saved_attribute_modifier_tests {
     /// `setAbsorptionAmount` does), and `addAdditionalSaveData` writes it back
     /// as it is: a negative amount, or one above `max_absorption` (0 without
     /// the Absorption effect), survives a load and a save.
+    /// `AttributeMap.apply` takes every modelled attribute's saved base and
+    /// permanent modifiers (`LivingEntity.readAdditionalSaveData`): the
+    /// follow range, knockback resistance, spawn reinforcements, jump
+    /// strength and burning time bases land in the store (and the fields
+    /// gameplay reads), and armor's base with its permanent modifier answers
+    /// a hit's armor without any live map. All of it saves again.
+    #[test]
+    fn saved_bases_and_armor_modifiers_load_for_every_modelled_attribute() {
+        let m = load(
+            r#"[{id:"minecraft:follow_range",base:99d},
+              {id:"minecraft:knockback_resistance",base:0.5d},
+              {id:"minecraft:spawn_reinforcements",base:0.75d},
+              {id:"minecraft:jump_strength",base:0.9d},
+              {id:"minecraft:burning_time",base:3d},
+              {id:"minecraft:armor",base:5d,modifiers:[
+                {id:"t:plate",amount:2d,operation:"add_value"}]}]"#,
+            "",
+        );
+        assert_eq!(finalize::value(&m, Attr::FollowRange), 99.0);
+        assert_eq!(m.attrs.follow_range, 99.0);
+        assert_eq!(finalize::value(&m, Attr::KnockbackResistance), 0.5);
+        assert_eq!(m.attrs.knockback_resistance, 0.5);
+        assert_eq!(finalize::value(&m, Attr::SpawnReinforcements), 0.75);
+        assert_eq!(m.attrs.spawn_reinforcements, 0.75);
+        assert_eq!(finalize::value(&m, Attr::JumpStrength), 0.9);
+        assert_eq!(m.attrs.jump_strength, 0.9);
+        assert_eq!(finalize::value(&m, Attr::BurningTime), 3.0);
+        // Base 5 with the permanent +2: the armor a hit meets.
+        assert_eq!(crate::mobs::armor::values(&m), (7.0, 0.0));
+        assert!(m.extra.live.built().is_none());
+        let saved = mob_to_nbt(&m, [1, 0, 0, 1], None, None, |_| None);
+        let Some(Tag::List(list)) = saved.get("attributes") else {
+            panic!("no attributes");
+        };
+        let entry = |id: &str| {
+            list.iter()
+                .find(|a| text(a.get("id")).as_deref() == Some(id))
+                .unwrap_or_else(|| panic!("no {id} entry in {list:?}"))
+        };
+        for (id, base) in [
+            ("minecraft:follow_range", 99.0),
+            ("minecraft:knockback_resistance", 0.5),
+            ("minecraft:spawn_reinforcements", 0.75),
+            ("minecraft:jump_strength", 0.9),
+            ("minecraft:burning_time", 3.0),
+            ("minecraft:armor", 5.0),
+        ] {
+            assert_eq!(float(entry(id).get("base")), Some(base), "{id}");
+        }
+        let Some(Tag::List(modifiers)) = entry("minecraft:armor").get("modifiers") else {
+            panic!("no armor modifiers");
+        };
+        assert_eq!(modifiers.len(), 1);
+        assert_eq!(text(modifiers[0].get("id")).as_deref(), Some("t:plate"));
+        assert_eq!(float(modifiers[0].get("amount")), Some(2.0));
+    }
+
+    /// A saved list with two entries for one attribute leaves the last
+    /// one's base: a default-valued last entry clears the base an earlier
+    /// non-default entry stored (and stores none itself), so the save
+    /// writes no entry for it.
+    #[test]
+    fn a_default_valued_last_entry_clears_an_earlier_stored_base() {
+        let m = load(
+            r#"[{id:"minecraft:follow_range",base:99d},
+              {id:"minecraft:follow_range",base:40d},
+              {id:"minecraft:knockback_resistance",base:0.5d},
+              {id:"minecraft:knockback_resistance",base:0d},
+              {id:"minecraft:jump_strength",base:0.9d},
+              {id:"minecraft:jump_strength",base:0.42d},
+              {id:"minecraft:spawn_reinforcements",base:0.75d},
+              {id:"minecraft:spawn_reinforcements",base:0d},
+              {id:"minecraft:burning_time",base:3d},
+              {id:"minecraft:burning_time",base:1d},
+              {id:"minecraft:armor",base:5d},
+              {id:"minecraft:armor",base:0d}]"#,
+            "",
+        );
+        assert_eq!(finalize::value(&m, Attr::FollowRange), 40.0);
+        assert_eq!(m.attrs.follow_range, 40.0);
+        assert_eq!(finalize::value(&m, Attr::KnockbackResistance), 0.0);
+        assert_eq!(m.attrs.knockback_resistance, 0.0);
+        assert_eq!(finalize::value(&m, Attr::JumpStrength), 0.42);
+        assert_eq!(m.attrs.jump_strength, 0.42);
+        assert_eq!(finalize::value(&m, Attr::SpawnReinforcements), 0.0);
+        assert_eq!(m.attrs.spawn_reinforcements, 0.0);
+        assert_eq!(finalize::value(&m, Attr::BurningTime), 1.0);
+        assert_eq!(crate::mobs::armor::values(&m), (0.0, 0.0));
+        let saved = mob_to_nbt(&m, [1, 0, 0, 1], None, None, |_| None);
+        let text = format!("{saved:?}");
+        for id in [
+            "minecraft:follow_range",
+            "minecraft:knockback_resistance",
+            "minecraft:jump_strength",
+            "minecraft:spawn_reinforcements",
+            "minecraft:burning_time",
+            "minecraft:armor",
+        ] {
+            assert!(!text.contains(id), "{id} in {text}");
+        }
+    }
+
     #[test]
     fn absorption_amount_loads_and_saves_unclamped() {
         for (saved, expected) in [

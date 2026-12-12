@@ -389,6 +389,51 @@ pub(super) fn cached_user_by_name(name: &str) -> Option<NameAndId> {
     USER_CACHE.lock().unwrap().as_ref()?.find_by_name(name)
 }
 
+/// `OldUsersConverter.convertMobOwnerIfNecessary` for a legacy owner name
+/// (`EntityReference.readWithOldOwnerConversion`): the user cache's player of
+/// this name on a dedicated server, else — on an online-mode server that is
+/// not singleplayer — the profile the services know (asked for the name in
+/// lower case, and cached on success as vanilla's callback caches it), else
+/// nobody; on an offline server, the offline player of the name as written.
+/// Installed at startup (`install_legacy_owner_resolver`); single player
+/// resolves no name through here and takes its session's known players
+/// first, then the offline player, as vanilla's cache-then-singleplayer
+/// branches. The caller has already taken a UUID spelling, as vanilla's
+/// codec read takes it first.
+pub(crate) fn legacy_mob_owner_uuid(name: &str) -> Option<u128> {
+    let offline = horizon_protocol::crypto::offline_uuid(name);
+    let mut guard = USER_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(cache) = guard.as_mut() else {
+        return Some(offline);
+    };
+    if let Some(user) = cache.find_by_name(name) {
+        return Some(user.id);
+    }
+    if cache.resolve_offline_users {
+        return Some(offline);
+    }
+    drop(guard);
+    // `lookupPlayers`: the bulk lookup, asked again when the services give no
+    // answer. A name they do not know, or an invalid player name, is nobody.
+    let found = profiles::look_up_by_name_patiently(
+        &profiles::discovery_url(),
+        &name.to_ascii_lowercase(),
+        profiles::LOOKUP_RETRY_DELAY,
+    )
+    .ok()??;
+    let id = found.id;
+    if let Some(cache) = USER_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        cache.add(found);
+    }
+    Some(id)
+}
+
 /// `server.toml`'s `[anticheat]`, beside server.properties when horizon-server runs the game; the
 /// default (on) without the file or the section, off (with an error logged) when the section is wrong.
 fn load_anticheat() -> horizon_anticheat::Config {
@@ -1688,6 +1733,9 @@ impl Game<'_> {
         // DedicatedServer.initServer: names nobody has resolve offline only without authentication.
         cache.resolve_offline_users = !props.online_mode;
         *USER_CACHE.lock().unwrap() = Some(cache);
+        // A legacy mob owner's name converts over this server's cache and
+        // the profile service (`convertMobOwnerIfNecessary`), as at load.
+        horizon_client::save::install_legacy_owner_resolver(legacy_mob_owner_uuid);
         // Services.create: the services' public keys, fetched in the
         // background (they check players' chat keys).
         let secure_chat = Arc::new(horizon_client::lan::SecureChat::new(

@@ -111,7 +111,7 @@ OldUsersConverter.convertUserBanlist	port	crates/horizon-server-files/src/old_us
 OldUsersConverter.convertIpBanlist	port	crates/horizon-server-files/src/old_users.rs::convert_ip_banlist_in	at startup (game/dedicated.rs run_dedicated_inner) banned-ips.txt merges into banned-ips.json and is renamed .converted; gap: minor: no retries
 OldUsersConverter.convertOpsList	port	crates/horizon-server-files/src/old_users.rs::convert_ops_list_in	at startup ops.txt merges into ops.json (level = op-permission-level, bypassesPlayerLimit false) and is renamed .converted; gap: minor: no retries
 OldUsersConverter.convertWhiteList	port	crates/horizon-server-files/src/old_users.rs::convert_white_list_in	at startup white-list.txt merges into whitelist.json and is renamed .converted; gap: minor: no retries
-OldUsersConverter.convertMobOwnerIfNecessary	missing		a name owner on an old tamed mob is not turned into a uuid; the datafix handles `OwnerUUID` only
+OldUsersConverter.convertMobOwnerIfNecessary	port	crates/horizon-client/src/game/interface/dedicated/mod.rs::legacy_mob_owner_uuid	dedicated: user cache file first, else the profile service on an online server (cached on success), else the offline player; single player: players joined this session checked first, else the offline player (no singleplayer usercache.json load/save yet)
 OldUsersConverter.convertPlayers	missing		old `world/players/*.dat` files are not moved into `playerdata`
 OldUsersConverter.ensureDirectoryExists	skip:other		helper of the file moves, which Horizon does not do
 OldUsersConverter.areOldUserlistsRemoved	missing		the server does not refuse to start while old list files are still there
