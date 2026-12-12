@@ -7,6 +7,7 @@ pub(crate) mod client_entity;
 pub(crate) mod entity_reach;
 pub(crate) mod entity_visibility;
 pub(crate) mod mob_ai_pause;
+pub(crate) mod player_collision;
 pub(crate) mod player_connect;
 pub(crate) mod player_data;
 pub(crate) mod player_pack;
