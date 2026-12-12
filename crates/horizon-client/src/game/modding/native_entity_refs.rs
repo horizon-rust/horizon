@@ -1833,6 +1833,55 @@ pub(super) mod tests {
         });
     }
 
+    /// A block part's `destroy_progress` answer replaces the dig's progress, read from the
+    /// state's properties (#21830); a negative answer never breaks the block; a state the part
+    /// leaves unanswered and a block without a part keep vanilla's rule.
+    #[test]
+    #[ignore = "daily"]
+    fn a_block_part_answers_the_digs_progress_from_the_state() {
+        use horizon_client::{chunk::Chunk, motion::PlayerMotion};
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+
+        mod_platform::__private::part_tests::destroy_progress_game_thread();
+        with_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 62.0, 4.5)).unwrap());
+            game.player.as_mut().unwrap().ground.on_ground = true;
+            game.creative = false;
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let registry = game.pack.assets.registry;
+            let pos = [5, 63, 4];
+            let lit = |lit: &str| {
+                registry
+                    .resolve(&horizon_world::chunk::BlockState {
+                        name: "minecraft:furnace".into(),
+                        properties: [("facing", "north"), ("lit", lit)]
+                            .into_iter()
+                            .map(|(key, value)| (key.into(), value.into()))
+                            .collect(),
+                    })
+                    .unwrap()
+            };
+            // (state, progress): vanilla's is 1 / hardness / 100 by hand for a block that
+            // needs a pickaxe (furnace 3.5, cobblestone 2.0).
+            for (state, progress, what) in [
+                (lit("true"), 1.0_f32, "lit furnace: the part's answer"),
+                (lit("false"), 1.0 / 3.5 / 100.0, "unlit furnace: unanswered, vanilla's"),
+                (registry.default_state("minecraft:stone").unwrap(), 0.0, "stone: negative is 0"),
+                (
+                    registry.default_state("minecraft:cobblestone").unwrap(),
+                    1.0 / 2.0 / 100.0,
+                    "cobblestone: no part, vanilla's",
+                ),
+            ] {
+                game.world.set(pos[0], pos[1], pos[2], state).unwrap();
+                assert_eq!(game.destroy_progress(pos), progress, "{what}");
+            }
+        });
+    }
+
     /// A world with block `support` at (5, 64, 5) and a powered lever on its east face.
     fn lever_on(game: &mut super::super::Game<'_>, support: &str) {
         use horizon_client::chunk::Chunk;
