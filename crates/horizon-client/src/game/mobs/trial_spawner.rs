@@ -598,7 +598,15 @@ mod nonmob_tests {
             assert_eq!(spawner.total_mobs_spawned, 1);
 
             // Bad Omen in the detect slot: the spawner turns ominous and
-            // discards what it tracked (`resetAfterBecomingOminous`).
+            // discards what it tracked (`resetAfterBecomingOminous`). Its
+            // block is in place for the state change the tick writes.
+            let block = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:trial_spawner")
+                .unwrap();
+            game.world.set(AT.0, AT.1, AT.2, block).unwrap();
             game.potions
                 .effects
                 .add(EffectInstance::new("bad_omen", 100, 0));
