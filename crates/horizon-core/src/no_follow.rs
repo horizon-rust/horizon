@@ -43,11 +43,49 @@ pub fn open(options: &OpenOptions, path: &Path) -> io::Result<File> {
     }
 }
 
+/// Refuse a symbolic link or a non-directory in any existing parent component of `path`.
+/// Missing ancestors are left for the caller to create.
+pub fn check_parents(path: &Path) -> io::Result<()> {
+    let Some(mut parent) = path.parent() else {
+        return Ok(());
+    };
+    let mut parents = Vec::new();
+    loop {
+        parents.push(parent);
+        let Some(next) = parent.parent() else {
+            break;
+        };
+        if next == parent {
+            break;
+        }
+        parent = next;
+    }
+    for parent in parents.into_iter().rev() {
+        if parent.as_os_str().is_empty() {
+            continue;
+        }
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(linked(parent)),
+            Ok(meta) if !meta.file_type().is_dir() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    format!("{} is not a directory", parent.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// A new, empty file at `path` opened for writing with `options` (its mode, say): what stood
 /// there first is removed unless it is a folder. That is a stale temporary of an earlier write,
 /// or a link, which is unlinked without touching what it names. The file is made with
 /// `create_new`, which never goes through a link, so one put there meanwhile makes this fail.
 pub fn create_with(mut options: OpenOptions, path: &Path) -> io::Result<File> {
+    check_parents(path)?;
     match fs::symlink_metadata(path) {
         // A link to a folder on Windows is unlinked with `remove_dir`, which removes only it.
         Ok(meta) if !meta.is_dir() => {

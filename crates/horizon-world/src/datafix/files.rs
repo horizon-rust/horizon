@@ -16,7 +16,7 @@ use horizon_core::{
     nbt,
     nbt::{Compound, JavaString, Limits, NamedTag, Tag},
 };
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -146,6 +146,14 @@ fn resolve(base: &Path, relative: &str) -> PathBuf {
     base.join(relative.trim_start_matches('/'))
 }
 
+fn is_plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+fn is_plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+}
+
 /// `FileFixUtil.moveFile`: nothing when the source is missing, an error when
 /// the target exists.
 fn move_file(base: &Path, from: &str, to: &str) -> io::Result<()> {
@@ -173,7 +181,7 @@ fn move_file(base: &Path, from: &str, to: &str) -> io::Result<()> {
 /// `FileFixUtil.deleteFileOrEmptyDirectory`.
 fn delete(base: &Path, relative: &str) -> io::Result<()> {
     let path = resolve(base, relative);
-    if path.is_dir() {
+    if is_plain_dir(&path) {
         let entries: Vec<_> = fs::read_dir(&path)?.collect::<Result<_, _>>()?;
         if entries.len() == 1 && entries[0].file_name() == ".DS_Store" {
             let _ = fs::remove_file(entries[0].path());
@@ -194,7 +202,7 @@ pub(super) fn subdirectories(path: &Path) -> Vec<PathBuf> {
         .map(|r| {
             r.filter_map(Result::ok)
                 .map(|e| e.path())
-                .filter(|p| p.is_dir())
+                .filter(|p| is_plain_dir(p))
                 .collect()
         })
         .unwrap_or_default();
@@ -210,7 +218,7 @@ fn dimensions(base: &Path) -> Vec<PathBuf> {
             .map(|d| base.join("dimensions/minecraft").join(d))
             .to_vec()
     };
-    if !root.exists() {
+    if !is_plain_dir(&root) {
         return defaults();
     }
     let found: Vec<PathBuf> = subdirectories(&root)
@@ -361,7 +369,7 @@ fn fix_4772(base: &Path) -> io::Result<()> {
 
 /// `RegexMove` over the files of a folder.
 fn regex_move(folder: &Path, rename: impl Fn(&str) -> Option<String>) -> io::Result<()> {
-    if !folder.is_dir() {
+    if !is_plain_dir(folder) {
         return Ok(());
     }
     let mut names: Vec<String> = fs::read_dir(folder)?
@@ -740,19 +748,22 @@ pub fn adopt_dimension_saved_data(base: &Path) -> io::Result<Vec<&'static str>> 
     let root = base.join("data/minecraft");
     let overworld = base.join("dimensions/minecraft/overworld/data/minecraft");
     let marker = root.join(ADOPTING_MARKER);
-    let pending: Vec<&'static str> = if marker.is_file() {
+    let pending: Vec<&'static str> = if is_plain_file(&marker) {
         let listed = fs::read_to_string(&marker)?;
         SERVER_SAVED_DATA
             .into_iter()
             .filter(|f| listed.lines().any(|l| l == *f))
             .collect()
     } else {
-        if SERVER_SAVED_DATA.iter().any(|f| root.join(f).is_file()) {
+        if SERVER_SAVED_DATA
+            .iter()
+            .any(|f| is_plain_file(&root.join(f)))
+        {
             return Ok(Vec::new());
         }
         let wanted: Vec<&'static str> = SERVER_SAVED_DATA
             .into_iter()
-            .filter(|f| overworld.join(f).is_file())
+            .filter(|f| is_plain_file(&overworld.join(f)))
             .collect();
         if wanted.is_empty() {
             return Ok(Vec::new());
@@ -765,7 +776,7 @@ pub fn adopt_dimension_saved_data(base: &Path) -> io::Result<Vec<&'static str>> 
     let mut copied = Vec::new();
     for file in pending {
         let from = overworld.join(file);
-        if root.join(file).is_file() || !from.is_file() {
+        if is_plain_file(&root.join(file)) || !is_plain_file(&from) {
             continue;
         }
         if let Err(e) = adopt_one(&from, &root, file) {
@@ -789,7 +800,7 @@ pub fn adopt_dimension_saved_data(base: &Path) -> io::Result<Vec<&'static str>> 
 /// Whether the root already holds one of the files the marker lists, the sign of a resumed
 /// adoption.
 fn marker_resumed(root: &Path, pending: &[&str]) -> bool {
-    pending.iter().any(|f| root.join(f).is_file())
+    pending.iter().any(|f| is_plain_file(&root.join(f)))
 }
 
 /// Copies one saved data file into the root through a temporary name, so a failed copy never
@@ -798,7 +809,9 @@ fn adopt_one(from: &Path, root: &Path, file: &str) -> io::Result<()> {
     fs::create_dir_all(root)?;
     let partial = root.join(format!("{file}.adopting"));
     // A link at the partial's name is replaced, never copied through.
-    let copied = fs::File::open(from)
+    let mut options = OpenOptions::new();
+    options.read(true);
+    let copied = horizon_core::no_follow::open(&options, from)
         .and_then(|mut source| {
             let mut copy = horizon_core::no_follow::create(&partial)?;
             io::copy(&mut source, &mut copy)
@@ -863,7 +876,7 @@ fn files_with_suffix(folder: &Path, suffix: &str) -> Vec<PathBuf> {
         .map(|r| {
             r.filter_map(Result::ok)
                 .map(|e| e.path())
-                .filter(|p| p.is_file() && p.to_string_lossy().ends_with(suffix))
+                .filter(|p| is_plain_file(p) && p.to_string_lossy().ends_with(suffix))
                 .collect()
         })
         .unwrap_or_default();
@@ -1272,16 +1285,16 @@ impl Progress<'_> {
 /// `SavedDataStorage.readTagFromDisk` over every known file of a data folder.
 fn saved_data_files(data: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    if !data.is_dir() {
+    if !is_plain_dir(data) {
         return Ok(files);
     }
     let mut stack = vec![data.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for entry in fs::read_dir(&dir)?.filter_map(Result::ok) {
             let p = entry.path();
-            if p.is_dir() {
+            if is_plain_dir(&p) {
                 stack.push(p);
-            } else if p.to_string_lossy().ends_with(".dat") {
+            } else if is_plain_file(&p) && p.to_string_lossy().ends_with(".dat") {
                 files.push(p);
             }
         }
@@ -2362,6 +2375,50 @@ mod upgrade_tests {
         write_dat(&file, &Tag::compound([("Payload", payload())])).unwrap();
         assert!(whole(&read_dat(&file).unwrap().unwrap()));
         assert!(whole(&read_saved_dat(&file).unwrap().unwrap()));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// File discovery never follows links planted in a world tree.
+    #[cfg(unix)]
+    #[test]
+    fn discovery_ignores_linked_directories_and_files() {
+        let base =
+            std::env::temp_dir().join(format!("horizon-datafix-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let outside = base.join("outside");
+        fs::create_dir_all(outside.join("saved")).unwrap();
+        fs::write(outside.join("region.mca"), b"outside").unwrap();
+        fs::write(outside.join("saved/world.dat"), b"outside").unwrap();
+
+        let dimensions = base.join("dimensions");
+        fs::create_dir_all(&dimensions).unwrap();
+        std::os::unix::fs::symlink(&outside, dimensions.join("linked")).unwrap();
+        assert!(subdirectories(&dimensions).is_empty());
+
+        let region = base.join("region");
+        fs::create_dir_all(&region).unwrap();
+        std::os::unix::fs::symlink(outside.join("region.mca"), region.join("r.0.0.mca")).unwrap();
+        assert!(files_with_suffix(&region, ".mca").is_empty());
+
+        let data = base.join("data");
+        fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(outside.join("saved"), data.join("linked")).unwrap();
+        assert!(saved_data_files(&data).unwrap().is_empty());
+
+        let overworld = base.join("dimensions/minecraft/overworld/data/minecraft");
+        fs::create_dir_all(&overworld).unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("saved/world.dat"),
+            overworld.join("weather.dat"),
+        )
+        .unwrap();
+        assert!(adopt_dimension_saved_data(&base).unwrap().is_empty());
+        assert!(!base.join("data/minecraft/weather.dat").exists());
+        assert_eq!(
+            fs::read(outside.join("saved/world.dat")).unwrap(),
+            b"outside"
+        );
+
         let _ = fs::remove_dir_all(&base);
     }
 }
