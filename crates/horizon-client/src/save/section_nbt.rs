@@ -16,14 +16,21 @@ pub(super) fn new_budget() -> Arc<SavedPaletteBudget> {
 /// reads them): `save-palette-stats hits=… resident=… packs=… admitted=…
 /// rejected=… released=… used=… peak=…`.
 pub(super) fn report(budget: &SavedPaletteBudget) {
-    use std::sync::{OnceLock, atomic::{AtomicU64, Ordering}};
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    };
     static ON: OnceLock<bool> = OnceLock::new();
     static LAST: AtomicU64 = AtomicU64::new(0);
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("HORIZON_SAVE_STATS").is_some()) {
         return;
     }
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
+    let now = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+        + 1;
     let last = LAST.load(Ordering::Relaxed);
     if now < last + 5
         || LAST
@@ -204,7 +211,10 @@ pub(super) mod tests {
         assert_eq!(save.section_palettes.used(), 0);
         save.save(&[Arc::clone(&chunk)], registry, &biomes).unwrap();
         let charged = save.section_palettes.used();
-        assert!(charged > 0, "a repeat save should populate the palette cache");
+        assert!(
+            charged > 0,
+            "a repeat save should populate the palette cache"
+        );
 
         // Loading into a fresh SaveDir must NOT eagerly seed the cache, and
         // what it loads is the saved form: saving it keeps nothing beside it.
@@ -347,7 +357,10 @@ pub(super) mod tests {
             &chunks,
             Some(Arc::clone(&budget)),
         );
-        assert_eq!(third_cached, uncached_bytes, "cache-hit save region bytes match");
+        assert_eq!(
+            third_cached, uncached_bytes,
+            "cache-hit save region bytes match"
+        );
         assert_eq!(
             first_cached, uncached_bytes,
             "first save region bytes match"
