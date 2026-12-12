@@ -18,6 +18,7 @@ mod body;
 pub mod border;
 pub mod box_memo;
 pub mod brake;
+pub mod chunk_cache;
 pub mod chunk_watch;
 pub mod chunks;
 pub mod code_of_conduct;
@@ -132,8 +133,11 @@ pub(crate) fn event_channel() -> (
     crate::net::ingress::Producer<NetEvent>,
     crate::net::ingress::Consumer<NetEvent>,
 ) {
-    crate::net::ingress::channel(96 << 20, NetEvent::ingress_charge)
-        .expect("positive incoming byte budget")
+    crate::net::ingress::channel(
+        horizon_protocol::buf::MAX_PACKET_HEAP,
+        NetEvent::ingress_charge,
+    )
+    .expect("positive incoming byte budget")
 }
 #[cfg(test)]
 pub(crate) fn event_channel_with_capacity(
@@ -1561,9 +1565,18 @@ pub fn available_port() -> u16 {
     } else {
         "0.0.0.0"
     };
-    TcpListener::bind((bind, 0))
+    available_port_on(bind)
+}
+
+fn available_port_on(bind: &str) -> u16 {
+    available_port_from(TcpListener::bind((bind, 0)))
+}
+
+fn available_port_from(bound: std::io::Result<TcpListener>) -> u16 {
+    bound
         .and_then(|l| l.local_addr())
-        .map_or(25565, |a| a.port())
+        // HttpUtil.getAvailablePort's fallback when binding port 0 fails.
+        .map_or(25564, |a| a.port())
 }
 
 /// Same-machine harnesses opt in; real LAN runs keep the normal network interfaces.
@@ -1592,6 +1605,27 @@ mod tests {
         );
         drop(local);
     }
+
+    /// `HttpUtil.getAvailablePort`: when binding port 0 fails the fallback is
+    /// 25564, not the server's usual 25565; a successful bind returns the
+    /// bound port itself.
+    #[test]
+    #[ignore = "daily"]
+    fn a_failed_port_bind_falls_back_to_25564() {
+        assert_eq!(super::available_port_on("256.256.256.256"), 25564);
+        assert_eq!(
+            super::available_port_from(Err(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "controlled bind failure",
+            ))),
+            25564,
+        );
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let expected = listener.local_addr().unwrap().port();
+        assert_ne!(expected, 0);
+        assert_eq!(super::available_port_from(Ok(listener)), expected);
+    }
+
     use super::conn::MEMORY_ADDRESS;
     use super::*;
     use std::{io::Read, time::Instant};

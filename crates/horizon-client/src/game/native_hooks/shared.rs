@@ -5238,6 +5238,7 @@ mod tests {
                     attacker,
                     from: None,
                     attacker_species: None,
+                    direct: false,
                 },
                 &Attack {
                     attacker: 7,
@@ -5265,6 +5266,7 @@ mod tests {
                     attacker: zombie,
                     from: None,
                     attacker_species: None,
+                    direct: false,
                 },
                 &Attack {
                     attacker: 7,

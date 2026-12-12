@@ -83,7 +83,9 @@ use {
 
 mod abilities;
 mod chat_received;
+mod chunk_batch;
 use chat_received::QueuedChat;
+use chunk_batch::ChunkBatchSizeCalculator;
 pub(in crate::game) mod client_level_tick;
 mod entity_section_steps;
 mod item_use;
@@ -580,6 +582,10 @@ pub(super) struct Remote {
     /// `ClientLevel.serverSimulationDistance`: from the login or the last
     /// simulation-distance packet.
     pub(super) simulation_distance: i32,
+    /// `ClientPacketListener.chunkBatchSizeCalculator`: the chunks-per-tick
+    /// ask this connection answers each finished batch with. One per
+    /// connection, fresh with the listener.
+    pub(super) chunk_batch: ChunkBatchSizeCalculator,
     /// `BlockStatePredictionHandler.currentSequenceNr`: the level's, so a new level (a login,
     /// another dimension) counts from 0 again.
     sequence: i32,
