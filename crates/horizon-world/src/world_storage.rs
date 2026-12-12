@@ -101,7 +101,16 @@ pub fn is_native_store_dir(path: &Path) -> io::Result<bool> {
 /// ones included, and a store holds no folders: a level below named `…/chunks.horizon` keeps
 /// its own store one folder further down.
 pub fn is_own_native_store(path: &Path, native_world: bool) -> io::Result<bool> {
-    Ok(native_world && store_dir_kind(path)? != StoreDir::Dimension)
+    if !native_world {
+        return Ok(false);
+    }
+    // A store marker proves there are records here, not that the whole tree can be deleted.
+    for entry in fs::read_dir(path)? {
+        if !entry?.file_type()?.is_file() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub fn has_conversion_journal(world: &Path) -> bool {
@@ -201,6 +210,11 @@ mod tests {
         let below = root.join("below").join(NATIVE_STORE);
         fs::create_dir_all(below.join(NATIVE_STORE)).unwrap();
         assert!(!is_own_native_store(&below, true).unwrap(), "level below");
+        fs::write(below.join("commit.sec"), b"parent").unwrap();
+        assert!(
+            !is_own_native_store(&below, true).unwrap(),
+            "the parent's first flush must not hide a level below it"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 }
