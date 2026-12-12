@@ -30,6 +30,7 @@ pub mod level_name;
 pub mod nbt;
 pub mod neighbour_update;
 pub mod no_ai;
+pub mod no_follow;
 pub mod noise;
 pub mod paletted;
 pub mod position;

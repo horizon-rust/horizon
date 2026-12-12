@@ -2640,6 +2640,7 @@ name = "horizon-core"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "unicode_names2",
