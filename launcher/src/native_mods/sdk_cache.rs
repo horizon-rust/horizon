@@ -902,12 +902,22 @@ fn slices_in(
     let names = sdk
         .index
         .route_assets(route.inputs(), triple, side)
-        .map_err(|reason| match reason {
-            sdk::Refusal::Missing(_) => Refusal::Refused {
-                build: sdk.commit().to_owned(),
-                why: reason.to_string(),
-            },
-            other => refused(other.to_string()),
+        .map_err(|reason| {
+            let why = match reason {
+                sdk::Refusal::Missing(archives) => {
+                    let archives = archives.join(", ");
+                    if build == tr("your Horizon version") {
+                        trf(
+                            "missing SDK assets for build {commit}: {archives}",
+                            &[("commit", sdk.commit()), ("archives", &archives)],
+                        )
+                    } else {
+                        trf("missing SDK assets: {archives}", &[("archives", &archives)])
+                    }
+                }
+                other => other.to_string(),
+            };
+            refused(why)
         })?;
     let dir = prebuilt.join(unit(sdk.commit(), triple, side));
     let package = Package::at(&dir);

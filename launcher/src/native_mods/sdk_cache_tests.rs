@@ -373,26 +373,34 @@ fn a_failed_request_while_stopping_ends_as_cancelled() {
 #[test]
 fn missing_windows_server_slices_name_the_build_and_archives() {
     let fixture = Fixture::new();
-    let sdk = fixture.sdk(&[]).unwrap();
-    let refusal = slices_in(
-        &fixture.scratch.path().join("prebuilt"),
-        &sdk,
-        &fixture.base(),
-        Route::Engine,
-        "x86_64-pc-windows-gnu",
-        Side::Server,
-        &|_| {},
-        &|| Ok(()),
-    )
-    .unwrap_err();
-    assert!(matches!(refusal, Refusal::Refused { .. }));
-    let message = refusal.to_string();
-    assert!(message.contains(sdk.commit()), "{message}");
-    for kind in ["runtime", "api", "engine"] {
-        assert!(
-            message.contains(&format!("{kind}-x86_64-pc-windows-gnu-server.tar.xz")),
-            "{message}"
-        );
+    let mut sdk = fixture.sdk(&[]).unwrap();
+    for (nightly, expected_build) in [
+        (Some("nightly-2026-11-13"), "the Nov 13 update"),
+        (None, "your Horizon version"),
+    ] {
+        sdk.index.build.nightly = nightly.map(str::to_owned);
+        let refusal = slices_in(
+            &fixture.scratch.path().join("prebuilt"),
+            &sdk,
+            &fixture.base(),
+            Route::Engine,
+            "x86_64-pc-windows-gnu",
+            Side::Server,
+            &|_| {},
+            &|| Ok(()),
+        )
+        .unwrap_err();
+        let Refusal::Refused { build, why } = refusal else {
+            panic!("expected a refusal naming the missing slices, got {refusal:?}");
+        };
+        assert_eq!(build, expected_build);
+        assert_eq!(why.contains(COMMIT), nightly.is_none(), "{why}");
+        for kind in ["runtime", "api", "engine"] {
+            assert!(
+                why.contains(&format!("{kind}-x86_64-pc-windows-gnu-server.tar.xz")),
+                "{why}"
+            );
+        }
     }
 }
 
