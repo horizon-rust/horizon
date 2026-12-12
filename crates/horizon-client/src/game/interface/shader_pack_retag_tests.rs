@@ -1,7 +1,7 @@
 //! A Horizon pack whose `[[materials]] blocks` name a tag, built while the world's tags change:
 //! `Game::invalidate_tagged_shader_ids` builds it again, and the build that installs is the one
 //! with the new tags, on a real offscreen renderer.
-use crate::game::native_entity_refs::tests::with_client_game;
+use crate::game::native_entity_refs::tests::{run_fresh_cases, with_client_game};
 use crate::game::native_hooks::particle_count_tests::frame_scene;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,6 +32,11 @@ fn translucent(game: &super::Game<'_>, sprite: &str) -> bool {
 #[test]
 #[ignore = "daily"]
 fn new_tags_rebuild_a_pack_still_building_with_them() {
+    // frame_scene builds a winit event loop, which a process builds only once.
+    let name = "game::shader_pack_retag_tests::new_tags_rebuild_a_pack_still_building_with_them";
+    if run_fresh_cases(name, "HORIZON_SHADER_PACK_RETAG_CHILD", &["retag"]) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let pack = dir.path().join("retag");
     std::fs::create_dir(&pack).unwrap();

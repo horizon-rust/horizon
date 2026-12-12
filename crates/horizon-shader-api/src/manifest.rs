@@ -1676,8 +1676,6 @@ fn numbers_in(options: &[PackOption], id: &str, valid: impl Fn(f64) -> bool) -> 
     })
 }
 
-/// A WGSL identifier the renderer leaves to packs: ASCII, not starting
-/// with a digit, `_` or the renderer's own `horizon_` prefix.
 /// Whether `tag`, a `[[materials]] blocks` tag after its `#`, is `name` or `namespace:name` in a
 /// resource location's characters, as the world's tags are named: `logs`, `c:ores`,
 /// `minecraft:mineable/axe`, not `#logs`, `:logs` or `a:b:c`.
@@ -1691,6 +1689,8 @@ fn tag_name(tag: &str) -> bool {
     part(namespace, false) && part(path, true)
 }
 
+/// A WGSL identifier the renderer leaves to packs: ASCII, not starting
+/// with a digit, `_` or the renderer's own `horizon_` prefix.
 pub fn pack_identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
