@@ -201,31 +201,125 @@ impl Launcher {
         .detach();
     }
     /// Whether a build may be imported now. A removal still running could take
-    /// the folder of the same program imported again.
+    /// the folder of the same program imported again; a build waiting for the
+    /// player's answer is the one import at a time.
     pub(crate) fn can_import_build(&self) -> bool {
-        !self.importing_build && self.removing.is_empty()
+        !self.importing_build && self.pending_build_import.is_none() && self.removing.is_empty()
     }
-    /// Starts importing the build at `path` on a thread, as the picker does.
-    /// Separate from [`Self::import_build`] so a file dropped on the window can
-    /// start the same import (`import_dropped`) without a picker. Does nothing
-    /// when one is already running. `Msg::Imported` ends it.
+    /// Asks the player to trust the build at `path` before it is imported
+    /// ([`Self::build_import_consent`]), as the picker does. Separate from
+    /// [`Self::import_build`] so a file dropped on the window asks the same
+    /// question (`import_dropped`) without a picker. Does nothing when an import
+    /// is already running or asked about.
     pub(crate) fn start_build_import(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
-        let Some(instance) = self
-            .selected_instance()
-            .filter(|_| self.can_import_build())
-            .cloned()
-        else {
+        if self.selected_instance().is_none() || !self.can_import_build() {
+            return;
+        }
+        self.import_error = None;
+        self.pending_build_import = Some(path);
+        cx.notify();
+    }
+    /// The player trusts the build asked about: imports it on a thread.
+    /// `Msg::Imported` ends it. The only way the window imports a build.
+    fn trust_build_import(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.pending_build_import.take() else {
+            return;
+        };
+        let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
         self.importing_build = true;
-        self.import_error = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Imported(build_import::import_for(
-                &path, None, &instance,
+                &path, None, &instance, true,
             )));
         });
         cx.notify();
+    }
+    /// Cancel and Escape: the build asked about is not imported.
+    pub(crate) fn cancel_build_import(&mut self) {
+        self.pending_build_import = None;
+    }
+    /// The question before a picked or dropped build is imported: nothing signed
+    /// it, so it runs with the player's rights only if they say they trust it,
+    /// as `import-build --trust-unsigned` does.
+    pub(crate) fn build_import_consent(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let path = self.pending_build_import.as_ref()?;
+        let t = self.theme;
+        let file = path.display().to_string();
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(crate::glass_ui::scrim())
+                .child(
+                    plate(&t)
+                        .w(px(520.))
+                        .p(px(28.))
+                        .bg(t.surface)
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(t.rule)
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(px(18.))
+                        .child(
+                            div()
+                                .size(px(48.))
+                                .rounded(px(12.))
+                                .bg(t.warn.opacity(0.12))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::glass_ui::icon("information-circle", 26., t.warn)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(24.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(tr("Import an unsigned build?")),
+                        )
+                        .child(div().font_weight(FontWeight::BOLD).child(file))
+                        .child(tr("Nothing signed this program: Horizon can't check where it came from. It runs with your rights, so it can read and change your files. Import it only if you trust who built it."))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(12.))
+                                .child(
+                                    button(
+                                        "build-import-cancel",
+                                        tr("Cancel"),
+                                        Kind::Secondary,
+                                        &t,
+                                    )
+                                        .w(px(120.))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.cancel_build_import();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    button(
+                                        "build-import-trust",
+                                        tr("Trust and import"),
+                                        Kind::Primary,
+                                        &t,
+                                    )
+                                    .w(px(160.))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.trust_build_import(cx);
+                                    })),
+                                ),
+                        ),
+                ),
+        )
     }
 
     /// Prepares the selected version, its Minecraft files from the player's install or, for an
