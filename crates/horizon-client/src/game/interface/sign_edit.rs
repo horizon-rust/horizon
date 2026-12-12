@@ -609,6 +609,7 @@ impl Game<'_> {
             // the editor that closes gives the sign up.
             self.world.block_entities.set_sign_editor(edit.pos, None);
         }
+        self.audio.resume();
         self.capture(true);
     }
     /// `ServerPlayer.openTextEdit` for the guest whose action opened a sign:
@@ -659,7 +660,7 @@ impl Game<'_> {
             .lan
             .as_ref()
             .and_then(|host| host.hub.guest(conn))
-            .map(|g| (g.uuid, g.name.clone(), g.dimension.clone()))
+            .map(|g| (g.uuid, g.name.clone(), g.dimension))
         {
             let mut lines = p.lines.to_vec();
             let mut cancel = false;
