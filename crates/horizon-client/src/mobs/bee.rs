@@ -1312,12 +1312,9 @@ pub fn to_nbt(
     // `NeutralMob.addPersistentAngerSaveData`: `storeNullable`, nothing when
     // the bee has no target. A mob target read from the save but not yet
     // resolved in the level keeps the loaded UUID.
-    match b.angry_at_ref {
-        Some(uuid) => {
-            map.insert("angry_at".into(), Tag::IntArray(uuid.to_vec()));
-            return;
-        }
-        None => {}
+    if let Some(uuid) = b.angry_at_ref {
+        map.insert("angry_at".into(), Tag::IntArray(uuid.to_vec()));
+        return;
     }
     match b.angry_at {
         Some(Who::Mob(0)) => {}
