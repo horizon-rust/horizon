@@ -1036,11 +1036,16 @@ pub fn hostile_species(s: Species) -> bool {
 /// `Mob.getTarget` / `Mob.setTarget` (`asValidTarget`): a player in creative
 /// or spectator mode or in Peaceful is never a mob's target, however the target was set (an
 /// alert from another mob included). A `NeutralMob` angry at that player stops
-/// being angry (`NeutralMob.updatePersistentAnger`).
-fn drop_invalid_player_target(m: &mut Mob, w: &MobWorld) {
+/// being angry (`NeutralMob.updatePersistentAnger`). The phantom is exempt
+/// from the creative clause alone: its targeting (`TargetingConditions.DEFAULT`
+/// via `canAttack`) has no creative term, so a creative player whose
+/// invulnerable ability is off stays its target (the sweep goal keeps its own
+/// creative check in `canContinueToUse`).
+pub(super) fn drop_invalid_player_target(m: &mut Mob, w: &MobWorld) {
+    let phantom = m.species() == Species::Phantom;
     if m.ai.target == Some(Who::Player)
         && w.selected_player()
-            .is_some_and(|p| p.creative || p.spectator || w.difficulty.base == 0)
+            .is_some_and(|p| p.spectator || w.difficulty.base == 0 || (p.creative && !phantom))
     {
         m.set_ai_target(w, None);
         if matches!(m.species(), Species::ZombifiedPiglin | Species::IronGolem) {
@@ -1547,7 +1552,33 @@ pub(crate) fn effects_from_blocks(
     // runs them, and the part's contact fires there too, staged. (This is the
     // parity change: the 0.2-block sampling over every box cell this replaced
     // visited blocks in another order; the walk's own commit carries it.)
-    let mut visited = crate::fast_hash::FxHashSet::default();
+    thread_local! {
+        static INSIDE_VISITED: std::cell::RefCell<crate::fast_hash::FxHashSet<i64>> =
+            std::cell::RefCell::new(crate::fast_hash::FxHashSet::default());
+    }
+    struct VisitedGuard(crate::fast_hash::FxHashSet<i64>);
+    impl Drop for VisitedGuard {
+        fn drop(&mut self) {
+            let mut set = std::mem::take(&mut self.0);
+            set.clear();
+            if set.capacity() <= 1024 {
+                INSIDE_VISITED.with(|cell| {
+                    if let Ok(mut slot) = cell.try_borrow_mut()
+                        && slot.capacity() < set.capacity()
+                    {
+                        *slot = set;
+                    }
+                });
+            }
+        }
+    }
+    let mut visited_guard = VisitedGuard(INSIDE_VISITED.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut slot| std::mem::take(&mut *slot))
+            .unwrap_or_default()
+    }));
+    let visited = &mut visited_guard.0;
+    visited.clear();
     let mut effects = mod_api::InsideEffects::default();
     // `Entity.applyEffectsFromBlocks` walks the tick's own movements; a hurt
     // below that teleports an enderman or a shulker has left the old position
@@ -1598,8 +1629,7 @@ pub(crate) fn effects_from_blocks(
             }
         }
     }
-    let _ =
-        crate::block_contact::sweep_movements(&mut inside, &movements, &mut visited, &mut effects);
+    let _ = crate::block_contact::sweep_movements(&mut inside, &movements, visited, &mut effects);
     let MobInside { m, level, .. } = inside;
     // `applyAndClear` for the part's queued writes, in the collector's order,
     // in this mob's tick, until it dies.
@@ -2613,14 +2643,24 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
     m.ai.xxa *= 0.98;
     m.ai.zza *= 0.98;
     // LivingEntity.isImmobile, no serverAiStep or input: a stunned ravager, a rearing horse, a paused mob.
-    let immobile = super::ai_pause::hold(m, w)
+    let paused = super::ai_pause::hold(m, w);
+    let immobile = paused
         || (m.species() == Species::Ravager && super::ravager::immobile(m))
         || super::equine::immobile(m)
         || m.species() == Species::Mannequin;
-    if matches!(m.species(), Species::Piglin | Species::Hoglin) && m.alive() {
+    if matches!(
+        m.species(),
+        Species::Piglin | Species::PiglinBrute | Species::Hoglin
+    ) && m.alive()
+    {
         super::piglin::before_goals(m, w, level.random(), events);
     }
-    if m.alive() && !immobile {
+    // `LivingEntity.applyInput` runs before the `isImmobile` zeroing, and a
+    // controlled mount's step only takes its rider's input (`serverAiStep`
+    // returns there), so it still steps while eating or rearing — but a
+    // mod-paused mount is no exception: its step is held and the inputs
+    // zeroed (`ai_pause`), rider or none.
+    if m.alive() && (!immobile || (super::equine::controlled(m) && !paused)) {
         super::dab::step(m, w, level, events);
     } else {
         m.ai.jumping = false;

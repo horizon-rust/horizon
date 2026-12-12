@@ -499,6 +499,18 @@ impl PerlinNoise {
                     self.perm[qy + 1],
                 ];
             }
+            // A surface row often crosses just one or two noise cells.
+            // Group equal XY permutations once for all Z rows so each run
+            // shares eight gradients, keeping each point's own fade and offset.
+            let mut ends = [0usize; 16];
+            let surface = size_x == 16 && size_y == 1 && needed.is_none();
+            if surface {
+                let mut start = 0;
+                for run in xy_rows.chunk_by(|a, b| a == b) {
+                    ends[start] = start + run.len();
+                    start += run.len();
+                }
+            }
             let mut index = 0;
             for z in 0..size_z {
                 let shifted_z =
@@ -507,6 +519,31 @@ impl PerlinNoise {
                 let dz = (shifted_z - f64::from(cell_z)) as f32;
                 let dz1 = dz - 1.0;
                 let fade_z = smoothstep(dz);
+                if surface {
+                    let row = &mut buffer[index..index + 16];
+                    let mut start = 0;
+                    while start < 16 {
+                        let end = ends[start];
+                        let corners = xy_rows[start].map(|r| {
+                            let i = (i32::from(r).wrapping_add(cell_z) & 255) as usize;
+                            [i, i + 1].map(|j| PERLIN_GRADIENTS[usize::from(self.perm_grad[j])])
+                        });
+                        for x in start..end {
+                            let dx = x_dx[x];
+                            let values = std::array::from_fn(|i| {
+                                let [gx, gy, gz] = corners[i & 3][i >> 2];
+                                let px = if i & 1 == 0 { dx } else { dx - 1. };
+                                let py = if i & 2 == 0 { dy } else { dy1 };
+                                let pz = if i < 4 { dz } else { dz1 };
+                                (gx * px + gz * pz) + gy * py
+                            });
+                            row[x] += amplitude * lerp3([x_fade[x], fade_y, fade_z], values);
+                        }
+                        start = end;
+                    }
+                    index += 16;
+                    continue;
+                }
                 for x in 0..size_x {
                     let wanted = needed.map(|needed| needed[x + z * size_x]);
                     if wanted == Some(0) {
@@ -1176,7 +1213,11 @@ mod tests {
         for seed in [0, -1, 1234, i64::MIN] {
             let noise = PerlinNoise::new(&mut LegacyRandom::new(seed));
             let mut random = LegacyRandom::new(seed);
-            for height in [1, 2, 3, 4, 5, 7, 8, 9, 31, 64, 65, 97] {
+            for (width, height) in [1, 2, 3, 4, 5, 7, 8, 9, 31, 64, 65, 97]
+                .into_iter()
+                .map(|h| (2, h))
+                .chain([(16, 1)])
+            {
                 for (case, &scale) in scales.iter().enumerate() {
                     let minimum = [
                         [-17, -64, 49],
@@ -1184,7 +1225,7 @@ mod tests {
                         [16777216, 33554431, -33554432],
                     ][case % 3];
                     let volume = DensityVolume::new(
-                        [2, height, 2],
+                        [width, height, 2],
                         minimum,
                         [4, if case.is_multiple_of(3) { i32::MAX } else { 1 }, 16],
                     )
@@ -1202,7 +1243,8 @@ mod tests {
                             u64::MAX,
                             random.next_long() as u64,
                             random.next_long() as u64,
-                        ];
+                        ]
+                        .repeat((width / 2) as usize);
                         let (s, f) = (scale, fudge);
                         crate::noise::reference::ref_add_to_volume(
                             noise.table(),
