@@ -2298,8 +2298,12 @@ impl Game<'_> {
             let written: usize = chunks.iter().map(|(_, e)| e.len()).sum();
             if before > 0 && written == 0 {
                 log::warn!(
-                    "regions: save lost entities in {}: {before} in memory, {written} written",
-                    self.dim.id()
+                    "regions: save lost entities in {}: {before} in memory, {written} written; worker={} chunks={} off-walk={} sample={:?}",
+                    self.dim.id(),
+                    self.regions.worker,
+                    keys.len(),
+                    self.entity_ids_off_walk().count(),
+                    self.empty_entity_save_details()
                 );
             }
         }
