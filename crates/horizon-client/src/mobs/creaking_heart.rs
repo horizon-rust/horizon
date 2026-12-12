@@ -627,15 +627,18 @@ pub fn server_tick_update(
     if heart.creaking.is_none() {
         let awake = b.prop(updated, "creaking_heart_state").as_deref() == Some("awake");
         if awake && host.spawning_monsters() {
-            // getNearestPlayer(pos, 32, false): no spectators.
+            // getNearestPlayer(pos, 32, false): every player in the level, no
+            // spectators. `nearest_player` is that scan's answer for this
+            // heart where the caller ran it over the whole level (the game);
+            // the selected player covers a caller that only lent its own
+            // (the probe).
             let (x, y, z) = (f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]));
-            let near = w.selected_player().is_some_and(|p| {
-                !p.spectator
-                    && (p.position.x - x).powi(2)
-                        + (p.position.y - y).powi(2)
-                        + (p.position.z - z).powi(2)
-                        < 32.0 * 32.0
-            });
+            let within = |at: Vec3| {
+                (at.x - x).powi(2) + (at.y - y).powi(2) + (at.z - z).powi(2) < 32.0 * 32.0
+            };
+            let near = w.nearest_player.is_some_and(within)
+                || w.selected_player()
+                    .is_some_and(|p| !p.spectator && within(p.position));
             if near && let Some(id) = spawn_protector(pos, w, lr, host, out) {
                 let uuid = host.uuid_for(id);
                 heart.creaking = Some((Some(id), uuid));

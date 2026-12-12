@@ -140,7 +140,20 @@ impl Game<'_> {
         let mut events = Vec::new();
         let index = std::cell::RefCell::new(std::mem::take(&mut self.mob_index));
         let (added, index) = {
-            let w = others.then(|| self.mob_world_base(&snapshot));
+            let mut w = others.then(|| self.mob_world_base(&snapshot));
+            if let Some(w) = w.as_mut() {
+                // `getNearestPlayer` scans every player in the level: point
+                // the view's nearest player at the nearest of them all to
+                // this heart, not only at the selected one.
+                let players = self.level_players();
+                w.nearest_player = super::natural_spawning::nearest_player(
+                    &players,
+                    f64::from(key.0),
+                    f64::from(key.1),
+                    f64::from(key.2),
+                )
+                .map(|p| p.position);
+            }
             let mut host = Host {
                 mobs: &mut mobs,
                 added: Vec::new(),

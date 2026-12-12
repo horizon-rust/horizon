@@ -152,6 +152,73 @@ fn each_resin_clump_posts_block_place() {
     }
 }
 
+/// `CreakingHeartBlockEntity.serverTick` asks
+/// `getNearestPlayer(pos, 32, false)`, which scans every player in the
+/// level: a guest standing by an awake heart wakes its creaking though the
+/// host (the selected player) stands far off.
+#[test]
+#[ignore = "daily"]
+fn a_guest_by_an_awake_heart_wakes_its_creaking() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        crate::game::native_guest_turn_tests::place_host(game);
+        // The host stands at (0, 64, 0): more than the 32-block detection
+        // range below the heart at y 202.
+        let host = game.player.as_ref().unwrap().position;
+        assert!(
+            (host.y - 202.0).powi(2) > 32.0 * 32.0,
+            "the host must start out of range: {host:?}"
+        );
+        // Guest 12 stands within that range of the heart.
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(12, |guest| {
+                guest.position = [10.5, 202.0, 0.5];
+            })
+            .unwrap();
+        game.build_registries();
+        game.set_allow_commands(true);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                game.world
+                    .chunks
+                    .insert((x, z), Arc::new(Chunk::empty(x, z)));
+                game.block_ticks
+                    .add_empty_chunk(ChunkPos::new(x, z))
+                    .unwrap();
+            }
+        }
+        for command in [
+            "difficulty easy",
+            "forceload add -16 -16 16 16",
+            "fill -16 199 -16 16 199 16 stone",
+            "time set night",
+            "tick freeze",
+            "setblock 0 201 0 minecraft:pale_oak_log[axis=y]",
+            "setblock 0 202 0 minecraft:creaking_heart[axis=y,creaking_heart_state=awake]",
+            "setblock 0 203 0 minecraft:pale_oak_log[axis=y]",
+        ] {
+            assert!(game.run_command(command), "{command}");
+        }
+        let mut spawned = false;
+        for _ in 0..300 {
+            game.tick_creaking_heart((0, 202, 0)).unwrap();
+            spawned = game
+                .mobs
+                .iter()
+                .any(|m| m.species() == Species::Creaking);
+            if spawned {
+                break;
+            }
+        }
+        assert!(
+            spawned,
+            "the guest by the awake heart must wake its creaking"
+        );
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn shearing_a_copper_golem_posts_shear_at_the_golem() {
