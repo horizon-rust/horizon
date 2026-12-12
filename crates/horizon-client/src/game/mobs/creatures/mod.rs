@@ -4194,7 +4194,7 @@ impl Game<'_> {
             }
             // The rabbit's own draw above.
             if let Some(variant) = rabbit_variant {
-                child.extra.variant = variant;
+                horizon_client::mobs::rabbit::set_variant(child, variant);
             }
             if let Some(variant) = mooshroom {
                 child.extra.variant = variant;

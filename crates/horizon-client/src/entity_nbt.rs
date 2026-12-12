@@ -2291,10 +2291,11 @@ fn mob_from_nbt_at(
         }
         crate::mobs::Species::Rabbit => {
             // Rabbit.Variant.byId: an unknown id is brown.
-            m.extra.variant = match number(tag.get("RabbitType")).unwrap_or(0) {
+            let variant = match number(tag.get("RabbitType")).unwrap_or(0) {
                 v @ (0..=5 | 99) => v as u8,
                 _ => 0,
             };
+            crate::mobs::rabbit::set_variant(&mut m, variant);
         }
         crate::mobs::Species::Goat => crate::mobs::goat::read_nbt(&mut m, tag),
         _ => {}
@@ -4314,10 +4315,11 @@ fn read_variant(m: &mut Mob, tag: &Tag) {
         S::Axolotl => m.extra.variant = ((int("Variant") as u32).min(5) % 5) as u8, // ZERO: lucy
         // Rabbit.Variant.LEGACY_CODEC: an unknown id is brown.
         S::Rabbit => {
-            m.extra.variant = match int("RabbitType") {
+            let variant = match int("RabbitType") {
                 v @ (0..=5 | 99) => v as u8,
                 _ => 0,
-            }
+            };
+            crate::mobs::rabbit::set_variant(m, variant);
         }
         S::Salmon => {
             m.extra.variant = text(tag.get("type"))
