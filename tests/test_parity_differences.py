@@ -85,6 +85,11 @@ class RegistryTests(unittest.TestCase):
         # A second entry for the same (kind, name) would silently overwrite the first in harness_reasons.
         with self.assertRaises(ValueError):
             differences.validate([entry(), entry(id="known-failing-crafter-again")])
+        # A second deliberate entry for the same field would be shadowed by field_entry's first match.
+        deliberate = {"id": "deliberate-last-gossip-decay", "kind": "deliberate", "field": "LastGossipDecay",
+                      "predicate": "set_alike", "reason": "absolute game time", "contributing": "internal order"}
+        with self.assertRaises(ValueError):
+            differences.validate([deliberate, {**deliberate, "id": "deliberate-last-gossip-decay-again"}])
 
 
 class ScorerTests(unittest.TestCase):
