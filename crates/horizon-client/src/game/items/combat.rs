@@ -1290,6 +1290,7 @@ mod guest_hit_tests {
                         attacker: Some(Who::Mob(5)),
                         from: Some(from),
                         attacker_species: Some(Species::Bee),
+                        direct: false,
                     },
                 },
             ];

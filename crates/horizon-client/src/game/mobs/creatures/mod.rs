@@ -2937,6 +2937,7 @@ impl Game<'_> {
                                 attacker: Some(Who::Mob(attacker)),
                                 from: Some(from),
                                 attacker_species: Some(Species::Warden),
+                                direct: true,
                             };
                             let hurt = self.mob_hits_mob(id, 10.0, source);
                             let resistance = self
@@ -5192,6 +5193,7 @@ impl Game<'_> {
             attacker: p.owner,
             from: None,
             attacker_species: None,
+            direct: false,
         });
         if let Some(i) = self.boats.iter().position(|b| b.id == id) {
             let kind = self.boats[i].entity_type();
@@ -5851,6 +5853,7 @@ impl Game<'_> {
             attacker: p.owner,
             from: Some([p.previous.x, p.previous.y, p.previous.z]),
             attacker_species,
+            direct: true,
         };
         let aim = self.attacker_aim(source.attacker);
         match (&p.kind, hit) {
@@ -10161,6 +10164,7 @@ mod damage_type_tests {
                     attacker,
                     from: None,
                     attacker_species: None,
+                    direct: false,
                 }),
                 "example:fan_fire"
             );
@@ -10183,6 +10187,7 @@ mod damage_type_tests {
                     attacker: None,
                     from: None,
                     attacker_species: None,
+                    direct: false,
                 }),
                 ty
             );
@@ -10211,6 +10216,7 @@ mod damage_type_tests {
                         attacker: None,
                         from,
                         attacker_species: None,
+                        direct: false,
                     },
                 ));
                 assert_eq!(mob.health, 8.0, "the source still bypasses armor");
@@ -10302,6 +10308,7 @@ mod damage_type_tests {
             attacker,
             from: Some([0.0; 3]),
             attacker_species: None,
+            direct: false,
         };
         let creeper = blast(Some(Who::Mob(7)));
         assert_eq!(source_damage_type(creeper), "minecraft:player_explosion");

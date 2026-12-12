@@ -212,6 +212,63 @@ mod axolotl_parity_tests {
         assert!(!Damage::of(DamageKind::MobAttack).has_direct_entity());
         assert!(Damage::mob(3, [0.0, 0.0, 0.0]).has_direct_entity());
     }
+    /// An ownerless primed TNT's blast has the TNT itself as its direct
+    /// entity and no causing entity (`DamageSources.explosion(tnt, null)`),
+    /// so an axolotl in water rolls play-dead for it exactly as for a melee
+    /// hit; a blast with neither (a bed) does not.
+    #[test]
+    fn an_ownerless_tnt_blast_rolls_play_dead() {
+        use crate::mobs::{Damage, DamageKind, Species};
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+        fn axolotl() -> Mob {
+            let mut kind = crate::mobs::sensor_scan_tests::kind();
+            let def = Arc::make_mut(&mut kind);
+            def.id = "minecraft:axolotl".into();
+            def.species = Species::Axolotl;
+            let mut m = Mob::new(7, kind, Vec3::ZERO, 0.0);
+            m.fluids.in_water = true;
+            m.health = 4.0;
+            m
+        }
+        let tnt = Damage {
+            kind: DamageKind::Explosion,
+            attacker: None,
+            from: Some([0.0, 0.0, 0.0]),
+            attacker_species: None,
+            direct: true,
+        };
+        assert!(tnt.has_direct_entity());
+        let mut m = axolotl();
+        let mut seed = None;
+        for try_seed in 0..200 {
+            m.random.set_seed(try_seed);
+            before_damage(&mut m, 2.0, &tnt);
+            if crate::mobs::animal_brain::mem_ref(&m)
+                .is_some_and(|mem| mem.play_dead_ticks.present())
+            {
+                seed = Some(try_seed);
+                break;
+            }
+        }
+        let seed = seed.expect("a seed whose roll plays dead");
+        // The same blast with no direct entity (a bed) never rolls it.
+        let mut m = axolotl();
+        m.random.set_seed(seed);
+        before_damage(
+            &mut m,
+            2.0,
+            &Damage {
+                direct: false,
+                ..tnt
+            },
+        );
+        assert!(
+            crate::mobs::animal_brain::mem_ref(&m)
+                .is_none_or(|mem| !mem.play_dead_ticks.present()),
+            "a blast with neither entity does not play dead"
+        );
+    }
     #[test]
     fn playing_dead_eases_and_selects_exclusive_baby_pose() {
         let mut x = Animation {

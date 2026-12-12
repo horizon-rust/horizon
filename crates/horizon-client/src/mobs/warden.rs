@@ -1228,6 +1228,7 @@ mod tests {
             attacker: Some(Who::Player),
             from: Some(at),
             attacker_species: None,
+            direct: false,
         };
         let spit = Damage {
             kind: DamageKind::Spit,

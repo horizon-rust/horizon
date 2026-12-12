@@ -1194,6 +1194,12 @@ impl Game<'_> {
                                 }),
                             from: Some(center),
                             attacker_species: cause,
+                            // `DamageSources.explosion(direct, causing)`: the
+                            // exploding entity is the direct entity even when
+                            // nothing caused it (an ownerless primed TNT,
+                            // cart or crystal); a bed's blast has neither.
+                            direct: self.combat.explosion_direct.is_some()
+                                || self.combat.explosion_source.is_some(),
                         };
                         // `DamageSource.isDirect`: a blast's direct entity is the
                         // one that exploded, so only a mob's own blast (a creeper's,

@@ -309,6 +309,7 @@ fn stab_attack(
         attacker: Some(Who::Mob(m.id)),
         from: Some(from),
         attacker_species: Some(m.species()),
+        direct: true,
     };
     let mut affected = deals_knockback;
     if deals_damage {

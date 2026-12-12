@@ -326,6 +326,9 @@ impl Game<'_> {
                     attacker,
                     from,
                     attacker_species,
+                    // The command's cause/by entities are its causing and
+                    // direct entities.
+                    direct: cause.is_some() || by.is_some(),
                 };
                 // `Shulker.hurtServer`: damage tagged `is_projectile` whose direct entity is a shulker
                 // bullet is a hit by one, whatever sent it.

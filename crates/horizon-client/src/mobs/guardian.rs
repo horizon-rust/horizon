@@ -162,6 +162,7 @@ impl Goal for GuardianAttack {
                         attacker: Some(Who::Mob(m.id)),
                         from: Some(from),
                         attacker_species: Some(m.species()),
+                        direct: false,
                     },
                 }),
             }
@@ -351,6 +352,7 @@ pub fn hurt_server(m: &mut Mob, d: &Damage) {
                     attacker: Some(Who::Mob(m.id)),
                     from: Some(from),
                     attacker_species: Some(m.species()),
+                    direct: true,
                 },
             }),
             None => {}

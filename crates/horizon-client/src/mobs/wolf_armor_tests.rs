@@ -23,6 +23,7 @@ fn thorns() -> Damage {
         attacker: Some(Who::Player),
         from: None,
         attacker_species: None,
+        direct: false,
     }
 }
 

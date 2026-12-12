@@ -788,6 +788,12 @@ pub struct Damage {
     pub attacker: Option<Who>,
     pub from: Option<[f64; 3]>,
     pub attacker_species: Option<Species>,
+    /// `DamageSource.getDirectEntity() != null` where the factory's direct
+    /// entity is not already implied by `kind`/`attacker`: an explosion
+    /// whose direct entity is the exploding entity itself (an ownerless
+    /// primed TNT, cart or crystal), with no causing entity. See
+    /// [`Damage::has_direct_entity`].
+    pub direct: bool,
 }
 impl Damage {
     pub fn fall() -> Self {
@@ -799,6 +805,7 @@ impl Damage {
             attacker: None,
             from: None,
             attacker_species: None,
+            direct: false,
         }
     }
     pub fn player(from: [f64; 3]) -> Self {
@@ -807,6 +814,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     /// `DamageSources.mace`: a player's smash attack.
@@ -816,6 +824,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     /// `DamageSources.spear`: a player's stab with a spear.
@@ -825,6 +834,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     /// `DamageSources.indirectMagic(potion, owner)`: `attacker` is the owner
@@ -836,6 +846,7 @@ impl Damage {
             attacker,
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     /// `DamageSources.fireworks(rocket, owner)`: `attacker` is the owner
@@ -847,6 +858,7 @@ impl Damage {
             attacker,
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     pub fn mob(id: u32, from: [f64; 3]) -> Self {
@@ -855,6 +867,7 @@ impl Damage {
             attacker: Some(Who::Mob(id)),
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     pub fn with_species(mut self, species: Species) -> Self {
@@ -968,9 +981,12 @@ impl Damage {
     /// leave it: a projectile, rocket, potion or spit is the direct entity
     /// even with no owner, a falling block, anvil or stalactite is its own
     /// falling entity, and a melee factory passes its living attacker as both
-    /// direct and causing entity.
+    /// direct and causing entity. An explosion with no causing entity has
+    /// the exploding entity itself as its direct entity; the blast sets
+    /// [`Damage::direct`] for it, since `kind` and `attacker` alone cannot
+    /// tell it from a blast with neither (a bed).
     pub fn has_direct_entity(&self) -> bool {
-        if self.is_projectile() {
+        if self.direct || self.is_projectile() {
             return true;
         }
         match self.kind {
@@ -6204,6 +6220,7 @@ mod fire_resistance_damage_tests {
             attacker: Some(Who::Player),
             from: None,
             attacker_species: None,
+            direct: false,
         };
         assert!(mob.damage(level, 1.0, source));
         assert_eq!(mob.health, 10.0);
@@ -6463,6 +6480,7 @@ mod magic_absorb_tests {
             attacker: Some(Who::Player),
             from: Some([4.0, 2.0, 3.0]),
             attacker_species: None,
+            direct: false,
         };
         // playSecondaryHurtSound: HOSTILE for every non-player.
         let sounds = |m: &Mob| -> Vec<(&'static str, [f64; 3], f32, f32)> {
@@ -6539,6 +6557,7 @@ mod magic_absorb_tests {
             attacker: Some(Who::Mob(m.id)),
             from: None,
             attacker_species: Some(Species::Witch),
+            direct: false,
         };
         m.damage(level, 20.0, own);
         assert_eq!(m.health, 10.0);
