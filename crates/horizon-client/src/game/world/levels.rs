@@ -779,6 +779,21 @@ impl Levels {
         })
     }
 
+    /// The scheduled block and fluid tick counts of every parked level, for
+    /// the server watchdog's level stats (`ServerLevel.getWatchdogStats`).
+    pub(super) fn parked_tick_counts(&self) -> Vec<(Dim, usize, usize)> {
+        self.parked
+            .iter()
+            .map(|(&dim, level)| {
+                (
+                    dim,
+                    level.block_ticks.blocks.count(),
+                    level.block_ticks.fluids.count(),
+                )
+            })
+            .collect()
+    }
+
     /// The levels that are not in place, by dimension.
     /// The forced chunks of every level not in place, released.
     pub(super) fn release_parked_forced_chunks(&mut self) {

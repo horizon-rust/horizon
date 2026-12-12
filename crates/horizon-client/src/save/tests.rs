@@ -103,6 +103,7 @@ fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
     assert!(Level::default().write(path).is_err());
     assert!(!path.join("level.dat_old").exists());
     assert!(dedicated_world_needs_creation(path).unwrap());
+    assert!(level_data_needs_recovery(path).is_none());
     Level::default().write_new_native(path).unwrap();
     assert!(Level::read(path).is_some());
     assert!(!dedicated_world_needs_creation(path).unwrap());
@@ -4646,6 +4647,68 @@ fn world_stem_compatibility_flags_unstable_and_customized_worlds() {
         }
     });
     assert!(is_old_customized_world(&dir));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// `MinecraftServer.configurePackRepository`: a world opens with the packs its level.dat
+/// `DataPacks` enables, in that order, then the new ones `Disabled` does not name; the built-in
+/// pack is off when `Disabled` names it and something else is on. A changed selection replaces
+/// the file's when the level is written again.
+#[test]
+fn level_dat_data_packs_select_the_worlds_packs() {
+    let dir = gen_world("level-dat-packs");
+    for name in ["a", "b", "c", "d"] {
+        let pack = dir.join("datapacks").join(name);
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"fixture"}}"#,
+        )
+        .unwrap();
+    }
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let mut level = Level {
+        data_packs: Some((
+            ids(&["vanilla", "file/c", "file/a", "file/gone"]),
+            ids(&["file/b"]),
+        )),
+        ..Level::default()
+    };
+    level.write(&dir).unwrap();
+    let packs = crate::datapack::discover(&dir);
+    let saved = data_pack_selection(&dir);
+    let enabled = crate::datapack::enabled_ids(saved.as_ref(), &packs, &[]);
+    assert_eq!(enabled, ["file/c", "file/a", "file/d"]);
+    assert!(crate::datapack::vanilla_selected(
+        saved.as_ref(),
+        &enabled,
+        &packs
+    ));
+    level.data_packs = Some((
+        ids(&["file/d"]),
+        ids(&["file/a", "file/b", "file/c", "vanilla"]),
+    ));
+    level.write(&dir).unwrap();
+    let saved = data_pack_selection(&dir);
+    assert_eq!(saved, level.data_packs);
+    let enabled = crate::datapack::enabled_ids(saved.as_ref(), &packs, &[]);
+    assert_eq!(enabled, ["file/d"]);
+    assert!(!crate::datapack::vanilla_selected(
+        saved.as_ref(),
+        &enabled,
+        &packs
+    ));
+    // An older Horizon's `datapacks.json`, while it is there, stands for level.dat's
+    // `DataPacks` (the migration the PR body describes).
+    fs::write(
+        dir.join("datapacks.json"),
+        r#"{"enabled":["file/a"],"disabled":["file/d"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        data_pack_selection(&dir),
+        Some((ids(&["file/a"]), ids(&["file/d"])))
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
