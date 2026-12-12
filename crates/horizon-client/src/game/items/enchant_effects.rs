@@ -2067,6 +2067,7 @@ mod tests {
                             attacker: Some(Who::Mob(901)),
                             from: Some([0.0, 0.0, 0.0]),
                             attacker_species: Some(Species::Zombie),
+                            direct: true,
                         },
                     },
                     MobEvent::StabPostAttack {
