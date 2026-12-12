@@ -287,6 +287,7 @@ impl FoodWorld for TickWorld<'_> {
             totem: false,
             totem_off_hand: false,
             totem_fired: false,
+            totem_item: None,
             canceled: false,
             dealt: 0.0,
         };
