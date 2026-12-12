@@ -864,6 +864,10 @@ impl Game<'_> {
     }
 
     pub(super) fn settle_title_toasts(&mut self) {
+        // The account fetch may land after the title closed (the player
+        // joined first): its social properties apply from here too, not only
+        // while a title exists to poll them.
+        crate::title::apply_fetched_account_properties();
         let pending = self.title.as_mut().and_then(|title| {
             title.poll_backup();
             title.take_pending_toast()
