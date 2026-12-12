@@ -314,18 +314,35 @@ v+c=
     fn test_validate_cert_file() {
         let dir = std::env::temp_dir();
 
+        // 1. Missing file
         let missing = dir.join("missing_cert.pem");
         assert!(validate_cert_file(missing.to_str().unwrap()).is_err());
 
+        // 2. Invalid content
         let invalid = dir.join("invalid_cert.txt");
         std::fs::write(&invalid, "not a cert").unwrap();
         assert!(validate_cert_file(invalid.to_str().unwrap()).is_err());
 
+        // 3. Valid PEM
         let valid_pem = dir.join("valid_cert.pem");
         std::fs::write(&valid_pem, TEST_PEM).unwrap();
         assert!(validate_cert_file(valid_pem.to_str().unwrap()).is_ok());
 
+        // 4. Valid DER (extracted from the PEM)
+        let mut cursor = std::io::BufReader::new(TEST_PEM.as_bytes());
+        let der_bytes = rustls_pemfile::certs(&mut cursor)
+            .flatten()
+            .next()
+            .expect("Test PEM must contain a valid cert")
+            .to_vec();
+
+        let valid_der = dir.join("valid_cert.der");
+        std::fs::write(&valid_der, der_bytes).unwrap();
+        assert!(validate_cert_file(valid_der.to_str().unwrap()).is_ok());
+
+        // Cleanup
         let _ = std::fs::remove_file(&invalid);
         let _ = std::fs::remove_file(&valid_pem);
+        let _ = std::fs::remove_file(&valid_der);
     }
 }
