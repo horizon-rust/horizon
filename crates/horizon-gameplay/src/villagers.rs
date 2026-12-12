@@ -59,13 +59,21 @@ pub fn villager_bonemeal<L: VillagerLevel + ?Sized>(l: &mut L, id: u32, pos: Blo
         }
     }
     if grown {
-        villager_brain::bonemeal_grown(m, p.world.game_time);
+        // Vanilla's tick order: the level event, then the repick over the
+        // grown level, then the target and the next work cycle.
+        let now = p.world.game_time;
         l.level_event(horizon_world::level::LevelEvent::LevelEvent {
             id: 1505,
             pos,
             data: 15,
             source: None,
         });
+        let crop = l.bonemeal_pick(id);
+        let Some(i) = l.villager_index(id) else {
+            return;
+        };
+        let p = l.parts();
+        villager_brain::bonemeal_grown(&mut p.mobs[i], now, crop);
     }
 }
 

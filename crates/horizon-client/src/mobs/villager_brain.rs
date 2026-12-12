@@ -785,17 +785,33 @@ fn sense_golem(m: &mut Mob, w: &MobWorld) {
 }
 
 /// `UseBonemeal.tick` after `BoneMealItem.growCrop` grew the crop the
-/// villager worked on: the next crop is picked on the next tick, and the next
-/// work cycle is 40 ticks away.
-pub fn bonemeal_grown(m: &mut Mob, now: i64) {
-    for entry in &mut brain_mut(m).list {
-        if let B::UseBonemeal {
-            next_work, repick, ..
-        } = &mut entry.b
-        {
-            *repick = true;
-            *next_work = now + 40;
+/// villager worked on: in the same tick the next crop (`crop`, picked by the
+/// caller with [`pick_bonemeal_crop_at`] as it stands after the growth)
+/// becomes the target, and the next work cycle is 40 ticks away.
+pub fn bonemeal_grown(m: &mut Mob, now: i64, crop: Option<[i32; 3]>) {
+    // `UseBonemeal` runs inside its activity's `RunOne` gate, so the update
+    // walks into gate kids as the tick does.
+    fn apply(b: &mut B, now: i64, crop: Option<[i32; 3]>) -> bool {
+        match b {
+            B::UseBonemeal {
+                next_work,
+                crop: current,
+                ..
+            } => {
+                *current = crop;
+                *next_work = now + 40;
+                true
+            }
+            B::Gate(g) => g.kids.iter_mut().any(|k| apply(&mut k.0, now, crop)),
+            _ => false,
         }
+    }
+    let applied = brain_mut(m)
+        .list
+        .iter_mut()
+        .any(|entry| apply(&mut entry.b, now, crop));
+    if applied {
+        bonemeal_target(m, crop);
     }
 }
 
@@ -1239,9 +1255,6 @@ enum B {
         last_session: i64,
         worked: i32,
         crop: Option<[i32; 3]>,
-        /// The next crop is picked on the next tick, when the level shows the
-        /// age the meal gave (vanilla grows the crop at once).
-        repick: bool,
     },
     WalkToBlockMemory {
         running: bool,
@@ -1692,7 +1705,6 @@ impl B {
                 last_session,
                 worked,
                 crop,
-                repick,
             } => {
                 let mm = mem(m);
                 if mm.look_target.present() || mm.walk_target.present() {
@@ -1716,7 +1728,6 @@ impl B {
                 m.extra.set_main_hand(Some("minecraft:bone_meal".into()));
                 *next_work = cx.now;
                 *worked = 0;
-                *repick = false;
                 true
             }
             // -- OneShots.
@@ -3022,14 +3033,8 @@ impl B {
                 next_work,
                 worked,
                 crop,
-                repick,
                 ..
             } => {
-                if *repick {
-                    *repick = false;
-                    *crop = pick_bonemeal_crop(m, cx);
-                    bonemeal_target(m, *crop);
-                }
                 // canStillUse: fewer than 80 work cycles and a crop to work on.
                 if now > t.end || *worked >= 80 || crop.is_none() {
                     self.do_stop(m, cx);
@@ -3450,16 +3455,27 @@ fn bonemeal_valid(w: &MobWorld, p: [i32; 3]) -> bool {
 /// `UseBonemeal.pickNextTarget`: one of the valid blocks around the villager,
 /// each equally likely (reservoir sampling with the level random).
 fn pick_bonemeal_crop(m: &Mob, cx: &mut Bx) -> Option<[i32; 3]> {
-    let c = block_of(m.position);
+    pick_bonemeal_crop_at(block_of(m.position), cx.level.random(), |p| {
+        bonemeal_valid(cx.w, p)
+    })
+}
+/// `UseBonemeal.pickNextTarget` over `center`'s 3x3x3 with a level random
+/// and a validity test of the caller's own: the grow tick's repick, which
+/// the game runs as `BoneMealItem.growCrop` ran it, before any later draw.
+pub fn pick_bonemeal_crop_at(
+    center: [i32; 3],
+    random: &mut LevelRandom,
+    mut valid: impl FnMut([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
     let mut result = None;
     let mut count = 0;
     for x in -1..=1 {
         for y in -1..=1 {
             for z in -1..=1 {
-                let p = [c[0] + x, c[1] + y, c[2] + z];
-                if bonemeal_valid(cx.w, p) {
+                let p = [center[0] + x, center[1] + y, center[2] + z];
+                if valid(p) {
                     count += 1;
-                    if cx.level.random().next_int_bound(count).unwrap_or(1) == 0 {
+                    if random.next_int_bound(count).unwrap_or(1) == 0 {
                         result = Some(p);
                     }
                 }
@@ -3986,7 +4002,6 @@ fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
                             last_session: 0,
                             worked: 0,
                             crop: None,
-                            repick: false,
                         },
                         if farmer { 4 } else { 7 },
                     ),
