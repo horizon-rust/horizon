@@ -222,7 +222,7 @@ pub(super) fn fetch_from(
         return Err(why);
     }
     if !crate::proxy::secure_url(&file.url) {
-        return Err(trf("{url} must use HTTPS.", &[("url", file.url.as_str())]));
+        return Err(trf("{url} must use HTTPS", &[("url", file.url.as_str())]));
     }
     let response = agent(&file.url)
         .get(&file.url)
