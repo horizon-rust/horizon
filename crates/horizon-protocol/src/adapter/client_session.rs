@@ -899,6 +899,11 @@ impl ClientSession {
                 if self.version.at_most(ServerVersion::V1_21_4) {
                     step_1_21_4::entity_data(kind, d);
                 }
+                if self.version.at_most(ServerVersion::V1_21_4)
+                    && let Some(ids) = self.version.ids()
+                {
+                    step_1_21_4::minecart_display_up_to_1_21_4(ids, kind, d);
+                }
                 // A horse's saddle is a bit of its flags: keep the other bits and set that one while it is saddled.
                 if self.version.at_most(ServerVersion::V1_21_4)
                     && step_1_21_4::is_saddled_by_flags(kind)

@@ -1891,7 +1891,8 @@ pub(crate) mod client_layout_v1_21_4 {
                         out.push((8, serializer::INT, Value::Int(state)));
                         out.push((10, serializer::BOOLEAN, Value::Bool(true)));
                     }
-                    (false, 11, _) => {}
+                    // A cleared custom block (no state) clears the flag too, or the client keeps showing the old one.
+                    (false, 11, _) => out.push((10, serializer::BOOLEAN, Value::Bool(false))),
                     (false, 12, Value::Int(y)) => out.push((9, serializer::INT, Value::Int(y))),
                     (_, index, value) => out.push((index, ser, value)),
                 }

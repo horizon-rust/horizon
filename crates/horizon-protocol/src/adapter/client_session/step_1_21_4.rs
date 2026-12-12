@@ -149,6 +149,38 @@ pub(super) fn entity_data(kind: Option<i32>, data: &mut play::SetEntityData) {
     }
 }
 
+/// A minecart's display in the indexes of 1.20.2 to 1.21.4, after [`entity_data`]. Those releases have the vehicle's
+/// shaking before the display (hurt and its direction, ints, and the damage, a float, at 8 to 10), so 1.21.4's block (8),
+/// offset (9) and custom flag (10) move to 11, 12 and 13: at 10 the client expects a float, and a boolean there kicks it.
+/// The block is renumbered into the client's states. Other kinds are left alone.
+pub(super) fn minecart_display_up_to_1_21_4(
+    ids: &Ids,
+    kind: Option<i32>,
+    data: &mut play::SetEntityData,
+) {
+    if !kind.is_some_and(|kind| translate::client_layout_v1_21_4::MINECARTS.contains(&kind)) {
+        return;
+    }
+    let command_block =
+        kind == Some(crate::adapter::pinned_ids::entity_type::COMMAND_BLOCK_MINECART);
+    let furnace = kind == Some(crate::adapter::pinned_ids::entity_type::FURNACE_MINECART);
+    for (index, _, value) in &mut data.values {
+        match (*index, value) {
+            (8, crate::entity_data::Value::Int(state)) => {
+                *state = super::state_down(ids, *state);
+                *index = 11;
+            }
+            (9, _) => *index = 12,
+            (10, _) => *index = 13,
+            // A command block minecart's command and last output follow the display: 13 and 14 become 14 and 15.
+            (13 | 14, _) if command_block => *index += 1,
+            // A furnace minecart's fuel flag follows the display too: 13 becomes 14.
+            (13, _) if furnace => *index = 14,
+            _ => {}
+        }
+    }
+}
+
 /// EquipmentSlot.SADDLE, the saddle slot of set_equipment in 26.3 (and 1.21.5 and later). Up to 1.21.4 there is none.
 const SADDLE_SLOT: u8 = 7;
 
@@ -1103,6 +1135,80 @@ mod tests {
         let (newer, back) = up_then_down(translate::client_layout_v1_21_4::MINECARTS[1], older);
         assert_eq!(newer, vec![(12, serializer::INT, Value::Int(2))]);
         assert_eq!(back, vec![(9, serializer::INT, Value::Int(2))]);
+    }
+
+    #[test]
+    fn a_1_20_2_minecart_s_display_is_at_11_to_13() {
+        let ids = ServerVersion::V1_20_2.ids().unwrap();
+        let mut d = play::SetEntityData {
+            id: 1,
+            values: vec![
+                (8, serializer::INT, Value::Int(1)),
+                (9, serializer::INT, Value::Int(2)),
+                (10, serializer::BOOLEAN, Value::Bool(true)),
+            ],
+        };
+        minecart_display_up_to_1_21_4(
+            ids,
+            Some(translate::client_layout_v1_21_4::MINECARTS[0]),
+            &mut d,
+        );
+        // Stone is state 1 in every release. 1.20.2 reads int, int, boolean at 11, 12, 13 (its shaking is at 8 to 10).
+        assert_eq!(
+            d.values,
+            vec![
+                (11, serializer::INT, Value::Int(1)),
+                (12, serializer::INT, Value::Int(2)),
+                (13, serializer::BOOLEAN, Value::Bool(true)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_block_minecart_s_fields_follow_the_display_through_1_21_4() {
+        let ids = ServerVersion::V1_20_2.ids().unwrap();
+        let mut d = play::SetEntityData {
+            id: 1,
+            values: vec![
+                (13, serializer::STRING, Value::String("say hi".into())),
+                (14, serializer::STRING, Value::String(String::new())),
+            ],
+        };
+        minecart_display_up_to_1_21_4(
+            ids,
+            Some(crate::adapter::pinned_ids::entity_type::COMMAND_BLOCK_MINECART),
+            &mut d,
+        );
+        assert_eq!(d.values[0].0, 14);
+        assert_eq!(d.values[1].0, 15);
+    }
+
+    #[test]
+    fn a_furnace_minecart_s_fuel_follows_the_display_through_1_21_4() {
+        let ids = ServerVersion::V1_20_2.ids().unwrap();
+        let mut d = play::SetEntityData {
+            id: 1,
+            values: vec![(13, serializer::BOOLEAN, Value::Bool(true))],
+        };
+        minecart_display_up_to_1_21_4(
+            ids,
+            Some(crate::adapter::pinned_ids::entity_type::FURNACE_MINECART),
+            &mut d,
+        );
+        assert_eq!(d.values[0].0, 14);
+    }
+
+    #[test]
+    fn a_cleared_minecart_block_clears_the_custom_flag() {
+        let mut d = play::SetEntityData {
+            id: 1,
+            values: vec![(11, serializer::OPTIONAL_BLOCK_STATE, Value::Id(0))],
+        };
+        entity_data(Some(translate::client_layout_v1_21_4::MINECARTS[0]), &mut d);
+        assert_eq!(
+            d.values,
+            vec![(10, serializer::BOOLEAN, Value::Bool(false))]
+        );
     }
 
     #[test]
