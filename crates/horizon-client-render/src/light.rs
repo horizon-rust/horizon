@@ -341,10 +341,9 @@ const OFFSETS: [(i32, i32, i32); 6] = [
 
 struct LightScratch {
     states: Vec<u16>,
-    sky: Vec<u8>,
-    block: Vec<u8>,
+    // Same nibbles as the finished column: sky above block.
+    light: Vec<u8>,
     queue: Vec<u32>,
-    sky_queue: Vec<u32>,
     present: Vec<bool>,
     lowest: Vec<i32>,
     /// What `states_of` keeps between sections.
@@ -355,26 +354,20 @@ impl LightScratch {
     fn new() -> Self {
         Self {
             states: Vec::new(),
-            sky: Vec::new(),
-            block: Vec::new(),
+            light: Vec::new(),
             queue: Vec::new(),
-            sky_queue: Vec::new(),
             present: vec![false; W * W],
             lowest: vec![0; W * W],
             section: SectionScratch::new(),
         }
     }
 
-    /// Clear queues and shrink them if capacity exceeds the retention cap.
-    fn clear_queues(&mut self) {
+    /// Clear the queue and shrink it if capacity exceeds the retention cap.
+    fn clear_queue(&mut self) {
         const MAX_QUEUE_CAPACITY: usize = 65_536;
         self.queue.clear();
         if self.queue.capacity() > MAX_QUEUE_CAPACITY {
             self.queue.shrink_to(MAX_QUEUE_CAPACITY);
-        }
-        self.sky_queue.clear();
-        if self.sky_queue.capacity() > MAX_QUEUE_CAPACITY {
-            self.sky_queue.shrink_to(MAX_QUEUE_CAPACITY);
         }
     }
 }
@@ -398,7 +391,7 @@ impl SectionScratch {
     }
 }
 
-/// Lighting scratch (some 4.4 MB at full height) shared by every thread that lights: a job takes one
+/// Lighting scratch (about 2.8 MiB at 384 blocks) shared by every thread that lights: a job takes one
 /// (or makes one) and gives it back, and at most [`kept_scratch`] stay allocated between jobs. One per
 /// thread kept that much on every generation worker for good.
 static SCRATCH_POOL: std::sync::Mutex<Vec<LightScratch>> = std::sync::Mutex::new(Vec::new());
@@ -430,7 +423,7 @@ fn give_scratch(scratch: LightScratch) {
 }
 
 /// Frees the pooled scratch, once the streaming workers have had nothing to
-/// do for a while (`jobs::Source::all_idle`): a full pool is some 50 MB on
+/// do for a while (`jobs::Source::all_idle`): a full pool is about 34 MiB on
 /// twelve threads, and a loaded view lights nothing new until the player
 /// moves on. The next job builds one again.
 pub fn release_scratch() {
@@ -634,19 +627,18 @@ fn light_chunk_with_scratch(
     let h = ((top_section + 1) * 16).min(sections * 16);
     let total = W * W * h;
 
+    // Heights vary by whole sections. Growing geometrically for one taller
+    // neighbour can leave nearly twice the region in every pooled scratch.
     scratch.states.clear();
+    scratch.states.reserve_exact(total);
     scratch.states.resize(total, 0);
-    scratch.sky.clear();
-    scratch.sky.resize(total, 0);
-    scratch.block.clear();
-    scratch.block.resize(total, 0);
-    scratch.clear_queues();
+    scratch.light.clear();
+    scratch.light.reserve_exact(total);
+    scratch.light.resize(total, 0);
 
-    let states = &mut scratch.states[..total];
-    let sky = &mut scratch.sky[..total];
-    let block = &mut scratch.block[..total];
+    let states = &mut scratch.states[..];
+    let light = &mut scratch.light[..];
     let queue = &mut scratch.queue;
-    let sky_queue = &mut scratch.sky_queue;
     let section_scratch = &mut scratch.section;
 
     for (dz, row) in region.iter().enumerate() {
@@ -664,7 +656,7 @@ fn light_chunk_with_scratch(
                     z: z_base,
                     dynamic: &chunk.dynamic_emission,
                 };
-                states_of(section, tables, at, states, block, queue, section_scratch);
+                states_of(section, tables, at, states, light, queue, section_scratch);
             }
         }
     }
@@ -690,6 +682,83 @@ fn light_chunk_with_scratch(
         ((y as u32) << Y_SHIFT) | ((z as u32) << Z_SHIFT) | (x as u32)
     };
 
+    for entry in queue.iter_mut() {
+        let p = *entry as usize;
+        let y = p / (W * W);
+        let col = p % (W * W);
+        let z = col / W;
+        let x = col % W;
+        *entry = pack_pos(x, y, z);
+    }
+
+    let block_masks = &tables.block_masks;
+    let types = tables.types;
+
+    let spread = |light: &mut [u8], queue: &mut Vec<u32>, shift: u32| {
+        let mut head = 0;
+        while head < queue.len() {
+            let entry = queue[head];
+            head += 1;
+            let x = (entry & 63) as usize;
+            let z = ((entry >> Z_SHIFT) & 63) as usize;
+            let y = (entry >> Y_SHIFT) as usize;
+            let col = z * W + x;
+            let p = y * (W * W) + col;
+            let level = light[p] >> shift;
+            if level <= 1 {
+                continue;
+            }
+            let min_threshold = level - 1;
+            let from = states[p];
+            let from_row = (from >> 4) as usize * types;
+
+            // Neighbours by linear offset; `present` only depends on the
+            // column, and the axis bounds rule out wrapping.
+            macro_rules! step_neighbour {
+                ($d:expr, $q:expr, $next_entry:expr) => {{
+                    let q = $q;
+                    let cur = light[q] >> shift;
+                    if cur < min_threshold {
+                        let to = states[q];
+                        let damp = (to & 0xF).max(1) as u8;
+                        if level > cur + damp {
+                            let new_level = level - damp;
+                            if (from | to) < 16
+                                || block_masks[from_row + (to >> 4) as usize] & (1 << $d) == 0
+                            {
+                                light[q] = (light[q] & !(15 << shift)) | (new_level << shift);
+                                if new_level > 1 {
+                                    queue.push($next_entry);
+                                }
+                            }
+                        }
+                    }
+                }};
+            }
+            if y > 0 {
+                step_neighbour!(0, p - W * W, entry - Y_STEP);
+            }
+            if y + 1 < h {
+                step_neighbour!(1, p + W * W, entry + Y_STEP);
+            }
+            if z > 0 && present[col - W] {
+                step_neighbour!(2, p - W, entry - Z_STEP);
+            }
+            if z + 1 < W && present[col + W] {
+                step_neighbour!(3, p + W, entry + Z_STEP);
+            }
+            if x > 0 && present[col - 1] {
+                step_neighbour!(4, p - 1, entry - X_STEP);
+            }
+            if x + 1 < W && present[col + 1] {
+                step_neighbour!(5, p + 1, entry + X_STEP);
+            }
+        }
+    };
+    // Flood block light while the high nibble is zero. Sky light then
+    // reuses the same frontier and preserves the completed low nibble.
+    spread(light, queue, 0);
+    queue.clear();
     if sky_light {
         scratch.lowest.resize(W * W, h as i32);
         let lowest = &mut scratch.lowest[..W * W];
@@ -704,7 +773,7 @@ fn light_chunk_with_scratch(
                 // The top layer (above the occupied range) is always open sky.
                 let mut y = h as i32 - 1;
                 let mut p = (h - 1) * (W * W) + col;
-                sky[p] = 15;
+                light[p] |= 0xF0;
                 while y > 0 {
                     let next_p = p - (W * W);
                     if tables.packed_edge_occluded(states[p], states[next_p]) {
@@ -712,7 +781,7 @@ fn light_chunk_with_scratch(
                     }
                     y -= 1;
                     p = next_p;
-                    sky[p] = 15;
+                    light[p] |= 0xF0;
                 }
                 lowest[col] = y;
             }
@@ -742,105 +811,24 @@ fn light_chunk_with_scratch(
                 if from <= to {
                     let mut p = from * (W * W) + col;
                     for y in from..=to {
-                        if sky[p] == 15 {
-                            sky_queue.push(pack_pos(x, y, z));
+                        if light[p] >= 0xF0 {
+                            queue.push(pack_pos(x, y, z));
                         }
                         p += W * W;
                     }
                 }
             }
         }
+        spread(light, queue, 4);
     }
-
-    for entry in queue.iter_mut() {
-        let p = *entry as usize;
-        let y = p / (W * W);
-        let col = p % (W * W);
-        let z = col / W;
-        let x = col % W;
-        *entry = pack_pos(x, y, z);
-    }
-
-    let block_masks = &tables.block_masks;
-    let types = tables.types;
-
-    let spread = |light: &mut [u8], queue: &mut Vec<u32>| {
-        let mut head = 0;
-        while head < queue.len() {
-            let entry = queue[head];
-            head += 1;
-            let x = (entry & 63) as usize;
-            let z = ((entry >> Z_SHIFT) & 63) as usize;
-            let y = (entry >> Y_SHIFT) as usize;
-            let col = z * W + x;
-            let p = y * (W * W) + col;
-            let level = light[p];
-            if level <= 1 {
-                continue;
-            }
-            let min_threshold = level - 1;
-            let from = states[p];
-            let from_row = (from >> 4) as usize * types;
-
-            // Neighbours by linear offset; `present` only depends on the
-            // column, and the axis bounds rule out wrapping.
-            macro_rules! step_neighbour {
-                ($d:expr, $q:expr, $next_entry:expr) => {{
-                    let q = $q;
-                    let cur = light[q];
-                    if cur < min_threshold {
-                        let to = states[q];
-                        let damp = (to & 0xF).max(1) as u8;
-                        if level > cur + damp {
-                            let new_level = level - damp;
-                            if (from | to) < 16
-                                || block_masks[from_row + (to >> 4) as usize] & (1 << $d) == 0
-                            {
-                                light[q] = new_level;
-                                if new_level > 1 {
-                                    queue.push($next_entry);
-                                }
-                            }
-                        }
-                    }
-                }};
-            }
-            if y > 0 {
-                step_neighbour!(0, p - W * W, entry - Y_STEP);
-            }
-            if y + 1 < h {
-                step_neighbour!(1, p + W * W, entry + Y_STEP);
-            }
-            if z > 0 && present[col - W] {
-                step_neighbour!(2, p - W, entry - Z_STEP);
-            }
-            if z + 1 < W && present[col + W] {
-                step_neighbour!(3, p + W, entry + Z_STEP);
-            }
-            if x > 0 && present[col - 1] {
-                step_neighbour!(4, p - 1, entry - X_STEP);
-            }
-            if x + 1 < W && present[col + 1] {
-                step_neighbour!(5, p + 1, entry + X_STEP);
-            }
-        }
-    };
-    spread(sky, sky_queue);
-    spread(block, queue);
-    let result = pack_lighting(sections, h, sky, block, sky_light);
-    scratch.clear_queues();
+    let result = pack_lighting(sections, h, light, sky_light);
+    scratch.clear_queue();
     result
 }
 
 /// Extract just the centre column's light (`sections` of it); never copy
 /// worker snapshot sections.
-fn pack_lighting(
-    sections: usize,
-    h: usize,
-    sky: &[u8],
-    block: &[u8],
-    sky_light: bool,
-) -> Vec<Light> {
+fn pack_lighting(sections: usize, h: usize, light: &[u8], sky_light: bool) -> Vec<Light> {
     let open = if sky_light { 0xF0 } else { 0x00 };
     let mut data = [open; 4096];
     (0..sections)
@@ -859,15 +847,7 @@ fn pack_lighting(
                 for lz in 0..16 {
                     let p_row = y_offset + (16 + lz) * W + 16;
                     let out_row = (ly << 8) | (lz << 4);
-                    let sky_row = &sky[p_row..p_row + 16];
-                    let block_row = &block[p_row..p_row + 16];
-                    for ((out, &s), &b) in data[out_row..out_row + 16]
-                        .iter_mut()
-                        .zip(sky_row)
-                        .zip(block_row)
-                    {
-                        *out = (s << 4) | b;
-                    }
+                    data[out_row..out_row + 16].copy_from_slice(&light[p_row..p_row + 16]);
                 }
             }
             Light::from_slice(&data)
@@ -2442,10 +2422,11 @@ pub(crate) mod tests {
         let h = HEIGHT as usize;
         let sky: Vec<_> = (0..W * W * h).map(|i| (i % 16) as u8).collect();
         let block: Vec<_> = (0..W * W * h).map(|i| ((i / 16) % 16) as u8).collect();
+        let packed: Vec<_> = sky.iter().zip(&block).map(|(s, b)| s << 4 | b).collect();
         let mut old = fixture.clone();
         let mut new = fixture.clone();
         baseline_apply(&mut old, baseline_pack(&fixture, h, &sky, &block));
-        apply_lighting(&mut new, pack_lighting(SECTIONS, h, &sky, &block, true));
+        apply_lighting(&mut new, pack_lighting(SECTIONS, h, &packed, true));
         for (a, b) in old.sections.iter().zip(&new.sections) {
             for i in 0..4096 {
                 assert_eq!(a.light(i), b.light(i));
@@ -2462,20 +2443,14 @@ pub(crate) mod tests {
                     let mut current = fixture.clone();
                     let held = shared.then(|| current.clone());
                     // Warm up and detach for the uniquely-owned scenario.
-                    apply_lighting(&mut current, pack_lighting(SECTIONS, h, &sky, &block, true));
+                    apply_lighting(&mut current, pack_lighting(SECTIONS, h, &packed, true));
                     let started = Instant::now();
                     for _ in 0..500 {
                         let retained = shared.then(|| current.clone());
                         if optimized {
                             apply_lighting(
                                 black_box(&mut current),
-                                pack_lighting(
-                                    SECTIONS,
-                                    h,
-                                    black_box(&sky),
-                                    black_box(&block),
-                                    true,
-                                ),
+                                pack_lighting(SECTIONS, h, black_box(&packed), true),
                             );
                         } else {
                             baseline_apply(
@@ -2626,17 +2601,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn scratch_queues_shrink_above_capacity_cap() {
+    fn scratch_queue_shrinks_above_capacity_cap() {
         let mut scratch = LightScratch::new();
         scratch.queue.resize(100_000, 0);
-        scratch.sky_queue.resize(100_000, 0);
         assert!(scratch.queue.capacity() >= 100_000);
-        assert!(scratch.sky_queue.capacity() >= 100_000);
-        scratch.clear_queues();
+        scratch.clear_queue();
         assert_eq!(scratch.queue.len(), 0);
-        assert_eq!(scratch.sky_queue.len(), 0);
         assert!(scratch.queue.capacity() < 100_000);
-        assert!(scratch.sky_queue.capacity() < 100_000);
     }
 
     /// The baseline flood-fill lighting algorithm before the scratch and wavefront optimizations.
@@ -2787,7 +2758,8 @@ pub(crate) mod tests {
         };
         spread(&mut sky, &mut sky_queue);
         spread(&mut block, &mut queue);
-        pack_lighting(sections, h, &sky, &block, sky_light)
+        let packed: Vec<_> = sky.iter().zip(&block).map(|(s, b)| s << 4 | b).collect();
+        pack_lighting(sections, h, &packed, sky_light)
     }
 
     /// 600 states of every dampening, the last 300 of them light sources (a
