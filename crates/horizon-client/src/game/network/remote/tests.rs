@@ -4382,6 +4382,44 @@ fn every_cauldron_counts_as_hand_operated() {
     assert!(!super::hand_operated("minecraft:water"));
 }
 
+/// `Services.canValidateProfileKeys()` reads the PROFILE_KEY
+/// (player-certificate) set alone: a settled answer carrying only
+/// profile-property keys settles skin verification but validates no chat
+/// profile key.
+#[test]
+fn property_keys_alone_do_not_make_profile_keys_validatable() {
+    use horizon_protocol::rsa::RsaPublicKey;
+    use horizon_server_files::profiles::ServicesKeySets;
+    let key = RsaPublicKey {
+        modulus: vec![0xff; 128],
+        exponent: vec![1, 0, 1],
+    };
+    let property_only = ServicesKeySets {
+        profile_property: vec![key.clone()],
+        player_certificate: Vec::new(),
+    };
+    assert_eq!(
+        super::can_validate_profile_keys(&super::ServicesKeys::Ready(property_only)),
+        Some(false)
+    );
+    let certificate_only = ServicesKeySets {
+        profile_property: Vec::new(),
+        player_certificate: vec![key],
+    };
+    assert_eq!(
+        super::can_validate_profile_keys(&super::ServicesKeys::Ready(certificate_only)),
+        Some(true)
+    );
+    assert_eq!(
+        super::can_validate_profile_keys(&super::ServicesKeys::Pending),
+        None
+    );
+    assert_eq!(
+        super::can_validate_profile_keys(&super::ServicesKeys::Missing),
+        Some(false)
+    );
+}
+
 /// An NPC plugin lists the NPC, spawns it, and takes the entry off the list:
 /// the entity keeps the skin it found; a player spawned before its entry
 /// arrives takes the entry once it comes.
@@ -4389,11 +4427,16 @@ fn every_cauldron_counts_as_hand_operated() {
 fn a_player_entity_keeps_the_skin_its_entry_gave() {
     use horizon_client::skins::Textures;
     use std::collections::HashMap;
-    let npc = Textures {
+    let stored = |textures: Textures| super::StoredTextures {
+        textures,
+        property: None,
+        verified: true,
+    };
+    let npc = stored(Textures {
         skin: Some("http://textures.minecraft.net/texture/npc".into()),
         signed: true,
         ..Textures::default()
-    };
+    });
     let (mut listed, mut kept) = (HashMap::from([(7u128, npc.clone())]), HashMap::new());
     let mut players = HashMap::from([(2i32, 7u128), (3, 8)]);
     assert_eq!(
@@ -4406,10 +4449,10 @@ fn a_player_entity_keeps_the_skin_its_entry_gave() {
         [(7, npc.clone())]
     );
     // Player 8's entry comes after its entity.
-    let late = Textures {
+    let late = stored(Textures {
         skin: Some("http://textures.minecraft.net/texture/late".into()),
-        ..npc.clone()
-    };
+        ..npc.textures.clone()
+    });
     listed.insert(8, late.clone());
     let mut entries = super::skin_entries(&players, &listed, &mut kept);
     entries.sort_by_key(|(u, _)| *u);
@@ -5371,7 +5414,9 @@ fn leaving_a_realm_returns_to_realms_and_a_server_to_its_list() {
 
 /// horizon-rust/horizon#21331: a server's mannequin crouches by its pose (a
 /// later shared-flags packet keeps it crouched) and the client's entity tick
-/// swims it forward in the swimming pose.
+/// swims it forward in the swimming pose. #22063: it also lies down in the
+/// sleeping pose (and stands again when the pose changes back), and an empty
+/// `DATA_DESCRIPTION` hides its label instead of showing the default one.
 #[test]
 #[ignore = "daily"]
 fn a_servers_mannequin_is_drawn_in_its_pose() {
@@ -5416,6 +5461,67 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
             game.tick_remote_entities(true);
         }
         assert_eq!(mannequin(game).extra.swim.amount(1.0), 1.0, "swum forward");
+
+        // Sleeping: the model lies along its body yaw, not standing. Back to
+        // standing (the server's `/data merge ... pose:"standing"`), it stands.
+        let up_y = |game: &Game<'_>| {
+            horizon_client::mobs::render::base_transform_at(
+                &mannequin(game),
+                1.0,
+                glam::Mat4::IDENTITY,
+            )
+            .transform_vector3(glam::Vec3::Y)
+            .y
+            .abs()
+        };
+        data(
+            game,
+            vec![(6, serializer::POSE, Value::Id(Pose::Sleeping.id()))],
+        );
+        for _ in 0..12 {
+            game.tick_remote_entities(true);
+        }
+        assert_eq!(
+            mannequin(game).extra.avatar_pose,
+            Pose::Sleeping,
+            "the sleeping pose arrived"
+        );
+        assert!(up_y(game) < 1.0e-4, "sleeping, the model lies flat");
+        data(
+            game,
+            vec![(6, serializer::POSE, Value::Id(Pose::Standing.id()))],
+        );
+        for _ in 0..12 {
+            game.tick_remote_entities(true);
+        }
+        assert_eq!(mannequin(game).extra.avatar_pose, Pose::Standing);
+        assert!(up_y(game) > 0.99, "standing again, the model stands");
+
+        // `hide_description`: an empty DATA_DESCRIPTION hides the label.
+        use horizon_client::mobs::MannequinDescription as D;
+        assert_eq!(mannequin(game).extra.description, D::Default);
+        data(
+            game,
+            vec![(19, serializer::OPTIONAL_COMPONENT, Value::OptText(None))],
+        );
+        assert_eq!(
+            mannequin(game).extra.description,
+            D::Hidden,
+            "an empty description hides the label"
+        );
+        assert!(
+            mannequin(game).extra.description.component().is_none(),
+            "no description component is drawn"
+        );
+        data(
+            game,
+            vec![(
+                19,
+                serializer::OPTIONAL_COMPONENT,
+                Value::OptText(D::Default.component()),
+            )],
+        );
+        assert_eq!(mannequin(game).extra.description, D::Default);
     });
 }
 #[test]
@@ -5435,11 +5541,14 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
             slim: true,
             ..Textures::default()
         };
-        game.remote
-            .as_mut()
-            .unwrap()
-            .skin_textures
-            .insert(npc_uuid, tex.clone());
+        game.remote.as_mut().unwrap().skin_textures.insert(
+            npc_uuid,
+            super::StoredTextures {
+                textures: tex.clone(),
+                property: None,
+                verified: true,
+            },
+        );
 
         let player_kind = game
             .remote
@@ -5471,7 +5580,8 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
                 .as_ref()
                 .unwrap()
                 .level_player_textures
-                .get(&901),
+                .get(&901)
+                .map(|stored| &stored.textures),
             Some(&tex)
         );
 
@@ -5725,5 +5835,78 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
                 "{screen:?}, hide_gui {hide_gui}: skin slots flush only once per frame"
             );
         }
+    });
+}
+
+/// `VehicleEntity`'s synched hurt counters drive the wobble a remote
+/// client draws for a minecart (`AbstractMinecartRenderer` reads
+/// hurtTime/hurtDir/damage), and `AbstractMinecart.animateHurt` flips
+/// them on a hurt animation; both count down on the client's own tick.
+#[test]
+#[ignore = "daily"]
+fn a_remote_minecart_wobbles_from_its_synched_hurt_counters() {
+    use horizon_protocol::{
+        entity_data::{Value, serializer},
+        packets::play::{self, Clientbound as C},
+    };
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "cart-wobble").unwrap();
+        game.remote.as_mut().unwrap().entity_id = 7;
+        game.carts.push(super::super::minecarts::Minecart::new(
+            42,
+            super::super::minecarts::CartKind::Rideable,
+            horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+        ));
+        assert_eq!(game.carts.len(), 1);
+        game.handle_packet(C::SetEntityData(play::SetEntityData {
+            id: 42,
+            values: vec![
+                (8, serializer::INT, Value::Int(10)),
+                (9, serializer::INT, Value::Int(-1)),
+                (10, serializer::FLOAT, Value::Float(20.0)),
+            ],
+        }))
+        .unwrap();
+        let c = &game.carts[0];
+        assert_eq!((c.hurt_time, c.hurt_dir, c.damage), (10, -1, 20.0));
+        // `animateHurt`: direction flips, time restarts, damage grows
+        // tenfold on itself (20 + 20 * 10).
+        game.handle_packet(C::HurtAnimation(play::HurtAnimation { id: 42, yaw: 0.0 }))
+            .unwrap();
+        let c = &game.carts[0];
+        assert_eq!((c.hurt_time, c.hurt_dir, c.damage), (10, 1, 220.0));
+        // The client's own tick counts both down (`AbstractMinecart.tick`).
+        game.tick_remote_objects(|_, at| at, |_, yaw| yaw, |_| false);
+        let c = &game.carts[0];
+        assert_eq!((c.hurt_time, c.damage), (9, 219.0));
+
+        // A boat's synched counters behave the same (`AbstractBoat`'s
+        // `animateHurt` multiplies damage by 11 too, and its tick counts
+        // both down).
+        game.boats.push(super::super::boats::Boat::new(
+            43,
+            "oak".into(),
+            horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+            0.0,
+        ));
+        game.handle_packet(C::SetEntityData(play::SetEntityData {
+            id: 43,
+            values: vec![
+                (8, serializer::INT, Value::Int(10)),
+                (9, serializer::INT, Value::Int(-1)),
+                (10, serializer::FLOAT, Value::Float(20.0)),
+            ],
+        }))
+        .unwrap();
+        let b = &game.boats[0];
+        assert_eq!((b.hurt_time, b.hurt_dir, b.damage), (10, -1, 20.0));
+        game.handle_packet(C::HurtAnimation(play::HurtAnimation { id: 43, yaw: 0.0 }))
+            .unwrap();
+        let b = &game.boats[0];
+        assert_eq!((b.hurt_time, b.hurt_dir, b.damage), (10, 1, 220.0));
+        game.tick_remote_objects(|_, at| at, |_, yaw| yaw, |_| false);
+        let b = &game.boats[0];
+        assert_eq!((b.hurt_time, b.damage), (9, 219.0));
     });
 }

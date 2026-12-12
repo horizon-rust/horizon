@@ -296,6 +296,7 @@ impl Game<'_> {
         let loyalty = loyalty_from_item(
             &world_stations!(self).enchantments,
             &thrown,
+            Some([start.x, start.y, start.z]),
             &mut self.world.random,
         );
         self.tridents.push(ThrownTrident {
@@ -315,6 +316,7 @@ impl Game<'_> {
             life: 0,
             shake: 0,
             dealt_damage: false,
+            critical: false,
             no_physics: false,
             returning: 0,
             pickup: if self.creative {
@@ -372,12 +374,13 @@ impl Game<'_> {
         t.loyalty = loyalty_from_item(
             &world_stations!(self).enchantments,
             &one,
+            Some([at.x, at.y, at.z]),
             &mut self.world.random,
         );
         t.stack = one;
         t.pickup = Pickup::Allowed;
         let mut shot = horizon_client::projectiles::Projectile::new(
-            horizon_client::projectiles::ProjectileKind::Trident,
+            horizon_client::projectiles::ProjectileKind::Trident { critical: false },
             at,
             None,
         );
@@ -822,6 +825,13 @@ impl Game<'_> {
                             is_direct: true,
                             damage_type: Some("minecraft:trident"),
                             items: None,
+                            // `Enchantment.damageContext`: ORIGIN is the
+                            // victim's position, where it is a mob here.
+                            origin: self
+                                .mobs
+                                .iter()
+                                .find(|m| m.id == id)
+                                .map(|m| [m.position.x, m.position.y, m.position.z]),
                             ..Default::default()
                         };
                         let attacker = self
@@ -846,6 +856,7 @@ impl Game<'_> {
                                     attacker: Some(Who::Player),
                                     from,
                                     attacker_species: None,
+                                    direct: true,
                                 },
                                 aim,
                                 [t.velocity.x, t.velocity.z],
@@ -1020,6 +1031,8 @@ impl Game<'_> {
                         t.in_ground = true;
                         t.last_state = Some(self.world.block(block.x, block.y, block.z));
                         t.shake = 7;
+                        // `AbstractArrow.onHitBlock`: `setCritArrow(false)`.
+                        t.critical = false;
                         let sound = t.hit_ground_sound();
                         self.audio
                             .play(&sound, Some([stop.x, stop.y, stop.z]), 1.0, 1.0);

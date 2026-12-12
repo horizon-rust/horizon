@@ -779,6 +779,21 @@ impl Levels {
         })
     }
 
+    /// The scheduled block and fluid tick counts of every parked level, for
+    /// the server watchdog's level stats (`ServerLevel.getWatchdogStats`).
+    pub(super) fn parked_tick_counts(&self) -> Vec<(Dim, usize, usize)> {
+        self.parked
+            .iter()
+            .map(|(&dim, level)| {
+                (
+                    dim,
+                    level.block_ticks.blocks.count(),
+                    level.block_ticks.fluids.count(),
+                )
+            })
+            .collect()
+    }
+
     /// The levels that are not in place, by dimension.
     /// The forced chunks of every level not in place, released.
     pub(super) fn release_parked_forced_chunks(&mut self) {
@@ -1521,28 +1536,20 @@ impl Game<'_> {
         result
     }
 
-    /// What `Game::tick` runs for a server's first level, after the window's lead.
+    /// What `Game::tick` runs for a server's first level.
+    ///
+    /// Only a logical server reaches this: its players are guests, swapped in for
+    /// their turns (`as_guest`), and the window's player is a client of it. A
+    /// connected client's copies of these shared parts (the clock's client
+    /// face, the weather levels, its time) move on the remote path instead.
     pub(super) fn tick_first_level(&mut self) -> Result<()> {
-        // Only a server ticks its own world from here: its players are guests, swapped in for
-        // their turns (`as_guest`), and the window's player is a client of it.
         self.ticks += 1;
         self.repro_tick();
-        let window = !self.is_logical_server();
-        if window {
-            self.track_experience_display();
-            self.tick_enchanting_book();
-        }
         // `/tick freeze` stops the world but not the player.
         let running = match self.level_pass.running {
             Some(running) => running,
             None => self.clock.world_runs(),
         };
-        if window {
-            // GameRenderer.tick: a wither's bar darkens the world, then fades;
-            // the activated item counts down.
-            self.boss_overlay.tick_darken(running);
-            self.tick_item_activation();
-        }
         span("mods_inventory_ticks", || self.native_inventory_ticks());
         if running {
             // `MinecraftServer.tickChildren`: `commandFunctions` runs before
@@ -1553,6 +1560,8 @@ impl Game<'_> {
             self.load_scoreboard();
             span("tick_functions", || self.tick_functions());
             self.world.game_time += 1;
+            // `ClientLevel.tickTime` then `removeBlockBreakingProgress`, same tick.
+            self.expire_client_cracks();
             if self
                 .ui
                 .rules
@@ -1588,9 +1597,6 @@ impl Game<'_> {
             self.advance_clock();
             // `ServerLevel.tickTime`, once the clock has moved on.
             span("scheduled_functions", || self.run_scheduled_functions());
-        }
-        if window && self.use_delay > 0 {
-            self.use_delay -= 1;
         }
         self.tick_totem();
         self.update_totem_ready();
@@ -2153,43 +2159,39 @@ mod tests {
 
     /// A game on the prepared resources in `HORIZON_TEST_RESOURCES`, with no
     /// world opened and commands allowed.
-    fn prepared_game() -> Game<'static> {
-        use crate::game::{Audio, Options, Progress, Settings, load_resources};
+    fn prepared_game<'a>(
+        resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>,
+    ) -> Game<'a> {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        // The game keeps its resources for the whole test.
-        let resources: &'static _ = Box::leak(Box::new(loaded.resources));
-        let mut game = Game::new(
+        let mut game = crate::game::game_tests::tests::loaded_game(
             resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+            root.clone(),
+            crate::game::execution_role::ExecutionRole::IntegratedServer,
+        );
         game.build_registries();
         game.set_allow_commands(true);
         game
+    }
+
+    /// A client with no connection simulates nothing: its tick runs the
+    /// window lead only, so the world's time and entities stand still. The
+    /// authoritative ticks are a logical server's alone (`tick_server`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_disconnected_clients_tick_runs_no_world() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.world.game_time = 41;
+            game.spawn_primed_tnt(
+                horizon_core::position::BlockPos::new(0, 64, 0),
+                false,
+                None,
+                None,
+            );
+            let fuse = game.tnts[0].fuse;
+            game.tick().unwrap();
+            assert_eq!(game.world.game_time, 41);
+            assert_eq!(game.tnts[0].fuse, fuse);
+        });
     }
 
     /// `WorldBorderCommand.setSize` from `/worldborder add` with a time: the
@@ -2198,7 +2200,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn worldborder_add_extends_a_change_in_flight() {
-        let mut game = prepared_game();
+        let mut resources = None;
+        let mut game = prepared_game(&mut resources);
         assert!(game.run_command("worldborder set 100 1000"));
         assert_eq!(game.border.remaining_ticks(), 1000);
         // Part way through the change, where the size is between its ends.
@@ -2308,7 +2311,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn each_level_keeps_its_own_world_border() {
-        let mut game = prepared_game();
+        let mut resources = None;
+        let mut game = prepared_game(&mut resources);
         assert!(game.run_command("worldborder set 1000"));
         assert!(game.run_command("execute in minecraft:the_nether run worldborder set 100"));
         assert_eq!(game.dim, Dim::Overworld);
@@ -2359,7 +2363,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_level_keeps_its_portal_palettes_while_another_ticks() {
-        let mut game = prepared_game();
+        let mut resources = None;
+        let mut game = prepared_game(&mut resources);
         let columns = |game: &mut Game| {
             for x in 0..4 {
                 for z in 0..4 {
@@ -2396,7 +2401,8 @@ mod tests {
     #[ignore = "daily"]
     fn a_reload_clears_the_rest_keys_of_stands_in_a_parked_level() {
         use horizon_client::entities::{ArmorStand, StandRestKey};
-        let mut game = prepared_game();
+        let mut resources = None;
+        let mut game = prepared_game(&mut resources);
         game.enter_level(Dim::Nether).unwrap();
         let mut stand = ArmorStand::new(1, horizon_core::geometry::Vec3::ZERO, 0.0);
         stand.rest = Some(StandRestKey {

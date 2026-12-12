@@ -227,24 +227,6 @@ enum PrepareFix {
     Mojang(String),
 }
 
-/// The opening: the wordmark holds at least `OPENING_HOLD` (until the release
-/// list is in, at most `OPENING_MAX`), then the launcher appears over `OPENING_REVEAL`.
-const OPENING_HOLD: Duration = horizon_theme::OPENING_HOLD;
-const OPENING_MAX: Duration = horizon_theme::OPENING_MAX;
-const OPENING_REVEAL: Duration = horizon_theme::OPENING_REVEAL;
-
-/// The phase of the opening at one moment: how far the reveal has gone, 0 to 1.
-struct Opening {
-    /// Set on the first frame, so a slow start does not eat into the hold.
-    started: Option<Instant>,
-    reveal: Option<Instant>,
-    focus: FocusHandle,
-}
-
-fn ease_out_cubic(x: f32) -> f32 {
-    horizon_theme::ease_out_cubic(x)
-}
-
 enum Load<T> {
     Loading,
     Ready(T),
@@ -264,6 +246,17 @@ enum InstallSource {
 struct QueuedInstall {
     release: Release,
     source: InstallSource,
+}
+
+#[derive(Clone, Copy)]
+struct BuildImportRoute {
+    origin: Page,
+    dropped: bool,
+}
+
+struct PendingBuildImport {
+    path: std::path::PathBuf,
+    instance: instances::Instance,
 }
 
 struct Launcher {
@@ -294,7 +287,6 @@ struct Launcher {
     mods_sticky: sticky::Sticky,
     /// The rows of the page's long list (Versions) last drawn.
     long_list: cull::Cull,
-    opening: Option<Opening>,
     updates: Updates,
     checked: Option<Instant>,
     update_error: Option<String>,
@@ -363,6 +355,19 @@ struct Launcher {
     /// and why the last one failed.
     importing_build: bool,
     import_error: Option<String>,
+    /// A picked or dropped build waiting for the player to trust it (`build_import_consent`).
+    pending_build_import: Option<PendingBuildImport>,
+    /// A finished "Build and play" waiting for the unsigned-build consent dialog to close.
+    deferred_play_after_build: Option<(String, String)>,
+    /// Routing for the build import that is waiting for consent or running.
+    active_build_import_route: Option<BuildImportRoute>,
+    /// The page where a dropped build import started, so its progress and result stay there.
+    build_import_origin: Option<Page>,
+    build_import_dropped: bool,
+    /// The unsigned-build question owns focus while it is visible.
+    build_import_focus: FocusHandle,
+    build_import_cancel_focus: FocusHandle,
+    build_import_trust_focus: FocusHandle,
     /// Native mods (`native_mods`, on the Mods page): the build's step while it runs, why it
     /// failed, and the warning before a build while it is open, with the mods it names.
     native_step: Option<String>,

@@ -6,7 +6,7 @@ impl Game<'_> {
     pub(in crate::game) fn projectile_damage_kind(&self, shot: &Projectile) -> DamageKind {
         match shot.kind {
             ProjectileKind::Arrow { .. } => DamageKind::Arrow,
-            ProjectileKind::Trident => DamageKind::Trident,
+            ProjectileKind::Trident { .. } => DamageKind::Trident,
             ProjectileKind::SmallFireball | ProjectileKind::LargeFireball { .. } => {
                 DamageKind::Fireball
             }
@@ -29,10 +29,10 @@ impl Game<'_> {
         attack.projectile = Some(shot.id as i32);
         attack.projectile_is_arrow = matches!(
             shot.kind,
-            ProjectileKind::Arrow { .. } | ProjectileKind::Trident
+            ProjectileKind::Arrow { .. } | ProjectileKind::Trident { .. }
         );
         let weapon = shot.arrow.as_ref().and_then(|arrow| {
-            if matches!(shot.kind, ProjectileKind::Trident) {
+            if matches!(shot.kind, ProjectileKind::Trident { .. }) {
                 Some(&arrow.pickup_item)
             } else {
                 arrow.fired_from_weapon.as_ref()
@@ -87,7 +87,7 @@ impl Game<'_> {
         victim: Option<&str>,
         who: Who,
     ) -> f32 {
-        let trident = matches!(shot.kind, ProjectileKind::Trident);
+        let trident = matches!(shot.kind, ProjectileKind::Trident { .. });
         let base = match shot.kind {
             ProjectileKind::Arrow { base_damage, .. } => base_damage as f32,
             _ => 8.0,
@@ -115,8 +115,21 @@ impl Game<'_> {
                 .map(|m| m.kind.id.clone()),
             None => None,
         };
+        // `Enchantment.damageContext`: ORIGIN is the victim's position.
+        let origin = match who {
+            Who::Player => self
+                .player
+                .as_ref()
+                .map(|p| [p.position.x, p.position.y, p.position.z]),
+            Who::Mob(id) => self
+                .mobs
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| [m.position.x, m.position.y, m.position.z]),
+        };
         let ctx = horizon_client::enchant::EffectContext {
             this: victim,
+            origin,
             attacker: attacker_kind.as_deref(),
             direct_attacker: Some(if trident {
                 "minecraft:trident"

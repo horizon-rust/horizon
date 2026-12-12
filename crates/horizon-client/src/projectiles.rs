@@ -171,7 +171,10 @@ pub enum ProjectileKind {
     /// `ThrownTrident` of a mob (a drowned's): flies and sticks with
     /// `AbstractArrow`'s tick; the trident itself is the arrow state's
     /// `pickup_item`.
-    Trident,
+    Trident {
+        /// `AbstractArrow.isCritArrow`, as a summoned trident's `crit` NBT.
+        critical: bool,
+    },
     Snowball,
     Egg,
     EnderPearl,
@@ -237,7 +240,7 @@ impl ProjectileKind {
     /// wind charges, else the default 0.85 of the box height.
     pub fn eye_height(&self) -> f64 {
         match self {
-            Self::Arrow { .. } | Self::Trident => f64::from(0.13_f32),
+            Self::Arrow { .. } | Self::Trident { .. } => f64::from(0.13_f32),
             Self::WindCharge | Self::BreezeWindCharge => 0.0,
             _ => f64::from(self.size() as f32 * 0.85_f32),
         }
@@ -245,7 +248,7 @@ impl ProjectileKind {
     /// The width and height of its entity type's `sized(...)`.
     pub fn size(&self) -> f64 {
         match self {
-            Self::Arrow { .. } | Self::Trident => 0.5,
+            Self::Arrow { .. } | Self::Trident { .. } => 0.5,
             Self::Snowball
             | Self::Egg
             | Self::EnderPearl
@@ -265,7 +268,7 @@ impl ProjectileKind {
     pub fn id(&self) -> &'static str {
         match self {
             Self::Arrow { .. } => "minecraft:arrow",
-            Self::Trident => "minecraft:trident",
+            Self::Trident { .. } => "minecraft:trident",
             Self::Snowball => "minecraft:snowball",
             Self::Egg => "minecraft:egg",
             Self::EnderPearl => "minecraft:ender_pearl",
@@ -344,6 +347,10 @@ pub struct Projectile {
     /// (`deflect` refuses) until it has ticked 5 times. Not saved, so a
     /// loaded one starts again at 5.
     pub no_deflect_ticks: u8,
+    /// `Projectile.lastDeflectedBy`: the mob that last turned this
+    /// projectile (`Entity.deflection`). A second hit on that same mob
+    /// neither deflects again nor runs `onHit`. Not saved.
+    pub last_deflected_by: Option<u32>,
     /// The bubble column tops this tick's `onAboveBubbleColumn` pushes came
     /// from, for their particles (`sendBubbleColumnParticles`); the caller
     /// drains them.
@@ -583,7 +590,7 @@ impl crate::entity_rules::EntityRules for Projectile {
     /// Each projectile class's `getDefaultGravity`.
     fn get_default_gravity(&self) -> f64 {
         match &self.kind {
-            ProjectileKind::Arrow { .. } | ProjectileKind::Trident => 0.05,
+            ProjectileKind::Arrow { .. } | ProjectileKind::Trident { .. } => 0.05,
             ProjectileKind::SmallFireball
             | ProjectileKind::LargeFireball { .. }
             | ProjectileKind::DragonFireball
@@ -660,7 +667,10 @@ impl Projectile {
         self.owner_vehicle.map(Who::Mob).or(self.owner)
     }
     pub fn new(kind: ProjectileKind, position: Vec3, owner: Option<Who>) -> Self {
-        let kind_is_arrow = matches!(kind, ProjectileKind::Arrow { .. } | ProjectileKind::Trident);
+        let kind_is_arrow = matches!(
+            kind,
+            ProjectileKind::Arrow { .. } | ProjectileKind::Trident { .. }
+        );
         // `Fireball.defineSynchedData`: DATA_ITEM_STACK starts as a fire charge.
         let item = kind
             .is_item_fireball()
@@ -708,6 +718,7 @@ impl Projectile {
             acceleration,
             needs_sync: false,
             no_deflect_ticks,
+            last_deflected_by: None,
             bubble_surfaces: Vec::new(),
             touching_water: false,
             no_gravity: false,
@@ -786,11 +797,18 @@ impl Projectile {
     }
     /// `AbstractArrow.isCritArrow`.
     pub fn critical(&self) -> bool {
-        matches!(self.kind, ProjectileKind::Arrow { critical: true, .. })
+        matches!(
+            self.kind,
+            ProjectileKind::Arrow { critical: true, .. }
+                | ProjectileKind::Trident { critical: true }
+        )
     }
     pub fn set_critical(&mut self, value: bool) {
-        if let ProjectileKind::Arrow { critical, .. } = &mut self.kind {
-            *critical = value;
+        match &mut self.kind {
+            ProjectileKind::Arrow { critical, .. } | ProjectileKind::Trident { critical } => {
+                *critical = value;
+            }
+            _ => {}
         }
     }
     /// `AbstractArrow.tick`: critical streaks and submerged bubble trails.
@@ -1838,7 +1856,7 @@ impl Projectile {
                 self.apply_hurting_inertia(water);
             }
             // Arrows and tridents tick with `arrows::tick`.
-            ProjectileKind::Arrow { .. } | ProjectileKind::Trident => {}
+            ProjectileKind::Arrow { .. } | ProjectileKind::Trident { .. } => {}
             // LlamaSpit.tick: gone in water; drag and gravity follow the move.
             ProjectileKind::LlamaSpit => {
                 if water {
@@ -1936,11 +1954,17 @@ impl Projectile {
             && !(spit && best.is_some())
             && let Some((at, pos, face)) = block
         {
+            // `LlamaSpit.onHitBlock` discards (server side) on any block
+            // hit — a world-border hit included, since a spit does not
+            // bounce on the border — after the block's own reaction.
             self.position = at;
             return (false, Hit::Block { pos, at, face });
         }
         if self.kind == ProjectileKind::LlamaSpit {
-            // The 0.25 box touching anything but air discards the spit.
+            // `LlamaSpit.tick` after `hitTargetOrDeflectSelf` (whose hurt
+            // above still lands): `touchesNoAir` samples the bounding box
+            // at the position the tick started from, before the move to
+            // `to`, and discards when it touches nothing but non-air.
             let h = 0.125;
             let touches = [-h, h].iter().any(|dx| {
                 [-h, h].iter().any(|dy| {
@@ -1954,7 +1978,7 @@ impl Projectile {
                 })
             });
             if touches {
-                return (false, Hit::None);
+                return (false, spit_hit);
             }
             self.position = to;
             // LlamaSpit.getAirDrag is 0.99F, widened before it scales motion.
@@ -2043,7 +2067,9 @@ impl Projectile {
             ProjectileKind::WitherSkull { dangerous: false } => "entity/wither/wither",
             ProjectileKind::WitherSkull { dangerous: true } => "entity/wither/wither_invulnerable",
             // Drawn as their models by the game.
-            ProjectileKind::Arrow { .. } | ProjectileKind::Trident | ProjectileKind::Thrown(_) => {
+            ProjectileKind::Arrow { .. }
+            | ProjectileKind::Trident { .. }
+            | ProjectileKind::Thrown(_) => {
                 return None;
             }
         })
@@ -2582,6 +2608,9 @@ mod tests {
             (from.x < 1.0 && to.x >= 1.0)
                 .then(|| (Vec3::new(1.0, from.y, from.z), [1, 100, 0], [-1, 0, 0]))
         }
+        fn empty(&self, p: [i32; 3]) -> bool {
+            p[0] < 1
+        }
         fn in_water(&self, _: Aabb) -> bool {
             false
         }
@@ -2637,6 +2666,27 @@ mod tests {
         // It teleports its owner to where it started that tick (oldPosition),
         // inside the border.
         assert_eq!(p.previous, Vec3::new(3.5, 100.0, 0.5));
+    }
+    #[test]
+    fn a_llama_spit_discards_on_a_border_hit_in_open_air() {
+        // `LlamaSpit.onHitBlock` discards on any block hit (server side),
+        // border included: a spit does not bounce on the border
+        // (`shouldBounceOnWorldBorder` is false), so the border fall-
+        // through to `onHit` discards it where it stopped, even though
+        // its start-of-tick box touches only air.
+        let mut p = Projectile::new(ProjectileKind::LlamaSpit, Vec3::new(3.5, 100.0, 0.5), None);
+        (p.left_owner, p.velocity) = (true, Vec3::new(3.0, 0.0, 0.0));
+        let (keep, hit) = p.tick(&Bordered(vec![]));
+        assert!(!keep, "the border hit discards the spit: {hit:?}");
+        assert_eq!(p.position.x, 5.5 - INSET);
+        assert!(matches!(hit, Hit::Block { .. }), "{hit:?}");
+        // A wall with air beyond it discards the same way, at the wall.
+        let mut p = Projectile::new(ProjectileKind::LlamaSpit, Vec3::new(0.0, 100.0, 0.0), None);
+        (p.left_owner, p.velocity) = (true, Vec3::new(3.0, 0.0, 0.0));
+        let (keep, hit) = p.tick(&Wall(vec![]));
+        assert!(!keep, "the wall hit discards the spit: {hit:?}");
+        assert_eq!(p.position.x, 1.0);
+        assert!(matches!(hit, Hit::Block { .. }), "{hit:?}");
     }
     #[test]
     fn the_border_clamps_each_axis_and_faces_the_travel() {
@@ -3237,6 +3287,21 @@ mod trail_tests {
         let mut p = arrow(true);
         p.stuck = true;
         assert!(p.arrow_trail(true).is_empty());
+    }
+    /// `AbstractArrow.isCritArrow` on a mob's trident: the flag a summoned
+    /// critical trident carries, cleared by `onHitBlock`'s `setCritArrow(false)`.
+    #[test]
+    fn a_mob_trident_carries_the_critical_flag() {
+        let mut p = Projectile::new(
+            ProjectileKind::Trident { critical: false },
+            Vec3::ZERO,
+            None,
+        );
+        assert!(!p.critical());
+        p.set_critical(true);
+        assert!(p.critical());
+        p.set_critical(false);
+        assert!(!p.critical());
     }
 }
 #[cfg(test)]

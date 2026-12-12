@@ -418,6 +418,8 @@ pub struct Hub {
     /// The active world session rule definitions.
     pub rule_registry: Arc<crate::gamerules::RuleRegistry>,
     pub ticks: u64,
+    /// The tick the players' views were last compared (`update_retention`).
+    views_checked: u64,
     /// `Level.soundSeedGenerator`: a fresh `nextLong` per `playSound`.
     pub(super) sound_seeds: Mutex<LegacyRandom>,
     pub(super) sound_order: Mutex<super::sound_order::SoundOrder>,
@@ -877,6 +879,7 @@ impl Hub {
             sync,
             rule_registry: crate::gamerules::rule_registry(),
             ticks: 0,
+            views_checked: u64::MAX,
             sound_seeds: Mutex::new(crate::random_source::create()),
             sound_order: Mutex::default(),
             immediate_respawn: false,
@@ -1114,6 +1117,75 @@ impl Hub {
                 .max(g.view_distance)
         })
     }
+    /// The areas of this level the players are sent: each placed (or held) player's view, and the
+    /// areas of those looking at it from another level.
+    fn level_areas(&self) -> Vec<super::chunk_cache::Area> {
+        let dimension = &self.config.dimension;
+        let mut areas = Vec::new();
+        for (i, g) in self.guests.iter().enumerate() {
+            if self.watches(g) {
+                areas.push((i, g.center.unwrap_or_else(|| g.view_chunk()), self.reach(g)));
+            } else if g.views_level(dimension)
+                && let Some(view) = g.viewed.views.get(dimension)
+            {
+                areas.extend(
+                    view.sources
+                        .iter()
+                        .map(|&(centre, reach)| (i, centre, reach)),
+                );
+            }
+        }
+        areas
+    }
+
+    /// Tell the chunk encoder which columns two or more players are sent: what is sent there may
+    /// be sent again, and nothing else is kept. Once a tick.
+    pub(in crate::lan) fn update_retention(&mut self) {
+        use super::chunk_cache::{Gate, Policy};
+        let policy = Policy::get();
+        if policy.legacy || policy.gate != Gate::Overlap {
+            self.encoder.set_retain_wire(self.guests.len() > 1);
+            return;
+        }
+        if self.views_checked == self.ticks {
+            return;
+        }
+        self.views_checked = self.ticks;
+        let mut areas = self.level_areas();
+        let zones = super::chunk_cache::overlap_zones(&mut areas);
+        // The players behind the zones size the caches' budget (a crowd's overlap is every pair
+        // of it, so the count is made once the zones are many, from the areas).
+        let sharing = if zones.is_empty() {
+            0
+        } else if areas.len() > 256 {
+            areas.len()
+        } else {
+            super::chunk_cache::overlapping_players(&areas)
+        };
+        super::chunk_cache::set_overlapping(sharing);
+        self.encoder.set_zones(zones);
+    }
+
+    /// Once a tick: age the chunk caches, and now and then record how they and the players'
+    /// views stand (`HORIZON_CHUNK_STATS`).
+    fn maintain_chunk_caches(&mut self) {
+        self.encoder.maintain();
+        super::conn::sweep_shared_frames();
+        if super::chunk_cache::Policy::get().stats_every != 0 && self.ticks.is_multiple_of(20) {
+            let stats = super::chunk_cache::stats();
+            let areas = self.level_areas();
+            stats.guests.store(self.guests.len(), Ordering::Relaxed);
+            stats.guests_overlapping.store(
+                super::chunk_cache::overlapping_players(&areas),
+                Ordering::Relaxed,
+            );
+            let queued: usize = self.guests.iter().map(|g| g.sender.queued().1).sum();
+            stats.queued_bytes.store(queued, Ordering::Relaxed);
+            stats.peak_queued_bytes.fetch_max(queued, Ordering::Relaxed);
+            super::chunk_cache::log_if_due();
+        }
+    }
+
     /// Where the far ring reads the level in place from: its saves, before each of its ticks.
     pub fn far_level(&mut self, save: &Arc<crate::save::SaveDir>) {
         if let Some(far) = self.far.as_mut() {
@@ -2898,6 +2970,7 @@ impl Hub {
 
     /// After every level: `PlayerList.tick`.
     pub fn end_tick(&mut self) {
+        self.maintain_chunk_caches();
         // PlayerList.tick: UPDATE_LATENCY once `++sendAllPlayerInfoIn > 600`,
         // so on the 601st tick, then every 601. On every other tick the list of latencies is not
         // gathered (a read of every guest's row, for a list that would be dropped unread).
@@ -3254,11 +3327,11 @@ impl Hub {
                 }
             }
         }
-        // In solo singleplayer there is only one receiver, so retaining encoded
-        // wire sections and heightmaps across sends only duplicates chunk RAM.
-        // Update before the empty-batch return so a departing guest releases the
-        // multiplayer cache even if the remaining player stands still.
-        self.encoder.set_retain_wire(self.guests.len() > 1);
+        // Encoded sections and heightmaps are kept across sends only while two players' views
+        // overlap: one receiver, or players far apart, would only fill RAM with them. Update
+        // before the empty-batch return so that the original rule's departing guest releases
+        // the multiplayer cache even if the remaining player stands still.
+        self.update_retention();
         if batches.is_empty() {
             return;
         }
@@ -3338,15 +3411,18 @@ impl Hub {
             })
             .into_iter()
             .zip(&columns.uses)
-            .map(|(body, &uses)| {
-                if uses == 1 {
+            .zip(chunks)
+            .map(|((body, &uses), chunk)| {
+                // Shared also when another player is, or will be, sent the column: its frame
+                // is compressed once for them all.
+                if uses == 1 && !self.encoder.in_zone((chunk.x, chunk.z)) {
                     super::Body::Owned(body)
                 } else {
                     super::Body::shared(body)
                 }
             })
             .collect();
-        self.encoder.clear_batch_wire();
+        self.encoder.clear_batch_wire(chunks);
         for (i, taken, far, batch) in batches {
             let g = &self.guests[i];
             let keys = taken
@@ -3416,6 +3492,9 @@ impl Hub {
                 }
                 g.sent_chunks.extend(near_keys.chain(far_keys));
                 g.far_cursor -= far.partition_point(|&idx| idx < g.far_cursor);
+                if let Some(index) = &mut g.far_retry {
+                    *index -= far.partition_point(|idx| *idx < *index);
+                }
                 remove_batch(&mut g.chunk_queue, &taken);
                 remove_batch(&mut g.far_queue, &far);
             });
@@ -3488,6 +3567,7 @@ impl Hub {
                 }
             }
             g.far_cursor = 0;
+            g.far_retry = None;
             requeue(&mut g.chunk_queue, &g.sent_chunks, (cx, cz), r);
             if reach > r {
                 requeue_ring(&mut g.far_queue, &g.sent_chunks, (cx, cz), r, reach);
@@ -3572,19 +3652,28 @@ impl Hub {
             .collect();
         let mut far = Vec::new();
         let mut cursor = g.far_cursor;
+        let mut retry = None;
         if let (Some(ring), Some((cx, cz))) = (self.far.as_mut(), g.center) {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
-            let start = g.far_cursor % len.max(1);
-            let mut looked = 0;
-            for offset in 0..len.min(super::far::LOOKS) {
+            // Walk from the first waiting column, including reads that could not join
+            // the full queue. Reserve half the scan for advancing past stalled reads.
+            // Offsets from the retry point keep both ranges disjoint across a wrap.
+            let start = g.far_retry.unwrap_or(g.far_cursor) % len.max(1);
+            let forward = (g.far_cursor + len - start) % len.max(1);
+            let revisit = forward.min(super::far::LOOKS / 2);
+            let mut next = 0;
+            for offset in (0..revisit).chain(forward..len).take(super::far::LOOKS) {
                 if left == 0 {
                     break;
                 }
+                if next < offset {
+                    retry.get_or_insert((start + next) % len);
+                }
+                next = offset + 1;
                 let idx = (start + offset) % len;
                 let (x, z) = g.far_queue[idx];
-                looked += 1;
                 if !tracked(cx, cz, ring.limit(), x, z) {
                     continue;
                 }
@@ -3599,7 +3688,11 @@ impl Hub {
                         ring.saved(x, z)
                     } {
                         super::far::Saved::Body(body) => Column::Saved(body),
-                        super::far::Saved::Missing | super::far::Saved::Waiting => {
+                        super::far::Saved::Missing => continue,
+                        super::far::Saved::Waiting => {
+                            if len > super::far::LOOKS {
+                                retry.get_or_insert(idx);
+                            }
                             continue;
                         }
                     },
@@ -3607,7 +3700,10 @@ impl Hub {
                 left -= 1;
                 far.push((idx, column));
             }
-            cursor = (start + looked) % len.max(1);
+            if next < forward {
+                retry.get_or_insert((start + next) % len);
+            }
+            cursor = (start + next.max(forward)) % len.max(1);
             // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
         }
@@ -3615,6 +3711,7 @@ impl Hub {
         // negative, so the next tick's `.min(chunks_per_tick)` cap holds again.
         self.guests.update(i, |g| {
             g.far_cursor = cursor;
+            g.far_retry = retry;
             if burst {
                 g.batch_quota = g.batch_quota.max(near.len() as f32);
             }
@@ -5846,6 +5943,7 @@ impl Hub {
             g.far_sent_chunks.clear();
             g.chunk_queue.clear();
             g.far_queue.clear();
+            g.far_retry = None;
             g.viewed.forget_views();
             g.entity_id
         });
@@ -5883,6 +5981,7 @@ impl Hub {
             g.far_sent_chunks.clear();
             g.chunk_queue.clear();
             g.far_queue.clear();
+            g.far_retry = None;
             g.tracker.clear();
         });
         self.resend_teleport(i, None);

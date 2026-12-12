@@ -1026,7 +1026,8 @@ impl ItemStack {
         self.data().and_then(|d| d.potion.as_deref())
     }
     /// `PotionContents.customEffects` as saved: (id, duration, amplifier). Both
-    /// default to 0 like `MobEffectInstance.CODEC`.
+    /// default to 0 like `MobEffectInstance.CODEC`. The amplifier is the
+    /// codec's unsigned byte: a saved byte of -1 reads as 255, not 0.
     pub fn custom_potion_effects(&self) -> Vec<(String, i32, i32)> {
         let Some((_, Tag::List(list))) = self
             .data()
@@ -1039,7 +1040,9 @@ impl ItemStack {
                 Some((
                     string(e.get("id")?)?,
                     e.get("duration").and_then(int).unwrap_or(0) as i32,
-                    e.get("amplifier").and_then(int).unwrap_or(0).clamp(0, 255) as i32,
+                    e.get("amplifier")
+                        .and_then(horizon_world::datafix::dynamic::as_number)
+                        .map_or(0, |n| i32::from(n.byte_value() as u8)),
                 ))
             })
             .collect()
@@ -1292,20 +1295,45 @@ fn written_book_from_tag(b: &Tag) -> WrittenBook {
 
 /// `WrittenBookContent.resolvePage`: the page's component with its selectors
 /// and scores replaced by the text they name, recursing into `extra` and
-/// `with`.
+/// `with`, and into a `show_text` hover's contents
+/// (`ComponentUtils.resolveStyle` resolves the hover's text too).
 fn resolve_page_tag(tag: &Tag, text: &mut impl FnMut(&Tag) -> Option<String>) -> Tag {
+    // A component list resolves element by element (also inside a hover).
+    if let Tag::List(list) = tag {
+        return Tag::List(list.iter().map(|t| resolve_page_tag(t, text)).collect());
+    }
     let Tag::Compound(c) = tag else {
         return tag.clone();
     };
-    if let Some(resolved) = text(tag) {
-        return Tag::compound([("text", Tag::String(resolved.as_str().into()))]);
-    }
+    // A selector/score this node resolves to its text in place: its other
+    // fields (style, siblings) stay and resolve below, as
+    // `ComponentUtils.resolve` keeps the resolved component's style and
+    // children.
     let mut out = c.clone();
+    if let Some(resolved) = text(tag) {
+        for key in ["selector", "score", "nbt"] {
+            out.remove(&key.into());
+        }
+        out.insert("text".into(), Tag::String(resolved.as_str().into()));
+    }
     for key in ["extra", "with"] {
         if let Some(Tag::List(list)) = out.get(&key.into()) {
             let list = list.iter().map(|t| resolve_page_tag(t, text)).collect();
             out.insert(key.into(), Tag::List(list));
         }
+    }
+    if let Some(hover) = out.get(&"hover_event".into()).cloned()
+        && let Tag::Compound(mut hover) = hover
+        && hover
+            .get(&"action".into())
+            .is_some_and(|a| a == &Tag::String("show_text".into()))
+    {
+        for key in ["value", "contents"] {
+            if let Some(value) = hover.get(&key.into()).cloned() {
+                hover.insert(key.into(), resolve_page_tag(&value, text));
+            }
+        }
+        out.insert("hover_event".into(), Tag::Compound(hover));
     }
     Tag::Compound(out)
 }
@@ -3996,6 +4024,47 @@ mod tests {
         assert_eq!(swift.potion(), None);
     }
 
+    /// `MobEffectInstance.Details` stores `amplifier` as an unsigned byte:
+    /// a saved byte of -1 (255) or -56 (200) must not clamp to 0, matching
+    /// active-effect loading. Other numeric tags go through
+    /// `Number.byteValue` first, as the codec does.
+    #[test]
+    fn saved_custom_potion_amplifier_decodes_as_an_unsigned_byte() {
+        let cases = [
+            (None, 0),
+            (Some(Tag::Byte(0)), 0),
+            (Some(Tag::Byte(3)), 3),
+            (Some(Tag::Byte(127)), 127),
+            (Some(Tag::Byte(-128)), 128),
+            (Some(Tag::Byte(-56)), 200),
+            (Some(Tag::Byte(-1)), 255),
+            (Some(Tag::Int(256)), 0),
+            (Some(Tag::Int(-1)), 255),
+            (Some(Tag::Long(9007199254740993)), 1),
+            (Some(Tag::Float(1.75f32.to_bits())), 1),
+            (Some(Tag::Double((-1.75f64).to_bits())), 255),
+        ];
+        for (value, expected) in cases {
+            let mut effect = vec![
+                ("id", Tag::String("minecraft:resistance".into())),
+                ("duration", Tag::Int(1800)),
+            ];
+            if let Some(value) = value.clone() {
+                effect.push(("amplifier", value));
+            }
+            let mut stack = ItemStack::new("minecraft:potion", 1);
+            stack.data_mut().potion_extra.push((
+                "custom_effects".into(),
+                Tag::List(vec![Tag::compound(effect)]),
+            ));
+            assert_eq!(
+                stack.custom_potion_effects(),
+                [("minecraft:resistance".to_owned(), 1800, expected)],
+                "{value:?}"
+            );
+        }
+    }
+
     #[test]
     fn written_book_pages_may_be_component_lists() {
         // A page as Hypixel sends it through ViaVersion: a list, not a compound.
@@ -4788,6 +4857,57 @@ mod written_book_tests {
         // A resolved book is never resolved again.
         assert!(!book.resolve(|_| Some("other".into())));
         assert_eq!(book.pages, ["Steve", "7", "plain"]);
+    }
+
+    /// `ComponentUtils.resolveStyle`: a selector inside a page's `show_text`
+    /// hover resolves to its text, like one in the page itself, keeping the
+    /// node's other fields and resolving its siblings.
+    #[test]
+    fn a_written_books_hover_selector_resolves() {
+        let page = Tag::compound([
+            ("text", Tag::String("Hi".into())),
+            (
+                "hover_event",
+                Tag::compound([
+                    ("action", Tag::String("show_text".into())),
+                    (
+                        "value",
+                        Tag::compound([
+                            ("selector", Tag::String("@p".into())),
+                            ("color", Tag::String("gold".into())),
+                            (
+                                "extra",
+                                Tag::List(vec![Tag::compound([(
+                                    "selector",
+                                    Tag::String("@a".into()),
+                                )])]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut book = WrittenBook {
+            title: "t".into(),
+            author: "a".into(),
+            pages: vec!["Hi".into()],
+            page_tags: vec![page],
+            resolved: false,
+            ..Default::default()
+        };
+        assert!(book.resolve(|tag| { tag.get("selector").is_some().then(|| "Steve".to_owned()) }));
+        let hover = book.page_tags[0].get("hover_event").unwrap();
+        assert_eq!(
+            hover.get("value"),
+            Some(&Tag::compound([
+                ("text", Tag::String("Steve".into())),
+                ("color", Tag::String("gold".into())),
+                (
+                    "extra",
+                    Tag::List(vec![Tag::compound([("text", Tag::String("Steve".into()))])]),
+                ),
+            ]))
+        );
     }
 
     /// `WrittenBookContent.resolvePage`: a page whose resolved text passes

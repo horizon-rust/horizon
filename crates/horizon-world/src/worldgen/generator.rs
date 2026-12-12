@@ -33,7 +33,7 @@ use super::{
     },
     material_extensions::{ExtensionBlocks, ExtensionNoises, MaterialExtensions},
     material_stage::{SurfaceInputs, TopMaterialInputs, build_surface_shared},
-    material_surface::{ClayBandBlocks, MaterialSurface},
+    material_surface::{ClayBandBlocks, MaterialSurface, SurfaceGrid},
     overrides::{self, WorldgenOverrides},
     router::{NoiseRouter, RouterField, RouterSamplers},
     settings::NoiseSettings,
@@ -1280,7 +1280,8 @@ where
                     volume,
                     context,
                 )
-                .map_err(stage("aquifer"))?,
+                .map_err(stage("aquifer"))?
+                .for_terrain(),
             ),
             None => Box::new(DisabledAquifer::new(
                 self.picker,
@@ -1349,6 +1350,7 @@ where
                         temperatures: &mut worker.temperatures,
                         biome: Biomes::Region(&biomes),
                         uniform_biomes: Some(&mut worker.uniform_biomes),
+                        grid: Some(&mut SurfaceGrid::new(&self.surface, pos)),
                         possible_ids: Some(possible_ids),
                     },
                     preliminary_surface: self.preliminary.clone(),
@@ -1391,6 +1393,7 @@ where
                         temperatures: &mut worker.temperatures,
                         biome: Biomes::Resolver(&mut resolver, &mut biome_context),
                         uniform_biomes: None,
+                        grid: None,
                         possible_ids: None,
                     },
                     preliminary_surface: self.preliminary.clone(),
@@ -1983,6 +1986,7 @@ struct SurfaceQueries<'a, 'b, R: RandomSource> {
     pipeline: &'a Pipeline<R>,
     temperatures: &'a mut [BiomeTemperature],
     biome: Biomes<'a, 'b>,
+    grid: Option<&'a mut SurfaceGrid>,
     possible_ids: Option<&'a [u64]>,
     uniform_biomes: Option<&'a mut UniformSurfaceBiomes>,
 }
@@ -1998,10 +2002,16 @@ impl<R: RandomSource> SurfaceQueries<'_, '_, R> {
 }
 impl<R: RandomSource> MaterialSurfaceQueries for SurfaceQueries<'_, '_, R> {
     fn surface_depth(&mut self, x: i32, z: i32) -> i32 {
-        self.pipeline.surface.surface_depth(x, z)
+        match &self.grid {
+            Some(grid) => grid.depth(&self.pipeline.surface, x, z),
+            None => self.pipeline.surface.surface_depth(x, z),
+        }
     }
     fn surface_secondary(&mut self, x: i32, z: i32) -> f64 {
-        self.pipeline.surface.surface_secondary(x, z)
+        match &mut self.grid {
+            Some(grid) => grid.secondary(&self.pipeline.surface, x, z),
+            None => self.pipeline.surface.surface_secondary(x, z),
+        }
     }
     fn band(&mut self, p: BlockPos) -> Result<BlockStateId, MaterialRuleError> {
         self.pipeline
@@ -2696,6 +2706,7 @@ where
             temperatures: &mut worker.temperatures,
             biome: Biomes::Resolver(&mut resolver, &mut biome_context),
             uniform_biomes: None,
+            grid: None,
             possible_ids: None,
         };
         let sources = MaterialDensitySources::new(
@@ -3025,6 +3036,7 @@ where
             temperatures: &mut worker.temperatures,
             biome: Biomes::Memo(&mut resolver, &mut biome_context, &mut biome_memo),
             uniform_biomes: None,
+            grid: None,
             possible_ids: None,
         };
         let sources = MaterialDensitySources::new(
@@ -3857,6 +3869,57 @@ mod tests {
         )]);
         let none = WorldgenOverrides::default();
         assert!(build_tags(&broken, &none, "biome_tags", &mut dropped, known).is_err());
+    }
+    #[test]
+    fn malformed_pack_block_tag_layers_are_skipped_without_clearing_valid_ones() {
+        let raw = BTreeMap::from([
+            (
+                "minecraft:valid".to_owned(),
+                r#"{"values":["minecraft:a"]}"#.to_owned(),
+            ),
+            (
+                "minecraft:target".to_owned(),
+                r#"{"values":["minecraft:x"]}"#.to_owned(),
+            ),
+        ]);
+        let known = |id: &str| id != "minecraft:gone";
+        let mut ov = WorldgenOverrides::default();
+        ov.add_tag(
+            "block_tags",
+            "minecraft:valid",
+            "file/p",
+            r#"{"values":["minecraft:b"]}"#.into(),
+        );
+        ov.add_tag(
+            "block_tags",
+            "minecraft:target",
+            "file/p",
+            r#"{"replace":true,"values":[false]}"#.into(),
+        );
+        ov.add_tag(
+            "block_tags",
+            "p:broken",
+            "file/p",
+            r#"{"values":["minecraft:gone"]}"#.into(),
+        );
+        let mut dropped = Vec::new();
+        let tags = build_tags(&raw, &ov, "block_tags", &mut dropped, known).unwrap();
+        assert_eq!(tags["minecraft:valid"], ["minecraft:a", "minecraft:b"]);
+        // The skipped replace layer cleared nothing.
+        assert_eq!(tags["minecraft:target"], ["minecraft:x"]);
+        // The unresolved tag is omitted on its own; its siblings built.
+        assert!(!tags.contains_key("p:broken"));
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        assert!(
+            dropped
+                .iter()
+                .any(|w| w.contains("file/p") && w.contains("minecraft:target")),
+            "{dropped:?}"
+        );
+        assert!(
+            dropped.iter().any(|w| w.contains("p:broken")),
+            "{dropped:?}"
+        );
     }
     /// A pack's level on a generator nobody registered: opening it is an
     /// error for the caller to report, and the noise levels still build.
