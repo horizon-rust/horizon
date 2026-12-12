@@ -4457,6 +4457,14 @@ impl Game<'_> {
                 let silk = held
                     .as_ref()
                     .is_some_and(|h| h.enchantment_level("minecraft:silk_touch") > 0);
+                // `BeehiveBlock.playerDestroy`: `EnchantmentHelper.hasTag`
+                // for `#prevents_bee_spawns_when_mining`, which a data pack
+                // may add enchantments to beyond silk touch.
+                let prevent_bee_spawns = held.as_ref().is_some_and(|h| {
+                    self.stations()
+                        .enchantments
+                        .has_tag(h, "minecraft:prevents_bee_spawns_when_mining")
+                });
                 // Block.dropResources: the item entities, then spawnAfterBreak's
                 // experience, with the mods' say between the two.
                 let breaker = Some(self.native_acting_id());
@@ -4474,11 +4482,16 @@ impl Game<'_> {
                 } else {
                     self.spawn_block_drops(pos, dropped);
                 }
-                // BeehiveBlock.playerDestroy: silk touch keeps the bees in, so
-                // the trigger counts them; otherwise they are out already.
+                // BeehiveBlock.playerDestroy: a preventing enchantment keeps
+                // the bees in, so the trigger counts them; otherwise they
+                // are out already.
                 if let Some((hive, (honey, facing))) = hive {
-                    let bees = if silk { hive.bees.len() as i64 } else { 0 };
-                    if !silk {
+                    let bees = if prevent_bee_spawns {
+                        hive.bees.len() as i64
+                    } else {
+                        0
+                    };
+                    if !prevent_bee_spawns {
                         self.hive_broken_by_player(pos, hive, honey, facing);
                     }
                     self.trigger_bee_nest_destroyed(broken, held.as_ref(), bees);
@@ -8078,11 +8091,14 @@ impl Game<'_> {
                     "You may not rest now; there are monsters nearby",
                     true,
                 ),
-                "not_possible_now" => self.tell_sleeper(
-                    "block.minecraft.bed.no_sleep",
-                    "You can sleep only at night or during thunderstorms",
-                    true,
-                ),
+                // `BedRule.asProblem`: the dimension's bed rule names the
+                // message a bed that cannot be slept in now reports; a
+                // rule naming none (`DESTROY_ON_USE`) reports nothing.
+                "not_possible_now" => {
+                    if let Some(message) = self.dimension_type().bed_rule.error_message.clone() {
+                        self.send_overlay_message(horizon_client::text::Text::from(message));
+                    }
+                }
                 // `other_problem` and any name a mod invents: refused without a message.
                 _ => {}
             }

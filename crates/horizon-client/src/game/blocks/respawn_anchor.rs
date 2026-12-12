@@ -348,6 +348,13 @@ impl Game<'_> {
             f64::from(head[1]) + 0.5,
             f64::from(head[2]) + 0.5,
         ];
+        // `AbstractBedBlock.useWithoutItem`: the bed rule's error message
+        // is shown as an overlay before the bed is destroyed (a data pack's
+        // destroy-on-use rule is silent only when it names none, as in the
+        // Nether).
+        if let Some(message) = self.dimension_type().bed_rule.error_message.clone() {
+            self.send_overlay_message(horizon_client::text::Text::from(message));
+        }
         if &*name == "minecraft:straw_bed" {
             return self.destroy_straw_bed(head);
         }
@@ -529,9 +536,9 @@ impl Game<'_> {
         let straw = &*self.res.facts().get(state).name == "minecraft:straw_bed";
         let facts = self.dimension_type();
         let rule = if straw {
-            facts.straw_bed_rule
+            &facts.straw_bed_rule
         } else {
-            facts.bed_rule
+            &facts.bed_rule
         };
         rule.can_set_spawn.test(self.dark_outside())
     }

@@ -66,8 +66,13 @@ impl Game<'_> {
             }
         }
     }
-    /// `Entity.igniteForTicks` for a cart: the saved `Fire` rises to `ticks`.
+    /// `Entity.igniteForTicks` for a cart: the saved `Fire` rises to
+    /// `ticks`, and `clearFreeze` resets the ticks frozen powder snow
+    /// built up.
     fn ignite_cart(&mut self, id: u32, ticks: i16) {
+        if let Some(i) = cart_at(&self.carts, id, usize::MAX) {
+            self.carts.update(i, |c| c.ticks_frozen = 0);
+        }
         let raw = self
             .persist
             .raw

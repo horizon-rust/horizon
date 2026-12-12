@@ -198,6 +198,109 @@ fn only_a_bed_that_can_set_the_spawn_triggers_slept_in_bed() {
     );
 }
 
+/// The dimension facts a data pack patched over the Overworld's, with the
+/// given `bed_rule` attribute.
+fn facts_with_bed_rule(
+    bed_rule: serde_json::Value,
+) -> horizon_world::dimension_type::DimensionFacts {
+    use horizon_world::dimension_type::DimensionFacts;
+    DimensionFacts::patched(
+        DimensionFacts::overworld(),
+        "test:bed_dimension",
+        &serde_json::json!({
+            "min_y": -64,
+            "height": 384,
+            "logical_height": 384,
+            "attributes": {"minecraft:gameplay/bed_rule": bed_rule}
+        }),
+    )
+    .unwrap()
+}
+
+/// The overlay text the game shows, spans joined.
+fn overlay_text(game: &Game<'_>) -> String {
+    game.titles
+        .overlay
+        .as_ref()
+        .map(|text| text.spans.iter().map(|s| s.text.as_str()).collect())
+        .unwrap_or_default()
+}
+
+/// `AbstractBedBlock.useWithoutItem`: a destroy-on-use bed rule naming an
+/// error message shows it as an overlay before the bed is removed and
+/// explodes.
+#[test]
+#[ignore = "daily"]
+fn a_destroy_on_use_bed_shows_its_error_message_before_exploding() {
+    use horizon_core::LevelKey;
+    use horizon_world::dimension_type::DimensionFacts;
+    crate::game::in_own_process(
+        "game::stats::player_stat_award_tests::\
+         a_destroy_on_use_bed_shows_its_error_message_before_exploding",
+        || {
+            let mut resources = None;
+            let mut game = server_game(&mut resources);
+            let facts = facts_with_bed_rule(serde_json::json!({
+                "can_sleep": "never",
+                "can_set_spawn": "never",
+                "destroy_on_use": true,
+                "error_message": {"text": "Boom warning from the bed rule"}
+            }));
+            DimensionFacts::set_levels(vec![(LevelKey::OVERWORLD, facts)]);
+            let head = place_bed(&mut game, 2, "minecraft:red_bed");
+            game.destroy_bed_on_use(head).unwrap();
+            assert_eq!(
+                overlay_text(&game),
+                "Boom warning from the bed rule",
+                "the bed rule's error message is the overlay"
+            );
+            assert_eq!(game.world.block(head[0], head[1], head[2]), game.world.air);
+            assert_eq!(
+                game.world.block(head[0], head[1], head[2] + 1),
+                game.world.air,
+                "both halves are gone"
+            );
+            DimensionFacts::set_levels(Vec::new());
+        },
+    );
+}
+
+/// `ServerPlayer.startSleepInBed` with a bed rule that cannot be slept in
+/// now (`BedRule.asProblem`): the refusal is the rule's own error message,
+/// not a hard-coded one.
+#[test]
+#[ignore = "daily"]
+fn a_bed_that_cannot_be_slept_in_now_shows_its_error_message() {
+    use horizon_core::LevelKey;
+    use horizon_world::dimension_type::DimensionFacts;
+    crate::game::in_own_process(
+        "game::stats::player_stat_award_tests::\
+         a_bed_that_cannot_be_slept_in_now_shows_its_error_message",
+        || {
+            let mut resources = None;
+            let mut game = server_game(&mut resources);
+            let facts = facts_with_bed_rule(serde_json::json!({
+                "can_sleep": "when_dark",
+                "can_set_spawn": "always",
+                "error_message": {"text": "No rest under this sky"}
+            }));
+            DimensionFacts::set_levels(vec![(LevelKey::OVERWORLD, facts)]);
+            // Midday: `when_dark` cannot be slept in now.
+            game.world.day_time = 6000;
+            let head = place_bed(&mut game, 2, "minecraft:red_bed");
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 3.5)).unwrap());
+            game.try_sleep(head);
+            assert_eq!(game.sleeping, None, "the player stayed up");
+            assert_eq!(
+                overlay_text(&game),
+                "No rest under this sky",
+                "the bed rule's error message is the refusal"
+            );
+            DimensionFacts::set_levels(Vec::new());
+        },
+    );
+}
+
 /// `ServerPlayer.doTick` counts `custom.sneak_time` while `isDiscrete()`, the
 /// held sneak key (`isShiftKeyDown`), whatever the pose.
 #[test]
