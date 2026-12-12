@@ -1251,6 +1251,7 @@ pub(crate) fn test_player(position: Vec3) -> super::PlayerView {
         alive: true,
         health: 20.0,
         invulnerable: false,
+        invulnerable_to_piercing_weapon: false,
         creative: false,
         sneaking: false,
         swimming: false,

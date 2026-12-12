@@ -59,6 +59,9 @@ struct Scenario {
     blocks: Vec<Vec<String>>,
     player: Option<[f64; 3]>,
     creative: bool,
+    /// `Entity.isInvulnerableToPiercingWeapon` of the player (its permanent
+    /// flag or its window), apart from the abilities `creative` names.
+    piercing_invulnerable: bool,
     /// The tick from which the player faces another yaw.
     turn: Option<(i32, f32)>,
     /// The player rides a boat that moves this far each tick (x, z).
@@ -131,6 +134,8 @@ fn parse(text: &str) -> Vec<Scenario> {
                 for opt in &f[4..] {
                     if *opt == "creative" {
                         s.creative = true;
+                    } else if *opt == "invulnerable" || *opt == "invulnerabletime" {
+                        s.piercing_invulnerable = true;
                     } else if let Some(t) = opt.strip_prefix("turn=") {
                         let (tick, yaw) = t.split_once(',').unwrap();
                         s.turn = Some((tick.parse().unwrap(), yaw.parse().unwrap()));
@@ -1067,6 +1072,8 @@ pub fn main() -> horizon_client::Result<()> {
                         m.rider = Some(horizon_client::mobs::equine::Rider::default());
                     }
                     "noai" => m.no_ai = true,
+                    "invulnerable" => m.invulnerable_flag = true,
+                    "invulnerabletime" => m.invulnerable_time = 100_000,
                     "agelocked" => m.extra.age_locked = true,
                     // Warden.finalizeSpawn's own part.
                     "digcooldown" | "emerge" => horizon_client::mobs::warden::finalize(
@@ -1171,7 +1178,8 @@ pub fn main() -> horizon_client::Result<()> {
                 eye: [p[0], p[1] + f64::from(1.62_f32), p[2]],
                 alive: true,
                 health: 20.0,
-                invulnerable: false,
+                invulnerable: s.piercing_invulnerable,
+                invulnerable_to_piercing_weapon: s.piercing_invulnerable,
                 creative: s.creative,
                 sneaking: false,
                 swimming: false,

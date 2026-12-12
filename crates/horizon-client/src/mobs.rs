@@ -3440,6 +3440,9 @@ pub struct PlayerView {
     /// which `asValidTarget` refuses a target by (arismoko/horizon#1175, arismoko/horizon#916): a
     /// valid-target rule a goal tick's view asks.
     pub invulnerable: bool,
+    /// `Entity.isInvulnerableToPiercingWeapon`: the flag or its window alone,
+    /// apart from the `invulnerable` ability above, which `PiercingWeapon.canHitEntity` asks.
+    pub invulnerable_to_piercing_weapon: bool,
     pub creative: bool,
     pub sneaking: bool,
     /// `Entity.isSwimming`.

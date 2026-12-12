@@ -748,6 +748,7 @@ mod tests {
             alive: true,
             health: 20.0,
             invulnerable: false,
+            invulnerable_to_piercing_weapon: false,
             creative,
             sneaking: false,
             swimming: false,

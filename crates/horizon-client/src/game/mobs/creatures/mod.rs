@@ -507,6 +507,8 @@ impl Game<'_> {
             invulnerable: p.invulnerable
                 || p.health.permanently_invulnerable
                 || p.health.invulnerable_time > 0,
+            invulnerable_to_piercing_weapon: p.health.permanently_invulnerable
+                || p.health.invulnerable_time > 0,
             creative: self.creative || self.spectator(),
             on_climbable: p.on_climbable,
             sneaking: self.keys.held(Action::Sneak),
