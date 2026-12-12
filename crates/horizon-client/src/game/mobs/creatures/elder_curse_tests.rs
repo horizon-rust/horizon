@@ -1,5 +1,6 @@
 //! `MobEffectUtil.addEffectToPlayersAround` around an elder guardian's curse:
-//! survival players only, and never a player allied to the elder.
+//! survival-class players only (`GameType.isSurvival`: survival or adventure),
+//! and never a player allied to the elder.
 use crate::game::native_entity_refs::tests::bind_local_player;
 use crate::game::native_machines::tests::server_game;
 use horizon_client::{command::args::GameMode, mobs::Mob, motion::PlayerMotion, save::uuid_text};
@@ -33,7 +34,7 @@ fn cursed(game: &mut crate::game::Game<'_>, elder: u32) -> bool {
 
 #[test]
 #[ignore = "daily"]
-fn the_elder_curse_spares_adventure_and_allied_players() {
+fn the_elder_curse_spares_non_survival_class_and_allied_players() {
     let (mut game, elder) = scene();
     // Survival, no teams: cursed (mining fatigue III).
     assert!(cursed(&mut game, elder), "survival enemy is cursed");
@@ -42,11 +43,19 @@ fn the_elder_curse_spares_adventure_and_allied_players() {
         "mining fatigue applied"
     );
 
-    // Adventure: vanilla's survival-only gate spares the player.
+    // Adventure is survival-class (`GameType.isSurvival`): still cursed.
     game.potions.effects.clear();
     game.set_game_mode(GameMode::Adventure);
-    assert!(!cursed(&mut game, elder), "adventure player is not cursed");
-    assert!(game.potions.effects.get("mining_fatigue").is_none());
+    assert!(cursed(&mut game, elder), "adventure enemy is cursed");
+    assert!(game.potions.effects.get("mining_fatigue").is_some());
+
+    // Creative and spectator are not survival-class: spared.
+    for mode in [GameMode::Creative, GameMode::Spectator] {
+        game.potions.effects.clear();
+        game.set_game_mode(mode);
+        assert!(!cursed(&mut game, elder), "{mode:?} player is not cursed");
+        assert!(game.potions.effects.get("mining_fatigue").is_none());
+    }
 
     // Survival on the elder's team: `!isAlliedTo` spares the player.
     game.set_game_mode(GameMode::Survival);
