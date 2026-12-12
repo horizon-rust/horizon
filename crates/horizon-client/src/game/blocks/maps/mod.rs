@@ -181,6 +181,8 @@ struct Holder {
     /// The changed pixels' box (min x, min y, max x, max y).
     dirty: Option<[i32; 4]>,
     decorations: bool,
+    /// Whether per-map mod data changed since the last `horizon:map_custom_data` payload.
+    custom_data_dirty: bool,
     tick: u32,
     /// Wore map invisibility gear on its last tick
     /// (`MapItemSavedData.hasMapInvisibilityItemEquipped`).
@@ -195,6 +197,7 @@ impl Holder {
             step: 0,
             dirty: Some([0, 0, 127, 127]),
             decorations: true,
+            custom_data_dirty: true,
             tick: 0,
             invisible: false,
         }
@@ -216,6 +219,8 @@ pub(super) struct MapData {
     /// `bannerMarkers` and `frameMarkers` (`banners`, `frames` when saved).
     pub banners: Vec<MapBanner>,
     frames: Vec<MapFrame>,
+    /// Per-map mod data persisted under `horizon_mod_data` and synced to holders.
+    pub custom_data: std::collections::BTreeMap<String, horizon_core::nbt::Compound>,
     holders: Vec<Holder>,
     /// Changed since the last save / texture upload.
     dirty: bool,
@@ -241,6 +246,7 @@ impl MapData {
             decorations: Vec::new(),
             banners: Vec::new(),
             frames: Vec::new(),
+            custom_data: std::collections::BTreeMap::new(),
             holders: Vec::new(),
             dirty: true,
             texture_dirty: true,
@@ -253,6 +259,42 @@ impl MapData {
             self.locked = locked;
             self.dirty = true;
         }
+    }
+    /// Sets or removes a per-map mod data entry, marking the map dirty for save and holder sync.
+    pub(super) fn set_custom_data(&mut self, key: &str, data: Option<horizon_core::nbt::Compound>) {
+        let changed = match data {
+            Some(compound) => self
+                .custom_data
+                .insert(key.to_owned(), compound)
+                .is_none_or(|prev| prev != self.custom_data[key]),
+            None => self.custom_data.remove(key).is_some(),
+        };
+        if changed {
+            self.dirty = true;
+            for h in &mut self.holders {
+                h.custom_data_dirty = true;
+            }
+        }
+    }
+    /// Builds a `horizon:map_custom_data` payload for `who` if their per-map mod store is dirty.
+    fn custom_data_update(
+        &mut self,
+        id: i32,
+        who: u32,
+    ) -> Option<horizon_protocol::map_custom_data::MapCustomData> {
+        let h = self.holders.iter_mut().find(|h| h.who == who)?;
+        if !h.custom_data_dirty {
+            return None;
+        }
+        h.custom_data_dirty = false;
+        Some(horizon_protocol::map_custom_data::MapCustomData {
+            map_id: id,
+            entries: self
+                .custom_data
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        })
     }
     /// `MapItemSavedData.setColor` for every pixel of `colors` (128 by 128, row by row): each
     /// changed one marks the map to save, redraw and send. Whether one changed; None for
@@ -617,6 +659,13 @@ impl MapData {
                 Tag::List(self.frames.iter().copied().map(MapFrame::to_nbt).collect()),
             ));
         }
+        if !self.custom_data.is_empty() {
+            let mut mod_store = horizon_core::nbt::Compound::new();
+            for (k, v) in &self.custom_data {
+                mod_store.insert(JavaString::from(k.as_str()), Tag::Compound(v.clone()));
+            }
+            data.push(("horizon_mod_data", Tag::Compound(mod_store)));
+        }
         Tag::compound([
             ("data", Tag::compound(data)),
             ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
@@ -659,6 +708,16 @@ impl MapData {
                 .iter()
                 .filter_map(MapFrame::from_nbt)
                 .collect(),
+            custom_data: match d.get("horizon_mod_data") {
+                Some(Tag::Compound(c)) => c
+                    .iter()
+                    .filter_map(|(k, v)| match v {
+                        Tag::Compound(entry) => Some((k.to_string_lossy(), entry.clone())),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => std::collections::BTreeMap::new(),
+            },
             holders: Vec::new(),
             dirty: false,
             texture_dirty: true,
@@ -997,6 +1056,24 @@ impl Game<'_> {
             }
         }
         // The server owns a remote map: only the texture has to change.
+        map.dirty = false;
+    }
+
+    /// Applies a `horizon:map_custom_data` payload from the server into the cached remote map.
+    pub(super) fn remote_map_custom_data(&mut self, bytes: &[u8]) {
+        let Ok(payload) = horizon_protocol::map_custom_data::decode(bytes) else {
+            return;
+        };
+        let dimension = self.dimension_id();
+        let map = self
+            .maps
+            .data
+            .entry(payload.map_id)
+            .or_insert_with(|| MapData::fresh(0.0, 0.0, 0, dimension));
+        map.custom_data.clear();
+        for (k, v) in payload.entries {
+            map.custom_data.insert(k, v);
+        }
         map.dirty = false;
     }
     fn next_map_id(&mut self) -> i32 {
@@ -1517,15 +1594,29 @@ impl Game<'_> {
             )
         };
         for id in ids {
-            if let Some(p) = self
-                .maps
-                .data
-                .get_mut(&id)
-                .and_then(|m| m.update_packet(id, conn, kind))
-            {
+            let (packet, custom_payload) = match self.maps.data.get_mut(&id) {
+                Some(m) => (
+                    m.update_packet(id, conn, kind),
+                    m.custom_data_update(id, conn),
+                ),
+                None => (None, None),
+            };
+            if let Some(p) = packet {
                 g.send(&horizon_protocol::packets::play::Clientbound::MapItemData(
                     p,
                 ));
+            }
+            if let Some(custom) = custom_payload
+                && g.is_horizon()
+            {
+                g.send(
+                    &horizon_protocol::packets::play::Clientbound::CustomPayload(
+                        horizon_protocol::packets::configuration::CustomPayload {
+                            channel: horizon_protocol::map_custom_data::CHANNEL.into(),
+                            data: horizon_protocol::map_custom_data::encode(&custom),
+                        },
+                    ),
+                );
             }
         }
     }
@@ -1897,6 +1988,42 @@ impl Game<'_> {
                     glint_uv: [0.0, 0.0],
                 });
             }
+            if let Some(name) = &d.name
+                && let Ok(tag) = self.text_to_nbt(name)
+            {
+                let text = horizon_client::component::name_text(&tag);
+                let f = self.gui.atlas.font.width_text(&text);
+                if f > 0.0 {
+                    let f1 = (25.0 / f).clamp(0.0, 6.0 / 9.0);
+                    let mut text_batch = HudBatch::scratch([1, 1]);
+                    let behind =
+                        text_batch.name_tag(&self.gui.atlas, &text, 0.0, 0xFFFF_FFFF, 0x8000_0000);
+                    self.map_patches.append(&mut text_batch.patches);
+                    let tm = glam::Mat4::from_translation(glam::Vec3::new(
+                        f32::from(d.x) / 2.0 + 64.0,
+                        f32::from(d.y) / 2.0 + 64.0 + 4.0,
+                        -0.125,
+                    )) * glam::Mat4::from_scale(glam::Vec3::new(f1, f1, 1.0));
+                    for (i, quad) in text_batch.vertices.as_chunks::<6>().0.iter().enumerate() {
+                        let z_shift = if i * 6 < behind { 0.0005 } else { -0.0005 };
+                        for v in [quad[5], quad[2], quad[1], quad[0]] {
+                            out.push(Vertex {
+                                normal: [0; 4],
+                                pos: m
+                                    .transform_point3(tm.transform_point3(glam::Vec3::new(
+                                        v.pos[0], v.pos[1], z_shift,
+                                    )))
+                                    .to_array(),
+                                uv: v.uv,
+                                layer: 0,
+                                color: v.color,
+                                light,
+                                glint_uv: [0.0, 0.0],
+                            });
+                        }
+                    }
+                }
+            }
             count += 1;
         }
     }
@@ -2229,6 +2356,36 @@ mod tests {
         // Second use toggles the marker off.
         assert!(game.use_map_on_banner(&hit, &stack, &stack));
         assert!(game.map(map_id).unwrap().banners.is_empty());
+    }
+
+    #[test]
+    fn custom_data_round_trips_through_nbt_and_marks_holders_dirty() {
+        let mut map = MapData::fresh(0.0, 0.0, 0, "minecraft:overworld");
+        map.holder(1).custom_data_dirty = false;
+        assert!(map.custom_data_update(7, 1).is_none());
+
+        let mut station = horizon_core::nbt::Compound::new();
+        station.insert(
+            JavaString::from("name"),
+            Tag::String("North Station".into()),
+        );
+        map.set_custom_data("create:stations", Some(station.clone()));
+        assert!(map.dirty);
+
+        let update = map.custom_data_update(7, 1).expect("holder marked dirty");
+        assert_eq!(update.map_id, 7);
+        assert_eq!(
+            update.entries,
+            vec![("create:stations".to_owned(), station.clone())]
+        );
+        assert!(map.custom_data_update(7, 1).is_none());
+
+        let reloaded = MapData::from_nbt(&map.to_nbt()).expect("round-trip nbt");
+        assert_eq!(reloaded.custom_data.get("create:stations"), Some(&station));
+
+        map.set_custom_data("create:stations", None);
+        let cleared = map.custom_data_update(7, 1).expect("removal marks dirty");
+        assert!(cleared.entries.is_empty());
     }
 }
 
