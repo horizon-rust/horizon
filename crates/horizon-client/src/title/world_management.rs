@@ -1,11 +1,12 @@
 //! World-list operations. Metadata edits preserve every other NBT field;
 //! backups use vanilla's ZIP layout and never include the session lock.
-use crate::save::{read_current_level_dat, write_level_dat};
+use crate::save::{SessionLock, read_current_level_dat, write_level_dat};
 use horizon_core::nbt::Tag;
 use std::{
     fs,
     io::{self, Seek, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// `saves/<folder>`, for a folder naming exactly one entry directly in `saves`.
@@ -150,8 +151,21 @@ pub(super) fn open_folder(path: &Path) -> crate::Result<()> {
 
 /// A zip of the whole world folder in the backups folder: where it is, and its size.
 pub fn backup(saves: &Path, folder: &str) -> crate::Result<(PathBuf, u64)> {
+    backup_with_session(saves, folder, None)
+}
+
+/// Optimize already owns the session from its format check through the upgrade.
+/// Opening session.lock a second time would conflict with that same session.
+pub(super) fn backup_with_session(
+    saves: &Path,
+    folder: &str,
+    session: Option<Arc<SessionLock>>,
+) -> crate::Result<(PathBuf, u64)> {
     let world = world_path(saves, folder)?;
-    let _lock = crate::save::SessionLock::acquire(&world)?;
+    let _lock = match session {
+        Some(lock) => lock,
+        None => Arc::new(SessionLock::acquire(&world)?),
+    };
     crate::save::require_no_conversion_journal(&world)?;
     let backups = backups_path(saves);
     fs::create_dir_all(&backups)?;

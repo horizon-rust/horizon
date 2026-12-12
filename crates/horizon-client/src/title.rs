@@ -1962,8 +1962,8 @@ impl Title {
             .as_ref()
             .map(|(_, lock)| lock.clone());
         std::thread::spawn(move || {
-            let result = world_management::backup(&saves, &folder).map_err(|e| e.to_string());
-            drop(lock);
+            let result = world_management::backup_with_session(&saves, &folder, lock)
+                .map_err(|e| e.to_string());
             let _ = send.send(result);
         });
         self.backup_shown.set(false);

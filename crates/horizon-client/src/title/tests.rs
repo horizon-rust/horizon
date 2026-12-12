@@ -2498,6 +2498,7 @@ fn optimizing_after_a_backup_starts_when_the_backup_is_done() {
     let mut f = Fixture::new();
     f.world("World", "World");
     let file = old_entity_chunk(&f, "World");
+    let before = fs::read(&file).unwrap();
     f.select();
     f.click("Edit");
     f.click("Optimize World");
@@ -2508,7 +2509,26 @@ fn optimizing_after_a_backup_starts_when_the_backup_is_done() {
     f.finish_backup();
     assert!(matches!(f.title.mode, Mode::Optimize { .. }));
     assert!(crate::save::SessionLock::is_locked(&dir));
-    assert!(f.title.pending_toast.is_some());
+    assert!(matches!(
+        f.title.pending_toast,
+        Some(WorldToast::Created { .. })
+    ));
+    let archive = fs::read_dir(f.root.join("backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
+    let mut saved = Vec::new();
+    std::io::Read::read_to_end(
+        &mut zip
+            .by_name("World/dimensions/minecraft/overworld/entities/r.0.0.mca")
+            .unwrap(),
+        &mut saved,
+    )
+    .unwrap();
+    assert_eq!(saved, before);
     wait_while_optimizing(&mut f);
     assert!(!crate::save::SessionLock::is_locked(&dir));
     assert_eq!(chunk_version(&file), horizon_world::DATA_VERSION);
