@@ -505,10 +505,15 @@ impl Game<'_> {
             _ => None,
         }
     }
-    /// Returns the mob's no-gravity flag (`Entity.isNoGravity`).
+    /// Returns the entity's no-gravity flag (`Entity.isNoGravity`): mobs and dropped items.
     pub(super) fn entity_no_gravity(&self, entity: EntityRef) -> Option<bool> {
-        match self.native_entity_body(entity)? {
-            Body::Mob(m) => Some(m.no_gravity),
+        match self.native_entity_target(entity)? {
+            Target::Mob(id) => self.mobs.iter().find(|m| m.id == id).map(|m| m.no_gravity),
+            Target::Item(id) => self
+                .dropped
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| i.no_gravity),
             _ => None,
         }
     }
@@ -588,16 +593,27 @@ impl Game<'_> {
             true
         })
     }
-    /// Sets the mob's no-gravity flag (`Entity.setNoGravity`). Returns false for players and guests.
+    /// Sets the entity's no-gravity flag (`Entity.setNoGravity`): mobs and dropped items.
+    /// Returns false for players, guests, and other kinds without a writable flag.
     pub(super) fn entity_set_no_gravity(&mut self, entity: EntityRef, no_gravity: bool) -> bool {
-        let Some(Target::Mob(id)) = self.native_entity_target(entity) else {
-            return false;
-        };
-        self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
-            m.no_gravity = no_gravity;
-            m.needs_sync = true;
-            true
-        })
+        match self.native_entity_target(entity) {
+            Some(Target::Mob(id)) => self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
+                m.no_gravity = no_gravity;
+                m.needs_sync = true;
+                true
+            }),
+            Some(Target::Item(id)) => {
+                self.dropped
+                    .iter_mut()
+                    .find(|i| i.id == id)
+                    .is_some_and(|i| {
+                        i.no_gravity = no_gravity;
+                        i.needs_sync = true;
+                        true
+                    })
+            }
+            _ => false,
+        }
     }
     /// Sets the entity's shared invisibility flag (`Entity.setInvisible`). Returns false for players and guests.
     pub(super) fn entity_set_invisible(&mut self, entity: EntityRef, invisible: bool) -> bool {
@@ -1348,6 +1364,71 @@ mod tests {
     #[ignore = "daily"]
     fn player_no_gravity_write_is_refused() {
         with_player(|game, player| assert!(!player.set_no_gravity(game, true)));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn dropped_item_no_gravity_reads_writes_and_stops_falling() {
+        use horizon_client::items::ItemStack;
+        use horizon_core::geometry::Vec3;
+        use mod_api::WorldEpoch;
+
+        with_player(|game, player| {
+            let start_y = 10.0;
+            game.spawn_item(
+                ItemStack {
+                    stack_id: horizon_core::provenance::StackId::NONE,
+                    item: "minecraft:stone".into(),
+                    count: 1,
+                    damage: 0,
+                    extra: None,
+                },
+                [0.5, start_y, 0.5],
+                [0.0; 3],
+                40,
+            );
+            let item = game.entity(game.dropped[0].id).unwrap();
+            assert_eq!(item.no_gravity(game), Some(false));
+
+            game.dropped[0].needs_sync = false;
+            assert!(item.set_no_gravity(game, true));
+            assert!(game.dropped[0].no_gravity);
+            assert!(game.dropped[0].needs_sync);
+            assert_eq!(item.no_gravity(game), Some(true));
+
+            for _ in 0..5 {
+                game.tick_items();
+            }
+            assert_eq!(game.dropped[0].position.y, start_y);
+            assert_eq!(game.dropped[0].velocity.y, 0.0);
+
+            game.dropped[0].needs_sync = false;
+            assert!(item.set_no_gravity(game, false));
+            assert!(!game.dropped[0].no_gravity);
+            assert!(game.dropped[0].needs_sync);
+            assert_eq!(item.no_gravity(game), Some(false));
+
+            for _ in 0..5 {
+                game.tick_items();
+            }
+            assert!(game.dropped[0].position.y < start_y);
+
+            // Players and other kinds without a stored no-gravity flag stay refused.
+            assert_eq!(player.no_gravity(game), None);
+            assert!(!player.set_no_gravity(game, true));
+            game.boats.push(super::super::boats::Boat::new(
+                44,
+                "oak".into(),
+                Vec3::ZERO,
+                0.0,
+            ));
+            let boat = game.entity(44).unwrap();
+            assert_eq!(boat.no_gravity(game), None);
+            assert!(!boat.set_no_gravity(game, true));
+            let stale = EntityRef::new(WorldEpoch::new(item.epoch().get() + 1), item.id());
+            assert_eq!(stale.no_gravity(game), None);
+            assert!(!stale.set_no_gravity(game, true));
+        });
     }
 
     #[test]
