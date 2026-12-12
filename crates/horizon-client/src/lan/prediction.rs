@@ -1347,9 +1347,11 @@ fn is_air_hover_candidate(played: &Played, exempt: bool) -> bool {
                 | Played::FLYING
                 | Played::RIDING)
             == 0
-        // The replay may have landed while the client is still airborne. The move's ground flag
-        // distinguishes that case from a player who is actually standing on the replay's floor.
-        && !played.ground
+        // The client doesn't claim the ground: `ground` says whether its flag agrees with the
+        // replay's ground, so the flag is the replay's ground when they agree. A claim of the
+        // ground in the air is the ground check's; a replay landed under an airborne client
+        // still counts.
+        && played.ground != (played.state & Played::GROUND != 0)
         && played.client[1] >= -0.02
         && played.client[1] <= 0.10
         && played.off[1] >= 0.55
@@ -1552,6 +1554,9 @@ mod tests {
         slow_falling: bool,
         /// A nearby change that remains one tick ahead of the client's acknowledged view.
         unseen_from: Option<usize>,
+        /// The client's own velocity is zeroed after each lying tick, as a flight cheat holding
+        /// the player in the air does: its move then says it is airborne, never on the ground.
+        still: bool,
     }
 
     impl Run {
@@ -1575,6 +1580,7 @@ mod tests {
                 grounded: None,
                 slow_falling: false,
                 unseen_from: None,
+                still: false,
             }
         }
     }
@@ -1719,6 +1725,9 @@ mod tests {
                     w.controlled_simulation_tick(keys(input)).unwrap()
                 });
                 client.position = cheat(i, before, client.position);
+                if run.still && i >= 10 {
+                    client.velocity = Vec3::ZERO;
+                }
                 // ServerboundPlayerAbilitiesPacket, heard before the tick's end.
                 server.flying = client.flying;
                 let p = client.position;
@@ -2847,13 +2856,23 @@ mod tests {
         }
 
         // A normal-speed hover is caught once its replay has fallen far enough. A jump apex,
-        // supported states and movement effects stay outside the candidate set.
+        // supported states and movement effects stay outside the candidate set. `ground` true
+        // with the replay in the air: the move said airborne, as a flight cheat's do.
         let hover = Played {
             client: [0.0, 0.0, 0.0],
             off: [0.0, 0.60, 0.0],
+            ground: true,
             ..air
         };
         assert!(is_air_hover_candidate(&hover, false));
+        // A claim of the ground in the air is the ground check's, not a hover.
+        assert!(!is_air_hover_candidate(
+            &Played {
+                ground: false,
+                ..hover
+            },
+            false
+        ));
         assert!(!is_air_hover_candidate(
             &Played {
                 client: [0.0, 0.42, 0.0],
@@ -2936,6 +2955,39 @@ mod tests {
                 .iter()
                 .any(|step| step.over.gross_air)
         );
+    }
+
+    /// A client held in the air at walking speed whose moves honestly say it is airborne (what a
+    /// flight cheat sends) is a hover too, not only one whose ground flag disagrees with the
+    /// replay's.
+    #[test]
+    fn a_hover_that_says_it_is_airborne_becomes_gross() {
+        let Some(steps) = steps_in(
+            Run {
+                script: vec![(1, 0.0); 60],
+                still: true,
+                ..Run::walk()
+            },
+            |i, _, honest| {
+                if i >= 10 {
+                    Vec3::new(honest.x, 8.0, honest.z)
+                } else {
+                    honest
+                }
+            },
+            None,
+        ) else {
+            return;
+        };
+        // The moves said airborne all along the hover, so this is not the ground-flag case.
+        let on_ground = |s: &Step| s.played.ground == (s.played.state & Played::GROUND != 0);
+        assert!(steps[11..].iter().all(|s| !on_ground(s)));
+        let first = steps.iter().position(|step| step.over.gross > 0);
+        assert!(
+            first.is_some_and(|tick| (10..40).contains(&tick)),
+            "first gross tick {first:?}"
+        );
+        assert!(steps[first.unwrap()..].iter().any(|step| step.over.gross_air));
     }
 
     #[test]
