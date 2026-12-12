@@ -466,17 +466,15 @@ pub struct LootEntity {
     pub chicken_variant: Option<String>,
     /// A charged creeper (`Creeper.isPowered`).
     pub powered: bool,
-    /// `Entity.position()`: the origin `Enchantment.entityContext` and
-    /// `damageContext` carry for this entity, when the roll's caller knows
-    /// where it stands.
+    /// `Entity.position()` (`Entity.getX/getY/getZ`): the origin
+    /// `Enchantment.entityContext` and `damageContext` carry for this
+    /// entity, and what a `location` or `distance` sub-predicate reads,
+    /// when the roll's caller knows where it stands. None when the
+    /// capture site held no position, so those checks fail closed there.
     pub position: Option<[f64; 3]>,
     /// Worn and held items by `EquipmentSlot` name (mainhand, offhand,
     /// feet, legs, chest, head, body, saddle).
     pub equipment: Vec<(String, LootStack)>,
-    /// The entity's position (`Entity.getX/getY/getZ`): what a `location`
-    /// or `distance` sub-predicate reads. None when the capture site held
-    /// no position, so those sub-predicates fail closed there.
-    pub position: Option<[f64; 3]>,
 }
 impl LootEntity {
     pub fn new(kind: &str) -> Self {
