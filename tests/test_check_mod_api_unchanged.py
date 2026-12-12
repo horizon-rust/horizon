@@ -28,7 +28,8 @@ class Snapshots:
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in (files or {}).items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
-            (folder / name).write_text(text)
+            # Match the Rust generator's bytes on every host.
+            (folder / name).write_text(text, encoding="utf-8", newline="\n")
 
     def run(self, base_files=None, head_files=None, **kwargs):
         self.write(self.base, base_files)
