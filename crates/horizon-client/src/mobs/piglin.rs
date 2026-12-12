@@ -929,6 +929,32 @@ fn attackable(m: &mut Mob, w: &MobWorld, who: Who, check_sight: bool) -> bool {
         }
     }
 }
+/// `Sensor.isEntityAttackableIgnoringLineOfSight(recipient, target)` for a
+/// broadcast recipient known only by its snapshot: `PiglinAi.setAngerTarget`'s
+/// own recheck — forCombat within the recipient's follow range, no sight
+/// test and no visibility scaling. The player rules are `can_target_player`'s
+/// (alive, not spectator or creative, never an ally) at the recipient's range.
+fn recipient_attackable(recipient: &Seen, w: &MobWorld, by: Who) -> bool {
+    let range = recipient.follow_range;
+    match by {
+        Who::Player => {
+            let Some(p) = w.selected_player() else {
+                return false;
+            };
+            p.alive
+                && !p.spectator
+                && !p.creative
+                && !p.allies.contains(&recipient.id)
+                && recipient.position.distance_squared(p.position) <= range * range
+        }
+        Who::Mob(id) => {
+            let Some(t) = w.seen(id) else { return false };
+            t.alive
+                && !t.playing_dead
+                && recipient.position.distance_squared(t.position) <= range * range
+        }
+    }
+}
 /// `HoglinAi.maybeRetaliate`: the tests for an adult. It does not take on a
 /// piglin while it retreats, nor a hoglin, nor an attacker more than 4
 /// blocks further away than its target, nor one it cannot attack.
@@ -1022,7 +1048,10 @@ fn same_type(w: &MobWorld, a: Who, b: Who) -> bool {
 /// `NEARBY_ADULT_PIGLINS` that have no target (brutes too, unless the
 /// attacker is a hoglin, which they cannot hunt) take the attacker as
 /// theirs. Membership is the sensor list as last sensed, not a live scan;
-/// who is called is read from that list, nearest first.
+/// who is called is read from that list, nearest first. Each recipient is
+/// then rechecked as `PiglinAi.setAngerTarget` rechecks it: a hoglin
+/// attacker asks the recipient piglin `canHunt`, and the target must be
+/// attackable ignoring line of sight from the recipient.
 fn broadcast_anger(m: &Mob, w: &MobWorld, by: Who, events: &mut Vec<MobEvent>) {
     let hoglin = species_of(w, by) == Some(Species::Hoglin);
     let huntable = matches!(by, Who::Mob(id) if w.seen(id).is_some_and(|s| s.huntable));
@@ -1034,6 +1063,8 @@ fn broadcast_anger(m: &Mob, w: &MobWorld, by: Who, events: &mut Vec<MobEvent>) {
         if !s.alive
             || s.target.is_some()
             || !(s.species == Species::Piglin || (s.species == Species::PiglinBrute && !hoglin))
+            || (hoglin && s.cannot_hunt)
+            || !recipient_attackable(s, w, by)
         {
             continue;
         }
@@ -1957,7 +1988,8 @@ impl Goal for HuntHoglin {
         m.extra.ints[0] = time_between_hunts(m);
         let Who::Mob(hoglin) = target else { return };
         // `StartHuntingHoglin` over `findNearbyAdultPiglins`: the stored
-        // sensor list, piglins only (a brute never hunts).
+        // sensor list, piglins only (a brute never hunts), each rechecked
+        // as `PiglinAi.setAngerTarget` rechecks its recipient.
         let others: Vec<u32> = m
             .extra
             .piglin
@@ -1965,8 +1997,11 @@ impl Goal for HuntHoglin {
             .iter()
             .copied()
             .filter(|&id| {
-                cx.w.seen(id)
-                    .is_some_and(|s| s.alive && s.species == Species::Piglin)
+                cx.w.seen(id).is_some_and(|s| {
+                    s.alive
+                        && s.species == Species::Piglin
+                        && recipient_attackable(s, cx.w, Who::Mob(hoglin))
+                })
             })
             .collect();
         for mob in others {
@@ -3250,12 +3285,18 @@ mod hurt_broadcast_tests {
 
     /// `PiglinAi.broadcastAngerTarget` over `findNearbyAdultPiglins`: the
     /// called piglins are the `NEAREST_LIVING_ENTITIES` list as last sensed,
-    /// not who is near now — a piglin sensed at 3 blocks and since moved
-    /// 100 away is still called, and one arrived since the sense is not.
+    /// not who is near the victim now — a piglin sensed at 3 blocks and
+    /// since moved to the far side, still within its own follow range of
+    /// the attacker (the player at x=2; follow range 16), is still called,
+    /// and one arrived since the sense is not. But `PiglinAi.setAngerTarget`
+    /// rechecks each recipient (`isEntityAttackableIgnoringLineOfSight`
+    /// from the recipient), so the same piglin moved beyond its follow
+    /// range of the attacker is not angered.
     #[test]
     #[ignore = "daily"]
     fn an_anger_broadcast_calls_the_sensed_list_not_who_is_near_now() {
-        let mut events = Vec::new();
+        let mut in_range_events = Vec::new();
+        let mut beyond_events = Vec::new();
         let ran = with_test_world(&[], |w, _| {
             let mut w = w.clone();
             w.player = Some(test_player(Vec3::new(2.0, 64.0, 0.0)));
@@ -3269,19 +3310,28 @@ mod hurt_broadcast_tests {
             w.others = &sensed_others;
             piglin_sense(&mut victim, &w);
             assert_eq!(victim.extra.piglin.nearby_adults, [2]);
-            // Since the sense: piglin 2 moved far away, piglin 3 arrived next door.
-            let moved = mob(2, Species::Piglin, Vec3::new(100.0, 64.0, 0.0));
+            let mut lr = crate::mobs::world::level_random(1);
+            // Since the sense: piglin 2 moved across the victim to x=-10
+            // (12 from the player, inside its follow range), piglin 3
+            // arrived next door. A hit now calls the sensed piglin only.
+            let moved = mob(2, Species::Piglin, Vec3::new(-10.0, 64.0, 0.0));
             let arrived = mob(3, Species::Piglin, Vec3::new(1.0, 64.0, 0.0));
             let now_others = [moved.seen(None, &items), arrived.seen(None, &items)];
             w.others = &now_others;
-            let mut lr = crate::mobs::world::level_random(1);
-            before_goals(&mut victim, &w, &mut lr, &mut events);
+            before_goals(&mut victim, &w, &mut lr, &mut in_range_events);
+            // A second hit with piglin 2 since moved to x=40 (38 from the
+            // player, beyond its follow range): the recheck rejects it.
+            victim.extra.piglin.hurt_seen = 0;
+            let far = mob(2, Species::Piglin, Vec3::new(40.0, 64.0, 0.0));
+            let far_others = [far.seen(None, &items)];
+            w.others = &far_others;
+            before_goals(&mut victim, &w, &mut lr, &mut beyond_events);
         });
         if !ran {
             return;
         }
         assert!(
-            events.iter().any(|e| matches!(
+            in_range_events.iter().any(|e| matches!(
                 e,
                 MobEvent::SetTarget {
                     mob: 2,
@@ -3289,13 +3339,19 @@ mod hurt_broadcast_tests {
                     player: None,
                 }
             )),
-            "the sensed piglin is called from far away: {events:?}"
+            "the sensed piglin is called from across the victim: {in_range_events:?}"
         );
         assert!(
-            !events
+            !in_range_events
                 .iter()
                 .any(|e| matches!(e, MobEvent::SetTarget { mob: 3, .. })),
-            "the piglin that arrived after the sense is not called: {events:?}"
+            "the piglin that arrived after the sense is not called: {in_range_events:?}"
+        );
+        assert!(
+            !beyond_events
+                .iter()
+                .any(|e| matches!(e, MobEvent::SetTarget { mob: 2, .. })),
+            "a sensed piglin beyond its follow range of the attacker is not angered: {beyond_events:?}"
         );
     }
 
