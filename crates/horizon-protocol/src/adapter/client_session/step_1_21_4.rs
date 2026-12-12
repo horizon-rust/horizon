@@ -20,6 +20,7 @@ use crate::{
     },
     buf::{Codec, List, Reader, Writer},
     chunk::{BlockEntityInfo, storage_len},
+    entity_data::{Value, serializer},
     ids as packet_ids,
     item::{Hashed, HashedSlot, Slot, Stack},
     packets::play,
@@ -146,6 +147,42 @@ pub(super) fn entity_data(kind: Option<i32>, data: &mut play::SetEntityData) {
     if let Some(kind) = kind {
         translate::client_layout_v1_21_4::remap_entity_data(kind, data, false);
     }
+}
+
+/// EquipmentSlot.SADDLE, the saddle slot of set_equipment in 26.3 (and 1.21.5 and later). Up to 1.21.4 there is none.
+const SADDLE_SLOT: u8 = 7;
+
+/// The kinds whose saddle is a bit of their flags byte (`AbstractHorse.DATA_ID_FLAGS`, index 17, bit 4) up to 1.21.4:
+/// horses, donkeys, mules, the undead horses and camels. 26.3 keeps the saddle in the equipment slot instead.
+pub(super) fn is_saddled_by_flags(kind: Option<i32>) -> bool {
+    use crate::adapter::pinned_ids::entity_type as e;
+    matches!(
+        kind,
+        Some(e::HORSE | e::DONKEY | e::MULE | e::SKELETON_HORSE | e::ZOMBIE_HORSE | e::CAMEL)
+    )
+}
+
+/// The bit of an up-to-1.21.4 horse's flags byte that is the saddle.
+pub(super) const HORSE_SADDLED_BIT: i8 = 4;
+
+/// The saddle slot of a set_equipment in 26.3's layout (`payload`): the entity and whether it holds an item.
+/// `None` when the packet has no saddle slot.
+pub(super) fn saddle_slot(payload: &[u8]) -> Option<(i32, bool)> {
+    let equipment = play::SetEquipment::read(&mut Reader::new(payload)).ok()?;
+    let (_, saddle) = equipment
+        .slots
+        .iter()
+        .find(|(slot, _)| *slot == SADDLE_SLOT)?;
+    Some((equipment.id, saddle.is_some()))
+}
+
+/// The entity data that sets a horse's flags byte (index 17) to `flags`, in the client's numbering.
+pub(super) fn horse_flags_data(ids: &'static Ids, entity: i32, flags: i8) -> Vec<u8> {
+    let data = play::Clientbound::SetEntityData(play::SetEntityData {
+        id: entity,
+        values: vec![(17, serializer::BYTE, Value::Byte(flags))],
+    });
+    super::encode_down(ids, &data)
 }
 
 /// A paletted container as 1.21.5 sends it, back to 1.21.4's: its data array's length (a VarInt) comes before
@@ -365,7 +402,7 @@ fn container_click(ids: &'static Ids, payload: &[u8]) -> Result<Vec<u8>> {
     w.i16(r.i16()?);
     w.i8(r.i8()?);
     w.varint(r.varint()?);
-    let n = r.count(r.remaining())?;
+    let n = r.count(crate::packets::play::MAX_CHANGED_SLOTS)?;
     w.varint(n as i32);
     for _ in 0..n {
         w.i16(r.i16()?);
@@ -731,7 +768,7 @@ mod tests {
         let chat = play::Clientbound::DisguisedChat(play::DisguisedChat {
             message: click_new(),
             chat_type: play::ChatTypeBound {
-                chat_type: 1,
+                chat_type: play::ChatTypeHolder::Registry(1),
                 name: click_new(),
                 target: Some(click_new()),
             },
@@ -765,7 +802,7 @@ mod tests {
                 unsigned_content: Some(unsigned),
                 filter: (0, Vec::new()),
                 chat_type: play::ChatTypeBound {
-                    chat_type: 1,
+                    chat_type: play::ChatTypeHolder::Registry(1),
                     name: click_new(),
                     target: None,
                 },
@@ -959,6 +996,38 @@ mod tests {
     }
 
     #[test]
+    fn a_horses_saddle_is_a_bit_of_its_flags_up_to_1_21_4() {
+        let ids = ServerVersion::V1_21_4.ids().unwrap();
+        let equipment = |slots: Vec<(u8, Option<Stack>)>| {
+            let mut w = Writer::new();
+            play::SetEquipment::write(&play::SetEquipment { id: 42, slots }, &mut w);
+            w.data
+        };
+        assert!(is_saddled_by_flags(Some(
+            crate::adapter::pinned_ids::entity_type::HORSE
+        )));
+        assert!(!is_saddled_by_flags(Some(
+            crate::adapter::pinned_ids::entity_type::PIG
+        )));
+        assert!(!is_saddled_by_flags(None));
+        let saddled = equipment(vec![(SADDLE_SLOT, Some(Stack::new(1, 1)))]);
+        assert_eq!(saddle_slot(&saddled), Some((42, true)));
+        assert_eq!(
+            saddle_slot(&equipment(vec![(SADDLE_SLOT, None)])),
+            Some((42, false))
+        );
+        assert_eq!(
+            saddle_slot(&equipment(vec![(0, Some(Stack::new(1, 1)))])),
+            None
+        );
+        // Entity 42, index 17 (0x11), serializer 0 (byte), the tamed and saddled bits, then the end of the list.
+        assert_eq!(
+            horse_flags_data(ids, 42, 2 | HORSE_SADDLED_BIT),
+            vec![0x2a, 0x11, 0x00, 0x06, 0xff]
+        );
+    }
+
+    #[test]
     fn a_mooshroom_s_type_is_a_string_then_a_varint() {
         let older = vec![(17, serializer::STRING, Value::String("brown".into()))];
         let (newer, back) =
@@ -1102,5 +1171,24 @@ mod tests {
         };
         let back = translate::client_layout_v1_21_4::container_click(&pinned).unwrap();
         assert_eq!(back, older);
+    }
+
+    #[test]
+    fn a_container_click_with_more_than_128_changed_slots_is_refused() {
+        let id = packet_ids::play::serverbound::CONTAINER_CLICK;
+        let ids = ServerVersion::V1_21_4.ids().unwrap();
+        let mut w = Writer::new();
+        w.varint(1); // window
+        w.varint(2); // state
+        w.i16(36);
+        w.i8(0);
+        w.varint(0); // mode
+        w.varint(129);
+        for _ in 0..129 {
+            w.i16(36);
+            w.varint(0); // empty
+        }
+        w.varint(0); // carried: empty
+        assert!(serverbound(State::Play, id, &w.data, Some(ids)).is_err());
     }
 }

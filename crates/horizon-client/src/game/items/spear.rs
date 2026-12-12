@@ -201,7 +201,6 @@ impl Game<'_> {
             if recent {
                 continue;
             }
-            self.stabbed.insert(key, now);
             let target_speed = look.dot(target_motion);
             let relative = (attacker_speed - target_speed).max(0.0);
             // An entity factor of 1 for a player.
@@ -213,11 +212,19 @@ impl Game<'_> {
                 let amount = 1.0 + (relative * f64::from(kinetic.damage_multiplier)).floor() as f32;
                 match target {
                     Target::Mob(i) => {
-                        affected |= self.stab_mob(i, amount, damages, pushes, dismounts)
+                        if self.stab_mob(i, amount, damages, pushes, dismounts) {
+                            self.stabbed.insert(key, now);
+                            affected = true;
+                        }
                     }
-                    Target::Player(k) => on_players
-                        .extend(self.queue_player_stab(k, amount, damages, pushes, dismounts)),
+                    Target::Player(k) => {
+                        self.stabbed.insert(key, now);
+                        on_players
+                            .extend(self.queue_player_stab(k, amount, damages, pushes, dismounts));
+                    }
                 }
+            } else {
+                self.stabbed.insert(key, now);
             }
         }
         if affected {
@@ -257,6 +264,19 @@ impl Game<'_> {
             self.mobs[index].kind.id.trim_start_matches("minecraft:")
         );
         let id = self.mobs[index].id;
+        let at = self.mobs[index].position;
+        let dimension = self.dim.id();
+        let mut canceled = false;
+        self.native_attack_entity(
+            dimension,
+            id as i32,
+            &kind,
+            [at.x, at.y, at.z],
+            &mut canceled,
+        );
+        if canceled {
+            return false;
+        }
         let Some(p) = self.player.as_ref() else {
             return false;
         };
@@ -290,7 +310,12 @@ impl Game<'_> {
             let source = Damage::spear(from);
             let level = crate::game::entity::damage_level_of!(self, &attack);
             self.mobs[index].knockback_full(level, 0.4, xd, zd, &source, total, false);
-            let (strength, _) = self.extra_knockback(&kind, 0.0);
+            let victim = self.mobs[index].position;
+            let (strength, _) = self.extra_knockback(
+                &kind,
+                Some([victim.x, victim.y, victim.z]),
+                0.0,
+            );
             if strength > 0.0 {
                 let level = crate::game::entity::damage_level_of!(self, &attack);
                 self.mobs[index].knockback_full(
@@ -373,6 +398,7 @@ impl Game<'_> {
                 speed: [0.2; 3],
                 count: (actual * 0.5) as u32 as i32,
                 randomization: 0,
+                force: false,
             });
         }
     }
@@ -486,35 +512,6 @@ impl Game<'_> {
         };
         if let (Some(kinetic), Some(at)) = (item.as_deref().and_then(Kinetic::of), at) {
             self.kinetic_hit_feedback(if own { OWN } else { id }, &kinetic, [at.x, at.y, at.z]);
-        }
-    }
-
-    /// Synchronize look rotation before sending a spear jab so the server
-    /// raycasts along the player's updated look direction.
-    pub(in crate::game) fn remote_sync_look(&mut self) {
-        let (yaw, pitch) = (self.yaw, self.pitch);
-        let (riding, controls) = (self.riding.is_some(), self.controls_camera());
-        if let Some(p) = self.player.as_ref()
-            && let Some(r) = self.remote.as_mut()
-        {
-            let pos = [p.position.x, p.position.y, p.position.z];
-            let (g, c) = (p.ground.on_ground, p.collision.horizontal);
-            let pkt = if riding {
-                Some(horizon_protocol::packets::play::Serverbound::MovePlayerRot(
-                    horizon_protocol::packets::play::MovePlayerRot {
-                        yaw,
-                        pitch,
-                        flags: u8::from(g) | u8::from(c) << 1,
-                    },
-                ))
-            } else if controls {
-                r.position_sender.update(pos, (yaw, pitch), g, c)
-            } else {
-                None
-            };
-            if let Some(pkt) = pkt {
-                r.session.send(pkt);
-            }
         }
     }
 }

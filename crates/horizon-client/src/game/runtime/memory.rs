@@ -28,6 +28,12 @@ fn mb_signed(bytes: i64) -> f64 {
     (bytes as f64 / MB * 10.0).round() / 10.0
 }
 
+fn heap_tag_rows(tags: Vec<(&str, isize)>) -> Vec<(String, f64)> {
+    tags.into_iter()
+        .map(|(tag, bytes)| (tag.to_owned(), mb(bytes)))
+        .collect()
+}
+
 fn vec_bytes<T>(v: &Vec<T>) -> usize {
     v.capacity() * size_of::<T>()
 }
@@ -230,6 +236,17 @@ struct Allocator {
     /// Committed minus the pages in use: committed memory no page holds, and any huge block.
     #[serde(skip_serializing_if = "Option::is_none")]
     overhead_mb: Option<f64>,
+    /// The arenas' address space and commit: what a render distance cycle leaves behind, in the
+    /// one figure that matches a memory map of the process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arena_reserved_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arena_committed_mb: Option<f64>,
+    /// Given back to the OS since the start, cumulative.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purged_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arenas: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -562,6 +579,7 @@ impl Game<'_> {
     pub(super) fn memory_report(&self) -> MemoryReport {
         let (commit, peak_commit) = horizon_threads::allocator_commit();
         let live = horizon_threads::allocator_stats::live_bytes();
+        let arenas = horizon_threads::allocator_stats::arenas();
         let resident = horizon_threads::process_memory::resident_bytes();
         let dedicated = self.options.dedicated.is_some();
         // The single-player server thread's own levels: a second copy of the
@@ -642,6 +660,10 @@ impl Game<'_> {
                 commit_mb: mb(commit),
                 peak_commit_mb: mb(peak_commit),
                 overhead_mb: live.map(|live| mb(commit.saturating_sub(live))),
+                arena_reserved_mb: arenas.map(|a| mb(a.reserved)),
+                arena_committed_mb: arenas.map(|a| mb(a.committed)),
+                purged_mb: arenas.map(|a| mb(a.purged)),
+                arenas: arenas.map(|a| a.count),
             },
             render_distance: self.streaming.radius,
             client_columns: window.as_ref().map(Columns::new),
@@ -656,13 +678,8 @@ impl Game<'_> {
             generation_queue: None,
             far_tiles: far.map(|f| f.0),
             renderer: renderer.map(|r| r.0),
-            heap_by_tag_mb: horizon_threads::HEAP_CENSUS.then(|| {
-                horizon_threads::heap_census::census()
-                    .into_iter()
-                    .take(60)
-                    .map(|(tag, bytes)| (tag.to_string(), mb(bytes.max(0) as u64)))
-                    .collect()
-            }),
+            heap_by_tag_mb: horizon_threads::HEAP_CENSUS
+                .then(|| heap_tag_rows(horizon_threads::heap_census::census())),
             named_mb: mb(named),
             unattributed_mb: unattributed(resident, named),
         };
@@ -690,8 +707,24 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{biggest, flatten_report, unattributed};
+    use super::{biggest, flatten_report, heap_tag_rows, unattributed};
     use serde_json::json;
+
+    #[test]
+    fn the_heap_report_keeps_tags_past_the_largest_sixty() {
+        let names: Vec<_> = (1..=64).rev().map(|mib| format!("tag-{mib}")).collect();
+        let tags = names
+            .iter()
+            .zip((1..=64).rev())
+            .map(|(name, mib)| (name.as_str(), mib << 20))
+            .collect();
+
+        let rows = heap_tag_rows(tags);
+        assert_eq!(rows.len(), 64);
+        assert_eq!(rows[0], ("tag-64".to_owned(), 64.0));
+        assert_eq!(rows[63], ("tag-1".to_owned(), 1.0));
+        assert_eq!(rows.iter().map(|(_, mib)| mib).sum::<f64>(), 2080.0);
+    }
 
     #[test]
     fn unattributed_is_resident_minus_the_named_bytes_and_may_be_negative() {

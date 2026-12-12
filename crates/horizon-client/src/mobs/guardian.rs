@@ -7,7 +7,8 @@ use super::{
     anim::{Poses, State},
     control::{MoveKind, Operation, rotlerp},
     goals::{
-        Cx, Goal, LOOK, LookAtPlayer, MOVE, NearestTarget, RandomLookAround, Stroll, goal_clone,
+        Cx, Goal, LOOK, LookAtPlayer, MOVE, NearestTarget, Prey, RandomLookAround, Stroll,
+        goal_clone,
     },
     nav::NavKind,
     path::PathType,
@@ -64,18 +65,13 @@ pub fn register(m: &mut Mob) {
         LookAtPlayer::species(GUARDIAN_CLASS, 12.0).probability(0.01),
     );
     g.add(9, RandomLookAround::default());
-    // GuardianAttackSelector: players, squid and axolotls beyond 3 blocks.
+    // `NearestAttackableTargetGoal<>(this, LivingEntity.class, 10, true,
+    // false, GuardianAttackSelector)`: one search over players, squid and
+    // axolotls beyond 3 blocks, keeping the nearest of them all.
     m.ai.targets.add(
         1,
-        NearestTarget::player(true).when(|m, w| {
-            w.selected_player()
-                .is_some_and(|p| p.position.distance_squared(m.position) > 9.0)
-        }),
-    );
-    m.ai.targets.add(
-        1,
-        NearestTarget::species(
-            &[Species::Squid, Species::GlowSquid, Species::Axolotl],
+        NearestTarget::new(
+            Prey::PlayerOrSpecies(vec![Species::Squid, Species::GlowSquid, Species::Axolotl]),
             true,
         )
         .beyond(9.0),
@@ -154,6 +150,9 @@ impl Goal for GuardianAttack {
                         amount: magic,
                         from,
                         kind: "minecraft:indirect_magic",
+                        // The laser is `hurtServer` only; `doHurtTarget`'s
+                        // melee hit that follows runs the post-attack effects.
+                        attack: false,
                     })),
                 Who::Mob(id) => cx.events.push(MobEvent::DamageMob {
                     target: id,
@@ -342,6 +341,7 @@ pub fn hurt_server(m: &mut Mob, d: &Damage) {
                 amount: 2.0,
                 from,
                 kind: "minecraft:thorns",
+                attack: false,
             }),
             Some(Who::Mob(id)) => m.outbox.push(MobEvent::DamageMob {
                 target: id,
@@ -598,9 +598,13 @@ pub fn anim(m: &Mob, s: &State, p: &mut Poses) {
     const Z: [f32; 12] = [
         8.0, -8.0, 0.0, 0.0, -8.0, -8.0, 8.0, 8.0, 8.0, -8.0, 0.0, 0.0,
     ];
+    const SPIKE_PARTS: [&str; 12] = [
+        "spike0", "spike1", "spike2", "spike3", "spike4", "spike5", "spike6", "spike7", "spike8",
+        "spike9", "spike10", "spike11",
+    ];
     for i in 0..12 {
         let offset = 1.0 + (s.age * 1.5 + i as f32).mcos() * 0.01 - withdrawal;
-        let part = p.get(&format!("spike{i}"));
+        let part = p.get(SPIKE_PARTS[i]);
         part[0] = X[i] * offset;
         part[1] = 16.0 + Y[i] * offset;
         part[2] = Z[i] * offset;

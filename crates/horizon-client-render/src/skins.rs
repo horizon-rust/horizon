@@ -69,13 +69,27 @@ fn discovery_texture_uris(doc: &serde_json::Value) -> Option<Vec<String>> {
 /// `java.util.Base64.getDecoder().decode`.
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     use base64::{
-        Engine,
-        engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+        Engine, alphabet,
+        engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
     };
-    STANDARD
-        .decode(text)
-        .or_else(|_| STANDARD_NO_PAD.decode(text))
-        .ok()
+    const JAVA_DECODER_PADDED: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
+    );
+    const JAVA_DECODER_NO_PAD: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(DecodePaddingMode::RequireNone),
+    );
+    let engine = if text.contains('=') {
+        &JAVA_DECODER_PADDED
+    } else {
+        &JAVA_DECODER_NO_PAD
+    };
+    engine.decode(text).ok()
 }
 
 // Limit owned string allocations as well as table entries: obsolete, rejected profile
@@ -190,6 +204,27 @@ pub fn unpack(value: &str, signature: Signature, valid_uris: &[impl AsRef<str>])
         *slot = Some(url.to_owned());
     }
     out
+}
+
+/// A `textures` property's value for `textures`: the base64 JSON payload [`unpack`] reads
+/// back. It names only the texture URLs, no profile id or name, and carries no signature.
+pub fn pack(textures: &Textures) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut entries = serde_json::Map::new();
+    if let Some(url) = &textures.skin {
+        let mut skin = serde_json::json!({ "url": url });
+        if textures.slim {
+            skin["metadata"] = serde_json::json!({ "model": "slim" });
+        }
+        entries.insert("SKIN".into(), skin);
+    }
+    if let Some(url) = &textures.cape {
+        entries.insert("CAPE".into(), serde_json::json!({ "url": url }));
+    }
+    if let Some(url) = &textures.elytra {
+        entries.insert("ELYTRA".into(), serde_json::json!({ "url": url }));
+    }
+    STANDARD.encode(serde_json::json!({ "textures": entries }).to_string())
 }
 
 /// The skin URL of a `minecraft:profile` component's property list. Player
@@ -944,6 +979,8 @@ pub fn offline_skin() -> Option<&'static (Vec<u8>, bool)> {
     })
     .as_ref()
 }
+/// Atlas location shared by the launcher's offline player and GUI previews.
+pub const OFFLINE_SKIN_LOCATION: &str = "horizon/offline_skin";
 fn read_offline_skin(path: &std::path::Path, model: &str) -> Result<(Vec<u8>, bool), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (w, h, rgba) = crate::hud::decode_bytes(&bytes).map_err(|e| e.to_string())?;
@@ -1014,6 +1051,61 @@ pub fn lookup(
         return None;
     }
     skin
+}
+
+/// One mod's skin processor, and whether it has panicked (then it is asked no more).
+struct Processor {
+    processor: std::sync::Arc<dyn mod_api::SkinProcessor>,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+/// The native mods' skin processors, in registration order: set once at start, before any skin
+/// downloads.
+static PROCESSORS: std::sync::OnceLock<Vec<Processor>> = std::sync::OnceLock::new();
+
+/// Sets the native mods' skin processors (`register_skin_processors`), once. False when already set.
+pub fn register_skin_processors(
+    processors: Vec<std::sync::Arc<dyn mod_api::SkinProcessor>>,
+) -> bool {
+    PROCESSORS
+        .set(
+            processors
+                .into_iter()
+                .map(|processor| Processor {
+                    processor,
+                    failed: Default::default(),
+                })
+                .collect(),
+        )
+        .is_ok()
+}
+
+/// A downloaded skin as the game shows it: vanilla's 64×64 or 64×32 (`process_legacy_skin`), else the
+/// first mod processor's 64×64 answer, taken as it is. None leaves the player in the default skin.
+pub fn process_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    process_legacy_skin(width, height, rgba)
+        .or_else(|| processed(PROCESSORS.get()?, width, height, rgba))
+}
+
+/// The first answer of `processors` of the skin's 64×64 length; one that panics is asked no more.
+fn processed(processors: &[Processor], width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    use std::sync::atomic::Ordering;
+    processors.iter().find_map(|p| {
+        if p.failed.load(Ordering::Relaxed) {
+            return None;
+        }
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            p.processor.process(width, height, rgba)
+        }));
+        match answer {
+            Ok(image) => image.filter(|image| image.len() == 64 * 64 * 4),
+            Err(_) => {
+                log::warn!("a mod's skin processor panicked; it is asked no more");
+                p.failed.store(true, Ordering::Relaxed);
+                None
+            }
+        }
+    })
 }
 
 /// `SkinTextureDownloader.processLegacySkin` on RGBA pixels: 64x32 skins
@@ -1159,6 +1251,13 @@ const BOUNDS: Bounds = Bounds {
 /// without end; the disk cache holds everything it drops.
 const MAX_SKIN_IMAGES: usize = 1024;
 impl Downloader {
+    /// Queue the launcher's already decoded offline skin for the next atlas upload.
+    pub fn queue_offline_skin(&mut self, rgba: &[u8]) {
+        if !self.queued.contains(OFFLINE_SKIN_LOCATION) {
+            self.queue(OFFLINE_SKIN_LOCATION.into(), rgba.to_vec());
+        }
+    }
+
     /// The decoded 64×64 RGBA image an atlas location holds, when it is
     /// still in memory (3D skin layers builds its geometry from it, and the
     /// disk cache backs whatever was dropped).
@@ -1321,11 +1420,19 @@ impl Downloader {
         let digest: String = skin_location(&key.1)["skins/".len()..].to_owned();
         let (url, send, root) = (url.to_owned(), self.send.clone(), self.root.clone());
         let fetch = self.fetch;
-        std::thread::spawn(move || {
-            let mut answer = Answer {
-                send,
-                key: Some(key),
-            };
+        let mut answer = Answer {
+            send,
+            key: Some(key),
+        };
+        // A mod's skin processor may be a wasm guest, which only a guest-sized stack may enter.
+        let guest = kind == Kind::Skin && PROCESSORS.get().is_some_and(|p| !p.is_empty());
+        let thread = if guest {
+            horizon_guest_stack::builder()
+        } else {
+            std::thread::Builder::new()
+        };
+        // A thread the OS refuses drops `answer`, which answers "failed".
+        let _ = thread.name("skin-download".into()).spawn(move || {
             let image = Self::load_texture(&root, kind, &digest, &url, fetch);
             answer.give(image);
         });
@@ -1348,7 +1455,7 @@ impl Downloader {
         let decode = |bytes: &[u8]| -> Option<Vec<u8>> {
             let (w, h, rgba) = crate::hud::decode_bytes(bytes).ok()?;
             match kind {
-                Kind::Skin => process_legacy_skin(w, h, &rgba),
+                Kind::Skin => process_skin(w, h, &rgba),
                 Kind::Cape => process_cape(w, h, &rgba),
                 Kind::Elytra => Some(rgba),
             }
@@ -1396,11 +1503,11 @@ impl Downloader {
             self.queue(location.to_owned(), image);
             return true;
         }
-        let (digest, process): (_, fn(u32, u32, &[u8]) -> Option<Vec<u8>>) =
+        let (kind, digest, process): (_, _, fn(u32, u32, &[u8]) -> Option<Vec<u8>>) =
             if let Some(digest) = location.strip_prefix("skins/") {
-                (digest, process_legacy_skin)
+                (Kind::Skin, digest, process_skin)
             } else if let Some(digest) = location.strip_prefix("capes/") {
-                (digest, process_cape)
+                (Kind::Cape, digest, process_cape)
             } else {
                 return false;
             };
@@ -1413,10 +1520,32 @@ impl Downloader {
             process(w, h, &rgba)
         });
         let Some(image) = image else {
+            // A processor that took this skin refuses it now, or the cached body is gone: the next
+            // `state` loads it again on a worker and settles, where this would decode every frame.
+            self.forget(kind, location);
             return false;
         };
         self.queue(location.to_owned(), image);
         true
+    }
+    /// Drops the ready texture of `kind` drawn as `location`, so `state` loads it again.
+    fn forget(&mut self, kind: Kind, location: &str) {
+        let at = |key: &(Kind, String)| {
+            key.0 == kind
+                && location
+                    == match kind {
+                        Kind::Cape => cape_location(&key.1),
+                        Kind::Skin | Kind::Elytra => skin_location(&key.1),
+                    }
+        };
+        if let Some(i) = self
+            .state_order
+            .iter()
+            .position(|key| self.states.get(key) == Some(&Download::Ready) && at(key))
+            && let Some(key) = self.state_order.remove(i)
+        {
+            self.states.remove(&key);
+        }
     }
     /// Skins that finished since the last call: texture id and 64x64 RGBA.
     pub fn take_ready(&mut self) -> Vec<(String, Vec<u8>)> {
@@ -1532,6 +1661,26 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn packed_textures_unpack_to_themselves() {
+        let textures = super::Textures {
+            skin: Some("https://textures.minecraft.net/texture/skin1".into()),
+            slim: true,
+            cape: Some("https://textures.minecraft.net/texture/cape2".into()),
+            elytra: None,
+            signed: false,
+        };
+        let value = super::pack(&textures);
+        let back = super::unpack(&value, super::Signature::Unsigned, &super::TEXTURE_URIS);
+        assert_eq!(back, textures);
+        // No skin, no cape: nothing to name.
+        let none = super::pack(&super::Textures::default());
+        assert_eq!(
+            super::unpack(&none, super::Signature::Unsigned, &super::TEXTURE_URIS),
+            super::Textures::default()
+        );
+    }
+
     #[test]
     fn an_invalid_name_is_answered_without_being_cached() {
         let mut resolver = super::Resolver::new();
@@ -2192,6 +2341,12 @@ mod tests {
         d.queue("skins/def".into(), vec![4]);
         assert!(d.again("skins/def"));
         assert_eq!(d.take_ready(), vec![("skins/def".to_owned(), vec![4])]);
+        // A ready texture whose image can't be had again (a processor refuses it now) is dropped, so
+        // `state` loads it on a worker instead of `again` decoding it every frame.
+        let key = (super::Kind::Skin, "gone".to_owned());
+        d.set_state(key.clone(), super::Download::Ready);
+        assert!(!d.again(&super::skin_location("gone")));
+        assert!(!d.states.contains_key(&key) && !d.state_order.contains(&key));
     }
 
     /// A cape fills the top half of a 64x64 slot; a larger one is scaled to 64x32.
@@ -2772,5 +2927,129 @@ mod download_bound_tests {
             std::env::temp_dir(),
         ));
         assert!(d.resources.is_empty() && d.resource_order.is_empty());
+    }
+
+    #[test]
+    fn base64_decode_allows_java_nonzero_trailing_bits() {
+        // Canonical base64 of b"f" is "Zg==" (low 4 bits of 'g' are 0).
+        // Replacing 'g' (32 = 0b10_0000) with 'v' (47 = 0b10_1111) sets all 4 trailing bits;
+        // java.util.Base64.getDecoder().decode ignores them and yields b"f".
+        assert_eq!(
+            super::base64_decode("Zv==").as_deref(),
+            Some(b"f".as_slice())
+        );
+        assert_eq!(super::base64_decode("Zv").as_deref(), Some(b"f".as_slice()));
+        // Java rejects incomplete padding whenever '=' is present.
+        assert_eq!(super::base64_decode("Zv="), None);
+        assert_eq!(super::base64_decode("Zg="), None);
+
+        // A real textures JSON payload whose trailing bits are nonzero still unpacks the skin URL.
+        let json =
+            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/abcdef"}}}"#;
+        assert_eq!(json.len() % 3, 2);
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut bytes = STANDARD.encode(json.as_bytes()).into_bytes();
+        assert_eq!(bytes.last(), Some(&b'='));
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let last_sym_idx = bytes.len() - 2;
+        let val = alphabet
+            .iter()
+            .position(|&b| b == bytes[last_sym_idx])
+            .unwrap();
+        // Flip the 2 unused low bits to nonzero (0b11).
+        bytes[last_sym_idx] = alphabet[val | 0b11];
+        let encoded = String::from_utf8(bytes).unwrap();
+        assert!(STANDARD.decode(&encoded).is_err());
+
+        let textures = super::unpack(&encoded, super::Signature::Signed, &super::TEXTURE_URIS);
+        assert_eq!(
+            textures.skin.as_deref(),
+            Some("https://textures.minecraft.net/texture/abcdef")
+        );
+    }
+}
+
+#[cfg(test)]
+mod processor_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Answer(Option<usize>);
+    impl mod_api::SkinProcessor for Answer {
+        fn process(&self, _: u32, _: u32, _: &[u8]) -> Option<Vec<u8>> {
+            self.0.map(|len| vec![7u8; len])
+        }
+    }
+    struct Panics(Arc<AtomicUsize>);
+    impl mod_api::SkinProcessor for Panics {
+        fn process(&self, _: u32, _: u32, _: &[u8]) -> Option<Vec<u8>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic!("a broken processor")
+        }
+    }
+    fn processor(p: impl mod_api::SkinProcessor) -> Processor {
+        Processor {
+            processor: Arc::new(p),
+            failed: Default::default(),
+        }
+    }
+
+    /// The download worker that asks a processor can enter a wasm guest.
+    #[test]
+    fn a_processor_is_asked_on_a_guest_sized_stack() {
+        struct Stack;
+        impl mod_api::SkinProcessor for Stack {
+            fn process(&self, _: u32, _: u32, _: &[u8]) -> Option<Vec<u8>> {
+                horizon_guest_stack::check_current()
+                    .is_ok()
+                    .then(|| vec![9u8; 64 * 64 * 4])
+            }
+        }
+        register_skin_processors(vec![Arc::new(Stack)]);
+        let root = std::env::temp_dir().join(format!("horizon-skin-stack-{}", std::process::id()));
+        let mut d = Downloader::new(root.clone());
+        d.fetch = |_| {
+            let mut png = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png, 128, 128);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[255; 128 * 128 * 4])
+                .unwrap();
+            Some(png)
+        };
+        let url = "https://textures.minecraft.net/texture/hd";
+        for _ in 0..500 {
+            if d.state(Kind::Skin, url) != Download::Pending {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(d.state(Kind::Skin, url), Download::Ready);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A refused skin goes to the processors in order: an answer of another length is ignored, one
+    /// that panics is asked no more, and the first 64×64 answer is the skin.
+    #[test]
+    fn the_first_full_answer_wins_and_a_panicking_processor_is_dropped() {
+        let panicked = Arc::<AtomicUsize>::default();
+        let processors = [
+            processor(Answer(Some(10))),
+            processor(Panics(panicked.clone())),
+            processor(Answer(Some(64 * 64 * 4))),
+            processor(Answer(Some(64 * 64 * 4 + 4))),
+        ];
+        let hd = vec![0u8; 128 * 128 * 4];
+        let image = processed(&processors, 128, 128, &hd).unwrap();
+        assert_eq!(image.len(), 64 * 64 * 4);
+        assert_eq!(panicked.load(Ordering::Relaxed), 1);
+        assert!(processed(&processors[..2], 128, 128, &hd).is_none());
+        // the second skin was not offered to the one that panicked
+        assert_eq!(panicked.load(Ordering::Relaxed), 1);
+        // a vanilla-sized skin never reaches them
+        assert!(process_skin(64, 64, &vec![0u8; 64 * 64 * 4]).is_some());
     }
 }

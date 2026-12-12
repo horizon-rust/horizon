@@ -645,6 +645,8 @@ def check_menu_transfer(host, guest, out):
         wait_dimension(guest, OVERWORLD, 400)
         guest.wait(20)
         open_chest()
+        # Player.dropEquipment drops everything on death unless keep_inventory is on.
+        host('command', command='gamerule keep_inventory true')
         guest('command', command='kill @s')
         guest.wait(20)
         guest.raw('respawn')
@@ -652,6 +654,7 @@ def check_menu_transfer(host, guest, out):
         guest.wait(40)
         settled('respawn')
     finally:
+        host('command', command='gamerule keep_inventory false')
         back_to_game(guest)
         # A failure after the trip must not leave the guest in the Nether for the checks that follow.
         if guest('state').get('dimension') != OVERWORLD:
@@ -1835,19 +1838,9 @@ def check_deaths(host, guest, out):
             f'a raw template in the {case} chat: {lines}'
     return said
 
-def dead_players(game, want, ticks=60):
-    """The other players `game`'s client draws dead, once that is `want` (empty or not) or after `ticks`."""
-    for _ in range(ticks // 5):
-        dead = remote(game)['dead_players']
-        if bool(dead) == want:
-            return dead
-        game.wait(5)
-    return dead
-
-
 def check_respawn(host, guest, out):
-    # ServerLevel.removePlayerImmediately and addRespawnedPlayer: a respawned player is removed
-    # from the other players and paired again as a new entity, so their clients drop the body.
+    # LivingEntity.tickDeath removes the body at tick 20, before the death screen's
+    # Respawn button is ready. Observe the death first, then the replacement player.
     # The host window only has a client's view of the guest on the server thread.
     for g in (host, guest):
         back_to_game(g)
@@ -1855,22 +1848,28 @@ def check_respawn(host, guest, out):
     sides = [('host', host, guest), ('guest', guest, host)]
     for name, dying, watching in sides:
         face_each_other(host, guest)
+        entity = remote(dying)['entity_id']
         dying('command', command='kill @s')
-        dying.wait(30)
-        dead = dead_players(watching, True)
+        for _ in range(12):
+            dead = remote(watching)['dead_players']
+            if entity in dead:
+                break
+            watching.wait(5)
         watching.shot(out, f'respawn-{name}-dead')
-        dying.raw('respawn')
+        dying.wait(20)
+        respawn_when_ready(dying)
         dying.wait(40)
         back_to_game(dying)
         # Back within tracking range of the other player, wherever the respawn point is.
         x, y, z = pos_of(dying)
         watching('command', command=f'tp @s {x + 3:.2f} {y:.2f} {z:.2f}')
         watching.wait(40)
-        alive = dead_players(watching, False)
+        view = remote(watching)
         watching.shot(out, f'respawn-{name}-alive')
-        results[name] = {'dead': dead, 'after_respawn': alive}
-        assert dead, f'the {name} was not drawn dead: {results}'
-        assert not alive, f'the {name} still lies dead after respawning: {results}'
+        results[name] = {'dead': dead, 'after_respawn': view['dead_players']}
+        assert entity in dead, f'the {name} was not drawn dead: {results}'
+        assert any(p['id'] == entity for p in view['player_equipment']), f'the {name} did not reappear: {results}'
+        assert not view['dead_players'], f'the {name} still lies dead after respawning: {results}'
     return results
 
 
@@ -7472,6 +7471,54 @@ def check_raid_captain_fields(host, guest, out):
             game('command', command='gamemode survival')
 
 
+def reset_for_case(host, guest, name):
+    """Restore both players to a clean, live state at their join spots facing each other."""
+    # Cases assert their own deaths, menus and held actions before returning.
+    # Do not let those states, dimension changes or position drift turn later independent cases into false failures.
+    for game in (host, guest):
+        game.raw('release')
+        back_to_game(game)
+        state = game('state')
+        assert state.get('player') is not None, f'{game.name} lost its session before {name}: {state}'
+        if state.get('screen') == 'dead' or state['player']['health'] <= 0:
+            respawn_when_ready(game)
+            state = game.until(lambda: game('state'),
+                               lambda s: s.get('screen') == 'playing' and s['player']['health'] > 0,
+                               ticks=40)
+        x, y, z = game.joined_at
+        dim = getattr(game, 'joined_dimension', None) or 'minecraft:overworld'
+        if state.get('dimension') and state.get('dimension') != dim:
+            game('command', command=f'execute in {dim} run tp @s {x} {y} {z}')
+            landed = wait_dimension(game, dim, 200)
+            assert landed.get('dimension') == dim, (
+                f'{game.name} stayed in {landed.get("dimension")} instead of {dim} before {name}'
+            )
+        else:
+            game('command', command=f'tp @s {x} {y} {z}')
+    guest.wait(5)
+    face_each_other(host, guest)
+
+
+def run_checks(host, guest, out, checks, check_fns=None):
+    fns = CHECK_FNS if check_fns is None else check_fns
+    results = {}
+    for name in checks:
+        try:
+            reset_for_case(host, guest, name)
+            detail = fns[name](host, guest, out)
+            skipped = isinstance(detail, str) and detail.startswith('skipped')
+            results[name] = {'pass': not skipped, 'skipped': skipped, 'detail': detail}
+        except Exception as e:
+            results[name] = {'pass': False, 'detail': repr(e)}
+            for g in (host, guest):
+                try:
+                    back_to_game(g)
+                except Exception:
+                    pass
+        print(f'[lan] {name}: {"PASS" if results[name]["pass"] else "FAIL"} {results[name]["detail"]}')
+    return results
+
+
 def run(ctl, out, resources, checks):
     host, guest = Game('host', ctl, resources), Game('guest', ctl, resources)
     # A headless run (HORIZON_E2E_HEADLESS, or a Linux without vscreen) has no focused window to draw
@@ -7510,31 +7557,12 @@ def run(ctl, out, resources, checks):
         guest.wait(40)
         # Where each joined, before anything moves them (check_spawned).
         host.joined_at, guest.joined_at = pos_of(host), pos_of(guest)
+        host.joined_dimension = host('state').get('dimension') or 'minecraft:overworld'
+        guest.joined_dimension = guest('state').get('dimension') or 'minecraft:overworld'
         face_each_other(host, guest)
         host.shot(out, 'joined')
         guest.shot(out, 'joined')
-        for name in checks:
-            try:
-                # Cases assert their own deaths, menus and held actions before returning.
-                # Do not let those states turn later independent cases into false failures.
-                for game in (host, guest):
-                    game.raw('release')
-                    back_to_game(game)
-                    state = game('state')
-                    assert state.get('player') is not None, f'{game.name} lost its session before {name}: {state}'
-                    if state.get('screen') == 'dead' or state['player']['health'] <= 0:
-                        game.raw('respawn')
-                        game.until(lambda: game('state'),
-                                   lambda s: s.get('screen') == 'playing' and s['player']['health'] > 0,
-                                   ticks=40)
-                detail = CHECK_FNS[name](host, guest, out)
-                skipped = isinstance(detail, str) and detail.startswith('skipped')
-                results[name] = {'pass': not skipped, 'skipped': skipped, 'detail': detail}
-            except (Failed, AssertionError, StopIteration, KeyError, TypeError, IndexError) as e:
-                results[name] = {'pass': False, 'detail': repr(e)}
-                for g in (host, guest):
-                    back_to_game(g)
-            print(f'[lan] {name}: {"PASS" if results[name]["pass"] else "FAIL"} {results[name]["detail"]}')
+        results = run_checks(host, guest, out, checks)
     finally:
         logs = {g.name: g.close() for g in (guest, host)}
         for name, text in logs.items():
@@ -8346,7 +8374,8 @@ def check_fishing_item(host, guest, out):
     """Reeling an item sends its velocity to both clients immediately; they move it smoothly."""
     spots = apart(host, guest)
     x, y, z = spots['host']
-    item_x, item_z = x + 4.5, z + 0.5
+    # Aimed at the floor 4 blocks out, the bobber lands about there: a near item keeps each reeled step under a block.
+    item_x, item_y, item_z = x + 4.5, y, z + 0.5
     item_id = None
 
     def item_position(game):
@@ -8360,31 +8389,39 @@ def check_fishing_item(host, guest, out):
         host('command', command='gamemode survival')
         host('command', command='clear @s')
         host('command', command='item replace entity @s weapon.mainhand with minecraft:fishing_rod')
-        host.raw('look-at', f'{item_x:.2f}', f'{y + 1.5:.2f}', f'{item_z:.2f}')
-        host.raw('use-item')
-        for _ in range(10):
-            status = host('status')
-            bobbers = [
-                projectile for projectile in status.get('projectiles', [])
-                if projectile.get('kind') == 'minecraft:fishing_bobber'
-            ]
-            if bobbers:
-                break
-            host.wait(1)
-        else:
-            raise AssertionError(f'fishing bobber did not spawn: {status}')
 
-        # Spawn on the moving bobber so the test covers hooking/reeling and
-        # client motion sync, not the rod's ballistic aim or item fall timing.
-        hook_x, hook_y, hook_z = bobbers[0]['position']
+        def bobber_path(ticks):
+            """The host's bobber positions, one per tick while it is out."""
+            path = []
+            for _ in range(ticks):
+                status = host('status')
+                path += [projectile['position'] for projectile in status.get('projectiles', [])
+                         if projectile.get('kind') == 'minecraft:fishing_bobber'][:1]
+                host.wait(1)
+            return path
+
+        def cast():
+            host.raw('look-at', f'{item_x:.2f}', f'{item_y:.2f}', f'{item_z:.2f}')
+            host.raw('use-item')
+
+        # A dry cast first: the bobber's flight from a fixed spot and aim varies by about 1% (FishingHook's
+        # triangle spread), so an item lying where this one landed is on the next cast's path.
+        # FishingHook.checkCollision sweeps only forward along the server bobber's motion, and the client's
+        # copy lags it, so an item summoned at the bobber the client sees is already behind it.
+        # This covers hooking/reeling and client motion sync, not the rod's ballistic aim or item fall timing.
+        cast()
+        dry = bobber_path(12)
+        assert dry, 'fishing bobber did not spawn'
+        host.raw('use-item')
+        host.until(lambda: bobber_path(1), lambda path: not path, ticks=40)
+        hook_x, hook_y, hook_z = dry[-1]
+        assert hook_y < y + 0.01, f'the dry cast did not land on the floor: {dry}'
         host('command', command=f'summon minecraft:item {hook_x:.4f} {hook_y:.4f} {hook_z:.4f} '
                                 '{Item:{id:"minecraft:stone",count:1},PickupDelay:32767}')
         host.wait(1)
         guest.wait(1)
         items = host.raw('entities', 16, 'item')['entities']
-        target = next(item for item in items
-                      if item['item']['item'] == 'minecraft:stone'
-                      and math.dist(item['pos'], [hook_x, hook_y, hook_z]) < 1)
+        target = next(item for item in items if item['item']['item'] == 'minecraft:stone')
         item_id = target['id']
         for _ in range(10):
             host_items = host.raw('entities', 16, 'item')['entities']
@@ -8398,6 +8435,7 @@ def check_fishing_item(host, guest, out):
         guest_start = item_position(guest)
         assert math.dist(guest_start, start) < 0.5, \
             f'clients disagree before reeling: {start}, {guest_start}'
+        cast()
         hook_path = []
         for _ in range(80):
             status = host('status')
@@ -10116,6 +10154,79 @@ def check_cart_portal_rider(host, guest, out):
 
 CHECKS += ['cart_portal_rider']
 CHECK_FNS.update(cart_portal_rider=check_cart_portal_rider)
+
+
+def check_boat_end_portal(host, guest, out):
+    """#17485: a mounted boat falling faster than its box is tall must sweep the End portal."""
+    home = 'execute in minecraft:overworld run'
+    tag = 'boat_end_portal'
+    result = {}
+    spots = apart(host, guest)
+    for label, player, other in (('host', host, guest), ('guest', guest, host)):
+        x, ground, z = spots[label]
+        y, portal_y = 220, 183
+        for cmd in (
+            f'fill {x - 2} {y - 1} {z - 1} {x + 2} {y - 1} {z + 4} packed_ice',
+            f'fill {x - 2} {portal_y - 3} {z - 1} {x + 2} {portal_y - 3} {z + 26} stone',
+            # At this height the boat falls from y=183.88 to y=182.16 in one tick.
+            # Neither endpoint overlaps the portal's 6/16..12/16 inside shape.
+            f'fill {x - 2} {portal_y} {z + 5} {x + 2} {portal_y} {z + 26} end_portal',
+            f'tp @s {x + 0.5} {y} {z + 0.5} 0 0',
+            f'summon oak_boat {x + 0.5} {y} {z + 2.5} {{Tags:["{tag}"]}}',
+        ):
+            player('command', command=cmd)
+        player.wait(25)
+        try:
+            assert player.raw('block', x, portal_y, z + 5)['block'] == 'minecraft:end_portal'
+            boat = board(player, 'oak_boat', (x + 0.5, y, z + 2.5))
+
+            def boat_status():
+                status = player('status')
+                at = next((o['position'] for o in status['objects'] if o['id'] == boat['id']), None)
+                return status.get('riding'), at
+
+            player.raw('key', 'w', 'down')
+            try:
+                # Paddle off the runway, then coast through the portal below it.
+                for _ in range(60):
+                    player.wait(2)
+                    if player('state').get('dimension') == END:
+                        break
+                    _, at = boat_status()
+                    if at is not None and at[2] > z + 6:
+                        break
+                else:
+                    raise AssertionError(f'{label}: boat did not leave the runway: {boat_status()}')
+            finally:
+                player.raw('key', 'w', 'up')
+
+            there = wait_dimension(player, END, 600)
+            assert there.get('dimension') == END, f'{label}: boat did not enter the End: {boat_status()}'
+            for _ in range(30):
+                player.wait(20)
+                riding, at = boat_status()
+                if riding == boat['id'] and at is not None:
+                    break
+            assert riding == boat['id'] and at is not None, f'{label}: lost boat {boat["id"]} in the End'
+            rider = pos_of(player)
+            assert math.dist(at, rider) < 3, f'{label}: boat is not under its rider: {at}, {rider}'
+            assert other('state').get('dimension') == OVERWORLD
+            player.shot(out, 'boat-end-portal')
+            result[label] = {'riding': riding, 'boat': at, 'player': rider}
+        finally:
+            back_to_game(player)
+            player('command', command=f'kill @e[tag={tag}]')
+            player('command', command=f'{home} kill @e[tag={tag}]')
+            for level, last_z in ((y - 1, z + 4), (portal_y, z + 26), (portal_y - 3, z + 26)):
+                player('command', command=f'{home} fill {x - 2} {level} {z - 1} {x + 2} {level} {last_z} air')
+            player('command', command=f'{home} tp @s {x + 0.5} {ground} {z + 0.5}')
+            wait_dimension(player, OVERWORLD, 600)
+            player.wait(20)
+    return result
+
+
+CHECKS += ['boat_end_portal']
+CHECK_FNS.update(boat_end_portal=check_boat_end_portal)
 
 
 def check_recipe_removal(host, guest, out):
@@ -14508,6 +14619,80 @@ CHECKS += ['hive_bees']
 CHECK_FNS['hive_bees'] = check_hive_bees
 
 
+def check_boat_boarding_order(host, guest, out):
+    """The first player aboard keeps the front seat and steering when the second joins (#15941)."""
+    positions = [(game, pos_of(game)) for game in (host, guest)]
+    x, _, z = (math.floor(v) for v in positions[0][1])
+    y = 100
+    spot = (x + 0.5, y, z + 0.5)
+    host('command', command=f'fill {x - 3} {y - 2} {z - 2} {x + 3} {y - 1} {z + 10} minecraft:stone')
+    host('command', command=f'fill {x - 3} {y} {z - 2} {x + 3} {y + 3} {z + 10} minecraft:air')
+    host('command', command=f'fill {x - 1} {y - 1} {z - 1} {x + 1} {y - 1} {z + 9} minecraft:water')
+    tag = 'lan_boat_boarding_order'
+
+    def boat(game, boat_id):
+        return next(o for o in game('status')['objects'] if o['id'] == boat_id)
+
+    result = {}
+    try:
+        for driver, passenger in ((guest, host), (host, guest)):
+            host('command', command=f'summon minecraft:oak_boat {spot[0]} {y - 0.1} {spot[2]} '
+                 f'{{Rotation:[0f,0f],Tags:["{tag}"]}}')
+            for game, dx in ((driver, -2), (passenger, 2)):
+                game('command', command=f'tp @s {spot[0] + dx} {y} {spot[2]}')
+            host.wait(24)
+            guest.wait(12)
+            boat_id = board(driver, 'oak_boat', spot)['id']
+            # Aim at the boat's empty end so the first rider cannot intercept the click.
+            px, py, pz = boat(passenger, boat_id)['position']
+            passenger.raw('look-at', f'{px:.2f}', f'{py + 0.25:.2f}', f'{pz - 0.5:.2f}')
+            passenger.raw('mouse', 'right', 'click')
+            passenger.wait(12)
+            boarded = passenger('status').get('riding') == boat_id
+            if not boarded:
+                # Measure seat assignment and steering even when boarding by interaction failed.
+                passenger('command', command=f'ride @s mount @e[tag={tag},limit=1]')
+            passenger.until(lambda: passenger('status').get('riding'), lambda riding: riding == boat_id, ticks=20)
+            assert driver('status').get('riding') == boat_id
+            host.wait(12)
+            guest.wait(12)
+
+            shared_boat = boat(host, boat_id)
+            start = shared_boat['position']
+            yaw = math.radians(shared_boat['yaw'])
+
+            def offset(position):
+                return round(-(position[0] - start[0]) * math.sin(yaw)
+                             + (position[2] - start[2]) * math.cos(yaw), 3)
+
+            seen = {
+                'passenger_boarded_by_click': boarded,
+                'server_seats': {g.name: offset(server_player(host, g)['position']) for g in (host, guest)},
+                'client_seats': {g.name: offset(pos_of(g)) for g in (host, guest)},
+            }
+            for rider in (passenger, driver):
+                before = boat(host, boat_id)['position']
+                rider.script(['key w down', 'wait 20', 'key w up', 'wait 8'])
+                after = boat(host, boat_id)['position']
+                seen[f'{rider.name}_paddle_blocks'] = round(math.dist(before, after), 3)
+            result[f'{driver.name}_first'] = seen
+            host('command', command=f'kill @e[tag={tag}]')
+        lab.write_json(out / 'boat-boarding-order.json', result)
+    finally:
+        host('command', command=f'kill @e[tag={tag}]')
+        for game, pos in positions:
+            game('command', command='tp @s ' + ' '.join(str(v) for v in pos))
+    for driver, passenger in ((guest, host), (host, guest)):
+        seen = result[f'{driver.name}_first']
+        assert seen['passenger_boarded_by_click'], result
+        for seats in (seen['server_seats'], seen['client_seats']):
+            assert abs(seats[driver.name] - 0.2) < 0.15 and abs(seats[passenger.name] + 0.6) < 0.15, result
+        assert seen[f'{passenger.name}_paddle_blocks'] < 0.15 and seen[f'{driver.name}_paddle_blocks'] > 0.5, result
+    return result
+
+
+CHECKS += ['boat_boarding_order']
+CHECK_FNS['boat_boarding_order'] = check_boat_boarding_order
 
 
 def prepare_view_center(bins, *games):

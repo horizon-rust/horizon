@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// What a sidebar row says of its instance's game.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowPhase {
     Running,
     Starting,
@@ -890,9 +890,9 @@ impl Launcher {
                                 .min_w_0()
                                 .child(title),
                         )
-                        .children(
-                            right.map(|r| ui::text(12.5, FontWeight::NORMAL, ink::NOTE).child(r)),
-                        ),
+                        .children(right.map(|r| {
+                            ui::tabular(ui::text(12.5, FontWeight::NORMAL, ink::NOTE)).child(r)
+                        })),
                 )
         };
         match &self.self_update {

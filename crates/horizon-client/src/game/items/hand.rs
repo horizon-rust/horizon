@@ -153,7 +153,7 @@ impl Game<'_> {
     /// A stack's `minecraft:attack_range` component, falling back to the spear's
     /// default reach (`spear::REACH`) for spear items unless explicitly removed.
     fn attack_range_component(&self, stack: &ItemStack) -> Option<serde_json::Value> {
-        let view_stack = horizon_client::item_render::stack_view(stack);
+        let view_stack = horizon_client::item_render::stack_view_shared(stack);
         let view = self.pack.item_renderer.models.components_view(&view_stack);
         if let Some(val) = view.get("minecraft:attack_range") {
             return Some(val.clone());
@@ -203,7 +203,7 @@ impl Game<'_> {
             self.pack
                 .item_renderer
                 .models
-                .components_view(&horizon_client::item_render::stack_view(stack))
+                .components_view(&horizon_client::item_render::stack_view_shared(stack))
                 .get("minecraft:attack_range")
                 .cloned()
         });
@@ -431,17 +431,50 @@ impl Game<'_> {
     pub(super) fn tick_local_hand(&mut self) -> Result<()> {
         if self.screen == Screen::Playing && self.title.is_none() && self.sleeping.is_none() {
             // Up to each queue's bound; the rest act on the next ticks.
-            let attack_clicks = self.attack_clicks.take_tick();
-            let use_clicks = self.use_clicks.take_tick();
             let mut clicks = std::mem::take(&mut self.clicks);
             // keyAttack.isDown(); playing implies the grabbed mouse here
             // (scripts under --control hold buttons without grabbing it).
-            let down = self.left;
+            let mut down = self.left;
             let ticks = self.clicks.destroying.ticks;
             // Minecraft.hitResult is picked once per tick, before the number
             // keys: a creative break does not move the use that follows it
             // past the broken block.
             self.pick_tick_targets();
+            // A native mod may inspect or replace this tick's click input
+            // (delays, queued clicks, held attack button) before it is consumed;
+            // held use repeats are handled in phase 2 (`held_repeat = true`)
+            // in `Game::tick`.
+            let vanilla = mod_api::ClickInput {
+                miss_time: clicks.miss_time,
+                right_click_delay: clicks.right_click_delay,
+                use_delay: self.use_delay,
+                attack_clicks: self.attack_clicks.count(),
+                use_clicks: self.use_clicks.count(),
+                attack_down: down,
+                use_down: self.right,
+            };
+            let mut input = None;
+            self.native_client_click_input(mod_api::__private::ClientClickInputCall {
+                held_repeat: false,
+                vanilla,
+                input: &mut input,
+            });
+            if let Some(input) = input {
+                let (miss_time, use_delay, right_click_delay) =
+                    crate::game::resolve_click_delays(vanilla, input);
+                clicks.miss_time = miss_time;
+                self.use_delay = use_delay;
+                clicks.right_click_delay = right_click_delay;
+                if input.attack_clicks != vanilla.attack_clicks {
+                    self.attack_clicks.set_count(input.attack_clicks);
+                }
+                if input.use_clicks != vanilla.use_clicks {
+                    self.use_clicks.set_count(input.use_clicks);
+                }
+                down = input.attack_down;
+            }
+            let attack_clicks = self.attack_clicks.take_tick();
+            let use_clicks = self.use_clicks.take_tick();
             let mut world = GameHands {
                 game: self,
                 error: None,
@@ -544,7 +577,8 @@ impl Game<'_> {
             } else {
                 0.0
             },
-            effects: self.potions.effects.mining_speed_factor(),
+            haste: self.potions.effects.haste_mining_factor(),
+            mining_fatigue: self.potions.effects.mining_fatigue_scale(),
             block_break_speed,
             submerged_mining_speed: self
                 .mining_eyes_in_water()
@@ -1267,6 +1301,7 @@ mod tests {
 
     fn stack(item: &str, count: u32, damage: u32) -> Option<ItemStack> {
         Some(ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: item.into(),
             count,
             damage,

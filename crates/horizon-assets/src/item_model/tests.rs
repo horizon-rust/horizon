@@ -41,10 +41,7 @@ fn custom_condition_is_evaluated_per_stack_at_branch_selection() {
     models.definitions.insert("example:tool".into(), definition);
     Arc::make_mut(&mut models.prototypes).insert(
         "example:tool".into(),
-        BTreeMap::from([(
-            "minecraft:item_model".into(),
-            Value::String("example:tool".into()),
-        )]),
+        serde_json::json!({"minecraft:item_model": "example:tool"}),
     );
     let context = Context {
         display: DisplayContext::Gui,
@@ -153,10 +150,7 @@ fn registered_range_property_thresholds_on_the_mods_number_per_stack() {
         );
         Arc::make_mut(&mut models.prototypes).insert(
             "rangetest:cell".into(),
-            BTreeMap::from([(
-                "minecraft:item_model".into(),
-                Value::String("rangetest:cell".into()),
-            )]),
+            serde_json::json!({"minecraft:item_model": "rangetest:cell"}),
         );
         let chosen = |count: i32, env: &dyn ItemEnv| {
             let resolved = models.resolve(&StackView::new("rangetest:cell", count), &context, env);
@@ -288,10 +282,7 @@ fn registered_select_property_picks_the_case_the_mod_answers_per_stack() {
         );
         Arc::make_mut(&mut models.prototypes).insert(
             "selecttest:tool".into(),
-            BTreeMap::from([(
-                "minecraft:item_model".into(),
-                Value::String("selecttest:tool".into()),
-            )]),
+            serde_json::json!({"minecraft:item_model": "selecttest:tool"}),
         );
         let chosen = |count: i32, env: &dyn ItemEnv| {
             let resolved = models.resolve(&StackView::new("selecttest:tool", count), &context, env);
@@ -313,14 +304,7 @@ fn a_patched_stack_reads_its_patch_over_its_items_defaults() {
     let mut models = ItemModels::default();
     Arc::make_mut(&mut models.prototypes).insert(
         "minecraft:diamond_sword".into(),
-        Components::from_iter([
-            (
-                "minecraft:item_model".into(),
-                json!("minecraft:diamond_sword"),
-            ),
-            ("minecraft:max_damage".into(), json!(1561)),
-            ("minecraft:rarity".into(), json!("common")),
-        ]),
+        json!({"minecraft:item_model": "minecraft:diamond_sword", "minecraft:max_damage": 1561, "minecraft:rarity": "common"}),
     );
     let mut stack = StackView::new("minecraft:diamond_sword", 1);
     stack.patch.insert(
@@ -574,7 +558,7 @@ fn component_select_normalizes_text_components_books_and_entity_ids() {
             .insert(item_id.into(), ClientItem::from_json(definition).unwrap());
         Arc::make_mut(&mut models.prototypes).insert(
             item_id.into(),
-            BTreeMap::from([("minecraft:item_model".into(), json!(item_id))]),
+            serde_json::json!({"minecraft:item_model": item_id}),
         );
     }
 
@@ -627,4 +611,241 @@ fn component_select_normalizes_text_components_books_and_entity_ids() {
         Some(json!({"id": "minecraft:frog", "variant": "cold"})),
     );
     assert_eq!(resolve_model(&egg), "example:item/cold_variant");
+}
+
+#[test]
+fn static_item_classification_and_resolution_match_uncached_resolve() {
+    let mut models = ItemModels::default();
+    let mut insert = |item: &str, model_id: &str, definition: Value, extra: Vec<(&str, Value)>| {
+        models
+            .definitions
+            .insert(model_id.into(), ClientItem::decode(&definition).unwrap());
+        let mut proto = serde_json::json!({"minecraft:item_model": model_id});
+        for (k, v) in extra {
+            proto[k] = v;
+        }
+        Arc::make_mut(&mut models.prototypes).insert(item.into(), proto);
+    };
+
+    // Static items: plain leaf, constant-tinted leaf, empty, composite with transform + oversized_in_gui.
+    insert(
+        "minecraft:stone",
+        "minecraft:stone",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:block/stone"}}),
+        vec![],
+    );
+    insert(
+        "minecraft:tinted_gem",
+        "minecraft:tinted_gem",
+        json!({
+            "oversized_in_gui": true,
+            "model": {
+                "type": "minecraft:composite",
+                "transformation": [1.0, 0.0, 0.0, 0.25, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                "models": [
+                    {"type": "minecraft:model", "model": "minecraft:item/base", "tints": [{"type": "minecraft:constant", "value": -1}]},
+                    {"type": "minecraft:empty"},
+                    {"type": "minecraft:model", "model": "minecraft:item/overlay", "tints": [{"type": "minecraft:constant", "value": [1.0, 0.5, 0.0]}]}
+                ]
+            }
+        }),
+        vec![],
+    );
+    insert(
+        "minecraft:empty_item",
+        "minecraft:empty_item",
+        json!({"model": {"type": "minecraft:empty"}}),
+        vec![],
+    );
+    // Air must never be static even if given a definition.
+    insert(
+        "minecraft:air",
+        "minecraft:air",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:item/air"}}),
+        vec![],
+    );
+    // Prototype foil items must never be classified static.
+    insert(
+        "minecraft:enchanted_golden_apple",
+        "minecraft:enchanted_golden_apple",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:item/golden_apple"}}),
+        vec![("minecraft:enchantment_glint_override", json!(true))],
+    );
+    insert(
+        "minecraft:default_enchanted",
+        "minecraft:default_enchanted",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:item/stick"}}),
+        vec![("minecraft:enchantments", json!({"minecraft:sharpness": 1}))],
+    );
+    insert(
+        "minecraft:compass",
+        "minecraft:compass",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:item/compass"}}),
+        vec![("minecraft:lodestone_tracker", json!({"tracked": true}))],
+    );
+
+    // Dynamic tint sources must never be static.
+    insert(
+        "minecraft:leather_helmet",
+        "minecraft:leather_helmet",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:item/leather_helmet", "tints": [{"type": "minecraft:dye", "default": -6265536}]}}),
+        vec![],
+    );
+    insert(
+        "minecraft:grass_block",
+        "minecraft:grass_block",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:block/grass_block", "tints": [{"type": "minecraft:grass", "temperature": 0.5, "downfall": 1.0}]}}),
+        vec![],
+    );
+    insert(
+        "minecraft:potion",
+        "minecraft:potion",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:item/potion", "tints": [{"type": "minecraft:potion", "default": -13083194}]}}),
+        vec![],
+    );
+    insert(
+        "minecraft:cmd_tinted",
+        "minecraft:cmd_tinted",
+        json!({"model": {"type": "minecraft:model", "model": "minecraft:item/stick", "tints": [{"type": "minecraft:custom_model_data", "default": -1}]}}),
+        vec![],
+    );
+
+    // Dynamic node types: Condition (bow/using), RangeDispatch (clock/damage), Select (trimmed armor),
+    // Special (shield), BundleSelectedItem, and Composite containing a dynamic child.
+    insert(
+        "minecraft:bow",
+        "minecraft:bow",
+        json!({"model": {
+            "type": "minecraft:condition",
+            "property": "minecraft:using_item",
+            "on_true": {"type": "minecraft:model", "model": "minecraft:item/bow_pulling_0"},
+            "on_false": {"type": "minecraft:model", "model": "minecraft:item/bow"}
+        }}),
+        vec![],
+    );
+    insert(
+        "minecraft:clock",
+        "minecraft:clock",
+        json!({"model": {
+            "type": "minecraft:range_dispatch",
+            "property": "minecraft:time",
+            "source": "daytime",
+            "entries": [{"threshold": 0.0, "model": {"type": "minecraft:model", "model": "minecraft:item/clock_00"}}],
+            "fallback": {"type": "minecraft:model", "model": "minecraft:item/clock_00"}
+        }}),
+        vec![],
+    );
+    insert(
+        "minecraft:iron_chestplate",
+        "minecraft:iron_chestplate",
+        json!({"model": {
+            "type": "minecraft:select",
+            "property": "minecraft:trim_material",
+            "cases": [{"when": "minecraft:gold", "model": {"type": "minecraft:model", "model": "minecraft:item/iron_chestplate_gold_trim"}}],
+            "fallback": {"type": "minecraft:model", "model": "minecraft:item/iron_chestplate"}
+        }}),
+        vec![],
+    );
+    insert(
+        "minecraft:shield",
+        "minecraft:shield",
+        json!({"model": {"type": "minecraft:special", "base": "minecraft:item/shield", "model": {"type": "minecraft:shield"}}}),
+        vec![],
+    );
+    insert(
+        "minecraft:bundle",
+        "minecraft:bundle",
+        json!({"model": {"type": "minecraft:bundle/selected_item"}}),
+        vec![],
+    );
+    insert(
+        "minecraft:composite_dynamic",
+        "minecraft:composite_dynamic",
+        json!({"model": {
+            "type": "minecraft:composite",
+            "models": [
+                {"type": "minecraft:model", "model": "minecraft:item/base"},
+                {"type": "minecraft:condition", "property": "minecraft:damaged",
+                 "on_true": {"type": "minecraft:model", "model": "minecraft:item/damaged"},
+                 "on_false": {"type": "minecraft:model", "model": "minecraft:item/ok"}}
+            ]
+        }}),
+        vec![],
+    );
+
+    let static_ids = models.static_item_ids();
+    assert_eq!(
+        static_ids,
+        vec![
+            "minecraft:empty_item",
+            "minecraft:stone",
+            "minecraft:tinted_gem",
+        ]
+    );
+
+    for item in [
+        "minecraft:stone",
+        "minecraft:tinted_gem",
+        "minecraft:empty_item",
+    ] {
+        assert!(models.is_static_item(item), "{item} should be static");
+        let cached = models.resolve_static(item).expect("static item resolves");
+        for display in DisplayContext::ALL {
+            for count in [1, 16, 64] {
+                let ctx = Context {
+                    display,
+                    owner: None,
+                    level: None,
+                    seed: count,
+                };
+                let uncached = models.resolve(&StackView::new(item, count), &ctx, &NoEnv);
+                assert_eq!(cached, uncached, "{item} in {display:?} count={count}");
+            }
+        }
+    }
+
+    for dynamic in [
+        "minecraft:air",
+        "minecraft:unknown_item",
+        "minecraft:enchanted_golden_apple",
+        "minecraft:default_enchanted",
+        "minecraft:compass",
+        "minecraft:leather_helmet",
+        "minecraft:grass_block",
+        "minecraft:potion",
+        "minecraft:cmd_tinted",
+        "minecraft:bow",
+        "minecraft:clock",
+        "minecraft:iron_chestplate",
+        "minecraft:shield",
+        "minecraft:bundle",
+        "minecraft:composite_dynamic",
+    ] {
+        assert!(
+            !models.is_static_item(dynamic),
+            "{dynamic} must not be static"
+        );
+        assert!(
+            models.resolve_static(dynamic).is_none(),
+            "{dynamic} must return None"
+        );
+    }
+}
+
+#[test]
+fn canonical_identifier_fast_path_matches_identifier_codec() {
+    for raw in [
+        "minecraft:stone",
+        "example:dir/sub_item-1.2",
+        "stone",
+        ":stone",
+        "BAD:Upper",
+        "a:b:c",
+        "",
+        ":",
+    ] {
+        if is_canonical_identifier(raw) {
+            assert_eq!(identifier(raw).unwrap(), raw);
+        }
+    }
 }

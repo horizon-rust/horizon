@@ -9,12 +9,17 @@ use horizon_client::mobs::riders;
 /// A stone floor whose top is y 64, and the blocks listed above it.
 struct Ground {
     solid: Vec<[i32; 3]>,
+    lava: Vec<[i32; 3]>,
 }
 
 impl Ground {
     fn with(blocks: &[[i32; 3]]) -> Self {
+        Self::with_lava(blocks, &[])
+    }
+    fn with_lava(blocks: &[[i32; 3]], lava: &[[i32; 3]]) -> Self {
         Self {
             solid: blocks.to_vec(),
+            lava: lava.to_vec(),
         }
     }
     fn solid(&self, p: [i32; 3]) -> bool {
@@ -23,7 +28,10 @@ impl Ground {
 }
 
 impl DismountWorld for Ground {
-    fn lava(&self, _: [i32; 3]) -> bool {
+    fn lava(&self, p: [i32; 3]) -> bool {
+        self.lava.contains(&p)
+    }
+    fn water(&self, _: [i32; 3]) -> bool {
         false
     }
     /// `BlockGetter.getBlockFloorHeight`: a full block is its own top, the
@@ -97,6 +105,45 @@ fn getting_off_a_horse_steps_up_on_its_main_hand_side() {
     assert!((step.x + 1.000_005).abs() < 1.0e-6, "{step:?}");
     assert!(step.z.abs() < 1.0e-6, "{step:?}");
     assert_eq!(at, Vec3::new(0.5 + step.x, 65.0, 0.5 + step.z));
+    assert_eq!(pose, Some(Pose::Standing));
+}
+
+/// A mob rider: standing only (`LivingEntity.getDismountPoses`), in a
+/// 0.6-wide box.
+fn mob_rider(yaw: f32) -> Rider {
+    Rider {
+        yaw,
+        width: 0.6,
+        poses: vec![(Pose::Standing, Pose::Standing.dimensions(1.0))],
+        main_arm_left: false,
+    }
+}
+
+/// `Strider.getDismountLocationForPassenger` for a mob passenger: the lava
+/// over the straight-ahead column is skipped, and the rider takes the
+/// standing pose that fits elsewhere.
+#[test]
+fn a_mob_getting_off_a_strider_avoids_the_lava() {
+    let strider = mount(Species::Strider, 0.9, 0.9, [0.5, 64.0, 0.5], 0.0);
+    let (at, pose) = dismount_location(&strider, &mob_rider(0.0), &Ground::with(&[]));
+    assert_eq!(at, Vec3::new(0.5, 64.0, 1.5), "straight ahead on the floor");
+    assert_eq!(pose, Some(Pose::Standing));
+
+    let lava = Ground::with_lava(&[], &[[0, 64, 1]]);
+    let (at, pose) = dismount_location(&strider, &mob_rider(0.0), &lava);
+    assert_ne!(at, Vec3::new(0.5, 64.0, 1.5), "not into the lava");
+    assert_eq!(at.y, 64.0);
+    assert_eq!(pose, Some(Pose::Standing));
+}
+
+/// `AbstractHorse.getDismountLocationForPassenger` for a mob passenger: out
+/// of the horse's box to the main hand's side, standing.
+#[test]
+fn a_mob_getting_off_a_horse_steps_out_at_its_side_standing() {
+    let horse = mount(Species::Horse, 1.4, 1.6, [0.5, 64.0, 0.5], 0.0);
+    let (at, pose) = dismount_location(&horse, &mob_rider(0.0), &Ground::with(&[]));
+    let step = escape_vector(f64::from(1.4f32), f64::from(0.6f32), 90.0);
+    assert_eq!(at, Vec3::new(0.5 + step.x, 64.0, 0.5 + step.z));
     assert_eq!(pose, Some(Pose::Standing));
 }
 
@@ -201,4 +248,124 @@ fn a_mob_that_boards_a_happy_ghast_after_its_player_takes_the_next_seat() {
     assert_eq!(at.x, ghast.x + seat[0], "the left seat, not the player's");
     assert_eq!(at.z, ghast.z + seat[2]);
     assert_ne!(at.z, ghast.z + riders::happy_ghast_attachment(0)[2]);
+}
+
+/// A stone floor whose top is y 64 except at the `holes`, and the `boxes`
+/// listed: each a cell with its collision box's bottom and top inside it (a
+/// full block 0 to 1, a top slab 0.5 to 1, a fence 0 to 1.5).
+struct Shore {
+    boxes: Vec<([i32; 3], f64, f64)>,
+    holes: Vec<[i32; 3]>,
+}
+
+impl Shore {
+    fn shape(&self, p: [i32; 3]) -> Option<(f64, f64)> {
+        if let Some(&(_, lo, hi)) = self.boxes.iter().find(|(at, ..)| *at == p) {
+            return Some((lo, hi));
+        }
+        (p[1] == 63 && !self.holes.contains(&p)).then_some((0.0, 1.0))
+    }
+}
+
+impl DismountWorld for Shore {
+    fn lava(&self, _: [i32; 3]) -> bool {
+        false
+    }
+    fn water(&self, _: [i32; 3]) -> bool {
+        false
+    }
+    /// `BlockGetter.getBlockFloorHeight`: the block's top, or for an empty
+    /// block the one below's top less 1 when that reaches into it.
+    fn floor_height(&self, p: [i32; 3]) -> f64 {
+        if let Some((_, top)) = self.shape(p) {
+            return top;
+        }
+        match self.shape([p[0], p[1] - 1, p[2]]) {
+            Some((_, top)) if top >= 1.0 => top - 1.0,
+            _ => f64::NEG_INFINITY,
+        }
+    }
+    fn can_dismount_to(&self, bounds: Aabb) -> bool {
+        let (lo, hi) = (bounds.min_position(), bounds.max_position());
+        let cells = |a: f64, b: f64| a.floor() as i32..=b.floor() as i32;
+        !cells(lo.x, hi.x).any(|x| {
+            cells(lo.y - 1.0, hi.y).any(|y| {
+                cells(lo.z, hi.z).any(|z| {
+                    self.shape([x, y, z]).is_some_and(|(bottom, top)| {
+                        let (x, y, z) = (f64::from(x), f64::from(y), f64::from(z));
+                        lo.x < x + 1.0
+                            && hi.x > x
+                            && lo.y < y + top
+                            && hi.y > y + bottom
+                            && lo.z < z + 1.0
+                            && hi.z > z
+                    })
+                })
+            })
+        })
+    }
+}
+
+/// A player facing east (+x) getting out of a boat on the floor at 0.5, 64,
+/// 0.5: the spot ahead is out of the boat's box at x 1.772, in the cell at x 1.
+fn boat_dismount_east(shore: &Shore) -> (Vec3, Option<Pose>) {
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let bounds = crate::game::boats::Boat::bounds_at(at);
+    boat_dismount_location(at, bounds, &player(-90.0), shore)
+}
+
+fn assert_ahead(at: Vec3, y: f64) {
+    // (1.375f * SQRT_OF_TWO + 0.6 + 1e-5) / 2 out of the boat's centre.
+    assert!((at.x - 1.772_27).abs() < 1.0e-4, "{at:?}");
+    assert!((at.z - 0.5).abs() < 1.0e-6, "{at:?}");
+    assert_eq!(at.y, y, "{at:?}");
+}
+
+/// `AbstractBoat.getDismountLocationForPassenger` keeps the block below the
+/// boat's top as a second spot: over a one-block drop the rider lands below.
+#[test]
+fn getting_out_of_a_boat_over_a_step_down_lands_on_the_lower_block() {
+    let shore = Shore {
+        boxes: vec![([1, 62, 0], 0.0, 1.0), ([2, 62, 0], 0.0, 1.0)],
+        holes: vec![[1, 63, 0], [2, 63, 0]],
+    };
+    let (at, pose) = boat_dismount_east(&shore);
+    assert_ahead(at, 63.0);
+    assert_eq!(pose, Some(Pose::Standing));
+}
+
+/// `getBlockFloorHeight` of the empty cell over a fence is the fence's top
+/// less one, so the rider stands on the fence at 64.5.
+#[test]
+fn getting_out_of_a_boat_beside_a_fence_lands_on_the_fence() {
+    let shore = Shore {
+        boxes: vec![([1, 63, 0], 0.0, 1.5)],
+        holes: Vec::new(),
+    };
+    let (at, pose) = boat_dismount_east(&shore);
+    assert_ahead(at, 64.5);
+    assert_eq!(pose, Some(Pose::Standing));
+}
+
+/// `canDismountTo` in each of `Player.getDismountPoses`: under a top slab a
+/// block up the rider gets out crouching, and with no room for any pose
+/// stays on top of the boat.
+#[test]
+fn getting_out_of_a_boat_under_an_overhang_crouches_or_stays_on_the_boat() {
+    let shore = Shore {
+        boxes: vec![([1, 65, 0], 0.5, 1.0)],
+        holes: Vec::new(),
+    };
+    let (at, pose) = boat_dismount_east(&shore);
+    assert_ahead(at, 64.0);
+    assert_eq!(pose, Some(Pose::Crouching));
+
+    // A wall a block up where the rider's box reaches, in every pose.
+    let shore = Shore {
+        boxes: vec![([2, 64, 0], 0.0, 1.0)],
+        holes: Vec::new(),
+    };
+    let (at, pose) = boat_dismount_east(&shore);
+    assert_eq!(at, Vec3::new(0.5, 64.5625, 0.5), "on top of the boat");
+    assert_eq!(pose, None);
 }

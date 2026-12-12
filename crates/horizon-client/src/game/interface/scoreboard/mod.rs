@@ -20,7 +20,7 @@ use horizon_client::{
 };
 use horizon_core::nbt::Tag;
 use horizon_protocol::packets::play::Clientbound;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[cfg(test)]
 mod tab_latency_tests;
@@ -118,19 +118,33 @@ impl Game<'_> {
         if root.is_none() && dim == super::Dim::Overworld {
             root = save::read_dat(&self.world_root.join("data/minecraft/world_border.dat"));
         }
-        root.as_ref()
+        let border = root
+            .as_ref()
             .and_then(|root| root.get("data"))
             .map(horizon_client::worldborder::WorldBorder::unpack)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.levels.limit_border(border)
     }
-    /// Save the border of the level in place (`SavedData`, one per level).
+    /// Save the border of the level in place (`SavedData`, one per level). `WorldBorder`'s
+    /// listeners `setDirty` on every change, a change back to the default included, so a level
+    /// with a saved border writes it again whatever it holds; a default border with no file yet
+    /// writes nothing, as vanilla's new, clean `WorldBorder` does.
     pub(super) fn save_border(&self) {
         if !self.score.loaded || self.remote.is_some() {
             return;
         }
-        if self.border != horizon_client::worldborder::WorldBorder::default()
+        let path = self.border_path(self.dim);
+        // The Overworld also loads the root file older builds wrote: a reset must replace it.
+        let saved = path.exists()
+            || (self.dim == super::Dim::Overworld
+                && self
+                    .world_root
+                    .join("data/minecraft/world_border.dat")
+                    .exists());
+        // Not `!= WorldBorder::default()`: that counts `max-world-size`, which is never saved.
+        if (saved || !self.border.is_default_when_saved())
             && let Err(e) = save::write_dat(
-                &self.border_path(self.dim),
+                &path,
                 Tag::compound([
                     ("data", self.border.pack()),
                     ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
@@ -388,9 +402,18 @@ impl Game<'_> {
                 }
             }
             if ok && !s.predicates.is_empty() {
-                // EntityPredicates: the datapack predicate with the entity as
-                // `this` and the entity's position as origin.
-                let view = self.entity_view_of(t);
+                // `EntitySelectorOptions`' `predicate` option: the datapack
+                // predicate with the entity as `this` and the entity's
+                // position as origin. A player's `PlayerPredicate` reads that
+                // player's food, level, stats, recipes and advancements, as
+                // `/execute if predicate` does: fill what the predicates ask.
+                let asked = (s.predicates.iter())
+                    .filter_map(|(id, _)| self.fns.store.predicates.get(id))
+                    .fold(
+                        horizon_client::advancements::FactsAsked::default(),
+                        |all, json| all.or(horizon_client::advancements::facts_asked_in(json)),
+                    );
+                let view = self.entity_view_asking(t, asked);
                 let origin = self.target_position(t).unwrap_or_default();
                 for (id, negated) in &s.predicates {
                     // EntitySelectorOptions rejects a missing registry entry
@@ -483,9 +506,21 @@ impl Game<'_> {
         };
         host.hub.teams.clone_from(&self.score.board.teams);
         let view = horizon_client::lan::scoreboard::View::of(&self.score.board);
-        host.hub.guests.update_all(|g| {
-            if g.placed && g.scoreboard != view {
-                let packets = g.scoreboard.changes(&view);
+        host.hub.guests.update_where(
+            // The rows the closure below would leave as they are are not edited.
+            |g| g.placed && (!g.scoreboard_synced || g.scoreboard != view),
+            |g| {
+                if !g.placed {
+                    return;
+                }
+                let packets = if !g.scoreboard_synced {
+                    g.scoreboard_synced = true;
+                    view.initial_packets()
+                } else if g.scoreboard != view {
+                    g.scoreboard.changes(&view)
+                } else {
+                    return;
+                };
                 if g.sent_sidebar_claims_slot
                     && packets.iter().any(
                         |packet| matches!(packet, Clientbound::SetDisplayObjective(d) if d.slot == 1),
@@ -493,10 +528,12 @@ impl Game<'_> {
                 {
                     g.sent_sidebar_claims_slot = false;
                 }
-                g.send_all(&packets);
+                if !packets.is_empty() {
+                    g.send_all(&packets);
+                }
                 g.scoreboard = view.clone();
-            }
-        });
+            },
+        );
     }
     /// `ServerPlayer.doTick` score updates and the statistic criteria.
     pub(super) fn tick_scoreboard(&mut self) {
@@ -723,7 +760,8 @@ impl Game<'_> {
             };
         }
         // One pass over the mobs, not one per mob.
-        let tame_owners: HashMap<u32, [i32; 4]> = self
+        // Keyed by ids and names: the fast hasher (these sets were the server's SipHash hot spot).
+        let tame_owners: horizon_client::fast_hash::FxHashMap<u32, [i32; 4]> = self
             .mobs
             .iter()
             .filter_map(|m| Some((m.id, tame_owner(m)?)))
@@ -733,11 +771,11 @@ impl Game<'_> {
         // are such texts are read once, and an entity none of them names, with no tame owner,
         // has no team: the answer `team_with_owner` gives, without formatting its name.
         let members: Vec<&str> = self.score.board.team_members().collect();
-        let uuids: std::collections::HashSet<[i32; 4]> = members
+        let uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> = members
             .iter()
             .filter_map(|m| uuid_from_text(m).filter(|u| uuid_text(*u) == *m))
             .collect();
-        let names: std::collections::HashSet<&str> = members.into_iter().collect();
+        let names: horizon_client::fast_hash::FxHashSet<&str> = members.into_iter().collect();
         horizon_client::mobs::Teams {
             player: self.player_team(),
             mobs: self
@@ -875,6 +913,17 @@ impl Game<'_> {
                         o.insert(key.into(), Comp::Array(list));
                     }
                 }
+                // `ComponentUtils.resolveStyle`: a `show_text` hover's
+                // contents resolve with the component's own context.
+                if let Some(Comp::Object(hover)) = o.get_mut("hover_event")
+                    && hover.get("action").and_then(Comp::as_str) == Some("show_text")
+                {
+                    for key in ["value", "contents"] {
+                        if let Some(value) = hover.remove(key) {
+                            hover.insert(key.to_owned(), self.resolve_component(value));
+                        }
+                    }
+                }
                 Comp::Object(o)
             }
             Comp::Array(list) => Comp::Array(
@@ -960,7 +1009,7 @@ impl Game<'_> {
 impl Game<'_> {
     /// Advance the skin slots to a new frame with what the last one drew, and
     /// store any finished skin downloads into the atlas.
-    pub(super) fn flush_skin_slots(&mut self) {
+    pub(super) fn flush_skin_atlas(&mut self) {
         let (ready, drawn) = {
             let mut downloads = self.skin_downloads.borrow_mut();
             (downloads.take_ready(), downloads.take_drawn())
@@ -969,7 +1018,18 @@ impl Game<'_> {
         for (location, rgba) in ready {
             self.store_skin(location, rgba);
         }
+    }
+
+    pub(super) fn flush_skin_slots(&mut self) {
+        self.flush_skin_atlas();
         self.client_hooks_frame();
+    }
+    /// What `draw_tab_list` does for the world's skins, on a frame that
+    /// doesn't draw the tab list layer.
+    pub(super) fn skins_frame_without_tab_list(&mut self) {
+        self.flush_skin_slots();
+        self.update_remote_skins();
+        self.publish_tab_object_skins();
     }
     /// `Hud.extractTabList`: the player list while the player-list key is
     /// held. A local world shows it with a joined LAN guest or a `list`
@@ -1420,9 +1480,9 @@ mod criterion_tests;
 #[cfg(test)]
 mod empty_tag_tests;
 #[cfg(test)]
-mod team_without_members_tests;
-#[cfg(test)]
 mod guest_advancement_tests;
+#[cfg(test)]
+mod team_without_members_tests;
 
 #[cfg(test)]
 mod source_holder_tests;

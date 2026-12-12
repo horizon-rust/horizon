@@ -393,6 +393,38 @@ fn a_horses_unknown_coat_and_markings_wrap() {
     assert_eq!(saved(9, Some(5)), Some(5));
 }
 
+/// `Entity.load`: `setYRot`/`setXRot`, then `setRot`'s `% 360`.
+#[test]
+fn a_loaded_rotation_wraps_and_clamps_as_entity_load_does() {
+    let rot = |r: &str| {
+        let tag = horizon_core::nbt::parse_snbt(&format!("{{Rotation:{r}}}"))
+            .unwrap()
+            .0;
+        loaded_rotation(&tag)
+    };
+    assert_eq!(rot("[-170.5f,-90.0f]"), [-170.5, -90.0]);
+    assert_eq!(rot("[45.0f,135.0f]"), [45.0, 90.0]);
+    assert_eq!(rot("[400.0f,-400.0f]"), [40.0, -40.0]);
+    assert_eq!(rot("[-725.0f,370.0f]"), [-5.0, 10.0]);
+    assert_eq!(rot("[1.0f]"), [0.0, 0.0]);
+    // On a live entity a non-finite angle (only binary NBT holds one; SNBT
+    // has no NaN, and an unreadable Rotation is Vec2.ZERO) keeps the
+    // previous one.
+    let nan = Tag::compound([(
+        "Rotation",
+        Tag::List(vec![
+            Tag::Float(f32::NAN.to_bits()),
+            Tag::Float(135.0_f32.to_bits()),
+        ]),
+    )]);
+    assert_eq!(loaded_rotation_over(&nan, [12.0, 3.0]), [12.0, 90.0]);
+    assert_eq!(rot("[\"NaNf\",135.0f]"), [0.0, 0.0]);
+    let tag = horizon_core::nbt::parse_snbt("{Rotation:[400.0f,135.0f]}")
+        .unwrap()
+        .0;
+    assert_eq!(loaded_rotation_over(&tag, [12.0, 3.0]), [40.0, 90.0]);
+}
+
 /// `LivingEntity.readAdditionalSaveData` reads `HurtTime` and `DeathTime`
 /// with `getShortOr`: an int tag is narrowed (`(short)(value & 65535)`),
 /// so 40000 is -25536 and never counts down.
@@ -863,6 +895,36 @@ fn a_compound_mob_name_flattens_and_a_bucket_keeps_its_style() {
     assert_eq!(saved, Some(name_text(&styled)));
 }
 
+/// `WanderingTrader.readAdditionalSaveData` ends with
+/// `setAge(Math.max(0, getAge()))`: a trader saved as a baby loads as an
+/// adult, unlike a villager's negative age.
+#[test]
+fn a_wandering_trader_loads_as_an_adult() {
+    // `Math.max(0, getAge())`: a negative age clamps to an adult, zero
+    // and positive ages load unchanged.
+    for (age, adult) in [(-100, 0), (0, 0), (250, 250)] {
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let def = Arc::make_mut(&mut kind);
+        def.id = "minecraft:wandering_trader".into();
+        def.species = crate::mobs::Species::WanderingTrader;
+        let types = [("minecraft:wandering_trader".into(), kind)].into();
+        let tag = Tag::compound([
+            ("id", string("minecraft:wandering_trader")),
+            (
+                "Pos",
+                Tag::List(
+                    [4.5_f64, 220.0, 6.5]
+                        .map(|v| Tag::Double(v.to_bits()))
+                        .to_vec(),
+                ),
+            ),
+            ("Age", Tag::Int(age)),
+        ]);
+        let mob = mob_from_nbt(&tag, &types, 7, None).unwrap();
+        assert_eq!(mob.extra.age, adult, "saved Age {age}");
+    }
+}
+
 #[test]
 fn other_mob_command_names_keep_their_type_and_custom_name() {
     use crate::mobs::Species;
@@ -992,6 +1054,7 @@ fn rocket_and_trident_round_trip() {
 #[test]
 fn ominous_item_spawner_round_trip() {
     let item = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from("minecraft:ominous_trial_key"),
         count: 1,
         damage: 0,
@@ -1525,6 +1588,7 @@ fn item_entities_round_trip() {
         ..ItemEntity::new(
             7,
             ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: Arc::from("minecraft:diamond_pickaxe"),
                 count: 1,
                 damage: 5,
