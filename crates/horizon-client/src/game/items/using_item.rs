@@ -236,7 +236,7 @@ impl Game<'_> {
             if ticks + 1 < duration {
                 self.using = Some((slot, ticks + 1));
             } else {
-                self.stop_using_item(&stack);
+                self.finish_stop_using_item(&stack, self.hand, 0);
             }
             return;
         }
@@ -321,6 +321,8 @@ impl Game<'_> {
     /// release follows. A mod's `Stop` may skip the release. `stopUsingItem`
     /// ends the use after it.
     pub(super) fn release_used_item(&mut self, stack: &ItemStack, ticks: u32, hand_changed: bool) {
+        let time_left = item_use::ticks_left(self.use_duration, ticks);
+        let hand = self.hand;
         let canceled = !hand_changed && !self.use_item_stopped(stack, ticks);
         let (release, spyglass) = item_use::release_parts(canceled, hand_changed);
         match &*stack.item {
@@ -335,7 +337,7 @@ impl Game<'_> {
         if release {
             self.mod_release_using(stack, ticks);
         }
-        self.stop_using_item(stack);
+        self.finish_stop_using_item(stack, hand, time_left);
     }
     /// Ends the current use through [`Self::stop_using_item`]. With no stack left in
     /// the use's slot there is nothing to vibrate, but the use still ends.
@@ -375,11 +377,32 @@ impl Game<'_> {
     /// `LivingEntity.stopUsingItem`: the use of `stack` is over (`useItem` and
     /// its remaining ticks are cleared), and when the use effects of the stack
     /// ask for it, `ItemStack.causeUseVibration` sends an `ITEM_INTERACT_FINISH`
-    /// game event from the player, at its feet.
+    /// game event from the player, at its feet, followed by `ItemPart::on_stop_using`.
     pub(super) fn stop_using_item(&mut self, stack: &ItemStack) {
+        let hand = self.used_hand().unwrap_or(self.hand);
+        let time_left = self.using.map_or(0, |(_, ticks)| {
+            item_use::ticks_left(self.use_duration, ticks)
+        });
+        self.finish_stop_using_item(stack, hand, time_left);
+    }
+    /// Clears the active use state, posts the finish interaction vibration, and
+    /// notifies `stack`'s item parts with the captured `hand` and `time_left`.
+    pub(super) fn finish_stop_using_item(&mut self, stack: &ItemStack, hand: Hand, time_left: i32) {
         self.using = None;
         self.use_start = Default::default();
         self.use_vibration(stack, "minecraft:item_interact_finish");
+        self.stopped_using(stack, None, hand, time_left);
+    }
+    /// Notifies `stack`'s item parts (`ItemPart::on_stop_using`) once the use
+    /// state is cleared, after any release/finish hooks and vibration.
+    pub(super) fn stopped_using(
+        &mut self,
+        stack: &ItemStack,
+        entity: Option<i32>,
+        hand: Hand,
+        time_left: i32,
+    ) {
+        self.native_on_stop_using(stack, entity, hand, time_left);
     }
     /// `ItemStack.causeUseVibration` for `stack` used by the player: the
     /// `event` game event (`ITEM_INTERACT_START` when the use begins,

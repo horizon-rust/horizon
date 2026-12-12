@@ -404,19 +404,24 @@ impl Game<'_> {
         self.send_action(6);
         // a mod's Stop may skip the item's release, and a mod's own release follows.
         let hand = self.used_hand();
-        if let Some((slot, ticks)) = self.using.take()
-            && let Some(hand) = hand
-            && let Some(stack) = self.stack_in(slot).cloned()
-        {
-            self.with_hand(hand, |g| {
-                if !g.use_item_stopped(&stack, ticks) {
-                    return;
-                }
-                if &*stack.item == "minecraft:trident" {
-                    g.release_trident(g.ticks_held(&stack, ticks));
-                }
-                g.mod_release_using(&stack, ticks);
-            });
+        if let Some((slot, ticks)) = self.using.take() {
+            if let Some(r) = self.remote.as_mut() {
+                r.use_item = None;
+            }
+            if let Some(hand) = hand
+                && let Some(stack) = self.stack_in(slot).cloned()
+            {
+                self.with_hand(hand, |g| {
+                    let time_left = super::super::item_use::ticks_left(g.use_duration, ticks);
+                    if g.use_item_stopped(&stack, ticks) {
+                        if &*stack.item == "minecraft:trident" {
+                            g.release_trident(g.ticks_held(&stack, ticks));
+                        }
+                        g.mod_release_using(&stack, ticks);
+                    }
+                    g.stopped_using(&stack, None, hand, time_left);
+                });
+            }
         }
     }
     /// ClientPacketListener.sendChat / sendCommand, signed with a chat
