@@ -79,6 +79,9 @@ def _diff_values(path, left, right):
         if len(left) != len(right):
             return path + ("#len",), len(left), len(right)
         return None
+    # JSON true/false are not numbers: Python's True == 1 must not make them identical.
+    if isinstance(left, bool) != isinstance(right, bool):
+        return path, left, right
     if left != right:
         return path, left, right
     return None
@@ -93,22 +96,32 @@ def _join(path):
 
 def first_difference(left, right):
     """(where, field, run1, run2) for the first difference between two artifacts, or None when they are
-    identical. Tick dumps align by tick (last row per tick wins, as in the dump format) and tick order;
-    other JSON compares as one value; text compares line by line."""
+    identical. Tick dumps align by tick (last row per tick wins, as in the dump format) and tick order,
+    naming the dimension in `where` where a row carries one; other JSON compares as one value (JSON
+    booleans are never equal to numbers); text compares line by line."""
     if _is_tick_dump(left) and _is_tick_dump(right):
         def by_tick(rows):
             return {(row.get("dimension"), row["tick"]): row for row in rows}
         a, b = by_tick(left), by_tick(right)
-        for key in sorted(set(a) | set(b), key=lambda k: (str(k[0]), k[1])):
-            tick = key[1]
+
+        def order(key):
+            dimension, tick = key
+            # Ticks sort numerically where they are numbers; a dump mixing int and str ticks
+            # must not raise comparing them (the keys are simply different ticks then).
+            return (str(dimension), 0, tick, "") if isinstance(tick, (int, float)) and not isinstance(tick, bool) \
+                else (str(dimension), 1, 0, str(tick))
+
+        for key in sorted(set(a) | set(b), key=order):
+            dimension, tick = key
+            where = f"tick {tick}" + (f" ({dimension})" if dimension is not None else "")
             if key not in a:
-                return f"tick {tick}", "<present>", None, b[key]
+                return where, "<present>", None, b[key]
             if key not in b:
-                return f"tick {tick}", "<present>", a[key], None
+                return where, "<present>", a[key], None
             found = _diff_values((), a[key], b[key])
             if found is not None:
                 path, x, y = found
-                return f"tick {tick}", _join(path), x, y
+                return where, _join(path), x, y
         return None
     if isinstance(left, str) and isinstance(right, str):
         a_lines, b_lines = left.splitlines(), right.splitlines()
@@ -301,8 +314,9 @@ def main(argv=None):
     p_check = sub.add_parser("check", help="compare two run artifacts")
     p_check.add_argument("left", type=Path)
     p_check.add_argument("right", type=Path)
-    p_check.add_argument("--case", default="chunk_promotion",
-                         help="registry case id for the quarantine lookup (default: chunk_promotion)")
+    p_check.add_argument("--case", default=None,
+                         help="registry case id for the quarantine lookup (no default: without an "
+                              "explicit case, no quarantine or stale verdict is ever reported)")
     p_check.add_argument("--json", action="store_true", help="print the verdict as JSON")
 
     p_run = sub.add_parser("vanilla", help="run a scenario twice (or --runs times) on vanilla and compare")
@@ -365,7 +379,7 @@ def main(argv=None):
                     print("  not quarantined: a new non-repeatable vanilla case to record "
                           "in tools/differences/ as a quarantine entry")
         return 0 if all(v["identical"] for v in verdicts) else 1
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
         print(f"repeatability: {error}", file=sys.stderr)
         return 2
 
