@@ -7,24 +7,21 @@
 //! packets are counted: a slow server tick that handles a second of packets at once also added that
 //! second, and a quiet connection banks at most `max_lag_ms` for the burst that ends a lag spike.
 
-use std::collections::VecDeque;
-
 use crate::TimerConfig;
 
 /// Wall-clock window between counted timer flags, in milliseconds (10 seconds).
 const FLAG_WINDOW_MS: f64 = 10_000.0;
 
-/// How far, in milliseconds, a client's ticks may run ahead of the best it reached in the last
-/// [`DRIFT_WINDOW_S`] seconds before the excess counts ([`Drift`]).
-pub const DRIFT_BANK_MS: f64 = 600.0;
-/// Seconds of the client's best that [`Drift`] remembers: a dip (ticks held back by a stall or a
-/// burst of loss, a frame hitch) shorter than this comes back without counting, and a deficit that
-/// lasts longer (ticks a client never sent) stops being credit.
-pub const DRIFT_WINDOW_S: usize = 30;
-/// Milliseconds of counted excess that weigh 1 on the timer's level.
-pub const DRIFT_UNIT_MS: f64 = 80.0;
-/// The most one second of counted excess weighs.
-pub const DRIFT_MOST_WEIGHT: f32 = 3.0;
+/// How far, in milliseconds, a client's spent time may sit behind the send time of the first
+/// ping it answered since its last tick end ([`Clock`]).
+pub const CLOCK_SLACK_MS: f64 = 250.0;
+/// Tick ends after a tick-rate change during which [`Clock`] starts again at each: the ticks still
+/// on their way were the old rate's.
+const CLOCK_GRACE: u32 = 40;
+/// Milliseconds of counted surplus that weigh 1 on the timer's level.
+pub const CLOCK_UNIT_MS: f64 = 80.0;
+/// The most one second of counted surplus weighs.
+pub const CLOCK_MOST_WEIGHT: f32 = 3.0;
 
 #[derive(Clone, Debug)]
 pub struct Balance {
@@ -78,91 +75,85 @@ impl Balance {
     }
 }
 
-/// The timer's acting rule: how far a client's ticks have run ahead of the server's clock over
-/// time, so a client a few percent fast is counted for every second it stays fast, and one that
-/// catches up after a stall is not counted at all.
+/// The timer's acting rule: the time a client's ticks have spent, on the server's clock, held
+/// against what the server knows the client had reached.
 ///
-/// `ahead` is the time the client's ticks were worth (a tick at the server's tick rate each) less
-/// the time the server's clock took since the player arrived, sampled at the start of each server
-/// tick, after that clock was credited: a client on time stays level (each stall or burst of loss
-/// dips it and the backlog brings it back); a client that drops ticks (a frame hitch: vanilla runs
-/// at most 10 a frame) sinks for good; a sped-up client climbs at its excess. The bound is the best
-/// it reached in the last [`DRIFT_WINDOW_S`] seconds plus [`DRIFT_BANK_MS`], and never rises on its
-/// own: whatever goes over it is counted, and the bound moves up to it. A dip shorter than the
-/// window comes back under the bound; a client that pauses longer to save up for a burst finds the
-/// bound pulled down into its pause.
+/// Each tick end adds one tick at the server's rate (`TickRateManager.millisecondsPerTick`). The
+/// client answers the ping at the end of every server tick (ClientboundPingPacket) before it runs
+/// the ticks its frame owes (`Minecraft.runTick`: the packets, then up to 10 ticks), so it had
+/// reached at least the send time of the first ping it answered since its last tick end: the
+/// spent time is raised to that less [`CLOCK_SLACK_MS`] when it is behind, and a client can't save
+/// a pause for a burst. A client's ticks are never earlier than its clock lets them be, and each
+/// reaches the server after it was sent, so an honest client's spent time stays at or below the
+/// server's clock however its latency rises, falls, stalls or catches up; what goes over it is
+/// counted, once (the spent time goes back to the clock). It starts at the first ping answered,
+/// so a backlog from before the server pinged counts nothing.
 #[derive(Clone, Debug)]
-pub struct Drift {
-    ahead: f64,
-    bound: Option<f64>,
-    /// The best `ahead` of each whole second of the server's clock in the window, newest last, and
-    /// of the second under way.
-    seconds: VecDeque<f64>,
-    best: f64,
-    /// Milliseconds of the second under way.
-    second_ms: f64,
-    /// Excess counted and not yet flagged, in milliseconds.
+pub struct Clock {
+    /// The time the client's ticks have spent, in milliseconds of the server's clock.
+    spent: Option<f64>,
+    /// The send time of the first ping answered since the last tick end.
+    anchor: Option<f64>,
+    /// Tick ends left that start again ([`CLOCK_GRACE`]).
+    grace: u32,
+    /// Surplus counted and not yet flagged, in milliseconds.
     pending: f64,
     /// Milliseconds of the server's clock since the last flag.
     since_flag_ms: f64,
 }
 
-impl Default for Drift {
+impl Default for Clock {
     fn default() -> Self {
         Self {
-            ahead: 0.0,
-            bound: None,
-            seconds: VecDeque::new(),
-            best: f64::NEG_INFINITY,
-            second_ms: 0.0,
+            spent: None,
+            anchor: None,
+            grace: 0,
             pending: 0.0,
             since_flag_ms: 1000.0,
         }
     }
 }
 
-impl Drift {
-    /// One client tick ended, at the server's tick rate of `tick_rate` a second.
-    pub fn tick_end(&mut self, tick_rate: f32) {
-        let ms = 1000.0 / f64::from(tick_rate).max(1.0);
-        if ms.is_finite() {
-            self.ahead += ms;
+impl Clock {
+    /// The client answered a ping the server sent at `sent_ms` (milliseconds of its clock).
+    pub fn pong(&mut self, sent_ms: f64) {
+        if self.anchor.is_none() && sent_ms.is_finite() {
+            self.anchor = Some(sent_ms);
         }
     }
 
-    /// The start of a server tick that came `elapsed_ms` after the previous one. Some(excess, in
-    /// milliseconds) at most once a second of the clock, when some was counted since the last.
+    /// One client tick ended, heard at `now_ms`, at the server's tick rate of `tick_rate` a second.
+    pub fn tick_end(&mut self, now_ms: f64, tick_rate: f32) {
+        let tick = 1000.0 / f64::from(tick_rate).max(1.0);
+        let anchor = self.anchor.take();
+        if !tick.is_finite() || !now_ms.is_finite() {
+            return;
+        }
+        if self.grace > 0 {
+            self.grace -= 1;
+            self.spent = None;
+        }
+        let floor = anchor.map(|a| a - CLOCK_SLACK_MS);
+        let Some(spent) = self.spent.or(floor) else {
+            return;
+        };
+        let spent = spent.max(floor.unwrap_or(f64::NEG_INFINITY)) + tick;
+        if spent > now_ms {
+            self.pending += spent - now_ms;
+            self.spent = Some(now_ms);
+        } else {
+            self.spent = Some(spent);
+        }
+    }
+
+    /// `elapsed_ms` of the server's clock went by. Some(surplus, in milliseconds) at most once a
+    /// second, when some was counted since the last.
     pub fn elapse(&mut self, elapsed_ms: f64) -> Option<f64> {
         let ms = if elapsed_ms.is_finite() && elapsed_ms > 0.0 {
             elapsed_ms
         } else {
             0.0
         };
-        self.ahead -= ms;
-        self.best = self.best.max(self.ahead);
-        self.second_ms += ms;
-        if self.second_ms >= 1000.0 {
-            let whole = (self.second_ms / 1000.0).floor();
-            self.second_ms -= whole * 1000.0;
-            // A server tick that took seconds fills each of them with where it ended.
-            for _ in 0..(whole as usize).min(DRIFT_WINDOW_S) {
-                self.seconds.push_back(self.best);
-                if self.seconds.len() > DRIFT_WINDOW_S {
-                    self.seconds.pop_front();
-                }
-                self.best = self.ahead;
-            }
-        }
-        let recent = self.seconds.iter().fold(self.best, |a, &b| a.max(b));
-        let bound = self.bound.map_or(self.ahead + DRIFT_BANK_MS, |b| {
-            b.min(recent + DRIFT_BANK_MS)
-        });
-        if self.ahead > bound {
-            self.pending += self.ahead - bound;
-            self.bound = Some(self.ahead);
-        } else {
-            self.bound = Some(bound);
-        }
         self.since_flag_ms = (self.since_flag_ms + ms).min(1000.0);
         if self.pending > 0.0 && self.since_flag_ms >= 1000.0 {
             self.since_flag_ms = 0.0;
@@ -171,18 +162,138 @@ impl Drift {
         None
     }
 
-    /// The weight `excess` milliseconds put on the timer's level: one for each [`DRIFT_UNIT_MS`],
-    /// at most [`DRIFT_MOST_WEIGHT`].
-    pub fn weight(excess: f64) -> f32 {
-        ((excess / DRIFT_UNIT_MS) as f32).clamp(0.0, DRIFT_MOST_WEIGHT)
+    /// The weight `surplus` milliseconds put on the timer's level: one for each
+    /// [`CLOCK_UNIT_MS`], at most [`CLOCK_MOST_WEIGHT`].
+    pub fn weight(surplus: f64) -> f32 {
+        ((surplus / CLOCK_UNIT_MS) as f32).clamp(0.0, CLOCK_MOST_WEIGHT)
     }
 
-    /// The tick rate changed or the player arrived: start again.
+    /// The tick rate changed: start again, and again for a while, as the old rate's ticks arrive.
     pub fn reset(&mut self) {
         *self = Self {
+            grace: CLOCK_GRACE,
             since_flag_ms: self.since_flag_ms,
             ..Self::default()
         };
+    }
+}
+
+/// A client and its connection, as the server hears them ([`Clock`]'s tests and the timer fuzz).
+#[cfg(test)]
+pub(crate) mod sim {
+    /// What a server tick heard, in order.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Heard {
+        /// A pong to the ping sent at this time.
+        Pong(f64),
+        TickEnd,
+    }
+
+    /// Times are milliseconds from the start. Each closure takes the time it is asked at.
+    pub struct Model<'a> {
+        pub seconds: f64,
+        /// One-way delay of a packet sent then, to the client and to the server. Each direction
+        /// keeps its order (a stream).
+        pub down: &'a mut dyn FnMut(f64) -> f64,
+        pub up: &'a mut dyn FnMut(f64) -> f64,
+        /// How many times as fast as the clock the client's game runs.
+        pub speed: &'a mut dyn FnMut(f64) -> f64,
+        /// How long the client's frame starting then takes.
+        pub frame: &'a mut dyn FnMut(f64) -> f64,
+        /// How long the server's tick starting then works before its ping goes out.
+        pub work: &'a mut dyn FnMut(f64) -> f64,
+        /// The most ticks a frame runs (vanilla's 10); the rest are dropped.
+        pub catch_up: u32,
+    }
+
+    /// Each server tick's start and what it heard by then.
+    pub fn run(m: Model<'_>) -> Vec<(f64, Vec<Heard>)> {
+        let end = m.seconds * 1000.0;
+        // The server's ticks: their starts, and their pings' send times.
+        let (mut starts, mut pings) = (Vec::new(), Vec::new());
+        let mut t = 0.0;
+        while t < end {
+            let work = (m.work)(t).max(0.0);
+            starts.push(t);
+            pings.push(t + work);
+            t = (t + 50.0).max(t + work);
+        }
+        let mut last = f64::NEG_INFINITY;
+        let reached: Vec<f64> = pings
+            .iter()
+            .map(|&s| {
+                last = last.max(s + (m.down)(s).max(0.0));
+                last
+            })
+            .collect();
+        // The client's frames: the pings that reached it, then the ticks it owes.
+        let mut sent = Vec::new();
+        let (mut frame, mut owed, mut next_ping) = (0.0_f64, 0.0_f64, 0);
+        let mut previous = 0.0;
+        while frame < end {
+            while next_ping < reached.len() && reached[next_ping] <= frame {
+                sent.push((frame, Heard::Pong(pings[next_ping])));
+                next_ping += 1;
+            }
+            owed += (frame - previous) * (m.speed)(frame) / 50.0;
+            let ticks = owed.floor();
+            owed -= ticks;
+            for _ in 0..(ticks as u32).min(m.catch_up) {
+                sent.push((frame, Heard::TickEnd));
+            }
+            previous = frame;
+            frame += (m.frame)(frame).max(1.0);
+        }
+        let mut last = f64::NEG_INFINITY;
+        let arrived: Vec<(f64, Heard)> = sent
+            .into_iter()
+            .map(|(at, h)| {
+                last = last.max(at + (m.up)(at).max(0.0));
+                (last, h)
+            })
+            .collect();
+        let mut next = 0;
+        starts
+            .into_iter()
+            .map(|start| {
+                let mut heard = Vec::new();
+                while next < arrived.len() && arrived[next].0 <= start {
+                    heard.push(arrived[next].1);
+                    next += 1;
+                }
+                (start, heard)
+            })
+            .collect()
+    }
+
+    /// [`run`] heard by a [`super::Clock`]: each flag's time and surplus.
+    pub fn counted(m: Model<'_>) -> Vec<(f64, f64)> {
+        let mut clock = super::Clock::default();
+        let (mut previous, mut flags) = (0.0, Vec::new());
+        for (start, heard) in run(m) {
+            if let Some(surplus) = clock.elapse(start - previous) {
+                flags.push((start, surplus));
+            }
+            previous = start;
+            for h in heard {
+                match h {
+                    Heard::Pong(sent) => clock.pong(sent),
+                    Heard::TickEnd => clock.tick_end(start, 20.0),
+                }
+            }
+        }
+        flags
+    }
+
+    /// A small deterministic random source.
+    pub fn rand(seed: u64) -> impl FnMut() -> f64 {
+        let mut s = seed.max(1);
+        move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        }
     }
 }
 
@@ -297,121 +408,220 @@ mod tests {
         assert!(flagged);
     }
 
-    /// Hears a client through a connection: `send(t)` is when the client sent its tick that was due
-    /// at `t` ms (None: never sent), `delay(t)` how long the tick sent at `t` takes to arrive. The
-    /// server ticks every 50 ms. Returns the excess counted.
-    fn heard(
+    use super::sim::{Model, counted, rand};
+
+    /// An honest client at 60 frames a second, `down` and `up` its connection's delays, `work` the
+    /// server's ticks': the surplus counted.
+    fn honest(
         seconds: f64,
-        mut send: impl FnMut(f64) -> Option<f64>,
-        mut delay: impl FnMut(f64) -> f64,
+        down: &mut dyn FnMut(f64) -> f64,
+        up: &mut dyn FnMut(f64) -> f64,
+        frame: &mut dyn FnMut(f64) -> f64,
+        work: &mut dyn FnMut(f64) -> f64,
     ) -> f64 {
-        let mut d = Drift::default();
-        let mut arrivals: Vec<f64> = Vec::new();
-        let mut due = 0.0;
-        while due < seconds * 1000.0 {
-            if let Some(at) = send(due) {
-                arrivals.push(at + delay(at).max(0.0));
-            }
-            due += 50.0;
-        }
-        arrivals.sort_by(f64::total_cmp);
-        let (mut next, mut excess) = (0, 0.0);
-        let mut now = 0.0;
-        while now < seconds * 1000.0 + 10_000.0 {
-            now += 50.0;
-            excess += d.elapse(50.0).unwrap_or(0.0);
-            while next < arrivals.len() && arrivals[next] <= now {
-                d.tick_end(20.0);
-                next += 1;
-            }
-        }
-        excess
+        let flags = counted(Model {
+            seconds,
+            down,
+            up,
+            speed: &mut |_| 1.0,
+            frame,
+            work,
+            catch_up: 10,
+        });
+        flags.iter().map(|f| f.1).sum()
     }
 
-    /// An honest client is never counted however its ticks reach the server: any steady latency
-    /// from 20 to 300 ms with jitter, a route that changes from one to another, stalls of up to
-    /// 20 s with the backlog at once, a client frozen 2 s that then catches up (or drops the
-    /// ticks, as vanilla does), and bursts of loss every few seconds.
+    fn steady(ms: f64) -> impl FnMut(f64) -> f64 {
+        move |_| ms
+    }
+
+    /// An honest client is never counted, however its packets reach the server and whatever its
+    /// frames or the server's ticks take:
+    /// - steady latency from 20 to 300 ms each way with jitter, and a route that changes;
+    /// - seconds of latency for most of a minute that clear slowly (a full upload buffer);
+    /// - stalls of either direction or both, from 1 to 25 s, with the backlog at once;
+    /// - frames frozen for up to 2 s (vanilla runs 10 of the ticks owed and drops the rest),
+    ///   and 5 or 10 frames a second;
+    /// - server ticks that stall 2.6 s every 15 s (an autosave), and bursts of loss.
     #[test]
     fn an_honest_client_is_never_counted() {
-        let mut seed = 7_u64;
-        let rand = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed >> 11) as f64 / (1u64 << 53) as f64
-        };
-        for base in [20.0, 80.0, 150.0, 300.0] {
-            let mut r = rand;
-            let jitter = move |_| base + r() * base;
-            assert_eq!(heard(300.0, Some, jitter), 0.0, "{base} ms");
+        let mut fps60 = steady(1000.0 / 60.0);
+        let mut quick = steady(5.0);
+        for base in [10.0, 40.0, 75.0, 150.0] {
+            let (mut a, mut b) = (rand(base as u64), rand(base as u64 + 1));
+            let surplus = honest(
+                300.0,
+                &mut |_| base + a() * base,
+                &mut |_| base + b() * base,
+                &mut fps60,
+                &mut quick,
+            );
+            assert_eq!(surplus, 0.0, "{base} ms each way");
         }
-        // 300 ms for a minute, then 20 ms.
+        let route = |t: f64| if t < 60_000.0 { 150.0 } else { 10.0 };
         assert_eq!(
-            heard(180.0, Some, |t| if t < 60_000.0 { 300.0 } else { 20.0 }),
-            0.0
+            honest(
+                180.0,
+                &mut { route },
+                &mut { route },
+                &mut fps60,
+                &mut quick
+            ),
+            0.0,
+            "route"
         );
-        // Stalls of 2 to 20 s: everything sent during one arrives at its end.
-        for stall in [2_000.0, 5_000.0, 20_000.0] {
-            let delay = |t: f64| {
-                let start = 30_000.0;
-                if (start..start + stall).contains(&t) {
-                    start + stall - t + 40.0
+        // Latency up to `peak` for 45 s, clearing over `clears` (the review's cases).
+        for (peak, clears) in [(1_500.0, 10_000.0), (2_000.0, 8_000.0), (3_000.0, 20_000.0)] {
+            let spike = move |t: f64| {
+                let (from, high) = (20_000.0, 65_000.0);
+                if t < from {
+                    40.0
+                } else if t < high {
+                    peak
+                } else {
+                    let gone = ((t - high) / clears).min(1.0);
+                    peak + (40.0 - peak) * gone
+                }
+            };
+            for both in [false, true] {
+                let mut down = move |t: f64| if both { spike(t) } else { 40.0 };
+                assert_eq!(
+                    honest(150.0, &mut down, &mut { spike }, &mut fps60, &mut quick),
+                    0.0,
+                    "{peak} ms clearing over {clears}, both ways {both}"
+                );
+            }
+        }
+        // Stalls: everything sent during one arrives at its end.
+        for stall in [1_000.0, 5_000.0, 25_000.0] {
+            let held = move |t: f64| {
+                let from = 30_000.0;
+                if (from..from + stall).contains(&t) {
+                    from + stall - t + 40.0
                 } else {
                     40.0
                 }
             };
-            assert_eq!(heard(120.0, Some, delay), 0.0, "{stall} ms stall");
+            for (down_held, up_held) in [(true, true), (false, true), (true, false)] {
+                let mut down = move |t: f64| if down_held { held(t) } else { 40.0 };
+                let mut up = move |t: f64| if up_held { held(t) } else { 40.0 };
+                assert_eq!(
+                    honest(90.0, &mut down, &mut up, &mut fps60, &mut quick),
+                    0.0,
+                    "{stall} ms stall, down {down_held}, up {up_held}"
+                );
+            }
         }
-        // A client frozen for 2 s: it sends nothing, then everything it owes at once, or vanilla's
-        // 10 ticks and drops the rest.
-        for catch_up in [true, false] {
-            let send = |t: f64| {
-                if (40_000.0..42_000.0).contains(&t) {
-                    (catch_up || t >= 41_500.0).then_some(42_000.0)
+        // Frozen frames, and slow ones.
+        for freeze in [300.0, 600.0, 2_000.0] {
+            let mut frame = move |t: f64| {
+                if t % 10_000.0 < 1000.0 / 60.0 {
+                    freeze
                 } else {
-                    Some(t)
+                    1000.0 / 60.0
                 }
             };
-            assert_eq!(heard(120.0, send, |_| 60.0), 0.0, "catch up {catch_up}");
+            let surplus = honest(
+                120.0,
+                &mut steady(30.0),
+                &mut steady(30.0),
+                &mut frame,
+                &mut quick,
+            );
+            assert_eq!(surplus, 0.0, "{freeze} ms frozen");
         }
-        // A burst of loss every 5 s: up to 1.2 s of retransmission, then the backlog.
-        let mut r = rand;
+        for fps in [5.0, 10.0] {
+            let mut frame = steady(1000.0 / fps);
+            let surplus = honest(
+                120.0,
+                &mut steady(20.0),
+                &mut steady(20.0),
+                &mut frame,
+                &mut quick,
+            );
+            assert_eq!(surplus, 0.0, "{fps} fps");
+        }
+        // An autosave every 15 s.
+        let mut save = |t: f64| if t % 15_000.0 < 50.0 { 2_600.0 } else { 5.0 };
+        let mut r = rand(9);
+        let mut jitter = move |_| 80.0 + r() * 120.0;
+        let mut r2 = rand(10);
+        let mut jitter2 = move |_| 80.0 + r2() * 120.0;
+        assert_eq!(
+            honest(600.0, &mut jitter, &mut jitter2, &mut fps60, &mut save),
+            0.0,
+            "autosave"
+        );
+        // A burst of loss every 5 s: up to 1.2 s of retransmission each way.
+        let mut r = rand(11);
         let mut until = 0.0;
-        let loss = move |t: f64| {
-            if t % 5_000.0 < 50.0 {
+        let mut loss = move |t: f64| {
+            if t % 5_000.0 < 20.0 {
                 until = t + r() * 1_200.0;
             }
             if t < until { until - t + 50.0 } else { 50.0 }
         };
-        assert_eq!(heard(600.0, Some, loss), 0.0, "loss");
+        let mut r = rand(12);
+        let mut until2 = 0.0;
+        let mut loss2 = move |t: f64| {
+            if t % 5_000.0 < 20.0 {
+                until2 = t + r() * 1_200.0;
+            }
+            if t < until2 { until2 - t + 50.0 } else { 50.0 }
+        };
+        assert_eq!(
+            honest(600.0, &mut loss, &mut loss2, &mut fps60, &mut quick),
+            0.0,
+            "loss"
+        );
     }
 
-    /// A sped-up client is counted for its whole excess beyond the bank, and one that stops for
-    /// longer than the window to save up for a burst is counted for most of the burst.
+    /// A client whose game runs `speed` times as fast at each moment, 80 ms each way: the surplus.
+    fn sped_up(seconds: f64, speed: &mut dyn FnMut(f64) -> f64) -> f64 {
+        let flags = counted(Model {
+            seconds,
+            down: &mut steady(80.0),
+            up: &mut steady(80.0),
+            speed,
+            frame: &mut steady(1000.0 / 60.0),
+            work: &mut steady(5.0),
+            catch_up: u32::MAX,
+        });
+        flags.iter().map(|f| f.1).sum()
+    }
+
+    /// A sped-up client is counted for all it runs ahead, less the slack and its latency, and one
+    /// that slows down to save up for a burst saves nothing: the review's cycles.
     #[test]
-    fn a_sped_up_client_is_counted_for_its_excess() {
+    fn a_sped_up_client_is_counted_for_its_surplus() {
         for factor in [1.03, 1.1, 1.5] {
-            let excess = heard(120.0, |t| Some(t / factor), |_| 80.0);
-            // The 120 s of ticks were sent in 120 / `factor` s: the rest, less the bank.
-            let expected = 120_000.0 * (1.0 - 1.0 / factor) - DRIFT_BANK_MS;
+            let surplus = sped_up(120.0, &mut |_| factor);
+            let expected = 120_000.0 * (factor - 1.0);
             assert!(
-                (excess - expected).abs() < 200.0,
-                "{factor}: {excess} of {expected}"
+                (expected - 1_500.0..=expected).contains(&surplus),
+                "{factor}: {surplus} of {expected}"
             );
         }
-        // Silent for 40 s, then twice as fast for 40 s: the bound follows the best of the last
-        // 30 s down into the silence, so most of what the burst makes up counts.
-        let send = |t: f64| {
-            if t < 10_000.0 {
-                Some(t)
-            } else if t < 50_000.0 {
-                None
-            } else {
-                Some(50_000.0 + (t - 50_000.0) / 2.0)
-            }
-        };
-        let excess = heard(130.0, send, |_| 50.0);
-        assert!((20_000.0..27_000.0).contains(&excess), "{excess}");
+        for (slow, slow_s, fast, fast_s) in [
+            (0.5, 14.0, 2.0, 7.0),
+            (0.5, 10.0, 3.0, 2.5),
+            (0.7, 20.0, 1.6, 10.0),
+        ] {
+            let cycle = (slow_s + fast_s) * 1000.0;
+            let surplus = sped_up(120.0, &mut |t| {
+                if t % cycle < slow_s * 1000.0 {
+                    slow
+                } else {
+                    fast
+                }
+            });
+            // Every fast stretch counts what it runs ahead, less the slack and the latency.
+            let per_cycle = fast_s * 1000.0 * (fast - 1.0) - 800.0;
+            let cycles = (120_000.0 / cycle).floor();
+            assert!(
+                surplus >= per_cycle * cycles,
+                "{slow} for {slow_s} s, {fast} for {fast_s} s: {surplus}"
+            );
+        }
     }
 }

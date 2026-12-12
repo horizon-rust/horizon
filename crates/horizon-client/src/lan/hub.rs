@@ -4710,13 +4710,16 @@ impl Hub {
                     // sent (used up by it): nothing is queued for the rest, or with no listener.
                     // Without a listener the ledger is still kept, so one listening later is not
                     // fed stale pings.
-                    let answers_a_ping = self.guests.get(i).is_some_and(|g| {
+                    let sent = self.guests.get(i).and_then(|g| {
                         g.pings
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .answered(p.id, std::time::Instant::now())
+                            .answered_sent(p.id, std::time::Instant::now())
                     });
-                    if self.pong_listened && answers_a_ping {
+                    if let Some(sent) = sent {
+                        self.anticheat_answered(i, sent);
+                    }
+                    if self.pong_listened && sent.is_some() {
                         events.push(HostEvent::Pong { conn, id: p.id });
                     }
                 }

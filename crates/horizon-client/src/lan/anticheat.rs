@@ -317,6 +317,17 @@ fn text(s: &str, color: &str) -> Tag {
     ])
 }
 
+/// `at` in milliseconds of the timer's clock (from the first time it was asked; a ping sent before
+/// then is negative, never moved later).
+fn clock_ms(at: Instant) -> f64 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    match at.checked_duration_since(epoch) {
+        Some(after) => after.as_secs_f64() * 1000.0,
+        None => -epoch.duration_since(at).as_secs_f64() * 1000.0,
+    }
+}
+
 impl Hub {
     /// Turn the anticheat on with these settings, or off (`config.enabled` false).
     pub fn set_anticheat(&mut self, config: Config) {
@@ -324,8 +335,8 @@ impl Hub {
     }
 
     /// The start of a server tick: the time since the previous one fills each player's timer balance,
-    /// and the timer's drift ([`horizon_anticheat::timer::Drift`]) flags what the clients' ticks ran
-    /// over it.
+    /// and the timer's clock ([`horizon_anticheat::timer::Clock`]) flags what the clients' ticks
+    /// spent beyond the server's clock.
     pub(super) fn anticheat_tick(&mut self, tick_rate: f32) -> Vec<HostEvent> {
         let mut events = Vec::new();
         let Some(ac) = self.anticheat.as_deref_mut() else {
@@ -355,15 +366,15 @@ impl Hub {
             let excess = self.guests.update(i, |g| {
                 if restart {
                     g.anticheat.timer.reset();
-                    g.anticheat.drift.reset();
+                    g.anticheat.clock.reset();
                 }
                 g.anticheat.timer.elapse(ms, &ac.config.timer);
-                g.anticheat.drift.elapse(ms)
+                g.anticheat.clock.elapse(ms)
             });
             over.extend(excess.map(|excess| (i, excess)));
         }
         for (i, excess) in over {
-            let weight = horizon_anticheat::timer::Drift::weight(excess);
+            let weight = horizon_anticheat::timer::Clock::weight(excess);
             let detail = format!("ticks ran {excess:.0} ms ahead of the clock");
             self.flag(i, Check::Timer, weight, &detail, &mut events);
         }
@@ -411,8 +422,9 @@ impl Hub {
         // handled before the next tick credits its time), or just after one, is no fast client.
         let stalled =
             self.ticks < ac.stalled_until || ac.last_tick.is_some_and(|t| t.elapsed() > STALL);
+        let now = clock_ms(Instant::now());
         let ahead = self.guests.update(i, |g| {
-            g.anticheat.drift.tick_end(rate);
+            g.anticheat.clock.tick_end(now, rate);
             g.anticheat
                 .timer
                 .tick_end(rate, config)
@@ -427,6 +439,20 @@ impl Hub {
             ac.write_log(&format!(
                 "{name} ran {ahead:.0} ms ahead of the timer's balance; log only"
             ));
+        }
+    }
+
+    /// ServerboundPongPacket from guest `i` to a ping the server sent at `sent`: the timer's clock
+    /// knows the client had reached that time.
+    pub(super) fn anticheat_answered(&mut self, i: usize, sent: Instant) {
+        if self
+            .anticheat
+            .as_deref()
+            .is_some_and(|ac| ac.config.runs(Check::Timer))
+        {
+            let sent = clock_ms(sent);
+            self.guests
+                .update_nameless(i, |g| g.anticheat.clock.pong(sent));
         }
     }
 

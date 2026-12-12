@@ -159,11 +159,13 @@ macro_rules! checks {
 
 checks! {
     /// Timer: more client ticks than the server's clock allows (a sped-up game). Vanilla's client ends
-    /// every tick with ServerboundClientTickEndPacket, at the server's tick rate. The level rises with
-    /// how far the client's ticks have run ahead of the clock beyond the best they reached in the last
-    /// 30 s ([`timer::Drift`]: 1 for each 80 ms, at most 3 a second), which a client on time never
-    /// does, whatever its connection: a stall's backlog only brings it back. It kicks by default: 1.1
-    /// times as fast in about 25 s, 1.03 times in about 2 minutes. A balance that wall-clock time
+    /// every tick with ServerboundClientTickEndPacket, at the server's tick rate, and answers the ping
+    /// that ends each server tick before it runs the ticks its frame owes. The level rises with the
+    /// time its ticks have spent beyond the server's clock, that time never counted as more than
+    /// [`timer::CLOCK_SLACK_MS`] behind the send time of a ping it had answered ([`timer::Clock`]: 1
+    /// for each 80 ms, at most 3 a second), which a client on time never reaches whatever its
+    /// connection does: latency that rises or clears, stalls and their backlog. It kicks by default:
+    /// 1.1 times as fast in about 20 s, 1.03 times in about 1.5 minutes. A balance that wall-clock time
     /// fills, capped so a pause can't be saved up for a burst, also logs a client `tolerance_ms`
     /// ahead (once every 10 s), with no level.
     timer: Timer => TimerConfig [0.0, 10.0, 20.0, 0.15, 0] {
@@ -357,8 +359,8 @@ pub struct Player {
     /// When each check last alerted, in the same milliseconds.
     alerted: [Option<f64>; CHECKS],
     pub timer: timer::Balance,
-    /// The timer's acting rule ([`timer::Drift`]).
-    pub drift: timer::Drift,
+    /// The timer's acting rule ([`timer::Clock`]).
+    pub clock: timer::Clock,
     /// `movement`'s weight not yet flagged, and its speed rule's shadow score.
     pub movement: movement::State,
     /// The server tick and height where the ground last held the player.

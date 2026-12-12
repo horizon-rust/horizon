@@ -29,14 +29,14 @@ impl PingLedger {
     /// An answer numbered `id` arrived at `now`: whether it answers a ping still waiting. That ping
     /// is used up, so the same answer again is not.
     pub fn answered(&mut self, id: i32, now: Instant) -> bool {
+        self.answered_sent(id, now).is_some()
+    }
+
+    /// [`Self::answered`], with when the ping it answers went out.
+    pub fn answered_sent(&mut self, id: i32, now: Instant) -> Option<Instant> {
         self.expire(now);
-        match self.sent.iter().position(|(sent, _)| *sent == id) {
-            Some(at) => {
-                self.sent.remove(at);
-                true
-            }
-            None => false,
-        }
+        let at = self.sent.iter().position(|(sent, _)| *sent == id)?;
+        self.sent.remove(at).map(|(_, sent)| sent)
     }
 
     fn expire(&mut self, now: Instant) {
