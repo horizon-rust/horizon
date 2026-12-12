@@ -810,8 +810,9 @@ impl Launcher {
         }
         self.mods_check(to_check);
         if done {
-            // A data pack put into a world shows in its list on Home.
+            // Home may already have read these lists before the browser installed a pack.
             self.world_packs.reread();
+            self.game_packs.stale();
         }
         for l in loaded {
             self.mods_loaded(l);
@@ -1275,7 +1276,11 @@ impl Launcher {
             InstallRequest::Installed(..) => None,
         };
         self.mods.message = None;
-        self.mods.busy = Some((id.clone(), format!("Asking {}…", source.label()), 0.));
+        self.mods.busy = Some((
+            id.clone(),
+            trf("Asking {source}…", &[("source", source.label())]),
+            0.,
+        ));
         self.mods.updates.remove(&(source, id.clone()));
         let everything = self.mods.everything || self.mods.browse.filters.other_version();
         // A modpack is ported for the selected version as soon as it is imported.
@@ -1350,7 +1355,7 @@ impl Launcher {
                                 url,
                             );
                         }
-                        return Ok(trf(
+                        let mut text = trf(
                             "Installed {pack} {version} as its own profile with {mods}, each \
                              checked. Play it from the list above.",
                             &[
@@ -1358,11 +1363,22 @@ impl Launcher {
                                 ("version", &pack.version),
                                 ("mods", &pack.mods.join(", ")),
                             ],
-                        ));
+                        )
+                        .to_string();
+                        if !pack.held_off.is_empty() {
+                            text.push_str(&format!(
+                                " {}",
+                                trf(
+                                    "Native mods left off until you allow them: {mods}.",
+                                    &[("mods", &pack.held_off.join(", "))]
+                                )
+                            ));
+                        }
+                        return Ok(text);
                     }
                     if modpack {
-                        let folder = modpacks::ports_dir().join("downloads");
-                        let file = installed::fetch_modpack(&*source, &p, &folder, &|f| {
+                        let folder = modpacks::downloads()?;
+                        let file = installed::fetch_modpack(&*source, &p, folder.path(), &|f| {
                             progress(&p.title, f)
                         })?;
                         let log = |line: String| progress(&line, 1.);
@@ -1452,6 +1468,7 @@ impl Launcher {
         let field = div()
             .id("mods-search")
             .track_focus(&m.focus)
+            .child(crate::pad_nav::field(&m.focus))
             .flex()
             .items_center()
             .gap(px(10.))
@@ -2094,8 +2111,11 @@ impl Launcher {
                         .items_center()
                         .gap(px(8.))
                         .cursor_pointer()
-                        // Its id sits under the row's own, so one name serves every row.
-                        .child(switch("mods-switch-knob", on, &t))
+                        // Each row's switch needs its own id: a knob's slide is tracked by id
+                        // alone, so one shared name would slide every row's knob for another
+                        // row's change, leaving on knobs on the left and the off knob on the
+                        // right (#21308).
+                        .child(switch(format!("mods-switch-knob-{}", e.project), on, &t))
                         .child(text(theme::LABEL).text_color(t.ink_soft).child(if on {
                             tr("On")
                         } else {

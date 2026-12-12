@@ -22,6 +22,7 @@ pub mod tree_extra;
 pub mod tree_misc;
 pub mod tree_scoreboard;
 pub mod tree_world;
+mod uri;
 pub mod vanilla;
 mod vanilla_order;
 
@@ -441,6 +442,9 @@ pub enum Suggests {
     /// SuggestionProviders.ASK_SERVER: the server completes the node
     /// (ClientSuggestionProvider.customSuggestion); nothing locally.
     AskServer,
+    /// TagCommand: the tags of the parsed `targets` (`getTags`), which only
+    /// the server can resolve; the answer comes as the server's reply.
+    EntityTags,
     /// OpCommand: the online players who are not operators.
     NonOperators,
     /// DeOpCommands: the operators' names (PlayerList.getOpNames).
@@ -889,7 +893,7 @@ impl Suggests {
             Suggests::Whitelisted => {
                 builder.suggest_matching(reg.whitelisted.iter().map(String::as_str))
             }
-            Suggests::Nothing | Suggests::AskServer => {}
+            Suggests::Nothing | Suggests::AskServer | Suggests::EntityTags => {}
         }
     }
 }
@@ -949,6 +953,42 @@ impl Dispatcher {
         let mut tree = self.clone();
         for node in &mut tree.nodes {
             node.children.retain(|&child| !self.nodes[child].restricted);
+        }
+        tree
+    }
+    /// This tree without the command paths a player is refused (each path is the node names from
+    /// the root): the node ending a path stops running its command, and it leaves its parent once
+    /// nothing is below it, walking back up the same way. A node other usages still reach stays.
+    /// A path the tree lacks is skipped. It is the pruning a player's sent tree gets, for the
+    /// completions the server answers with.
+    pub fn without_paths(&self, paths: &[Vec<String>]) -> Self {
+        let mut tree = self.clone();
+        for path in paths {
+            let mut chain: Vec<(usize, usize)> = Vec::new();
+            let mut current = 0;
+            for name in path {
+                let next = tree.nodes[current]
+                    .children
+                    .iter()
+                    .copied()
+                    .find(|&child| tree.nodes[child].name() == name);
+                let Some(next) = next else {
+                    chain.clear();
+                    break;
+                };
+                chain.push((current, next));
+                current = next;
+            }
+            if chain.is_empty() {
+                continue;
+            }
+            tree.nodes[current].command = None;
+            for &(parent, child) in chain.iter().rev() {
+                if !tree.nodes[child].children.is_empty() || tree.nodes[child].command.is_some() {
+                    break;
+                }
+                tree.nodes[parent].children.retain(|&c| c != child);
+            }
         }
         tree
     }
@@ -1334,6 +1374,24 @@ impl Dispatcher {
     ) -> (Range, Vec<Suggestion>, bool) {
         self.suggestions_within(parse, cursor, reg, reg.permission)
     }
+    /// The custom provider of the node the completion at `cursor` comes from,
+    /// for a source at `permission` (`suggestions_within` skips the others).
+    pub fn suggests_at(
+        &self,
+        parse: &ParseResults,
+        cursor: usize,
+        permission: u8,
+    ) -> Option<&Suggests> {
+        let (parent, _, _) = parse.context.suggestion_context(cursor);
+        self.nodes[parent].children.iter().find_map(|&child| {
+            let node = &self.nodes[child];
+            (node.permission <= permission)
+                .then_some(node.suggests.as_ref())
+                .flatten()
+        })
+    }
+    /// `CommandDispatcher.getCompletionSuggestions`: an empty merge has range `(0, 0)`,
+    /// even if a child was given a builder at a nonzero offset.
     fn suggestions_within(
         &self,
         parse: &ParseResults,
@@ -1350,6 +1408,8 @@ impl Dispatcher {
             if self.nodes[child].permission > permission {
                 continue;
             }
+            // EntityTags is a server-side provider; only a received
+            // AskServer node can send a request from the client tree.
             ask |= matches!(self.nodes[child].suggests, Some(Suggests::AskServer));
             let mut builder = SuggestionsBuilder::new(truncated, start);
             match &self.nodes[child].kind {
@@ -1367,16 +1427,6 @@ impl Dispatcher {
             all.extend(builder.out);
         }
         let (range, list) = merge_suggestions(truncated, all);
-        // The reply's range is the builder's, covering the token being typed, even when nothing
-        // is suggested locally: a node that asks the server (`ask_server`, and the mods' own
-        // `tab_complete` answers for the free `id`) brings its completions with the server's
-        // reply, which the chat applies to that token. The empty list's `(0, 0)` would paste
-        // what the server adds at the start of the line.
-        let range = if list.is_empty() {
-            (start, truncated.len())
-        } else {
-            range
-        };
         (range, list, ask)
     }
     /// Brigadier's `getSmartUsage(node, source, optional, deep)`. Brigadier recurses once per
