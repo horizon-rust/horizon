@@ -5371,7 +5371,9 @@ fn leaving_a_realm_returns_to_realms_and_a_server_to_its_list() {
 
 /// horizon-rust/horizon#21331: a server's mannequin crouches by its pose (a
 /// later shared-flags packet keeps it crouched) and the client's entity tick
-/// swims it forward in the swimming pose.
+/// swims it forward in the swimming pose. #22063: it also lies down in the
+/// sleeping pose (and stands again when the pose changes back), and an empty
+/// `DATA_DESCRIPTION` hides its label instead of showing the default one.
 #[test]
 #[ignore = "daily"]
 fn a_servers_mannequin_is_drawn_in_its_pose() {
@@ -5416,6 +5418,67 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
             game.tick_remote_entities(true);
         }
         assert_eq!(mannequin(game).extra.swim.amount(1.0), 1.0, "swum forward");
+
+        // Sleeping: the model lies along its body yaw, not standing. Back to
+        // standing (the server's `/data merge ... pose:"standing"`), it stands.
+        let up_y = |game: &Game<'_>| {
+            horizon_client::mobs::render::base_transform_at(
+                &mannequin(game),
+                1.0,
+                glam::Mat4::IDENTITY,
+            )
+            .transform_vector3(glam::Vec3::Y)
+            .y
+            .abs()
+        };
+        data(
+            game,
+            vec![(6, serializer::POSE, Value::Id(Pose::Sleeping.id()))],
+        );
+        for _ in 0..12 {
+            game.tick_remote_entities(true);
+        }
+        assert_eq!(
+            mannequin(game).extra.avatar_pose,
+            Pose::Sleeping,
+            "the sleeping pose arrived"
+        );
+        assert!(up_y(game) < 1.0e-4, "sleeping, the model lies flat");
+        data(
+            game,
+            vec![(6, serializer::POSE, Value::Id(Pose::Standing.id()))],
+        );
+        for _ in 0..12 {
+            game.tick_remote_entities(true);
+        }
+        assert_eq!(mannequin(game).extra.avatar_pose, Pose::Standing);
+        assert!(up_y(game) > 0.99, "standing again, the model stands");
+
+        // `hide_description`: an empty DATA_DESCRIPTION hides the label.
+        use horizon_client::mobs::MannequinDescription as D;
+        assert_eq!(mannequin(game).extra.description, D::Default);
+        data(
+            game,
+            vec![(19, serializer::OPTIONAL_COMPONENT, Value::OptText(None))],
+        );
+        assert_eq!(
+            mannequin(game).extra.description,
+            D::Hidden,
+            "an empty description hides the label"
+        );
+        assert!(
+            mannequin(game).extra.description.component().is_none(),
+            "no description component is drawn"
+        );
+        data(
+            game,
+            vec![(
+                19,
+                serializer::OPTIONAL_COMPONENT,
+                Value::OptText(D::Default.component()),
+            )],
+        );
+        assert_eq!(mannequin(game).extra.description, D::Default);
     });
 }
 #[test]
