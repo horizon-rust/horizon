@@ -658,6 +658,7 @@ impl Game<'_> {
             }
             Target::Fangs(id) => {
                 let owner = self.loaded_fangs_owner(&tag);
+                let owner_uuid = Self::fangs_owner_uuid(&tag);
                 let at = entity_nbt::position(&tag).ok_or_else(stale)?;
                 if let Some(i) = self.fangs.list.iter().position(|e| e.id == id) {
                     self.fangs.list.update(i, |f| {
@@ -666,6 +667,7 @@ impl Game<'_> {
                         f.warmup =
                             horizon_client::save::number(tag.get("Warmup")).unwrap_or(0) as i32;
                         f.owner = owner;
+                        f.owner_uuid = owner_uuid;
                     });
                 }
             }
