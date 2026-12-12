@@ -98,6 +98,11 @@ pub struct Memories {
     pub cannot_hunt: bool,
     /// `AVOID_TARGET`.
     pub avoid: Option<AvoidTarget>,
+    /// `BREED_TARGET`: the hoglin partner its breed walk heads to. Erased
+    /// by a hit (`HoglinAi.wasHurtBy`) and when an attack target is taken
+    /// (`HoglinAi.setAttackTarget`), separately from the love timer
+    /// itself, which keeps running.
+    pub breed_target: Option<u32>,
     /// `RIDE_TARGET`.
     pub ride: Option<RideTarget>,
     /// A piglin's `HURT_BY` is set: the `HurtBySensor` saw damage taken
@@ -167,11 +172,6 @@ pub struct Memories {
     /// A hit stopped the admiring (`wasHurtBy`): the `FinishAdmiring` it raised
     /// doesn't barter.
     pub hit_stop: bool,
-    /// A hoglin's `BREED_TARGET`: the partner its breed walk is heading to,
-    /// set when the breed goal starts and erased by `wasHurtBy` and by taking
-    /// an attack target (`setAttackTarget`). Erasing it stops the walk; the
-    /// love timer (`in_love`) is a separate state vanilla does not touch there.
-    pub breed_target: Option<u32>,
 }
 /// `PiglinAi.setAngerTarget` and `PiglinBruteAi.setAngerTarget`: remember
 /// `who` as `ANGRY_AT` for 600 ticks, erasing the can't-reach walk time. The
@@ -982,12 +982,13 @@ pub fn forget_breed_target(m: &mut Mob) {
     m.extra.piglin.breed_target = None;
 }
 /// `HoglinAi.wasHurtBy`, which `Hoglin.hurtServer` calls: erases `PACIFIED`
-/// and `BREED_TARGET`: a hit ends the pacified state and a hurt hoglin stops
-/// approaching its partner; a baby retreats from the attacker, an adult
-/// retaliates when `maybeRetaliate` allows. The hurt-by goal does the
-/// retaliating, so a hit that does not get it is used up. A retaliation is
-/// broadcast to the visible adult hoglins (`broadcastAttackTarget`,
-/// `NEAREST_VISIBLE_ADULT_HOGLINS`).
+/// and `BREED_TARGET` (the love timer itself is untouched, so the hoglin
+/// stays in love and the walk can start again): a hit ends the pacified
+/// state and stops the breed walk to its partner; a baby retreats from the
+/// attacker, an adult retaliates when `maybeRetaliate` allows. The hurt-by
+/// goal does the retaliating, so a hit that does not get it is used up. A
+/// retaliation is broadcast to the visible adult hoglins
+/// (`broadcastAttackTarget`, `NEAREST_VISIBLE_ADULT_HOGLINS`).
 fn hoglin_hurt(
     m: &mut Mob,
     w: &MobWorld,
@@ -4596,23 +4597,61 @@ mod hoglin_pacified_feeding_tests {
         });
         assert!(ran, "vanilla data is missing");
     }
-    /// `HoglinAi.wasHurtBy` erases `PACIFIED` and `BREED_TARGET` together,
-    /// and nothing else: a hit hoglin stops walking to its partner (the breed
-    /// goal consults the breed target) but stays in love, hearts and all.
+    /// `HoglinAi.wasHurtBy` erases `PACIFIED` and `BREED_TARGET` only: the
+    /// love timer (and its hearts) survive, the breed walk stops because
+    /// its target memory is gone, and the walk can start again while the
+    /// hoglin is still in love, as `AnimalMakeLove` can.
     #[test]
     #[ignore = "daily"]
-    fn a_hit_hoglin_forgets_its_breed_target() {
+    fn a_hit_hoglin_forgets_its_breed_target_but_stays_in_love() {
+        use crate::mobs::goals::{Breed, Goal};
+        // A calm in-love partner hoglin east of the hoglin.
+        let mut partner = hoglin(0);
+        partner.id = 2;
+        partner.position = Vec3::new(2.5, 0.0, 0.5);
+        partner.extra.in_love = 600;
+        let calm = [partner.seen(None, &crate::items::Items::empty())];
         let mut lr = crate::mobs::world::level_random(5);
-        let ran = with_built_test_world(&[], build(false), |w, _| {
+        let ran = with_built_test_world(&calm, build(false), |w, _| {
             let mut m = hoglin(0);
             m.extra.ints[0] = 200;
             m.extra.in_love = 600;
-            m.extra.piglin.breed_target = Some(21);
+            let mut level = crate::health::TestLevel::new(0);
             let mut events = Vec::new();
-            hoglin_hurt(&mut m, w, &mut lr, &mut events, Who::Mob(999));
+            let mut cx = Cx {
+                w,
+                level: &mut level.level(),
+                events: &mut events,
+            };
+            let mut breed = Breed::new(1.0);
+            assert!(breed.can_use(&mut m, &mut cx), "a partner in love");
+            breed.start(&mut m, &mut cx);
+            assert_eq!(
+                m.extra.piglin.breed_target,
+                Some(2),
+                "the walk remembers its partner"
+            );
+            assert!(
+                breed.can_continue(&mut m, &mut cx),
+                "walking to the partner"
+            );
+
+            let mut hurt_events = Vec::new();
+            hoglin_hurt(&mut m, w, &mut lr, &mut hurt_events, Who::Mob(999));
             assert_eq!(m.extra.ints[0], 0, "PACIFIED erased");
+            assert_eq!(
+                m.extra.in_love, 600,
+                "the love timer and hearts survive the hit"
+            );
             assert_eq!(m.extra.piglin.breed_target, None, "BREED_TARGET erased");
-            assert_eq!(m.extra.in_love, 600, "the love timer is not erased");
+            assert!(
+                !breed.can_continue(&mut m, &mut cx),
+                "the active breed walk stops with its target memory gone"
+            );
+            assert!(
+                breed.can_use(&mut m, &mut cx),
+                "still in love with the memory erased, the walk can start again"
+            );
         });
         assert!(ran, "vanilla data is missing");
     }

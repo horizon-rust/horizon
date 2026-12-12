@@ -2327,9 +2327,10 @@ impl Goal for Breed {
             return false;
         }
         let species = m.species();
-        // `AnimalMakeLove.canStart`: no walk starts while a breed target
-        // stands (for a hoglin the goal's own start-stop cycle is that
-        // memory's keeper, as in `start`/`stop` below).
+        // `AnimalMakeLove` only starts while `BREED_TARGET` is absent (a
+        // hoglin already walking to a remembered partner does not restart
+        // for another, and a hit erasing the memory is what lets it start
+        // again).
         if species == Species::Hoglin && m.extra.piglin.breed_target.is_some() {
             return false;
         }
@@ -2395,9 +2396,8 @@ impl Goal for Breed {
         self.partner.is_some()
     }
     fn start(&mut self, m: &mut Mob, _: &mut Cx) {
-        // `AnimalMakeLove.start` remembers the partner as `BREED_TARGET`;
-        // a hoglin's walk rides on that memory (see its erasure in
-        // `piglin::forget_breed_target`), the love timer aside.
+        // `AnimalMakeLove.start`: the partner becomes the hoglin's
+        // `BREED_TARGET`, the memory its walk then keys on.
         if m.species() == Species::Hoglin {
             m.extra.piglin.breed_target = self.partner;
         }
@@ -2408,13 +2408,14 @@ impl Goal for Breed {
             // BreedGoal.canContinueToUse: `!this.partner.isPanicking()`.
             .is_some_and(|s| s.alive && s.in_love && !s.panicking)
             && self.love_time < 60
-            // A hoglin whose `BREED_TARGET` was erased (hurt, or a taken
-            // attack target) stops walking to its partner even though it
-            // stays in love and the partner does too.
+            // `AnimalMakeLove.canStillUse`: a hoglin's `BREED_TARGET` must
+            // still name this partner, so a hit erasing it stops the walk
+            // here even though the love timer runs on.
             && (m.species() != Species::Hoglin
                 || m.extra.piglin.breed_target == self.partner)
     }
     fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        // `AnimalMakeLove.stop` erases its own `BREED_TARGET` and its walk.
         if m.species() == Species::Hoglin {
             m.extra.piglin.breed_target = None;
             m.nav_stop();
