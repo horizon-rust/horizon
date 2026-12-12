@@ -8,9 +8,10 @@ use super::*;
 #[ignore = "daily"]
 fn recheck_close_of_a_double_copper_chest_sounds_only_from_its_right_half() {
     super::super::native_entity_refs::tests::with_game(|game| {
-        game.world
-            .chunks
-            .insert((0, 0), std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+        );
         // A double copper chest facing north: the right half at x=8, its
         // left half west of it at x=7.
         let right = [8, 64, 8];
@@ -27,10 +28,9 @@ fn recheck_close_of_a_double_copper_chest_sounds_only_from_its_right_half() {
             };
             let id = game.pack.assets.registry.id(&state).unwrap();
             game.world.set(p[0], p[1], p[2], id).unwrap();
-            game.world.block_entities.insert(
-                (p[0], p[1], p[2]),
-                BlockEntity::Chest(vec![None; 27]),
-            );
+            game.world
+                .block_entities
+                .insert((p[0], p[1], p[2]), BlockEntity::Chest(vec![None; 27]));
         }
         // The golem opened both halves and is gone: the recheck closes
         // each half key in turn.
