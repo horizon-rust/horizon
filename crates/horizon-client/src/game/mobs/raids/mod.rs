@@ -497,7 +497,12 @@ impl Game<'_> {
     /// The loot facts of a live mob (`drops::loot_entity`), with a raider's
     /// whole `Raider.hasRaid`: its own raid, or an active raid at its block.
     pub(super) fn mob_loot_entity(&self, m: &Mob) -> horizon_world::loot::LootEntity {
-        let mut e = horizon_client::mobs::drops::loot_entity(m, None);
+        let vehicle = m
+            .extra
+            .mount
+            .and_then(|id| self.mobs.iter().find(|o| o.id == id))
+            .map(|o| horizon_world::loot::LootEntity::new(&o.kind.id));
+        let mut e = horizon_client::mobs::drops::loot_entity(m, vehicle);
         if e.captain.is_some() && !e.has_raid {
             e.has_raid = self.raid_at_mob(m);
         }

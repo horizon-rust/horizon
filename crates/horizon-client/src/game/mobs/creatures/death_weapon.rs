@@ -221,28 +221,35 @@ impl Game<'_> {
                     }),
                 None => None,
             };
-            let direct = match &m.last_direct {
+            let (direct, is_direct) = match &m.last_direct {
                 // A command or mod's explicit direct entity, which the damage type cannot name.
                 Some(Some(kind)) if source.as_ref().is_some_and(|s| s.kind == *kind) => {
-                    source.clone()
+                    (source.clone(), None)
                 }
-                Some(Some(kind)) => Some(LootEntity {
-                    kind: kind.clone(),
-                    ..LootEntity::default()
-                }),
-                Some(None) => None,
-                None => match projectile_entity(d.kind) {
-                    Some(kind) => Some(LootEntity {
-                        kind: kind.into(),
+                Some(Some(kind)) => (
+                    Some(LootEntity {
+                        kind: kind.clone(),
                         ..LootEntity::default()
                     }),
-                    None => source.clone(),
+                    Some(false),
+                ),
+                Some(None) => (None, Some(source.is_none())),
+                None => match projectile_entity(d.kind) {
+                    Some(kind) => (
+                        Some(LootEntity {
+                            kind: kind.into(),
+                            ..LootEntity::default()
+                        }),
+                        Some(false),
+                    ),
+                    None => (source.clone(), Some(true)),
                 },
             };
             LootDamage {
                 kind: source_damage_type(d).into(),
                 source,
                 direct,
+                is_direct,
             }
         });
         let vehicle = m
@@ -395,7 +402,8 @@ impl Game<'_> {
                     // on the enderman's own random, as vanilla enchants it.
                     use horizon_client::mobs::enderman;
                     let at_pos = [m.position.x, m.position.y, m.position.z];
-                    let mut tool = horizon_client::items::ItemStack::new("minecraft:diamond_axe", 1);
+                    let mut tool =
+                        horizon_client::items::ItemStack::new("minecraft:diamond_axe", 1);
                     let special = self.local_difficulty(at_pos).special();
                     let picked = world_stations!(self).enchantments.enchant_from_provider(
                         world_items!(self),

@@ -248,6 +248,7 @@ pub fn main() -> horizon_client::Result<()> {
                     kind: kind.to_owned(),
                     source,
                     direct,
+                    is_direct: None,
                 };
             let source = match get("source", "attack").as_str() {
                 "attack" => match &killer {
