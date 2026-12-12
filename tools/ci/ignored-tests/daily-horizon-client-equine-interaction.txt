@@ -1,2 +1,2 @@
-horizon-client game::mounts::tests::a_baby_llama_holding_a_golden_dandelion_is_not_fed_or_made_mad lib daily resources
+horizon-client game::mounts::tests::a_guarded_baby_llama_ages_through_animal_and_is_not_made_mad lib daily resources
 horizon-client game::mounts::tests::a_zombie_horse_arms_a_foal_is_chested_and_a_skeleton_horse_is_mounted lib daily resources
