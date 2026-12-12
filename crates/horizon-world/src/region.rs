@@ -360,6 +360,11 @@ fn create_folders(names: &mut BTreeSet<PathBuf>, folder: &Path) -> io::Result<()
     while !at.as_os_str().is_empty() {
         match fs::symlink_metadata(at) {
             Ok(meta) if meta.file_type().is_dir() => break,
+            Ok(meta) if meta.file_type().is_symlink() && !missing.is_empty() => {
+                // The world itself may be a link to a selected folder. Once a child folder has
+                // been found, links inside that trusted root are refused by world validation.
+                break;
+            }
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

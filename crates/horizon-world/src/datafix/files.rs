@@ -124,12 +124,16 @@ fn write_via_temporary(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     // A stale temporary from a stopped write, or a link, is replaced; a folder
     // with its name makes this fail.
-    let written = horizon_core::no_follow::create_with(options, &temporary)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temporary, path));
+    let written = horizon_core::no_follow::create_with(
+        options,
+        &temporary,
+        temporary.parent().unwrap_or(Path::new(".")),
+    )
+    .and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    })
+    .and_then(|()| fs::rename(&temporary, path));
     if let Err(e) = written {
         if fs::symlink_metadata(&temporary).is_ok_and(|meta| meta.file_type().is_file()) {
             let _ = fs::remove_file(&temporary);

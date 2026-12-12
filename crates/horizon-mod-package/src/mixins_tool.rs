@@ -63,14 +63,22 @@ pub fn apply(root: &Path, patch: &str) -> Result<(), String> {
         }
         // A source tree can hold links: the file and every folder between it and `root` must be
         // real ones, so the patch neither reads nor writes outside `root`.
+        let relative = Path::new(path);
         let mut file = root.to_path_buf();
-        for part in path.split('/') {
+        let mut components = relative.components().peekable();
+        while let Some(part) = components.next() {
             file.push(part);
-            if fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_symlink()) {
-                return Err(format!("{path}: the patch names a linked path"));
+            match fs::symlink_metadata(&file) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(format!("{path}: the patch names a linked path"));
+                }
+                Ok(meta) if components.peek().is_some() && !meta.is_dir() => {
+                    return Err(format!("{path}: the patch path is not a directory"));
+                }
+                Ok(_) | Err(_) => {}
             }
         }
-        horizon_core::no_follow::check_parents(&file).map_err(|e| format!("{path}: {e}"))?;
+        horizon_core::no_follow::check_parents(&file, root).map_err(|e| format!("{path}: {e}"))?;
         let text = fs::read_to_string(&file).map_err(|e| format!("{path}: {e}"))?;
         let old: Vec<&str> = text.lines().collect();
         let mut new: Vec<String> = Vec::new();
@@ -121,7 +129,7 @@ pub fn apply(root: &Path, patch: &str) -> Result<(), String> {
     let mut options = fs::OpenOptions::new();
     options.write(true).truncate(true);
     for (file, text) in changed {
-        horizon_core::no_follow::check_parents(&file)
+        horizon_core::no_follow::check_parents(&file, root)
             .map_err(|e| format!("{}: {e}", file.display()))?;
         horizon_core::no_follow::open(&options, &file)
             .and_then(|mut out| out.write_all(text.as_bytes()))

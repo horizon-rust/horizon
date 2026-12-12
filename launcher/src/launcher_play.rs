@@ -247,10 +247,7 @@ impl Launcher {
     pub(crate) fn build_import_consent(&self, cx: &mut Context<Self>) -> Option<Div> {
         let path = self.pending_build_import.as_ref()?;
         let t = self.theme;
-        let file = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        let file = path.display().to_string();
         Some(
             div()
                 .absolute()
@@ -296,7 +293,12 @@ impl Launcher {
                                 .justify_end()
                                 .gap(px(12.))
                                 .child(
-                                    button("build-import-cancel", "Cancel", Kind::Secondary, &t)
+                                    button(
+                                        "build-import-cancel",
+                                        tr("Cancel"),
+                                        Kind::Secondary,
+                                        &t,
+                                    )
                                         .w(px(120.))
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                             this.cancel_build_import();
@@ -306,7 +308,7 @@ impl Launcher {
                                 .child(
                                     button(
                                         "build-import-trust",
-                                        "Trust and import",
+                                        tr("Trust and import"),
                                         Kind::Primary,
                                         &t,
                                     )

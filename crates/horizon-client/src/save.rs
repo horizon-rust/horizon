@@ -299,7 +299,12 @@ impl SessionLock {
         options.write(true);
         let file = match horizon_core::no_follow::open(&options, &world.join("session.lock")) {
             Ok(file) => file,
-            Err(e) => return e.kind() == std::io::ErrorKind::PermissionDenied,
+            Err(e) => {
+                return matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
+                );
+            }
         };
         match try_lock(&file) {
             Err(fs::TryLockError::WouldBlock) => true,

@@ -43,33 +43,33 @@ pub fn open(options: &OpenOptions, path: &Path) -> io::Result<File> {
     }
 }
 
-/// Refuse a symbolic link or a non-directory in any existing parent component of `path`.
-/// Missing ancestors are left for the caller to create.
-pub fn check_parents(path: &Path) -> io::Result<()> {
-    let Some(mut parent) = path.parent() else {
-        return Ok(());
-    };
-    let mut parents = Vec::new();
-    loop {
-        parents.push(parent);
-        let Some(next) = parent.parent() else {
-            break;
-        };
-        if next == parent {
+/// Refuse a symbolic link or a non-directory in any existing parent component below `root`.
+/// The root itself is trusted and may be a link to a directory, as with a selected world or
+/// source tree. Missing ancestors are left for the caller to create.
+pub fn check_parents(path: &Path, root: &Path) -> io::Result<()> {
+    let relative = path.strip_prefix(root).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is outside trusted root {}",
+                path.display(),
+                root.display()
+            ),
+        )
+    })?;
+    let mut current = root.to_path_buf();
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        current.push(component);
+        if components.peek().is_none() {
             break;
         }
-        parent = next;
-    }
-    for parent in parents.into_iter().rev() {
-        if parent.as_os_str().is_empty() {
-            continue;
-        }
-        match fs::symlink_metadata(parent) {
-            Ok(meta) if meta.file_type().is_symlink() => return Err(linked(parent)),
-            Ok(meta) if !meta.file_type().is_dir() => {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(linked(&current)),
+            Ok(meta) if !meta.is_dir() => {
                 return Err(io::Error::new(
                     io::ErrorKind::NotADirectory,
-                    format!("{} is not a directory", parent.display()),
+                    format!("{} is not a directory", current.display()),
                 ));
             }
             Ok(_) => {}
@@ -80,12 +80,17 @@ pub fn check_parents(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn check_default_root(path: &Path) -> &Path {
+    path.parent().unwrap_or(Path::new("."))
+}
+
 /// A new, empty file at `path` opened for writing with `options` (its mode, say): what stood
 /// there first is removed unless it is a folder. That is a stale temporary of an earlier write,
-/// or a link, which is unlinked without touching what it names. The file is made with
-/// `create_new`, which never goes through a link, so one put there meanwhile makes this fail.
-pub fn create_with(mut options: OpenOptions, path: &Path) -> io::Result<File> {
-    check_parents(path)?;
+/// or a link, which is unlinked without touching what it names. `root` is trusted and may itself
+/// be a link to a directory. The file is made with `create_new`, which never goes through a link,
+/// so one put there meanwhile makes this fail.
+pub fn create_with(mut options: OpenOptions, path: &Path, root: &Path) -> io::Result<File> {
+    check_parents(path, root)?;
     match fs::symlink_metadata(path) {
         // A link to a folder on Windows is unlinked with `remove_dir`, which removes only it.
         Ok(meta) if !meta.is_dir() => {
@@ -98,13 +103,25 @@ pub fn create_with(mut options: OpenOptions, path: &Path) -> io::Result<File> {
 
 /// [`create_with`] with default options.
 pub fn create(path: &Path) -> io::Result<File> {
-    create_with(OpenOptions::new(), path)
+    create_with(OpenOptions::new(), path, check_default_root(path))
+}
+
+/// [`create`] with an explicit trusted tree root.
+pub fn create_in(path: &Path, root: &Path) -> io::Result<File> {
+    create_with(OpenOptions::new(), path, root)
 }
 
 /// `bytes` written to `path` through [`create`], synced to the disk with `sync`.
 pub fn write(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+    write_in(path, bytes, sync, check_default_root(path))
+}
+
+/// `bytes` written to `path` through [`create_in`], synced to the disk with `sync`.
+pub fn write_in(path: &Path, bytes: &[u8], sync: bool, root: &Path) -> io::Result<()> {
     use std::io::Write;
-    let mut file = create(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true);
+    let mut file = create_with(options, path, root)?;
     file.write_all(bytes)?;
     if sync {
         file.sync_all()?;
@@ -187,5 +204,22 @@ mod tests {
         assert_eq!(fs::read(dir.join("outside")).unwrap(), b"keep");
         assert!(!dir.join("missing").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A selected world or source tree may itself be a link, while links inside it are refused.
+    #[cfg(unix)]
+    #[test]
+    fn create_allows_a_trusted_linked_root() {
+        let real = scratch("root-real");
+        let root = real.with_file_name("horizon-no-follow-root-link");
+        let _ = fs::remove_file(&root);
+        link(&real, &root);
+        let path = root.join("nested").join("file");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        create_in(&path, &root).unwrap();
+        assert!(path.is_file());
+        assert!(real.join("nested/file").is_file());
+        let _ = fs::remove_file(&root);
+        let _ = fs::remove_dir_all(&real);
     }
 }
