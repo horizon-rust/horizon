@@ -74,7 +74,7 @@ impl Game<'_> {
     /// bare UUID beside the `Who::Mob(0)` sentinel, still saved as it was
     /// read; a bee keeps its reference in its own state.
     pub(in crate::game) fn resolve_angry_at_refs(&mut self) {
-        let resolved: Vec<(usize, Who)> = self
+        let resolved: Vec<(usize, Who, [i32; 4])> = self
             .mobs
             .iter()
             .enumerate()
@@ -85,19 +85,29 @@ impl Game<'_> {
                     }
                     _ => m.extra.angry_at_ref?,
                 };
-                Some((i, self.who_by_uuid(uuid)?))
+                Some((i, self.who_by_uuid(uuid)?, uuid))
             })
             .collect();
-        for (i, who) in resolved {
-            let m = &mut self.mobs[i];
-            if m.species() == horizon_client::mobs::Species::Bee {
-                horizon_client::mobs::bee::set_angry_at_resolved(m, who);
-            } else {
-                m.extra.angry_at = Some(who);
-                m.extra.angry_at_ref = None;
-            }
-            if m.ai.target.is_none() {
-                m.set_target(Some(who));
+        for (i, who, uuid) in resolved {
+            let (id, had_no_target) = {
+                let m = &mut self.mobs[i];
+                if m.species() == horizon_client::mobs::Species::Bee {
+                    horizon_client::mobs::bee::set_angry_at_resolved(m, who);
+                } else {
+                    m.extra.angry_at = Some(who);
+                    m.extra.angry_at_ref = None;
+                }
+                (m.id, m.ai.target.is_none())
+            };
+            if had_no_target && !self.native_restore_loaded_target(id, Some(uuid)) {
+                // The actor cannot be represented by a native handle (no
+                // epoch yet), so no target-change hook can run for it: the
+                // plain assignment the load-time restore would have made.
+                if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
+                    && m.ai.target.is_none()
+                {
+                    m.set_target(Some(who));
+                }
             }
         }
     }
