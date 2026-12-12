@@ -830,12 +830,17 @@ fn adopt_one(from: &Path, root: &Path, file: &str) -> io::Result<()> {
     fs::create_dir_all(root)?;
     let partial = root.join(format!("{file}.adopting"));
     // A link at the partial's name is replaced, never copied through.
-    let mut options = OpenOptions::new();
-    options.read(true);
-    let copied = horizon_core::no_follow::open(&options, from)
+    let mut source_options = OpenOptions::new();
+    source_options.read(true);
+    let copied = horizon_core::no_follow::open(&source_options, from)
         .and_then(|mut source| {
-            let mut copy = horizon_core::no_follow::create(&partial)?;
-            io::copy(&mut source, &mut copy)
+            let permissions = source.metadata()?.permissions();
+            let mut options = OpenOptions::new();
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut copy = horizon_core::no_follow::create_with(options, &partial, root)?;
+            io::copy(&mut source, &mut copy)?;
+            copy.set_permissions(permissions)
         })
         .and_then(|_| fs::rename(&partial, root.join(file)));
     if copied.is_err() {
@@ -2509,6 +2514,29 @@ mod paper_layout_tests {
         assert_eq!(
             seed.get("data").and_then(|d| d.get("seed")),
             Some(&Tag::Long(-4172144997902289642))
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Adoption keeps the source file's permissions when it publishes the copy.
+    #[cfg(unix)]
+    #[test]
+    fn paper_adoption_keeps_source_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = world("permissions");
+        let source = base.join(OVERWORLD).join("weather.dat");
+        write_saved_data(&source, settings(7), 4899).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o754)).unwrap();
+
+        assert_eq!(adopt_dimension_saved_data(&base).unwrap(), ["weather.dat"]);
+        assert_eq!(
+            fs::metadata(base.join("data/minecraft/weather.dat"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o754
         );
         let _ = fs::remove_dir_all(&base);
     }

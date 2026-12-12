@@ -590,10 +590,14 @@ pub fn install_datapack(
     // A new private folder of its own, removed when dropped: a fixed name in the shared temp
     // folder could be made beforehand by another user of the computer, who could then swap the
     // checked file before it is copied into the world.
-    let staged = tempfile::Builder::new()
-        .prefix("horizon-launcher-datapack-")
-        .tempdir()
-        .map_err(|e| e.to_string())?;
+    let mut staging = tempfile::Builder::new();
+    staging.prefix("horizon-launcher-datapack-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staging.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let staged = staging.tempdir().map_err(|e| e.to_string())?;
     let folder = staged.path();
     // The registry's are checked against its index (signature, `pack.mcmeta` and `data/`).
     let fetched = match project.source {
