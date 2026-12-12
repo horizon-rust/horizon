@@ -1051,7 +1051,7 @@ impl Game<'_> {
                                 }));
                             }
                         }
-                        if self.options.dedicated.is_none() && self.allow_commands() {
+                        if !self.is_logical_server() && self.allow_commands() {
                             self.system_message(message);
                         }
                     }

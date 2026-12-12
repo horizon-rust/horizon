@@ -3366,6 +3366,151 @@ fn placing_and_breaking_report_the_affected_state() {
 }
 
 #[test]
+fn an_opening_eyeblossom_reports_the_state_it_left() {
+    let mut w = world!();
+    let pos = BlockPos::new(0, 1, 0);
+    w.put(pos, w.id("closed_eyeblossom", &[]));
+    w.level.day_time = 14_000;
+    w.level.events.clear();
+    let state = w.get(pos);
+    w.b()
+        .sim(&mut w.level, &mut w.ticks)
+        .eyeblossom_tick(state, pos, false);
+    let opened = w.id("open_eyeblossom", &[]);
+    assert_eq!(w.get(pos), opened);
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
+        if *s == state && *p == pos
+    )));
+}
+
+#[test]
+fn a_dried_ghast_reports_the_hydration_it_left() {
+    let mut w = world!();
+    let pos = BlockPos::new(0, 1, 0);
+    for (hydration, wet, next) in [("0", "true", "1"), ("1", "false", "0")] {
+        let state = w.id(
+            "dried_ghast",
+            &[("hydration", hydration), ("waterlogged", wet)],
+        );
+        w.put(pos, state);
+        w.level.events.clear();
+        w.b()
+            .sim(&mut w.level, &mut w.ticks)
+            .dried_ghast_tick(state, pos);
+        let expected = w.id("dried_ghast", &[("hydration", next), ("waterlogged", wet)]);
+        assert_eq!(w.get(pos), expected);
+        assert!(w.level.events.iter().any(|e| matches!(
+            e,
+            LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
+            if *s == state && *p == pos
+        )));
+    }
+}
+
+#[test]
+fn a_hatching_turtle_egg_reports_its_states() {
+    let mut w = world!();
+    let pos = BlockPos::new(0, 1, 0);
+    w.put(BlockPos::new(0, 0, 0), w.id("sand", &[]));
+    // Inside the dawn window the hatch chance is 1.
+    w.level.day_time = 21_500;
+    let crack = |w: &mut World| {
+        let state = w.get(pos);
+        w.b()
+            .sim(&mut w.level, &mut w.ticks)
+            .turtle_egg_tick(state, pos);
+    };
+    let cracked = w.id("turtle_egg", &[("eggs", "1"), ("hatch", "1")]);
+    let fresh = w.id("turtle_egg", &[("eggs", "1"), ("hatch", "0")]);
+    w.put(pos, fresh);
+    w.level.events.clear();
+    crack(&mut w);
+    assert_eq!(w.get(pos), cracked);
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
+        if *s == fresh && *p == pos
+    )));
+    let ripe = w.id("turtle_egg", &[("eggs", "1"), ("hatch", "2")]);
+    w.put(pos, ripe);
+    w.level.events.clear();
+    crack(&mut w);
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_destroy", state: Some(s), pos: p, .. }
+        if *s == ripe && *p == pos
+    )));
+}
+
+#[test]
+fn turning_farmland_to_its_base_reports_the_base_state() {
+    let mut w = world!();
+    let pos = BlockPos::new(0, 1, 0);
+    let state = w.id("farmland", &[("moisture", "0")]);
+    w.put(pos, state);
+    w.level.events.clear();
+    w.b()
+        .sim(&mut w.level, &mut w.ticks)
+        .turn_to_base_block(pos, state);
+    let dirt = w.id("dirt", &[]);
+    assert_eq!(w.get(pos), dirt);
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
+        if *s == dirt && *p == pos
+    )));
+}
+
+#[test]
+fn extracting_a_composter_reports_the_emptied_state() {
+    let mut w = world!();
+    let pos = BlockPos::new(0, 1, 0);
+    w.put(pos, w.id("composter", &[("level", "7")]));
+    w.level.events.clear();
+    w.f.behaviours
+        .composter_extract(&mut w.level, &mut w.ticks, pos);
+    let emptied = w.id("composter", &[("level", "0")]);
+    assert_eq!(w.get(pos), emptied);
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
+        if *s == emptied && *p == pos
+    )));
+}
+
+#[test]
+fn dripstone_turning_mud_to_clay_reports_the_clay_state() {
+    let mut w = world!();
+    let mud = BlockPos::new(0, 11, 0);
+    w.put(mud, w.id("mud", &[]));
+    w.put(BlockPos::new(0, 10, 0), w.id("dripstone_block", &[]));
+    w.put(
+        BlockPos::new(0, 9, 0),
+        w.id(
+            "pointed_dripstone",
+            &[("vertical_direction", "down"), ("thickness", "tip")],
+        ),
+    );
+    w.level.events.clear();
+    for _ in 0..200 {
+        if w.name(mud) == "clay" {
+            break;
+        }
+        w.b()
+            .random_tick(&mut w.level, &mut w.ticks, BlockPos::new(0, 9, 0));
+    }
+    let clay = w.id("clay", &[]);
+    assert_eq!(w.get(mud), clay);
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_change", state: Some(s), pos: p, .. }
+        if *s == clay && *p == mud
+    )));
+}
+
+#[test]
 fn dispenser_buckets_pick_up_and_empty() {
     let mut w = world!();
     let at = BlockPos::new(0, 10, 0);
@@ -3595,6 +3740,30 @@ fn composter_fill_event_has_no_excluded_player() {
     assert!(w.level.events.iter().any(|event| matches!(
         event,
         LevelEvent::LevelEvent { id: 1500, pos: at, data: 1, source: None } if *at == pos
+    )));
+}
+
+#[test]
+fn composter_extract_posts_the_emptied_state() {
+    // `ComposterBlock.extractProduce` (the hand's and the villager's path)
+    // posts `gameEvent(BLOCK_CHANGE, pos, Context.of(<the level-0 state>))`,
+    // as the hopper's `empty` does: a listener sees the emptied state.
+    let mut w = world!();
+    let pos = BlockPos::new(0, 1, 0);
+    w.put(pos, w.id("composter", &[("level", "8")]));
+    let empty = w.id("composter", &[("level", "0")]);
+    w.level.events.clear();
+    w.f.behaviours
+        .composter_extract(&mut w.level, &mut w.ticks, pos);
+    assert_eq!(w.get(pos), empty);
+    assert!(w.level.events.iter().any(|event| matches!(
+        event,
+        LevelEvent::GameEvent {
+            pos: at,
+            event: "minecraft:block_change",
+            state: Some(state),
+            ..
+        } if *at == pos && *state == empty
     )));
 }
 
