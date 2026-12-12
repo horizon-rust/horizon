@@ -509,6 +509,10 @@ impl Game<'_> {
     /// entities already present to their taped states at tick 0. Issue it after the scene's setup
     /// while frozen, before stepping, so the summoned entities exist to resync.
     pub(super) fn state_digest_tape_load(&mut self) -> Result<(), String> {
+        // Checked before any resync: a second load must not move any random before failing.
+        if tape_cell().lock().unwrap().is_some() {
+            return Err("an RNG tape is already loaded".into());
+        }
         let path = std::env::var_os("HORIZON_RNG_TAPE")
             .ok_or_else(|| "HORIZON_RNG_TAPE is not set".to_string())?;
         let text = std::fs::read_to_string(&path).map_err(|err| {
@@ -537,9 +541,6 @@ impl Game<'_> {
             });
         }
         let mut cell = tape_cell().lock().unwrap();
-        if cell.is_some() {
-            return Err("an RNG tape is already loaded".into());
-        }
         tape_write_report(&tape);
         *cell = Some(tape);
         Ok(())
@@ -860,6 +861,11 @@ fn tape_divergence(segment: &TapeSegment, actual: (u64, Option<u64>)) -> String 
             .to_string();
     };
     let actual_steps = lcg_steps(from_state, actual.0, TAPE_MAX_STEPS);
+    let reseeded_note = if segment.steps.is_none() {
+        "; this segment is reseeded, so its taped step count is unknown"
+    } else {
+        ""
+    };
     match (actual_steps, segment.steps) {
         (Some(actual), Some(expected)) if actual < expected => format!(
             "first divergent {}: horizon drew {actual} of the {expected} primitive steps taped for this tick",
@@ -869,9 +875,15 @@ fn tape_divergence(segment: &TapeSegment, actual: (u64, Option<u64>)) -> String 
             "first divergent {}: the tape has {expected} primitive steps this tick, horizon drew {actual}",
             tape_index_text(segment.cum_before, expected)
         ),
-        (Some(steps), _) => format!(
+        (Some(steps), _) if actual.0 == segment.to.0 => format!(
             "the LCG state matches after {steps} steps; the cached gaussian differs (taped {:?}, horizon {:?})",
             segment.to.1, actual.1
+        ),
+        (Some(steps), _) => format!(
+            "first divergent {}: horizon state after {steps} primitive steps differs from the taped end state (taped {}, horizon {}){reseeded_note}",
+            tape_index_text(segment.cum_before, steps),
+            tape_state_text(segment.to),
+            tape_state_text(actual),
         ),
         (None, _) => format!(
             "draw index unknown: horizon state {:012x} is unreachable from the segment start {:012x} within {TAPE_MAX_STEPS} LCG steps (a reseed, or a stream the tape does not cover)",
@@ -1135,6 +1147,28 @@ mod tests {
         let mut seg = seg;
         seg.to = (seg.to.0, Some(7));
         assert!(tape_divergence(&seg, (seg.to.0, None)).contains("cached gaussian differs"));
+    }
+
+    #[test]
+    fn reseeded_segment_names_state_divergence_not_gaussian() {
+        let start = LegacyRandom::new(42).state();
+        // A reseeded segment: taped end state is 5 steps on, but its step count is unknown.
+        let mut seg = segment(start, advanced(42, 5), 5, 100);
+        seg.steps = None;
+        // Horizon reached a different state in 3 steps: a state divergence, not a gaussian one.
+        let text = tape_divergence(&seg, (advanced(42, 3), None));
+        assert!(
+            text.contains("horizon state after 3 primitive steps differs"),
+            "{text}"
+        );
+        assert!(text.contains("reseeded"), "{text}");
+        assert!(!text.contains("cached gaussian differs"), "{text}");
+        // Same end state, only the cached gaussian differs: that is the gaussian divergence.
+        let mut seg = seg;
+        seg.to = (seg.to.0, Some(7));
+        let text = tape_divergence(&seg, (seg.to.0, None));
+        assert!(text.contains("cached gaussian differs"), "{text}");
+        assert!(!text.contains("differs from the taped end state"), "{text}");
     }
 
     #[test]

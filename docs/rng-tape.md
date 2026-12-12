@@ -8,9 +8,12 @@ index. `tools/rng_tape.py` derives the tape, replays it, and checks dumps agains
 
 ## Format, version 1
 
-JSONL, one object per line, keys sorted. One dimension per tape. Ticks are relative to the dump
-tick at which the session's setup ended (the derive `--base`), matching the state dump diff's
-rebasing.
+JSONL, one object per line, keys sorted. One dimension per tape: ticks are relative to one base
+(the dump tick at which the session's setup ended, the derive `--base`), and the replay rebases
+by the single game time recorded at `rng-tape-load`, so a second dimension — whose levels tick
+through the same dump but are not the session being taped — would need a base of its own. Derive
+therefore defaults to the overworld (the state dump diff's default) and takes a single
+`--dimension` for another.
 
 | line | fields |
 | --- | --- |

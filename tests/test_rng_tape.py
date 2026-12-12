@@ -111,6 +111,27 @@ class DeriveTest(unittest.TestCase):
         return path
 
 
+class DivergenceTest(unittest.TestCase):
+    def segment(self, to_state, steps, gaussian=None):
+        return {'from': legacy(scrambled(42)), 'to': legacy(to_state, gaussian), 'steps': steps}
+
+    def test_reseeded_segment_names_state_divergence_not_gaussian(self):
+        # reseeded (steps unknown), horizon in a different reachable state: a state divergence
+        seg = self.segment(advance(scrambled(42), 5), None)
+        text = rng_tape.divergence(seg, legacy(advance(scrambled(42), 3)), 100)
+        self.assertIn('horizon state after 3 primitive steps differs from the taped end state', text)
+        self.assertIn('reseeded', text)
+        self.assertIn('draw index 103', text)
+        self.assertNotIn('cached gaussian differs', text)
+
+    def test_reseeded_segment_with_equal_states_names_gaussian(self):
+        end = advance(scrambled(42), 5)
+        seg = self.segment(end, None, gaussian=7)
+        text = rng_tape.divergence(seg, legacy(end), 100)
+        self.assertIn('cached gaussian differs', text)
+        self.assertNotIn('differs from the taped end state', text)
+
+
 class CheckTest(unittest.TestCase):
     def tape_and_dump(self, horizon_rows):
         folder = Path(tempfile.mkdtemp())

@@ -167,13 +167,19 @@ def divergence(segment, actual, cum_before):
     if actual_steps is None:
         return (f"draw index unknown: horizon state {actual['state']:012x} is unreachable from the segment start "
                 f"{segment['from']['state']:012x} (a reseed, or a stream the tape does not cover)")
-    index = 'unknown cumulative' if cum_before is None else str(cum_before + (actual_steps if actual_steps < (expected or 0) else expected or 0))
+    def index(within):
+        return f'unknown cumulative (within-tick draw {within})' if cum_before is None else str(cum_before + within)
+
     if expected is not None and actual_steps < expected:
-        return f'first divergent draw index {index}: horizon drew {actual_steps} of the {expected} primitive steps taped for this tick'
+        return f'first divergent draw index {index(actual_steps)}: horizon drew {actual_steps} of the {expected} primitive steps taped for this tick'
     if expected is not None and actual_steps > expected:
-        return f'first divergent draw index {index}: the tape has {expected} primitive steps this tick, horizon drew {actual_steps}'
-    return (f"the LCG state matches after {actual_steps} steps; the cached gaussian differs "
-            f"(taped {segment['to'].get('cached_gaussian_bits')}, horizon {actual.get('cached_gaussian_bits')})")
+        return f'first divergent draw index {index(expected)}: the tape has {expected} primitive steps this tick, horizon drew {actual_steps}'
+    if actual['state'] == segment['to']['state']:
+        return (f"the LCG state matches after {actual_steps} steps; the cached gaussian differs "
+                f"(taped {segment['to'].get('cached_gaussian_bits')}, horizon {actual.get('cached_gaussian_bits')})")
+    reseeded_note = '; this segment is reseeded, so its taped step count is unknown' if expected is None else ''
+    return (f'first divergent draw index {index(actual_steps)}: horizon state after {actual_steps} primitive steps '
+            f"differs from the taped end state (taped {segment['to']['state']:012x}, horizon {actual['state']:012x}){reseeded_note}")
 
 
 def check_tape(tape_path, dump_path, base_tick):
