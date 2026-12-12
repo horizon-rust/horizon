@@ -273,7 +273,11 @@ impl Game<'_> {
         for mapped in self.settings.keys.translate_all(key) {
             match mapped {
                 Ok(k) => {
-                    self.mapped_key(k, pressed, repeat, key, Source::Keyboard)?;
+                    // One physical press can feed several mappings. An open
+                    // container handles it once, like Screen.keyPressed.
+                    if self.dispatch_mapped_key(k, pressed, repeat, key, Source::Keyboard)? {
+                        break;
+                    }
                 }
                 Err(button) => {
                     let action = match (pressed, repeat) {
@@ -316,25 +320,36 @@ impl Game<'_> {
         raw: KeyCode,
         source: Source,
     ) -> Result<()> {
+        self.dispatch_mapped_key(key, pressed, repeat, raw, source)
+            .map(|_| ())
+    }
+
+    fn dispatch_mapped_key(
+        &mut self,
+        key: KeyCode,
+        pressed: bool,
+        repeat: bool,
+        raw: KeyCode,
+        source: Source,
+    ) -> Result<bool> {
         if self.screen == Screen::Playing && self.replay.playing() {
             if !pressed {
                 self.keys.release(&key, source);
-                return Ok(());
+                return Ok(false);
             }
             if studio_replay_shortcut(key) {
                 if !repeat {
                     self.key_pressed(key, raw)?;
                 }
-                return Ok(());
+                return Ok(false);
             }
             if !studio_freecam_movement_key(key) || !self.studio.flying() {
-                return Ok(());
+                return Ok(false);
             }
         }
         let toggle_options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
         let held_elsewhere = !pressed
-            && toggle_slot(key)
-                .is_some_and(|slot| self.toggle_held_elsewhere(slot, key, source));
+            && toggle_slot(key).is_some_and(|slot| self.toggle_held_elsewhere(slot, key, source));
         let screen_open = !gameplay_has_keyboard(
             self.screen,
             self.title.is_some(),
@@ -351,12 +366,12 @@ impl Game<'_> {
             &mut self.keys,
             &mut self.toggles,
         ) {
-            return Ok(());
+            return Ok(false);
         }
         if repeat && !repeat_clicks(key) {
-            return Ok(());
+            return Ok(false);
         }
-        self.key_pressed(key, raw)
+        self.dispatch_key_press(key, raw)
     }
     /// `KeyMapping.releaseAll` when a screen opens and
     /// `restoreToggleStatesOnScreenClosed` when it closes.
