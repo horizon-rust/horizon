@@ -645,6 +645,36 @@ mod tests {
             );
         }
 
+        // The generic tick path (`asValidTarget`) must not undo the creative
+        // acquisition on the next tick: a phantom keeps a creative,
+        // non-invulnerable player as its target (but still drops a spectator),
+        // while another mob still drops the creative player.
+        for (species, creative, spectator, kept) in [
+            ("minecraft:phantom", true, false, true),
+            ("minecraft:phantom", true, true, false),
+            ("minecraft:zombie", true, false, false),
+        ] {
+            assert!(
+                with_test_world(&[], |w, types| {
+                    let kind = Arc::new(types.types[species].clone());
+                    let mut m = Mob::new(1, kind, Vec3::new(0.5, 80.0, 0.5), 0.0);
+                    m.ai.target = Some(Who::Player);
+                    let mut w = w.clone();
+                    let mut p = test_player(Vec3::new(0.5, 64.0, 0.5));
+                    p.creative = creative;
+                    p.spectator = spectator;
+                    w.player = Some(p);
+                    crate::mobs::ai::drop_invalid_player_target(&mut m, &w);
+                    assert_eq!(
+                        m.ai.target,
+                        kept.then_some(Who::Player),
+                        "{species} creative={creative} spectator={spectator}"
+                    );
+                }),
+                "vanilla data is missing"
+            );
+        }
+
         // `PhantomSweepAttackGoal.canContinueToUse` asks the gamemode, not
         // the ability: a creative player stops the sweep even with
         // invulnerable off, and an invulnerable survival player does not.

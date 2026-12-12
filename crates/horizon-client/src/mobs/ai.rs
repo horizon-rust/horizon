@@ -1036,11 +1036,17 @@ pub fn hostile_species(s: Species) -> bool {
 /// `Mob.getTarget` / `Mob.setTarget` (`asValidTarget`): a player in creative
 /// or spectator mode or in Peaceful is never a mob's target, however the target was set (an
 /// alert from another mob included). A `NeutralMob` angry at that player stops
-/// being angry (`NeutralMob.updatePersistentAnger`).
-fn drop_invalid_player_target(m: &mut Mob, w: &MobWorld) {
+/// being angry (`NeutralMob.updatePersistentAnger`). The phantom is exempt
+/// from the creative clause alone: its targeting (`TargetingConditions.DEFAULT`
+/// via `canAttack`) has no creative term, so a creative player whose
+/// invulnerable ability is off stays its target (the sweep goal keeps its own
+/// creative check in `canContinueToUse`).
+pub(super) fn drop_invalid_player_target(m: &mut Mob, w: &MobWorld) {
+    let phantom = m.species() == Species::Phantom;
     if m.ai.target == Some(Who::Player)
-        && w.selected_player()
-            .is_some_and(|p| p.creative || p.spectator || w.difficulty.base == 0)
+        && w.selected_player().is_some_and(|p| {
+            p.spectator || w.difficulty.base == 0 || (p.creative && !phantom)
+        })
     {
         m.set_ai_target(w, None);
         if matches!(m.species(), Species::ZombifiedPiglin | Species::IronGolem) {
