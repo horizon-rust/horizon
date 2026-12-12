@@ -19,6 +19,7 @@ fn a_templated_block_drops_its_templates_experience() {
             ("data/xptest/horizon/block/ore.json", r#"{"template":"minecraft:diamond_ore"}"#),
             ("data/xptest/horizon/block/sensor.json", r#"{"template":"minecraft:sculk_sensor"}"#),
             ("data/xptest/horizon/block/plain.json", r#"{"template":"minecraft:stone"}"#),
+            ("data/xptest/horizon/block/cage.json", r#"{"template":"minecraft:spawner"}"#),
         ],
     );
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
@@ -28,6 +29,8 @@ fn a_templated_block_drops_its_templates_experience() {
     assert_eq!(facts.experience("xptest:ore"), Some(BreakExperience::Uniform(3, 7)));
     assert_eq!(facts.experience("xptest:sensor"), Some(BreakExperience::Constant(5)));
     assert_eq!(facts.experience("xptest:plain"), None);
+    // A spawner copy is a spawner: its draw, and the Silk Touch exception keyed on it.
+    assert_eq!(facts.experience("xptest:cage"), Some(BreakExperience::Spawner));
     // Mined, the copy draws as diamond ore does: nextInt(5) + 3, every time in 3..=7.
     let (mut a, mut b) = (LegacyRandom::new(42), LegacyRandom::new(42));
     for _ in 0..50 {
