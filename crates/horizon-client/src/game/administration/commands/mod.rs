@@ -1969,6 +1969,9 @@ impl Game<'_> {
                 at: pos,
                 rotation,
                 vehicle: None,
+                source: None,
+                damage: None,
+                endermite_at: None,
             });
         Ok(true)
     }

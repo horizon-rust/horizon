@@ -42,7 +42,7 @@ mod portal_spawn_tests;
 mod exit_search_tests;
 
 /// `Player.getDimensionChangingDelay`.
-pub(super) const PLAYER_DELAY: i32 = 10;
+pub(crate) const PLAYER_DELAY: i32 = 10;
 /// `VehicleEntity.getDimensionChangingDelay`: boats and minecarts.
 const VEHICLE_DELAY: i32 = 10;
 /// `Projectile.getDimensionChangingDelay`.
@@ -164,16 +164,15 @@ pub(super) fn is_arrow(p: &horizon_client::projectiles::Projectile) -> bool {
         horizon_client::projectiles::ProjectileKind::Arrow { .. }
     )
 }
-/// The projectiles besides arrows that a portal sends on: the thrown items
-/// and fireballs a chunk saves. A pearl has its own rules (it keeps its owner's
-/// dimension) and a wind charge is not saved, so both stay.
+/// The projectiles besides arrows that a portal sends on: the thrown items,
+/// fireballs and ender pearls a chunk saves. Wind charges are not saved, so
+/// they stay.
 pub(super) fn is_portal_projectile(p: &horizon_client::projectiles::Projectile) -> bool {
     use horizon_client::projectiles::ProjectileKind;
     !is_arrow(p)
         && !matches!(
             p.kind,
-            ProjectileKind::EnderPearl
-                | ProjectileKind::WindCharge
+            ProjectileKind::WindCharge
                 | ProjectileKind::BreezeWindCharge
         )
         && horizon_client::entity_nbt::saved_with_chunk(p)
@@ -516,11 +515,40 @@ impl Game<'_> {
     /// dimension, then the mods (`entity_travel_to_dimension`).
     fn may_travel_through(&mut self, id: u32, plan: &Plan) -> bool {
         self.may_enter(plan.dim)
+            && self.ender_pearl_may_leave_end(id, plan.dim)
             && self.entity_may_travel(
                 id,
                 plan.dim,
                 super::server_travel::TravelCause::of_plan(plan),
             )
+    }
+    /// `ThrownEnderpearl.canTeleport`: a player-owned pearl cannot leave the
+    /// End for the Overworld until its owner has seen the credits.
+    fn ender_pearl_may_leave_end(&self, id: u32, to: Dim) -> bool {
+        if self.dim != Dim::End || to != Dim::Overworld {
+            return true;
+        }
+        let Some(pearl) = self.creatures.projectiles.iter().find(|p| p.id == id) else {
+            return true;
+        };
+        if pearl.kind != horizon_client::projectiles::ProjectileKind::EnderPearl
+            || pearl.owner != Some(horizon_client::mobs::Who::Player)
+        {
+            return true;
+        }
+        let Some(host) = self.lan.as_ref() else {
+            return true;
+        };
+        host.hub
+            .guests
+            .iter()
+            .find(|g| {
+                pearl.guest == Some(g.conn)
+                    || pearl.owner_uuid.is_some_and(|owner| {
+                        horizon_client::lan::playerdata::uuid_ints(g.uuid) == owner
+                    })
+            })
+            .is_none_or(|g| g.seen_credits)
     }
     /// The plan of an item or mob going through the portal block at `entry`:
     /// an End portal's fixed destination, else the Nether portal's.
@@ -2144,6 +2172,16 @@ mod tests {
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     };
+
+    #[test]
+    fn ender_pearls_are_portal_projectiles() {
+        let pearl = horizon_client::projectiles::Projectile::new(
+            horizon_client::projectiles::ProjectileKind::EnderPearl,
+            Vec3::ZERO,
+            None,
+        );
+        assert!(is_portal_projectile(&pearl));
+    }
 
     #[test]
     #[ignore = "daily"]

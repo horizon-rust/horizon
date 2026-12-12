@@ -227,11 +227,18 @@ fn take_vehicle<
 /// the rotation it sets (none keeps the player's).
 pub(super) struct LevelTeleport {
     pub conn: u32,
+    /// The level the player currently occupies when the request was queued.
+    /// None means the level in place when the queue is drained.
+    pub source: Option<Dim>,
     pub dim: Dim,
     pub at: [f64; 3],
     pub rotation: Option<[f32; 2]>,
     /// `TeleportTransition.asPassenger`: the vehicle already moved with its tree.
     pub vehicle: Option<u32>,
+    /// Damage dealt after the player arrives, as with an ender pearl.
+    pub damage: Option<(&'static str, f32)>,
+    /// An ender pearl's endermite, spawned in the player's source level before the move.
+    pub endermite_at: Option<[f64; 3]>,
 }
 
 /// A teleport a command made inside a level: told to the mods once it has
@@ -1365,6 +1372,9 @@ impl Game<'_> {
             at,
             rotation: None,
             vehicle: None,
+            source: None,
+            damage: None,
+            endermite_at: None,
         });
         self.run_level_teleports();
         self.world_spawn_trip(conn, Some(missing));
@@ -1779,6 +1789,19 @@ impl Game<'_> {
         }
     }
 
+    /// Return to the level that was active before processing one queued command teleport.
+    /// A failed source or destination open must not leave the server ticking a parked level.
+    fn restore_level_after_teleport(&mut self, restore: Dim) -> bool {
+        if self.dim == restore {
+            return true;
+        }
+        if let Err(e) = self.enter_level(restore) {
+            log::error!("could not reopen {}: {e}", restore.id());
+            return false;
+        }
+        true
+    }
+
     /// The players the command just run sends to another level
     /// (`ServerPlayer.teleport` from TeleportCommand): a Respawn packet
     /// keeping all data and the teleport, with no portal sound. The server
@@ -1787,14 +1810,46 @@ impl Game<'_> {
         if self.lan.is_none() {
             return;
         }
-        for t in std::mem::take(&mut self.level_teleports) {
+        let mut pending = std::mem::take(&mut self.level_teleports).into_iter();
+        while let Some(t) = pending.next() {
+            let restore = self.dim;
+            let source = t.source.unwrap_or(restore);
+            let pearl_leaving_end = source == Dim::End
+                && t.dim == Dim::Overworld
+                && t.damage
+                    .is_some_and(|(kind, _)| kind == "minecraft:ender_pearl");
+            if pearl_leaving_end
+                && !self
+                    .lan
+                    .as_ref()
+                    .and_then(|host| host.hub.guest(t.conn))
+                    .is_some_and(|guest| guest.seen_credits)
+            {
+                continue;
+            }
+            if self.dim != source && let Err(e) = self.enter_level(source) {
+                log::error!("could not open {}: {e}", source.id());
+                if !self.restore_level_after_teleport(restore) {
+                    self.level_teleports.push(t);
+                    self.level_teleports.extend(pending);
+                    break;
+                }
+                continue;
+            }
             let Some(host) = self.lan.as_mut() else {
+                self.level_teleports.push(t);
+                self.level_teleports.extend(pending);
+                let _ = self.restore_level_after_teleport(restore);
                 return;
             };
             let Some(i) = host.hub.guests.iter().position(|g| g.conn == t.conn) else {
+                if !self.restore_level_after_teleport(restore) {
+                    self.level_teleports.push(t);
+                    self.level_teleports.extend(pending);
+                    break;
+                }
                 continue;
             };
-            let source = self.dim;
             // ServerPlayer.teleportTo wakes a sleeper before the move, in the
             // level they leave (`stopSleepInBed(true, true)`): their own sleep
             // counter stays 0 and their client fades from the animate packet
@@ -1805,14 +1860,26 @@ impl Game<'_> {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
+            let owner_present = host.hub.guests.iter().any(|g| g.conn == t.conn);
             if t.dim != source {
                 drop_hook(host, t.conn);
             }
+            if owner_present && let Some(at) = t.endermite_at {
+                self.spawn_pearl_endermite_at(at);
+            }
             if let Err(e) = self.enter_level(t.dim) {
                 log::error!("could not open {}: {e}", t.dim.id());
+                if !self.restore_level_after_teleport(restore) {
+                    self.level_teleports.push(t);
+                    self.level_teleports.extend(pending);
+                    break;
+                }
                 continue;
             }
             let Some(host) = self.lan.as_mut() else {
+                self.level_teleports.push(t);
+                self.level_teleports.extend(pending);
+                let _ = self.restore_level_after_teleport(restore);
                 return;
             };
             // The wake and the level opening run mod listeners, and one may
@@ -1822,6 +1889,10 @@ impl Game<'_> {
             let Some(i) = host.hub.guests.iter().position(|g| g.conn == t.conn) else {
                 if let Err(e) = self.enter_level(source) {
                     log::error!("could not reopen {}: {e}", source.id());
+                }
+                if !self.restore_level_after_teleport(restore) {
+                    self.level_teleports.extend(pending);
+                    break;
                 }
                 continue;
             };
@@ -1874,8 +1945,23 @@ impl Game<'_> {
                 g.stop_active_item_use();
                 // The mods hear the teleport into another level, with the
                 // player's state swapped in.
-                g.teleported_because(uuid, &name, origin, t.at, t.dim.id(), "command");
+                if let Some((kind, amount)) = t.damage && amount > 0.0 {
+                    g.hurt_player_by(kind, amount);
+                }
+                let cause = if t
+                    .damage
+                    .is_some_and(|(kind, _)| kind == "minecraft:ender_pearl")
+                {
+                    "ender_pearl"
+                } else {
+                    "command"
+                };
+                g.teleported_because(uuid, &name, origin, t.at, t.dim.id(), cause);
             });
+            if t.damage.is_some() {
+                self.audio
+                    .play("minecraft:entity.player.teleport", Some(t.at), 1.0, 1.0);
+            }
             self.server_trips.retain(|trip| !trip.is(t.conn));
             self.server_trips.push(Trip {
                 conn: t.conn,
@@ -1904,6 +1990,10 @@ impl Game<'_> {
             });
             if let Err(e) = self.enter_level(source) {
                 log::error!("could not reopen {}: {e}", source.id());
+                if !self.restore_level_after_teleport(restore) {
+                    self.level_teleports.extend(pending);
+                    break;
+                }
                 continue;
             }
             // ServerPlayer.teleport: the spectators watching through the player come along, to
@@ -1921,6 +2011,12 @@ impl Game<'_> {
                     portal: None,
                 };
                 self.teleport_spectators(own, &along);
+            }
+            if !self.restore_level_after_teleport(restore) {
+                // `t` has completed, including its damage and destination
+                // bookkeeping. Only requests not reached yet may be retried.
+                self.level_teleports.extend(pending);
+                break;
             }
         }
     }
@@ -1977,6 +2073,28 @@ mod tests {
     use super::*;
     use mod_api::ServerHost;
     use std::sync::Arc;
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_failed_level_teleport_restores_the_active_level() {
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            let restore = game.dim;
+            game.level_teleports.push(LevelTeleport {
+                conn: 99,
+                dim: Dim::Nether,
+                at: [0.5, 64.0, 0.5],
+                rotation: None,
+                vehicle: None,
+                source: Some(Dim::Nether),
+                damage: None,
+                endermite_at: None,
+            });
+
+            game.run_level_teleports();
+
+            assert_eq!(game.dim, restore);
+        });
+    }
 
     #[test]
     #[ignore = "daily"]

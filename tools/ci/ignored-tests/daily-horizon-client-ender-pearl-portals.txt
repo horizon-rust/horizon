@@ -1,0 +1,8 @@
+# Ender pearl portal ownership, cooldown, and cross-level teleport behavior.
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+horizon-client game::creatures::tests::an_ender_pearl_cannot_leave_the_end_before_credits lib daily resources
+horizon-client game::creatures::tests::an_ender_pearl_landing_in_another_level_moves_its_owner lib daily resources
+horizon-client game::creatures::tests::an_ender_pearl_moves_an_awake_but_not_sleeping_cross_level_owner lib daily resources
+horizon-client game::creatures::tests::an_ender_pearl_sets_same_level_owner_portal_cooldown lib daily resources
+horizon-client game::creatures::tests::an_ender_pearl_without_guest_conn_moves_the_host_owner lib daily resources
+horizon-client game::creatures::tests::ender_pearl_clears_impulse_before_next_fall lib daily resources

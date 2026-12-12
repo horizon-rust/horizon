@@ -113,6 +113,9 @@ fn a_spectator_follows_the_player_it_watches_through_a_teleport_into_another_lev
             at: [10.5, 70.0, -20.5],
             rotation: Some([90.0, 0.0]),
             vehicle: None,
+            source: None,
+            damage: None,
+            endermite_at: None,
         });
         game.run_level_teleports();
         let spectator = guest_of(game, SPECTATOR);
