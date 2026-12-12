@@ -446,6 +446,10 @@ impl ModsScreen {
     fn current(&self) -> Option<&Entry> {
         self.entries.get(self.selected?)
     }
+    /// The name of the mod the panel beside the list shows, once one is selected.
+    pub fn shown_mod(&self) -> Option<&str> {
+        self.current().map(|e| e.name.as_str())
+    }
     /// How wide the list's rows are: its width less the margins, and the scrollbar when it has one.
     fn row_width(&self, g: &Geo) -> i32 {
         let scrollable = Scroll::max(self.list_content(), g.list[3]) > 0;

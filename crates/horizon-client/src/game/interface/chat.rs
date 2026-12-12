@@ -1855,8 +1855,8 @@ impl Game<'_> {
     /// messages are focus targets, named by their text: the chat box registers, so a controller
     /// has no crosshair here to press them with (`Chat::press_targets`). Rows, as the
     /// suggestions are: text has no highlighted sprite, and a focused row gets the outline.
-    /// What Leave Bed, the suggestions or the box cover is none: a press there is theirs
-    /// (`chat_click`).
+    /// One whose middle Leave Bed, the suggestions or the box cover is none: a press there is
+    /// theirs (`chat_click`). One only partly under them stays, pressed at its middle.
     fn register_chat_log_targets(&self, height: i32) {
         use horizon_client::widgets::{self, Kind};
         let font = &self.gui.atlas.font;

@@ -20,6 +20,9 @@ mod keys;
 #[cfg(test)]
 #[path = "pad_menu/mod_screen_tests.rs"]
 mod mod_screen_tests;
+#[cfg(test)]
+#[path = "pad_menu/mods_list_keyboard_tests.rs"]
+mod mods_list_keyboard_tests;
 
 use super::event_loop::EventLoopCtl;
 use super::{Game, Screen, books::BookScreen, editor_overlay::EditorOverlay, key_focus};
@@ -538,20 +541,22 @@ impl Game<'_> {
     /// inventory, else the first button, else the first target that isn't
     /// a tab.
     fn pad_first_target(&self, targets: &[Target]) -> Option<Target> {
+        // The chat opens on its own controls (`ChatScreen.setInitialFocus` on its box), for the
+        // keyboard too and wherever the pad left it last: a link of the log comes first in
+        // reading order and would take the first press.
+        if self.title.is_none()
+            && self.screen == Screen::Chat
+            && !self.prompt_open()
+            && let Some(own) = chat_first_target(targets, self.leave_bed_rect())
+        {
+            return Some(own);
+        }
         if self.pad.menu.keyboard {
             // Screen.setInitialFocus: a forward Tab from nothing.
             return key_focus::tab_step(targets, None, true).map(|i| targets[i]);
         }
         if self.prompt_open() {
             return self.pad_prompt_first(targets).or(targets.first().copied());
-        }
-        // The chat opens on its own controls, wherever the pad left it last: a link of the log
-        // comes first in reading order and would take the first press.
-        if self.title.is_none()
-            && self.screen == Screen::Chat
-            && let Some(own) = chat_first_target(targets, self.leave_bed_rect())
-        {
-            return Some(own);
         }
         let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
         // Back on a screen the pad left: where it was, as vanilla keeps a
