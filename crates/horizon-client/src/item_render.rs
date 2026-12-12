@@ -1368,13 +1368,14 @@ impl ItemRenderer {
         base: &str,
         parts: &[horizon_assets::item_model::SpecialPart],
     ) -> PreparedParts {
-        let part = |model: &str, tints, pose| {
+        let part = |model: &str, tints, pose, item_transform| {
             let entry = self.bake_entry(model);
             PreparedPart {
                 extents: entry.extents,
                 geometry: entry.model,
                 tints,
                 pose,
+                item_transform,
             }
         };
         let parts = match parts.iter().find(|p| !self.library.resolves(&p.model)) {
@@ -1384,18 +1385,20 @@ impl ItemRenderer {
                     MISSING_MODEL,
                     Vec::new(),
                     horizon_assets::math::Mat4::IDENTITY,
+                    None,
                 )]
             }
             None => parts
                 .iter()
-                .map(|p| part(&p.model, p.tints.clone(), p.pose))
+                .map(|p| part(&p.model, p.tints.clone(), p.pose, p.item_transform.clone()))
                 .collect(),
         };
         let base = self.bake(base);
         PreparedParts(Arc::new(PreparedSpecial { base, parts }))
     }
     /// The layers of a prepared answer (`LayerContent::Parts`), one for each part: the part's own
-    /// model's quads, posed under the layer's transform, with the base model's display transform,
+    /// model's quads, posed under the layer's transform, with the part's own item display
+    /// transform when set or the base model's display transform otherwise, and the base model's
     /// particle and GUI light.
     fn push_parts(
         &self,
@@ -1412,11 +1415,20 @@ impl ItemRenderer {
         for part in &prepared.parts {
             // Under `applyTransform`'s half-block offset, so a part's pose is about the model's
             // corner, as its elements are.
+            let local = transform.mul(&part.pose);
+            let matrix = match part.item_transform.as_ref() {
+                Some(item_transform) => horizon_assets::item_bake::item_transform_matrix(
+                    Some(item_transform),
+                    display.left_hand(),
+                )
+                .mul(&local),
+                None => base.layer_matrix(display, &local),
+            };
             layers.push(LayerRender {
                 geometry: LayerGeometry::Quads(part.geometry.clone()),
                 tints: part.tints.clone(),
                 foil,
-                matrix: glam_matrix(&base.layer_matrix(display, &transform.mul(&part.pose))),
+                matrix: glam_matrix(&matrix),
                 uses_block_light: base.uses_block_light,
                 particle: sprite_name(&base.particle.sprite).to_owned(),
                 extents: part.extents.clone(),
@@ -1616,6 +1628,7 @@ struct PreparedPart {
     extents: Arc<Vec<Vec3>>,
     tints: Vec<i32>,
     pose: horizon_assets::math::Mat4,
+    item_transform: Option<horizon_assets::model::ItemTransform>,
 }
 /// Says once per model id that a mod's special model renderer drew a model the packs don't have.
 fn warn_unknown_part_once(model: &str) {
@@ -1661,6 +1674,24 @@ pub fn stack_view(stack: &crate::items::ItemStack) -> StackView {
             };
         }
     }
+    view
+}
+
+thread_local! {
+    /// The views [`stack_view_shared`] kept.
+    static KEPT_VIEWS: std::cell::RefCell<crate::stack_memo::StackMemo<std::sync::Arc<StackView>>> =
+        const { std::cell::RefCell::new(crate::stack_memo::StackMemo::new()) };
+}
+/// [`stack_view`] for a stack of content seen before: the view built then, shared.
+/// A hit asks for the view of the held weapon five times (its attack range, its enchantments, its damage type, its
+/// piercing component) and every player of a side with the same kit holds the same one; building a view encodes the whole stack to NBT
+/// and then to JSON, so the answer is kept with the stack it came from (`stack_memo`, every field compared).
+pub fn stack_view_shared(stack: &crate::items::ItemStack) -> std::sync::Arc<StackView> {
+    if let Some(view) = KEPT_VIEWS.with(|kept| kept.borrow().get(stack, |_| true)) {
+        return view;
+    }
+    let view = std::sync::Arc::new(stack_view(stack));
+    KEPT_VIEWS.with(|kept| kept.borrow_mut().put(stack, std::sync::Arc::clone(&view)));
     view
 }
 
@@ -2089,10 +2120,7 @@ mod tests {
                 let mut models = ItemModels::default();
                 Arc::make_mut(&mut models.prototypes).insert(
                     "minecraft:diamond".into(),
-                    BTreeMap::from([(
-                        "minecraft:item_model".into(),
-                        serde_json::json!("minecraft:diamond"),
-                    )]),
+                    serde_json::json!({"minecraft:item_model": "minecraft:diamond"}),
                 );
                 models.definitions.insert("minecraft:diamond".into(), ClientItem::decode(&serde_json::json!({
                     "model": {"type": "minecraft:condition", "property": "minecraft:custom_model_data", "index": index,
@@ -2200,10 +2228,8 @@ mod tests {
             "minecraft:written_book",
             "minecraft:frog_spawn_egg",
         ] {
-            Arc::make_mut(&mut models.prototypes).insert(
-                id.into(),
-                BTreeMap::from([("minecraft:item_model".into(), Value::String(id.into()))]),
-            );
+            Arc::make_mut(&mut models.prototypes)
+                .insert(id.into(), serde_json::json!({"minecraft:item_model": id}));
         }
         let ctx = Context {
             display: DisplayContext::Gui,
@@ -2514,16 +2540,7 @@ mod tests {
         for default in [false, true] {
             Arc::make_mut(&mut models.prototypes).insert(
                 "minecraft:diamond".into(),
-                BTreeMap::from([
-                    (
-                        "minecraft:item_model".into(),
-                        serde_json::json!("horizon:fixture"),
-                    ),
-                    (
-                        "minecraft:enchantment_glint_override".into(),
-                        Value::Bool(default),
-                    ),
-                ]),
+                serde_json::json!({"minecraft:item_model": "horizon:fixture", "minecraft:enchantment_glint_override": default}),
             );
             for (tag, flag) in [
                 (Tag::Byte(1), true),
