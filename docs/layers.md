@@ -79,7 +79,7 @@ Vanilla Minecraft: Java Edition 26.3, and nothing else.
 
 ### Portable crates
 
-`horizon-core`, `horizon-world`, `horizon-protocol`, `horizon-items`, `horizon-command`, `horizon-client-core`
+`horizon-core`, `horizon-simd`, `horizon-world`, `horizon-protocol`, `horizon-items`, `horizon-command`, `horizon-client-core`
 and `horizon-assets` hold vanilla's rules and data with no desktop in them. `horizon-threads` and
 `horizon-guest-stack` provide the desktop-free execution plumbing: worker scheduling, sampling and stack
 reservations, and `horizon-java-properties` reads and writes Java-properties files with the standard library alone. These portable crates have no window, GPU, sound, gamepad or clipboard library, no HTTP client,
@@ -626,7 +626,9 @@ fails when:
   the catalog and its own new hook-notes sections; existing guest dispatch must match after accounting for the new
   hook and generated helper numbering. A new host call may add its own guest forwarder: a wasm guest links a call
   by its name and signature hash, so the import positions after it may move, as may the record numbers of the types
-  after one it brings in, as long as they keep their order. Every other forwarder stays as it was.
+  after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
+  `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms; an existing
+  handler's stay as they were. Every other forwarder stays as it was.
 
 A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>.rs` module is accepted with that new source file.
 

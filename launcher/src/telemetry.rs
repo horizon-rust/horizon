@@ -303,9 +303,8 @@ pub fn scrubber() -> Scrubber {
 /// What replaces a server's address in a log line.
 const SERVER: &str = "<server>";
 
-/// The game's log lines that print the address the player typed (a host name the scrubber's
-/// patterns don't know), as the text before it and after it: the address in between goes.
-const ADDRESS_LINES: [(&str, &str); 5] = [
+/// The text around server addresses in game logs. An empty suffix hides through the end of the line.
+const ADDRESS_LINES: [(&str, &str); 7] = [
     ("Connecting to ", ", "),
     ("Joining ", " as a "),
     ("reconnecting to ", " in "),
@@ -313,6 +312,9 @@ const ADDRESS_LINES: [(&str, &str); 5] = [
     // The refusal of an address that does not parse (a bad port), to the end of the line. The
     // game logs `<server>` there itself; older games logged what was typed.
     ("Invalid server address: ", ""),
+    // A resource-pack URL can carry access credentials, and the HTTP error can repeat the URL.
+    ("Horizon: failed to download ", ""),
+    ("Horizon: failed to log download of ", ""),
 ];
 
 /// `text` with the server addresses of [`ADDRESS_LINES`] replaced; the lines stay.
@@ -545,6 +547,20 @@ mod tests {
                 "{field} missing from {json}"
             );
         }
+    }
+
+    #[test]
+    fn a_report_log_hides_resource_pack_download_details() {
+        let log = "[10:00:00] [Download/ERROR]: Horizon: failed to download https://pack.example.invalid/pack.zip?fixture=one: request failed\n\
+            [10:00:01] [Download/ERROR]: Horizon: failed to log download of https://pack.example.invalid/pack.zip?fixture=two: disk full\n\
+            [10:00:02] [Render thread/INFO]: Reloading resource packs";
+
+        assert_eq!(
+            report_log(log, &Scrubber::bare()),
+            "[10:00:00] [Download/ERROR]: Horizon: failed to download <server>\n\
+             [10:00:01] [Download/ERROR]: Horizon: failed to log download of <server>\n\
+             [10:00:02] [Render thread/INFO]: Reloading resource packs"
+        );
     }
 
     /// The lines the game writes when it joins a server, and a failed lookup, name the address

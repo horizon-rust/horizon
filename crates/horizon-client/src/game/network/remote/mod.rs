@@ -83,7 +83,9 @@ use {
 
 mod abilities;
 mod chat_received;
+mod chunk_batch;
 use chat_received::QueuedChat;
+use chunk_batch::ChunkBatchSizeCalculator;
 pub(in crate::game) mod client_level_tick;
 mod entity_section_steps;
 mod item_use;
@@ -476,8 +478,10 @@ pub(super) enum ServicesKeys {
     /// `canValidateProfileKeys()` is false: none could be had.
     Missing,
 }
-/// The signed-in account's `/minecraft/profile` fetch after joining.
-enum OwnProfile {
+/// The signed-in account's `/minecraft/profile` fetch.
+#[derive(Default)]
+pub(super) enum OwnProfile {
+    #[default]
     Idle,
     Fetching(std::sync::mpsc::Receiver<Option<horizon_client::skins::Textures>>),
     Done(Option<horizon_client::skins::Textures>),
@@ -489,6 +493,10 @@ pub(super) struct Remote {
     /// A network session, not the integrated server's memory connection or a replay.
     pub(super) external_server: bool,
     pub brand: String,
+    /// A `Brand` event arrived: vanilla's `serverBrand` is non-null from then on, even when the
+    /// server sent an empty brand. The `"unknown"` placeholder in `brand` before that is internal
+    /// (the debug line, the perf link), never a received brand.
+    pub(super) brand_received: bool,
     pub(super) recipe_viewer: crate::game::recipe_book::ViewerChannels,
     /// This connection's configured feature flags, carried through reconfiguration.
     pub(super) features: std::sync::Arc<[String]>,
@@ -574,6 +582,10 @@ pub(super) struct Remote {
     /// `ClientLevel.serverSimulationDistance`: from the login or the last
     /// simulation-distance packet.
     pub(super) simulation_distance: i32,
+    /// `ClientPacketListener.chunkBatchSizeCalculator`: the chunks-per-tick
+    /// ask this connection answers each finished batch with. One per
+    /// connection, fresh with the listener.
+    pub(super) chunk_batch: ChunkBatchSizeCalculator,
     /// `BlockStatePredictionHandler.currentSequenceNr`: the level's, so a new level (a login,
     /// another dimension) counts from 0 again.
     sequence: i32,
@@ -1084,7 +1096,7 @@ impl Game<'_> {
     }
 
     // level_state.rs
-    fn set_registries(&mut self, registries: Arc<Dynamic>) {
+    pub(super) fn set_registries(&mut self, registries: Arc<Dynamic>) {
         self.set_registries_body(registries)
     }
     pub(in crate::game) fn enter_remote_dimension(
@@ -1212,10 +1224,10 @@ impl Game<'_> {
     }
 
     // scoreboard.rs
-    fn remote_objective(&mut self, p: play::SetObjective) {
+    fn remote_objective(&mut self, p: play::SetObjective) -> Result<()> {
         self.remote_objective_body(p)
     }
-    fn remote_team(&mut self, p: play::SetPlayerTeam) {
+    fn remote_team(&mut self, p: play::SetPlayerTeam) -> Result<()> {
         self.remote_team_body(p)
     }
 
@@ -2173,6 +2185,9 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
     }
     fn use_delay(&self) -> u32 {
         self.0.use_delay
+    }
+    fn held_repeat_input(&mut self, attack_down: bool, use_down: bool) -> (bool, bool) {
+        self.0.remote_held_repeat_click_input(attack_down, use_down)
     }
     fn continue_attack(&mut self, down: bool) {
         self.0.remote_continue_attack(down);

@@ -393,15 +393,35 @@ Horizon clients can get their far terrain (Video Settings → LOD Distance) from
 `horizon-lod-distance` under `[properties]` to how far, in chunks (1024 at most), and the server samples the
 tiles each player's client asks for out to there. It is off (0) by default: far tiles show the world's terrain
 far past the view distance, which helps players find the seed. A player's own LOD Distance applies when it is
-shorter. Each player may have 8 tiles waiting and ask for 64 a second on average, and a few background threads
-(a sixth of the logical CPUs, 1 to 3; `HORIZON_FAR_WORKERS` sets the number) sample them for everyone in turn, behind the
-ticks, so far terrain never slows the server down; a tile past the
+shorter. Each player may have 16 tiles waiting and ask for 256 a second on average (a client reads these limits from the server's offer, so an older server's 8 and 64 hold for it), and background threads
+(the logical CPUs less two, at least one and at most 64; `HORIZON_FAR_WORKERS=n` sets the number, clamped to 1–64) sample them for everyone in turn, behind the
+ticks. Far terrain gives way to the ticks like the far ring does (`[properties] max_view_distance`): once a
+second the average tick sets how many of the threads may take a tile. Over 50 ms (under 20 TPS) the number halves
+each second down to one thread, and past 100 ms none works; after 30 seconds of ticks under 45 ms one more thread
+works every 5 seconds, back to all of them. Between 45 and 50 ms it stays as it is. With many players filling at
+once the ticks run a little longer, and the threads settle at the number the ticks can bear. A request is checked as it arrives and a tile
+leaves the moment it is sampled, neither waiting for a tick; a tile past the
 distance or over a player's limits is refused, and a client that keeps breaking the limits is disconnected.
+A player's waiting tiles are sampled nearest to where the player is now first, and one the player has left behind
+(a /tp, a new level) before a thread comes to it is refused without a sample.
 A tile is the same for every player in its level, so the server keeps the tiles it sampled in memory (up to
-32 MiB, about 4,000 tiles; the least recently asked for go first) and answers the next player who asks for one
-with it: players looking at the same land cost one sample, even when they ask while it is being sampled. Vanilla clients never hear of it. Start the server with
+32 MiB, about 2,500 tiles; the least recently asked for go first) and answers the next player who asks for one
+with it: players looking at the same land cost one sample, even when they ask while it is being sampled.
+`horizon-lod-memory-mb` under `[properties]` sets the 32. A full pass of one player's 256 chunks is about 3,500
+tiles and 46 MB, so a player who joins after another has finished finds the memory holding only the far end of it;
+a server that wants the next player served from memory raises it past that (64 holds a pass: the CPU it
+saves is about a second a player, since a tile the memory has dropped is cheap, below). A tile in memory shows the
+saved chunks as they were when it was sampled, until the memory pushes it out.
+Most of what a tile costs is the world generator, whose samples the server keeps on disk in each level's
+folder (`dimensions/<namespace>/<level>/horizon_lod/`, the folder single player keeps its far terrain in too): a
+restarted server answers from there, and so does a tile the memory has dropped, at a seventh of the CPU of a new
+sample, and one tile takes about 3 KB (10 MB for a pass of 256 chunks). The folder is emptied when the world's seed, its
+generator settings or data packs, or this build of Horizon change, and held to 512 MiB a level: past it the file
+written longest ago goes first (`horizon-lod-disk-mb` under `[properties]` sets the 512; 0 keeps nothing). Saved chunks are not in it: they are laid over a
+sample as the tile is made, so builds show as before, and a damaged file only costs a new sample. Vanilla clients never hear of it. Start the server with
 `HORIZON_FAR_TIMING=1` and it logs a `[far]` line every 10 seconds while tiles are served: tiles sent, how long
-they waited in the queue, took to sample, and waited for the tick that sends them, and how busy each thread was.
+they waited in the queue, took to sample, and waited to be sent (a player's connection with a backlog waits, as does one
+that just changed level), how busy each thread was and how many may work now. The console also says when that number changes.
 
 `horizon-server report` records the running server for 60 seconds (`report 300` for five minutes, up to 600) into
 `reports/profile-<time>Z.hzperf`, a capture the performance tools read ([perf-platform.md](perf-platform.md)), and
@@ -629,7 +649,8 @@ As in vanilla, a wrong secret or keystore stops the server from starting.
 ### Tools that speak RCON
 
 Hosting panels, Discord bridges and scripts often run commands through RCON, vanilla's remote console, and Horizon's
-server serves it. It's off by default and needs a password; turn it on in `server.toml` (the dotted keys are
+server serves it. It's off by default and needs a password of 16 characters or more (as for `[api] token`: RCON is
+clear text, so a short one could be guessed despite the login throttling); turn it on in `server.toml` (the dotted keys are
 quoted in TOML):
 
 ```toml
@@ -645,12 +666,17 @@ A client logs in with the password and each command runs as one typed in the ser
 output (`horizon-server cmd` does the same from the shell). RCON isn't encrypted: the password and every command
 travel in clear text, and it gives full control of the server. Keep its port closed to the internet: a firewall, a
 tailnet or an SSH tunnel. As in vanilla, an empty password or a port outside 1 to 65535 leaves RCON off with a
-warning in the log, and a port already in use is a warning too, not a server that doesn't start. The settings are
-read when the server starts. To turn it off again, set `enable-rcon = false`: taking the lines out of
+warning in the log, and a port already in use is a warning too, not a server that doesn't start. A password
+shorter than 16 characters does the same, with a warning saying so and where to set a longer one: an existing
+short password therefore loses only RCON on the next start (the server and game still run); lengthen
+`"rcon.password"` in `server.toml` (or `rcon.password` in `server.properties`) to 16 characters or more and
+restart the `horizon-server` process to get RCON back — a game restart (`horizon-server restart`, the API
+or the panel) does not recreate the RCON listener, which only a new supervisor process starts. The
+settings are read when the server starts. To turn it off again, set `enable-rcon = false`: taking the lines out of
 `server.toml` leaves what `server.properties` already holds, as for any other key.
 
-Where it differs from vanilla: a connection that hasn't logged in within 30 seconds is closed, at most 16 are open
-at once, and a command a client's TCP splits in two still works.
+Where it differs from vanilla: a password under 16 characters is refused, a connection that hasn't logged in
+within 30 seconds is closed, at most 16 are open at once, and a command a client's TCP splits in two still works.
 
 A command runs from a source named `Rcon`: operators in game see what it did as `[Rcon: ...]` (gray, italic) unless
 `broadcast-rcon-to-ops` is `false`, and a `say` shows as `[Rcon] ...`.
