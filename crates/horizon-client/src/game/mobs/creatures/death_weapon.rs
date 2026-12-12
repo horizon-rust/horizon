@@ -74,6 +74,7 @@ impl Game<'_> {
                     source,
                     aim,
                     [projectile.velocity.x, projectile.velocity.z],
+                    matches!(projectile.kind, ProjectileKind::LargeFireball { .. }),
                 )
             })
     }
