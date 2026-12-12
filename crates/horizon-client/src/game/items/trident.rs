@@ -340,6 +340,7 @@ impl Game<'_> {
             first_tick: true,
             canceled_impact_inside: false,
             last_state: None,
+            size_answer: None,
         });
         self.player_projectile_shot();
         // level.playSound(null, trident, sound, PLAYERS, 1, 1).
@@ -565,6 +566,7 @@ impl Game<'_> {
         if self.tridents.is_empty() {
             return;
         }
+        self.native_trident_sizes();
         let catchers = self.trident_catchers();
         let ticking = self.entity_ticking_area();
         let mut targets = self.projectile_targets();

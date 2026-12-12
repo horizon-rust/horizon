@@ -84,7 +84,7 @@ impl Game<'_> {
     /// fall is forgotten.
     fn falling_block_landed(&mut self, f: &mut FallingBlock) {
         if f.fall_distance > 0.0 {
-            let bounds = horizon_client::falling_block::bounds(f.position);
+            let bounds = f.bounds();
             if let Some(distance) =
                 self.non_living_fall_on(f.id, f.position, bounds, f.fall_distance)
             {
@@ -200,7 +200,7 @@ impl Game<'_> {
         let movement = horizon_client::move_gate::entities_resolve_with_context(
             &mut gate,
             &mut collisions,
-            horizon_client::falling_block::bounds(f.position),
+            f.bounds(),
             wanted,
             0.0,
             false,
@@ -270,7 +270,7 @@ impl Game<'_> {
         self.entity_powder_snow_particles(
             from,
             f.position,
-            horizon_client::falling_block::bounds(f.position),
+            f.bounds(),
             f.velocity,
             false,
         );

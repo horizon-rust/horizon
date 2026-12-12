@@ -441,6 +441,7 @@ impl Game<'_> {
                 power: 4.0,
                 used_portal: false,
                 block_state: None,
+                size_answer: None,
             }),
             // FallingBlockEntity.recreateFromPacket: the block state is the data.
             "minecraft:falling_block" => self.falling.push(FallingBlock {
@@ -462,6 +463,7 @@ impl Game<'_> {
                 stuck: Vec3::ZERO,
                 damage: Default::default(),
                 saved: None,
+                size_answer: None,
             }),
             "minecraft:trident" => {
                 let mut t = super::trident::ThrownTrident::remote(id, at, yaw, pitch);

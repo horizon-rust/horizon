@@ -27,6 +27,7 @@ fn frame(id: u32, pos: [i32; 3], facing: u8) -> ItemFrame {
         join: Default::default(),
         custom_name: None,
         random: horizon_core::random::EntityRandom::own(horizon_core::random::LegacyRandom::new(0)),
+        size_answer: None,
     }
 }
 
@@ -51,6 +52,7 @@ fn tnt(id: u32) -> PrimedTnt {
         no_gravity: false,
         power: 4.0,
         block_state: None,
+        size_answer: None,
     }
 }
 

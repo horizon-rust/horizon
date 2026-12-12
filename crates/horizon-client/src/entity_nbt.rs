@@ -2889,6 +2889,7 @@ pub fn item_entity_from_nbt(tag: &Tag, id: u32, bob_offset: f32) -> Option<ItemE
         was_touching_water: false,
         // The caller gives it the own random that drew its UUID and bobOffs.
         random: horizon_core::random::EntityRandom::own(LegacyRandom::new(0)),
+        size_answer: None,
     })
 }
 
@@ -2998,6 +2999,7 @@ pub fn orbs_from_nbt(tag: &Tag) -> Vec<ExperienceOrb> {
         // ExperienceOrb's followingPlayer is transient: never saved, so a
         // loaded orb starts without one.
         following: None,
+        size_answer: None,
     };
     vec![orb]
 }
@@ -3718,6 +3720,7 @@ pub fn cushion_from_nbt(tag: &Tag, id: u32) -> Option<Cushion> {
         color,
         check_interval: 0,
         custom_name: tag.get("CustomName").cloned(),
+        size_answer: None,
     })
 }
 
@@ -3798,6 +3801,7 @@ pub fn item_frame_from_nbt(tag: &Tag, id: u32) -> Option<ItemFrame> {
         check_interval: 0,
         custom_name: tag.get("CustomName").cloned(),
         random: horizon_core::random::EntityRandom::own(crate::random_source::entity()),
+        size_answer: None,
     })
 }
 /// ArmorStand.addAdditionalSaveData with LivingEntity's `equipment`.
