@@ -376,6 +376,17 @@ const QUEUE_ROW_HEIGHT: i32 = 9;
 /// advance and the line's top row leave as much on the other two sides.
 const PRESS_TARGET_ROOM: i32 = 1;
 
+/// A stretch of the open chat a controller's focus lands on ([`Chat::press_targets`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PressTarget {
+    /// Its text, the target's name.
+    pub text: String,
+    /// Where it is, in GUI pixels: a pixel left of the text, the row above it, and the text.
+    pub rect: [f32; 4],
+    /// Where its focus outline goes: `rect` and a pixel more right and down.
+    pub outline: [f32; 4],
+}
+
 /// The stretches of a chat line a press does something on, as (text, left, right) in the line's
 /// own pixels: each run of text sharing one click event and, with `copy`, each run with none
 /// that isn't blank.
@@ -1216,12 +1227,16 @@ impl Chat {
     /// event, and of the queue row. With `copy` (PvP & HUD's copy on click) the text between
     /// them too, which copies its message. A press at a rectangle's middle is the one
     /// [`Chat::style_at`], [`Chat::queue_style_at`] and [`Chat::message_at`] find there.
+    ///
+    /// Neighbouring rectangles touch and never overlap, or the D-pad couldn't step from one to
+    /// the next (`focus_step_strict`); each [`PressTarget::outline`] reaches a pixel further
+    /// right and down, so the focus outline keeps clear of the text on every side.
     pub fn press_targets(
         &self,
         font: &crate::font::Font,
         height: i32,
         copy: bool,
-    ) -> Vec<(String, [f32; 4])> {
+    ) -> Vec<PressTarget> {
         let scale = self.options.scale as f32;
         let chat_bottom = hud_layout::floor((height - 40) as f32 / scale);
         let entry_height = self.options.line_height();
@@ -1234,13 +1249,13 @@ impl Chat {
             for (text, left, right) in pressable_runs(font, content, copy) {
                 let width = right.min(max_width) - left;
                 if width > 0.0 {
-                    let rect = [
-                        left + 4.0 - room,
-                        top as f32,
-                        width + room,
-                        rows as f32 + room,
-                    ];
-                    out.push((text, rect.map(|v| v * scale)));
+                    let rect = [left + 4.0 - room, top as f32, width, rows as f32];
+                    let [x, y, w, h] = rect;
+                    out.push(PressTarget {
+                        text,
+                        rect: rect.map(|v| v * scale),
+                        outline: [x, y, w + room, h + room].map(|v| v * scale),
+                    });
                 }
             }
         };

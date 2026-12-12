@@ -1863,8 +1863,8 @@ impl Game<'_> {
         let copy = self.pvp_chat().copy;
         let leave_bed = self.leave_bed_rect();
         let screen = self.ui.chat_screen.as_ref();
-        for (text, rect) in self.ui.chat.press_targets(font, height, copy) {
-            let [x, y, w, h] = rect;
+        for target in self.ui.chat.press_targets(font, height, copy) {
+            let [x, y, w, h] = target.rect;
             let (x, y) = (x + w / 2.0, y + h / 2.0);
             let bed = leave_bed.is_some_and(|[bx, by, bw, bh]| {
                 (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
@@ -1872,8 +1872,9 @@ impl Game<'_> {
             if bed || screen.is_some_and(|s| s.takes_click(x.into(), y.into())) {
                 continue;
             }
-            widgets::record_as(&text, rect, true, Kind::Row);
-            widgets::target_as(rect, Kind::Row);
+            widgets::record_as(&target.text, target.rect, true, Kind::Row);
+            widgets::target_as(target.rect, Kind::Row);
+            widgets::outlined_by(target.rect, target.outline);
         }
     }
     /// The Leave Bed button's bounds while the chat is the sleeper's (`InBedChatScreen`).
@@ -1892,8 +1893,13 @@ impl Game<'_> {
         // on a draft) reaches mods by the next frame.
         self.ask_chat_suggestions();
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
-        self.gui_layer("minecraft:chat", batch, |g, batch| g.draw_chat(batch));
-        self.register_chat_log_targets(batch.height as i32);
+        // A mod that hid the chat's layer hid its links with it.
+        if self
+            .gui_layer("minecraft:chat", batch, |g, batch| g.draw_chat(batch))
+            .is_some()
+        {
+            self.register_chat_log_targets(batch.height as i32);
+        }
         let Some(mut screen) = self.ui.chat_screen.take() else {
             self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
             return;

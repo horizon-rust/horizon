@@ -1317,20 +1317,23 @@ fn the_links_of_the_lines_in_view_are_press_targets() {
         add(&mut chat, &font, line);
 
         let targets = chat.press_targets(&font, height, false);
-        let texts: Vec<&str> = targets.iter().map(|(text, _)| text.as_str()).collect();
+        let texts: Vec<&str> = targets.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(texts, ["[click]", "[fill]"]);
         let scale = scale as f32;
         let line_height = chat.options.line_height() as f32;
         let bottom = ((height - 40) as f32 / scale).floor();
         let mut left = 4.0 + font.width("Run ");
-        for ((text, rect), click) in targets.iter().zip([&run, &fill]) {
+        for (target, click) in targets.iter().zip([&run, &fill]) {
+            let text = &target.text;
             let width = font.width(text);
-            // The text's own place, with a pixel left of it and one under the line for the
-            // focus outline.
+            // The text's own place from a pixel left of it; its outline a pixel past its
+            // right and under the line.
             let top = bottom - line_height;
-            let expected = [left - 1.0, top, width + 1.0, line_height + 1.0].map(|v| v * scale);
-            assert_eq!(*rect, expected, "{text} at scale {scale}");
-            let (x, y) = middle(*rect);
+            let expected = [left - 1.0, top, width, line_height].map(|v| v * scale);
+            assert_eq!(target.rect, expected, "{text} at scale {scale}");
+            let outline = [left - 1.0, top, width + 1.0, line_height + 1.0].map(|v| v * scale);
+            assert_eq!(target.outline, outline, "{text} at scale {scale}");
+            let (x, y) = middle(target.rect);
             assert_eq!(chat.click_at(&font, height, x, y).as_ref(), Some(click));
             left += width + font.width(" or ");
         }
@@ -1338,9 +1341,9 @@ fn the_links_of_the_lines_in_view_are_press_targets() {
         // PvP & HUD's copy on click: the text between the links copies its message, so it is a
         // target too, on the older line above as well.
         let targets = chat.press_targets(&font, height, true);
-        let texts: Vec<&str> = targets.iter().map(|(text, _)| text.as_str()).collect();
+        let texts: Vec<&str> = targets.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(texts, ["Run ", "[click]", " or ", "[fill]", "no link here"]);
-        for (text, rect) in &targets {
+        for PressTarget { text, rect, .. } in &targets {
             let (x, y) = middle(*rect);
             let plain = !text.starts_with('[');
             assert_eq!(
@@ -1370,8 +1373,8 @@ fn press_targets_follow_the_scroll_and_the_queue_row() {
         let targets = chat.press_targets(&font, height, false);
         assert_eq!(targets.len(), page);
         // From the newest line in view up.
-        for (row, (_, rect)) in targets.iter().enumerate() {
-            let (x, y) = middle(*rect);
+        for (row, target) in targets.iter().enumerate() {
+            let (x, y) = middle(target.rect);
             let expected = Some(command(29 - scroll - row));
             assert_eq!(chat.click_at(&font, height, x, y), expected);
         }
@@ -1380,13 +1383,48 @@ fn press_targets_follow_the_scroll_and_the_queue_row() {
     chat.queue = 2;
     let targets = chat.press_targets(&font, height, false);
     assert_eq!(targets.len(), page + 1);
-    let (x, y) = middle(targets[page].1);
+    let (x, y) = middle(targets[page].rect);
     let style = chat.queue_style_at(&font, height, x, y);
     assert!(matches!(
         style.and_then(|s| s.click),
         Some(ClickEvent::Custom { id, .. }) if id.as_str() == QUEUE_EXPAND_ID
     ));
     assert_eq!(chat.click_at(&font, height, x, y), None);
+}
+
+/// The D-pad steps between neighbouring targets, lines above and below and links side by side:
+/// a step only goes to a rectangle that doesn't overlap the focused one.
+#[test]
+fn the_d_pad_steps_between_neighbouring_lines_and_links() {
+    use horizon_client_input::gamepad::{Button, focus_step_strict};
+    let font = font();
+    let run = ClickEvent::RunCommand("/say hi".into());
+    let fill = ClickEvent::SuggestCommand("/tp 1 2 3".into());
+    for scale in [0.5, 1.0] {
+        let mut chat = Chat::default();
+        chat.options.scale = scale;
+        add(&mut chat, &font, link("[go]", &run, None));
+        add(
+            &mut chat,
+            &font,
+            link("[go]", &run, None).append(link("[fill]", &fill, None)),
+        );
+        chat.queue = 1;
+        // The newest line's two links, the older line's, then the queue row.
+        let rects: Vec<[f32; 4]> = chat
+            .press_targets(&font, 361, false)
+            .into_iter()
+            .map(|t| t.rect)
+            .collect();
+        assert_eq!(rects.len(), 4, "at scale {scale}");
+        let step = |from: usize, button| focus_step_strict(rects[from], button, &rects);
+        assert_eq!(step(0, Button::DPadRight), Some(1), "at scale {scale}");
+        assert_eq!(step(1, Button::DPadLeft), Some(0), "at scale {scale}");
+        assert_eq!(step(0, Button::DPadUp), Some(2), "at scale {scale}");
+        assert_eq!(step(2, Button::DPadDown), Some(0), "at scale {scale}");
+        assert_eq!(step(0, Button::DPadDown), Some(3), "at scale {scale}");
+        assert_eq!(step(3, Button::DPadUp), Some(0), "at scale {scale}");
+    }
 }
 
 /// A repeat merged by compact chat leaves a reader scrolled up where they were.

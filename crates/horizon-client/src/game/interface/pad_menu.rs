@@ -1699,8 +1699,14 @@ impl Game<'_> {
                 // Let go: the snapping engine picks where it settles.
                 self.pad.menu.moving = false;
                 let start = self.pad.menu.gesture.take().unwrap_or(self.cursor);
-                let centres: Vec<(f32, f32)> =
-                    self.pad_targets().iter().map(Target::center).collect();
+                // A drag (A held) never settles on Destroy Item, as the D-pad's never reaches it.
+                let destroy = self.pad_destroy_slot().filter(|_| self.pad.menu.held[0]);
+                let centres: Vec<(f32, f32)> = self
+                    .pad_targets()
+                    .iter()
+                    .filter(|t| Some(**t) != destroy)
+                    .map(Target::center)
+                    .collect();
                 if let Some(i) = snap::settle(start, self.cursor, &centres, tuning) {
                     self.pad_glide_to(centres[i]);
                 }
