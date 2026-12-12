@@ -96,7 +96,15 @@ pub fn load_disk(
     provenance: bool,
 ) -> bool {
     let file = path(world, guest.uuid);
-    let Some(tag) = read_dat(&file).or_else(|| read_dat(&file.with_extension("dat_old"))) else {
+    // `PlayerDataStorage.load`: a `.dat` that does not read is copied aside
+    // (`<uuid>_corrupted_<time>.dat`) before the `.dat_old` is tried, so the
+    // guest's next save does not bury the only copy of it. The owner's load
+    // from level.dat defers the same copy to its own save (`save_owner`).
+    let main = read_dat(&file);
+    if main.is_none() {
+        crate::save::back_up_unreadable_player(&file);
+    }
+    let Some(tag) = main.or_else(|| read_dat(&file.with_extension("dat_old"))) else {
         return false;
     };
     let mut level = Level {

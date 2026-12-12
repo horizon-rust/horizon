@@ -189,7 +189,10 @@ fn a_server_falls_back_to_level_dat_old_and_restores_it() {
     let level = |name: &str| {
         Tag::compound([(
             "Data",
-            Tag::compound([("LevelName", Tag::String(name.into()))]),
+            Tag::compound([
+                ("LevelName", Tag::String(name.into())),
+                ("version", Tag::Int(19133)),
+            ]),
         )])
     };
     // Both files broken, or only level.dat_old there: nothing to fall back to.
@@ -213,6 +216,79 @@ fn a_server_falls_back_to_level_dat_old_and_restores_it() {
     assert_eq!(kept, 1);
     // A readable level.dat is left alone.
     assert!(!fall_back_to_level_dat_old(&world));
+    let _ = fs::remove_dir_all(&world);
+}
+
+/// `LevelStorageSource.collectIssues`/`makeLevelSummary`: `Data.version` is
+/// 19132 (Region) or 19133 (Anvil) only — `LevelVersion.parse` reads a
+/// missing or non-numeric one as 0 — so a level.dat outside that set is an
+/// issue for the recovery screen, has no summary for the world list, and
+/// falls back to a good level.dat_old like any other unreadable file.
+#[test]
+fn a_level_dat_with_an_unknown_data_version_is_an_issue() {
+    let world = std::env::temp_dir().join(format!("horizon-dat-version-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&world);
+    fs::create_dir_all(&world).unwrap();
+    let write = |version: Option<Tag>| {
+        let mut data = vec![("LevelName", Tag::String("World".into()))];
+        if let Some(version) = version {
+            data.push(("version", version));
+        }
+        write_dat(
+            &world.join("level.dat"),
+            Tag::compound([("Data", Tag::compound(data))]),
+        )
+        .unwrap();
+    };
+    for version in [19132, 19133] {
+        write(Some(Tag::Int(version)));
+        assert_eq!(level_dat_issue(&world, false), None, "{version}");
+        assert_eq!(level_data_needs_recovery(&world), None, "{version}");
+        assert_eq!(
+            Level::read_summary(&world).unwrap().name,
+            "World",
+            "{version}"
+        );
+    }
+    // 19131 is a version before Anvil that no format vanilla accepts, and a
+    // missing or mistyped `version` reads as 0 there (`LevelVersion.parse`).
+    write(Some(Tag::Int(19131)));
+    assert_eq!(
+        level_dat_issue(&world, false),
+        Some(DatIssue::Unreadable("Unknown data version: 4abb".into()))
+    );
+    assert!(level_data_needs_recovery(&world).is_some());
+    assert!(Level::read_summary(&world).is_none());
+    for version in [None, Some(Tag::String("19133".into()))] {
+        write(version.clone());
+        assert_eq!(
+            level_dat_issue(&world, false),
+            Some(DatIssue::Unreadable("Unknown data version: 0".into())),
+            "{version:?}"
+        );
+        assert!(level_data_needs_recovery(&world).is_some(), "{version:?}");
+        assert!(Level::read_summary(&world).is_none(), "{version:?}");
+    }
+    write(Some(Tag::String("19133".into())));
+    assert_eq!(
+        level_dat_issue(&world, false),
+        Some(DatIssue::Unreadable("Unknown data version: 0".into()))
+    );
+    // A bad version falls back to a good level.dat_old, kept aside.
+    write(Some(Tag::Int(19131)));
+    write_dat(
+        &world.join("level.dat_old"),
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("LevelName", Tag::String("Old".into())),
+                ("version", Tag::Int(19133)),
+            ]),
+        )]),
+    )
+    .unwrap();
+    assert!(fall_back_to_level_dat_old(&world));
+    assert_eq!(Level::read_summary(&world).unwrap().name, "Old");
     let _ = fs::remove_dir_all(&world);
 }
 

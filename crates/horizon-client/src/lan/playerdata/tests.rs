@@ -592,6 +592,57 @@ fn a_save_cut_off_between_its_renames_loads_the_dat_old() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `PlayerDataStorage.load`: a guest file that does not read is copied to
+/// `<uuid>_corrupted_<time>.dat` at load, before the `.dat_old` fallback —
+/// with or without one — so the save that follows cannot bury it.
+#[test]
+fn a_corrupted_guest_file_is_copied_aside_at_load() {
+    let backups = |dir: &Path, uuid: u128| {
+        let stem = format!("{}_corrupted_", uuid_string(uuid));
+        let mut found: Vec<PathBuf> = std::fs::read_dir(path(dir, uuid).parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&stem))
+            .collect();
+        found.sort();
+        found
+    };
+    // With a readable `.dat_old`: the guest loads it, and the broken `.dat`
+    // survives beside it byte for byte.
+    let dir = world("corrupted-guest");
+    save(&holding(41, "minecraft:diamond", 5), &dir);
+    let file = path(&dir, 41);
+    std::fs::copy(&file, file.with_extension("dat_old")).unwrap();
+    std::fs::write(&file, b"cut short").unwrap();
+    let mut g = guest();
+    g.uuid = 41;
+    assert!(load(&mut g, &dir, &Default::default()));
+    assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
+    let kept = backups(&dir, 41);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), b"cut short");
+    // Saving over the broken file leaves the copy alone.
+    assert!(save(&g, &dir));
+    assert_eq!(backups(&dir, 41).len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+    // With no `.dat_old`: nobody loads, and the copy is still made.
+    let dir = world("corrupted-guest-only");
+    save(&holding(42, "minecraft:diamond", 5), &dir);
+    let file = path(&dir, 42);
+    std::fs::write(&file, b"cut short").unwrap();
+    let mut g = guest();
+    g.uuid = 42;
+    assert!(!load(&mut g, &dir, &Default::default()));
+    assert_eq!(backups(&dir, 42).len(), 1);
+    // A guest with no file at all gets no copy: there is nothing to keep.
+    let mut g = guest();
+    g.uuid = 43;
+    assert!(!load(&mut g, &dir, &Default::default()));
+    assert!(backups(&dir, 43).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The owner's save writes their file once: its `.dat_old` is the file from before the save,
 /// not a copy the same save wrote a moment before.
 #[test]
