@@ -3930,7 +3930,11 @@ impl Game<'_> {
             m.health = h;
         }
         if let Some(v) = setup.variant {
-            m.extra.variant = v;
+            if m.species() == horizon_client::mobs::Species::Rabbit {
+                horizon_client::mobs::rabbit::set_variant(m, v);
+            } else {
+                m.extra.variant = v;
+            }
         }
         if let Some(owner) = setup.owner_mob {
             m.extra.counter2 = owner as i32;

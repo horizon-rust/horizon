@@ -4513,7 +4513,11 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
         }
         // Keep old Horizon buckets readable; the modern component below takes precedence.
         if let Some(v) = number(data.get("Variant")) {
-            m.extra.variant = v as u8;
+            if m.species() == crate::mobs::Species::Rabbit {
+                crate::mobs::rabbit::set_variant(m, v as u8);
+            } else {
+                m.extra.variant = v as u8;
+            }
         }
         if let Some(v) = float(data.get("Health")) {
             m.health = v as f32;
@@ -4624,7 +4628,14 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
         _ => (None, None),
     };
     if let Some(name) = variant.and_then(|id| text(components.other(id))) {
-        m.extra.variant = crate::mobs::finalize::variant_index(species, &name);
+        let variant = crate::mobs::finalize::variant_index(species, &name);
+        if species == crate::mobs::Species::Rabbit {
+            // Rabbit.applyImplicitComponents: `setVariant` from the component,
+            // so an evil egg hatches the killer bunny kitted.
+            crate::mobs::rabbit::set_variant(m, variant);
+        } else {
+            m.extra.variant = variant;
+        }
     }
     // Cat and Wolf.applyImplicitComponent also read the collar colour.
     if matches!(
