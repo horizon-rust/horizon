@@ -4084,6 +4084,32 @@ impl Game<'_> {
         ));
         Ok(count as i32)
     }
+    /// The player UUID for `chat_recipient` on a command source's broadcast:
+    /// the executing player's UUID when the source is a player (guest or host),
+    /// or `0` (nil) when the source is not a player (console, command block, function).
+    fn source_chat_sender(&mut self) -> u128 {
+        match self.command_source {
+            Some(source) => match source.entity {
+                Some(Target::Guest(conn)) => {
+                    self.command_guest(conn).map_or(0, |guest| guest.uuid)
+                }
+                Some(Target::Player) => self.acting_chat_sender(),
+                _ => 0,
+            },
+            None => self.acting_chat_sender(),
+        }
+    }
+
+    fn acting_chat_sender(&mut self) -> u128 {
+        if let Some(uuid) = self.lan_acting_uuid {
+            uuid
+        } else if self.player.is_some() {
+            horizon_client::lan::playerdata::ints_uuid(self.level.ensure_player_uuid())
+        } else {
+            0
+        }
+    }
+
     /// `SayCommand.register`: resolve the source name and broadcast unsigned announcements.
     fn cmd_say(&mut self, id: &str, ctx: &Context) -> R<i32> {
         let raw = match ctx.get(if id == "me" { "action" } else { "message" }) {
@@ -4099,14 +4125,19 @@ impl Game<'_> {
         let line = match id {
             "say" => {
                 // SayCommand broadcasts independently of the command source's feedback.
-                if let Some(host) = &self.lan {
-                    use horizon_client::lan::data::component_nbt;
-                    host.hub.broadcast_source_chat(
-                        "say_command",
-                        component_nbt(&name.component()),
-                        component_nbt(&message.component()),
-                        captured_for,
-                    );
+                if self.lan.is_some() {
+                    let sender = self.source_chat_sender();
+                    let hidden = self.chat_hidden_from(sender, &name.plain(), &message.plain());
+                    if let Some(host) = &self.lan {
+                        use horizon_client::lan::data::component_nbt;
+                        host.hub.broadcast_source_chat(
+                            "say_command",
+                            component_nbt(&name.component()),
+                            component_nbt(&message.component()),
+                            captured_for,
+                            &hidden,
+                        );
+                    }
                 }
                 Text::translate("chat.type.announcement", &[name, message])
             }
@@ -4116,6 +4147,8 @@ impl Game<'_> {
                 // EmoteCommands from a source that is no player (the console, a command block):
                 // every player gets it, an unsigned announcement like `say`'s, and the log keeps it.
                 let line = Text::translate("chat.type.emote", &[name.clone(), message.clone()]);
+                let sender = self.source_chat_sender();
+                let hidden = self.chat_hidden_from(sender, &name.plain(), &message.plain());
                 if let Some(host) = &self.lan {
                     use horizon_client::lan::data::component_nbt;
                     host.hub.broadcast_source_chat(
@@ -4123,6 +4156,7 @@ impl Game<'_> {
                         component_nbt(&name.component()),
                         component_nbt(&message.component()),
                         None,
+                        &hidden,
                     );
                 }
                 if self.is_dedicated_server() {

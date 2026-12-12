@@ -1,0 +1,1 @@
+horizon-client game::native_chat_recipients_tests::non_player_say_and_me_ask_recipient_hook_with_nil_sender lib daily resources
