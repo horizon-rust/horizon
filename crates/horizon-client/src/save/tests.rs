@@ -5251,6 +5251,7 @@ fn the_owners_older_player_file_is_upgraded_as_it_is_read() {
             "Data",
             Tag::compound([
                 ("DataVersion", Tag::Int(super::DATA_VERSION)),
+                ("version", Tag::Int(19133)),
                 ("singleplayer_uuid", Tag::IntArray(uuid.to_vec())),
             ]),
         )]),
