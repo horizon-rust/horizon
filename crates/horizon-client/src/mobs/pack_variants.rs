@@ -35,9 +35,11 @@ pub fn qualified(name: &str) -> String {
 
 /// The files of one variant registry, as `RegistryDataLoader` loads them: the
 /// resource root's entries in every namespace (the game's and the content mods'),
-/// then the world's packs, the top pack's file for each id. A file whose load
-/// conditions fail is left out. In registration order: by the file's
-/// `Identifier` (`<path>.json`, then namespace; `FileToIdConverter.listMatchingResources`).
+/// less those a pack's `filter` hides, then the world's packs, the top pack's
+/// file for each id (a pack replacement for a hidden root file still enters).
+/// A file whose load conditions fail is left out. In registration order: by
+/// the file's `Identifier` (`<path>.json`, then namespace;
+/// `FileToIdConverter.listMatchingResources`).
 pub fn entries(root: &Path, dir: &str, overlay: &PackOverlay) -> Vec<(String, Value)> {
     let mut found: BTreeMap<String, Value> = BTreeMap::new();
     let data = root.join("data");
@@ -46,6 +48,9 @@ pub fn entries(root: &Path, dir: &str, overlay: &PackOverlay) -> Vec<(String, Va
             continue;
         };
         for file in &folder.files {
+            if overlay.hides(&ns, &format!("{dir}/{}.json", file.name)) {
+                continue;
+            }
             let Some(value) = file
                 .bytes()
                 .ok()
@@ -260,11 +265,28 @@ mod tests {
             files: &files,
             ..PackOverlay::NONE
         };
-        let entries = entries(&root, "wolf_variant", &overlay);
-        std::fs::remove_dir_all(&root).ok();
-        let ids: Vec<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
+        let all = entries(&root, "wolf_variant", &overlay);
+        let ids: Vec<&str> = all.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["mypack:ghost", "minecraft:pale", "minecraft:woods"]);
-        assert_eq!(entries[2].1["spawn_conditions"][0]["priority"], 7);
+        assert_eq!(all[2].1["spawn_conditions"][0]["priority"], 7);
+        // A pack filter hiding a root file takes it away where no pack
+        // replaces it (`pale`); a replacement still enters (`woods`).
+        let filter = horizon_world::pack_filter::PackFilter::from_meta(
+            "file/test",
+            &json!({"filter":{"block":[{"namespace":"minecraft","path":"wolf_variant/pale\\.json|wolf_variant/woods\\.json"}]}}),
+        )
+        .unwrap();
+        let hidden = [filter];
+        let overlay = PackOverlay {
+            files: &files,
+            hidden: &hidden,
+            ..PackOverlay::NONE
+        };
+        let kept = entries(&root, "wolf_variant", &overlay);
+        std::fs::remove_dir_all(&root).ok();
+        let ids: Vec<&str> = kept.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["mypack:ghost", "minecraft:woods"]);
+        assert_eq!(kept[1].1["spawn_conditions"][0]["priority"], 7);
     }
 
     #[test]
