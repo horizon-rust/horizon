@@ -37,14 +37,21 @@ pub trait VFile: Send + Sync {
     /// Write all of `buf` at `offset`, growing the file as needed.
     fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()>;
     /// Count a write by purpose. For a coalesced sector payload write, `padding`
-    /// counts the zeros between records. Other writes pass zero.
+    /// counts the zeros between records. Other writes pass zero. Padding longer
+    /// than `buf` is `InvalidInput`, and nothing is written.
     fn write_classified(
         &self,
         buf: &[u8],
         offset: u64,
         _class: WriteClass,
-        _padding: usize,
+        padding: usize,
     ) -> io::Result<()> {
+        if padding > buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "padding longer than the write",
+            ));
+        }
         self.write_at(buf, offset)
     }
     fn len(&self) -> io::Result<u64>;
@@ -236,6 +243,60 @@ static CREATIONS: Mutex<BTreeMap<PathBuf, Creation>> = Mutex::new(BTreeMap::new(
 fn canonical_entry(path: &Path) -> io::Result<PathBuf> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     Ok(parent_dir(path).canonicalize()?.join(name))
+}
+
+fn tracked_directory(creations: &BTreeMap<PathBuf, Creation>, name: &Path) -> Option<PathBuf> {
+    if creations.contains_key(name) {
+        return Some(name.to_owned());
+    }
+    let mut siblings = creations
+        .keys()
+        .filter(|candidate| parent_dir(candidate) == parent_dir(name))
+        .peekable();
+    siblings.peek()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::symlink_metadata(name).ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        siblings
+            .find(|candidate| {
+                std::fs::symlink_metadata(candidate).is_ok_and(|other| {
+                    other.is_dir() && (metadata.dev(), metadata.ino()) == (other.dev(), other.ino())
+                })
+            })
+            .cloned()
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_directory_case_alias_cannot_bypass_an_unresolved_creation() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().canonicalize()?;
+    let name = dir.join("World");
+    let alias = dir.join("world");
+    let mut vfs = RealVfs::new(SyncMode::Full);
+    vfs.create_dir_all(&name)?;
+    vfs.fail_dir_sync = Some(dir.clone());
+    assert!(vfs.sync_dir(&dir).is_err());
+    if alias.exists() {
+        assert!(
+            RealVfs::new(SyncMode::Full)
+                .sync_dir_entry(&alias, false)
+                .is_err()
+        );
+    } else {
+        std::fs::create_dir(&alias)?;
+        RealVfs::new(SyncMode::Full).sync_dir_entry(&alias, false)?;
+    }
+    CREATIONS.lock().unwrap().remove(&name);
+    Ok(())
 }
 
 impl RealVfs {
@@ -582,10 +643,11 @@ impl Vfs for RealVfs {
             }
         }
         let mut creations = CREATIONS.lock().unwrap();
-        let pending = creations.get(&name) == Some(&Creation::Pending);
-        let synced = self.sync_names(&mut creations, &dir, Some(&name))?;
+        let tracked = tracked_directory(&creations, &name).unwrap_or_else(|| name.clone());
+        let pending = creations.get(&tracked) == Some(&Creation::Pending);
+        let synced = self.sync_names(&mut creations, &dir, Some(&tracked))?;
         if synced.is_err() && pending && std::fs::remove_dir(&name).is_ok() {
-            creations.remove(&name);
+            creations.remove(&tracked);
         }
         synced
     }
