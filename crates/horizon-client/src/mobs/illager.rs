@@ -645,7 +645,7 @@ impl Goal for CrossbowAttack {
                 } else {
                     self.speed * 0.5
                 };
-                m.nav_move_to_entity(cx.w, [t.position.x, t.position.y, t.position.z], 0, speed);
+                m.nav_move_to_entity(cx.w, [t.position.x, t.position.y, t.position.z], 1, speed);
                 self.path_delay = 20 + m.random.next_int_bound(21).unwrap_or(0);
             }
         } else {

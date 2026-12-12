@@ -242,6 +242,7 @@ fn goal_name(m: &Mob, name: &str) -> String {
         "AvoidEntity" | "CatAvoid" if m.species() == Species::Cat => "CatAvoidEntityGoal",
         "AvoidEntity" => "AvoidEntityGoal",
         "BowAttack" => "RangedBowAttackGoal",
+        "CrossbowAttack" => "RangedCrossbowAttackGoal",
         "Swell" => "SwellGoal",
         "LeapAtTarget" => "LeapAtTargetGoal",
         "EatBlock" => "EatBlockGoal",
@@ -1802,6 +1803,26 @@ pub fn main() -> horizon_client::Result<()> {
                     MobEvent::SourcedSoundId(name, source, _, volume, pitch) => {
                         Some((source.index(), name.clone(), *volume, *pitch))
                     }
+                    // The game's CrossbowLoad handling: the loading-end sound
+                    // when the weapon hand's crossbow took the loaded arrow.
+                    MobEvent::CrossbowLoad {
+                        mob, source, pitch, ..
+                    } => mobs
+                        .iter()
+                        .find(|m| m.id == *mob)
+                        .filter(|m| {
+                            m.extra
+                                .slot_stack(horizon_client::mobs::illager::crossbow_slot(m))
+                                .is_some_and(|s| &*s.item == "minecraft:crossbow")
+                        })
+                        .map(|_| {
+                            (
+                                source.index(),
+                                "minecraft:item.crossbow.loading_end".to_owned(),
+                                1.0,
+                                *pitch,
+                            )
+                        }),
                     _ => None,
                 };
                 if let Some((source, id, volume, pitch)) = sound {

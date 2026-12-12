@@ -71,7 +71,9 @@ def run_side(label, command, client_command, out):
     def reply(text):
         nonlocal serial
         serial += 1
-        marker = f'elder_curse_barrier_{serial}'
+        # Not an `elder_curse_` marker: the transcript reads that prefix as a phase
+        # change, and a barrier say must not relabel the curse it precedes.
+        marker = f'tickbarrier_{serial}'
         start = len(server.lines)
         server.console(text)
         server.console(f'say {marker}')
@@ -127,7 +129,7 @@ def run_side(label, command, client_command, out):
                 server.console(f'say elder_curse_{name}')
                 server.wait_for(rf'<{PLAYER}> elder curse phase {name}', timeout=120)
                 advance(STEPS)
-                observed = reply(f'execute if entity {PLAYER}[nbt={{ActiveEffects:[{{id:"minecraft:mining_fatigue"}}]}}]')
+                observed = reply(f'execute if entity {PLAYER}[nbt={{active_effects:[{{id:"minecraft:mining_fatigue"}}]}}]')
                 fatigue[name] = any('Test passed' in line for line in observed)
                 reply('kill @e[tag=elder_curse]')
                 reply(f'effect clear {PLAYER} minecraft:mining_fatigue')
