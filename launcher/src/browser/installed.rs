@@ -586,14 +586,17 @@ pub fn install_datapack(
     if project.kind != Kind::DataPack && !project.loaders.iter().any(|l| l == "datapack") {
         return Err(format!("{} isn't a data pack.", project.title));
     }
-    let folder = std::env::temp_dir().join(format!(
-        "horizon-launcher-datapack-{}-{}",
-        std::process::id(),
-        project.id
-    ));
+    // A new private folder of its own, removed when dropped: a fixed name in the shared temp
+    // folder could be made beforehand by another user of the computer, who could then swap the
+    // checked file before it is copied into the world.
+    let staged = tempfile::Builder::new()
+        .prefix("horizon-launcher-datapack-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let folder = staged.path();
     // The registry's are checked against its index (signature, `pack.mcmeta` and `data/`).
     let fetched = match project.source {
-        SourceId::Horizon => super::horizon::fetch_datapack(project, &folder, progress),
+        SourceId::Horizon => super::horizon::fetch_datapack(project, folder, progress),
         _ => {
             let versions = source.versions(project)?;
             let version = pick(Kind::DataPack, &versions, everything).ok_or_else(|| {
@@ -610,11 +613,11 @@ pub fn install_datapack(
             })?;
             let file = version.file().expect("pick keeps versions with a file");
             source
-                .fetch(file, &folder, progress)
+                .fetch(file, folder, progress)
                 .map(|zip| (zip, version.number.clone()))
         }
     };
-    let result = fetched.and_then(|(zip, number)| {
+    fetched.and_then(|(zip, number)| {
         let coverage = crate::datapacks::coverage(&zip)?;
         if coverage.read.is_empty() {
             return Err(crate::i18n::trf(
@@ -628,9 +631,7 @@ pub fn install_datapack(
             number,
             coverage,
         })
-    });
-    let _ = fs::remove_dir_all(&folder);
-    result
+    })
 }
 
 #[cfg(test)]
