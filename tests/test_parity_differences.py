@@ -40,8 +40,8 @@ def entry(**overrides):
 class RegistryTests(unittest.TestCase):
     def test_the_registry_holds_one_entry_per_migrated_case_with_verbatim_reasons(self):
         entries = differences.load()
-        self.assertEqual(len(entries), 14)
-        self.assertEqual({e["kind"] for e in entries}, {"deliberate", "known-failing", "known-flaky"})
+        self.assertEqual(len(entries), 15)
+        self.assertEqual({e["kind"] for e in entries}, {"deliberate", "quarantine", "known-failing", "known-flaky"})
         self.assertEqual(differences.harness_reasons("known-failing", entries=entries), KNOWN_FAILING)
         self.assertEqual(differences.harness_reasons("known-flaky", entries=entries), KNOWN_FLAKY)
         self.assertEqual(parity.known_failing(parity.host_config()), KNOWN_FAILING)
@@ -233,7 +233,7 @@ class CliTests(unittest.TestCase):
                 code = differences.main(["--results", str(results)])
         text = out.getvalue()
         self.assertEqual(code, 0)
-        self.assertEqual(sum(line.startswith("ENTRY ") for line in text.splitlines()), 14)
+        self.assertEqual(sum(line.startswith("ENTRY ") for line in text.splitlines()), 15)
         self.assertIn("STALE known-failing-crafter:", text)
         self.assertNotIn("STALE known-failing-datafix:", text)
 
