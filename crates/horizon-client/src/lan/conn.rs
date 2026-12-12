@@ -3728,7 +3728,7 @@ pub(super) fn precompress(body: &[u8]) {
         return;
     };
     if body.len() >= t.max(SHARED_FRAME_MIN) {
-        let _ = SharedFrames::get().contents(body, t);
+        let _ = SharedFrames::get().contents(body, t, true);
     }
 }
 
