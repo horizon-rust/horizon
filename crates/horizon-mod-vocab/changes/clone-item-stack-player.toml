@@ -1,0 +1,7 @@
+ids = [
+    "method:BlockPart::clone_item_stack",
+    "hook:clone_item_stack.player",
+    "type:CloneItemStackEvent.player",
+]
+why = "CloneItemStackEvent now carries the requesting `player: PlayerRef` so block parts can inspect who asked for the picked item through the read-only host. Adding the field changes the Wasm call signature of `BlockPart::clone_item_stack`."
+migrate = "Rebuild Wasm mods that implement `BlockPart::clone_item_stack`, and include `player` in any exhaustive `CloneItemStackEvent` patterns or literals."

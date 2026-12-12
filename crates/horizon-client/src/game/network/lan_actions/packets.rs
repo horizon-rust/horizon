@@ -1193,15 +1193,7 @@ impl Game<'_> {
                     let include_data = g.creative && p.include_data;
                     let stack = g.clone_stack(p.pos, include_data);
                     let state = g.world.block(p.pos[0], p.pos[1], p.pos[2]);
-                    let mut replacement = None;
-                    g.native_clone_item_stack(
-                        g.dim.level(),
-                        horizon_core::position::BlockPos::new(p.pos[0], p.pos[1], p.pos[2]),
-                        &g.res.facts().get(state).name,
-                        state,
-                        include_data,
-                        &mut replacement,
-                    );
+                    let replacement = g.clone_item_stack_replacement(p.pos, state, include_data);
                     let mut stack = replacement.or(stack)?;
                     if include_data {
                         g.add_block_data(p.pos, &mut stack);
