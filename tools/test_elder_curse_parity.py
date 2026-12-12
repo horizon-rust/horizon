@@ -159,9 +159,9 @@ def checks(result):
         sent = [c['param'] for c in result['curses'] if c['phase'] == name]
         if sent != expected:
             failures.append({'phase': name, 'expected': expected, 'sent': sent})
-        if result['fatigue'].get(name) != (param is not None):
+        if result['fatigue'].get(name, False) != (param is not None):
             failures.append({'phase': name, 'expected_fatigue': param is not None,
-                             'fatigue': result['fatigue'].get(name)})
+                             'fatigue': result['fatigue'].get(name, False)})
     stray = [c for c in result['curses'] if c['phase'] not in {p[0] for p in PHASES}]
     if stray:
         failures.append({'phase': 'outside', 'expected': [], 'sent': stray})
