@@ -992,7 +992,12 @@ impl Game<'_> {
         let sweep = self.sweep_before_hit("minecraft:armor_stand", crit);
         let hurt = self.hit_armor_stand(i, |g, area, id| {
             let knockback = if admitted {
-                g.extra_knockback("minecraft:armor_stand", scale).0
+                g.extra_knockback(
+                    "minecraft:armor_stand",
+                    Some([at.x, at.y, at.z]),
+                    scale,
+                )
+                .0
             } else {
                 0.0
             };

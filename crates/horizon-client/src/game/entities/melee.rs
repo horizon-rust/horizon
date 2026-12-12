@@ -258,7 +258,12 @@ impl Game<'_> {
             return;
         }
         let sweep = self.sweep_attack_position(scale, crit, &target_kind);
-        let (knockback, knockback_attack) = self.extra_knockback(&target_kind, scale);
+        let victim = self.mobs[index].position;
+        let (knockback, knockback_attack) = self.extra_knockback(
+            &target_kind,
+            Some([victim.x, victim.y, victim.z]),
+            scale,
+        );
         let player = self.player.as_ref();
         let from = player.map(|p| [p.position.x, p.position.y, p.position.z]);
         if knockback_attack {

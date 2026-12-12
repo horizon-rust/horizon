@@ -290,7 +290,16 @@ impl Game<'_> {
             return None;
         }
         let sweep = self.sweep_attack_position(scale, crit, "minecraft:player");
-        let (strength, knockback_attack) = self.extra_knockback("minecraft:player", scale);
+        // The victim's position as ORIGIN, where the hub knows the guest.
+        let origin = self.lan.as_ref().and_then(|host| {
+            host.hub
+                .guests
+                .iter()
+                .find(|g| g.entity_id == victim as i32)
+                .map(|g| g.position)
+        });
+        let (strength, knockback_attack) =
+            self.extra_knockback("minecraft:player", origin, scale);
         let (xd, zd) = self.extra_knockback_direction();
         self.attack_ticks = 0;
         self.swing_arm();
@@ -302,14 +311,6 @@ impl Game<'_> {
             self.held()
                 .map_or(0.0, |stack| self.items().weapon_disable_blocking(stack))
         };
-        // The victim's position as ORIGIN, where the hub knows the guest.
-        let origin = self.lan.as_ref().and_then(|host| {
-            host.hub
-                .guests
-                .iter()
-                .find(|g| g.entity_id == victim as i32)
-                .map(|g| g.position)
-        });
         let ignite = self.weapon_ignite_seconds(origin);
         // The attacker's fall as it was when the blow was struck (read before anything resets it).
         let damage_type = {

@@ -372,7 +372,12 @@ impl Game<'_> {
     /// `Player.attack`'s extra knockback: `getKnockback` (the ATTACK_KNOCKBACK
     /// attribute, plus the weapon's knockback enchantment, halved) plus 0.5 for a
     /// sprinting full-strength hit, and whether the hit is that knockback attack.
-    pub(super) fn extra_knockback(&mut self, target_kind: &str, scale: f32) -> (f32, bool) {
+    pub(super) fn extra_knockback(
+        &mut self,
+        target_kind: &str,
+        origin: Option<[f64; 3]>,
+        scale: f32,
+    ) -> (f32, bool) {
         let sprinting = self.player.as_ref().is_some_and(|p| p.sprinting);
         // LivingEntity.getKnockback: `(float)getAttributeValue(ATTACK_KNOCKBACK)`, which
         // the weapon's knockback enchantment then adds to (EnchantmentHelper.modifyKnockback).
@@ -389,12 +394,9 @@ impl Game<'_> {
                     direct_attacker: Some("minecraft:player"),
                     is_direct: true,
                     items: Some(world_items!(self)),
-                    // `Enchantment.entityContext` (modifyKnockback): ORIGIN
-                    // is the acting entity's (the player's) position.
-                    origin: self
-                        .player
-                        .as_ref()
-                        .map(|p| [p.position.x, p.position.y, p.position.z]),
+                    // `Enchantment.modifyKnockback` -> `damageContext`:
+                    // ORIGIN is the victim's position.
+                    origin,
                     ..Default::default()
                 };
                 world_stations!(self).enchantments.modify_value(

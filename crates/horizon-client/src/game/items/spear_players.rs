@@ -176,7 +176,14 @@ impl Game<'_> {
         let (xd, zd) = self.extra_knockback_direction();
         let strength = if deals_knockback {
             // causeExtraKnockback: the attacker stops sprinting.
-            let (strength, _) = self.extra_knockback("minecraft:player", 0.0);
+            let (strength, _) = self.extra_knockback(
+                "minecraft:player",
+                self.lan
+                    .as_ref()
+                    .and_then(|host| host.hub.guest(victim))
+                    .map(|g| g.position),
+                0.0,
+            );
             self.stop_sprint_after_extra_knockback();
             strength
         } else {

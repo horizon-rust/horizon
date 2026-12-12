@@ -296,6 +296,7 @@ impl Game<'_> {
         let loyalty = loyalty_from_item(
             &world_stations!(self).enchantments,
             &thrown,
+            Some([start.x, start.y, start.z]),
             &mut self.world.random,
         );
         self.tridents.push(ThrownTrident {
@@ -372,6 +373,7 @@ impl Game<'_> {
         t.loyalty = loyalty_from_item(
             &world_stations!(self).enchantments,
             &one,
+            Some([at.x, at.y, at.z]),
             &mut self.world.random,
         );
         t.stack = one;
