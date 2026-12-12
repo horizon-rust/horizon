@@ -280,8 +280,16 @@ impl Game<'_> {
         let walk = entity_lists_of!(self).walk_in_join_order(&mut visit);
         let walk_error = walk.err().map(|e| format!("{e:?}"));
         if walk_error.is_some() {
-            // The join-order walk refused the lists; hash them list by list instead. (The tape
-            // pass dedupes the handles this collects twice by source, and resync is idempotent.)
+            // The join-order walk refused the lists after visiting some entities; hash them list
+            // by list instead. Drop the partial walk first, or every entity it reached would be
+            // counted, hashed and dumped twice in the fallback.
+            dump_entities.clear();
+            details.clear();
+            tape_handles.clear();
+            entities = hasher();
+            randoms = hasher();
+            count = 0;
+            with_random = 0;
             for handle in self.entity_handles() {
                 visit(handle, JoinSeq::UNJOINED);
             }
@@ -522,9 +530,35 @@ impl Game<'_> {
             )
         })?;
         let mut tape = parse_tape(&text)?;
+        // Load in the tape's recorded dimension: the console wrapper put the overworld in place,
+        // and a nether tape's tick 0 is that level's random and entities, not the overworld's.
+        let dim = Dim::from_id(&tape.dimension);
+        if dim.id() != tape.dimension {
+            return Err(format!(
+                "tape dimension {} is not a known dimension",
+                tape.dimension
+            ));
+        }
+        let back = if dim != self.dim {
+            match self.enter_command_level(dim) {
+                Some(back) => Some(back),
+                None if self.dim == dim => None,
+                None => {
+                    return Err(format!(
+                        "cannot open the tape's dimension {}",
+                        tape.dimension
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         tape.base = self.world.game_time;
+        let mut restored: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut no_random: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Some(initial) = tape.segments.get(&(0, "level".to_string())).cloned() {
             restore_random(&mut self.world.random, initial.to);
+            restored.insert("level".to_string());
         }
         for handle in self.entity_handles() {
             let uuid =
@@ -534,15 +568,32 @@ impl Game<'_> {
             let Some(initial) = tape.segments.get(&(0, source)).cloned() else {
                 continue;
             };
-            with_entity_mut!(self, handle, e => {
-                if let Some(random) = e.own_random_mut() {
-                    restore_random(random, initial.to);
-                }
+            let mut has_random = false;
+            with_entity!(self, handle, e => {
+                has_random = e.own_random().is_some();
             });
+            if has_random {
+                with_entity_mut!(self, handle, e => {
+                    if let Some(random) = e.own_random_mut() {
+                        restore_random(random, initial.to);
+                    }
+                });
+                restored.insert(source);
+            } else {
+                no_random.insert(source);
+            }
+        }
+        for (source, line) in tick0_unserved(&tape, &restored, &no_random) {
+            tape.unavailable_recorded.insert(format!("absent:{source}"));
+            tape.unavailable.push(line);
         }
         let mut cell = tape_cell().lock().unwrap();
         tape_write_report(&tape);
         *cell = Some(tape);
+        drop(cell);
+        if let Some(back) = back {
+            self.enter_command_level(back);
+        }
         Ok(())
     }
 
@@ -704,6 +755,12 @@ fn tape_state_json(value: &serde_json::Value, what: &str) -> Result<(u64, Option
         .get("state")
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| format!("tape {what} has no numeric state"))?;
+    if state > (1u64 << 48) - 1 {
+        return Err(format!(
+            "tape {what} state {state} is above the 48-bit maximum {}",
+            (1u64 << 48) - 1
+        ));
+    }
     let gaussian = match value.get("cached_gaussian_bits") {
         Some(serde_json::Value::Null) | None => None,
         Some(other) => Some(
@@ -943,6 +1000,34 @@ fn tape_check_source(
         tape.mismatches.push(line);
     }
     resync.push((source.to_string(), segment.to));
+}
+
+/// Tick-0 entity sources the load did not restore (Horizon holds none, or it keeps no mutable
+/// random of its own), as (source, report line). Replay only checks segments at later ticks, so
+/// a source taped only at tick 0 would otherwise vanish from the report unserved.
+fn tick0_unserved(
+    tape: &TapeReplay,
+    restored: &std::collections::HashSet<String>,
+    no_random: &std::collections::HashSet<String>,
+) -> Vec<(String, String)> {
+    let mut unserved: Vec<(String, String)> = tape
+        .segments
+        .keys()
+        .filter(|(tick, source)| *tick == 0 && source != "level" && !restored.contains(source))
+        .map(|(_, source)| {
+            let reason = if no_random.contains(source) {
+                "horizon keeps no own random for it"
+            } else {
+                "horizon holds no such source at load"
+            };
+            (
+                source.clone(),
+                format!("tick=0 source={source} taped segment cannot be served: {reason}"),
+            )
+        })
+        .collect();
+    unserved.sort();
+    unserved
 }
 
 /// Rewrite the report at `HORIZON_RNG_TAPE_REPORT` (when set) from the tape's current state.
@@ -1211,7 +1296,10 @@ fn sorted_ticks(ticks: &horizon_core::ticks::LevelTicks) -> Vec<(i64, u32, [i32;
 
 #[cfg(test)]
 mod tests {
-    use super::{TapeSegment, be_bookkeeping, lcg_steps, parse_tape, tag_json, tape_divergence};
+    use super::{
+        TapeReplay, TapeSegment, be_bookkeeping, lcg_steps, parse_tape, tag_json, tape_divergence,
+        tick0_unserved,
+    };
     use horizon_core::nbt::{Compound, Tag};
     use horizon_core::random::{LegacyRandom, RandomSource as _};
 
@@ -1303,6 +1391,54 @@ mod tests {
                 .unwrap_err()
                 .contains("one dimension per tape")
         );
+        // A state above the 48-bit maximum is rejected, not masked by restore.
+        let too_big = format!(
+            "{{\"dimension\":\"minecraft:overworld\",\"from\":null,\"source\":\"level\",\"steps\":null,\"tick\":0,\"to\":{{\"cached_gaussian_bits\":null,\"state\":{}}},\"type\":\"segment\",\"version\":1}}\n",
+            1u64 << 48
+        );
+        assert!(
+            parse_tape(&too_big).unwrap_err().contains("48-bit"),
+            "{}",
+            parse_tape(&too_big).unwrap_err()
+        );
+    }
+
+    #[test]
+    fn tick0_unserved_names_sources_the_load_did_not_restore() {
+        let start = LegacyRandom::new(42).state();
+        let mut tape = TapeReplay {
+            dimension: "minecraft:overworld".to_string(),
+            base: 0,
+            segments: [
+                ((0, "level".to_string()), segment(start, start, 0, 0)),
+                ((0, "entity:a".to_string()), segment(start, start, 0, 0)),
+                ((0, "entity:b".to_string()), segment(start, start, 0, 0)),
+                ((0, "entity:c".to_string()), segment(start, start, 0, 0)),
+                ((1, "entity:d".to_string()), segment(start, start, 0, 0)),
+            ]
+            .into_iter()
+            .collect(),
+            sources: Default::default(),
+            max_tick: 1,
+            last_processed: 0,
+            exhausted_recorded: false,
+            missing_uuid_recorded: false,
+            mismatches: Vec::new(),
+            unavailable: Vec::new(),
+            unavailable_recorded: Default::default(),
+        };
+        tape.sources = tape.segments.keys().map(|(_, s)| s.clone()).collect();
+        let restored: std::collections::HashSet<String> =
+            ["level".to_string(), "entity:a".to_string()].into_iter().collect();
+        let no_random: std::collections::HashSet<String> =
+            ["entity:b".to_string()].into_iter().collect();
+        let unserved = tick0_unserved(&tape, &restored, &no_random);
+        // entity:b keeps no own random and entity:c is not held; the tick-1 source is not tick 0's.
+        assert_eq!(unserved.len(), 2, "{unserved:?}");
+        assert!(unserved[0].1.contains("source=entity:b"), "{unserved:?}");
+        assert!(unserved[0].1.contains("no own random"), "{unserved:?}");
+        assert!(unserved[1].1.contains("source=entity:c"), "{unserved:?}");
+        assert!(unserved[1].1.contains("holds no such source"), "{unserved:?}");
     }
 
     #[test]

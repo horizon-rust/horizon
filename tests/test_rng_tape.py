@@ -1,5 +1,6 @@
 """tools/rng_tape.py's derive/check: segment step counts, reseeds, and first-divergence naming,
 on hand-written dumps whose states come from an independent LCG walk (java.util.Random's)."""
+import copy
 import json
 import tempfile
 import unittest
@@ -159,6 +160,42 @@ class CheckTest(unittest.TestCase):
         # cumulative before tick 1 is 0 (tick 0 is the initial state); the tape has 1 step, horizon drew 2
         self.assertIn('first divergent draw index 1', first)
         self.assertEqual(counts[0], 2)
+
+    def test_missing_random_after_reseed_is_unavailable(self):
+        # a reseeded segment leaves the cumulative index unknown; a null random at the next tick
+        # is still unavailable, not silently clean
+        vanilla = [
+            row(10, scrambled(42), scrambled(7)),
+            row(11, scrambled(43), advance(scrambled(7), 1)),
+            row(12, advance(scrambled(43), 1), advance(scrambled(7), 3)),
+        ]
+        horizon = copy.deepcopy(vanilla)
+        horizon[2]['level_random'] = None
+        folder = Path(tempfile.mkdtemp())
+        tape_path = folder / 'tape.jsonl'
+        rng_tape.write_tape(rng_tape.derive(self.write(vanilla), 10, 100), tape_path)
+        clean, first, counts = rng_tape.check_tape(tape_path, self.write(horizon), 10)
+        self.assertFalse(clean)
+        self.assertIsNone(first)
+        self.assertEqual(counts, (0, 1))
+
+    def test_source_present_at_untaped_tick_is_unavailable(self):
+        # the pig is taped at ticks 0 and 2 but horizon also holds it at tick 1: coverage is
+        # per (tick, source), so that tick's draws are untaped even though every segment matches
+        vanilla = [
+            row(10, scrambled(42), scrambled(7)),
+            row(11, advance(scrambled(42), 3)),
+            row(12, advance(scrambled(42), 3), scrambled(9)),
+        ]
+        horizon = copy.deepcopy(vanilla)
+        horizon[1] = row(11, advance(scrambled(42), 3), scrambled(9))
+        folder = Path(tempfile.mkdtemp())
+        tape_path = folder / 'tape.jsonl'
+        rng_tape.write_tape(rng_tape.derive(self.write(vanilla), 10, 100), tape_path)
+        clean, first, counts = rng_tape.check_tape(tape_path, self.write(horizon), 10)
+        self.assertFalse(clean)
+        self.assertIsNone(first)
+        self.assertEqual(counts, (0, 1))
 
     def test_missing_source_is_unavailable_not_a_mismatch(self):
         rows = vanilla_rows()

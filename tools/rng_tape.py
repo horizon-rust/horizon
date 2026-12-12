@@ -141,10 +141,9 @@ def load_tape(path):
     replay enforces."""
     segments = {}
     dimension = None
-    for line in Path(path).read_text(encoding='utf-8').splitlines():
-        if not line.strip():
-            continue
-        row = json.loads(line)
+    with Path(path).open(encoding='utf-8') as lines:
+        rows = [json.loads(line) for line in lines if line.strip()]
+    for row in rows:
         if row.get('version') != 1:
             raise SystemExit(f'{path}: tape version is not 1')
         if dimension is None:
@@ -191,7 +190,6 @@ def check_tape(tape_path, dump_path, base_tick):
     mismatches = []
     unavailable = []
     cum = {}
-    tape_sources = {source for _, source in segments}
     ordered = sorted(segments.values(), key=lambda s: (s['tick'], s['source']))
     for segment in ordered:
         source, tick = segment['source'], segment['tick']
@@ -204,7 +202,7 @@ def check_tape(tape_path, dump_path, base_tick):
             for name, _kind, random in sources_of(row):
                 if name == source:
                     actual = legacy_state(random)
-                    if actual is None and before is not None:
+                    if actual is None:
                         unavailable.append(f'tick={tick} source={source} horizon keeps no legacy random for it')
                     break
         if row is None:
@@ -221,15 +219,17 @@ def check_tape(tape_path, dump_path, base_tick):
         cum[source] = None if before is None or segment['steps'] is None else before + segment['steps']
         if segment['from'] is None:
             cum[source] = 0
-    # Horizon sources the tape never records.
+    # Horizon sources with no segment at the tick they appear: coverage is per (tick, source),
+    # not per source -- a source taped at ticks 0 and 2 is still untaped at tick 1 (startup rows
+    # before tick 0 precede the tape and are not coverage either way).
     seen_untaped = set()
     for (dim, tick), row in sorted(lines.items()):
-        if dim != dimension:
+        if dim != dimension or tick < 0:
             continue
         for name, _kind, _random in sources_of(row):
-            if name not in tape_sources and name not in seen_untaped:
+            if (tick, name) not in segments and name not in seen_untaped:
                 seen_untaped.add(name)
-                unavailable.append(f'tick={tick} source={name} horizon source has no tape segment: its draws are untaped')
+                unavailable.append(f'tick={tick} source={name} horizon source has no tape segment at this tick: its draws are untaped')
     clean = not mismatches and not unavailable
     if mismatches:
         print(f'first mismatch: {mismatches[0]}')
@@ -324,7 +324,9 @@ def run_scene(binary, resources, out, ticks, max_steps, strict):
     report = report_path.read_text(encoding='utf-8')
     print(f'replay report ({report_path}):\n{report}', end='' if report.endswith('\n') else '\n')
     print(f'horizon dump: {horizon_dump} (base tick {horizon_before})')
-    diff = state_dump.run_diff(vanilla_dump, horizon_dump, [], strict, vanilla_before, horizon_before)
+    # Only the replayed window counts: startup rows rebased before tick 0 precede rng-tape-load.
+    diff = state_dump.run_diff(vanilla_dump, horizon_dump, [], strict, vanilla_before, horizon_before,
+                               window=ticks)
     clean = 'result=clean' in report.splitlines()
     if clean and diff == 0:
         print('IDENTICAL under tape replay')
