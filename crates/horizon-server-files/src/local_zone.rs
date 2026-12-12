@@ -41,5 +41,24 @@ pub fn is_utc() -> bool {
         let tz = tz.trim_start_matches(':');
         return UTC_IDS.contains(&tz.strip_prefix("posix/").unwrap_or(tz));
     }
-    iana_time_zone::get_timezone().is_ok_and(|id| UTC_IDS.contains(&id.as_str()))
+    match iana_time_zone::get_timezone() {
+        Ok(id) => UTC_IDS.contains(&id.as_str()),
+        Err(_) => localtime_is_utc_copy(),
+    }
+}
+
+/// Whether `/etc/localtime` is a copy of the `UTC` zonefile. OpenJDK content-scans the zoneinfo
+/// directory for a regular-file `/etc/localtime`, checking the popular zones (`UTC`, then `GMT`)
+/// first, so a copy of the UTC file resolves to the ID `UTC` there.
+fn localtime_is_utc_copy() -> bool {
+    #[cfg(unix)]
+    {
+        let localtime = std::fs::read("/etc/localtime");
+        let utc = std::fs::read("/usr/share/zoneinfo/UTC");
+        matches!((localtime, utc), (Ok(local), Ok(utc)) if !local.is_empty() && local == utc)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
