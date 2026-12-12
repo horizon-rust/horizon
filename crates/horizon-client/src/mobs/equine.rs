@@ -1475,10 +1475,10 @@ mod tests {
                 .unwrap();
             let mut m = horse(Species::Horse);
             m.extra.rider = Some(9);
-            m.extra.equine_temper = 100;
+            // Below the maximum, so a stray `modifyTemper(5)` cannot hide
+            // behind the clamp at 100.
+            m.extra.equine_temper = 20;
             m.random.set_seed(seed);
-            let mut probe = m.clone();
-            assert_eq!(probe.random.next_int_bound(50).unwrap(), 0);
             let mut test_level = crate::health::TestLevel::new(0);
             let level = &mut test_level.level();
             let mut events = Vec::new();
@@ -1489,16 +1489,23 @@ mod tests {
             };
             RunAroundLikeCrazy::new().tick(&mut m, &mut cx);
             assert!(!m.extra.tame, "a mob rider never tames the horse");
-            assert_eq!(temper(&m), 100, "no temper is added either");
+            assert_eq!(temper(&m), 20, "no temper is added either");
             assert!(
                 matches!(events.first(), Some(MobEvent::Buck { mob: 1 })),
                 "the rider is ejected: {events:?}"
             );
-            let mut probe_events = Vec::new();
-            eject_rider(&mut probe, &mut probe_events);
+            // Independent expectation, not the `eject_rider` helper under
+            // test: the buck roll, then `makeMad`'s angry-sound pitch (two
+            // `next_float` draws for an adult horse; `standIfPossible`
+            // draws nothing). If the ejection stops calling `makeMad`,
+            // this continuation no longer matches.
+            let mut probe = LegacyRandom::new(seed);
+            assert_eq!(probe.next_int_bound(50).unwrap(), 0);
+            probe.next_float();
+            probe.next_float();
             assert_eq!(
                 m.random.next_long(),
-                probe.random.next_long(),
+                probe.next_long(),
                 "the buck roll and the ejection's draws only, no temper roll"
             );
         }));

@@ -1017,10 +1017,11 @@ impl Game<'_> {
                         self.as_guest(conn, |g| g.dismount_mount());
                     }
                 }
-                // `ejectPassengers`: a mob passenger gets off too.
+                // `ejectPassengers`: a mob passenger gets off too, including
+                // one retained off level (its mount link survives in
+                // `persist.off_level` and `dismount_mob` resolves it there).
                 let riders: Vec<u32> = self
-                    .mobs
-                    .iter()
+                    .mob_objects()
                     .filter(|m| m.extra.mount == Some(mob) && !m.removed)
                     .map(|m| m.id)
                     .collect();
