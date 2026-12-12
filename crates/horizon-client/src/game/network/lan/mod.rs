@@ -95,6 +95,9 @@ pub(super) struct LanHost {
     /// Far terrain sampled for Horizon clients (game/network/lan_far.rs); None when
     /// `horizon-lod-distance` is 0.
     pub far: Option<horizon_client::lod_net::Service>,
+    /// When the far ring's and far terrain's brakes were last fed the average tick
+    /// (`brake_far_work`).
+    pub braked: std::time::Instant,
     /// Native mods' commands and the level each needs, once asked (game/modding/native_server.rs).
     /// The generation of the session's mod commands the hub was given.
     pub(super) native_commands_sent: Option<u64>,
@@ -1341,7 +1344,7 @@ impl Game<'_> {
         self.lan_update_tag_sources(&mut encoder);
         let far = (net.lod_distance > 0)
             .then(|| horizon_client::lod_net::Service::new(net.lod_distance, biome_names.clone()));
-        let lan = Lan::start_with(sync.clone(), net)?;
+        let lan = Lan::start_far(sync.clone(), net, far.as_ref().map(|f| f.front()))?;
         let mut hub = Hub::new(lan, sync, encoder, config, self.loop_context.clone());
         self.bind_guest_residency(&mut hub);
         self.passages.record_on(&mut hub);
@@ -1354,6 +1357,7 @@ impl Game<'_> {
         self.world.light_log = Some(Default::default());
         self.lan = Some(LanHost {
             players_told_left: false,
+            braked: std::time::Instant::now(),
             hub,
             settings: LanSettings { port, ..settings },
             play: HashMap::new(),
@@ -2604,6 +2608,7 @@ impl Game<'_> {
                     (on_ground, has_position, has_rotation),
                 ),
                 HostEvent::Pong { conn, id } => self.announce_player_pong(conn, id),
+                HostEvent::PacketHeard(conn) => self.lan_packet_heard(conn),
                 HostEvent::Input { conn, flags } => {
                     if !mod_api::__private::listened(mod_api::HookId::PlayerInput) {
                         continue;
@@ -3189,6 +3194,8 @@ impl Game<'_> {
         self.lan_flush_effects();
         self.lan_living_flags();
         self.lan_stuck(paused);
+        // Pending arrivals and portal progression for this host's players:
+        // one server pass, whatever launch arguments this host runs with.
         self.tick_server_travel();
         self.lan_swings();
         self.lan_update_streaming();
@@ -3202,11 +3209,14 @@ impl Game<'_> {
         self.lan_recorder_tick();
         drop(holding);
         self.flush_attachment_sync();
-        self.flush_far_terrain();
+        self.settle_far_terrain();
+        self.brake_far_work();
+        // Sounds first, so a watched sound packet is ruled on in this tick too.
+        self.flush_native_sounds();
+        self.rule_outgoing_packets();
         if let Some(host) = self.lan.as_ref() {
             lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
         }
-        self.flush_native_sounds();
         // `tick_server` resets the pass after all dimensions; outside a pass
         // the packet gate is per-tick.
         if self.level_pass.running.is_none() {
@@ -4189,6 +4199,7 @@ mod tests {
         game.lan = Some(super::LanHost {
             hub,
             players_told_left: false,
+            braked: std::time::Instant::now(),
             settings: super::LanSettings {
                 port: 0,
                 guest_commands: false,
@@ -6912,6 +6923,7 @@ mod merchant_packet_tests {
             game.lan = Some(super::LanHost {
                 hub,
                 players_told_left: false,
+                braked: std::time::Instant::now(),
                 settings: super::LanSettings {
                     port: 0,
                     guest_commands: false,
