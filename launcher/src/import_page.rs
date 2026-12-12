@@ -32,10 +32,10 @@ impl Launcher {
             match import::what(&file) {
                 Err(e) => self.importing.note = Some(Err(e)),
                 Ok(Dropped::Instance) => self.import_instance(file, cx),
-                // The same import the Versions page's Import button starts. It
-                // reports through `Msg::Imported`, which the Versions page
-                // already shows, so the note here only says it began -- and
-                // says so only if it did, since one import runs at a time.
+                // The same import the Versions page's Import button starts,
+                // after the same question to trust the build. It reports
+                // through `Msg::Imported`, which the Versions page already
+                // shows, so no note here: one import runs at a time.
                 Ok(Dropped::Build) => {
                     if !self.can_import_build() {
                         self.importing.note = Some(Err(tr(
@@ -45,7 +45,7 @@ impl Launcher {
                         continue;
                     }
                     self.start_build_import(file, cx);
-                    self.importing.note = Some(Ok(tr("Importing…").to_owned()));
+                    self.importing.note = None;
                 }
                 Ok(Dropped::Modpack) => {
                     self.show_modpack(None);

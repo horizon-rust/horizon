@@ -142,6 +142,7 @@ impl Launcher {
             install_error: None,
             importing_build: false,
             import_error: None,
+            pending_build_import: None,
             native_step: None,
             native_stopping: false,
             native_prepare_first: None,
