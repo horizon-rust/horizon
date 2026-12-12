@@ -1124,6 +1124,7 @@ impl Game<'_> {
                 self.clean_stack(stack);
             }
             f.set_item(item);
+            self.play_loaded_frame_add_item(&f);
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(f.id, state);
             }
