@@ -354,4 +354,41 @@ mod tests {
             });
         });
     }
+
+    /// `LivingEntity.die` calls `stopUsingItem` and logs a named entity's
+    /// death: a sheep killed mid-use dies with its synced using flag cleared,
+    /// and its log line names it in `Entity.toString` form.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mob_killed_mid_use_stops_using_and_its_death_line_names_it() {
+        with_game(|game| {
+            game.load_server_loot();
+            let mut mob = sheep(
+                game,
+                Damage {
+                    kind: DamageKind::Generic,
+                    attacker: None,
+                    from: None,
+                    attacker_species: None,
+                    direct: false,
+                },
+            );
+            mob.custom_name = Some("Bessie".into());
+            game.mobs.last_mut().unwrap().custom_name = Some("Bessie".into());
+            game.mobs.last_mut().unwrap().extra.using_item = 3;
+            game.mob_died(&mob);
+            assert_eq!(
+                game.mobs.last().unwrap().extra.using_item,
+                0,
+                "stopUsingItem ends the use"
+            );
+            assert_eq!(
+                crate::game::combat::named_death_line(&mob, "world", "Bessie was slain"),
+                format!(
+                    "Named entity Sheep['Bessie'/{}, l='ServerLevel[world]', x=0.50, y=64.00, z=0.50] died: Bessie was slain",
+                    mob.id
+                )
+            );
+        });
+    }
 }

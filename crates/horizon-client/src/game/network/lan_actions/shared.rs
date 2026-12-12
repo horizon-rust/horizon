@@ -109,6 +109,9 @@ pub(in crate::game) struct GuestPlay {
     /// is a `ServerPlayer` too, whose worn armour counts
     /// (`LivingEntity.collectEquipmentChanges`).
     modifiers: Vec<(String, String)>,
+    /// Whether `apply_equipment` has run for this guest (see
+    /// `Game::equipment_modifiers_applied`).
+    equipment_applied: bool,
     equipped: Option<Vec<Option<ItemStack>>>,
     craft_grid: Vec<Option<ItemStack>>,
     /// The guest's cast fishing hook (`Player.fishing`).
@@ -249,6 +252,8 @@ pub(super) struct GuestSwap {
     projectiles: usize,
     /// The host's equipment modifiers.
     modifiers: Vec<(String, String)>,
+    /// The host's `equipment_modifiers_applied`.
+    equipment_applied: bool,
 }
 
 impl GuestPlay {
