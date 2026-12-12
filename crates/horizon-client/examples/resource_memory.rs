@@ -271,6 +271,10 @@ fn main() -> Result<()> {
     drop((
         terrain, behaviours, motion, collision, tables, light, biomes, facts, assets,
     ));
+    // A cold run exists to leave a snapshot for the warm one: do not let the
+    // process exit abandon its background write. Waiting here, after every
+    // step has been measured, keeps the write off the steps' timings.
+    BlockFacts::wait_for_snapshot_writes();
     Ok(())
 }
 
