@@ -224,6 +224,8 @@ impl std::ops::Sub for IoSnapshot {
 pub struct RealVfs {
     mode: SyncMode,
     pub counters: Arc<IoCounters>,
+    #[cfg(all(test, windows))]
+    open_dir: fn(&Path) -> io::Result<File>,
     #[cfg(all(test, any(unix, windows)))]
     fail_dir_sync: Option<PathBuf>,
 }
@@ -337,6 +339,8 @@ impl RealVfs {
         Self {
             mode,
             counters: Arc::default(),
+            #[cfg(all(test, windows))]
+            open_dir,
             #[cfg(all(test, any(unix, windows)))]
             fail_dir_sync: None,
         }
@@ -368,6 +372,8 @@ impl RealVfs {
             )));
         }
         self.counters.syncs.fetch_add(1, Ordering::Relaxed);
+        #[cfg(all(test, windows))]
+        let open_dir = self.open_dir;
         #[cfg(any(unix, windows))]
         let file = match open_dir(dir) {
             Ok(file) => file,
@@ -922,6 +928,29 @@ mod windows_tests {
             assert!(dir.is_dir());
             assert!(!creations.contains_key(&canonical_entry(dir).unwrap()));
         }
+    }
+
+    #[test]
+    fn denied_parent_open_cannot_skip_a_new_or_pending_name() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let existing = temp.path().join("existing");
+        std::fs::create_dir(&existing)?;
+        let mut vfs = RealVfs::new(SyncMode::Full);
+        // Even an administrator must exercise the access-denied path.
+        vfs.open_dir = |_| Err(io::Error::from_raw_os_error(5));
+        vfs.sync_dir_entry(&existing, false)?;
+        let parent = vfs.sync_dir(temp.path()).unwrap_err();
+        assert_eq!(parent.raw_os_error(), Some(5));
+        let fresh = vfs.sync_dir_entry(&existing, true).unwrap_err();
+        assert_eq!(fresh.raw_os_error(), Some(5));
+
+        // A different name in the same parent still needs a real flush.
+        let pending = temp.path().join("region");
+        vfs.open(&pending, true)?;
+        let tracked = vfs.sync_dir_entry(&existing, false);
+        vfs.remove(&pending)?;
+        assert_eq!(tracked.unwrap_err().raw_os_error(), Some(5));
+        vfs.sync_dir_entry(&existing, false)
     }
 
     #[test]
