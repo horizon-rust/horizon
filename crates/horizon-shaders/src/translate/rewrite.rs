@@ -1067,18 +1067,13 @@ const PAGED_NAMES: [&str; 2] = ["normals", "specular"];
 /// The helper standing for a texture call on a paged map (`PAGED_READ`): a plain read, with a
 /// bias, at a level or with gradients.
 fn paged_call(callee: &str) -> Option<&'static str> {
-    matches!(
-        callee,
-        "texture2D"
-            | "texture"
-            | "texture2DLod"
-            | "texture2DLodARB"
-            | "textureLod"
-            | "texture2DGrad"
-            | "texture2DGradARB"
-            | "textureGrad"
-    )
-    .then_some("hz_pagedTexture")
+    match callee {
+        "texture2D" | "texture" | "texture2DLod" | "texture2DLodARB" | "textureLod"
+        | "texture2DGrad" | "texture2DGradARB" | "textureGrad" => Some("hz_pagedTexture"),
+        "texelFetch" => Some("hz_pagedFetch"),
+        "textureSize" => Some("hz_pagedSize"),
+        _ => None,
+    }
 }
 
 /// A read of a paged map (`horizon-client-render`'s `paged_maps.rs`): texel 0 holds the atlas's
@@ -1087,12 +1082,16 @@ fn paged_call(callee: &str) -> Option<&'static str> {
 /// whose pages follow the table's rows (rounded up to a page) in rows of the map's width. The
 /// nearest texel of the point, at the one level the map has: a bias, level or gradients change
 /// nothing. A 1x1 texture (no maps bound) is read as it is.
-const PAGED_READ: &str = "vec4 hz_pagedRead(texture2D t, sampler s, vec2 p) {\n\
+const PAGED_READ: &str = "ivec2 hz_pagedSize(texture2D t, sampler s, int level) {\n\
+    \x20   ivec2 backing = textureSize(sampler2D(t, s), 0);\n\
+    \x20   if (backing.x < 16) return backing;\n\
+    \x20   ivec4 h = ivec4(round(texelFetch(sampler2D(t, s), ivec2(0), 0) * 255.0));\n\
+    \x20   return max(ivec2(h.x | h.y << 8, h.z | h.w << 8), ivec2(1));\n\
+}\n\
+vec4 hz_pagedTexel(texture2D t, sampler s, ivec2 p, ivec2 size) {\n\
     \x20   int w = textureSize(sampler2D(t, s), 0).x;\n\
     \x20   if (w < 16) return texelFetch(sampler2D(t, s), ivec2(0), 0);\n\
-    \x20   ivec4 h = ivec4(round(texelFetch(sampler2D(t, s), ivec2(0), 0) * 255.0));\n\
-    \x20   ivec2 size = max(ivec2(h.x | h.y << 8, h.z | h.w << 8), ivec2(1));\n\
-    \x20   ivec2 texel = clamp(ivec2(floor(p * vec2(size))), ivec2(0), size - 1);\n\
+    \x20   ivec2 texel = clamp(p, ivec2(0), size - 1);\n\
     \x20   ivec2 pages = (size + 15) >> 4;\n\
     \x20   int entry = 2 + (texel.y >> 4) * pages.x + (texel.x >> 4);\n\
     \x20   ivec4 e = ivec4(round(texelFetch(sampler2D(t, s), ivec2(entry % w, entry / w), 0) * 255.0));\n\
@@ -1101,7 +1100,15 @@ const PAGED_READ: &str = "vec4 hz_pagedRead(texture2D t, sampler s, vec2 p) {\n\
     \x20   int rows = ((2 + pages.x * pages.y + w - 1) / w + 15) & ~15;\n\
     \x20   int perRow = w >> 4;\n\
     \x20   ivec2 at = ivec2((k - 1) % perRow, (k - 1) / perRow) * 16 + ivec2(0, rows) + (texel & 15);\n\
-    \x20   return texelFetch(sampler2D(t, s), at, 0);\n}\n\
+    \x20   return texelFetch(sampler2D(t, s), at, 0);\n\
+}\n\
+vec4 hz_pagedFetch(texture2D t, sampler s, ivec2 p, int level) {\n\
+    \x20   return hz_pagedTexel(t, s, p, hz_pagedSize(t, s, level));\n\
+}\n\
+vec4 hz_pagedRead(texture2D t, sampler s, vec2 p) {\n\
+    \x20   ivec2 size = hz_pagedSize(t, s, 0);\n\
+    \x20   return hz_pagedTexel(t, s, ivec2(floor(p * vec2(size))), size);\n\
+}\n\
     vec4 hz_pagedTexture(texture2D t, sampler s, vec2 p) { return hz_pagedRead(t, s, p); }\n\
     vec4 hz_pagedTexture(texture2D t, sampler s, vec2 p, float b) { return hz_pagedRead(t, s, p); }\n\
     vec4 hz_pagedTexture(texture2D t, sampler s, vec2 p, vec2 dx, vec2 dy) { return hz_pagedRead(t, s, p); }\n";
