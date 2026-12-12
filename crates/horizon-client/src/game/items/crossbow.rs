@@ -260,19 +260,9 @@ impl Game<'_> {
         let Some(shooter) = self.mobs.iter_mut().find(|m| m.id == mob) else {
             return false;
         };
-        // `CrossbowItem.tryLoadProjectiles` sets the component on the held
-        // crossbow stack itself: the weapon hand is the main hand when it
-        // holds the crossbow, otherwise the off hand
-        // (`ProjectileUtil.getWeaponHoldingHand`).
-        let slot = if shooter
-            .extra
-            .main_hand_stack()
-            .is_some_and(|s| &*s.item == CROSSBOW)
-        {
-            horizon_items::equipment::MAINHAND
-        } else {
-            horizon_items::equipment::OFFHAND
-        };
+        // `CrossbowItem.tryLoadProjectiles` stamps the loaded projectiles on
+        // the crossbow stack itself, in the weapon-holding hand.
+        let slot = horizon_client::mobs::illager::crossbow_slot(shooter);
         let Some(mut crossbow) = shooter.extra.slot_stack(slot).cloned() else {
             return false;
         };
@@ -662,49 +652,6 @@ mod tests {
         assert_eq!(at, vec![feet]);
     }
 
-    /// `CrossbowItem.tryLoadProjectiles` on a mob whose crossbow sits in its
-    /// off hand (`CrossbowLoad`): the loaded arrow lands on that crossbow,
-    /// never on the main-hand sword, and an empty main hand still loads.
-    #[test]
-    #[ignore = "daily"]
-    fn mob_crossbow_ammo_loads_the_off_hand_crossbow() {
-        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let mut resources = None;
-        let (mut game, _) = game_with_player(&mut resources, &root);
-        let kind = game
-            .res
-            .mob_types()
-            .get("minecraft:pillager")
-            .unwrap()
-            .clone();
-        let mut mob = horizon_client::mobs::Mob::new(9, kind, Vec3::ZERO, 0.0);
-        mob.extra
-            .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
-        mob.extra.set_slot_stack(
-            horizon_items::equipment::OFFHAND,
-            Some(ItemStack::new(CROSSBOW, 1)),
-        );
-        game.mobs.push(mob);
-        let weapon = ItemStack::new(CROSSBOW, 1);
-        assert!(game.mob_crossbow_ammo(9, &weapon), "the load succeeded");
-        let m = game.mobs.iter().find(|m| m.id == 9).unwrap();
-        let off = m
-            .extra
-            .slot_stack(horizon_items::equipment::OFFHAND)
-            .unwrap();
-        assert_eq!(&*off.data().unwrap().charged[0].item, ARROW);
-        let main = m.extra.main_hand_stack().unwrap();
-        assert_eq!(&*main.item, "minecraft:iron_sword");
-        assert!(
-            main.data().is_none_or(|d| d.charged.is_empty()),
-            "the loaded arrow is not stamped onto the sword"
-        );
-        // With the main hand empty the off-hand crossbow still loads.
-        let m = game.mobs.iter_mut().find(|m| m.id == 9).unwrap();
-        m.extra.set_main_hand_stack(None);
-        assert!(game.mob_crossbow_ammo(9, &weapon), "the load succeeded");
-    }
-
     /// `CrossbowItem.performShooting` reads the used statistic's item from
     /// the weapon stack after the volley: a volley that breaks the crossbow
     /// empties the stack, whose item is air, so the use counts for air; an
@@ -736,6 +683,74 @@ mod tests {
         assert!(game.held().is_some());
         assert_eq!(game.stats.get("used", CROSSBOW), 1);
         assert_eq!(game.stats.get("used", "minecraft:air"), 1);
+    }
+
+    /// `CrossbowItem.tryLoadProjectiles`, through the game's `CrossbowLoad`
+    /// handling (`mob_crossbow_ammo`): the loaded arrow lands on the crossbow
+    /// in the weapon-holding hand — the off hand here — never on the
+    /// main-hand sword; and an empty main hand still loads, so the
+    /// loading-end sound (gated on the return value) still plays.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mob_loads_its_offhand_crossbow_not_its_main_hand() {
+        use horizon_client::mobs::Mob;
+        let offhand = horizon_items::equipment::OFFHAND;
+        let mut game = crate::game::native_machines::tests::server_game();
+        let pillager = game
+            .res
+            .mob_types()
+            .get("minecraft:pillager")
+            .unwrap()
+            .clone();
+        let mut mob = Mob::new(42, pillager, Vec3::ZERO, 0.0);
+        mob.extra
+            .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
+        mob.extra
+            .set_slot_stack(offhand, Some(ItemStack::new(CROSSBOW, 1)));
+        game.mobs.push(mob);
+        let weapon = ItemStack::new(CROSSBOW, 1);
+        assert!(
+            game.mob_crossbow_ammo(42, &weapon),
+            "off-hand crossbow loaded"
+        );
+        let mob = game.mobs.iter().find(|m| m.id == 42).unwrap();
+        let charged = &mob
+            .extra
+            .slot_stack(offhand)
+            .unwrap()
+            .data()
+            .unwrap()
+            .charged;
+        assert_eq!(charged.len(), 1);
+        assert_eq!(&*charged[0].item, ARROW);
+        let main = mob.extra.main_hand_stack().unwrap();
+        assert_eq!(&*main.item, "minecraft:iron_sword");
+        assert!(
+            main.data().is_none_or(|d| d.charged.is_empty()),
+            "the sword carries no loaded arrow"
+        );
+
+        // Empty main hand: still loads from the off hand.
+        let mob = game.mobs.iter_mut().find(|m| m.id == 42).unwrap();
+        mob.extra.set_main_hand_stack(None);
+        mob.extra
+            .set_slot_stack(offhand, Some(ItemStack::new(CROSSBOW, 1)));
+        assert!(
+            game.mob_crossbow_ammo(42, &weapon),
+            "an empty main hand still loads (and sounds)"
+        );
+        let mob = game.mobs.iter().find(|m| m.id == 42).unwrap();
+        assert_eq!(
+            mob.extra
+                .slot_stack(offhand)
+                .unwrap()
+                .data()
+                .unwrap()
+                .charged
+                .len(),
+            1
+        );
+        assert!(mob.extra.main_hand_stack().is_none());
     }
 
     /// `AbstractArrow(type, owner, level, ...)` and

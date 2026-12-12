@@ -545,7 +545,7 @@ fn holding_crossbow(m: &Mob) -> bool {
 fn crossbow_off_hand(m: &Mob) -> bool {
     m.extra.main_hand_id() != Some("minecraft:crossbow")
 }
-fn crossbow_slot(m: &Mob) -> usize {
+pub fn crossbow_slot(m: &Mob) -> usize {
     if crossbow_off_hand(m) {
         horizon_items::equipment::OFFHAND
     } else {

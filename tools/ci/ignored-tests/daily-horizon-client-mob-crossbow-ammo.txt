@@ -1,2 +1,0 @@
-# A mob's finished crossbow charge loads the weapon-hand crossbow, using prepared vanilla resources.
-horizon-client game::crossbow::tests::mob_crossbow_ammo_loads_the_off_hand_crossbow lib daily resources
