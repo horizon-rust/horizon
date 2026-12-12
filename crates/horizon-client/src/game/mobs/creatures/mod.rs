@@ -1604,6 +1604,15 @@ impl Game<'_> {
         laps.lap("creature_outbox");
         // And for the sizes the ticks changed (a pose, a baby grown, a scale).
         self.native_mob_sizes();
+        // `ServerEntity.sendChanges` runs after every entity tick of the
+        // tick (`ChunkMap.tick`), projectiles included: the dirty-effects
+        // flag update (`LivingEntity.updateInvisibilityStatus`) lands here,
+        // so a goal this tick still read the flag as of the last sync, and
+        // an effect a splash potion applied in the projectile phase above
+        // reaches the next tick's goals and this tick's sync packets.
+        for m in &mut self.mobs {
+            horizon_client::mobs::ai::update_data_before_sync(m);
+        }
         Ok(())
     }
     /// `LivingEntity.makePoofParticles` (entity event 60) about a mob's box.

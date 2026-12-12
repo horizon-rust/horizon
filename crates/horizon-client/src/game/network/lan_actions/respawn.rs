@@ -70,6 +70,20 @@ impl Game<'_> {
         // The new `ServerPlayer` is filed where it is placed, untold.
         self.entity_section_forget(entity_id as u32);
         // PlayerList.respawn removes the dead player (Player.remove).
+        // `LivingEntity.remove` rechecks the combat tracker, so a fight
+        // death ended leaves combat here, before the Respawn packet.
+        let combat_duration = self
+            .guest_combat
+            .get_mut(&conn)
+            .and_then(|tracker| tracker.take_death_leave());
+        if let Some(duration) = combat_duration
+            && let Some(host) = self.lan.as_ref()
+        {
+            host.hub.send_to(
+                conn,
+                &C::PlayerCombatEnd(play::PlayerCombatEnd { duration }),
+            );
+        }
         self.guest_drop_carried(i);
         // AbstractContainerScreen.tick / ServerPlayer.closeContainer: the dead
         // player's open container goes with it, so a chest's lid (its opener
@@ -391,6 +405,13 @@ impl Game<'_> {
             });
             let g = &host.hub.guests[gi];
             let (id, at) = (g.entity_id, g.position);
+            // `LivingEntity.remove` rechecks the combat tracker on any
+            // death, whatever route the death message takes below (an
+            // explicit cause, below the world, messages off): a fight this
+            // death ends leaves combat at removal, in `guest_respawn`.
+            if let Some(tracker) = self.guest_combat.get_mut(&conn) {
+                tracker.note_death_in_combat(self.world.game_time);
+            }
             let reward = Experience {
                 level: g.xp_level,
                 progress: g.xp_progress,
@@ -948,6 +969,9 @@ fn put_out_and_thaw(m: &mut horizon_client::motion::PlayerMotion) {
     m.ticks_frozen = 0;
 }
 
+#[cfg(test)]
+#[path = "tests/combat_death_leave_tests.rs"]
+mod combat_death_leave_tests;
 #[cfg(test)]
 #[path = "tests/death_fire_frost_tests.rs"]
 mod death_fire_frost_tests;

@@ -1134,6 +1134,30 @@ fn post_effects_round_trips() {
     );
 }
 
+/// `ClientboundPlayerCombatEnterPacket` is a unit codec and
+/// `ClientboundPlayerCombatEndPacket` writes one VarInt duration: the wire
+/// bytes are the packet id (68, 67) and, for the end, the VarInt 301
+/// (`0xAD 0x02`).
+#[test]
+fn player_combat_enter_and_end_round_trip() {
+    let enter = Clientbound::PlayerCombatEnter(Empty);
+    assert_eq!(enter.encode(), [68]);
+    assert_eq!(
+        Clientbound::decode(crate::ids::play::clientbound::PLAYER_COMBAT_ENTER, &[]).unwrap(),
+        enter
+    );
+    let end = Clientbound::PlayerCombatEnd(PlayerCombatEnd { duration: 301 });
+    assert_eq!(end.encode(), [67, 0xAD, 0x02]);
+    assert_eq!(
+        Clientbound::decode(
+            crate::ids::play::clientbound::PLAYER_COMBAT_END,
+            &[0xAD, 0x02]
+        )
+        .unwrap(),
+        end
+    );
+}
+
 /// ClientboundChunksBiomesPacket is read, not passed through as an
 /// unknown packet: one column (1, -2) with two bytes of biomes.
 #[test]
