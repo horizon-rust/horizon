@@ -81,6 +81,7 @@ horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::replac
 horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::retire_extracted  #16831
 horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::slot  #16831
 horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::table  #16831
+horizon_client::game::tnt::Game<'_>::prime_tnt_event_checked  #21954
 horizon_client::entry::horizon_look  #15407
 horizon_client_render::mesher::mod_geometry::Renderer  kind=struct  #19713
 horizon_client::game::native_hooks::Game<'_>::screen_menu  kind=method  #20038
