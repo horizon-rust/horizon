@@ -14,6 +14,9 @@ pub(super) struct WorldRequest {
     /// The account the world opens under, for an integrated server
     /// (`IntegratedServer.getSingleplayerProfile`): its name and UUID.
     owner: Option<(String, u128)>,
+    /// A dedicated server's new world: the feature flags its initial data packs give
+    /// (`configurePackRepository` in init mode), taken before anything reads the world's packs.
+    initial_features: Option<Vec<String>>,
 }
 
 pub(super) struct PreparedWorld {
@@ -66,7 +69,15 @@ impl WorldRequest {
             create: create.cloned(),
             rule_registry,
             owner: None,
+            initial_features: None,
         })
+    }
+
+    /// A new world's feature flags from a dedicated server's initial data packs. Ignored for a
+    /// world that already has its level data.
+    pub fn with_initial_features(mut self, features: Vec<String>) -> Self {
+        self.initial_features = Some(features);
+        self
     }
 
     /// The account this world opens under (`IntegratedServer.getSingleplayerProfile`):
@@ -132,6 +143,7 @@ impl WorldRequest {
             create,
             rule_registry,
             owner,
+            initial_features,
         } = self;
         let name = name.as_deref();
         horizon_client::biome::Biomes::forget_missing_warnings();
@@ -261,6 +273,16 @@ impl WorldRequest {
                 .copy_with_features(&level.enabled_features)
                 .by_name();
         }
+        // A dedicated server's new world: its initial packs' flags, before the live features,
+        // the generator and the rules read them; the rules follow them as Create World's do.
+        if created && let Some(features) = initial_features {
+            level.game_rules = horizon_client::gamerules::GameRules::with_registry(
+                level.rule_registry.clone(),
+                &features,
+            )
+            .by_name();
+            level.enabled_features = features.into();
+        }
         // Worlds made without the Create New World screen (--world, the
         // control socket) take its default: commands on for Creative only.
         if created {
@@ -297,6 +319,7 @@ impl WorldRequest {
             &save_root,
             &options.resources,
             res.biomes(),
+            &level.enabled_features,
             &pack.additional_data,
         );
         Dim::set_extra(shapes.extra.iter().map(|level| level.id));
@@ -811,13 +834,11 @@ pub(super) fn level_shapes(
     world_root: &std::path::Path,
     resources: &std::path::Path,
     biomes: &horizon_client::biome::Biomes,
+    enabled_features: &[String],
     additional: &[Arc<horizon_client::datapack::DataPack>],
 ) -> horizon_client::chunk::LevelShapes {
     let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let enabled_features = horizon_client::save::Level::read(world_root)
-        .map(|l| l.enabled_features)
-        .unwrap_or_default();
-    let enabled = horizon_client::datapack::enabled_ids(world_root, &packs, &enabled_features);
+    let enabled = horizon_client::datapack::enabled_ids(world_root, &packs, enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -1616,6 +1637,7 @@ mod tests {
         with_game(|game| {
             let request = WorldRequest {
                 owner: None,
+                initial_features: None,
                 save_root: dir.clone(),
                 folder: "test".into(),
                 name: Some("test".into()),
@@ -2077,6 +2099,7 @@ mod tests {
                     with_game_role(root.clone(), role, |game| {
                         let request = WorldRequest {
                             owner: None,
+                            initial_features: None,
                             save_root: world.clone(),
                             folder: "world".into(),
                             name: Some("Region fixture".into()),
@@ -2224,6 +2247,7 @@ mod unused_feature_startup_tests {
                 creative: false,
                 create: None,
                 owner: None,
+                initial_features: None,
                 rule_registry: Level::default().rule_registry,
             };
             let result = request.prepare(
@@ -2339,6 +2363,7 @@ mod unused_feature_preservation_tests {
             creative: false,
             create: None,
             owner: None,
+            initial_features: None,
             rule_registry: Level::default().rule_registry,
         };
         assert!(

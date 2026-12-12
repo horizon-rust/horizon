@@ -41,6 +41,7 @@ use std::{
 pub(in crate::game) mod ban_screen;
 mod biome_regions;
 mod missing_mods;
+mod initial_packs;
 mod safe_mode;
 pub(crate) use missing_mods::is_missing_mods_refusal;
 pub(super) mod events;
@@ -1648,9 +1649,15 @@ impl Game<'_> {
         // Main's WorldLoader: a new world's dimensions come from
         // server.properties before the server starts.
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
-        let new_world = !world_dir.join("level.dat").exists();
-        if new_world {
+        // A world whose level.dat is gone but whose backup reads is not new: it opens from
+        // level.dat_old (`fall_back_to_level_dat_old_without_asking`) with its own settings.
+        let new_world =
+            !world_dir.join("level.dat").exists() && !world_dir.join("level.dat_old").exists();
+        // Main.loadOrCreateConfig: a world without level.dat starts from server.properties'
+        // initial data packs, and their feature flags become the world's.
+        let initial_features = if new_world {
             self.write_world_gen(&world_dir, &props, bonus_chest)?;
+            Some(self.write_initial_packs(&world_dir, &props)?)
         } else {
             // Before anything writes the world: a refusal leaves it as it was saved.
             self.check_missing_mods(&world_dir, allow_missing_mods)?;
@@ -1658,7 +1665,8 @@ impl Game<'_> {
             if let Some(upgrade) = force_upgrade {
                 force_upgrade_existing_world(&world_dir, upgrade)?;
             }
-        }
+            None
+        };
         // Main.main: the warning, then the safe selection the world loads with (`safe_mode`).
         let safe_mode = safe_mode
             .then(|| self.begin_safe_mode(&world_dir))
@@ -1794,14 +1802,20 @@ impl Game<'_> {
         // `adopt` keeps them only for a world without data packs of its own.
         let sync = super::lan::sync::preload_sync_data(&self.res.core.item_data);
         let startup_control = self.control.take().map(StartupControl::start).transpose()?;
-        let prepared = self.prepare_world_and_rules(WorldRequest::new(
+        let mut request = WorldRequest::new(
             &folder,
             Some(&level_name),
             Some(props.seed),
             game_mode == 1,
             None,
             Arc::new(crate::game::api_values::game_rule_registry()),
-        )?)?;
+        )?;
+        // configurePackRepository's init mode: the selected feature packs' flags are the new
+        // world's (`WorldDataConfiguration`) before anything reads its packs.
+        if let Some(features) = initial_features {
+            request = request.with_initial_features(features);
+        }
+        let prepared = self.prepare_world_and_rules(request)?;
         *startup_began = true;
         self.native_server_about_to_start(true);
         self.gather_permission_nodes(&props.permission_handler);
