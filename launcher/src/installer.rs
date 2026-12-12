@@ -677,7 +677,8 @@ mod tests {
     /// it stays. While a native build of another data folder holds the home, it stays and is named.
     #[test]
     fn uninstall_removes_the_moved_cargo_home() {
-        let root = std::env::temp_dir().join(format!("horizon-uninstall-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("horizon-uninstall-cargo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let folder = root.join("horizon-launcher");
         let home = folder.join("cargo");
