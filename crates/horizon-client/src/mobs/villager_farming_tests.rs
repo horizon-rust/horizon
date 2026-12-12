@@ -391,6 +391,7 @@ fn vanilla_farming_classification_matches_the_oracle() {
 /// in the same call -- the crop, its target and the next work cycle are set
 /// before any later draw, not on the next tick.
 #[test]
+#[ignore = "daily"]
 fn bonemeal_repick_is_applied_by_the_grow_call_with_that_ticks_draws() {
     use horizon_core::random::RandomSource as _;
     let valids = [[-1, 1, -1], [0, 1, 0], [1, 1, 1]];
