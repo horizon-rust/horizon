@@ -1207,12 +1207,26 @@ fn json(value: serde_json::Value) {
 
 /// Runs a game process in this terminal and reports how it ended.
 fn attached(cmd: Command) -> Result<i32, String> {
+    attached_with_recheck(cmd, None)
+}
+
+/// [`attached`], rechecking `recheck`'s ownership on a thread once the game spawned (the
+/// thread runs beside the wait): a game that played on its kept answer is asked about again
+/// while it runs, and a start that never spawned asks nothing.
+fn attached_with_recheck(cmd: Command, recheck: Option<String>) -> Result<i32, String> {
     let (mut cmd, mut runtime) = backend::prepare_command(cmd)?;
     if let Some(warning) = runtime.warning.take() {
         eprintln!("warning: {warning}");
     }
-    let status = backend::spawn_attached(&mut cmd)
-        .and_then(|mut child| child.wait())
+    let mut child = backend::spawn_attached(&mut cmd)
+        .map_err(|e| format!("Could not start {:?}: {e}", cmd.get_program()))?;
+    if let Some(uuid) = recheck {
+        std::thread::spawn(move || {
+            let _ = account::session::recheck_with_progress(&uuid, &|_| {});
+        });
+    }
+    let status = child
+        .wait()
         .map_err(|e| format!("Could not start {:?}: {e}", cmd.get_program()))?;
     #[cfg(unix)]
     {
@@ -1579,7 +1593,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 ),
                 None => None,
             };
-            let mut cmd = backend::client_as(
+            let (mut cmd, recheck) = backend::client_as_with_recheck(
                 &instance.resolve_version(version.as_deref())?,
                 who.as_deref(),
             )?;
@@ -1608,7 +1622,8 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 horizon_launcher::jars::Permission::headless(allow_jar_downloads),
             )
             .map_err(|error| error.to_string())?;
-            let played = horizon_launcher::launch::wrap(cmd, &instance.launch).and_then(attached);
+            let played = horizon_launcher::launch::wrap(cmd, &instance.launch)
+                .and_then(|cmd| attached_with_recheck(cmd, recheck));
             if let Err(e) = instances::record_play(&instance.id, started.elapsed()) {
                 eprintln!("Play time not saved: {e}");
             }
@@ -3724,7 +3739,7 @@ fn modpack(action: ModpackCmd, as_json: bool) -> Result<i32, String> {
                 Err(e) => return Err(format!("{}: {e}", registry.display())),
             };
             let tag = instances::pack_for_launch(&work)?.resolve_version(version.as_deref())?;
-            let mut cmd = backend::client(&tag)?;
+            let (mut cmd, recheck) = backend::client_with_recheck(&tag)?;
             modpacks::apply_profile(&mut cmd, &work)?;
             horizon_launcher::jars::prepare_launch(
                 &mut cmd,
@@ -3732,7 +3747,7 @@ fn modpack(action: ModpackCmd, as_json: bool) -> Result<i32, String> {
                 horizon_launcher::jars::Permission::headless(allow_jar_downloads),
             )
             .map_err(|error| error.to_string())?;
-            return attached(cmd);
+            return attached_with_recheck(cmd, recheck);
         }
         ModpackCmd::Remove { pack } => modpacks::remove(&work(&pack)?)?,
     }

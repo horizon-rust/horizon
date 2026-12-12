@@ -1360,7 +1360,7 @@ fn listed_asset<'a>(
 }
 
 mod developer_play;
-pub use developer_play::client_as;
+pub use developer_play::{client_as, client_as_with_recheck};
 
 /// Downloads `release`'s archive for this platform, checks it against `sha256` (its signed
 /// checksum), and unpacks it as the installed version `tag`.
@@ -2197,8 +2197,9 @@ fn download_for_owner(
     log: &dyn Fn(String),
 ) -> Result<(), String> {
     let mut accounts = account::Accounts::load();
-    // Any account that owns the game may download it (`launch`), not only the one that plays.
-    let pass = account::launch(
+    // Any account that owns the game may download it, not only the one that plays; a kept
+    // trusted answer lets Play start but does not authorize a download, so ask afresh.
+    let pass = account::launch_fresh(
         &account::Endpoints::live(),
         account::client_id().as_deref(),
         account::store(),
@@ -3692,6 +3693,11 @@ pub fn play_step(step: &str) {
 /// offline.
 pub fn client(tag: &str) -> Result<Command, String> {
     client_as(tag, None)
+}
+
+/// [`client`] with the account to recheck once the game runs ([`client_as_with_recheck`]).
+pub fn client_with_recheck(tag: &str) -> Result<(Command, Option<String>), String> {
+    client_as_with_recheck(tag, None)
 }
 
 /// What the command line adds to a refusal to play for want of an account.
@@ -5836,7 +5842,7 @@ mod tests {
             &backend[start..start + backend[start + 1..].find("\n}\n").unwrap()]
         };
         assert!(body("download_for").contains("mojang::download_http("));
-        assert!(body("download_for_owner").contains("account::launch("));
+        assert!(body("download_for_owner").contains("account::launch_fresh("));
         assert!(!body("download_for_owner").contains("launch_for_game("));
         // `download_for` is defined once and called once, by `download_for_owner`.
         assert_eq!(backend.matches("download_for(").count(), 2);
@@ -9283,4 +9289,4 @@ pub fn {f}("
 }
 
 mod messages;
-pub use messages::Msg;
+pub use messages::{Msg, PlayFound};
