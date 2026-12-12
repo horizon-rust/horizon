@@ -266,10 +266,21 @@ impl Game<'_> {
             C::ForgetLevelChunk(p) => {
                 self.forget_remote_columns(&mut [(p.pos[0], p.pos[1])].into_iter().collect(), true);
             }
-            C::ChunkBatchFinished(_) => {
-                // ChunkBatchSizeCalculator's ceiling; meshing runs on workers.
+            // ClientPacketListener.handleChunkBatchStart.
+            C::ChunkBatchStart(_) => {
+                if let Some(r) = self.remote.as_mut() {
+                    r.chunk_batch.on_batch_start();
+                }
+            }
+            // ClientPacketListener.handleChunkBatchFinished: fold the batch
+            // in and answer with the calculator's desired rate.
+            C::ChunkBatchFinished(p) => {
+                let chunks_per_tick = self
+                    .remote
+                    .as_mut()
+                    .map_or(64.0, |r| r.chunk_batch.on_batch_finished(p.size));
                 self.send(S::ChunkBatchReceived(play::ChunkBatchReceived {
-                    chunks_per_tick: 64.0,
+                    chunks_per_tick,
                 }));
             }
             C::BlockUpdate(p) => self.server_block(p.pos, p.state),
@@ -1414,6 +1425,9 @@ impl Game<'_> {
                     self.capture(false);
                 }
             }
+            // ClientPacketListener.handlePlayerCombatEnter /
+            // handlePlayerCombatEnd: empty handlers.
+            C::PlayerCombatEnter(_) | C::PlayerCombatEnd(_) => {}
             C::PlayerCombatKill(p) => {
                 // The component resolves in the client's current language, as
                 // the chat line does, not in the language the session joined

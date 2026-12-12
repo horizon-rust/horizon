@@ -2697,6 +2697,7 @@ dependencies = [
 name = "horizon-core"
 version = "0.1.0"
 dependencies = [
+ "horizon-simd",
  "libm",
  "serde",
  "serde_json",
@@ -3445,6 +3446,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-simd"
+version = "0.1.0"
+
+[[package]]
 name = "horizon-system"
 version = "0.1.0"
 dependencies = [
@@ -3461,6 +3466,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "ureq",
 ]
 
