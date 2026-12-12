@@ -4055,7 +4055,7 @@ impl Game<'_> {
                 }
                 LevelEvent::Player { pos, effect, .. } => match effect {
                     PlayerEffect::OpenMenu => self.open_block_effect_menu([pos.x, pos.y, pos.z]),
-                    PlayerEffect::Sleep if self.beds_destroy_on_use() => {
+                    PlayerEffect::Sleep if self.beds_destroy_on_use([pos.x, pos.y, pos.z]) => {
                         self.destroy_bed_on_use([pos.x, pos.y, pos.z])?
                     }
                     PlayerEffect::Sleep => self.try_sleep([pos.x, pos.y, pos.z]),
@@ -8140,7 +8140,7 @@ impl Game<'_> {
                 };
             }
         }
-        if problem.is_none() && !self.bed_can_sleep_now() {
+        if problem.is_none() && !self.bed_can_sleep_now(pos) {
             problem = Some("not_possible_now");
         }
         let universal_anger = self
@@ -8186,11 +8186,11 @@ impl Game<'_> {
                     "You may not rest now; there are monsters nearby",
                     true,
                 ),
-                // `BedRule.asProblem`: the dimension's bed rule names the
+                // `BedRule.asProblem`: the bed's own rule names the
                 // message a bed that cannot be slept in now reports; a
                 // rule naming none (`DESTROY_ON_USE`) reports nothing.
                 "not_possible_now" => {
-                    if let Some(message) = self.dimension_type().bed_rule.error_message.clone() {
+                    if let Some(message) = self.bed_rule_for(state).error_message.clone() {
                         self.send_overlay_message(horizon_client::text::Text::from(message));
                     }
                 }

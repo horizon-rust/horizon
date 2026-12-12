@@ -199,9 +199,10 @@ fn only_a_bed_that_can_set_the_spawn_triggers_slept_in_bed() {
 }
 
 /// The dimension facts a data pack patched over the Overworld's, with the
-/// given `bed_rule` attribute.
-fn facts_with_bed_rule(
+/// given `bed_rule` and `straw_bed_rule` attributes.
+fn facts_with_bed_rules(
     bed_rule: serde_json::Value,
+    straw_bed_rule: serde_json::Value,
 ) -> horizon_world::dimension_type::DimensionFacts {
     use horizon_world::dimension_type::DimensionFacts;
     DimensionFacts::patched(
@@ -211,10 +212,29 @@ fn facts_with_bed_rule(
             "min_y": -64,
             "height": 384,
             "logical_height": 384,
-            "attributes": {"minecraft:gameplay/bed_rule": bed_rule}
+            "attributes": {
+                "minecraft:gameplay/bed_rule": bed_rule,
+                "minecraft:gameplay/straw_bed_rule": straw_bed_rule,
+            }
         }),
     )
     .unwrap()
+}
+
+/// The dimension facts a data pack patched over the Overworld's, with the
+/// given `bed_rule` attribute.
+fn facts_with_bed_rule(
+    bed_rule: serde_json::Value,
+) -> horizon_world::dimension_type::DimensionFacts {
+    facts_with_bed_rules(
+        bed_rule,
+        serde_json::json!({
+            "can_sleep": "when_dark",
+            "can_set_spawn": "never",
+            "destroy_on_leave": true,
+            "error_message": {"translate": "block.minecraft.bed.no_sleep"}
+        }),
+    )
 }
 
 /// The overlay text the game shows, spans joined.
@@ -295,6 +315,68 @@ fn a_bed_that_cannot_be_slept_in_now_shows_its_error_message() {
                 overlay_text(&game),
                 "No rest under this sky",
                 "the bed rule's error message is the refusal"
+            );
+            DimensionFacts::set_levels(Vec::new());
+        },
+    );
+}
+
+/// `AbstractBedBlock.getBedRule` delegates to the subclass, so a straw bed
+/// reads `straw_bed_rule` where an ordinary bed reads `bed_rule`: with the
+/// two rules naming different messages and different `destroy_on_use`, each
+/// bed reports and destroys by its own rule.
+#[test]
+#[ignore = "daily"]
+fn a_straw_bed_reads_the_straw_rule_not_the_bed_rule() {
+    use horizon_core::LevelKey;
+    use horizon_world::dimension_type::DimensionFacts;
+    crate::game::in_own_process(
+        "game::stats::player_stat_award_tests::\
+         a_straw_bed_reads_the_straw_rule_not_the_bed_rule",
+        || {
+            let mut resources = None;
+            let mut game = server_game(&mut resources);
+            let facts = facts_with_bed_rules(
+                serde_json::json!({
+                    "can_sleep": "never",
+                    "can_set_spawn": "never",
+                    "error_message": {"text": "Bed rule message"}
+                }),
+                serde_json::json!({
+                    "can_sleep": "never",
+                    "can_set_spawn": "never",
+                    "destroy_on_use": true,
+                    "error_message": {"text": "Straw rule message"}
+                }),
+            );
+            DimensionFacts::set_levels(vec![(LevelKey::OVERWORLD, facts)]);
+            // The destroy-on-use gate and its message follow the straw rule.
+            let straw = place_bed(&mut game, 2, "minecraft:straw_bed");
+            assert!(game.beds_destroy_on_use(straw));
+            game.destroy_bed_on_use(straw).unwrap();
+            assert_eq!(
+                overlay_text(&game),
+                "Straw rule message",
+                "the straw bed shows its own rule's error message"
+            );
+            assert_eq!(
+                game.world.block(straw[0], straw[1], straw[2]),
+                game.world.air,
+                "the straw bed is destroyed on use"
+            );
+            // An ordinary bed under the same facts destroys on neither rule:
+            // its refusal names the bed rule's message instead.
+            let red = place_bed(&mut game, 4, "minecraft:red_bed");
+            assert!(!game.beds_destroy_on_use(red));
+            game.titles.overlay = None;
+            game.player =
+                Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 3.5)).unwrap());
+            game.try_sleep(red);
+            assert_eq!(game.sleeping, None, "the player stayed up");
+            assert_eq!(
+                overlay_text(&game),
+                "Bed rule message",
+                "the ordinary bed shows the bed rule's error message"
             );
             DimensionFacts::set_levels(Vec::new());
         },
