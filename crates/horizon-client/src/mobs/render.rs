@@ -5432,10 +5432,11 @@ mod texture_table_tests {
         let _looks = crate::mobs::pack_variants::looks_test_guard();
         let mut registries = horizon_protocol::registry::Dynamic::default();
         let mut sync = |registry: &str, name: &str, data: serde_json::Value| {
-            registries.registries.insert(
-                format!("minecraft:{registry}"),
-                vec![(name.to_owned(), Some(json_to_tag(&data).unwrap()))],
-            );
+            registries
+                .registries
+                .entry(format!("minecraft:{registry}"))
+                .or_default()
+                .push((name.to_owned(), Some(json_to_tag(&data).unwrap())));
         };
         let wolf = |stem: &str| {
             json!({"wild": format!("looks:entity/wolf/{stem}"),
@@ -5480,6 +5481,19 @@ mod texture_table_tests {
             "frog_variant",
             "looks:pond",
             json!({"asset_id": "looks:entity/frog/pond"}),
+        );
+        // The game's own pale wolf and black cat, synced like any entry: they
+        // are the names an out-of-range index used to resolve to.
+        sync(
+            "wolf_variant",
+            "minecraft:pale",
+            json!({"assets": wolf("pale_synced"), "baby_assets": wolf("pale_synced_baby")}),
+        );
+        sync(
+            "cat_variant",
+            "minecraft:black",
+            json!({"asset_id": "looks:entity/cat/black_synced",
+                "baby_asset_id": "looks:entity/cat/black_synced_baby"}),
         );
         crate::mobs::pack_variants::install_synced_looks(&registries);
         let of = |species, name| {
@@ -5539,6 +5553,20 @@ mod texture_table_tests {
             body(&frog),
             ("frog#main".into(), "looks:entity/frog/pond".into())
         );
+        // A builtin index draws its synced entry, but an out-of-range index
+        // names no entry: it must fall back to the tables' clamp (striped,
+        // all_black), not draw the pale wolf / black cat a default name
+        // would resolve to now that those entries are synced.
+        let pale = of(Species::Wolf, "minecraft:pale");
+        assert_eq!(body(&pale).1, "looks:entity/wolf/pale_synced");
+        let mut stray_wolf = mob_of_species(Species::Wolf);
+        stray_wolf.extra.variant = 255;
+        assert_eq!(body(&stray_wolf).1, "entity/wolf/wolf_striped");
+        let black = of(Species::Cat, "minecraft:black");
+        assert_eq!(body(&black).1, "looks:entity/cat/black_synced");
+        let mut stray_cat = mob_of_species(Species::Cat);
+        stray_cat.extra.variant = 255;
+        assert_eq!(body(&stray_cat).1, "entity/cat/cat_all_black");
     }
 
     #[test]

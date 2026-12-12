@@ -2859,8 +2859,17 @@ pub fn variant_sound(m: &Mob, kind: &str) -> Option<&'static str> {
 /// registry names for it, None before a server sent the registry or for a
 /// species without one.
 pub fn variant_look(m: &Mob) -> Option<super::pack_variants::VariantLook> {
-    let (registry, _) = variant_registry(m.species())?;
-    super::pack_variants::look(registry, variant_name(m.species(), m.extra.variant))
+    let (registry, builtin) = variant_registry(m.species())?;
+    let i = m.extra.variant as usize;
+    // Only an index the registry actually has (a builtin or an added entry)
+    // resolves to a name; an out-of-range index names no entry, so it draws
+    // with the fallback tables' clamp instead of the default entry's look.
+    let name = if i < builtin {
+        variant_name(m.species(), m.extra.variant)
+    } else {
+        super::pack_variants::added_name(registry, i - builtin)?
+    };
+    super::pack_variants::look(registry, name)
 }
 /// The registry name of the game's variant index.
 pub fn variant_name(s: Species, index: u8) -> &'static str {
