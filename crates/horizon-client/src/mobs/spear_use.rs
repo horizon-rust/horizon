@@ -1044,6 +1044,7 @@ mod tests {
     /// `PiercingWeapon.canHitEntity`: a mob's stab candidates exclude a mob
     /// invulnerable to a piercing weapon and a player it covers, entirely.
     #[test]
+    #[ignore = "daily"]
     fn stab_candidates_skip_invulnerable_targets() {
         let items = crate::items::Items::empty();
         let kind = crate::mobs::sensor_scan_tests::kind;
