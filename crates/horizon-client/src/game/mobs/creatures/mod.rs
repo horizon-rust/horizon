@@ -7100,15 +7100,11 @@ impl Game<'_> {
         // Wolf/Cat.mobInteract: an owner's #wolf_collar_dyes /
         // #cat_collar_dyes item only ever dyes the collar; one of the colour
         // the collar already has (or with no dye component) does nothing.
-        let wolf_collar_dye = self
-            .res
-            .items()
+        let wolf_collar_dye = world_items!(self)
             .item_tags
             .get("minecraft:wolf_collar_dyes")
             .is_some_and(|t| t.contains(&*item));
-        let cat_collar_dye = self
-            .res
-            .items()
+        let cat_collar_dye = world_items!(self)
             .item_tags
             .get("minecraft:cat_collar_dyes")
             .is_some_and(|t| t.contains(&*item));
