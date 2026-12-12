@@ -1344,7 +1344,18 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             .aborted
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            return usize::from(self.next().is_some());
+            // Only saves run while aborted, one worker per save: reporting
+            // two when two are pending lets the first save's worker wake a
+            // peer instead of running both saves in series.
+            return self
+                .shared
+                .queue
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|q| matches!(q.job, Job::Save(..)))
+                .take(2)
+                .count();
         }
         self.shared.queue.lock().unwrap().len()
     }

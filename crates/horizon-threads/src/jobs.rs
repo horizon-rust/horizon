@@ -364,6 +364,14 @@ impl Pool {
                 .spawn(move || {
                     IN_POOL.set(true);
                     if lowered {
+                        // Windows does not inherit the caller's priority, so a
+                        // child started here begins at normal priority and
+                        // must lower itself; `leave_reserved` only adjusts
+                        // CPU placement. Elsewhere the lowered priority is
+                        // inherited, and lowering again would overdo it.
+                        #[cfg(windows)]
+                        crate::behind_server();
+                        #[cfg(not(windows))]
                         crate::server_core::leave_reserved();
                     } else {
                         crate::behind_server();
@@ -660,18 +668,41 @@ impl Inner {
         }
     }
 
-    /// End worker `worker`'s thread if more than [`MIN_LIVE`] run; it is not
-    /// listed asleep (its wait ran out).
-    fn retire(&self, worker: usize) -> bool {
-        let mut sched = lock(&self.sched);
-        if self.live.load(Ordering::SeqCst) <= MIN_LIVE {
+    /// Let the calling worker's thread end if more than [`MIN_LIVE`] started
+    /// workers run and no notify arrived since `epoch` (the one it read
+    /// before looking for work). It is not listed asleep (its wait ran out,
+    /// or it was woken and found nothing). The caller frees the slot with
+    /// [`Inner::free_slot`] as its thread ends, so no new thread takes the
+    /// slot while this one is still leaving.
+    fn retire(&self, epoch: u64) -> bool {
+        let _sched = lock(&self.sched);
+        // A spawn reserved in [`Inner::start_worker`] but not yet started is
+        // in `live` but not in `started - ended`: it must not let the last
+        // started worker retire, or its failure would leave a queued job
+        // with no worker. A notify that raced with this worker's timeout
+        // (it unlisted itself, so `wake_one` found no sleeper and could not
+        // start a worker while every slot was live) bumps `epoch`; refusing
+        // here sends it round to look for that work instead.
+        if self.epoch.load(Ordering::SeqCst) != epoch {
             return false;
         }
-        sched.live[worker] = false;
+        if self
+            .started
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.ended.load(Ordering::Relaxed))
+            <= MIN_LIVE as u64
+        {
+            return false;
+        }
         self.live.fetch_sub(1, Ordering::SeqCst);
         self.released.fetch_sub(1, Ordering::Relaxed);
         self.ended.fetch_add(1, Ordering::Relaxed);
         true
+    }
+
+    /// Free `worker`'s slot, called as a retired worker's thread ends.
+    fn free_slot(&self, worker: usize) {
+        lock(&self.sched).live[worker] = false;
     }
 }
 
@@ -726,19 +757,25 @@ enum Choice {
     Empty,
 }
 
+/// Whether any source has a job queued.
+fn any_queued(inner: &Inner) -> bool {
+    inner
+        .sources
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|e| e.source.next().is_some())
+}
+
 /// The most urgent queued job's source, if it may run now: a place under the
 /// target is taken for it (given back when the job ends).
 fn choose(inner: &Inner) -> Choice {
     let mut running = inner.running.load(Ordering::SeqCst);
     loop {
         if running >= inner.target.load(Ordering::SeqCst) {
-            let queued = inner
-                .sources
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|e| e.source.next().is_some());
-            if !queued {
+            if !any_queued(inner) {
+                // The queues ran dry: whatever waited has its worker.
+                inner.starved_at.store(0, Ordering::SeqCst);
                 return Choice::Empty;
             }
             inner.mark_starved();
@@ -758,9 +795,17 @@ fn choose(inner: &Inner) -> Choice {
         Some((entry, far, more)) => Choice::Job(entry, far, more),
         None => {
             inner.running.fetch_sub(1, Ordering::SeqCst);
-            // The queues ran dry: whatever waited has its worker.
-            inner.starved_at.store(0, Ordering::SeqCst);
-            Choice::Empty
+            if any_queued(inner) {
+                // Work is queued but may not run now (only far jobs, and the
+                // far places are taken): it waits for a place, so the target
+                // can grow towards it (the far cap follows the target).
+                inner.mark_starved();
+                Choice::Full
+            } else {
+                // The queues ran dry: whatever waited has its worker.
+                inner.starved_at.store(0, Ordering::SeqCst);
+                Choice::Empty
+            }
         }
     }
 }
@@ -918,6 +963,16 @@ fn work(inner: &Arc<Inner>, worker: usize) {
             }
             continue;
         }
+        if released && idle_since.elapsed() >= inner.idle_retire && inner.retire(epoch) {
+            // Woken for work, found none (another worker took it), and the
+            // idle deadline has passed: end here instead of parking again.
+            // A job queued for that wake was taken above, so none is lost.
+            // The timed park below is only the poll while retirement is
+            // refused (the pool minimum, or a notify that raced with it).
+            crate::release_free_memory();
+            inner.free_slot(worker);
+            return;
+        }
         let wait = if released {
             // Already released: wake only for a job, to give back what other
             // threads freed into this worker's heap since (`release_everywhere`),
@@ -933,10 +988,11 @@ fn work(inner: &Arc<Inner>, worker: usize) {
             continue;
         }
         if released {
-            if idle_since.elapsed() >= inner.idle_retire && inner.retire(worker) {
+            if idle_since.elapsed() >= inner.idle_retire && inner.retire(epoch) {
                 // Its buffers went at the release; what its heap still holds
                 // goes back with the thread.
                 crate::release_free_memory();
+                inner.free_slot(worker);
                 return;
             }
             if crate::release_asked(&mut release_seen) {
@@ -1457,7 +1513,10 @@ mod tests {
             wait_until("the burst never met", || {
                 jobs.met.load(Ordering::SeqCst) == 3 * round
             });
-            wait_until("the idle workers never ended", || pool.stats().live == 1);
+            wait_until("the idle workers never ended", || {
+                let stats = pool.stats();
+                stats.live == 1 && stats.ended == 2 * round as u64
+            });
         }
         let stats = pool.stats();
         assert_eq!((stats.started, stats.ended), (5, 4));

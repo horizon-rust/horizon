@@ -148,7 +148,7 @@ def tree_pids(root):
     for entry in Path('/proc').iterdir():
         if entry.name.isdigit():
             try:
-                stat = (entry / 'stat').read_text()
+                stat = (entry / 'stat').read_text(errors='replace')
             except OSError:
                 continue
             children.setdefault(int(stat.rpartition(')')[2].split()[1]), []).append(int(entry.name))
@@ -168,10 +168,11 @@ def tree_detail(root):
         return None
     anon = peak = workers = 0
     worker_cpu = 0.0
+    worker_tids = []
     for pid in tree_pids(root):
         base = Path('/proc') / str(pid)
         try:
-            for line in (base / 'status').read_text().splitlines():
+            for line in (base / 'status').read_text(errors='replace').splitlines():
                 if line.startswith('RssAnon:'):
                     anon += int(line.split()[1]) * 1024
                 elif line.startswith('VmHWM:'):
@@ -181,14 +182,16 @@ def tree_detail(root):
             continue
         for task in tasks:
             try:
-                if not (task / 'comm').read_text().startswith('horizon-worker'):
+                if not (task / 'comm').read_text(errors='replace').startswith('horizon-worker'):
                     continue
-                fields = (task / 'stat').read_text().rpartition(')')[2].split()
+                fields = (task / 'stat').read_text(errors='replace').rpartition(')')[2].split()
             except OSError:
                 continue
             workers += 1
+            worker_tids.append(task.name)
             worker_cpu += (int(fields[11]) + int(fields[12])) / CLOCK_TICKS
-    return {'anon': anon, 'peak': peak, 'workers': workers, 'worker_cpu': worker_cpu}
+    return {'anon': anon, 'peak': peak, 'workers': workers, 'worker_cpu': worker_cpu,
+            'worker_tids': tuple(sorted(worker_tids)), 'at': time.monotonic()}
 
 
 GUEST_STACK = (128 + 8) * 1024 * 1024
@@ -200,7 +203,7 @@ def stack_rss(root):
     count = rss = 0
     for pid in tree_pids(root):
         try:
-            text = (Path('/proc') / str(pid) / 'smaps').read_text()
+            text = (Path('/proc') / str(pid) / 'smaps').read_text(errors='replace')
         except OSError:
             continue
         inside = False
@@ -225,19 +228,48 @@ def engine_memory(directory):
         endpoint = json.loads((directory / '.horizon/engine.json').read_text())
         with socket.create_connection(('127.0.0.1', endpoint['port']), timeout=30) as conn:
             stream = conn.makefile('rw', encoding='utf-8')
-            for line in (f'auth {endpoint["token"]}', 'memory'):
-                stream.write(line + '\n')
-                stream.flush()
-                reply = json.loads(stream.readline())
+            stream.write(f'auth {endpoint["token"]}\n')
+            stream.flush()
+            auth = json.loads(stream.readline())
+            if not isinstance(auth, dict) or auth.get('ok') is not True:
+                return None
+            stream.write('memory\n')
+            stream.flush()
+            reply = json.loads(stream.readline())
+            # A control error ({"error": "game exited"}) is not a report.
+            if not isinstance(reply, dict) or 'error' in reply or not {'process', 'job_pool', 'named_mb'} <= reply.keys():
+                return None
             return reply
     except (OSError, ValueError, KeyError):
         return None
 
 
-def view_complete_seconds(samples, bots):
-    """Seconds from the first bot online until the bots' different chunks first reach 98 % of what they held
-    when the last one joined plus the view settling: the first second whose `unique` reaches 98 % of the
-    run's plateau, the plateau being the largest `unique` of the run (stand and idle bots stop there)."""
+def worker_utilization(samples):
+    """The job pool workers' busy share over the sampled intervals, or None.
+
+    `samples` are `tree_detail` results in time order (the pre-window baseline first), each stamped with a
+    monotonic clock. An interval counts only when every worker in its first sample is still there in its
+    second: a retired worker's CPU seconds leave the live total with it, so an interval spanning a
+    retirement cannot be recovered and is skipped instead of reporting a shortfall. Available worker-seconds
+    are the elapsed intervals at the average worker count across each."""
+    used = available = 0.0
+    for before, after in zip(samples, samples[1:]):
+        elapsed = after['at'] - before['at']
+        if elapsed <= 0 or not set(before.get('worker_tids', ())) <= set(after.get('worker_tids', ())):
+            continue
+        delta = after['worker_cpu'] - before['worker_cpu']
+        if delta < 0:
+            continue
+        used += delta
+        available += elapsed * (before['workers'] + after['workers']) / 2
+    return round(used / available, 3) if available else None
+
+
+def seconds_to_98pct_unique(samples, bots):
+    """Seconds from the first bot online until the bots' cumulatively visited chunks first reach 98 % of the
+    largest `unique` count of the run. `unique` only grows (a chunk counts once however often revisited), so
+    this is a time to 98 % of all chunks observed, not a settled view: moving bots can still be finding new
+    chunks in the final sample."""
     online = [s for s in samples if s.get('online')]
     if not online or bots == 0:
         return None
@@ -702,8 +734,8 @@ def run_once(kind, bots, behaviour, args, out):
             # the bots: the mobs a player is not near, which DAB slows. Cows and villagers (zombies would burn in daylight), two blocks apart so cramming leaves them be.
             for i in range(args.farm):
                 x, z = 90 + i % 40 * 2, -80 + i // 40 * 2
-                kind = 'minecraft:villager' if i % 2 else 'minecraft:cow'
-                server.console(f'summon {kind} {x} 100 {z} {{PersistenceRequired:1b}}')
+                mob_kind = 'minecraft:villager' if i % 2 else 'minecraft:cow'
+                server.console(f'summon {mob_kind} {x} 100 {z} {{PersistenceRequired:1b}}')
         time.sleep(5)
         report = out / f'{name}-bots.json'
         total = bots * args.join_every + args.warmup + args.seconds
@@ -753,7 +785,9 @@ def run_once(kind, bots, behaviour, args, out):
                 if (t := tick_query(server)) is not None:
                     ticks.append(t)
                 next_query = now + 5
-        memory_loaded = engine_memory(directory) if kind == 'horizon' else None
+        # Only a snapshot taken while the bots are still connected is loaded memory: the sampling
+        # loop's tick queries can run past the end of the bot run.
+        memory_loaded = engine_memory(directory) if kind == 'horizon' and bot_process.poll() is None else None
         if memory_loaded is not None:
             memory_loaded['guest_stacks'] = stack_rss(server.process.pid)
         bot_process.wait(timeout=total + 120)
@@ -808,14 +842,15 @@ def run_once(kind, bots, behaviour, args, out):
             'cpu_percent': mean(cpu),
             **({'anon_mb': {'mean': mean([d['anon'] / 1e6 for d in details]),
                             'max': round(max(d['anon'] for d in details) / 1e6, 1)},
-                'peak_rss_mb': round(details[-1]['peak'] / 1e6, 1),
+                # The sum of the processes' lifetime peaks (VmHWM), not the tree's peak at any one
+                # moment: each process's peak can fall at a different time.
+                'peak_rss_sum_mb': round(details[-1]['peak'] / 1e6, 1),
                 'workers': {'min': min(d['workers'] for d in details), 'max': max(d['workers'] for d in details),
                             'mean': mean([d['workers'] for d in details])},
-                # Busy share of the worker threads that existed: their CPU over (mean workers x window).
-                'worker_utilization': round((details[-1]['worker_cpu'] - first_detail['worker_cpu'])
-                                            / max(statistics.fmean([d['workers'] for d in details]) * len(details), 1e-9), 3)
-                if first_detail else None} if details else {}),
-            'view_complete_seconds': view_complete_seconds(measured, bots),
+                # Busy share of the worker threads, over the intervals whose worker accounting is
+                # complete (see worker_utilization).
+                'worker_utilization': worker_utilization([first_detail, *details]) if first_detail and 'at' in first_detail else None} if details else {}),
+            'seconds_to_98pct_unique': seconds_to_98pct_unique(measured, bots),
             'memory_loaded': memory_loaded,
             'chunks_per_second': mean([l['chunks_per_second'] for l in window]),
             # Over the measured window: different chunks reaching the bots, chunks they had dropped and got
@@ -938,6 +973,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.spread < 0:
         parser.error('--spread is the side of the square in blocks, 0 (off) or more')
+    if args.linger < 0:
+        parser.error('--linger is seconds to measure after the bots leave, 0 (off) or more')
     return args
 
 
@@ -986,14 +1023,14 @@ def main():
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')
     detailed = [r for r in runs if 'anon_mb' in r]
     if detailed:
-        print(f'\n{"server":8} {"pass":8} {"bots":>4} {"anon MB":>8} {"peak MB":>8} {"workers":>9} {"busy":>5} '
-              f'{"view s":>6} {"after MB":>8}')
+        print(f'\n{"server":8} {"pass":8} {"bots":>4} {"anon MB":>8} {"peak sum MB":>13} {"workers":>9} {"busy":>5} '
+              f'{"98% uniq s":>10} {"after MB":>8}')
         for r in detailed:
             w = r['workers']
             after = (r.get('after_disconnect') or {}).get('rss_mb_end')
             print(f'{r["server"]:8} {r["behaviour"]:8} {r["bots"]:>4} {r["anon_mb"]["mean"]!s:>8} '
-                  f'{r["peak_rss_mb"]!s:>8} {w["min"]:>4}-{w["max"]:<4} {r["worker_utilization"]!s:>5} '
-                  f'{r["view_complete_seconds"]!s:>6} {after!s:>8}')
+                  f'{r["peak_rss_sum_mb"]!s:>13} {w["min"]:>4}-{w["max"]:<4} {r["worker_utilization"]!s:>5} '
+                  f'{r["seconds_to_98pct_unique"]!s:>10} {after!s:>8}')
     built = [r for r in runs if 'block_changes' in r]
     if built:
         print('\nBlock changes a second (as the server told the bots; chests opened, chat lines, /msg in the run):')
