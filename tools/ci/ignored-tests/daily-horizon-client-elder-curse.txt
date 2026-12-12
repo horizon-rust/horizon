@@ -1,0 +1,2 @@
+# An elder guardian's curse gates on survival mode and team alliance, using prepared vanilla resources.
+horizon-client game::creatures::elder_curse_tests::the_elder_curse_spares_adventure_and_allied_players lib daily resources

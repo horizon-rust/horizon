@@ -478,9 +478,10 @@ impl CrossbowAttack {
 pub fn crossbow_goal(speed: f64, radius: f64) -> impl Goal {
     CrossbowAttack::new(speed, radius)
 }
-/// `CrossbowItem.getChargeDuration` (25 ticks, 5 fewer per level of Quick Charge).
+/// `CrossbowItem.getChargeDuration` of the crossbow in the weapon hand
+/// (25 ticks, 5 fewer per level of Quick Charge).
 pub fn charge_ticks(m: &Mob) -> i32 {
-    25 - 5 * super::gear::level(m, super::gear::MAIN, "minecraft:quick_charge") as i32
+    25 - 5 * super::gear::level(m, crossbow_gear_slot(m), "minecraft:quick_charge") as i32
 }
 /// `CrossbowItem.getChargingSounds`: the start and middle sounds of the
 /// highest-level `crossbow_charging_sounds` effect (Quick Charge I–III, a
@@ -511,7 +512,7 @@ fn loading_sounds(
 ) {
     let sounds = charging_sounds(super::gear::level(
         m,
-        super::gear::MAIN,
+        crossbow_gear_slot(m),
         "minecraft:quick_charge",
     ));
     let percent = used as f32 / charge as f32;
@@ -533,8 +534,32 @@ fn loading_sounds(
         }
     }
 }
+/// `LivingEntity.isHolding(Items.CROSSBOW)`: either hand may hold it (a
+/// pillager spawns with its crossbow in the off hand 11% of the time).
 fn holding_crossbow(m: &Mob) -> bool {
     m.extra.main_hand_id() == Some("minecraft:crossbow")
+        || m.extra.off_hand_id() == Some("minecraft:crossbow")
+}
+/// `ProjectileUtil.getWeaponHoldingHand(this, Items.CROSSBOW)`: the main hand
+/// when it holds the crossbow, otherwise the off hand.
+fn crossbow_off_hand(m: &Mob) -> bool {
+    m.extra.main_hand_id() != Some("minecraft:crossbow")
+}
+fn crossbow_slot(m: &Mob) -> usize {
+    if crossbow_off_hand(m) {
+        horizon_items::equipment::OFFHAND
+    } else {
+        horizon_items::equipment::MAINHAND
+    }
+}
+/// The gear slot of the weapon hand (`gear`'s hand ordinals match the
+/// equipment ones).
+fn crossbow_gear_slot(m: &Mob) -> usize {
+    if crossbow_off_hand(m) {
+        super::gear::OFF
+    } else {
+        super::gear::MAIN
+    }
 }
 
 /// `CrossbowItem.setCharged`: the loaded arrow lives in the stack's
@@ -543,11 +568,12 @@ fn holding_crossbow(m: &Mob) -> bool {
 /// components it was spawned or equipped with, so a pillager that loads its
 /// own crossbow has to set them itself.
 fn set_crossbow_charged(m: &mut Mob, charged: bool) {
-    let mut stack = m
-        .extra
-        .main_hand_stack()
-        .cloned()
-        .unwrap_or_else(|| ItemStack::new("minecraft:crossbow", 1));
+    // `CrossbowItem.setCharged` on the weapon-holding hand's stack: nothing
+    // happens when that hand holds no crossbow.
+    let slot = crossbow_slot(m);
+    let Some(mut stack) = m.extra.slot_stack(slot).cloned() else {
+        return;
+    };
     if &*stack.item != "minecraft:crossbow" {
         return;
     }
@@ -561,7 +587,7 @@ fn set_crossbow_charged(m: &mut Mob, charged: bool) {
     } else {
         stack.data_mut().charged.clear();
     }
-    m.extra.set_main_hand_stack(Some(stack));
+    m.extra.set_slot_stack(slot, Some(stack));
 }
 impl Goal for CrossbowAttack {
     goal_clone!();
@@ -629,11 +655,13 @@ impl Goal for CrossbowAttack {
         m.look_at_speed([t.position.x, t.eye_y, t.position.z], 30.0, 30.0);
         match self.state {
             Crossbow::Uncharged => {
-                // `startUsingItem`: the sounds come from the item as it is used.
+                // `startUsingItem(getWeaponHoldingHand)`: the sounds come from
+                // the item as it is used.
                 if !needs_to_move {
                     self.state = Crossbow::Charging;
                     m.extra.flag = true;
                     m.extra.using_item = 0;
+                    m.extra.using_off_hand = crossbow_off_hand(m);
                 }
             }
             Crossbow::Charging => {
@@ -664,7 +692,7 @@ impl Goal for CrossbowAttack {
                     self.state = Crossbow::Charged;
                     let weapon = m
                         .extra
-                        .main_hand_stack()
+                        .slot_stack(crossbow_slot(m))
                         .cloned()
                         .unwrap_or_else(|| ItemStack::new("minecraft:crossbow", 1));
                     set_crossbow_charged(m, true);
@@ -703,10 +731,11 @@ fn shoot_crossbow(m: &mut Mob, who: Who, cx: &mut Cx) {
     let Some(t) = cx.w.target_info(who) else {
         return;
     };
-    // CrossbowItem.shootAll: only the charged projectile flies.
+    // CrossbowItem.shootAll on the weapon-holding hand: only the charged
+    // projectile flies.
     let Some(ammo) = m
         .extra
-        .main_hand_stack()
+        .slot_stack(crossbow_slot(m))
         .and_then(|s| s.data())
         .and_then(|d| d.charged.first().cloned())
     else {
@@ -730,13 +759,7 @@ fn shoot_crossbow(m: &mut Mob, who: Who, cx: &mut Cx) {
     );
     p.set_bonus(super::gear::arrow_bonus(m));
     if let Some(state) = p.arrow.as_mut() {
-        state.fired_from_weapon = if m.extra.using_off_hand {
-            m.extra
-                .slot_stack(horizon_items::equipment::OFFHAND)
-                .cloned()
-        } else {
-            m.extra.main_hand_stack().cloned()
-        };
+        state.fired_from_weapon = m.extra.slot_stack(crossbow_slot(m)).cloned();
         if state.fired_from_weapon.is_some() {
             p.bonus.damage = 0.0;
         }
@@ -1194,6 +1217,123 @@ mod tests {
                 );
                 assert_eq!(shot, Some((Hostile, 1.0)), "quick charge {quick_charge}");
             }
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// `ProjectileUtil.getWeaponHoldingHand`: a crossbow in the off hand (the
+    /// main hand holding something else) is charged there, and the main hand
+    /// keeps its item; with crossbows in both hands the main hand is the
+    /// weapon hand.
+    #[test]
+    fn an_offhand_crossbow_is_the_weapon_hand() {
+        let off = horizon_items::equipment::OFFHAND;
+        let charged = |m: &Mob, slot: usize| {
+            m.extra
+                .slot_stack(slot)
+                .and_then(|s| s.data())
+                .map_or(0, |d| d.charged.len())
+        };
+        let mut m = pillager();
+        m.extra
+            .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
+        m.extra
+            .set_slot_stack(off, Some(ItemStack::new("minecraft:crossbow", 1)));
+        assert!(holding_crossbow(&m));
+        assert_eq!(arm_pose(&m), ArmPose::CrossbowHold);
+        set_crossbow_charged(&mut m, true);
+        assert_eq!(charged(&m, off), 1, "the off-hand crossbow took the arrow");
+        assert_eq!(
+            &*m.extra.main_hand_stack().unwrap().item,
+            "minecraft:iron_sword"
+        );
+        set_crossbow_charged(&mut m, false);
+        assert_eq!(charged(&m, off), 0);
+        m.extra
+            .set_main_hand_stack(Some(ItemStack::new("minecraft:crossbow", 1)));
+        set_crossbow_charged(&mut m, true);
+        assert_eq!(
+            charged(&m, horizon_items::equipment::MAINHAND),
+            1,
+            "both hands loaded: the main hand charges"
+        );
+        assert_eq!(charged(&m, off), 0);
+    }
+
+    /// A pillager whose crossbow sits in its off hand enters the crossbow
+    /// goal and fires from it: the shot's weapon is the off-hand crossbow,
+    /// and firing leaves the arrow with the crossbow, not the main hand.
+    #[test]
+    #[ignore = "daily"]
+    fn an_offhand_crossbow_pillager_enters_the_goal_and_shoots() {
+        use crate::mobs::world::{test_player, with_test_world};
+        let ran = with_test_world(&[], |w, types| {
+            let mut w = w.clone();
+            w.player = Some(test_player(Vec3::new(4.5, 64.0, 0.5)));
+            let kind = Arc::new(types.types["minecraft:pillager"].clone());
+            let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+            m.extra
+                .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
+            m.extra.set_slot_stack(
+                horizon_items::equipment::OFFHAND,
+                Some(ItemStack::new("minecraft:crossbow", 1)),
+            );
+            m.ai.target = Some(Who::Player);
+            let mut goal = CrossbowAttack::new(1.0, 8.0);
+            let mut test_level = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            assert!(
+                goal.can_use(
+                    &mut m,
+                    &mut Cx {
+                        w: &w,
+                        level: &mut test_level.level(),
+                        events: &mut events,
+                    },
+                ),
+                "off-hand crossbow starts the goal"
+            );
+            let mut fired_from = None;
+            for _ in 0..300 {
+                m.ai.seen_cache = vec![(Who::Player, true)];
+                events.clear();
+                goal.tick(
+                    &mut m,
+                    &mut Cx {
+                        w: &w,
+                        level: &mut test_level.level(),
+                        events: &mut events,
+                    },
+                );
+                if let Some(MobEvent::CrossbowShot { arrow, .. }) = events
+                    .iter()
+                    .find(|e| matches!(e, MobEvent::CrossbowShot { .. }))
+                {
+                    fired_from = arrow
+                        .arrow
+                        .as_ref()
+                        .and_then(|a| a.fired_from_weapon.as_ref().map(|s| s.item.clone()));
+                    break;
+                }
+            }
+            assert_eq!(
+                fired_from.as_deref(),
+                Some("minecraft:crossbow"),
+                "the shot came from the off-hand crossbow"
+            );
+            let off_stack = m
+                .extra
+                .slot_stack(horizon_items::equipment::OFFHAND)
+                .unwrap();
+            assert!(
+                off_stack.data().is_none_or(|d| d.charged.is_empty()),
+                "firing spent the loaded arrow"
+            );
+            assert_eq!(
+                &*m.extra.main_hand_stack().unwrap().item,
+                "minecraft:iron_sword",
+                "the main hand kept its sword"
+            );
         });
         assert!(ran, "vanilla data is missing");
     }

@@ -21,6 +21,9 @@ mod player_loot_entity;
 mod projectile_targets;
 mod projectile_world;
 pub(super) use projectile_world::ProjWorld;
+#[cfg(test)]
+#[path = "elder_curse_tests.rs"]
+mod elder_curse_tests;
 mod pufferfish_player;
 mod residency;
 #[cfg(test)]
@@ -2566,7 +2569,7 @@ impl Game<'_> {
                     self.combat.post_attack = attack;
                     self.mob_hits_player(amount, from, kind);
                 }
-                MobEvent::ElderCurse { at, silent } => self.elder_curse(at, silent),
+                MobEvent::ElderCurse { mob, at, silent } => self.elder_curse(mob, at, silent),
                 MobEvent::SetVelocity { target, velocity } => {
                     let v = Vec3::new(velocity[0], velocity[1], velocity[2]);
                     match target {
@@ -4235,10 +4238,10 @@ impl Game<'_> {
     /// `MobEffectUtil.addEffectToPlayersAround` for an elder guardian:
     /// mining fatigue III for five minutes unless a stronger or longer one
     /// is on, with the curse sound and the elder's apparition.
-    fn elder_curse(&mut self, at: [f64; 3], silent: bool) {
+    fn elder_curse(&mut self, mob: u32, at: [f64; 3], silent: bool) {
         let mut cursed = Vec::new();
         self.for_each_player(|g| {
-            if g.elder_curse_player(at, silent) {
+            if g.elder_curse_player(mob, at, silent) {
                 cursed.push(g.lan_acting);
             }
         });
@@ -4260,8 +4263,13 @@ impl Game<'_> {
         }
     }
     /// The curse on the player in place; whether it took.
-    fn elder_curse_player(&mut self, at: [f64; 3], silent: bool) -> bool {
-        if self.creative || self.spectator() {
+    /// `MobEffectUtil.addEffectToPlayersAround` curses survival players only,
+    /// and never one allied to the source (`!source.isAlliedTo(player)`).
+    fn elder_curse_player(&mut self, mob: u32, at: [f64; 3], silent: bool) -> bool {
+        if self.mode != horizon_client::command::args::GameMode::Survival {
+            return false;
+        }
+        if horizon_client::scoreboard::teams_allied(self.mob_team(mob), self.player_team()) {
             return false;
         }
         let Some(p) = self.player.as_ref() else {
