@@ -2296,6 +2296,7 @@ impl Game<'_> {
             width: m.width(),
             height: m.height(),
             end: false,
+            end_entry: false,
         };
         let (tag, state) = self.take_vehicle_tree_transfer(id).expect("its tree");
         self.remove_portal_vehicle_tree(id);
