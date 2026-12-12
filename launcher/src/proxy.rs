@@ -50,30 +50,38 @@ pub fn validate_cert_file(path_str: &str) -> Result<(), String> {
     if !path.exists() || !path.is_file() {
         return Err("Certificate file not found.".to_string());
     }
-
     let bytes = std::fs::read(path).map_err(|_| "Certificate file cannot be read.".to_string())?;
 
-    // 1. Try parsing as PEM.
+    let mut store = RootCertStore::empty();
+    let mut added = false;
+
     let mut cursor = std::io::BufReader::new(&bytes[..]);
-    if rustls_pemfile::certs(&mut cursor).flatten().next().is_some() {
-        return Ok(());
+    for cert in rustls_pemfile::certs(&mut cursor).flatten() {
+        if store.add(cert).is_ok() {
+            added = true;
+        }
     }
 
-    // 2. Try parsing as DER using a strict X.509 validator (RootCertStore).
-    let mut test_store = RootCertStore::empty();
-    let cert_der = rustls::pki_types::CertificateDer::from(bytes);
-    if test_store.add(cert_der).is_ok() {
-        return Ok(());
+    if !added {
+        let cert = rustls::pki_types::CertificateDer::from(bytes);
+        if store.add(cert).is_ok() {
+            added = true;
+        }
     }
 
-    Err("Invalid certificate file (must be valid PEM or DER).".to_string())
+    if !added {
+        return Err("Invalid or non-CA certificate file.".to_string());
+    }
+    Ok(())
 }
 
 fn update_shared_tls_config(path_str: Option<&str>) {
     let mut root_store = RootCertStore::empty();
 
     if let Ok(native_certs) = rustls_native_certs::load_native_certs() {
-        for cert in native_certs { let _ = root_store.add(cert); }
+        for cert in native_certs {
+            let _ = root_store.add(cert);
+        }
     }
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
@@ -82,26 +90,35 @@ fn update_shared_tls_config(path_str: Option<&str>) {
             let mut custom_added = false;
             let mut cursor = BufReader::new(&cert_bytes[..]);
             for cert in rustls_pemfile::certs(&mut cursor).flatten() {
-                if root_store.add(cert).is_ok() { custom_added = true; }
+                if root_store.add(cert).is_ok() {
+                    custom_added = true;
+                }
             }
             if !custom_added {
                 let cert = CertificateDer::from(cert_bytes);
                 let _ = root_store.add(cert);
             }
         } else {
-            eprintln!("Warning: Failed to read custom certificate {}. Using default roots.", p);
+            eprintln!(
+                "Warning: Failed to read custom certificate {}. Using default roots.",
+                p
+            );
         }
     }
 
     let config = rustls::ClientConfig::builder()
         .with_root_certificates(root_store)
         .with_no_client_auth();
-    
+
     *SHARED_TLS_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(config));
 }
 
 pub fn tls_config(builder: ureq::AgentBuilder) -> ureq::AgentBuilder {
-    if let Some(config) = SHARED_TLS_CONFIG.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(config) = SHARED_TLS_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
         builder.tls_config(config.clone())
     } else {
         builder
@@ -158,18 +175,21 @@ pub fn refuse(spec: &str) -> Option<String> {
 /// `HTTP_PROXY` for an http one), the way the launcher does for its own.
 pub fn announce(proxy: Option<String>, cert_path: Option<String>) {
     let spec = proxy.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
-    
+
     let path_for_config = cert_path.clone();
-    
+
     {
         let mut set = held();
         *set = Some((spec.clone(), cert_path));
-    } 
-    
+    }
+
     update_shared_tls_config(path_for_config.as_deref());
 
     horizon_port_pack::net::set_proxy(spec);
-    let config = SHARED_TLS_CONFIG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let config = SHARED_TLS_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     horizon_port_pack::net::set_tls_config(config);
 }
 
@@ -184,18 +204,16 @@ fn setting() -> Option<String> {
     if let Some((proxy, _)) = &*set {
         return proxy.clone();
     }
-    let read = written().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
-    *set = Some((read.clone(), None));
-    horizon_port_pack::net::set_proxy(read.clone());
-    read
-}
-
-/// The launcher's setting as it is written down, or None when there is none.
-fn written() -> Option<String> {
-    Settings::load()
+    let settings = Settings::load();
+    let read = settings
         .proxy
         .map(|p| p.trim().to_owned())
-        .filter(|p| !p.is_empty())
+        .filter(|p| !p.is_empty());
+    let cert_path = settings.custom_cert_path.clone();
+
+    *set = Some((read.clone(), cert_path));
+    horizon_port_pack::net::set_proxy(read.clone());
+    read
 }
 
 /// The setting's lock, even after a thread panicked while holding it: an address lost to a panic
@@ -207,7 +225,6 @@ fn held() -> MutexGuard<'static, ProxyState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     const TEST_PEM: &str = r#"-----BEGIN CERTIFICATE-----
 MIICbjCCAfOgAwIBAgIQYvYybOXE42hcG2LdnC6dlTAKBggqhkjOPQQDAzB4MQsw
 CQYDVQQGEwJFUzERMA8GA1UECgwIRk5NVC1SQ00xDjAMBgNVBAsMBUNlcmVzMRgw
@@ -292,11 +309,11 @@ v+c=
             );
         }
     }
-    
+
     #[test]
     fn test_validate_cert_file() {
         let dir = std::env::temp_dir();
-        
+
         let missing = dir.join("missing_cert.pem");
         assert!(validate_cert_file(missing.to_str().unwrap()).is_err());
 

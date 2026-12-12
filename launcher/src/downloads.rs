@@ -23,7 +23,6 @@ use reqwest::{header, Client, Response, StatusCode, Url};
 use sha1::{Digest, Sha1};
 use std::{
     collections::HashMap,
-    env,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -949,9 +948,9 @@ fn build_client(
         .no_proxy();
 
     if let Some(path_str) = cert_path {
-        let cert_bytes = std::fs::read(&path_str)
+        let cert_bytes = std::fs::read(path_str)
             .map_err(|e| Failure::permanent(format!("Failed to read custom cert: {e}")))?;
-        
+
         let mut parsed = false;
         if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&cert_bytes) {
             for cert in certs {
@@ -976,7 +975,10 @@ fn build_client(
 
     if let Some(proxy) = proxy {
         let url = Url::parse(proxy).map_err(Failure::permanent)?;
-        if !matches!(url.scheme(), "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h") {
+        if !matches!(
+            url.scheme(),
+            "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h"
+        ) {
             return Err(Failure::permanent("Unsupported proxy scheme"));
         }
         builder = builder.proxy(reqwest::Proxy::all(proxy)?);

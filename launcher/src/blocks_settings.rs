@@ -649,7 +649,9 @@ impl Launcher {
                 .into_any_element(),
             _ => div()
                 .child(tr(
-                    "Path to a custom certificate file to trust (e.g. for a local proxy). Empty means none: SSL_CERT_FILE is used instead when the launcher was started with one.",
+                    "Path to a custom certificate file to trust (e.g. for a local proxy). \
+     WARNING: This certificate will be trusted for ALL launcher HTTPS requests, including Microsoft sign-in. \
+     Empty means none: SSL_CERT_FILE is used instead when the launcher was started with one.",
                 ))
                 .into_any_element(),
         };
