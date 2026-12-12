@@ -253,7 +253,10 @@ pub trait DrawContext {
     /// A button as the game's screens draw one (`AbstractButton`): `label` centred on the
     /// `widget/button` sprite (`button_highlighted` when `highlighted`, `button_disabled` and
     /// grey when not `active`), scrolling when it doesn't fit, and recorded for the narrator and
-    /// a controller's focus. `rect` is `[x, y, w, h]` in GUI pixels. What
+    /// a controller's focus. `rect` is `[x, y, w, h]` in GUI pixels. When `sprites` is `Some`,
+    /// draws the custom GUI atlas sprite for the button's state (falling back to `normal`, then
+    /// to the vanilla nine-slice sprite if absent or unknown) stretched across `rect`, and shifts
+    /// only the label by `sprites.label_offset` when finite; pass `None` for vanilla art. What
     /// [`crate::client::widgets::Widgets`] draws its buttons with.
     /// Refuses text deeper than 512 component nodes before applying any changes.
     fn widget_button(
@@ -262,6 +265,7 @@ pub trait DrawContext {
         label: &Text,
         active: bool,
         highlighted: bool,
+        sprites: Option<&ButtonSprites>,
     ) -> Result<(), TextFormError> {
         unimplemented!("DrawContext::widget_button")
     }
