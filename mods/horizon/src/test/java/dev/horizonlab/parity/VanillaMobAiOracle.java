@@ -1154,6 +1154,15 @@ public final class VanillaMobAiOracle {
                 long end = wolf.getPersistentAngerEndTime();
                 sb.append("	wolf ").append(end > 0 ? end - wolf.level().getGameTime() : -1);
             }
+            var mainHand = m.getMainHandItem();
+            var offHand = m.getOffhandItem();
+            if (mainHand.is(net.minecraft.world.item.Items.CROSSBOW)
+                    || offHand.is(net.minecraft.world.item.Items.CROSSBOW)) {
+                // Charged-projectile counts per hand, so the comparison verifies
+                // which crossbow the goal charged (`getWeaponHoldingHand`).
+                sb.append("\tcrossbow ").append(net.minecraft.world.item.CrossbowItem.getChargedProjectiles(mainHand).size())
+                    .append(' ').append(net.minecraft.world.item.CrossbowItem.getChargedProjectiles(offHand).size());
+            }
             if (m instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
                 // Flags (roll 2, stung 4, nectar 8), anger left, ticks without nectar, flower cooldown, flower.
                 Object acc = field(net.minecraft.world.entity.animal.bee.Bee.class, "DATA_FLAGS_ID").get(null);

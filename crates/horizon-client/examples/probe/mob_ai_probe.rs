@@ -806,6 +806,23 @@ fn print(out: &mut String, t: i32, i: usize, m: &Mob, player_down: bool, now: i6
         };
         let _ = write!(out, "\twolf {anger}");
     }
+    // Charged-projectile counts per hand when either holds a crossbow, matching
+    // the oracle: verifies which crossbow the goal charged.
+    let crossbow_in = |slot: usize| {
+        m.extra
+            .slot_stack(slot)
+            .filter(|s| &*s.item == "minecraft:crossbow")
+    };
+    let (main_xb, off_xb) = (
+        crossbow_in(horizon_items::equipment::MAINHAND),
+        crossbow_in(horizon_items::equipment::OFFHAND),
+    );
+    if main_xb.is_some() || off_xb.is_some() {
+        let n = |s: Option<&horizon_client::items::ItemStack>| {
+            s.and_then(|s| s.data()).map_or(0, |d| d.charged.len())
+        };
+        let _ = write!(out, "\tcrossbow {} {}", n(main_xb), n(off_xb));
+    }
     if let Some(b) = horizon_client::mobs::bee::get(m) {
         let anger = if b.anger_end > 0 {
             b.anger_end - now

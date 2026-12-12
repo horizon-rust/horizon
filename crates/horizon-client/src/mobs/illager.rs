@@ -1397,6 +1397,12 @@ mod tests {
                 .data()
                 .is_none_or(|d| d.charged.is_empty())
         );
+        assert!(
+            m.extra
+                .slot_stack(horizon_items::equipment::OFFHAND)
+                .is_none(),
+            "the empty off hand stays empty"
+        );
     }
     /// `EvokerAttackSpellGoal.createSpellEntity` asks the block below for a
     /// sturdy up face, not for a full cube. Soul sand is 14/16 high and still
