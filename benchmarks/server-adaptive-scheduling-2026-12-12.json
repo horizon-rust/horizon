@@ -1,0 +1,1120 @@
+{
+  "base": "b3ecbe9ad32e430bd111954d5db1a980df1d6612",
+  "branch": "bbd0151cdd2f0e128b2411169ac0e88985564632",
+  "environment": "Horizon release builds, one Blacksmith 16-vCPU Linux Testbox, taskset 0-7 for server and 8-15 for bots. Same prepared Horizon 26.3 resources from the Dec 6 nightly. Each pair ran base then branch in fresh worlds.",
+  "command": "tools/server_bench.py --servers horizon --seed 12345 --join-every 0.5 --bots N --behaviour B --warmup W --seconds S. Mixed adds --explore-speed 4. Full-speed exploration defaults to 22 blocks/s.",
+  "properties": {
+    "level-seed": "12345",
+    "view-distance": "10",
+    "simulation-distance": "10",
+    "online-mode": "false",
+    "white-list": "false",
+    "gamemode": "creative",
+    "force-gamemode": "true",
+    "spawn-protection": "0",
+    "max-players": "200",
+    "difficulty": "easy",
+    "sync-chunk-writes": "true"
+  },
+  "measurement": [
+    "The same temporary probe in both builds collected Streaming::stages and summed the raw spans by name once per tick in tick_server_recorded with HORIZON_SPIKES=100000. Measurements include tracing overhead. No probe in production.",
+    "MSPT values are means of tick query statistics sampled every 5 seconds. TPS is the harness estimate capped at 20. Observed TPS counts tick records in the measurement window and can exceed 20 slightly during catch-up.",
+    "Unique chunks are counted per bot. Wait is the aggregate rate of bot ticks waiting for their current column. Milliseconds per player per second equals that rate times 50 divided by bot count. It is not a request latency percentile.",
+    "Queue and in-flight stage values are [mean, maximum] sampled at tick end on the active level. Queued includes all pending streamer jobs. Generating includes submitted generation until results are collected. Samples can miss peaks between ticks.",
+    "Workers reports the horizon-worker thread count, CPU seconds and runnable wait seconds per wall second from Linux schedstat. Spans are mean milliseconds per tick, can nest and exclude the between-tick pump. st_relight_edits includes coverage refresh and reprioritization.",
+    "Server CPU is percent of one core. RSS in decimal MB is sampled each second. Comparisons are within pairs. The first Testbox was cancelled before its full reports were recovered. Its partial observations below are separate and excluded from the means."
+  ],
+  "workloads": [
+    {
+      "behaviour": "explore",
+      "bots": 25,
+      "warmup": 60,
+      "seconds": 120,
+      "runs": [
+        {
+          "round": 1,
+          "build": "base",
+          "mspt": {
+            "average": 47.34,
+            "p50": 46.95,
+            "p95": 52.83,
+            "p99": 58.15
+          },
+          "mspt_worst_p99": 69.5,
+          "tps": 20.0,
+          "observed_tps": 20.01,
+          "unique_per_second": 460.1,
+          "chunks_per_second": 472.88,
+          "waited_ticks_per_second": 9.94,
+          "pulled_back_per_second": 148.63,
+          "cpu_percent": 326.31,
+          "rss_mb": {
+            "mean": 1613.81,
+            "max": 1655.3
+          },
+          "workers": [7, 1.907, 0.09],
+          "stages": {
+            "queued": [0.01, 18],
+            "generating": [20.76, 21],
+            "protos": [3315.57, 3998],
+            "decorating": [14, 14],
+            "finishing": [7.29, 20],
+            "lighting": [20.37, 28],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 19.88,
+          "spans_ms": {
+            "tick_mobs": 20.0947,
+            "spawn_natural": 10.9385,
+            "tick_blocks": 12.4319,
+            "tick_lan": 5.3562,
+            "lan_chunks": 0.7566,
+            "postprocess_chunks": 0.6877,
+            "update_world": 1.2691,
+            "streaming_plan": 0.5508,
+            "st_relight_edits": 0.3116,
+            "st_results": 0.232,
+            "st_sweep": 0.0129,
+            "st_finalize": 0.1994,
+            "st_decorate": 0.1272,
+            "st_generate": 0.0456,
+            "st_light": 0.0257
+          }
+        },
+        {
+          "round": 1,
+          "build": "branch",
+          "mspt": {
+            "average": 47.22,
+            "p50": 46.87,
+            "p95": 52.1,
+            "p99": 56.76
+          },
+          "mspt_worst_p99": 63.6,
+          "tps": 20.0,
+          "observed_tps": 20.006,
+          "unique_per_second": 461.95,
+          "chunks_per_second": 474.94,
+          "waited_ticks_per_second": 9.27,
+          "pulled_back_per_second": 145.92,
+          "cpu_percent": 327.73,
+          "rss_mb": {
+            "mean": 1619.83,
+            "max": 1659.8
+          },
+          "workers": [7, 1.923, 0.085],
+          "stages": {
+            "queued": [0.01, 14],
+            "generating": [20.78, 21],
+            "protos": [3283.56, 3930],
+            "decorating": [14, 14],
+            "finishing": [6.71, 18],
+            "lighting": [20.32, 28],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 18.54,
+          "spans_ms": {
+            "tick_mobs": 20.133,
+            "spawn_natural": 10.9912,
+            "tick_blocks": 12.4688,
+            "tick_lan": 5.3602,
+            "lan_chunks": 0.7593,
+            "postprocess_chunks": 0.6303,
+            "update_world": 1.1358,
+            "streaming_plan": 0.4727,
+            "st_relight_edits": 0.2736,
+            "st_results": 0.1925,
+            "st_sweep": 0.0111,
+            "st_finalize": 0.1946,
+            "st_decorate": 0.1193,
+            "st_generate": 0.0382,
+            "st_light": 0.0241
+          }
+        },
+        {
+          "round": 2,
+          "build": "base",
+          "mspt": {
+            "average": 47.19,
+            "p50": 46.89,
+            "p95": 52.06,
+            "p99": 56.94
+          },
+          "mspt_worst_p99": 60.7,
+          "tps": 20.0,
+          "observed_tps": 20.012,
+          "unique_per_second": 459.89,
+          "chunks_per_second": 472.99,
+          "waited_ticks_per_second": 10.14,
+          "pulled_back_per_second": 147.37,
+          "cpu_percent": 325.72,
+          "rss_mb": {
+            "mean": 1617.28,
+            "max": 1658.7
+          },
+          "workers": [7, 1.897, 0.09],
+          "stages": {
+            "queued": [0.01, 15],
+            "generating": [20.76, 21],
+            "protos": [3334.02, 4028],
+            "decorating": [14, 14],
+            "finishing": [6.81, 18],
+            "lighting": [20.39, 28],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 20.28,
+          "spans_ms": {
+            "tick_mobs": 20.1712,
+            "spawn_natural": 10.9972,
+            "tick_blocks": 12.364,
+            "tick_lan": 5.3215,
+            "lan_chunks": 0.7535,
+            "postprocess_chunks": 0.6253,
+            "update_world": 1.1191,
+            "streaming_plan": 0.4723,
+            "st_relight_edits": 0.2634,
+            "st_results": 0.2,
+            "st_sweep": 0.0115,
+            "st_finalize": 0.1931,
+            "st_decorate": 0.1138,
+            "st_generate": 0.0352,
+            "st_light": 0.0234
+          }
+        },
+        {
+          "round": 2,
+          "build": "branch",
+          "mspt": {
+            "average": 48.18,
+            "p50": 47.1,
+            "p95": 57.48,
+            "p99": 65.37
+          },
+          "mspt_worst_p99": 93.1,
+          "tps": 20.0,
+          "observed_tps": 20.021,
+          "unique_per_second": 443.49,
+          "chunks_per_second": 454.82,
+          "waited_ticks_per_second": 12.75,
+          "pulled_back_per_second": 146.48,
+          "cpu_percent": 325.13,
+          "rss_mb": {
+            "mean": 1604.18,
+            "max": 1650.8
+          },
+          "workers": [7, 1.933, 0.107],
+          "stages": {
+            "queued": [0.01, 15],
+            "generating": [20.71, 42],
+            "protos": [3806.31, 5158],
+            "decorating": [14.08, 28],
+            "finishing": [9.52, 28],
+            "lighting": [21.54, 40],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 25.5,
+          "spans_ms": {
+            "tick_mobs": 19.8574,
+            "spawn_natural": 10.6619,
+            "tick_blocks": 12.184,
+            "tick_lan": 5.5759,
+            "lan_chunks": 0.7615,
+            "postprocess_chunks": 0.6673,
+            "update_world": 2.0446,
+            "streaming_plan": 0.9695,
+            "st_relight_edits": 0.562,
+            "st_results": 0.3996,
+            "st_sweep": 0.0218,
+            "st_finalize": 0.2425,
+            "st_decorate": 0.193,
+            "st_generate": 0.0844,
+            "st_light": 0.0359
+          }
+        },
+        {
+          "round": 3,
+          "build": "base",
+          "mspt": {
+            "average": 49.44,
+            "p50": 48.28,
+            "p95": 60.87,
+            "p99": 70.03
+          },
+          "mspt_worst_p99": 93.3,
+          "tps": 20.0,
+          "observed_tps": 19.694,
+          "unique_per_second": 433.25,
+          "chunks_per_second": 443.01,
+          "waited_ticks_per_second": 21.88,
+          "pulled_back_per_second": 141.11,
+          "cpu_percent": 323.67,
+          "rss_mb": {
+            "mean": 1599.58,
+            "max": 1638.9
+          },
+          "workers": [7, 1.907, 0.106],
+          "stages": {
+            "queued": [0.01, 16],
+            "generating": [20.47, 42],
+            "protos": [4127.97, 5299],
+            "decorating": [14.16, 28],
+            "finishing": [9.83, 28],
+            "lighting": [21.68, 49],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 43.76,
+          "spans_ms": {
+            "tick_mobs": 20.1283,
+            "spawn_natural": 10.7486,
+            "tick_blocks": 12.1803,
+            "tick_lan": 5.7264,
+            "lan_chunks": 0.7757,
+            "postprocess_chunks": 0.6773,
+            "update_world": 2.1885,
+            "streaming_plan": 1.0145,
+            "st_relight_edits": 0.5781,
+            "st_results": 0.4286,
+            "st_sweep": 0.0248,
+            "st_finalize": 0.2564,
+            "st_decorate": 0.2203,
+            "st_generate": 0.0886,
+            "st_light": 0.0401
+          }
+        },
+        {
+          "round": 3,
+          "build": "branch",
+          "mspt": {
+            "average": 47.79,
+            "p50": 47.18,
+            "p95": 54.63,
+            "p99": 62.29
+          },
+          "mspt_worst_p99": 95.2,
+          "tps": 20.0,
+          "observed_tps": 20.088,
+          "unique_per_second": 451.82,
+          "chunks_per_second": 461.62,
+          "waited_ticks_per_second": 11.93,
+          "pulled_back_per_second": 146.68,
+          "cpu_percent": 332.44,
+          "rss_mb": {
+            "mean": 1580.13,
+            "max": 1636.5
+          },
+          "workers": [7, 1.981, 0.112],
+          "stages": {
+            "queued": [0.01, 17],
+            "generating": [20.6, 42],
+            "protos": [3942.24, 4666],
+            "decorating": [14.02, 28],
+            "finishing": [8.63, 22],
+            "lighting": [21.16, 28],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 23.86,
+          "spans_ms": {
+            "tick_mobs": 19.587,
+            "spawn_natural": 10.4277,
+            "tick_blocks": 12.2275,
+            "tick_lan": 5.5127,
+            "lan_chunks": 0.7619,
+            "postprocess_chunks": 0.6796,
+            "update_world": 1.8317,
+            "streaming_plan": 0.8183,
+            "st_relight_edits": 0.4749,
+            "st_results": 0.3359,
+            "st_sweep": 0.0201,
+            "st_finalize": 0.24,
+            "st_decorate": 0.1801,
+            "st_generate": 0.0709,
+            "st_light": 0.0344
+          }
+        }
+      ]
+    },
+    {
+      "behaviour": "mixed",
+      "bots": 25,
+      "warmup": 25,
+      "seconds": 45,
+      "runs": [
+        {
+          "round": 1,
+          "build": "base",
+          "mspt": {
+            "average": 11.59,
+            "p50": 11.46,
+            "p95": 15.23,
+            "p99": 18.4
+          },
+          "mspt_worst_p99": 21.4,
+          "tps": 20.0,
+          "observed_tps": 19.991,
+          "unique_per_second": 48.8,
+          "chunks_per_second": 184.8,
+          "waited_ticks_per_second": 0.0,
+          "pulled_back_per_second": 0.53,
+          "cpu_percent": 48.87,
+          "rss_mb": {
+            "mean": 822.2,
+            "max": 874.7
+          },
+          "workers": [7, 0.164, 0.002],
+          "stages": {
+            "queued": [0.02, 14],
+            "generating": [1.01, 21],
+            "protos": [374.76, 423],
+            "decorating": [0.02, 2],
+            "finishing": [0.0, 1],
+            "lighting": [0.01, 3],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 0.0,
+          "spans_ms": {
+            "tick_mobs": 4.431,
+            "spawn_natural": 2.3921,
+            "tick_blocks": 2.1461,
+            "tick_lan": 2.0125,
+            "lan_chunks": 0.1689,
+            "postprocess_chunks": 0.0794,
+            "update_world": 0.2099,
+            "streaming_plan": 0.1374,
+            "st_relight_edits": 0.1329,
+            "st_results": 0.0004,
+            "st_sweep": 0.0009,
+            "st_finalize": 0.0281,
+            "st_decorate": 0.0112,
+            "st_generate": 0.0156,
+            "st_light": 0.0008
+          }
+        },
+        {
+          "round": 1,
+          "build": "branch",
+          "mspt": {
+            "average": 9.81,
+            "p50": 9.33,
+            "p95": 13.67,
+            "p99": 17.16
+          },
+          "mspt_worst_p99": 25.9,
+          "tps": 20.0,
+          "observed_tps": 20.009,
+          "unique_per_second": 48.8,
+          "chunks_per_second": 184.8,
+          "waited_ticks_per_second": 0.0,
+          "pulled_back_per_second": 0.56,
+          "cpu_percent": 44.05,
+          "rss_mb": {
+            "mean": 819.28,
+            "max": 875.9
+          },
+          "workers": [7, 0.166, 0.002],
+          "stages": {
+            "queued": [0.02, 14],
+            "generating": [1.03, 21],
+            "protos": [374.65, 423],
+            "decorating": [0.02, 2],
+            "finishing": [0.0, 1],
+            "lighting": [0.02, 3],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 0.0,
+          "spans_ms": {
+            "tick_mobs": 3.825,
+            "spawn_natural": 2.0509,
+            "tick_blocks": 1.8018,
+            "tick_lan": 1.7309,
+            "lan_chunks": 0.1574,
+            "postprocess_chunks": 0.0717,
+            "update_world": 0.1849,
+            "streaming_plan": 0.1241,
+            "st_relight_edits": 0.1201,
+            "st_results": 0.0004,
+            "st_sweep": 0.0007,
+            "st_finalize": 0.0205,
+            "st_decorate": 0.011,
+            "st_generate": 0.0158,
+            "st_light": 0.0006
+          }
+        },
+        {
+          "round": 2,
+          "build": "base",
+          "mspt": {
+            "average": 9.11,
+            "p50": 8.51,
+            "p95": 13.4,
+            "p99": 16.8
+          },
+          "mspt_worst_p99": 23.0,
+          "tps": 20.0,
+          "observed_tps": 19.988,
+          "unique_per_second": 48.4,
+          "chunks_per_second": 184.3,
+          "waited_ticks_per_second": 0.0,
+          "pulled_back_per_second": 0.56,
+          "cpu_percent": 41.69,
+          "rss_mb": {
+            "mean": 813.8,
+            "max": 873.6
+          },
+          "workers": [7, 0.162, 0.002],
+          "stages": {
+            "queued": [0.02, 14],
+            "generating": [1.04, 21],
+            "protos": [374.57, 423],
+            "decorating": [0.02, 2],
+            "finishing": [0.0, 1],
+            "lighting": [0.01, 4],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 0.0,
+          "spans_ms": {
+            "tick_mobs": 3.5154,
+            "spawn_natural": 1.9242,
+            "tick_blocks": 1.6508,
+            "tick_lan": 1.5509,
+            "lan_chunks": 0.1528,
+            "postprocess_chunks": 0.072,
+            "update_world": 0.1746,
+            "streaming_plan": 0.1187,
+            "st_relight_edits": 0.115,
+            "st_results": 0.0004,
+            "st_sweep": 0.0007,
+            "st_finalize": 0.0169,
+            "st_decorate": 0.0107,
+            "st_generate": 0.0157,
+            "st_light": 0.0005
+          }
+        },
+        {
+          "round": 2,
+          "build": "branch",
+          "mspt": {
+            "average": 10.82,
+            "p50": 10.37,
+            "p95": 14.92,
+            "p99": 18.49
+          },
+          "mspt_worst_p99": 27.5,
+          "tps": 20.0,
+          "observed_tps": 19.998,
+          "unique_per_second": 48.8,
+          "chunks_per_second": 184.8,
+          "waited_ticks_per_second": 0.0,
+          "pulled_back_per_second": 0.56,
+          "cpu_percent": 48.53,
+          "rss_mb": {
+            "mean": 818.66,
+            "max": 873.4
+          },
+          "workers": [7, 0.168, 0.003],
+          "stages": {
+            "queued": [0.02, 14],
+            "generating": [1.04, 21],
+            "protos": [374.57, 423],
+            "decorating": [0.02, 3],
+            "finishing": [0.0, 1],
+            "lighting": [0.02, 5],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 0.0,
+          "spans_ms": {
+            "tick_mobs": 4.125,
+            "spawn_natural": 2.2196,
+            "tick_blocks": 1.953,
+            "tick_lan": 1.9015,
+            "lan_chunks": 0.1629,
+            "postprocess_chunks": 0.0767,
+            "update_world": 0.1967,
+            "streaming_plan": 0.1308,
+            "st_relight_edits": 0.1267,
+            "st_results": 0.0004,
+            "st_sweep": 0.0007,
+            "st_finalize": 0.0238,
+            "st_decorate": 0.0112,
+            "st_generate": 0.0157,
+            "st_light": 0.0006
+          }
+        }
+      ]
+    },
+    {
+      "behaviour": "explore",
+      "bots": 35,
+      "warmup": 45,
+      "seconds": 75,
+      "runs": [
+        {
+          "round": 1,
+          "build": "base",
+          "mspt": {
+            "average": 49.13,
+            "p50": 48.77,
+            "p95": 53.74,
+            "p99": 57.07
+          },
+          "mspt_worst_p99": 67.2,
+          "tps": 20.0,
+          "observed_tps": 20.006,
+          "unique_per_second": 429.75,
+          "chunks_per_second": 440.16,
+          "waited_ticks_per_second": 85.49,
+          "pulled_back_per_second": 231.71,
+          "cpu_percent": 317.09,
+          "rss_mb": {
+            "mean": 1672.97,
+            "max": 1729.5
+          },
+          "workers": [7, 1.852, 0.129],
+          "stages": {
+            "queued": [0.01, 12],
+            "generating": [19.8, 21],
+            "protos": [5423.43, 6337],
+            "decorating": [14, 14],
+            "finishing": [10.06, 18],
+            "lighting": [22.4, 28],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 122.129,
+          "spans_ms": {
+            "tick_mobs": 20.3204,
+            "spawn_natural": 10.3798,
+            "tick_blocks": 11.7143,
+            "tick_lan": 6.0382,
+            "lan_chunks": 0.7158,
+            "postprocess_chunks": 0.6888,
+            "update_world": 2.0904,
+            "streaming_plan": 1.0115,
+            "st_relight_edits": 0.5714,
+            "st_results": 0.4339,
+            "st_sweep": 0.0186,
+            "st_finalize": 0.2503,
+            "st_decorate": 0.2134,
+            "st_generate": 0.0909,
+            "st_light": 0.0394
+          }
+        },
+        {
+          "round": 1,
+          "build": "branch",
+          "mspt": {
+            "average": 48.69,
+            "p50": 48.45,
+            "p95": 52.97,
+            "p99": 58.06
+          },
+          "mspt_worst_p99": 64.0,
+          "tps": 20.0,
+          "observed_tps": 19.964,
+          "unique_per_second": 451.32,
+          "chunks_per_second": 461.99,
+          "waited_ticks_per_second": 69.09,
+          "pulled_back_per_second": 236.44,
+          "cpu_percent": 324.9,
+          "rss_mb": {
+            "mean": 1661.24,
+            "max": 1712.2
+          },
+          "workers": [7, 1.913, 0.125],
+          "stages": {
+            "queued": [0.01, 16],
+            "generating": [20.32, 21],
+            "protos": [5343.33, 6248],
+            "decorating": [14, 14],
+            "finishing": [8.88, 19],
+            "lighting": [22.53, 28],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 98.7,
+          "spans_ms": {
+            "tick_mobs": 19.9068,
+            "spawn_natural": 10.2468,
+            "tick_blocks": 11.9089,
+            "tick_lan": 6.0509,
+            "lan_chunks": 0.7374,
+            "postprocess_chunks": 0.7034,
+            "update_world": 1.797,
+            "streaming_plan": 0.8326,
+            "st_relight_edits": 0.4788,
+            "st_results": 0.3475,
+            "st_sweep": 0.0147,
+            "st_finalize": 0.2368,
+            "st_decorate": 0.1846,
+            "st_generate": 0.0817,
+            "st_light": 0.0356
+          }
+        },
+        {
+          "round": 2,
+          "build": "base",
+          "mspt": {
+            "average": 50.38,
+            "p50": 49.8,
+            "p95": 56.66,
+            "p99": 61.43
+          },
+          "mspt_worst_p99": 78.5,
+          "tps": 19.85,
+          "observed_tps": 19.847,
+          "unique_per_second": 414.45,
+          "chunks_per_second": 424.49,
+          "waited_ticks_per_second": 97.97,
+          "pulled_back_per_second": 228.45,
+          "cpu_percent": 311.73,
+          "rss_mb": {
+            "mean": 1649.19,
+            "max": 1707.5
+          },
+          "workers": [7, 1.821, 0.128],
+          "stages": {
+            "queued": [0.0, 7],
+            "generating": [19.41, 21],
+            "protos": [5492.52, 6257],
+            "decorating": [14, 14],
+            "finishing": [10.85, 20],
+            "lighting": [22.78, 28],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 139.957,
+          "spans_ms": {
+            "tick_mobs": 20.4763,
+            "spawn_natural": 10.3698,
+            "tick_blocks": 11.7666,
+            "tick_lan": 6.1471,
+            "lan_chunks": 0.7022,
+            "postprocess_chunks": 0.6995,
+            "update_world": 2.3433,
+            "streaming_plan": 1.1424,
+            "st_relight_edits": 0.6498,
+            "st_results": 0.4858,
+            "st_sweep": 0.0208,
+            "st_finalize": 0.2579,
+            "st_decorate": 0.2241,
+            "st_generate": 0.1108,
+            "st_light": 0.0443
+          }
+        },
+        {
+          "round": 2,
+          "build": "branch",
+          "mspt": {
+            "average": 53.61,
+            "p50": 52.83,
+            "p95": 62.96,
+            "p99": 69.39
+          },
+          "mspt_worst_p99": 120.6,
+          "tps": 18.65,
+          "observed_tps": 19.396,
+          "unique_per_second": 367.95,
+          "chunks_per_second": 377.75,
+          "waited_ticks_per_second": 123.92,
+          "pulled_back_per_second": 227.08,
+          "cpu_percent": 301.05,
+          "rss_mb": {
+            "mean": 1645.69,
+            "max": 1693.2
+          },
+          "workers": [7, 1.767, 0.135],
+          "stages": {
+            "queued": [0.01, 16],
+            "generating": [18.83, 42],
+            "protos": [5840.39, 6418],
+            "decorating": [14.09, 28],
+            "finishing": [13.13, 32],
+            "lighting": [24.28, 40],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 177.029,
+          "spans_ms": {
+            "tick_mobs": 21.0699,
+            "spawn_natural": 10.6016,
+            "tick_blocks": 11.83,
+            "tick_lan": 6.4796,
+            "lan_chunks": 0.7025,
+            "postprocess_chunks": 0.6788,
+            "update_world": 3.0105,
+            "streaming_plan": 1.5124,
+            "st_relight_edits": 0.8839,
+            "st_results": 0.6205,
+            "st_sweep": 0.0296,
+            "st_finalize": 0.3078,
+            "st_decorate": 0.2701,
+            "st_generate": 0.1557,
+            "st_light": 0.0556
+          }
+        },
+        {
+          "round": 3,
+          "build": "base",
+          "mspt": {
+            "average": 56.14,
+            "p50": 55.47,
+            "p95": 64.32,
+            "p99": 71.39
+          },
+          "mspt_worst_p99": 95.2,
+          "tps": 17.81,
+          "observed_tps": 18.055,
+          "unique_per_second": 326.59,
+          "chunks_per_second": 334.88,
+          "waited_ticks_per_second": 173.2,
+          "pulled_back_per_second": 202.33,
+          "cpu_percent": 301.14,
+          "rss_mb": {
+            "mean": 1675.27,
+            "max": 1735.7
+          },
+          "workers": [7, 1.771, 0.131],
+          "stages": {
+            "queued": [0.01, 10],
+            "generating": [19.13, 42],
+            "protos": [6070.58, 6949],
+            "decorating": [14.12, 28],
+            "finishing": [13.15, 30],
+            "lighting": [24.49, 52],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 247.429,
+          "spans_ms": {
+            "tick_mobs": 22.43,
+            "spawn_natural": 11.0897,
+            "tick_blocks": 12.8197,
+            "tick_lan": 6.9598,
+            "lan_chunks": 0.7445,
+            "postprocess_chunks": 0.7876,
+            "update_world": 3.2996,
+            "streaming_plan": 1.5814,
+            "st_relight_edits": 0.9082,
+            "st_results": 0.6649,
+            "st_sweep": 0.0296,
+            "st_finalize": 0.3394,
+            "st_decorate": 0.3152,
+            "st_generate": 0.1926,
+            "st_light": 0.0698
+          }
+        },
+        {
+          "round": 3,
+          "build": "branch",
+          "mspt": {
+            "average": 54.29,
+            "p50": 53.86,
+            "p95": 60.92,
+            "p99": 66.84
+          },
+          "mspt_worst_p99": 73.3,
+          "tps": 18.42,
+          "observed_tps": 18.694,
+          "unique_per_second": 350.01,
+          "chunks_per_second": 359.04,
+          "waited_ticks_per_second": 142.15,
+          "pulled_back_per_second": 220.2,
+          "cpu_percent": 299.68,
+          "rss_mb": {
+            "mean": 1641.93,
+            "max": 1691.1
+          },
+          "workers": [7, 1.736, 0.127],
+          "stages": {
+            "queued": [0.02, 23],
+            "generating": [18.41, 21],
+            "protos": [5740.25, 6413],
+            "decorating": [14, 14],
+            "finishing": [13.06, 20],
+            "lighting": [23.46, 28],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 203.071,
+          "spans_ms": {
+            "tick_mobs": 21.573,
+            "spawn_natural": 10.7129,
+            "tick_blocks": 12.3825,
+            "tick_lan": 6.7718,
+            "lan_chunks": 0.718,
+            "postprocess_chunks": 0.746,
+            "update_world": 3.1027,
+            "streaming_plan": 1.4909,
+            "st_relight_edits": 0.8802,
+            "st_results": 0.6023,
+            "st_sweep": 0.0305,
+            "st_finalize": 0.316,
+            "st_decorate": 0.283,
+            "st_generate": 0.1639,
+            "st_light": 0.0612
+          }
+        }
+      ]
+    },
+    {
+      "behaviour": "walk",
+      "bots": 1,
+      "warmup": 15,
+      "seconds": 30,
+      "runs": [
+        {
+          "round": 1,
+          "build": "base",
+          "mspt": {
+            "average": 4.02,
+            "p50": 3.92,
+            "p95": 5.37,
+            "p99": 6.7
+          },
+          "mspt_worst_p99": 8.9,
+          "tps": 20.0,
+          "observed_tps": 20.001,
+          "unique_per_second": 2.1,
+          "chunks_per_second": 9.65,
+          "waited_ticks_per_second": 0.0,
+          "pulled_back_per_second": 0.0,
+          "cpu_percent": 16.12,
+          "rss_mb": {
+            "mean": 544.4,
+            "max": 568.3
+          },
+          "workers": [7, 0.044, 0.001],
+          "stages": {
+            "queued": [0.14, 14],
+            "generating": [0.28, 21],
+            "protos": [168.78, 198],
+            "decorating": [0.0, 1],
+            "finishing": [0, 0],
+            "lighting": [0.02, 10],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 0.0,
+          "spans_ms": {
+            "tick_mobs": 1.3249,
+            "spawn_natural": 0.5105,
+            "tick_blocks": 0.7073,
+            "tick_lan": 0.5263,
+            "lan_chunks": 0.0188,
+            "postprocess_chunks": 0.0246,
+            "update_world": 0.0926,
+            "streaming_plan": 0.0494,
+            "st_relight_edits": 0.0461,
+            "st_results": 0.0004,
+            "st_sweep": 0.0022,
+            "st_finalize": 0.0152,
+            "st_decorate": 0.0069,
+            "st_generate": 0.001,
+            "st_light": 0.0003
+          }
+        },
+        {
+          "round": 1,
+          "build": "branch",
+          "mspt": {
+            "average": 3.95,
+            "p50": 4.05,
+            "p95": 5.52,
+            "p99": 6.3
+          },
+          "mspt_worst_p99": 8.1,
+          "tps": 20.0,
+          "observed_tps": 20.002,
+          "unique_per_second": 2.1,
+          "chunks_per_second": 9.65,
+          "waited_ticks_per_second": 0.0,
+          "pulled_back_per_second": 0.0,
+          "cpu_percent": 16.42,
+          "rss_mb": {
+            "mean": 545.59,
+            "max": 568.4
+          },
+          "workers": [7, 0.044, 0.001],
+          "stages": {
+            "queued": [0.16, 14],
+            "generating": [0.28, 21],
+            "protos": [168.78, 198],
+            "decorating": [0.0, 1],
+            "finishing": [0.01, 3],
+            "lighting": [0.01, 2],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 0.0,
+          "spans_ms": {
+            "tick_mobs": 1.277,
+            "spawn_natural": 0.4908,
+            "tick_blocks": 0.6617,
+            "tick_lan": 0.5083,
+            "lan_chunks": 0.019,
+            "postprocess_chunks": 0.0233,
+            "update_world": 0.0912,
+            "streaming_plan": 0.0493,
+            "st_relight_edits": 0.0458,
+            "st_results": 0.0004,
+            "st_sweep": 0.0017,
+            "st_finalize": 0.0146,
+            "st_decorate": 0.0066,
+            "st_generate": 0.0011,
+            "st_light": 0.0003
+          }
+        },
+        {
+          "round": 2,
+          "build": "base",
+          "mspt": {
+            "average": 4.45,
+            "p50": 4.42,
+            "p95": 5.73,
+            "p99": 7.12
+          },
+          "mspt_worst_p99": 9.2,
+          "tps": 20.0,
+          "observed_tps": 19.996,
+          "unique_per_second": 2.1,
+          "chunks_per_second": 9.65,
+          "waited_ticks_per_second": 0.0,
+          "pulled_back_per_second": 0.0,
+          "cpu_percent": 16.12,
+          "rss_mb": {
+            "mean": 545.51,
+            "max": 570.5
+          },
+          "workers": [7, 0.044, 0.003],
+          "stages": {
+            "queued": [0.13, 14],
+            "generating": [0.28, 21],
+            "protos": [168.61, 198],
+            "decorating": [0.01, 1],
+            "finishing": [0, 0],
+            "lighting": [0.0, 2],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 0.0,
+          "spans_ms": {
+            "tick_mobs": 1.4938,
+            "spawn_natural": 0.5851,
+            "tick_blocks": 0.8321,
+            "tick_lan": 0.5906,
+            "lan_chunks": 0.0199,
+            "postprocess_chunks": 0.0312,
+            "update_world": 0.1048,
+            "streaming_plan": 0.056,
+            "st_relight_edits": 0.0522,
+            "st_results": 0.0004,
+            "st_sweep": 0.0021,
+            "st_finalize": 0.0181,
+            "st_decorate": 0.0071,
+            "st_generate": 0.0012,
+            "st_light": 0.0003
+          }
+        },
+        {
+          "round": 2,
+          "build": "branch",
+          "mspt": {
+            "average": 3.97,
+            "p50": 4.02,
+            "p95": 5.0,
+            "p99": 6.25
+          },
+          "mspt_worst_p99": 8.4,
+          "tps": 20.0,
+          "observed_tps": 20.001,
+          "unique_per_second": 2.1,
+          "chunks_per_second": 9.65,
+          "waited_ticks_per_second": 0.0,
+          "pulled_back_per_second": 0.0,
+          "cpu_percent": 16.85,
+          "rss_mb": {
+            "mean": 547.54,
+            "max": 573.4
+          },
+          "workers": [7, 0.041, 0.001],
+          "stages": {
+            "queued": [0.14, 15],
+            "generating": [0.28, 21],
+            "protos": [168.62, 198],
+            "decorating": [0.0, 1],
+            "finishing": [0, 0],
+            "lighting": [0, 0],
+            "meshing": [0, 0]
+          },
+          "wait_ms_per_bot_per_second": 0.0,
+          "spans_ms": {
+            "tick_mobs": 1.2696,
+            "spawn_natural": 0.4954,
+            "tick_blocks": 0.6897,
+            "tick_lan": 0.519,
+            "lan_chunks": 0.0185,
+            "postprocess_chunks": 0.0239,
+            "update_world": 0.0886,
+            "streaming_plan": 0.0475,
+            "st_relight_edits": 0.0443,
+            "st_results": 0.0003,
+            "st_sweep": 0.0016,
+            "st_finalize": 0.0139,
+            "st_decorate": 0.0069,
+            "st_generate": 0.0011,
+            "st_light": 0.0003
+          }
+        }
+      ]
+    }
+  ],
+  "first_box_explore_25_partial": {
+    "columns": [
+      "round",
+      "build",
+      "avg_ms",
+      "p95_ms",
+      "p99_ms",
+      "observed_tps",
+      "unique_per_second",
+      "waited_ticks_per_second",
+      "cpu_percent"
+    ],
+    "rows": [
+      [
+        1,
+        "base",
+        48.91,
+        58.67,
+        65.58,
+        19.887,
+        448.43,
+        12.48,
+        334.12
+      ],
+      [
+        1,
+        "branch",
+        46.99,
+        52.28,
+        58.24,
+        20.122,
+        465.87,
+        9.19,
+        330.54
+      ],
+      [
+        2,
+        "base",
+        47.22,
+        52.23,
+        57.86,
+        19.999,
+        461.65,
+        9.58,
+        331.41
+      ],
+      [
+        2,
+        "branch",
+        49.48,
+        64.78,
+        75.46,
+        19.719,
+        435.66,
+        17.74,
+        331.48
+      ]
+    ]
+  }
+}
