@@ -2577,6 +2577,9 @@ mod passage_cross_tests;
 mod relative_teleport_tests;
 
 #[cfg(test)]
+mod death_confirm_tests;
+
+#[cfg(test)]
 pub(crate) mod tests;
 
 #[cfg(test)]
