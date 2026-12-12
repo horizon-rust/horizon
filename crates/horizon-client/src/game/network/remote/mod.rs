@@ -1033,8 +1033,9 @@ impl Game<'_> {
         &mut self,
         chat_type: &play::ChatTypeBound,
         signature: Option<&Signature>,
+        sender: u128,
     ) {
-        self.handle_chat_message_error_body(chat_type, signature)
+        self.handle_chat_message_error_body(chat_type, signature, sender)
     }
     fn chat_trust(
         &self,
@@ -2266,6 +2267,18 @@ impl Remote {
 
     pub(super) fn overworld_clock_time(&self) -> i64 {
         self.clock_time(self.overworld_clock)
+    }
+
+    /// `ClientClockManager.getTotalTicks` of the named clock (0 for one this
+    /// client has no state for, as vanilla's fresh instance starts at 0).
+    pub(super) fn clock_time_by_name(&self, clock: &str) -> i64 {
+        if clock == "minecraft:overworld" {
+            return self.overworld_clock_time();
+        }
+        self.registries
+            .id("minecraft:world_clock", clock)
+            .and_then(|id| self.clocks.get(&id))
+            .map_or(0, |state| state.total_ticks)
     }
 
     /// `Minecraft.level != null`: from `handleLogin` until the next

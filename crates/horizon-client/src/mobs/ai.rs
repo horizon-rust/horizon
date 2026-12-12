@@ -1146,9 +1146,11 @@ pub fn tick_until_consumption(
         }
         return TickProgress::Complete(false);
     }
-    // LivingEntity.tick: updatingUsingItem, the stab of a spear in use.
+    // LivingEntity.tick: updatingUsingItem, the stab of a spear in use and
+    // the wandering trader's drink (its `UseItemGoal` has no tick).
     if m.alive() {
         super::spear_use::update_using_item(m, w, known_speed, events);
+        super::trader::update_using_item(m, &mut Cx { w, level, events });
     }
     super::sulfur_cube::adopt_body(m);
     let sleep_answer = m
@@ -4235,13 +4237,6 @@ pub(crate) fn tick_effects(
         }
         cancel
     });
-    if m.effects_dirty {
-        let invisible = m.has_effect("minecraft:invisibility");
-        m.needs_sync |= m.invisible != invisible;
-        m.invisible = invisible;
-        m.effects_dirty = false;
-    }
-
     let max_absorption = super::armor::max_absorption(m);
     if max_absorption != old_max_absorption {
         m.absorption = m.absorption.min(max_absorption);
@@ -4255,6 +4250,20 @@ pub(crate) fn tick_effects(
             .map(|e| e.amplifier)
     {
         super::finalize::health_boost_changed(m);
+    }
+}
+
+/// `LivingEntity.updateDataBeforeSync` → `updateDirtyEffects` →
+/// `updateInvisibilityStatus`: the shared invisible flag follows the
+/// effects only when the mob's data is about to sync (vanilla's
+/// `ServerEntity.sendChanges`, after its tick), not inside the tick, so a
+/// goal predicate reading `isInvisible` sees the flag as of the last sync.
+pub fn update_data_before_sync(m: &mut Mob) {
+    if m.effects_dirty {
+        let invisible = m.has_effect("minecraft:invisibility");
+        m.needs_sync |= m.invisible != invisible;
+        m.invisible = invisible;
+        m.effects_dirty = false;
     }
 }
 
@@ -4662,6 +4671,11 @@ mod poison_effect_tests {
             None,
             |_| {},
         );
+        assert!(
+            !pig.is_invisible(),
+            "the flag flips at sync, not in the tick"
+        );
+        update_data_before_sync(&mut pig);
         assert!(pig.is_invisible());
         pig.invisible = false;
         tick_effects(
@@ -4671,6 +4685,7 @@ mod poison_effect_tests {
             None,
             |_| {},
         );
+        update_data_before_sync(&mut pig);
         assert!(!pig.is_invisible());
         pig.add_effect("speed", 10, 0);
         tick_effects(
@@ -4680,6 +4695,7 @@ mod poison_effect_tests {
             None,
             |_| {},
         );
+        update_data_before_sync(&mut pig);
         assert!(pig.is_invisible());
         tick_effects(
             &mut pig,
@@ -4688,6 +4704,7 @@ mod poison_effect_tests {
             None,
             |_| {},
         );
+        update_data_before_sync(&mut pig);
         assert!(!pig.is_invisible());
     }
 
@@ -4721,6 +4738,7 @@ mod poison_effect_tests {
             None,
             |_| {},
         );
+        update_data_before_sync(&mut pig);
         assert_eq!(pig.extra.effects[0].duration, 600);
         assert!(
             !pig.is_invisible(),
