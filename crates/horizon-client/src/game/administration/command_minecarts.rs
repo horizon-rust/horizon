@@ -56,23 +56,13 @@ impl Game<'_> {
                 return Continue(None);
             }
             c.command.last_output = None;
-            // MinecartCommandBase.createCommandSourceStack: the cart's
-            // position and rotation at game master level.
-            let source = Source {
-                entity: Some(Target::Cart(id)),
-                pos: [c.position.x, c.position.y, c.position.z],
-                rot: [c.yaw, 0.0],
-                eyes: false,
-                silent: false,
-                store: None,
-                dimension,
-                origin_dimension: dimension,
-                origin_player: false,
-                level: None,
-                block: None,
-                cart: Some(id),
-            };
-            Continue(Some((command, source)))
+            // The cart's position and rotation, for the source created
+            // inside the guard below.
+            Continue(Some((
+                command,
+                [c.position.x, c.position.y, c.position.z],
+                c.yaw,
+            )))
         }) else {
             return false;
         };
@@ -80,32 +70,40 @@ impl Game<'_> {
             std::ops::ControlFlow::Break(done) => return done,
             std::ops::ControlFlow::Continue(command) => command,
         };
-        if let Some((command, source)) = command {
+        if let Some((command, cart_pos, yaw)) = command {
             // The mods' `command_block_command`: they may run the line themselves and answer.
             let at = [
-                source.pos[0].floor() as i32,
-                source.pos[1].floor() as i32,
-                source.pos[2].floor() as i32,
+                cart_pos[0].floor() as i32,
+                cart_pos[1].floor() as i32,
+                cart_pos[2].floor() as i32,
             ];
             let (run, replies) = self.command_block_command_answer(at, &command);
             for reply in replies {
                 self.cart_command_output(id, reply);
             }
             let successes = if run {
-                // `BaseCommandBlock.performCommand`: the cart's name at its
-                // block position, for the "Executing command block" report.
-                let name_at = self
-                    .edit_command_cart(id, |c| {
-                        format!(
-                            "{} @ BlockPos{{x={}, y={}, z={}}}",
-                            Text::plain(&c.command.name()),
-                            at[0],
-                            at[1],
-                            at[2]
-                        )
-                    })
+                // `BaseCommandBlock.performCommand`: the source is created
+                // inside the guard, and `Name` is only `getName().getString()`.
+                let name = self
+                    .edit_command_cart(id, |c| Text::plain(&c.command.name()))
                     .unwrap_or_default();
-                Self::executing_command_block(name_at, &command, || {
+                Self::executing_command_block(name, &command, || {
+                    // MinecartCommandBase.createCommandSourceStack: the cart's
+                    // position and rotation at game master level.
+                    let source = Source {
+                        entity: Some(Target::Cart(id)),
+                        pos: cart_pos,
+                        rot: [yaw, 0.0],
+                        eyes: false,
+                        silent: false,
+                        store: None,
+                        dimension,
+                        origin_dimension: dimension,
+                        origin_player: false,
+                        level: None,
+                        block: None,
+                        cart: Some(id),
+                    };
                     self.run_as_game_master(&command, source)
                 })
             } else {
