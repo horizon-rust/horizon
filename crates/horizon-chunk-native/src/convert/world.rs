@@ -877,7 +877,16 @@ fn walk_dimensions(
                 | ".chunk-convert-to-native"
                 | ".chunk-convert-to-anvil",
             ) => {}
-            Some(name) if name.starts_with(".chunk-convert-staging-") => {}
+            Some(name) if name.starts_with(".chunk-convert-staging-") => {
+                // Older staging paths could also be legal dimension names.
+                // Do not publish a world that might silently omit such a level.
+                if file_type.is_dir() && horizon_core::level_id::valid_level_namespace(name) {
+                    return Err(format!(
+                        "{} could be a dimension or old conversion staging; move it aside or rename the level before converting",
+                        path.display()
+                    ).into());
+                }
+            }
             _ if file_type.is_dir() => subdirs.push(path),
             _ => {}
         }

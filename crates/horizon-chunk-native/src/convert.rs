@@ -271,7 +271,9 @@ pub(super) fn stage_dimension(
     let upgrader = RecordUpgrader::new(world, dimension_id);
     let source = Source::open(root, into.other(), context.shape)?;
     let stage = tempfile::Builder::new()
-        .prefix(".chunk-convert-staging-")
+        // '+' cannot occur in a dimension ID. A crash may leave this folder
+        // behind even before we can write anything into it.
+        .prefix(".chunk-convert-staging-+")
         .tempdir_in(root)?;
     let stage = preserve_failed_stage(stage, options.keep_staging, |stage| {
         let inventory = source.inventory()?;

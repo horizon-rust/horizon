@@ -1133,6 +1133,19 @@ fn converts_a_dimension_named_like_a_converter_artifact() {
 }
 
 #[test]
+fn refuses_a_valid_dimension_name_that_could_be_old_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fixture_world(world);
+    let nested = save::dimension_dir(world, "test:foo/.chunk-convert-staging-pocket");
+    fixture_dimension(&nested, LevelShape::OVERWORLD, 55);
+    fail_world(world, Format::Native, "could be a dimension");
+    assert!(nested.join(FULL_FILE).is_file());
+    assert!(!world.join(save::CONVERT_JOURNAL).exists());
+    assert!(!world.join(save::NATIVE_LEVEL).exists());
+}
+
+#[test]
 fn refuses_a_backup_named_folder_that_holds_a_dimension_store() {
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path();
