@@ -2227,6 +2227,20 @@ impl Game<'_> {
                 None => None,
             };
         }
+        // `ShulkerBullet`'s target reference: `EntityReference.of(target)`,
+        // the UUID its save keeps until a tick fails to resolve it (resolved
+        // in `tick_projectiles_now`, where a miss latches it away). A loaded
+        // bullet already carries the UUID it was saved with.
+        if p.target_uuid.is_none()
+            && let ProjectileKind::ShulkerBullet {
+                target: Some(who), ..
+            } = &p.kind
+        {
+            p.target_uuid = Some(match who {
+                Who::Player => self.acting_player_uuid(),
+                Who::Mob(id) => self.uuid_for(*id),
+            });
+        }
         let player = (p.owner == Some(Who::Player))
             .then(|| horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid()));
         let name = if player.is_some() {
@@ -4760,8 +4774,49 @@ impl Game<'_> {
             self.flush_lan_explosions();
             return self.flush_wind_bursts();
         }
-        let mut projectiles = self.creatures.projectiles.lift();
         let ticking = self.entity_ticking_area();
+        // `ShulkerBullet.tick`: the bullet resolves its `EntityReference`
+        // (`Target`) at the top of its tick, and a lookup that answers
+        // nothing latches — `finalTarget` stays null for good, the bullet
+        // falls, and its save writes no `Target`. Only a bullet that ticks
+        // this pass resolves (past the joined-after-the-cutoff and
+        // no-ticking-ticket skips the loop below makes): one that has not
+        // ticked yet keeps its UUID, so a bullet saved before its first
+        // tick — loaded with its target away, say — still saves its
+        // `Target`, and only bullets carrying a retained UUID take part (a
+        // summoned or remote one keeps the `Who` it was spawned with).
+        let through = self.ticked_entities_through;
+        let mut bullet_targets: Vec<(usize, Option<Who>)> = Vec::new();
+        for (i, p) in self.creatures.projectiles.iter().enumerate() {
+            let Some(uuid) = p.target_uuid else {
+                continue;
+            };
+            if !matches!(p.kind, ProjectileKind::ShulkerBullet { .. })
+                || p.id > through
+                || !ticking(p.position.x.floor() as i32, p.position.z.floor() as i32)
+            {
+                continue;
+            }
+            bullet_targets.push((i, self.bullet_target_who(uuid)));
+        }
+        if !bullet_targets.is_empty() {
+            let mut bullet_targets = bullet_targets.into_iter().peekable();
+            let mut i = 0;
+            self.creatures.projectiles.for_each_mut(|p| {
+                if bullet_targets.peek().is_some_and(|(at, _)| *at == i)
+                    && let Some((_, who)) = bullet_targets.next()
+                    && let ProjectileKind::ShulkerBullet { target, .. } = &mut p.kind
+                {
+                    *target = who;
+                    if who.is_none() {
+                        // Latched: the reference is gone, as vanilla's is.
+                        p.target_uuid = None;
+                    }
+                }
+                i += 1;
+            });
+        }
+        let mut projectiles = self.creatures.projectiles.lift();
         let mut hits = Vec::new();
         // The breezes that deflected a projectile, and where.
         let mut deflections: Vec<(u32, [f64; 3])> = Vec::new();
@@ -4826,7 +4881,6 @@ impl Game<'_> {
         // `EntityTickList.forEach`: a projectile that joined during this
         // tick's entity pass (a mob's shot) first ticks on the next one; a
         // player's or a dispenser's, which join before the pass, tick now.
-        let through = self.ticked_entities_through;
         for i in 0..projectiles.len() {
             if projectiles[i].id > through {
                 continue;
