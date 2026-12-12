@@ -201,22 +201,13 @@ pub fn register(m: &mut Mob) {
 fn bright_outside(w: &super::MobWorld) -> bool {
     w.daylight && !w.dimension_type.has_fixed_time
 }
-/// The target's `isInWater` (`wasTouchingWater`): water touching its box,
-/// shrunk by `1.0E-5` as in `checkInsideBlocks`, not only at its feet — a
-/// shore-edge neighbour block's water counts.
+/// The target's `isInWater` (`wasTouchingWater`): `EntityFluidInteraction`
+/// over its box deflated by 0.001, gated on each fluid's top reaching the
+/// deflated box bottom — the same reading the target's own tick takes
+/// (`MobWorld::fluids`), so a shore-edge neighbour block's water counts
+/// where the box truly reaches it.
 fn target_in_water(w: &super::MobWorld, bounds: Aabb) -> bool {
-    let b = bounds.deflate(Vec3::new(1e-5, 1e-5, 1e-5));
-    let (min, max) = (b.min_position(), b.max_position());
-    for x in min.x.floor() as i32..=max.x.floor() as i32 {
-        for y in min.y.floor() as i32..=max.y.floor() as i32 {
-            for z in min.z.floor() as i32..=max.z.floor() as i32 {
-                if w.fluid(x, y, z) == crate::blocks::Fluid::Water {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    w.fluids(bounds, bounds.max_position().y).in_water
 }
 /// Drowned.okTarget: at night, or when the target is in water.
 fn drowned_can_attack(_m: &Mob, w: &super::MobWorld) -> bool {
@@ -2099,6 +2090,69 @@ mod drowned_target_tests {
                 drowned_can_attack(&m, &w),
                 "the End's daylight is never bright outside"
             );
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// The `EntityFluidInteraction` gates on the target's water test: the
+    /// box deflated by 0.001 (a penetration of 0.0005 into the neighbouring
+    /// water block is no touch, 0.002 is) and each fluid's top reaching the
+    /// deflated bottom (the `water[level=7]` layer beside a player whose
+    /// box bottom is at 64.5 tops out below it: no touch). Source water
+    /// fills y 58..=63 at x >= 1, the shallow layer sits at y 64.
+    #[test]
+    #[ignore = "daily"]
+    fn the_drowned_water_test_uses_the_fluid_interaction_box() {
+        let build = |world: &mut crate::world::World,
+                     registry: &horizon_world::registry::BlockRegistry| {
+            for cx in -2..2 {
+                for cz in -2..2 {
+                    world
+                        .chunks
+                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                }
+            }
+            let source = registry.default_state("minecraft:water").unwrap();
+            let shallow = registry
+                .resolve(&horizon_world::chunk::BlockState {
+                    name: "minecraft:water".into(),
+                    properties: [("level".into(), "7".into())].into_iter().collect(),
+                })
+                .unwrap();
+            for x in 1..4 {
+                for z in -2..2 {
+                    for y in 58..=63 {
+                        world.set(x, y, z, source).unwrap();
+                    }
+                    world.set(x, 64, z, shallow).unwrap();
+                }
+            }
+        };
+        let ran = with_built_test_world(&[], build, |w, types| {
+            let kind = Arc::new(types.types["minecraft:drowned"].clone());
+            let mut m = Mob::new(1, kind, Vec3::new(-3.5, 64.0, 0.5), 0.0);
+            let mut w = w.clone();
+            w.daylight = true;
+            let (fluid, h) = w.fluid_height(1, 64, 0);
+            assert_eq!(fluid, crate::blocks::Fluid::Water);
+            assert!(h < 0.5, "the shallow layer tops out at {h}");
+            let mut shore = |p: Vec3| {
+                w.player = Some(test_player(p));
+                drowned_can_attack(&m, &w)
+            };
+            // Box reaches 0.0005 into the water block: deflated away.
+            assert!(!shore(Vec3::new(0.7005, 64.0, 0.5)), "0.0005 penetration");
+            // Box reaches 0.002 in: over the shallow layer's top, a touch.
+            assert!(shore(Vec3::new(0.702, 64.0, 0.5)), "0.002 penetration");
+            // Box bottom at 64.5: the shallow top (64 + h) never reaches the
+            // deflated bottom (64.501), however far the box penetrates.
+            w.player = Some(test_player(Vec3::new(0.9, 64.5, 0.5)));
+            m.ai.target = Some(Who::Player);
+            assert!(
+                !drowned_wants_to_swim(&m, &w),
+                "a fluid top below the box bottom"
+            );
+            assert!(!drowned_can_attack(&m, &w), "and okTarget agrees");
         });
         assert!(ran, "vanilla data is missing");
     }

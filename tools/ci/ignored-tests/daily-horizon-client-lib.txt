@@ -375,6 +375,7 @@ horizon-client-lib mobs::undead::conversion_tests::a_husk_turns_into_a_zombie_wi
 horizon-client-lib mobs::undead::creative_target_tests::an_angry_zombified_piglin_drops_a_creative_player lib daily resources
 horizon-client-lib mobs::undead::drowned_target_tests::a_drowned_is_not_refused_by_daylight_in_a_fixed_time_dimension lib daily resources
 horizon-client-lib mobs::undead::drowned_target_tests::a_drowned_targets_a_player_whose_box_touches_water lib daily resources
+horizon-client-lib mobs::undead::drowned_target_tests::the_drowned_water_test_uses_the_fluid_interaction_box lib daily resources
 horizon-client-lib mobs::undead::go_to_water_tests::a_drowned_goes_to_water_blocks_not_kelp lib daily resources
 horizon-client-lib mobs::undead::trident_continue_tests::a_drowned_that_loses_its_trident_stops_the_trident_attack lib daily resources
 horizon-client-lib mobs::undead::trident_continue_tests::drowned_and_husk_conversion_starts_at_301_ticks_and_converts_on_tick_301 lib daily resources
