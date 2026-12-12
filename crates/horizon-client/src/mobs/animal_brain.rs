@@ -1681,8 +1681,13 @@ impl B {
                             cx.events.push(MobEvent::Experience { at, amount });
                         }
                         let pitch = (m.random.next_float() - m.random.next_float()) * 0.2 + 0.5;
-                        cx.events
-                            .extend(m.play_sound("block.sniffer_egg.plop", 1.0, pitch));
+                        // `Sniffer.spawnChildFromBreeding` plays it through
+                        // `Entity.playSound`, on the sniffer's own sound
+                        // source (neutral), whatever the sound's name says.
+                        if !m.silent {
+                            cx.events
+                                .push(m.played_sound("block.sniffer_egg.plop", 1.0, pitch));
+                        }
                     }
                     mem(m).breed_target.clear();
                 }
