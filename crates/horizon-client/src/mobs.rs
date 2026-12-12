@@ -962,6 +962,47 @@ impl Damage {
                 | DamageKind::Spear
         )
     }
+    /// `DamageSource.getDirectEntity() != null`, as the vanilla factories
+    /// leave it: a projectile, rocket, potion or spit is the direct entity
+    /// even with no owner, a falling block, anvil or stalactite is its own
+    /// falling entity, and a melee factory passes its living attacker as both
+    /// direct and causing entity.
+    pub fn has_direct_entity(&self) -> bool {
+        if self.is_projectile() {
+            return true;
+        }
+        match self.kind {
+            DamageKind::FallingBlock
+            | DamageKind::FallingAnvil
+            | DamageKind::FallingStalactite
+            | DamageKind::Fireworks
+            | DamageKind::IndirectMagic
+            | DamageKind::Spit => true,
+            DamageKind::PlayerAttack
+            | DamageKind::MaceSmash
+            | DamageKind::Spear
+            | DamageKind::MobAttack
+            | DamageKind::MobAttackNoAggro
+            | DamageKind::Sting
+            | DamageKind::Thorns
+            | DamageKind::SonicBoom => self.attacker.is_some(),
+            DamageKind::Named(named) => {
+                self.attacker.is_some()
+                    && matches!(
+                        named.name,
+                        "minecraft:player_attack"
+                            | "minecraft:mob_attack"
+                            | "minecraft:mob_attack_no_aggro"
+                            | "minecraft:mace_smash"
+                            | "minecraft:spear"
+                            | "minecraft:sting"
+                            | "minecraft:sonic_boom"
+                            | "minecraft:thorns"
+                    )
+            }
+            _ => false,
+        }
+    }
     pub fn is_projectile(&self) -> bool {
         if let DamageKind::Named(named) = self.kind {
             return named.has(NamedDamage::IS_PROJECTILE);

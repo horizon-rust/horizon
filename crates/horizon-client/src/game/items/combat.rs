@@ -1049,12 +1049,16 @@ impl Game<'_> {
                     self.give_player_effect("minecraft:poison", poison_ticks, 0);
                 }
             }
-            Who::Mob(id) if poison_ticks > 0 => {
+            Who::Mob(id) => {
                 if let Some(t) = self.mobs.iter_mut().find(|m| m.id == id) {
-                    t.add_effect("minecraft:poison", poison_ticks, 0);
+                    // `Bee.doHurtTarget`: any hurt living victim keeps the
+                    // stinger, poisoned or not.
+                    t.extra.stuck.add_stinger();
+                    if poison_ticks > 0 {
+                        t.add_effect("minecraft:poison", poison_ticks, 0);
+                    }
                 }
             }
-            Who::Mob(_) => {}
         }
         let Some(mob) = mob else {
             return;

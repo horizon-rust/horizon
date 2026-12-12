@@ -48,7 +48,8 @@ pub fn before_damage(m: &mut Mob, damage: f32, source: &super::Damage) {
         m.attrs.max_health,
         damage,
         m.fluids.in_water,
-        source.attacker.is_some() || source.is_projectile(),
+        // `Axolotl.hurtServer`: `getEntity() != null || getDirectEntity() != null`.
+        source.attacker.is_some() || source.has_direct_entity(),
         playing,
     ) {
         animal_brain::set_play_dead(m);
@@ -182,6 +183,34 @@ mod axolotl_parity_tests {
                 assert_eq!(actual.next_int(), expected.next_int());
             }
         }
+    }
+    /// `Axolotl.hurtServer` reads `getEntity() != null || getDirectEntity()
+    /// != null`: a falling block or anvil is its own direct entity, so it
+    /// counts even with no living attacker, while environmental damage and
+    /// fall damage have neither.
+    #[test]
+    fn direct_entity_covers_falling_sources_without_an_attacker() {
+        use crate::mobs::{Damage, DamageKind};
+        for kind in [
+            DamageKind::FallingBlock,
+            DamageKind::FallingAnvil,
+            DamageKind::FallingStalactite,
+        ] {
+            assert!(Damage::of(kind).has_direct_entity(), "{kind:?}");
+        }
+        for kind in [
+            DamageKind::Fall,
+            DamageKind::Lava,
+            DamageKind::Drown,
+            DamageKind::Generic,
+            DamageKind::Magic,
+        ] {
+            assert!(!Damage::of(kind).has_direct_entity(), "{kind:?}");
+        }
+        // A melee factory's direct entity is its attacker; without one (a
+        // bare kind) there is none.
+        assert!(!Damage::of(DamageKind::MobAttack).has_direct_entity());
+        assert!(Damage::mob(3, [0.0, 0.0, 0.0]).has_direct_entity());
     }
     #[test]
     fn playing_dead_eases_and_selects_exclusive_baby_pose() {
