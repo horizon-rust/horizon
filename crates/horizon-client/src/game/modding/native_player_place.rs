@@ -65,6 +65,7 @@ impl Game<'_> {
         let ran = self.native_as_player_handle(player, |game| {
             game.with_level(|b, level, ticks| b.set_placed_by_state(level, ticks, at, state));
             let _ = game.process_level_events();
+            game.block_set_placed_by_at(at, None, None);
         });
         if ran { Ok(()) } else { Err(Refusal::Stale) }
     }

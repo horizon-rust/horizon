@@ -507,6 +507,33 @@ impl Game<'_> {
         }
         Ok(self.native_set_block(level.dimension_id(), pos, state, flags.bits()))
     }
+    /// Run `Block.setPlacedBy` for the block already standing at `pos`, with no placer and an
+    /// optional read-only `stack`: vanilla's `setPlacedBy` work, then `BlockPart::set_placed_by`.
+    /// Does not notify `ItemPart::on_block_placed_by`.
+    pub(super) fn level_set_placed_by(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        stack: Option<&ItemStack>,
+    ) -> bool {
+        if !self.native_level_write_allowed(level, pos) || self.dim.key() != level.dimension() {
+            return false;
+        }
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        self.with_level(|b, level, ticks| b.set_placed_by_state(level, ticks, at, state));
+        if let Some(stack) = stack
+            && matches!(
+                self.world.block_entities.get(&(pos[0], pos[1], pos[2])),
+                Some(horizon_client::containers::BlockEntity::Jukebox(_))
+            )
+        {
+            self.jukebox_placed(pos, stack);
+        }
+        let _ = self.process_level_events();
+        self.block_set_placed_by(level, at, None, stack);
+        true
+    }
     /// Remove a block in place (`Level.removeBlock`), preserving its fluid.
     pub(super) fn level_remove_block(
         &mut self,

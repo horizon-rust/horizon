@@ -688,13 +688,17 @@ impl Game<'_> {
             Some(BlockEntity::TestBlock(_)) => self.test_block_placed(key),
             Some(BlockEntity::Jukebox(_)) => self.jukebox_placed(target, &stack),
             Some(BlockEntity::Sign(sign))
-                if !sign.waxed && sign.front.has_editable_text(self.acting_player_text_filtering()) =>
+                if !sign.waxed
+                    && sign
+                        .front
+                        .has_editable_text(self.acting_player_text_filtering()) =>
             {
                 self.open_text_edit(key, true)
             }
             _ => {}
         }
         let placer = self.native_acting_player();
+        self.block_set_placed_by_at(pos, placer.map(mod_api::EntityRef::from), Some(&stack));
         self.block_item_placed(&stack, placer, pos, &ctx);
         // BlockItem.place's SUCCESS: the client swings with its own prediction.
         self.swing_arm_predicted();
