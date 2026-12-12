@@ -214,17 +214,19 @@ impl Game<'_> {
         if matches!(trust, ChatTrust::NotSecure) && self.settings.file.bool("onlyShowSecureChat") {
             return false;
         }
+        // handleChatMessageError says its line as system chat, and mods are not told of it.
+        let error = matches!(trust, ChatTrust::Error);
         // `showMessageToPlayer` and `handleChatMessageError` drop a blocked
         // sender (`Minecraft.isBlocked`) and one chat is restricted to
         // friends from (`isFriendOnlyRestricted`), evaluated here, when the
         // message shows — never at receipt, so a sender blocked during Chat
         // Delay is dropped and one unblocked during it shows. Disguised
-        // chat (`sender` 0) has neither check in vanilla.
-        if sender != 0 && (self.social_hides(sender) || self.friend_only_restricted(sender)) {
+        // chat (`sender` 0, never an error line) has neither check in
+        // vanilla; an error line keeps them even for a nil sender.
+        if (sender != 0 || error) && (self.social_hides(sender) || self.friend_only_restricted(sender))
+        {
             return false;
         }
-        // handleChatMessageError says its line as system chat, and mods are not told of it.
-        let error = matches!(trust, ChatTrust::Error);
         let (system, kind, player) = (false, Some(chat_type), player.as_ref());
         if !error && !self.chat_received(system, false, sender, kind, player, &mut line) {
             return false;
@@ -338,6 +340,12 @@ mod tests {
             assert!(
                 game.player_chat_line(queued(0)),
                 "disguised chat has no such check"
+            );
+            let mut nil_error = queued(0);
+            nil_error.trust = ChatTrust::Error;
+            assert!(
+                !game.player_chat_line(nil_error),
+                "a nil-sender validation error keeps the friend check"
             );
             horizon_client::social::set_chat_friends_only(was_only);
             horizon_client::social::set_friend_list_enabled(was_enabled);

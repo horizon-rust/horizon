@@ -27,7 +27,7 @@ ChatListener.acceptNextDelayedMessage	port	crates/horizon-client/src/game/networ
 ChatListener.removeFromDelayedMessageQueue	inline	crates/horizon-client/src/game/network/remote/chat.rs::Game::handle_delete_chat_body
 ChatListener.handleMessage	port	crates/horizon-client/src/game/network/remote/chat.rs::Game::handle_player_chat_body	a delayed line goes into remote.chat_queue while Chat Delay is set, otherwise accept_chat runs it at once
 ChatListener.handlePlayerChatMessage	port	crates/horizon-client/src/game/network/remote/apply_packet.rs::Game::apply_packet_body
-ChatListener.handleChatMessageError	port	crates/horizon-client/src/game/network/remote/chat.rs::Game::handle_chat_message_error_body	the red italic chat.validation_error in the message's chat type, tagged chatError; gap: minor: no narration, no markMessageAsProcessed
+ChatListener.handleChatMessageError	port	crates/horizon-client/src/game/network/remote/chat.rs::Game::handle_chat_message_error_body	the red italic chat.validation_error in the message's chat type, tagged chatError
 ChatListener.handleDisguisedChatMessage	port	crates/horizon-client/src/game/network/remote/apply_packet.rs::Game::apply_packet_body	gap: minor: no narration and no chat log entry
 ChatListener.showMessageToPlayer	port	crates/horizon-client/src/game/network/remote/chat.rs::Game::player_chat_line_body	Only Show Secure Chat drop, the chat_received hook, then signed_chat_line and narration
 ChatListener.evaluateTrustLevel	port	crates/horizon-client/src/game/network/remote/chat.rs::Game::chat_trust_body

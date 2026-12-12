@@ -2,7 +2,7 @@
 use super::Game;
 
 impl Game<'_> {
-    pub(super) fn expire_client_cracks(&mut self) {
+    pub(in crate::game) fn expire_client_cracks(&mut self) {
         // `ClientLevel.removeBlockBreakingProgress`: only every 20th tick,
         // when the game time is a multiple of 20, entries older than 400
         // ticks are dropped -- so a stale crack can linger up to 19 ticks
@@ -51,17 +51,13 @@ mod tests {
             assert!(game.destroying.contains_key(&-11));
             // Vanilla sweeps stale cracks only when the game time is a
             // multiple of 20: past 400 ticks old but before that sweep the
-            // crack is still drawn, and the sweep tick drops it.
+            // crack is still drawn, and the tick landing on the multiple
+            // drops it (`tickTime` then `removeBlockBreakingProgress`).
             let stale = t0 + 401;
             let sweep = stale + (20 - stale % 20) % 20;
             game.world.game_time = sweep - 1;
-            game.tick().unwrap();
-            assert!(
-                game.destroying.contains_key(&-11),
-                "not swept until a multiple-of-20 game time"
-            );
-            // And it is still drawn then: the sweep, not an age filter at
-            // display time, owns the crack's visible lifetime.
+            // Still drawn then: the sweep, not an age filter at display
+            // time, owns the crack's visible lifetime.
             let camera = glam::DVec3::new(2.5, 64.5, 1.5);
             assert!(
                 game.cracks(camera)
@@ -69,8 +65,11 @@ mod tests {
                     .any(|(pos, _)| *pos == [2, 64, 1]),
                 "drawn past 400 ticks until the sweep"
             );
-            game.world.game_time = sweep;
             game.tick().unwrap();
+            assert_eq!(
+                game.world.game_time, sweep,
+                "the tick lands on the sweep multiple"
+            );
             assert!(game.destroying.is_empty());
             assert!(game.cracks(camera).is_empty(), "gone once swept");
             game.destroy_block_progress(-11, [2, 64, 1], 3);
