@@ -62,6 +62,7 @@ mod camera_type_tests {
                 game.title = None;
                 game.camera_view(1.0).unwrap();
                 assert!(game.view.detached);
+                assert!(game.own_body_in_view());
                 assert_eq!(game.view.position, vanilla_position);
             });
         });
