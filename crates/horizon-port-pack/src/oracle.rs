@@ -329,6 +329,69 @@ impl Block {
     fn by_key(&self) -> BTreeMap<String, &State> {
         self.states.iter().map(|(k, s)| (state_key(k), s)).collect()
     }
+    /// Every property `other` has, this block has with the same values; this
+    /// block may have more.
+    fn has_states_of(&self, other: &Block) -> bool {
+        other.properties.iter().all(|(k, w)| {
+            self.properties.get(k).is_some_and(|v| {
+                v.iter().collect::<BTreeSet<_>>() == w.iter().collect::<BTreeSet<_>>()
+            })
+        })
+    }
+    /// The properties `template` lacks, declared as a content block's
+    /// `state_properties`, and their values in this block's default state as
+    /// its `default_state`, with any shared property whose default differs
+    /// from the template's. `None` when a name or value is one the content
+    /// format cannot spell.
+    fn own_properties(&self, template: &Block) -> Option<(Map<String, Value>, Map<String, Value>)> {
+        let spelled = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        };
+        let values_of = |key: &str| -> BTreeMap<String, String> {
+            key.split(',')
+                .filter_map(|p| p.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        };
+        let default = values_of(&self.default);
+        let theirs = values_of(&template.default);
+        let (mut declared, mut defaults) = (Map::new(), Map::new());
+        for (name, values) in &self.properties {
+            if template.properties.contains_key(name) {
+                // A shared property whose default differs narrows the template's default.
+                if let Some(v) = default.get(name).filter(|v| theirs.get(name) != Some(*v)) {
+                    defaults.insert(name.clone(), json!(v));
+                }
+                continue;
+            }
+            if !spelled(name) || !values.iter().all(|v| spelled(v)) {
+                return None;
+            }
+            let boolean = values.len() == 2
+                && values.iter().any(|v| v == "false")
+                && values.iter().any(|v| v == "true");
+            declared.insert(
+                name.clone(),
+                if boolean {
+                    json!({"type": "boolean"})
+                } else {
+                    json!({"type": "enum", "values": values})
+                },
+            );
+            defaults.insert(name.clone(), json!(default.get(name)?));
+        }
+        Some((declared, defaults))
+    }
+}
+
+/// A state key (`state_key` order) cut to the properties `keep` names.
+fn project(key: &str, keep: &BTreeMap<String, Vec<String>>) -> String {
+    key.split(',')
+        .filter(|p| p.split_once('=').is_some_and(|(k, _)| keep.contains_key(k)))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The template carry-over gives a mod block.
@@ -337,6 +400,10 @@ pub struct Choice {
     pub template: String,
     /// `data/<mod>/horizon/block/<name>.json`'s `properties`.
     pub properties: Map<String, Value>,
+    /// The block's own state properties, which the template lacks:
+    /// `state_properties`, and their default values: `default_state`.
+    pub state_properties: Map<String, Value>,
+    pub default_state: Map<String, Value>,
     /// What the template does not reproduce, for the report.
     pub differences: Vec<String>,
 }
@@ -371,23 +438,34 @@ impl Facts {
         let own = block.by_key();
         let ours = block.default_state()?;
         let mut best: Option<(i64, &str, &Block)> = None;
+        let exact = self.blocks.iter().any(|(name, v)| {
+            let name = crate::carry::renamed_id(name);
+            name.starts_with("minecraft:")
+                && v.vanilla_class() == class
+                && !v.custom_class()
+                && block.same_states(v)
+                && allowed(name)
+        });
         for (name, v) in &self.blocks {
             // The oracle runs 1.21.1; the template is the block under its 26.3 id.
             let name = crate::carry::renamed_id(name);
             if !name.starts_with("minecraft:")
                 || v.vanilla_class() != class
                 || v.custom_class()
-                || !block.same_states(v)
+                || !(block.same_states(v) || !exact && block.has_states_of(v))
                 || !allowed(name)
             {
                 continue;
             }
             let theirs = v.by_key();
+            // Without a block of its exact states, the one sharing the most of
+            // them; its own others are declared on top (`state_properties`).
+            let shared = v.properties.len() as i64 * 100_000;
             let shapes = own
                 .iter()
                 .filter(|(k, s)| {
                     theirs
-                        .get(*k)
+                        .get(&project(k, &v.properties))
                         .is_some_and(|t| t.outline == s.outline && t.collision == s.collision)
                 })
                 .count() as i64;
@@ -401,7 +479,8 @@ impl Facts {
                 }
                 _ => 0,
             };
-            let score = shapes * 1000
+            let score = shared
+                + shapes * 1000
                 + (td.sound == ours.sound) as i64 * 100
                 + same_set * 10
                 + (block.wood_type.is_some() && block.wood_type == v.wood_type) as i64 * 20
@@ -412,7 +491,16 @@ impl Facts {
             }
         }
         let (_, template, t) = best?;
-        Some(self.choice(block, template, t, allowed))
+        let (state_properties, default_state) = if exact {
+            Default::default()
+        } else {
+            block.own_properties(t)?
+        };
+        Some(Choice {
+            state_properties,
+            default_state,
+            ..self.choice(block, template, t, allowed)
+        })
     }
 
     fn choice(
@@ -464,7 +552,7 @@ impl Facts {
         let mut varying = BTreeSet::new();
         let first = ours.map(|s| (s.hardness, s.emission, s.requires_tool, s.map_color_id));
         for (k, s) in block.by_key() {
-            let Some(v) = theirs.get(&k) else {
+            let Some(v) = theirs.get(&project(&k, &t.properties)) else {
                 continue;
             };
             if v.outline != s.outline || v.collision != s.collision {
@@ -491,6 +579,8 @@ impl Facts {
         Choice {
             template: template.to_owned(),
             properties,
+            state_properties: Map::new(),
+            default_state: Map::new(),
             differences,
         }
     }
@@ -704,7 +794,14 @@ mod tests {
             "{:?}",
             path.differences
         );
-        assert_eq!(facts.template("m:gadget", &any), None);
+        // No vanilla Block has `mode`: the plain Block it best matches, with `mode` declared.
+        let gadget = facts.template("m:gadget", &any).unwrap();
+        assert_eq!(gadget.template, "minecraft:stone");
+        assert_eq!(
+            Value::Object(gadget.state_properties),
+            json!({"mode": {"type": "enum", "values": ["a", "b"]}})
+        );
+        assert_eq!(Value::Object(gadget.default_state), json!({"mode": "a"}));
         let tile = facts
             .template("m:wood_tile", &|n: &str| n != "minecraft:oak_planks")
             .unwrap();
@@ -1038,6 +1135,58 @@ mod tests {
 
     fn armor_json() -> Value {
         json!({"slot": "legs", "material": "m:ruby", "equip_sound": "minecraft:item.armor.equip_diamond"})
+    }
+
+    /// A block whose own properties no vanilla block of its class has takes the
+    /// vanilla block of that class sharing the most of its properties, and
+    /// declares the rest (#21831): an ore with a `lit` flag, a pillar with a
+    /// `stage` beside its `axis` that defaults to `z`.
+    #[test]
+    fn own_properties_are_declared_on_the_closest_template() {
+        let cube = json!([[0, 0, 0, 1, 1, 1]]);
+        let ore = ["net.minecraft.world.level.block.DropExperienceBlock"];
+        let pillar = ["net.minecraft.world.level.block.RotatedPillarBlock"];
+        let s = |h| state(h, "stone", cube.clone());
+        let mut column = block(
+            &["m.Column", pillar[0]],
+            json!({"axis": ["x", "y", "z"], "stage": ["0", "1"]}),
+            json!({"axis=z,stage=1": s(1.25), "axis=x,stage=0": s(1.25)}),
+        );
+        column["default"] = json!("axis=z,stage=1");
+        let facts: Facts = serde_json::from_value(json!({
+            "blocks": {
+                "minecraft:diamond_ore": block(&ore, json!({}), json!({"": s(3.0)})),
+                "minecraft:stone": block(&["net.minecraft.world.level.block.Block"], json!({}), json!({"": s(3.0)})),
+                "minecraft:basalt": block(&pillar, json!({"axis": ["x", "y", "z"]}),
+                    json!({"axis=y": s(1.25), "axis=x": s(1.25), "axis=z": s(1.25)})),
+                "m:glow_ore": block(&["m.GlowOre", ore[0]], json!({"lit": ["false", "true"]}),
+                    json!({"lit=false": s(3.0), "lit=true": s(3.0)})),
+                "m:column": column,
+                "m:bad": block(&["m.Bad", ore[0]], json!({"Mode": ["A"]}), json!({"Mode=A": s(3.0)})),
+            },
+            "items": {}
+        }))
+        .unwrap();
+        let any = |_: &str| true;
+        let glow = facts.template("m:glow_ore", &any).unwrap();
+        assert_eq!(glow.template, "minecraft:diamond_ore");
+        assert_eq!(
+            Value::Object(glow.state_properties),
+            json!({"lit": {"type": "boolean"}})
+        );
+        assert_eq!(Value::Object(glow.default_state), json!({"lit": "false"}));
+        let column = facts.template("m:column", &any).unwrap();
+        assert_eq!(column.template, "minecraft:basalt");
+        assert_eq!(
+            Value::Object(column.state_properties),
+            json!({"stage": {"type": "enum", "values": ["0", "1"]}})
+        );
+        assert_eq!(
+            Value::Object(column.default_state),
+            json!({"axis": "z", "stage": "1"})
+        );
+        // A name the content format cannot spell is still left out.
+        assert_eq!(facts.template("m:bad", &any), None);
     }
 
     #[test]
