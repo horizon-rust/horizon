@@ -962,8 +962,9 @@ impl Game<'_> {
         cookies: Option<horizon_client::net::Cookies>,
         lan: bool,
         realm: bool,
+        server_name: Option<&str>,
     ) -> Result<()> {
-        self.connect_server_with_options_body(address, name, cookies, lan, realm)
+        self.connect_server_with_options_body(address, name, cookies, lan, realm, server_name)
     }
     pub(super) fn connect_remote_session(
         &mut self,
@@ -973,8 +974,9 @@ impl Game<'_> {
         cookies: Option<horizon_client::net::Cookies>,
         lan: bool,
         realm: bool,
+        server_name: Option<&str>,
     ) -> Result<()> {
-        self.connect_remote_session_body(address, name, local, cookies, lan, realm)
+        self.connect_remote_session_body(address, name, local, cookies, lan, realm, server_name)
     }
     pub(super) fn init_remote_for_replay(&mut self) -> Result<()> {
         self.init_remote_for_replay_body()
@@ -1306,6 +1308,14 @@ impl Game<'_> {
     }
     pub(super) fn face_skin(&mut self, uuid: u128, skin: &str) -> String {
         self.face_skin_body(uuid, skin)
+    }
+    pub(super) fn spectator_live_parts<'a>(
+        remote: Option<&'a Remote>,
+        downloads: &'a std::cell::RefCell<horizon_client::skins::Downloader>,
+        slots: &'a horizon_client::skins::SkinSlots,
+        atlas: &'a horizon_client::hud::HudAtlas,
+    ) -> skins::SpectatorLive<'a> {
+        Self::spectator_live_parts_body(remote, downloads, slots, atlas)
     }
     pub(super) fn decorate_chat(
         &self,
@@ -2243,6 +2253,19 @@ impl ClientMenu {
     pub(super) fn as_ref(&self) -> Option<&(i32, String)> {
         self.current.as_ref()
     }
+}
+
+/// The menu a shown mod screen (`Screen::Mod`) was over when the server
+/// closed it: its window id and type, its title, and the title's API
+/// snapshot, detached before the live menu was cleared. It serves that
+/// screen's reads and title while the screen stays up (a `screen_opening`
+/// veto kept it); gameplay keeps treating the menu as closed, and submits
+/// against it are refused.
+pub(super) struct DetachedMenu {
+    pub(super) container: i32,
+    pub(super) menu: String,
+    pub(super) title: Option<horizon_client::text::Text>,
+    pub(super) title_snapshot: Option<Arc<mod_api::Text>>,
 }
 
 impl Remote {

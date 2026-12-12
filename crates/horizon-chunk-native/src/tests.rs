@@ -870,6 +870,36 @@ fn failed_entity_read_cannot_delete_the_record_during_autosave_or_close() {
 }
 
 #[test]
+fn clearing_per_chunk_read_errors_does_not_resume_native_saves_after_a_bad_entity_list() {
+    let backend = Arc::new(open(Arc::new(SimVfs::new())));
+    let save = SaveDir::with_backend("world".into(), SHAPE, backend.clone());
+    assert!(save.load_entities(TARGET.0, TARGET.1).is_empty());
+    assert!(save.storage_failure().is_none());
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Entities", Tag::Int(1)),
+        ]),
+    };
+    backend
+        .write("entities", &[(TARGET, BackendRecord::Tag(&tag))])
+        .unwrap();
+    let key = Key::new(KIND_ENTITIES, TARGET.0, TARGET.1);
+    let original = backend.store.read(key).unwrap().unwrap();
+    assert!(save.load_entities(TARGET.0, TARGET.1).is_empty());
+    assert!(
+        save.storage_failure()
+            .unwrap()
+            .contains("invalid saved entity list")
+    );
+    save.clear_failed_entity_reads();
+    assert!(save.save_entities(vec![(TARGET, Vec::new())]).is_err());
+    assert!(write_chunk(backend.as_ref(), &chunk(ANCHOR, 7)).is_err());
+    assert_eq!(backend.store.read(key).unwrap(), Some(original));
+}
+
+#[test]
 fn failed_structure_start_read_cannot_save_fallback_terrain_during_autosave_or_close() {
     assert_read_failure_preserves_autosave_records(
         |_, probe| {
