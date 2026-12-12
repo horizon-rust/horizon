@@ -35,7 +35,7 @@ fn pose_id(pose: Pose) -> i32 {
 /// a string over 65,535 modified UTF-8 bytes or a tag past the network limits is not written (an
 /// End tag goes out instead), and the written bytes must fit the 2 MiB `NbtAccounter` heap quota
 /// (`from_network_bytes(.., None)` accounts it). That quota is also far below the packet size cap.
-fn network_encodable(tag: &Tag) -> bool {
+pub(super) fn network_encodable(tag: &Tag) -> bool {
     write_network(tag, Limits::network())
         .ok()
         .and_then(|bytes| Tag::from_network_bytes(&bytes, None).ok())
@@ -44,14 +44,17 @@ fn network_encodable(tag: &Tag) -> bool {
 
 /// Whether the whole encoded packet (id varint included) fits one frame with compression off,
 /// the strictest case: a longer one fails framing and the sender closes the connection.
-fn fits_frame(packet: &C) -> bool {
+pub(super) fn fits_frame(packet: &C) -> bool {
     packet.encode().len() <= horizon_protocol::frame::MAX_FRAME
 }
 
 impl Game<'_> {
     /// The entity's data entries as `data` names them, ordered by index as the client reads
     /// them, or why there are none.
-    pub(super) fn entity_view_values(&self, data: &EntityViewData) -> Result<Vec<(u8, i32, Value)>, Error> {
+    pub(super) fn entity_view_values(
+        &self,
+        data: &EntityViewData,
+    ) -> Result<Vec<(u8, i32, Value)>, Error> {
         if data.custom_name.is_some() && data.remove_custom_name {
             return Err(Error::Conflict);
         }
