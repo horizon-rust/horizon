@@ -3492,6 +3492,9 @@ impl Hub {
                 }
                 g.sent_chunks.extend(near_keys.chain(far_keys));
                 g.far_cursor -= far.partition_point(|&idx| idx < g.far_cursor);
+                for index in &mut g.far_pending {
+                    *index -= far.partition_point(|idx| *idx < *index);
+                }
                 remove_batch(&mut g.chunk_queue, &taken);
                 remove_batch(&mut g.far_queue, &far);
             });
@@ -3564,6 +3567,7 @@ impl Hub {
                 }
             }
             g.far_cursor = 0;
+            g.far_pending.clear();
             requeue(&mut g.chunk_queue, &g.sent_chunks, (cx, cz), r);
             if reach > r {
                 requeue_ring(&mut g.far_queue, &g.sent_chunks, (cx, cz), r, reach);
@@ -3648,19 +3652,35 @@ impl Hub {
             .collect();
         let mut far = Vec::new();
         let mut cursor = g.far_cursor;
+        let mut pending = smallvec::SmallVec::<[usize; super::far::ASKED]>::new();
         if let (Some(ring), Some((cx, cz))) = (self.far.as_mut(), g.center) {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
             let start = g.far_cursor % len.max(1);
             let mut looked = 0;
-            for offset in 0..len.min(super::far::LOOKS) {
+            // A large ring can outlive the body cache in a single sweep. Revisit actual
+            // reads first, reserving at least half the scan for new columns even if all
+            // readers stall. Missing and backlogged columns get their turn on wrap.
+            let mut retries = g.far_pending.iter().copied();
+            for _ in 0..super::far::LOOKS {
                 if left == 0 {
                     break;
                 }
-                let idx = (start + offset) % len;
+                let idx = if let Some(idx) = retries.next() {
+                    idx
+                } else {
+                    if looked == len {
+                        break;
+                    }
+                    let idx = (start + looked) % len;
+                    looked += 1;
+                    if g.far_pending.contains(&idx) {
+                        continue;
+                    }
+                    idx
+                };
                 let (x, z) = g.far_queue[idx];
-                looked += 1;
                 if !tracked(cx, cz, ring.limit(), x, z) {
                     continue;
                 }
@@ -3675,7 +3695,13 @@ impl Hub {
                         ring.saved(x, z)
                     } {
                         super::far::Saved::Body(body) => Column::Saved(body),
-                        super::far::Saved::Missing | super::far::Saved::Waiting => {
+                        super::far::Saved::Missing => continue,
+                        super::far::Saved::Waiting => {
+                            if len > super::far::LOOKS
+                                && ring.in_flight(x, z, rules.as_ref().map_or(0, |r| r.generation))
+                            {
+                                pending.push(idx);
+                            }
                             continue;
                         }
                     },
@@ -3683,6 +3709,7 @@ impl Hub {
                 left -= 1;
                 far.push((idx, column));
             }
+            pending.extend(retries);
             cursor = (start + looked) % len.max(1);
             // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
@@ -3691,6 +3718,8 @@ impl Hub {
         // negative, so the next tick's `.min(chunks_per_tick)` cap holds again.
         self.guests.update(i, |g| {
             g.far_cursor = cursor;
+            g.far_pending.clear();
+            g.far_pending.extend_from_slice(&pending);
             if burst {
                 g.batch_quota = g.batch_quota.max(near.len() as f32);
             }
@@ -5922,6 +5951,7 @@ impl Hub {
             g.far_sent_chunks.clear();
             g.chunk_queue.clear();
             g.far_queue.clear();
+            g.far_pending.clear();
             g.viewed.forget_views();
             g.entity_id
         });
@@ -5959,6 +5989,7 @@ impl Hub {
             g.far_sent_chunks.clear();
             g.chunk_queue.clear();
             g.far_queue.clear();
+            g.far_pending.clear();
             g.tracker.clear();
         });
         self.resend_teleport(i, None);

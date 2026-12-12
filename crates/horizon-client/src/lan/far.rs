@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Saved chunks being read at once, all players together.
-const ASKED: usize = 32;
+pub(super) const ASKED: usize = 32;
 /// Far chunks a player's batch looks at before resuming at the next entry on its next tick.
 /// Waiting or missing chunks cannot block the rest of the ring.
 pub const LOOKS: usize = 2 * ASKED;
@@ -308,6 +308,12 @@ impl Far {
             self.protected_asked += usize::from(generation != 0);
         }
         Saved::Waiting
+    }
+
+    /// A waiting column may still be behind the read or write limit.
+    pub(super) fn in_flight(&self, x: i32, z: i32, generation: u64) -> bool {
+        self.here
+            .is_some_and(|level| self.asked.contains_key(&(level, x, z, generation)))
     }
 
     /// Takes in what the readers have read.

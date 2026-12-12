@@ -138,6 +138,43 @@ fn far_scan_passes_more_than_a_ticks_worth_of_waiting_columns() {
 }
 
 #[test]
+fn completed_far_reads_send_before_the_large_ring_wraps() {
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let mut queue = Vec::new();
+    requeue_ring(&mut queue, &Default::default(), (0, 0), 8, 24);
+    let first = queue[0];
+    let mut chunk = Chunk::empty(first.0, first.1);
+    chunk.lit = true;
+    let encoder = ChunkEncoder::new(
+        [(Arc::<str>::from("minecraft:air"), false)],
+        &horizon_protocol::registry::Builtin::default(),
+        &[],
+        &[],
+    );
+    let body = encoder.body_alone(&chunk);
+    let (mut hub, rx) = far_hub(move |x, z| ((x, z) == first).then(|| body.clone()));
+    hub.guests.update(0, |g| g.far_queue = queue);
+    send_chunks(&mut hub, &mut world);
+    assert!(received(&rx).is_empty());
+
+    // Let the disk read finish between ticks, without advancing the player's scan.
+    let ring = hub.far.as_mut().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ring.poll();
+        if matches!(ring.saved(first.0, first.1), Saved::Body(_)) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    send_chunks(&mut hub, &mut world);
+    let packets = received(&rx);
+    assert_eq!(packets.len(), 1);
+    assert_eq!((packets[0].x, packets[0].z), first);
+}
+
+#[test]
 fn missing_far_column_retries_after_a_change_without_player_movement() {
     let available = Arc::new(AtomicBool::new(false));
     let ready = available.clone();
