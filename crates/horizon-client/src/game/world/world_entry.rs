@@ -623,6 +623,24 @@ impl Game<'_> {
                     .registry_order(),
             ));
         drop(registries);
+        // The variant registries are the server's, frozen when it starts: a `/reload` keeps
+        // their entries. Their biome tags refresh only when the staged tables install
+        // (`install_world_tables`), so a reload a later validation step refuses leaves the
+        // live registries (the same `Arc` the structure finalizers hold) on the old tags.
+        let spawn_registries = match self.world_tables.as_ref().filter(|_| reload) {
+            Some(tables) => tables.spawn_registries.clone(),
+            None => Arc::new(horizon_client::mobs::finalize::SpawnRegistries::load_with(
+                root,
+                &overlay,
+                pack_tags
+                    .get("worldgen/structure")
+                    .unwrap_or(&HashMap::new()),
+                pack_tags
+                    .get("worldgen/biome")
+                    .unwrap_or(&HashMap::new()),
+            )),
+        };
+        // After the variant load: filtering its entries records condition errors.
         conditions.check_errors()?;
         Ok((
             Some(WorldTables {
@@ -638,6 +656,7 @@ impl Game<'_> {
                 reload_sources,
                 data_maps,
                 pack_tags,
+                spawn_registries,
             }),
             health,
             datapack_registries,
@@ -715,6 +734,11 @@ impl Game<'_> {
         self.install_block_maps();
         self.install_profession_save_snapshots();
         self.share_mob_maps();
+        if self.options.execution_role.is_logical_server()
+            && let Some(registries) = self.spawn_registry_snapshot()
+        {
+            registries.install_sounds();
+        }
         horizon_client::datapack_net::serve(self.mods.datapack_registries.clone());
         Ok(())
     }
@@ -765,6 +789,16 @@ impl Game<'_> {
         }
         self.mods.datapack_registries = datapack_registries.map(Arc::new);
         self.health_resources = health;
+        // The reload succeeded: now the kept variant registries take its biome tags,
+        // for the game's finalizers and the structures' alike (the same `Arc`).
+        if let Some(tables) = &tables {
+            tables.spawn_registries.refresh_biome_tags(
+                tables
+                    .pack_tags
+                    .get("worldgen/biome")
+                    .unwrap_or(&std::collections::HashMap::new()),
+            );
+        }
         self.world_tables = tables;
         self.data_map_registries = self
             .world_tables
