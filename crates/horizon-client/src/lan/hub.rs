@@ -47,6 +47,7 @@ pub mod word_list;
 pub use word_list::SharedChatGuard;
 mod fake_kicks;
 pub(super) mod ghost_blocks;
+mod heard_packet;
 mod item_particles;
 mod joined;
 mod move_collision;
@@ -61,6 +62,7 @@ mod vehicle_effects;
 mod view_center;
 use advancements::AdvancementOwners;
 use chat::yellow_names;
+use heard_packet::HeardPacket;
 pub use pending_move::{
     Accepted, Hearing, MOVE_PACKET_BUDGET, MOVE_PACKET_QUEUE, MovePacket, PendingMove,
 };
@@ -199,6 +201,8 @@ pub enum HostEvent {
     ),
     /// A changed movement report is held for the game to rule on ([`Hub::resolve_move`]).
     PlayerMove(u32),
+    /// A player's packet is held for the game to rule on ([`Hub::rule_packet`]).
+    PacketHeard(u32),
     /// A validated movement packet, whether or not it changes anything (`player_move_packet`).
     PlayerMovePacket {
         conn: u32,
@@ -369,6 +373,11 @@ pub struct Hub {
     failed_logout_saves: crate::fast_hash::FxHashSet<u128>,
     /// A native mod listens to `player_move`: a changed report waits for the game ([`pending_move`]).
     pub moves_listened: bool,
+    /// A native mod listens to `serverbound_packet`: each packet waits for the game ([`heard_packet`]).
+    pub packets_listened: bool,
+    /// The packet the game is ruling on, and the guest whose next packet it passed.
+    heard: Option<HeardPacket>,
+    heard_pass: Option<u32>,
     /// A native mod listens to `player_move_packet`: every validated movement packet is told to
     /// the game.
     pub move_packets_listened: bool,
@@ -857,7 +866,9 @@ type HeldEvent = (NetEvent, crate::net::ingress::ReceiveLease<NetEvent>);
 /// The connection an event belongs to, if any (a duplicate login and a join belong to none).
 fn event_conn(event: &NetEvent) -> Option<u32> {
     match event {
-        NetEvent::Packet(conn, ..) | NetEvent::Left(conn, _) => Some(*conn),
+        NetEvent::Packet(conn, ..) | NetEvent::Left(conn, _) | NetEvent::Kicked { conn, .. } => {
+            Some(*conn)
+        }
         NetEvent::RawPayload(delivery) => delivery.conn,
         NetEvent::Duplicate(_) | NetEvent::Joined(_) => None,
     }
@@ -1215,6 +1226,9 @@ impl Hub {
             pending_logouts: Default::default(),
             failed_logout_saves: Default::default(),
             moves_listened: false,
+            packets_listened: false,
+            heard: None,
+            heard_pass: None,
             move_packets_listened: false,
             transfers: None,
             native_tracking: Vec::new(),
@@ -3153,7 +3167,9 @@ impl Hub {
         );
         for (event, credit) in polled {
             let for_away = match &event {
-                NetEvent::Packet(conn, ..) | NetEvent::Left(conn, _) => self.away.contains(conn),
+                NetEvent::Packet(conn, ..)
+                | NetEvent::Left(conn, _)
+                | NetEvent::Kicked { conn, .. } => self.away.contains(conn),
                 NetEvent::RawPayload(delivery) => {
                     delivery.conn.is_some_and(|conn| self.away.contains(&conn))
                 }
@@ -3220,6 +3236,28 @@ impl Hub {
                 let conn = self.admit(*j, ctx);
                 events.push(HostEvent::Joined(conn));
             }
+            NetEvent::Kicked {
+                conn,
+                player,
+                name,
+                reason,
+            } => {
+                credits.push(credit);
+                // Once only, as `Hub::kick`: a guest already disconnecting
+                // (its kick already queued) is not kicked again.
+                if !self
+                    .guests
+                    .iter()
+                    .any(|g| g.conn == conn && g.disconnect_pending)
+                {
+                    events.push(HostEvent::Kicked {
+                        conn,
+                        player,
+                        name,
+                        reason,
+                    });
+                }
+            }
             NetEvent::Left(conn, reason) => {
                 credits.push(credit);
                 if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
@@ -3285,13 +3323,21 @@ impl Hub {
         let mut credits = Vec::new();
         let mut inbox = inbox.into_iter();
         while let Some(entry) = inbox.next() {
-            let InboxItem::Packet(packet, credit) = entry else {
-                // Never filter or acknowledge past a raw callback boundary.
-                self.guests.update(i, |g| {
-                    g.inbox.push_back(entry);
-                    g.inbox.extend(inbox);
-                });
-                break;
+            let (packet, credit) = match entry {
+                InboxItem::Packet(packet, credit) => (packet, credit),
+                InboxItem::Kept(packet, credit) => {
+                    self.guests
+                        .update(i, |g| g.inbox.push_back(InboxItem::Kept(packet, credit)));
+                    continue;
+                }
+                entry @ InboxItem::Raw(..) => {
+                    // Never filter or acknowledge past a raw callback boundary.
+                    self.guests.update(i, |g| {
+                        g.inbox.push_back(entry);
+                        g.inbox.extend(inbox);
+                    });
+                    break;
+                }
             };
             match &packet {
                 S::Chat(c) => {
@@ -3310,7 +3356,7 @@ impl Hub {
                 | S::PingRequest(_)
                 | S::Pong(_) => {
                     self.guests
-                        .update(i, |g| g.inbox.push_back(InboxItem::Packet(packet, credit)));
+                        .update(i, |g| g.inbox.push_back(InboxItem::Kept(packet, credit)));
                     continue;
                 }
                 _ => {}
@@ -3858,11 +3904,11 @@ impl Hub {
     }
 
     /// Whether the region of an away player handles one of their held network events: a packet
-    /// ([`Hub::region_handles`]), their leave, or a payload of theirs.
+    /// ([`Hub::region_handles`]), their kick or leave, or a payload of theirs.
     pub fn region_handles_event(&self, event: &NetEvent) -> bool {
         match event {
             NetEvent::Packet(_, p, _) => self.region_handles(p),
-            NetEvent::Left(..) => true,
+            NetEvent::Kicked { .. } | NetEvent::Left(..) => true,
             NetEvent::RawPayload(delivery) => delivery.conn.is_some(),
             NetEvent::Duplicate(_) | NetEvent::Joined(_) => false,
         }
@@ -4062,6 +4108,9 @@ impl Hub {
                                     super::Body::Owned(std::mem::take(body))
                                 }
                                 super::Body::Shared(body) => super::Body::Shared(Arc::clone(body)),
+                                super::Body::FromMod(body) => {
+                                    super::Body::FromMod(std::mem::take(body))
+                                }
                             }
                         }
                         Body::Saved(body) => super::Body::Shared(body),
@@ -5372,7 +5421,17 @@ impl Hub {
                     }
                     continue;
                 }
+                InboxItem::Kept(packet, credit) => {
+                    credits.extend(credit);
+                    packet
+                }
                 InboxItem::Packet(packet, credit) => {
+                    let heard_conn = self.guests[i].conn;
+                    let Some((packet, credit)) =
+                        self.hear_or_keep(heard_conn, packet, credit, &mut credits, events)
+                    else {
+                        return true;
+                    };
                     credits.extend(credit);
                     packet
                 }

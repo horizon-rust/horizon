@@ -602,7 +602,6 @@ fn a_respawn_with_nothing_set_lands_at_the_shared_fallback() {
 fn a_level_without_portal_blocks_passes_idle_guests_by_and_sees_a_portal_written() {
     let mut resources = None;
     let (mut game, _rx) = server(&mut resources);
-    game.options.dedicated = Some(Vec::new());
     let state = |game: &Game<'_>| {
         let host = game.lan.as_ref().unwrap();
         (
