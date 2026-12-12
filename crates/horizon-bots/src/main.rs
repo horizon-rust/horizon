@@ -603,7 +603,9 @@ struct Bot {
     target: Mutex<Vec<(u128, Option<i32>)>>,
     /// The last SetHealth.
     health: Mutex<Option<f32>>,
-    /// The bot holds every chunk round the one it stands in, out to the view distance less one (checked once a
+    /// The server's most recent cache centre. Movement is predicted and can be a chunk ahead.
+    cache_center: Mutex<Option<(i32, i32)>>,
+    /// The bot holds every chunk round the cache centre out to the view distance less one (checked once a
     /// second): its view has loaded. The report's `ready` counts these.
     ready: AtomicBool,
     /// --no-respawn: the bot stays dead.
@@ -618,6 +620,14 @@ struct Bot {
 }
 
 impl Bot {
+    fn view_loaded(&self, here: (i32, i32), reach: i32) -> bool {
+        let (x, z) = lock(&self.cache_center).unwrap_or(here);
+        let held = lock(&self.held);
+        held.contains(&here)
+            && (-reach..=reach)
+                .all(|dx| (-reach..=reach).all(|dz| held.contains(&(x + dx, z + dz))))
+    }
+
     fn bytes_in(&self) -> u64 {
         self.counters
             .get()
@@ -1345,6 +1355,12 @@ fn read(
                 Ok(v) => send(raw(sb::PONG, |w| w.i32(v))),
                 Err(_) => Ok(()),
             },
+            cb::SET_CHUNK_CACHE_CENTER => {
+                if let (Ok(x), Ok(z)) = (r.varint(), r.varint()) {
+                    *lock(&bot.cache_center) = Some((x, z));
+                }
+                Ok(())
+            }
             cb::LEVEL_CHUNK_WITH_LIGHT => {
                 bot.chunks.fetch_add(1, Ordering::Relaxed);
                 if let (Ok(x), Ok(z)) = (r.i32(), r.i32()) {
@@ -1381,7 +1397,9 @@ fn read(
             }
             cb::RESPAWN => {
                 // A new level (or a respawn): vanilla's client drops its chunks and the server sends them again.
+                *lock(&bot.cache_center) = None;
                 lock(&bot.held).clear();
+                bot.ready.store(false, Ordering::Relaxed);
                 Ok(())
             }
             cb::SET_HEALTH => {
@@ -1665,9 +1683,7 @@ fn run_bot(
         let here = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
         if tick % 20 == 0 {
             let reach = i32::from(o.view_distance).max(2) - 1;
-            let held = lock(&bot.held);
-            let complete = (-reach..=reach)
-                .all(|dx| (-reach..=reach).all(|dz| held.contains(&(here.0 + dx, here.1 + dz))));
+            let complete = bot.view_loaded(here, reach);
             bot.ready.store(complete, Ordering::Relaxed);
         }
         // The abusive client doesn't wait for its chunk, as a real client must.
@@ -2211,6 +2227,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_roaming_bot_checks_the_sent_view_even_while_predicting_a_step_across_its_edge() {
+        let bot = Bot::default();
+        *lock(&bot.cache_center) = Some((-2, 3));
+        lock(&bot.held).extend((-3..=-1).flat_map(|x| (2..=4).map(move |z| (x, z))));
+        assert!(bot.view_loaded((-1, 3), 1));
+        assert!(!bot.view_loaded((0, 3), 1));
+        lock(&bot.held).remove(&(-3, 4));
+        assert!(!bot.view_loaded((-1, 3), 1));
+    }
+
     use play::{
         AddEntity, Clientbound, MoveEntity, MoveEntityPos, RemoveEntities, SetEntityData, VecDelta,
     };
