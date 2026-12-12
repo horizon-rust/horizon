@@ -2869,30 +2869,46 @@ fn tnt_duper_3856_piston_keeps_original_and_primes_one_tnt() {
 }
 
 /// `TntBlock.prime` draws the push angle only in `new PrimedTnt`, i.e. after
-/// the `tnt_explodes` rule has accepted the prime. The level event must not
-/// consume that draw up front: with the rule off, vanilla leaves the level
-/// random untouched (and the TNT block in place).
+/// the `tnt_explodes` rule has accepted the prime: with the rule off, vanilla
+/// leaves the level random untouched.
 #[test]
-#[ignore = "daily"]
-fn a_tnt_prime_event_does_not_draw_the_level_random() {
+fn a_refused_tnt_prime_does_not_draw_the_level_random() {
     let mut w = world!();
     let mut control = world!();
+    w.level.rules.tnt_explodes = false;
     let pos = BlockPos::new(0, 1, 0);
     {
         let mut sim = w.b().sim(&mut w.level, &mut w.ticks);
-        sim.prime_tnt(pos);
+        assert!(!sim.prime_tnt(pos));
     }
     assert_eq!(
         w.level.random.next_double(),
         control.level.random.next_double(),
         "the refused prime advanced the level random"
     );
-    assert!(
-        w.level
-            .events
-            .iter()
-            .any(|e| { matches!(e, LevelEvent::PrimeTnt { pos: p } if *p == pos) }),
-        "the level event still names the TNT cell"
+}
+
+/// An accepted prime draws the push angle as it happens (`new PrimedTnt`), so
+/// a block update after it in the same tick sees the random one draw on.
+#[test]
+fn an_accepted_tnt_prime_draws_the_push_angle_as_it_primes() {
+    let mut w = world!();
+    let mut control = world!();
+    let pos = BlockPos::new(0, 1, 0);
+    {
+        let mut sim = w.b().sim(&mut w.level, &mut w.ticks);
+        assert!(sim.prime_tnt(pos));
+    }
+    let expected = control.level.random.next_double() * f64::from(std::f32::consts::TAU);
+    let rot = w.level.events.iter().find_map(|e| match e {
+        LevelEvent::PrimeTnt { pos: p, rot } if *p == pos => Some(*rot),
+        _ => None,
+    });
+    assert_eq!(rot, Some(expected));
+    assert_eq!(
+        w.level.random.next_double(),
+        control.level.random.next_double(),
+        "the prime drew more than the push angle"
     );
 }
 
