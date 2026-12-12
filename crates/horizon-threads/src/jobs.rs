@@ -767,11 +767,7 @@ fn choose(inner: &Inner) -> Choice {
 
 fn choose_job(inner: &Inner) -> Option<(Arc<Entry>, bool, bool)> {
     // Far work keeps one place free for near work (when there are two or more).
-    let far_cap = inner
-        .target
-        .load(Ordering::SeqCst)
-        .saturating_sub(1)
-        .max(1);
+    let far_cap = inner.target.load(Ordering::SeqCst).saturating_sub(1).max(1);
     let sources = inner.sources.read().unwrap_or_else(|e| e.into_inner());
     let mut skip_far = false;
     loop {
@@ -951,8 +947,8 @@ fn work(inner: &Arc<Inner>, worker: usize) {
         // Nothing to do for a while (a server nobody is on, a player standing
         // still): free this worker's buffers until the next job needs them.
         released = true;
-        let last = inner.released.fetch_add(1, Ordering::Relaxed) + 1
-            >= inner.live.load(Ordering::SeqCst);
+        let last =
+            inner.released.fetch_add(1, Ordering::Relaxed) + 1 >= inner.live.load(Ordering::SeqCst);
         let sources: Vec<_> = inner
             .sources
             .read()
