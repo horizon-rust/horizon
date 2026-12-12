@@ -318,11 +318,14 @@ impl WorldOptions {
     /// `ResourceManagerRegistryLoadTask.REGISTRATION_INFO_CACHE` over the selected packs: the
     /// world creation's registry lifecycle (lifecycleFromRegistries) is not stable. An entry of a
     /// world registry comes from a pack that is no known vanilla pack (`KnownPack.isVanilla`, so
-    /// it is registered as experimental), or a data-pack dimension
-    /// stem is not vanilla-like (`WorldDimensions.bake`). The built-in vanilla pack and the feature
-    /// packs are known vanilla packs, and so are the packs installed mods supply (vanilla has
-    /// none; a mod's content is no experiment of the player's). The world's own packs (`file/`)
-    /// are not. An entry counts for the pack that wins it, the highest selected one that has it.
+    /// it is registered as experimental), or the baked dimensions are not stable
+    /// (`WorldDimensions.bake`).
+    ///
+    /// For registry entries, the built-in vanilla pack and the feature packs are known vanilla
+    /// packs, and so are the packs installed mods supply (vanilla has none; a mod's content is no
+    /// experiment of the player's). The world's own packs (`file/`) are not. An entry counts for
+    /// the pack that wins it, the highest selected one that has it. Dimensions are judged by
+    /// content alone, as `bake` does, whichever pack supplies a stem.
     pub fn registries_unstable(&self, resources: &std::path::Path) -> bool {
         let packs = self.available_packs(resources);
         let known_vanilla: Vec<String> = crate::datapack::feature_packs(resources)
@@ -346,8 +349,22 @@ impl WorldOptions {
                 }
             }
         }
-        winners.values().any(|vanilla| !vanilla)
-            || crate::save::pack_stems_unstable(&crate::datapack::dimension_stems(&selected))
+        // `WorldDimensions.bake`: the dimensions creation will use (a restored or edited preset, else
+        // the built-in world type), with each data-pack stem replacing the stem of its key.
+        let mut dimensions: std::collections::BTreeMap<String, horizon_core::nbt::Tag> =
+            match self.editor_dimensions() {
+                Some(horizon_core::nbt::Tag::Compound(dimensions)) => dimensions
+                    .into_iter()
+                    .map(|(key, stem)| (key.to_string_lossy(), stem))
+                    .collect(),
+                _ => std::collections::BTreeMap::new(),
+            };
+        dimensions.extend(
+            crate::datapack::dimension_stems(&selected)
+                .into_iter()
+                .map(|(key, json)| (key, crate::save::json_tag(&json))),
+        );
+        winners.values().any(|vanilla| !vanilla) || crate::save::dimensions_unstable(&dimensions)
     }
     pub(super) fn available_packs(
         &self,

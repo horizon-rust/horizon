@@ -470,12 +470,18 @@ fn stem_id(tag: Option<&Tag>) -> Option<String> {
         format!("minecraft:{id}")
     })
 }
-/// `WorldDimensions.bake`'s `checkStability` over data-pack dimension stems (id, JSON): one
-/// that is not vanilla-like makes the baked dimensions experimental.
-pub fn pack_stems_unstable(stems: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
-    stems
-        .iter()
-        .any(|(key, json)| !dimension_is_vanilla_like(key, &json_tag(json)))
+/// `WorldDimensions.bake`'s lifecycle over the baked dimensions (key, stem): experimental when a
+/// built-in key is missing (`initialStability`) or any stem fails `checkStability`.
+pub fn dimensions_unstable(dimensions: &std::collections::BTreeMap<String, Tag>) -> bool {
+    let builtin = [
+        "minecraft:overworld",
+        "minecraft:the_nether",
+        "minecraft:the_end",
+    ];
+    builtin.iter().any(|key| !dimensions.contains_key(*key))
+        || dimensions
+            .iter()
+            .any(|(key, dimension)| !dimension_is_vanilla_like(key, dimension))
 }
 /// `WorldDimensions.isVanillaLike`: whether a saved dimension is the stable Overworld, Nether or
 /// End (`isStableOverworld`, `isStableNether`, `isStableEnd`); any other key never is.
@@ -569,15 +575,7 @@ pub fn world_gen_unstable(world: &Path) -> bool {
     };
     // `baseDimensions.getOptional(key).or(saved)`.
     dimensions.extend(stems);
-    let builtin = [
-        "minecraft:overworld",
-        "minecraft:the_nether",
-        "minecraft:the_end",
-    ];
-    builtin.iter().any(|key| !dimensions.contains_key(*key))
-        || dimensions
-            .iter()
-            .any(|(key, dimension)| !dimension_is_vanilla_like(key, dimension))
+    dimensions_unstable(&dimensions)
 }
 /// Move a world saved by an older Horizon build (pre-26.3 layout with a
 /// DataVersion that keeps vanilla from upgrading it) into the 26.3 layout.

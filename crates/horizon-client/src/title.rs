@@ -1237,6 +1237,7 @@ impl Title {
     pub fn finish_preparing(&mut self) {
         self.preparing = false;
         if !matches!(self.mode, Mode::Create { .. }) {
+            self.create_recreated = false;
             self.set_mode(self.new_world());
         }
         if let Mode::Create { options, .. } = &mut self.mode {
@@ -3049,6 +3050,8 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             (Mode::Create { .. }, Some(21)) => self.confirm_creation(),
             // ConfirmScreen: Yes creates the world, No (or Escape) goes back to Create New World.
             (Mode::ConfirmCreation { create }, Some(106)) => {
+                // Not `set_mode`: a gated title defers the switch, and creation reads `self.mode`
+                // now. The snapshot already went through `set_mode` when Create was shown.
                 self.mode = (**create).clone();
                 self.create_or_upload()
             }

@@ -2426,6 +2426,80 @@ fn a_fresh_world_with_a_worldgen_data_pack_asks_before_creating_it() {
     assert!(matches!(f.click("Yes"), Action::Create { .. }));
 }
 
+/// `WorldDimensions.bake`: creation judges the dimensions it will use, so a restored or edited
+/// preset with an extra dimension asks, while the stock Overworld, Nether and End do not.
+#[test]
+fn a_world_whose_preset_adds_a_dimension_asks_before_creating_it() {
+    let mut f = Fixture::new();
+    let create_with = |f: &mut Fixture, extra: bool| {
+        f.title.set_mode(Mode::Main);
+        f.title.enter_singleplayer();
+        let mut fresh = f.title.new_world();
+        if let Mode::Create { options, .. } = &mut fresh {
+            let mut dimensions = options.editor_dimensions().expect("default dimensions");
+            if extra {
+                let overworld = dimensions.get("minecraft:overworld").unwrap().clone();
+                let Tag::Compound(stems) = &mut dimensions else {
+                    panic!("dimensions are a compound")
+                };
+                stems.insert("example:moon".into(), overworld);
+            }
+            options.preset_dimensions = Some(dimensions);
+        }
+        f.title.set_mode(fresh);
+        f.click("Create New World")
+    };
+    assert!(matches!(create_with(&mut f, false), Action::Create { .. }));
+    assert_eq!(create_with(&mut f, true), Action::None);
+    assert!(matches!(f.title.mode, Mode::ConfirmCreation { .. }));
+}
+
+/// `REGISTRATION_INFO_CACHE`: a registry entry counts for the highest selected pack that has
+/// it, so a world pack's biome hidden under a vanilla feature pack's copy creates at once, and
+/// the same biome on top asks.
+#[test]
+fn the_highest_pack_decides_whether_a_registry_entry_is_experimental() {
+    let mut f = Fixture::new();
+    let biome = "data/example/worldgen/biome/glade.json";
+    let feature = f.root.join("data/minecraft/datapacks/trade_rebalance");
+    fs::create_dir_all(feature.join(biome).parent().unwrap()).unwrap();
+    fs::write(
+        feature.join("pack.mcmeta"),
+        r#"{"pack":{"description":"t"},"features":{"enabled":["minecraft:trade_rebalance"]}}"#,
+    )
+    .unwrap();
+    fs::write(feature.join(biome), "{}").unwrap();
+    let packs = f.root.join("new-world-packs");
+    let world_pack = packs.join("biomes");
+    fs::create_dir_all(world_pack.join(biome).parent().unwrap()).unwrap();
+    fs::write(
+        world_pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"t"}}"#,
+    )
+    .unwrap();
+    fs::write(world_pack.join(biome), "{}").unwrap();
+    let create_with = |f: &mut Fixture, order: [&str; 3]| {
+        f.title.set_mode(Mode::Main);
+        f.title.enter_singleplayer();
+        let mut fresh = f.title.new_world();
+        if let Mode::Create { options, .. } = &mut fresh {
+            options.pack_dir = Some(packs.clone());
+            options.data_packs = order.iter().map(|id| (*id).to_string()).collect();
+        }
+        f.title.set_mode(fresh);
+        f.click("Create New World")
+    };
+    assert!(matches!(
+        create_with(&mut f, ["vanilla", "file/biomes", "trade_rebalance"]),
+        Action::Create { .. }
+    ));
+    assert_eq!(
+        create_with(&mut f, ["vanilla", "trade_rebalance", "file/biomes"]),
+        Action::None
+    );
+    assert!(matches!(f.title.mode, Mode::ConfirmCreation { .. }));
+}
+
 #[test]
 fn a_world_opened_by_name_with_unreadable_level_data_shows_the_recovery_screen() {
     let mut f = Fixture::new();
