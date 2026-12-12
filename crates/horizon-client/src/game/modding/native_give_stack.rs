@@ -66,4 +66,43 @@ impl Game<'_> {
         let stack = horizon_items::item_nbt::item_from_nbt(&tag)?;
         self.items().get(&stack.item).is_some().then_some(stack)
     }
+
+    /// `ItemStack.CODEC` written as SNBT, the inverse of `item_from_snbt`: the compound
+    /// `{id, count, components}`. None for air, an item this world lacks, and a count the codec
+    /// does not read (outside 1 to 99), and for a stack with a string that is not valid UTF-16
+    /// (SNBT text cannot hold it), a NaN or infinite number, or text longer than `item_from_snbt` reads. The text is the stack after the item prototype's
+    /// normalization (for example a zero damage on a durable item is not written), so reading
+    /// it back gives that normalized stack, not always an identical one.
+    pub(super) fn item_to_snbt(&self, stack: &ItemStack) -> Option<String> {
+        if !(1..=99).contains(&stack.count)
+            || &*stack.item == "minecraft:air"
+            || self.items().get(&stack.item).is_none()
+        {
+            return None;
+        }
+        let tag = horizon_items::item_nbt::item_to_nbt_with_items(stack, self.items());
+        if !writes_as_snbt(&tag) {
+            return None;
+        }
+        // The text must stay within what `item_from_snbt` reads.
+        let text = horizon_client::snbt::to_snbt(&tag);
+        (text.len() <= MAX_SNBT_BYTES).then_some(text)
+    }
+}
+
+/// Whether `tag` survives SNBT text: every string and key is valid UTF-16 (a lone surrogate
+/// would be written as U+FFFD), and no float or double is NaN or infinite (the reader takes
+/// `NaNf` for a string).
+fn writes_as_snbt(tag: &horizon_core::nbt::Tag) -> bool {
+    use horizon_core::nbt::Tag;
+    match tag {
+        Tag::String(s) => s.to_string().is_ok(),
+        Tag::Float(bits) => f32::from_bits(*bits).is_finite(),
+        Tag::Double(bits) => f64::from_bits(*bits).is_finite(),
+        Tag::List(items) => items.iter().all(writes_as_snbt),
+        Tag::Compound(entries) => entries
+            .iter()
+            .all(|(key, value)| key.to_string().is_ok() && writes_as_snbt(value)),
+        _ => true,
+    }
 }
