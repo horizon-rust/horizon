@@ -590,9 +590,12 @@ impl Goal for OwnerHurt {
         m.set_ai_target(cx.w, None);
     }
 }
-/// `Wolf.wantsToAttack`: never creepers, ghasts, tame cats and parrots, a
-/// tame wolf of the same owner, or a tame horse of any `AbstractHorse` kind
-/// (the undead horses tame through the same temper goal).
+/// `Wolf.wantsToAttack`, in vanilla's branch order: never creepers, ghasts
+/// or armor stands; a wolf only when untame or another owner's; a player
+/// only past the PvP/team test; a tamed `AbstractHorse` of any kind (horses,
+/// donkeys, mules, llamas and trader llamas, the undead horses, camels and
+/// camel husks); and any other tamed `TamableAnimal` (cats, parrots,
+/// nautili), whoever owns it.
 fn wants_to_attack(m: &Mob, w: &MobWorld, who: Who) -> bool {
     let Who::Mob(id) = who else {
         return false;
@@ -610,13 +613,18 @@ fn wants_to_attack(m: &Mob, w: &MobWorld, who: Who) -> bool {
     match s.species {
         Species::Creeper | Species::Ghast => false,
         Species::Wolf => !s.tame || s.owner != m.extra.owner,
-        Species::Cat | Species::Parrot => !s.tame,
+        Species::Cat | Species::Parrot | Species::Nautilus | Species::ZombieNautilus => {
+            !s.tame
+        }
         Species::Horse
         | Species::Donkey
         | Species::Mule
         | Species::Llama
+        | Species::TraderLlama
         | Species::SkeletonHorse
-        | Species::ZombieHorse => !s.tame,
+        | Species::ZombieHorse
+        | Species::Camel
+        | Species::CamelHusk => !s.tame,
         _ => true,
     }
 }
@@ -2446,11 +2454,12 @@ mod tests {
             "an alive attacker is avenged; a dead one is not"
         );
     }
-    /// `Wolf.wantsToAttack` refuses a tamed `AbstractHorse` of every kind,
-    /// the undead horses included, but not an untamed one.
+    /// `Wolf.wantsToAttack` refuses a tamed `AbstractHorse` of every kind
+    /// (undead horses, camels and trader llamas included) and any other
+    /// tamed `TamableAnimal` (nautili here), but not an untamed one.
     #[test]
     #[ignore = "daily"]
-    fn a_pet_leaves_a_tamed_undead_horse_alone() {
+    fn a_pet_leaves_tamed_horses_and_tamable_animals_alone() {
         use crate::health::TestLevel;
         use crate::mobs::goals::Cx;
         use crate::mobs::world::{test_player, with_test_world};
@@ -2459,6 +2468,12 @@ mod tests {
             (Species::ZombieHorse, true, false),
             (Species::SkeletonHorse, false, true),
             (Species::Horse, true, false),
+            (Species::Camel, true, false),
+            (Species::CamelHusk, true, false),
+            (Species::TraderLlama, true, false),
+            (Species::Nautilus, true, false),
+            (Species::Nautilus, false, true),
+            (Species::ZombieNautilus, true, false),
         ];
         let mut outcomes = Vec::new();
         if !with_test_world(&[], |w, _| {
@@ -2508,7 +2523,7 @@ mod tests {
                 .iter()
                 .map(|&(_, _, avenged)| avenged)
                 .collect::<Vec<_>>(),
-            "a tamed horse (undead kinds included) is not avenged on; an untamed one is"
+            "a tamed AbstractHorse or TamableAnimal is not avenged on; an untamed one is"
         );
     }
     /// `Cat.CatAvoidEntityGoal.canContinueToUse` is `!cat.isTame()
