@@ -821,6 +821,8 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
     view = str(args.view or PROPERTIES['view-distance'])
     props = dict(PROPERTIES, **{'server-port': str(port), 'level-seed': str(args.seed),
                                 'view-distance': view, 'simulation-distance': str(args.simulation_distance or view)})
+    if args.difficulty:
+        props['difficulty'] = args.difficulty
     if args.ground:
         props.update({'level-type': 'minecraft\\:flat', 'generate-structures': 'false', 'gamemode': 'survival'})
     if behaviour in ('roam', 'stand'):
@@ -1031,6 +1033,8 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
             'unique_chunks_per_bot': {k: mean([b['unique_chunks'] for b in v]) for k, v in by_behaviour.items()},
             'resent': summary.get('resent'),
             'pulled_back': summary.get('pulled_back'),
+            'pulls': summary.get('pulls'),
+            'respawns': summary.get('respawns'),
             'moved_too_quickly': sum('moved too quickly!' in l for l in server.since(0)),
             'anticheat_flags': flag_count(directory),
             'moved_wrongly': sum('moved wrongly!' in l for l in server.since(0)),
@@ -1207,6 +1211,8 @@ def parse_args(argv=None):
     parser.add_argument('--ready-timeout', type=int, default=900,
                         help='seconds the bots get to hold their chunks (their join time not counted); the run '
                              'fails when they do not')
+    parser.add_argument('--difficulty', choices=['peaceful', 'easy', 'normal', 'hard'],
+                        help='server difficulty (default easy)')
     parser.add_argument('--simulation-distance', type=int, default=0,
                         help='server simulation distance (defaults to the view distance)')
     parser.add_argument('--view', type=int, default=0,
