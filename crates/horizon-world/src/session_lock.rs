@@ -64,7 +64,7 @@ impl SessionLock {
         &self.0
     }
 
-    fn open_options(path: &Path) -> io::Result<fs::OpenOptions> {
+    fn open_file(path: &Path, create: bool) -> io::Result<fs::File> {
         match fs::symlink_metadata(path) {
             Ok(metadata) if !metadata.is_file() => {
                 return Err(io::Error::other(format!(
@@ -77,16 +77,15 @@ impl SessionLock {
             Err(error) => return Err(error),
         }
         let mut options = fs::OpenOptions::new();
-        options.write(true);
-        #[cfg(target_os = "linux")]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NOFOLLOW);
-        Ok(options)
+        options.write(true).create(create).truncate(false);
+        // Also refuse a link substituted between the metadata check and open.
+        horizon_core::no_follow::open(&options, path)
     }
 
     /// Lock an existing world session file without rewriting it or creating a name.
     pub fn acquire_existing(world: &Path) -> io::Result<Option<Self>> {
         let path = world.join("session.lock");
-        let file = match Self::open_options(&path)?.open(&path) {
+        let file = match Self::open_file(&path, false) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
@@ -104,10 +103,7 @@ impl SessionLock {
         use std::io::Write;
         fs::create_dir_all(world)?;
         let path = world.join("session.lock");
-        let mut file = Self::open_options(&path)?
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
+        let mut file = Self::open_file(&path, true)?;
         try_lock(&file).map_err(|_| {
             io::Error::other(format!(
                 "{} is already open in another instance",
@@ -123,10 +119,7 @@ impl SessionLock {
     /// A world without the file is not locked; one whose file may not be opened
     /// is.
     pub fn is_locked(world: &Path) -> bool {
-        let file = match fs::OpenOptions::new()
-            .write(true)
-            .open(world.join("session.lock"))
-        {
+        let file = match Self::open_file(&world.join("session.lock"), false) {
             Ok(file) => file,
             Err(e) => return e.kind() == std::io::ErrorKind::PermissionDenied,
         };
@@ -159,6 +152,10 @@ mod tests {
         let target = dir.join("important.txt");
         fs::write(&target, b"keep-me").unwrap();
         symlink(&target, world.join("session.lock")).unwrap();
+        let outside = fs::File::options().write(true).open(&target).unwrap();
+        outside.try_lock().unwrap();
+        assert!(!SessionLock::is_locked(&world));
+        drop(outside);
         assert!(SessionLock::acquire(&world).is_err());
         assert!(SessionLock::acquire_existing(&world).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"keep-me");
