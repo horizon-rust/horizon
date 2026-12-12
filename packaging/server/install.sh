@@ -2,7 +2,7 @@
 # Installs horizon-server (docs/server.md) on Linux or macOS: the newest Horizon Nightly for this computer that
 # Horizon's signed releases list offers (docs/security.md, "Signed lists"), downloaded from the hosts the list names
 # and checked against the SHA-256 it pins. The list must carry a signature by a Horizon release key, checked with
-# OpenSSL 3; without it nothing is installed. On Linux that is the server build (horizon-server-linux-x86_64.tar.gz),
+# OpenSSL 3; without it nothing is installed. On Linux that is the server build (horizon-server-linux-x86_64.tar.gz, or -arm64 on ARM),
 # which needs neither ALSA nor udev.
 #
 #   curl -fsSL https://dl.playhorizon.dev/install/install.sh | sh
@@ -45,6 +45,8 @@ MACHINE=$(uname -m)
 [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ] && MACHINE=arm64
 case "$(uname -s)-$MACHINE" in
   Linux-x86_64) ASSETS="horizon-server-linux-x86_64.tar.gz horizon-linux-x86_64.tar.gz" ;;
+  # ARM64 Linux (a Raspberry Pi 5, Graviton): as on x86-64, the server build, else the full game.
+  Linux-aarch64|Linux-arm64) ASSETS="horizon-server-linux-arm64.tar.gz horizon-linux-arm64.tar.gz" ;;
   Darwin-arm64) ASSETS=horizon-macos-arm64.zip ;;
   # Intel Macs: the Nightlies built since #1161.
   Darwin-x86_64) ASSETS=horizon-macos-x64.zip ;;
