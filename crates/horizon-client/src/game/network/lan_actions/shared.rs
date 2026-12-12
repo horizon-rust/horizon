@@ -90,6 +90,10 @@ pub(in crate::game) struct GuestPlay {
     marks: super::advancements::TravelMarks,
     /// `Entity.portalProcess` and `portalCooldown` (game/world/server_travel.rs).
     pub(super) portal: horizon_client::nether_portal::PortalState,
+    /// The answer of the last `tick_server_travel` that found no portal block in the box of the guest where it
+    /// stood, with what it was worked out from: the box's width and height bits (the traveller's pose dimensions)
+    /// and the memo over its cells.
+    pub(super) portal_quiet: Option<([u64; 2], horizon_client::lan::box_memo::BoxMemo)>,
     /// `ServerPlayer.wonGame`: the End poem is showing, the player waits for
     /// its client's PERFORM_RESPAWN (`respawn_requested`).
     pub(super) won_game: bool,
@@ -345,7 +349,7 @@ pub(super) fn guest_within_entity_range(
 fn building_player(g: &horizon_client::lan::guest::Guest) -> BuildingPlayer {
     BuildingPlayer {
         conn: Some(g.conn),
-        dimension: Dim::from_id(&g.dimension),
+        dimension: Dim::from_name(g.dimension),
         bounds: (g.participates_in_player_simulation()
             && g.placed
             && g.loaded
