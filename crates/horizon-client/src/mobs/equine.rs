@@ -972,11 +972,13 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if m.alive() && m.random.next_int_bound(900).unwrap_or(1) == 0 && m.death_time == 0 {
         m.heal(w.loop_context, 1.0);
     }
-    // Grazing (canEatGrass: horses and donkeys alike).
+    // Grazing (canEatGrass: horses and donkeys alike):
+    // `level.getBlockState(blockPosition().below())`, the block under the
+    // feet block -- `floor(y) - 1`, not the block at `y - 0.5`.
     if m.alive() && m.rider.is_none() {
         let below = w.facts.get(w.world.block(
             m.position.x.floor() as i32,
-            (m.position.y - 0.5).floor() as i32,
+            m.position.y.floor() as i32 - 1,
             m.position.z.floor() as i32,
         ));
         if !m.extra.flag
@@ -1425,6 +1427,74 @@ mod tests {
                 assert!(matches!(events.as_slice(), [MobEvent::Tamed { mob: 1 }]));
             }
         }));
+    }
+
+    /// `AbstractHorse.aiStep` grazing: `getBlockState(blockPosition().below())`
+    /// is the block under the feet block, `floor(y) - 1`. A horse whose feet
+    /// sit at a fraction of 0.6 over a grass block starts eating; grass one
+    /// block higher, where a `floor(y - 0.5)` probe would look, is not under
+    /// it and starts nothing.
+    #[test]
+    #[ignore = "daily"]
+    fn grazing_probes_the_block_below_the_feet_block() {
+        use horizon_core::random::{EntityRandom, LegacyRandom, RandomSource};
+        // `aiStep` draws `nextInt(900)` (the healing chance) before
+        // `nextInt(300)` (the grazing chance).
+        let seed = (0..100_000)
+            .find(|seed| {
+                let mut r = LegacyRandom::new(*seed);
+                r.next_int_bound(900).unwrap();
+                r.next_int_bound(300) == Ok(0)
+            })
+            .expect("a seed whose grazing draw lands");
+        let eats = |grass_y: i32| {
+            let mut eating = None;
+            crate::mobs::world::with_built_test_world(
+                &[],
+                |world, registry| {
+                    for (cx, cz) in [
+                        (-1, -1),
+                        (-1, 0),
+                        (-1, 1),
+                        (0, -1),
+                        (0, 0),
+                        (0, 1),
+                        (1, -1),
+                        (1, 0),
+                        (1, 1),
+                    ] {
+                        world
+                            .chunks
+                            .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                    }
+                    let grass = registry.default_state("minecraft:grass_block").unwrap();
+                    let stone = registry.default_state("minecraft:stone").unwrap();
+                    world.set(0, grass_y, 0, grass).unwrap();
+                    world.set(0, 1 - grass_y, 0, stone).unwrap();
+                },
+                |w, _| {
+                    let mut m = horse(Species::Horse);
+                    m.position = Vec3::new(0.5, 1.6, 0.5);
+                    m.random = EntityRandom::own(LegacyRandom::new(seed));
+                    let mut events = Vec::new();
+                    ai_step(&mut m, w, &mut events);
+                    eating = Some(m.extra.flag);
+                },
+            );
+            eating
+        };
+        let Some(on_grass) = eats(0) else {
+            return;
+        };
+        assert!(
+            on_grass,
+            "grass under the feet block at y = 1.6 starts grazing"
+        );
+        assert_eq!(
+            eats(1),
+            Some(false),
+            "grass at y = 1 is not below a horse at y = 1.6"
+        );
     }
 
     /// A failed taming adds 5 to the temper, up to the species' most, and

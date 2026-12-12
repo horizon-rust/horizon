@@ -111,7 +111,21 @@ impl Game<'_> {
             return true;
         }
         let open_inventory = !baby && tamed && sneaking;
-        if !vehicle && !open_inventory && !item.is_empty() {
+        // AbstractChestedHorse.mobInteract's prologue: a baby while the
+        // player holds a golden dandelion in either hand
+        // (`LivingEntity.isHolding`, both hands) goes straight to
+        // `AbstractHorse.mobInteract` -- no feeding, anger or chest.
+        let holding_dandelion = item == "minecraft:golden_dandelion"
+            || self
+                .inventory
+                .get(self.selected)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| &*s.item == "minecraft:golden_dandelion")
+            || self
+                .offhand
+                .as_ref()
+                .is_some_and(|s| &*s.item == "minecraft:golden_dandelion");
+        if !vehicle && !open_inventory && !(baby && holding_dandelion) && !item.is_empty() {
             if self.mobs[index].kind.food.iter().any(|f| f == item) {
                 return self.feed_llama(index, item);
             }

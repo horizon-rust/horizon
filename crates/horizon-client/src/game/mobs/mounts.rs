@@ -2250,6 +2250,62 @@ mod tests {
         );
     }
 
+    /// `AbstractChestedHorse.mobInteract`: a baby llama while either hand
+    /// holds a golden dandelion skips the feeding/anger branch entirely.
+    /// Wheat in the main hand with the dandelion in the offhand feeds
+    /// nothing (and the same wheat feeds it once the dandelion is gone);
+    /// a golden dandelion in the main hand during the 40-tick age-lock
+    /// cooldown does not make an untamed baby mad.
+    #[test]
+    #[ignore = "daily"]
+    fn a_baby_llama_holding_a_golden_dandelion_is_not_fed_or_made_mad() {
+        let mut resources = None;
+        let Some(mut game) = server_game(&mut resources) else {
+            return;
+        };
+        mount(&mut game, "minecraft:llama", 1, [0.5, 64.0, 0.5], 9);
+        game.mobs[0].extra.age = -24000;
+        game.offhand = Some(ItemStack::new("minecraft:golden_dandelion", 1));
+        let (used, shown) = equip(&mut game, "minecraft:wheat");
+        assert!(
+            !used,
+            "offhand dandelion: the wheat branch is skipped: {shown:?}"
+        );
+        assert_eq!(game.mobs[0].extra.age, -24000, "nothing was fed");
+        assert!(shown.sounds.is_empty(), "no eating sound: {shown:?}");
+        assert_eq!(
+            game.inventory[game.selected].as_ref().map(|s| s.count),
+            Some(2),
+            "the wheat is kept"
+        );
+        game.offhand = None;
+        let (used, _) = equip(&mut game, "minecraft:wheat");
+        assert!(used, "without the dandelion the baby eats the wheat");
+        assert_eq!(game.mobs[0].extra.age, -23800, "wheat ages a llama by 10 s");
+        assert_eq!(
+            game.inventory[game.selected].as_ref().map(|s| s.count),
+            Some(1),
+            "one wheat is consumed"
+        );
+
+        mount(&mut game, "minecraft:llama", 2, [2.5, 64.0, 2.5], 13);
+        game.mobs[0].extra.tame = false;
+        game.mobs[0].extra.age = -24000;
+        game.mobs[0].extra.age_lock_particle_timer = 40;
+        let (used, shown) = equip(&mut game, "minecraft:golden_dandelion");
+        assert!(
+            !used,
+            "a cooldown dandelion takes the super path, not the mad branch: {shown:?}"
+        );
+        assert!(shown.sounds.is_empty(), "no angry sound: {shown:?}");
+        assert_eq!(game.riding, None, "nobody is seated");
+        assert_eq!(
+            game.inventory[game.selected].as_ref().map(|s| s.count),
+            Some(2),
+            "the dandelion is kept"
+        );
+    }
+
     /// `LivingEntity.onEquipItem`: a saddle or horse armour plays its equip sound
     /// at pitch `1.0F`, at the mount's feet, seeded with the mount's own random's
     /// `nextLong`. A chest's sound is `AbstractChestedHorse.playChestEquipsSound`'s,
