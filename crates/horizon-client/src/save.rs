@@ -295,10 +295,9 @@ impl SessionLock {
     /// A world without the file is not locked; one whose file may not be opened
     /// is.
     pub fn is_locked(world: &Path) -> bool {
-        let file = match fs::OpenOptions::new()
-            .write(true)
-            .open(world.join("session.lock"))
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true);
+        let file = match horizon_core::no_follow::open(&options, &world.join("session.lock")) {
             Ok(file) => file,
             Err(e) => return e.kind() == std::io::ErrorKind::PermissionDenied,
         };

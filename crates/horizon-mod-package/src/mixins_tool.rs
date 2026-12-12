@@ -70,6 +70,7 @@ pub fn apply(root: &Path, patch: &str) -> Result<(), String> {
                 return Err(format!("{path}: the patch names a linked path"));
             }
         }
+        horizon_core::no_follow::check_parents(&file).map_err(|e| format!("{path}: {e}"))?;
         let text = fs::read_to_string(&file).map_err(|e| format!("{path}: {e}"))?;
         let old: Vec<&str> = text.lines().collect();
         let mut new: Vec<String> = Vec::new();
@@ -120,6 +121,8 @@ pub fn apply(root: &Path, patch: &str) -> Result<(), String> {
     let mut options = fs::OpenOptions::new();
     options.write(true).truncate(true);
     for (file, text) in changed {
+        horizon_core::no_follow::check_parents(&file)
+            .map_err(|e| format!("{}: {e}", file.display()))?;
         horizon_core::no_follow::open(&options, &file)
             .and_then(|mut out| out.write_all(text.as_bytes()))
             .map_err(|e| format!("{}: {e}", file.display()))?;

@@ -357,11 +357,29 @@ fn read_record(
 fn create_folders(names: &mut BTreeSet<PathBuf>, folder: &Path) -> io::Result<()> {
     let mut missing = Vec::new();
     let mut at = folder;
-    while !at.as_os_str().is_empty() && !at.exists() {
-        missing.push(at.to_owned());
-        match at.parent() {
-            Some(parent) => at = parent,
-            None => break,
+    while !at.as_os_str().is_empty() {
+        match fs::symlink_metadata(at) {
+            Ok(meta) if meta.file_type().is_dir() => break,
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} is a symbolic link", at.display()),
+                ));
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    format!("{} is not a directory", at.display()),
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                missing.push(at.to_owned());
+                match at.parent() {
+                    Some(parent) => at = parent,
+                    None => break,
+                }
+            }
+            Err(e) => return Err(e),
         }
     }
     for folder in missing.into_iter().rev() {
@@ -369,7 +387,10 @@ fn create_folders(names: &mut BTreeSet<PathBuf>, folder: &Path) -> io::Result<()
             Ok(()) => {
                 names.insert(folder);
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => {}
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&folder)
+                        .is_ok_and(|meta| meta.file_type().is_dir()) => {}
             Err(e) => return Err(e),
         }
     }
