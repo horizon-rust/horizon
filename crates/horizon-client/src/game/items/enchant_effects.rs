@@ -888,6 +888,7 @@ impl Game<'_> {
                 attacker: Some(Who::Player),
                 from: Some([p.position.x, p.position.y, p.position.z]),
                 attacker_species: None,
+                direct: true,
             };
             let alive = g.mobs[index].alive();
             if g.hurt_by_player(index, damage, source) {
@@ -1155,6 +1156,7 @@ impl Game<'_> {
                             attacker: Some(Who::Mob(wearer)),
                             from: Some(from),
                             attacker_species: Some(m.species()),
+                            direct: true,
                         };
                         self.mob_hits_mob(id, damage, source);
                     }
