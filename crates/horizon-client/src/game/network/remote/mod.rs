@@ -476,8 +476,10 @@ pub(super) enum ServicesKeys {
     /// `canValidateProfileKeys()` is false: none could be had.
     Missing,
 }
-/// The signed-in account's `/minecraft/profile` fetch after joining.
-enum OwnProfile {
+/// The signed-in account's `/minecraft/profile` fetch.
+#[derive(Default)]
+pub(super) enum OwnProfile {
+    #[default]
     Idle,
     Fetching(std::sync::mpsc::Receiver<Option<horizon_client::skins::Textures>>),
     Done(Option<horizon_client::skins::Textures>),
@@ -489,6 +491,10 @@ pub(super) struct Remote {
     /// A network session, not the integrated server's memory connection or a replay.
     pub(super) external_server: bool,
     pub brand: String,
+    /// A `Brand` event arrived: vanilla's `serverBrand` is non-null from then on, even when the
+    /// server sent an empty brand. The `"unknown"` placeholder in `brand` before that is internal
+    /// (the debug line, the perf link), never a received brand.
+    pub(super) brand_received: bool,
     pub(super) recipe_viewer: crate::game::recipe_book::ViewerChannels,
     /// This connection's configured feature flags, carried through reconfiguration.
     pub(super) features: std::sync::Arc<[String]>,
@@ -513,6 +519,12 @@ pub(super) struct Remote {
     /// pack's), from their synced data; `None` when the server has none.
     pub(super) enchantments: Option<Arc<horizon_client::enchant::Enchantments>>,
     pub(super) joined: bool,
+    /// The connection follows a `/transfer` (`ConnectScreen.startConnecting` with a
+    /// `TransferState`): a failed join is titled `connect.failed.transfer`.
+    pub(super) transferred: bool,
+    /// Quick play opened the connection (`QuickPlay.joinMultiplayerWorld`): one that never
+    /// opens is titled `quickplay.error.title`.
+    pub(super) quick_play: bool,
     /// `ServerReconfigScreen` is up since this tick.
     pub(super) reconfiguring: Option<u64>,
     /// `handleLogin` ran: vanilla's `Minecraft.player` exists from then on,
@@ -615,7 +627,8 @@ pub(super) struct Remote {
     /// The open menu's title as the server named it, with its styles.
     menu_title: Option<horizon_client::text::Text>,
     menu_title_snapshot: Option<Arc<mod_api::Text>>,
-    pub(in crate::game) state_id: i32,
+    pub(in crate::game) inventory_state_id: i32,
+    pub(in crate::game) menu_state_id: i32,
     use_target: Option<[i32; 3]>,
     /// A mod menu's extra data, kept for the `OpenScreen` of its window that
     /// follows (`horizon:menu_extra`).
@@ -646,6 +659,9 @@ pub(super) struct Remote {
     pub(super) passenger_index: usize,
     /// Item entities waiting for their item data: where they are and their motion.
     pub(super) pending_items: HashMap<i32, ([f64; 3], Vec3)>,
+    /// The entities in view as the server's packets last said them, for a recording that starts
+    /// mid-session (`studio::entity_mirror`).
+    pub(super) entity_mirror: horizon_client::studio::entity_mirror::EntityMirror,
     pub(super) health: (f32, i32, f32),
     /// `LocalPlayer.flashOnSetHealth`: set by the first health the server
     /// sends; from then on a drop starts the hurt animation.
@@ -765,6 +781,10 @@ pub(super) struct Remote {
     /// Whether the main and off hand still wait for the server's answer to
     /// a SWAP_ITEM_WITH_OFFHAND (`remote_hand_slot_set`).
     swap_answer: [bool; 2],
+    /// Whether each hand's last `UseItem` was of an item whose `Item.use` changes nothing on
+    /// this client (a fire charge in the air): the server's next update of that slot is
+    /// a stack vanilla's client never had, so the hand re-equips (`remote_hand_slot_set`).
+    unpredicted_use: [bool; 2],
     stop_mining: bool,
     placing: Option<([i32; 3], u64)>,
     /// `CommonPlayerSpawnInfo.isFlat`: the level is a superflat one.
@@ -888,6 +908,9 @@ impl Game<'_> {
     pub(super) fn connect_server(&mut self, address: &str, name: &str) -> Result<()> {
         self.connect_server_body(address, name)
     }
+    pub(super) fn connect_quick_play(&mut self, address: &str, name: &str) -> Result<()> {
+        self.connect_quick_play_body(address, name)
+    }
     pub(super) fn connect_server_with_cookies(
         &mut self,
         address: &str,
@@ -940,7 +963,7 @@ impl Game<'_> {
     fn send_action(&self, action: i32) {
         self.send_action_body(action)
     }
-    fn remote_shift_down(&self) -> bool {
+    pub(in crate::game) fn remote_shift_down(&self) -> bool {
         self.remote_shift_down_body()
     }
     fn next_sequence(&mut self) -> i32 {
@@ -963,6 +986,9 @@ impl Game<'_> {
     }
     fn remote_effect(&mut self, p: &play::UpdateMobEffect) {
         self.remote_effect_body(p)
+    }
+    fn remote_remove_effect(&mut self, p: &play::RemoveMobEffect) {
+        self.remote_remove_effect_body(p)
     }
     fn item_id(&self, name: &str) -> i32 {
         self.item_id_body(name)
@@ -1064,7 +1090,7 @@ impl Game<'_> {
     }
 
     // level_state.rs
-    fn set_registries(&mut self, registries: Arc<Dynamic>) {
+    pub(super) fn set_registries(&mut self, registries: Arc<Dynamic>) {
         self.set_registries_body(registries)
     }
     pub(in crate::game) fn enter_remote_dimension(
@@ -1192,10 +1218,10 @@ impl Game<'_> {
     }
 
     // scoreboard.rs
-    fn remote_objective(&mut self, p: play::SetObjective) {
+    fn remote_objective(&mut self, p: play::SetObjective) -> Result<()> {
         self.remote_objective_body(p)
     }
-    fn remote_team(&mut self, p: play::SetPlayerTeam) {
+    fn remote_team(&mut self, p: play::SetPlayerTeam) -> Result<()> {
         self.remote_team_body(p)
     }
 
@@ -2154,6 +2180,9 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
     fn use_delay(&self) -> u32 {
         self.0.use_delay
     }
+    fn held_repeat_input(&mut self, attack_down: bool, use_down: bool) -> (bool, bool) {
+        self.0.remote_held_repeat_click_input(attack_down, use_down)
+    }
     fn continue_attack(&mut self, down: bool) {
         self.0.remote_continue_attack(down);
     }
@@ -2180,6 +2209,14 @@ impl ClientMenu {
 }
 
 impl Remote {
+    pub(in crate::game) fn state_id_for(&self, container: i32) -> i32 {
+        if container == 0 {
+            self.inventory_state_id
+        } else {
+            self.menu_state_id
+        }
+    }
+
     pub(super) fn set_menu_title(&mut self, title: Option<horizon_client::text::Text>) {
         self.menu_title_snapshot = title.try_into_api().ok().flatten().map(Arc::new);
         self.menu_title = title;
@@ -2255,6 +2292,19 @@ impl Remote {
             .iter()
             .filter(|id| **id != self.profile)
             .count()
+    }
+    /// `ClientPacketListener.enforcesSecureChat()`: `canValidateProfileKeys() &&
+    /// serverEnforcesSecureChat`. None while the server enforces it and the services' keys are
+    /// still on their way.
+    pub(super) fn client_enforces_secure_chat(&self) -> Option<bool> {
+        if !self.enforces_secure_chat {
+            return Some(false);
+        }
+        match &*self.services_keys.lock().unwrap_or_else(|e| e.into_inner()) {
+            ServicesKeys::Ready(_) => Some(true),
+            ServicesKeys::Missing => Some(false),
+            ServicesKeys::Pending => None,
+        }
     }
     /// `PlayerInfo.getMessageValidator().updateAndValidate(message)` for `message.sender`.
     fn validate_chat(
@@ -2337,6 +2387,13 @@ impl Remote {
     pub(super) fn player_uuid(&self, id: u32) -> Option<u128> {
         let uuid = *self.level_players.get(&(id as i32))?;
         (uuid != self.profile).then_some(uuid)
+    }
+    /// `AbstractClientPlayer.isSpectator` for the player of `uuid`: its
+    /// player-info entry is in spectator mode (no entry: not a spectator).
+    pub(super) fn player_is_spectator(&self, uuid: u128) -> bool {
+        self.tab_players
+            .get(&uuid)
+            .is_some_and(|t| t.game_mode == SPECTATOR)
     }
     /// The entity id of a player in the level, by profile UUID.
     pub(super) fn player_entity(&self, uuid: u128) -> Option<u32> {
@@ -2492,18 +2549,32 @@ mod native_entity_tests;
 
 #[cfg(test)]
 mod dimension_transition_tests;
+#[cfg(test)]
+mod previous_game_mode_tests;
+
+#[cfg(test)]
+mod respawn_cooldown_tests;
+
+#[cfg(test)]
+mod unpredicted_use_tests;
 
 #[cfg(test)]
 mod effect_blend_tests;
+#[cfg(test)]
+mod event_sound_source_tests;
 #[cfg(test)]
 mod level_sound_tests;
 
 #[cfg(test)]
 mod attachment_query_tests;
 #[cfg(test)]
+mod border_use_tests;
+#[cfg(test)]
 mod item_menu_screen_tests;
 #[cfg(test)]
 mod passage_cross_tests;
+#[cfg(test)]
+mod relative_teleport_tests;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -2513,3 +2584,5 @@ mod movement_input_tests;
 #[cfg(test)]
 #[path = "player_tick_tests.rs"]
 mod player_tick_tests;
+#[cfg(test)]
+mod spawner_player_tests;

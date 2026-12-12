@@ -1835,19 +1835,9 @@ def check_deaths(host, guest, out):
             f'a raw template in the {case} chat: {lines}'
     return said
 
-def dead_players(game, want, ticks=60):
-    """The other players `game`'s client draws dead, once that is `want` (empty or not) or after `ticks`."""
-    for _ in range(ticks // 5):
-        dead = remote(game)['dead_players']
-        if bool(dead) == want:
-            return dead
-        game.wait(5)
-    return dead
-
-
 def check_respawn(host, guest, out):
-    # ServerLevel.removePlayerImmediately and addRespawnedPlayer: a respawned player is removed
-    # from the other players and paired again as a new entity, so their clients drop the body.
+    # LivingEntity.tickDeath removes the body at tick 20, before the death screen's
+    # Respawn button is ready. Observe the death first, then the replacement player.
     # The host window only has a client's view of the guest on the server thread.
     for g in (host, guest):
         back_to_game(g)
@@ -1855,22 +1845,28 @@ def check_respawn(host, guest, out):
     sides = [('host', host, guest), ('guest', guest, host)]
     for name, dying, watching in sides:
         face_each_other(host, guest)
+        entity = remote(dying)['entity_id']
         dying('command', command='kill @s')
-        dying.wait(30)
-        dead = dead_players(watching, True)
+        for _ in range(12):
+            dead = remote(watching)['dead_players']
+            if entity in dead:
+                break
+            watching.wait(5)
         watching.shot(out, f'respawn-{name}-dead')
-        dying.raw('respawn')
+        dying.wait(20)
+        respawn_when_ready(dying)
         dying.wait(40)
         back_to_game(dying)
         # Back within tracking range of the other player, wherever the respawn point is.
         x, y, z = pos_of(dying)
         watching('command', command=f'tp @s {x + 3:.2f} {y:.2f} {z:.2f}')
         watching.wait(40)
-        alive = dead_players(watching, False)
+        view = remote(watching)
         watching.shot(out, f'respawn-{name}-alive')
-        results[name] = {'dead': dead, 'after_respawn': alive}
-        assert dead, f'the {name} was not drawn dead: {results}'
-        assert not alive, f'the {name} still lies dead after respawning: {results}'
+        results[name] = {'dead': dead, 'after_respawn': view['dead_players']}
+        assert entity in dead, f'the {name} was not drawn dead: {results}'
+        assert any(p['id'] == entity for p in view['player_equipment']), f'the {name} did not reappear: {results}'
+        assert not view['dead_players'], f'the {name} still lies dead after respawning: {results}'
     return results
 
 
@@ -7472,6 +7468,54 @@ def check_raid_captain_fields(host, guest, out):
             game('command', command='gamemode survival')
 
 
+def reset_for_case(host, guest, name):
+    """Restore both players to a clean, live state at their join spots facing each other."""
+    # Cases assert their own deaths, menus and held actions before returning.
+    # Do not let those states, dimension changes or position drift turn later independent cases into false failures.
+    for game in (host, guest):
+        game.raw('release')
+        back_to_game(game)
+        state = game('state')
+        assert state.get('player') is not None, f'{game.name} lost its session before {name}: {state}'
+        if state.get('screen') == 'dead' or state['player']['health'] <= 0:
+            respawn_when_ready(game)
+            state = game.until(lambda: game('state'),
+                               lambda s: s.get('screen') == 'playing' and s['player']['health'] > 0,
+                               ticks=40)
+        x, y, z = game.joined_at
+        dim = getattr(game, 'joined_dimension', None) or 'minecraft:overworld'
+        if state.get('dimension') and state.get('dimension') != dim:
+            game('command', command=f'execute in {dim} run tp @s {x} {y} {z}')
+            landed = wait_dimension(game, dim, 200)
+            assert landed.get('dimension') == dim, (
+                f'{game.name} stayed in {landed.get("dimension")} instead of {dim} before {name}'
+            )
+        else:
+            game('command', command=f'tp @s {x} {y} {z}')
+    guest.wait(5)
+    face_each_other(host, guest)
+
+
+def run_checks(host, guest, out, checks, check_fns=None):
+    fns = CHECK_FNS if check_fns is None else check_fns
+    results = {}
+    for name in checks:
+        try:
+            reset_for_case(host, guest, name)
+            detail = fns[name](host, guest, out)
+            skipped = isinstance(detail, str) and detail.startswith('skipped')
+            results[name] = {'pass': not skipped, 'skipped': skipped, 'detail': detail}
+        except Exception as e:
+            results[name] = {'pass': False, 'detail': repr(e)}
+            for g in (host, guest):
+                try:
+                    back_to_game(g)
+                except Exception:
+                    pass
+        print(f'[lan] {name}: {"PASS" if results[name]["pass"] else "FAIL"} {results[name]["detail"]}')
+    return results
+
+
 def run(ctl, out, resources, checks):
     host, guest = Game('host', ctl, resources), Game('guest', ctl, resources)
     # A headless run (HORIZON_E2E_HEADLESS, or a Linux without vscreen) has no focused window to draw
@@ -7510,31 +7554,12 @@ def run(ctl, out, resources, checks):
         guest.wait(40)
         # Where each joined, before anything moves them (check_spawned).
         host.joined_at, guest.joined_at = pos_of(host), pos_of(guest)
+        host.joined_dimension = host('state').get('dimension') or 'minecraft:overworld'
+        guest.joined_dimension = guest('state').get('dimension') or 'minecraft:overworld'
         face_each_other(host, guest)
         host.shot(out, 'joined')
         guest.shot(out, 'joined')
-        for name in checks:
-            try:
-                # Cases assert their own deaths, menus and held actions before returning.
-                # Do not let those states turn later independent cases into false failures.
-                for game in (host, guest):
-                    game.raw('release')
-                    back_to_game(game)
-                    state = game('state')
-                    assert state.get('player') is not None, f'{game.name} lost its session before {name}: {state}'
-                    if state.get('screen') == 'dead' or state['player']['health'] <= 0:
-                        game.raw('respawn')
-                        game.until(lambda: game('state'),
-                                   lambda s: s.get('screen') == 'playing' and s['player']['health'] > 0,
-                                   ticks=40)
-                detail = CHECK_FNS[name](host, guest, out)
-                skipped = isinstance(detail, str) and detail.startswith('skipped')
-                results[name] = {'pass': not skipped, 'skipped': skipped, 'detail': detail}
-            except (Failed, AssertionError, StopIteration, KeyError, TypeError, IndexError) as e:
-                results[name] = {'pass': False, 'detail': repr(e)}
-                for g in (host, guest):
-                    back_to_game(g)
-            print(f'[lan] {name}: {"PASS" if results[name]["pass"] else "FAIL"} {results[name]["detail"]}')
+        results = run_checks(host, guest, out, checks)
     finally:
         logs = {g.name: g.close() for g in (guest, host)}
         for name, text in logs.items():
