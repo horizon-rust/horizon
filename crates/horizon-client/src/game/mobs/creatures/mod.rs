@@ -2175,6 +2175,20 @@ impl Game<'_> {
                 None => None,
             };
         }
+        // `ShulkerBullet`'s target reference: `EntityReference.of(target)`,
+        // the UUID its save keeps even once the target is gone (re-resolved
+        // every tick in `tick_projectiles_now`). A loaded bullet already
+        // carries the UUID it was saved with.
+        if p.target_uuid.is_none()
+            && let ProjectileKind::ShulkerBullet {
+                target: Some(who), ..
+            } = &p.kind
+        {
+            p.target_uuid = Some(match who {
+                Who::Player => self.acting_player_uuid(),
+                Who::Mob(id) => self.uuid_for(*id),
+            });
+        }
         let player = (p.owner == Some(Who::Player))
             .then(|| horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid()));
         let name = if player.is_some() {
@@ -4610,6 +4624,34 @@ impl Game<'_> {
         if self.creatures.projectiles.is_empty() {
             self.flush_lan_explosions();
             return self.flush_wind_bursts();
+        }
+        // `ShulkerBullet.tick`: its `EntityReference` re-resolves the target
+        // every tick. A bullet loaded while its target's chunk was unloaded
+        // falls until the chunk loads, then homes again; a target that died
+        // (its id since reused) no longer answers to the UUID, so the bullet
+        // stops homing on whoever took the id. Only bullets carrying a
+        // retained `Target` UUID take part; a summoned or remote one keeps
+        // the `Who` it was spawned with.
+        let mut bullet_targets: Vec<(usize, Option<Who>)> = Vec::new();
+        for (i, p) in self.creatures.projectiles.iter().enumerate() {
+            if matches!(p.kind, ProjectileKind::ShulkerBullet { .. })
+                && let Some(uuid) = p.target_uuid
+            {
+                bullet_targets.push((i, self.who_by_uuid(uuid)));
+            }
+        }
+        if !bullet_targets.is_empty() {
+            let mut bullet_targets = bullet_targets.into_iter().peekable();
+            let mut i = 0;
+            self.creatures.projectiles.for_each_mut(|p| {
+                if bullet_targets.peek().is_some_and(|(at, _)| *at == i)
+                    && let Some((_, who)) = bullet_targets.next()
+                    && let ProjectileKind::ShulkerBullet { target, .. } = &mut p.kind
+                {
+                    *target = who;
+                }
+                i += 1;
+            });
         }
         let mut projectiles = self.creatures.projectiles.lift();
         let ticking = self.entity_ticking_area();

@@ -308,6 +308,11 @@ pub struct Projectile {
     /// `Projectile.owner`'s UUID, kept while the owner is away (a guest who
     /// left, a mob not loaded): what its save writes as `Owner`.
     pub owner_uuid: Option<[i32; 4]>,
+    /// `ShulkerBullet`'s `Target` UUID (its `EntityReference`), kept while the
+    /// target is away (in an unloaded chunk at load, say): the game layer
+    /// re-resolves it every tick, and its save writes it as `Target` even
+    /// while the target is not in the level. `None` on every other kind.
+    pub target_uuid: Option<[i32; 4]>,
     /// On a server, the guest (by connection) who shot it: `Who::Player`
     /// then means them, not the host.
     pub guest: Option<u32>,
@@ -690,6 +695,7 @@ impl Projectile {
             owner,
             owner_vehicle: None,
             owner_uuid: None,
+            target_uuid: None,
             guest: None,
             position,
             previous: position,

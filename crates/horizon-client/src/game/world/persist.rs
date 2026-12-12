@@ -952,9 +952,11 @@ impl Game<'_> {
 
     /// `ShulkerBullet.readAdditionalSaveData`'s `Target`, resolved over the UUID
     /// bridge: the `Who` of the loaded player or mob that UUID names, or `None`
-    /// for one that is not here. Vanilla keeps the UUID and re-resolves it every
-    /// tick; a `Who` can only name an entity in the level, so a target that is
-    /// away leaves the bullet with none and it falls (`ShulkerBullet.tick`).
+    /// for one that is not here. The bullet keeps the UUID itself
+    /// (`Projectile.target_uuid`, read in `spit_or_bullet_from_nbt`), which
+    /// `tick_projectiles_now` re-resolves every tick like vanilla's
+    /// `EntityReference`: a target in an unloaded chunk at load leaves the
+    /// bullet falling that tick, and homing resumes when its chunk loads.
     fn bullet_target(&self, tag: &Tag) -> Option<Who> {
         self.who_by_uuid(entity_nbt::bullet_target(tag)?)
     }

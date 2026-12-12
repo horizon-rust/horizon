@@ -104,3 +104,56 @@ fn a_bullet_knocked_down_by_a_blow_posts_entity_damage() {
         );
     });
 }
+
+/// `ShulkerBullet.tick` re-resolves its `EntityReference` every tick: a bullet
+/// loaded while its target is in an unloaded chunk falls targetless, keeps
+/// the `Target` UUID, and homes again once the target loads.
+#[test]
+#[ignore = "daily"]
+fn a_loaded_bullet_homes_again_when_its_target_loads() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        game.options.dedicated = Some(Vec::new());
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let shulker = [9, 8, 7, 6];
+        let mut b = bullet(Vec3::new(0.5, 66.5, 0.5));
+        b.target_uuid = Some(shulker);
+        game.spawn_mob_projectile(b);
+
+        game.tick_projectiles_now().unwrap();
+        assert!(
+            matches!(
+                &game.creatures.projectiles[0].kind,
+                ProjectileKind::ShulkerBullet { target: None, .. }
+            ),
+            "the target is not in the level"
+        );
+        assert_eq!(
+            game.creatures.projectiles[0].target_uuid,
+            Some(shulker),
+            "the Target UUID is kept"
+        );
+
+        let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        game.mobs.push(horizon_client::mobs::Mob::new(
+            77,
+            kind,
+            Vec3::new(0.5, 64.0, 2.5),
+            0.0,
+        ));
+        game.persist.uuids.insert(77, shulker);
+
+        game.tick_projectiles_now().unwrap();
+        assert!(
+            matches!(
+                &game.creatures.projectiles[0].kind,
+                ProjectileKind::ShulkerBullet {
+                    target: Some(Who::Mob(77)),
+                    ..
+                }
+            ),
+            "the bullet homes on the loaded target again"
+        );
+    });
+}
