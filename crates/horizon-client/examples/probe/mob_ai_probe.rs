@@ -1184,6 +1184,7 @@ pub fn main() -> horizon_client::Result<()> {
                 sprinting: false,
                 riding: false,
                 hero: false,
+                knockback_resistance: 0.0,
                 effects: Vec::new(),
                 uuid: PLAYER_UUID,
                 allies: Default::default(),

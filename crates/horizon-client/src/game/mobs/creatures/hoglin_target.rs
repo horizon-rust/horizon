@@ -28,6 +28,11 @@ impl Game<'_> {
                 horizon_client::mobs::piglin::receive_attack_target(m, target, position)
             });
         if let Some(target) = proposal {
+            // `HoglinAi.setAttackTarget` also erases `BREED_TARGET`: taking
+            // the target ends the love walk the breed goal reads (`in_love`).
+            if let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) {
+                m.extra.in_love = 0;
+            }
             self.set_event_ai_target(mob, Some(target), player);
         }
     }

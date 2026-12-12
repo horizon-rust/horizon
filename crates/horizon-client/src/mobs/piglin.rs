@@ -860,11 +860,14 @@ fn hoglin_retaliates(m: &mut Mob, w: &MobWorld, by: Who, at: Vec3) -> bool {
         && !much_further_than_target(m, w, at)
         && attackable(m, w, by, true)
 }
-/// `HoglinAi.wasHurtBy`, which `Hoglin.hurtServer` calls: a hit ends the
-/// pacified state; a baby retreats from the attacker, an adult retaliates
-/// when `maybeRetaliate` allows. The hurt-by goal does the retaliating, so a
-/// hit that does not get it is used up. A retaliation is broadcast to the
-/// visible adult hoglins (`broadcastAttackTarget`, `NEAREST_VISIBLE_ADULT_HOGLINS`).
+/// `HoglinAi.wasHurtBy`, which `Hoglin.hurtServer` calls: erases `PACIFIED`
+/// and `BREED_TARGET`, the latter read here as the love the breed goal walks
+/// on (`in_love`): a hit ends the pacified state and a hurt hoglin stops
+/// approaching its partner; a baby retreats from the attacker, an adult
+/// retaliates when `maybeRetaliate` allows. The hurt-by goal does the
+/// retaliating, so a hit that does not get it is used up. A retaliation is
+/// broadcast to the visible adult hoglins (`broadcastAttackTarget`,
+/// `NEAREST_VISIBLE_ADULT_HOGLINS`).
 fn hoglin_hurt(
     m: &mut Mob,
     w: &MobWorld,
@@ -873,6 +876,7 @@ fn hoglin_hurt(
     by: Who,
 ) {
     m.extra.ints[0] = 0;
+    m.extra.in_love = 0;
     let Some(at) = w.target_info(by).map(|t| t.position) else {
         return;
     };
@@ -2260,12 +2264,17 @@ fn find_piglin_repellent(m: &Mob, w: &MobWorld) -> Option<[i32; 3]> {
 }
 /// `HoglinBase.throwTarget`: a shove away and up of the attack knockback less
 /// the target's knockback resistance (none at all when that is used up).
+/// Both are attribute values (`getAttributeValue`), the attacker's own
+/// included, not the type's bases.
 fn throw_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     let resistance = match who {
         Who::Mob(id) => cx.w.seen(id).map_or(0.0, |s| s.knockback_resistance),
-        Who::Player => 0.0,
+        Who::Player => cx
+            .w
+            .selected_player()
+            .map_or(0.0, |p| p.knockback_resistance),
     };
-    let power = m.kind.attack_knockback - resistance;
+    let power = m.attrs.attack_knockback - resistance;
     let Some(t) = cx.w.target_info(who) else {
         return;
     };
@@ -2294,8 +2303,8 @@ fn throw_target(m: &mut Mob, who: Who, cx: &mut Cx) {
 }
 /// `HoglinAi.onHitTarget`: an adult that hits a piglin while piglins
 /// outnumber the hoglins around it retreats from that piglin and tells the
-/// hoglins it sees to. (The broadcast of the attack target otherwise is not
-/// ported.)
+/// hoglins it sees to; otherwise it broadcasts the target to them
+/// (`broadcastAttackTarget`, `NEAREST_VISIBLE_ADULT_HOGLINS`).
 fn on_hit_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     if m.is_baby() {
         return;
@@ -2306,6 +2315,14 @@ fn on_hit_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     if species_of(cx.w, who) == Some(Species::Piglin) && piglins_outnumber_hoglins(m) {
         set_avoid_target(m, cx.w, cx.level.random(), who, at);
         broadcast_retreat(m, cx.w, who, at, cx.events);
+    } else {
+        for &mob in &m.extra.piglin.adults {
+            cx.events.push(MobEvent::HoglinAttackTarget {
+                mob,
+                target: who,
+                player: None,
+            });
+        }
     }
 }
 /// `HoglinBase.hurtAndThrowTarget`.
@@ -2336,6 +2353,16 @@ pub fn hoglin_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
             amount,
             source: super::Damage::mob(m.id, from),
         }),
+    }
+    // `HoglinBase.hurtAndThrowTarget` runs the post-attack effects once the
+    // hit lands, before the throw: the held weapon's Fire Aspect ignites a
+    // player victim. A mob victim's ignite goes with its hit instead
+    // (`mob_attacks_mob`'s post-attack), so it is not repeated here.
+    if who == Who::Player
+        && let burn = super::gear::fire_aspect(m)
+        && burn > 0
+    {
+        cx.events.push(cx.w.route_player_event(MobEvent::IgniteIfHit(who, burn)));
     }
     if !m.is_baby() {
         throw_target(m, who, cx);
@@ -3524,6 +3551,24 @@ mod hoglin_pacified_feeding_tests {
         });
         assert!(ran, "vanilla data is missing");
     }
+    /// `HoglinAi.wasHurtBy` erases `PACIFIED` and `BREED_TARGET` together:
+    /// a hit hoglin in love stops walking to its partner, because the
+    /// breed goal it walks on only starts while `in_love > 0`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_hit_hoglin_forgets_its_breed_target() {
+        let mut lr = crate::mobs::world::level_random(5);
+        let ran = with_built_test_world(&[], build(false), |w, _| {
+            let mut m = hoglin(0);
+            m.extra.ints[0] = 200;
+            m.extra.in_love = 600;
+            let mut events = Vec::new();
+            hoglin_hurt(&mut m, w, &mut lr, &mut events, Who::Mob(999));
+            assert_eq!(m.extra.ints[0], 0, "PACIFIED erased");
+            assert_eq!(m.extra.in_love, 0, "BREED_TARGET erased: no love walk");
+        });
+        assert!(ran, "vanilla data is missing");
+    }
 }
 
 #[cfg(test)]
@@ -3598,5 +3643,139 @@ mod fight_pursuit_tests {
             ),
             "vanilla data is missing"
         );
+    }
+}
+
+#[cfg(test)]
+mod hoglin_hurt_target_tests {
+    use super::*;
+    use crate::mobs::world::{test_player, with_built_test_world};
+    use std::sync::Arc;
+
+    /// An adult hoglin at the origin and the test player east of it, with
+    /// the player's knockback resistance set; `f` reads the events of one
+    /// `hoglin_hurt_target` blow on the player.
+    fn blow_on_player(
+        resistance: f64,
+        gear: Option<super::super::gear::Gear>,
+        f: impl FnOnce(&mut Mob, &[MobEvent]),
+    ) {
+        let ran = with_built_test_world(&[], |_, _| {}, |w, types| {
+            let mut w = w.clone();
+            let mut player = test_player(Vec3::new(2.5, 0.0, 0.5));
+            player.knockback_resistance = resistance;
+            w.player = Some(player);
+            let mut kind = types.types["minecraft:hoglin"].clone();
+            // The type's base attack knockback is not the attribute's: the
+            // throw reads the attribute (`attrs`), set here apart from it.
+            kind.attack_knockback = 0.0;
+            let mut m = Mob::new(1, Arc::new(kind), Vec3::new(0.5, 0.0, 0.5), 0.0);
+            m.extra.age = 0;
+            m.attrs.attack_knockback = 1.0;
+            m.attrs.attack_damage = 4.0;
+            m.extra.piglin.adults = vec![77];
+            m.extra.gear = gear.map(Box::new);
+            let mut level = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            let mut cx = Cx {
+                w: &w,
+                level: &mut level.level(),
+                events: &mut events,
+            };
+            hoglin_hurt_target(&mut m, Who::Player, &mut cx);
+            f(&mut m, &events);
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+    fn pushed(events: &[MobEvent]) -> Option<[f64; 3]> {
+        events.iter().find_map(|e| match e {
+            MobEvent::Push { velocity, .. } => Some(*velocity),
+            MobEvent::ForPlayer { event, .. } => match &**event {
+                MobEvent::Push { velocity, .. } => Some(*velocity),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+    /// `HoglinBase.throwTarget`: the attack knockback attribute less the
+    /// target's knockback resistance, and no throw at all when the
+    /// resistance uses the whole of it up.
+    #[test]
+    #[ignore = "daily"]
+    fn a_throw_is_scaled_by_the_players_knockback_resistance() {
+        blow_on_player(1.0, None, |_, events| {
+            assert!(
+                pushed(events).is_none(),
+                "resistance 1 uses attack knockback 1 up: no throw {events:?}"
+            );
+        });
+        // Power 1 - 0.6 = 0.4: the horizontal shove is the power scaled by
+        // 0.2..0.7, the rise by at most half the power.
+        blow_on_player(0.6, None, |_, events| {
+            let v = pushed(events).expect("a throw remains");
+            let horizontal = (v[0] * v[0] + v[2] * v[2]).sqrt();
+            assert!(
+                (0.08..=0.28).contains(&horizontal),
+                "horizontal shove {horizontal} outside 0.4 * (0.2..=0.7)"
+            );
+            assert!(
+                (0.0..=0.2).contains(&v[1]),
+                "rise {} outside 0.4 * 0.5",
+                v[1]
+            );
+        });
+    }
+    /// `HoglinBase.hurtAndThrowTarget`'s post-attack effects run when the
+    /// hit lands, before the throw: a Fire Aspect weapon ignites the
+    /// player victim for 4 seconds a level.
+    #[test]
+    #[ignore = "daily"]
+    fn a_hit_player_burns_with_the_hoglins_fire_aspect() {
+        let mut gear = super::super::gear::Gear::default();
+        gear.slots[super::super::gear::MAIN].push((Arc::from("minecraft:fire_aspect"), 2));
+        blow_on_player(0.0, Some(gear), |_, events| {
+            let ignite = |e: &MobEvent| match e {
+                MobEvent::IgniteIfHit(Who::Player, seconds) => Some(*seconds),
+                MobEvent::ForPlayer { event, .. } => match &**event {
+                    MobEvent::IgniteIfHit(Who::Player, seconds) => Some(*seconds),
+                    _ => None,
+                },
+                _ => None,
+            };
+            assert_eq!(
+                events.iter().find_map(ignite),
+                Some(8),
+                "Fire Aspect II ignites for 8 seconds: {events:?}"
+            );
+            let attack_at = events
+                .iter()
+                .position(|e| matches!(e, MobEvent::AttackPlayer(..)))
+                .expect("the attack itself");
+            let ignite_at = events.iter().position(|e| ignite(e).is_some()).unwrap();
+            assert!(
+                attack_at < ignite_at,
+                "the ignite follows the attack that sets hit_landed"
+            );
+        });
+    }
+    /// `HoglinAi.onHitTarget`'s other branch: a hit that is no piglin
+    /// retreat (`piglinsOutnumberHoglins`) broadcasts the attack target to
+    /// the visible adult hoglins.
+    #[test]
+    #[ignore = "daily"]
+    fn a_hit_broadcasts_the_target_to_the_adult_hoglins() {
+        blow_on_player(0.0, None, |_, events| {
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    MobEvent::HoglinAttackTarget {
+                        mob: 77,
+                        target: Who::Player,
+                        ..
+                    }
+                )),
+                "the neighbour hoglin is told of the player victim: {events:?}"
+            );
+        });
     }
 }
