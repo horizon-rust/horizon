@@ -126,15 +126,13 @@ pub enum ArrowEvent {
         guest: Option<u32>,
     },
     /// `AbstractArrow.hitBlockEnchantmentEffects`: the block the arrow stuck
-    /// in and the weapon it was shot from, for the weapon's
-    /// `minecraft:hit_block` enchantment effects. Server only: a client's
-    /// arrows never run them.
+    /// in, where it struck that block (clamped into it by the consumer, as
+    /// `BlockPos.clampLocationWithin` does), and the weapon it was shot
+    /// from, for the weapon's `minecraft:hit_block` enchantment effects.
+    /// Server only: a client's arrows never run them.
     HitBlock {
         pos: BlockPos,
-        /// The hit location on the block's face (`BlockHitResult.getLocation`),
-        /// before the arrow backs off; the consumer clamps it into the block
-        /// (`BlockPos.clampLocationWithin`) as vanilla's effects see it.
-        at: Vec3,
+        location: Vec3,
         /// `AbstractArrow.getWeaponStack`: the bow or crossbow the arrow was
         /// shot from, or a trident's own stack.
         weapon: crate::items::ItemStack,
@@ -1216,7 +1214,7 @@ impl Ticker<'_, '_, '_, '_> {
     }
     /// `AbstractArrow.onHitBlock`: back off the face by 0.05 along each axis
     /// it moved on, stop, and stick.
-    fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId, at: Vec3) {
+    fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId, location: Vec3) {
         self.st.last_state = Some(state);
         // BlockState.onProjectileHit still sees the deltaMovement it hit at.
         self.st.hit_speed = self.p.velocity.length();
@@ -1242,7 +1240,7 @@ impl Ticker<'_, '_, '_, '_> {
             if let Some(weapon) = weapon {
                 self.st.events.push(ArrowEvent::HitBlock {
                     pos,
-                    at,
+                    location,
                     weapon,
                     projectile: self.p.kind.id(),
                     owner: self.p.owner,

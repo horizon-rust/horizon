@@ -5535,13 +5535,20 @@ impl Game<'_> {
             // datapack hit-block effects where the arrow stuck.
             ArrowEvent::HitBlock {
                 pos,
-                at: hit,
+                location,
                 weapon,
                 projectile,
                 owner,
                 guest,
             } => {
-                self.hit_block_enchantment_effects(&weapon, pos, hit, projectile, owner, guest);
+                self.hit_block_enchantment_effects(
+                    &weapon,
+                    pos,
+                    location,
+                    projectile,
+                    owner,
+                    guest,
+                );
             }
             ArrowEvent::SplashEvent => {
                 self.projectile_event("minecraft:splash", None, [at.x, at.y, at.z]);

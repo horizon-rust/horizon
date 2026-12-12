@@ -926,6 +926,22 @@ impl Game<'_> {
                         if let Some(conn) = self.trident_guest_conn(id) {
                             self.trident_hits_guest(&t, conn, damage, attack);
                         }
+                        // `doPostAttackEffectsWithItemSource` for the
+                        // trident's own stack: a datapack ignite or applied
+                        // effect on it lands on the mob it hurt, as on the
+                        // generic trident path. Channeling's post-attack
+                        // kinds (summon/sound) are not ones that loop
+                        // applies, so `channel_lightning` below stays its
+                        // only strike.
+                        if hurt_at.is_some() {
+                            self.projectile_weapon_post_attack(
+                                Some(Who::Player),
+                                &t.stack,
+                                Who::Mob(id),
+                                "minecraft:trident",
+                                "minecraft:trident",
+                            );
+                        }
                         // `minecraft:post_attack` of Channeling, on the victim.
                         if let Some(at) = hurt_at
                             && t.stack.enchantment_level("minecraft:channeling") > 0
