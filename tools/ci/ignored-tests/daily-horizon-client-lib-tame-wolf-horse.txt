@@ -1,0 +1,2 @@
+# A tamed wolf leaves a tamed horse of any AbstractHorse kind alone, using prepared vanilla resources.
+horizon-client-lib mobs::tame::tests::a_pet_leaves_a_tamed_undead_horse_alone lib daily resources

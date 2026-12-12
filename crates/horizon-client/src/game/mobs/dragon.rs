@@ -3118,7 +3118,25 @@ impl Game<'_> {
                 .into_iter()
                 .filter(|p| p.alive && !p.creative && !p.spectator)
                 .collect();
-            for p in players {
+            // `Entity.doTeamsAllowDamage` of the dragon against each player,
+            // as the mob loop below asks it: wings still push a protected
+            // teammate, but neither wing nor head damage lands.
+            let dragon_team = self.mob_team(d.id);
+            let allowed: Vec<bool> = players
+                .iter()
+                .map(|p| {
+                    let theirs = match p.who {
+                        FightWho::Host => self.player_team(),
+                        FightWho::Guest(conn) => self
+                            .lan
+                            .as_ref()
+                            .and_then(|h| h.hub.guest(conn))
+                            .and_then(|g| self.score.board.players_team(&g.name)),
+                    };
+                    horizon_client::scoreboard::teams_allow_damage(dragon_team, theirs)
+                })
+                .collect();
+            for (p, &allowed) in players.iter().zip(&allowed) {
                 // knockBack, once for each wing whose zone holds them.
                 for w in wings {
                     let zone = w
@@ -3128,15 +3146,19 @@ impl Game<'_> {
                         let (xd, zd) = (p.position.x - bc, p.position.z - bz);
                         let dd = (xd * xd + zd * zd).max(0.1);
                         let push = Vec3::new(xd / dd * 4.0, f64::from(0.2_f32), zd / dd * 4.0);
-                        self.as_fight_player(p.who, |g| g.dragon_wing_knock_back(push, sitting));
+                        self.as_fight_player(p.who, |g| {
+                            g.dragon_wing_knock_back(push, sitting, allowed)
+                        });
                     }
                 }
                 // hurt: the head and the neck.
-                for h in heads {
-                    if h.inflate(Vec3::new(1.0, 1.0, 1.0)).intersects(p.bounds) {
-                        self.as_fight_player(p.who, |g| {
-                            g.dragon_hurts_player("minecraft:mob_attack", 10.0);
-                        });
+                if allowed {
+                    for h in heads {
+                        if h.inflate(Vec3::new(1.0, 1.0, 1.0)).intersects(p.bounds) {
+                            self.as_fight_player(p.who, |g| {
+                                g.dragon_hurts_player("minecraft:mob_attack", 10.0);
+                            });
+                        }
                     }
                 }
             }
@@ -3507,12 +3529,14 @@ impl Game<'_> {
     }
     /// `EnderDragon.knockBack` on the player in a wing's zone: pushed away
     /// from the body, and hurt for 5 unless the dragon is perched
-    /// (`isSitting`) or a mob hurt the player within the last 2 ticks
-    /// (`getLastHurtByMobTimestamp() < tickCount - 2`).
-    fn dragon_wing_knock_back(&mut self, push: Vec3, sitting: bool) {
+    /// (`isSitting`), their teams forbid the damage
+    /// (`Entity.doTeamsAllowDamage`), or a mob hurt the player within the
+    /// last 2 ticks (`getLastHurtByMobTimestamp() < tickCount - 2`). The
+    /// post-attack effects (Thorns) follow the same gate as the damage.
+    fn dragon_wing_knock_back(&mut self, push: Vec3, sitting: bool, teams_allow: bool) {
         let now = self.world.game_time;
         let hurt_lately = self.player_hurt_by().is_some_and(|(_, at)| at >= now - 2);
-        let hurts = !sitting && !hurt_lately && !self.creative;
+        let hurts = teams_allow && !sitting && !hurt_lately && !self.creative;
         if hurts {
             self.note_dragon_attacker("minecraft:mob_attack");
         }
@@ -3555,7 +3579,8 @@ impl Game<'_> {
             }
             p.health.sync_velocity |= marked;
         }
-        if !sitting
+        if teams_allow
+            && !sitting
             && !hurt_lately
             && let Some(id) = self.dragon.as_ref().map(|d| d.id)
         {
