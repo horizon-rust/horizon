@@ -1380,9 +1380,11 @@ impl BlockEntities {
                     self.add(pos);
                 }
             }
-            Ticking::Idle => self.cancel(&pos),
-            // Another block: the game removes or replaces the block entity.
-            Ticking::No => {}
+            // No ticker for the new state (`updateBlockEntityTicker` with a
+            // null ticker): the slot goes now, not at the next promotion, so
+            // ticking again before then earns a fresh one at the end. The
+            // game then removes or replaces the block entity itself.
+            Ticking::Idle | Ticking::No => self.cancel(&pos),
         }
     }
     /// The start of `Level.tickBlockEntities`: pending slots join the list
@@ -2053,6 +2055,16 @@ mod tests {
         b.insert(w, BlockEntity::Jukebox(Default::default()));
         assert_eq!(order(&mut b, &s), [p, q]);
         assert_eq!(slots(&b, w), None);
+        // A state change to a block with no ticker drops the slot at once
+        // (`updateBlockEntityTicker`), so ticking again before the next
+        // promotion earns a fresh slot at the end, not the old one back.
+        let slot_q = slots(&b, q);
+        s.insert(q, 0);
+        b.state_changed(q, 1, 0);
+        s.insert(q, 1);
+        b.state_changed(q, 0, 1);
+        assert_eq!(order(&mut b, &s), [p, q]);
+        assert_ne!(slots(&b, q), slot_q);
     }
 
     #[test]
