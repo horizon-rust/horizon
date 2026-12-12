@@ -532,14 +532,14 @@ impl Extras {
     /// Written only once something differs from the defaults, so a vanilla
     /// setup gains no file. The settings stores of this file follow these lines
     /// (`horizon_hooks::settings`).
-    pub fn save(&self, dir: &Path) {
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let path = dir.join(FILE);
         let mut text = self.serialize();
         let stores_default = horizon_hooks::settings::engine::append(FILE, &mut text);
         if *self == Self::default() && stores_default && !path.exists() {
-            return;
+            return Ok(());
         }
-        let _ = fs::write(path, text);
+        fs::write(path, text)
     }
 }
 

@@ -800,9 +800,6 @@ impl Settings {
     }
     pub fn save(&self, path: &Path) {
         self.describe_for_crashes();
-        if let Err(e) = fs::write(path, self.serialize()) {
-            log::warn!("Horizon: options.txt is not saved: {e}");
-        }
         if let Some(dir) = path.parent() {
             self.horizon.save(dir);
             // Written by its store below, with the other stores' own files.
@@ -811,7 +808,15 @@ impl Settings {
             extras.better_grass = self.better_grass;
             extras.emote_key = self.keys.get("key.emote").to_owned();
             extras.fullbright_key = self.keys.get("key.fullbright").to_owned();
-            extras.save(dir);
+            if let Err(e) = extras.save(dir) {
+                log::warn!("Horizon: {} is not saved: {e}", crate::extras::FILE);
+                return;
+            }
+        }
+        if let Err(e) = fs::write(path, self.serialize()) {
+            log::warn!("Horizon: options.txt is not saved: {e}");
+        }
+        if let Some(dir) = path.parent() {
             horizon_hooks::settings::engine::save_own(dir, &[crate::extras::FILE]);
             self.mods.save(&crate::logging::shared_dir(dir));
         }
@@ -1224,6 +1229,24 @@ mod tests {
             )
             .better_grass,
             BetterGrassMode::Fast
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_extras_save_keeps_legacy_better_grass_option() {
+        let dir = scratch("better-grass-save-failure");
+        let options = dir.join("options.txt");
+        fs::write(&options, "horizonBetterGrass:\"off\"\n").unwrap();
+        fs::create_dir(dir.join(crate::extras::FILE)).unwrap();
+
+        let loaded = Settings::load(&options);
+        loaded.save(&options);
+
+        assert!(
+            fs::read_to_string(&options)
+                .unwrap()
+                .contains("horizonBetterGrass:\"off\"")
         );
         let _ = fs::remove_dir_all(&dir);
     }
