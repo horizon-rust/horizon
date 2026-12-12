@@ -118,6 +118,11 @@ pub struct Seen {
     pub hurt_recently: bool,
     /// `Hoglin.canBeHunted`: an adult hoglin without `CannotBeHunted`.
     pub huntable: bool,
+    /// A piglin's saved `CannotHunt` flag (`AbstractPiglin.canHunt` is its
+    /// inverse); false for the species that cannot hunt at all.
+    pub cannot_hunt: bool,
+    /// The mob's effective `Attributes.FOLLOW_RANGE`.
+    pub follow_range: f64,
     /// A happy ghast's `isOnStillTimeout` (a player on its back holds it).
     pub still: bool,
     /// `Armadillo.isScared`: rolling, rolled up or unrolling (spiders avoid
