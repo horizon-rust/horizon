@@ -1084,15 +1084,10 @@ impl Game<'_> {
             };
             self.falling.update(i, |f| {
                 let raw = &mut f.saved.get_or_insert_with(|| Box::new((uuid, empty()))).1;
-                set_key(
-                    raw,
-                    "Tags",
-                    Tag::List(
-                        tags.iter()
-                            .map(|s| Tag::String(s.as_str().into()))
-                            .collect(),
-                    ),
-                );
+                // `Entity.entityTags` is a HashSet, saved in its iteration order.
+                let list = tags.iter().map(|s| Tag::String(s.as_str().into()));
+                let list = horizon_client::fastutil_order::hash_set_order(list, Tag::string_hash);
+                set_key(raw, "Tags", Tag::List(list));
             });
             return true;
         }
@@ -1107,15 +1102,11 @@ impl Game<'_> {
                         map.remove(&"Tags".into());
                     }
                 } else {
-                    set_key(
-                        raw,
-                        "Tags",
-                        Tag::List(
-                            tags.iter()
-                                .map(|s| Tag::String(s.as_str().into()))
-                                .collect(),
-                        ),
-                    );
+                    // `Entity.entityTags` is a HashSet, saved in its iteration order.
+                    let list = tags.iter().map(|s| Tag::String(s.as_str().into()));
+                    let list =
+                        horizon_client::fastutil_order::hash_set_order(list, Tag::string_hash);
+                    set_key(raw, "Tags", Tag::List(list));
                 }
             });
             return true;
@@ -1131,10 +1122,9 @@ impl Game<'_> {
             }
             return true;
         }
-        let list = tags
-            .iter()
-            .map(|s| Tag::String(s.as_str().into()))
-            .collect();
+        // `Entity.entityTags` is a HashSet, saved in its iteration order.
+        let list = tags.iter().map(|s| Tag::String(s.as_str().into()));
+        let list = horizon_client::fastutil_order::hash_set_order(list, Tag::string_hash);
         set_key(raw, "Tags", Tag::List(list));
         true
     }
