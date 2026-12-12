@@ -577,7 +577,8 @@ impl Game<'_> {
                     // The load kitted an evil variant's goals into the fresh
                     // copy the copy-back just replaced: put them on the
                     // resident AI (`Rabbit.setVariant` on the loaded entity;
-                    // a no-op when the resident was already evil).
+                    // the goal guard keeps an already-evil resident from
+                    // registering them twice).
                     if slot.species() == horizon_client::mobs::Species::Rabbit
                         && slot.extra.variant == horizon_client::mobs::rabbit::EVIL
                     {

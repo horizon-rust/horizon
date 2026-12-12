@@ -275,15 +275,18 @@ pub fn set_variant(m: &mut Mob, variant: u8) {
 /// load, never saved) and the "Killer Bunny" name.
 fn set_evil(m: &mut Mob) {
     use super::finalize::{Attr, Op, add_transient_modifier, remove_modifier, set_base};
-    if m.ai.goals.has("MeleeAttack") {
-        return;
-    }
     set_base(m, Attr::Armor, 8.0);
-    m.ai.goals.add(4, MeleeAttack::new(1.4, true));
-    m.ai.targets.add(1, HurtByTarget::new().alert());
-    m.ai.targets.add(2, NearestTarget::player(true));
-    m.ai.targets
-        .add(2, NearestTarget::species(&[Species::Wolf], true));
+    // Vanilla guards only the goal registrations: armor, the transient
+    // bonus and the name check run on every `setVariant(EVIL)`, so a rabbit
+    // that went evil -> non-evil -> evil regains the bonus `setVariant` of
+    // the non-evil variant took off, without registering the goals twice.
+    if !m.ai.goals.has("MeleeAttack") {
+        m.ai.goals.add(4, MeleeAttack::new(1.4, true));
+        m.ai.targets.add(1, HurtByTarget::new().alert());
+        m.ai.targets.add(2, NearestTarget::player(true));
+        m.ai.targets
+            .add(2, NearestTarget::species(&[Species::Wolf], true));
+    }
     // A save written with the bonus as a permanent modifier (an older
     // Horizon build wrote it saved) loads that first; drop it so the bonus
     // is counted once, as the transient vanilla keeps.
@@ -605,7 +608,7 @@ mod tests {
         // `Rabbit.setVariant(EVIL)`: armor 8, attack plus 5 as a transient
         // modifier, the bite goal and the name, all before any tick runs.
         use crate::mobs::finalize::{
-            Attr, base_value, has_modifier, has_transient_modifier, value,
+            Attr, base_value, has_modifier, has_transient_modifier, set_base, value,
         };
         let mut m = rabbit();
         register(&mut m);
@@ -634,6 +637,29 @@ mod tests {
             "minecraft:evil"
         ));
         assert_eq!(value(&m, Attr::AttackDamage), 0.0);
+        // Back to evil: vanilla re-applies armor, the transient bonus and
+        // the name check on every `setVariant(EVIL)` — only the goal
+        // registrations are guarded, so the bite goal stays (once) and the
+        // bonus comes back at exactly +5, not 0 or +10.
+        set_base(&mut m, Attr::Armor, 3.0);
+        m.custom_name = None;
+        m.custom_name_text = None;
+        set_variant(&mut m, EVIL);
+        assert_eq!(base_value(&m, Attr::Armor), 8.0);
+        assert_eq!(value(&m, Attr::AttackDamage), 5.0);
+        assert!(has_transient_modifier(
+            &m,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
+        assert!(m.ai.goals.has("MeleeAttack"));
+        assert!(
+            m.custom_name
+                .as_deref()
+                .is_some_and(|n| n.contains("killer_bunny")),
+            "{:?}",
+            m.custom_name
+        );
     }
 
     #[test]
