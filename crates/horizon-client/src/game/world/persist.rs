@@ -987,6 +987,7 @@ impl Game<'_> {
             .iter()
             .find_map(|g| (g.entity_id >= 0 && g.entity_id as u32 == id).then_some(Who::Mob(id)))
     }
+
     /// A saved fireball or wind charge.
     pub(super) fn load_fireball(
         &mut self,
