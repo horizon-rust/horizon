@@ -1296,6 +1296,7 @@ struct Game<'a> {
     level: Level,
     /// Must precede session_lock: dropping the writer drains writes while the world is locked.
     player_autosaves: horizon_client::lan::playerdata::Autosaves,
+    pending_autosave_notification: bool,
     session_lock: Option<horizon_client::save::SessionLock>,
     /// The prepared world is installed. The session lock is taken earlier so tag
     /// reads see ready tables, and is not this marker: a final save before the
@@ -11797,6 +11798,7 @@ impl<'a> Game<'a> {
             save,
             level,
             player_autosaves: Default::default(),
+            pending_autosave_notification: false,
             session_lock: None,
             world_adopted: false,
             audio,

@@ -119,9 +119,7 @@ impl Game<'_> {
         // The order's contract: a player whose file still cannot be written keeps their last one
         // while the world is saved all the same (`save_leaving_guests` names them), and the stop
         // fails.
-        let failed = (self.stop_players.iter().flatten())
-            .filter(|(_, state)| matches!(state, super::lan::StopSave::Failed { .. }))
-            .count();
+        let failed = self.failed_stop_saves();
         if failed > 0 {
             remember_shutdown(&mut failure, format!("player files not saved: {failed}"));
         }
@@ -134,6 +132,14 @@ impl Game<'_> {
             Some(message) => Err(message.into()),
             None => Ok(()),
         }
+    }
+
+    pub(super) fn failed_stop_saves(&self) -> usize {
+        self.stop_players
+            .iter()
+            .flatten()
+            .filter(|(_, state)| matches!(state, super::lan::StopSave::Failed { .. }))
+            .count()
     }
 
     /// `PlayerList.removeAll` and the shutdown kick, in vanilla's order: an integrated

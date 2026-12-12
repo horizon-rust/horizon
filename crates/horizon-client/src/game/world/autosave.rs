@@ -44,7 +44,27 @@ impl Game<'_> {
                 self.native_player_save_to_file(player.uuid, &player.name, &directory);
             }
         }
-        self.player_autosaves.writes_finished()
+        let result = self.player_autosaves.writes_finished();
+        if self.pending_autosave_notification && !matches!(result, Ok(false)) {
+            self.pending_autosave_notification = false;
+            if matches!(result, Ok(true)) && self.check_player_saves().is_ok() {
+                self.notify_game_saved(false);
+            }
+        }
+        result
+    }
+
+    // Completion errors are consumed once, including by tick polling. A later save
+    // can supersede them only by actually replacing the affected players' files.
+    pub(super) fn check_player_saves(&self) -> Result<()> {
+        let failed = self.failed_stop_saves();
+        if failed > 0 {
+            return Err(format!("player files not saved: {failed}").into());
+        }
+        if self.player_autosaves.unsaved_players() {
+            return Err("player files not saved".into());
+        }
+        Ok(())
     }
 
     pub(super) fn save_game_metadata(&mut self) -> Result<()> {
@@ -62,8 +82,11 @@ impl Game<'_> {
         self.save_schedule();
         self.save_warden_tracker();
         self.sync_level();
-        // Level::write can synchronously replace the integrated owner file.
-        let _ = self.finish_player_autosaves(true);
+        // Finish the previous batch before replacing the owner file or starting
+        // a retry. Check outstanding failures after the newer snapshots land.
+        if let Err(error) = self.finish_player_autosaves(true) {
+            log::warn!("Horizon: previous player save failed: {error}");
+        }
         // A stop's player phase saved the owner before the world, or could not
         // (`save_leaving_guests`): level.dat keeps that, and no player file follows it. An
         // owner a panic displaced is unplaced, which `store_owner` skips, and `keep_owner_files`
@@ -165,7 +188,6 @@ impl Game<'_> {
             }
         }
         self.save_world_state();
-        self.message = Some(("Saved the game".into(), Instant::now()));
         Ok(())
     }
 
@@ -186,15 +208,26 @@ impl Game<'_> {
         self.save_level(wait)?;
         self.save_parked_levels(wait)?;
         self.save_game_metadata()?;
-        let _ = self.finish_player_autosaves(wait);
-        self.native_world_saved(wait);
+        self.pending_autosave_notification = !wait;
+        let players = self.finish_player_autosaves(wait);
+        // Flush even a partial batch: successful files already have their seals.
         if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
             sink.flush(horizon_core::provenance::Flush::Save);
         }
-        if dedicated {
-            dedicated::events::record_server("saved", serde_json::json!({}));
+        if wait {
+            players?;
+            self.check_player_saves()?;
+            self.notify_game_saved(true);
         }
         Ok(())
+    }
+
+    fn notify_game_saved(&mut self, wait: bool) {
+        self.message = Some(("Saved the game".into(), Instant::now()));
+        self.native_world_saved(wait);
+        if self.is_dedicated_server() {
+            dedicated::events::record_server("saved", serde_json::json!({}));
+        }
     }
 }
 
