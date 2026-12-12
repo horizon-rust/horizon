@@ -5352,9 +5352,10 @@ impl Game<'_> {
     /// (`#impact_projectiles`) breaks the block when `Projectile.mayInteract`
     /// and `Projectile.mayBreak` allow it, which takes the
     /// `projectiles_can_break_blocks` rule and a shooter that may break blocks
-    /// (`canBreakBlockInAdventureMode`: a resolved mob's arrow needs its
-    /// actual projectile predicate and mob_griefing). Other owner/kind paths
-    /// retain their existing policy. A pot is cracked first (flags 260).
+    /// (`canBreakBlockInAdventureMode`: a mob owner needs mob_griefing and
+    /// its projectile's own `can_break` predicate matching, an adventure
+    /// player owner that predicate matching). Other owner paths retain
+    /// their existing policy. A pot is cracked first (flags 260).
     fn projectile_breaks_block(&mut self, p: &Projectile, pos: [i32; 3]) {
         use horizon_client::command::args::GameMode;
         let impact = matches!(
@@ -5371,26 +5372,40 @@ impl Game<'_> {
                 | ProjectileKind::BreezeWindCharge
         );
         use horizon_client::arrows::OwnerLookup;
+        // `Projectile.canBreakBlockInAdventureMode`'s predicate branch: the
+        // projectile's own `can_break` matching this block. List entries are
+        // alternatives, so each supported entry may match independently; an
+        // unsupported entry never matches, and a list with no supported
+        // matching entry is denied.
+        let predicate_allows = |p: &Projectile| {
+            let Some(predicate) = p.can_break.as_ref() else {
+                return false;
+            };
+            use horizon_core::nbt::Tag;
+            let entry_allows = |entry: &Tag| {
+                matches!(entry, Tag::Compound(_))
+                    && super::game_mode::projectile_predicate_supported(entry)
+                    && self.adventure_predicate_at(entry, pos)
+            };
+            match predicate {
+                Tag::List(entries) => entries.iter().any(entry_allows),
+                single => entry_allows(single),
+            }
+        };
         let shooter_may_break = match p.owner {
             // ServerPlayer.mayInteract (this runs as the shooter), then
-            // Player.mayBreak's adventure-mode refusal.
+            // `Projectile.canBreakBlockInAdventureMode`: a non-adventure
+            // player always may, an adventure one only where its
+            // projectile's predicate matches.
             Some(Who::Player) => {
                 self.may_interact_at(BlockPos::new(pos[0], pos[1], pos[2]))
-                    && self.mode != GameMode::Adventure
+                    && (self.mode != GameMode::Adventure || predicate_allows(p))
             }
             Some(Who::Mob(_)) => {
-                matches!(p.kind, ProjectileKind::Arrow { .. })
-                    && self
-                        .ui
-                        .rules
-                        .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
-                    && p.arrow
-                        .as_ref()
-                        .and_then(|a| a.can_break.as_ref())
-                        .is_some_and(|predicate| {
-                            super::game_mode::projectile_predicate_supported(predicate)
-                                && self.adventure_predicate_at(predicate, pos)
-                        })
+                self.ui
+                    .rules
+                    .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
+                    && predicate_allows(p)
             }
             None => !p.owner_uuid.is_some_and(|u| self.non_player_entity(u)),
         };
@@ -11401,6 +11416,124 @@ mod loaded_mob_arrow_permission_tests {
                 missing.is_empty(),
                 "actual loaded Mob arrow model/permission mismatches: {missing:?}"
             );
+        });
+    }
+}
+
+#[cfg(test)]
+mod projectile_can_break_tests {
+    use super::super::native_entity_refs::tests::with_game;
+    use super::{Game, Projectile, ProjectileKind};
+    use horizon_client::command::args::GameMode;
+    use horizon_client::mobs::Who;
+    use horizon_core::geometry::Vec3;
+
+    const POS: [i32; 3] = [1, 64, 1];
+
+    fn place(game: &mut Game<'_>, block: &str) {
+        let state = game.pack.assets.registry.default_state(block).unwrap();
+        game.world.set(POS[0], POS[1], POS[2], state).unwrap();
+    }
+    fn block(game: &Game<'_>) -> String {
+        (*game
+            .res
+            .facts()
+            .get(game.world.block(POS[0], POS[1], POS[2]))
+            .name)
+            .to_owned()
+    }
+    fn predicate(block: &str) -> horizon_core::nbt::Tag {
+        horizon_core::nbt::parse_snbt(&format!("{{blocks:\"minecraft:{block}\"}}"))
+            .unwrap()
+            .0
+    }
+    fn shot(kind: ProjectileKind, owner: Who, id: u32) -> Projectile {
+        let mut p = Projectile::new(kind, Vec3::ZERO, Some(owner));
+        p.id = id;
+        p
+    }
+
+    /// `Projectile.mayBreak`/`canBreakBlockInAdventureMode` over the stored
+    /// predicate: a mob's snowball breaks only where its `can_break` matches
+    /// (mob_griefing on), an adventure player's arrow likewise, and a
+    /// survival player's arrow as before.
+    #[test]
+    #[ignore = "daily"]
+    fn stored_can_break_gates_mob_and_adventure_projectiles() {
+        with_game(|game| {
+            assert!(
+                game.ui
+                    .rules
+                    .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING),
+                "mob_griefing defaults on, as vanilla's"
+            );
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            // A mob's snowball: matching predicate breaks, otherwise not.
+            place(game, "minecraft:chorus_flower");
+            let mut snowball = shot(ProjectileKind::Snowball, Who::Mob(77), 1);
+            snowball.can_break = Some(predicate("chorus_flower"));
+            game.projectile_breaks_block(&snowball, POS);
+            assert_eq!(block(game), "minecraft:air");
+            for wrong in [Some(predicate("stone")), None] {
+                place(game, "minecraft:chorus_flower");
+                snowball.can_break = wrong;
+                game.projectile_breaks_block(&snowball, POS);
+                assert_eq!(block(game), "minecraft:chorus_flower");
+            }
+            // A supported list entry matches independently of an unsupported
+            // sibling; an unsupported entry never matches on its own.
+            let unsupported_stone = horizon_core::nbt::parse_snbt(
+                "{blocks:\"minecraft:stone\",nbt:{x:1}}",
+            )
+            .unwrap()
+            .0;
+            let unsupported_chorus = horizon_core::nbt::parse_snbt(
+                "{blocks:\"minecraft:chorus_flower\",nbt:{x:1}}",
+            )
+            .unwrap()
+            .0;
+            snowball.can_break = Some(horizon_core::nbt::Tag::List(vec![
+                predicate("chorus_flower"),
+                unsupported_stone,
+            ]));
+            place(game, "minecraft:chorus_flower");
+            game.projectile_breaks_block(&snowball, POS);
+            assert_eq!(block(game), "minecraft:air");
+            for denied in [
+                horizon_core::nbt::Tag::List(vec![unsupported_chorus.clone()]),
+                horizon_core::nbt::Tag::List(vec![predicate("stone"), unsupported_chorus]),
+            ] {
+                place(game, "minecraft:chorus_flower");
+                snowball.can_break = Some(denied);
+                game.projectile_breaks_block(&snowball, POS);
+                assert_eq!(block(game), "minecraft:chorus_flower");
+            }
+            // An adventure player's arrow: the same gate.
+            game.set_mode(GameMode::Adventure);
+            let mut arrow = shot(
+                ProjectileKind::Arrow {
+                    base_damage: 2.0,
+                    critical: false,
+                    effect: None,
+                },
+                Who::Player,
+                2,
+            );
+            arrow.can_break = Some(predicate("chorus_flower"));
+            place(game, "minecraft:chorus_flower");
+            game.projectile_breaks_block(&arrow, POS);
+            assert_eq!(block(game), "minecraft:air");
+            arrow.can_break = None;
+            place(game, "minecraft:chorus_flower");
+            game.projectile_breaks_block(&arrow, POS);
+            assert_eq!(block(game), "minecraft:chorus_flower");
+            // A survival player's arrow needs no predicate, as before.
+            game.set_mode(GameMode::Survival);
+            game.projectile_breaks_block(&arrow, POS);
+            assert_eq!(block(game), "minecraft:air");
         });
     }
 }

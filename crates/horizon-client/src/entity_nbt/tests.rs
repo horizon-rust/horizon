@@ -55,31 +55,131 @@ fn arrow_can_break_mutation_clone_and_absent_load_save_actual_state() {
     );
     let (mut arrow, _) = super::arrow_from_nbt(&raw, None, |_| None).unwrap();
     let original = raw.get("can_break").unwrap().clone();
-    assert_eq!(
-        arrow.arrow.as_ref().unwrap().can_break.as_ref(),
-        Some(&original)
-    );
+    assert_eq!(arrow.can_break.as_ref(), Some(&original));
     let replacement = parse("{blocks:\"minecraft:stone\"}");
-    arrow.arrow.as_mut().unwrap().can_break = Some(replacement.clone());
+    arrow.can_break = Some(replacement.clone());
     let cloned = arrow.clone();
     for source in [None, Some(&raw)] {
         let saved = super::arrow_to_nbt(&cloned, [197, 0, 0, 1], None, None, source).unwrap();
         assert_eq!(saved.get("can_break"), Some(&replacement));
         assert_eq!(saved.get("NoGravity"), Some(&super::Tag::Byte(1)));
     }
-    arrow.arrow.as_mut().unwrap().can_break = None;
+    arrow.can_break = None;
     let saved = super::arrow_to_nbt(&arrow, [197, 0, 0, 1], None, None, Some(&raw)).unwrap();
     assert!(saved.get("can_break").is_none());
     assert_eq!(saved.get("marker"), Some(&super::Tag::Int(37)));
     let absent = parse("{id:\"minecraft:arrow\",Pos:[1d,200d,1d]}");
     let (fresh, _) = super::arrow_from_nbt(&absent, None, |_| None).unwrap();
-    assert!(fresh.arrow.as_ref().unwrap().can_break.is_none());
+    assert!(fresh.can_break.is_none());
     assert!(
         super::arrow_to_nbt(&fresh, [197, 0, 0, 2], None, None, Some(&raw))
             .unwrap()
             .get("can_break")
             .is_none()
     );
+}
+
+/// `Projectile.readAdditionalSaveData`/`addAdditionalSaveData`: a non-arrow
+/// projectile's `can_break` survives a load-save cycle with no loaded
+/// compound to lean on, as vanilla's does.
+#[test]
+fn non_arrow_can_break_survives_load_and_save() {
+    let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+    let predicate = parse("{blocks:\"minecraft:chorus_flower\"}");
+    let at = "{id:\"%s\",Pos:[1d,200d,1d],can_break:{blocks:\"minecraft:chorus_flower\"}}";
+    // A snowball (`ThrowableItemProjectile`).
+    let raw = parse(&at.replace("%s", "minecraft:snowball"));
+    let p = super::throwable_from_nbt(&raw, None).unwrap();
+    let saved = super::throwable_to_nbt(&p, [1; 4], None, None).unwrap();
+    assert_eq!(saved.get("can_break"), Some(&predicate), "snowball");
+    // A small fireball (`AbstractHurtingProjectile`).
+    let raw = parse(&at.replace("%s", "minecraft:small_fireball"));
+    let p = super::fireball_from_nbt(&raw, None).unwrap();
+    let saved = super::fireball_to_nbt(&p, [1; 4], None, None).unwrap();
+    assert_eq!(saved.get("can_break"), Some(&predicate), "small_fireball");
+    // A trident (`AbstractArrow`).
+    let raw = parse(&at.replace("%s", "minecraft:trident"));
+    let n = trident_from_nbt(&raw).unwrap();
+    let item = ItemStack::new("minecraft:trident", 1);
+    let tag = trident_to_nbt(
+        &TridentSave {
+            position: n.position,
+            motion: n.motion,
+            yaw: n.yaw,
+            pitch: n.pitch,
+            in_ground: n.in_ground,
+            life: n.life,
+            shake: n.shake,
+            dealt_damage: n.dealt_damage,
+            pickup: n.pickup,
+            left_owner: n.left_owner,
+            has_been_shot: n.has_been_shot,
+            owner: n.owner,
+            no_gravity: n.no_gravity,
+            on_ground: n.on_ground,
+            fire_ticks: n.fire_ticks,
+            fall_distance: n.fall_distance,
+            sound_event: &n.sound_event,
+            item: &item,
+            can_break: n.can_break.as_ref(),
+        },
+        [1; 4],
+        None,
+    );
+    assert_eq!(tag.get("can_break"), Some(&predicate), "trident");
+    // A firework rocket.
+    let raw = parse(&at.replace("%s", "minecraft:firework_rocket"));
+    let n = super::firework_rocket_from_nbt(&raw, None).unwrap();
+    let item = n
+        .item
+        .clone()
+        .unwrap_or_else(|| ItemStack::new("minecraft:firework_rocket", 1));
+    let tag = super::firework_rocket_to_nbt(
+        &super::RocketSave {
+            rotation: n.rotation,
+            position: n.position,
+            motion: n.motion,
+            life: n.life,
+            lifetime: n.lifetime,
+            item: &item,
+            angled: n.angled,
+            owner: n.owner_uuid,
+            left_owner: n.left_owner,
+            on_ground: n.on_ground,
+            has_been_shot: n.has_been_shot,
+            fall_distance: n.fall_distance,
+            can_break: n.can_break.as_ref(),
+        },
+        [1; 4],
+        None,
+    );
+    assert_eq!(tag.get("can_break"), Some(&predicate), "firework_rocket");
+}
+
+/// `AbstractArrow`'s constructor applies the pickup stack's implicit
+/// components: an arrow shot from a `can_break` stack carries the predicate
+/// as its own `can_break`, independent of the pickup item it retains.
+#[test]
+fn arrow_shot_from_a_can_break_stack_saves_the_predicate() {
+    let predicate = horizon_core::nbt::parse_snbt("{blocks:\"minecraft:chorus_flower\"}")
+        .unwrap()
+        .0;
+    let mut stack = ItemStack::new("minecraft:arrow", 1);
+    stack
+        .data_mut()
+        .set_other("minecraft:can_break", Some(predicate.clone()));
+    let mut p = crate::projectiles::Projectile::new(
+        crate::projectiles::ProjectileKind::Arrow {
+            base_damage: 2.0,
+            critical: false,
+            effect: None,
+        },
+        Vec3::new(1.0, 200.0, 1.0),
+        None,
+    );
+    p.set_arrow_item(&stack);
+    let saved = super::arrow_to_nbt(&p, [1; 4], None, None, None).unwrap();
+    assert_eq!(saved.get("can_break"), Some(&predicate));
 }
 
 /// `EvokerFangs` extends `Entity` and never moves: `Entity.saveWithoutId`
@@ -997,6 +1097,7 @@ fn rocket_and_trident_round_trip() {
             on_ground: true,
             has_been_shot: false,
             fall_distance: 2.5,
+            can_break: None,
         },
         [1, 2, 3, 4],
         None,
@@ -1031,6 +1132,7 @@ fn rocket_and_trident_round_trip() {
             fall_distance: 0.0,
             sound_event: TRIDENT_HIT_GROUND,
             item: &trident,
+            can_break: None,
         },
         [1, 2, 3, 4],
         None,
@@ -2164,6 +2266,7 @@ fn summoned_trident_defaults_are_not_pickable_or_already_shot() {
             fall_distance: 0.0,
             sound_event: TRIDENT_HIT_GROUND,
             item: &trident,
+            can_break: None,
         },
         [0; 4],
         Some(&raw),

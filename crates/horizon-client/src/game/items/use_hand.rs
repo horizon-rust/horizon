@@ -927,11 +927,11 @@ impl Game<'_> {
             // using the ammo, so the arrow is CREATIVE_ONLY, and only the first
             // of a volley is the player's to take; else setOwner(player) lets
             // it be picked up.
+            arrow.set_arrow_item(&horizon_client::arrows::drawn_ammo(
+                &ammo,
+                self.creative || infinity || index > 0,
+            ));
             if let Some(a) = arrow.arrow.as_mut() {
-                a.set_item(&horizon_client::arrows::drawn_ammo(
-                    &ammo,
-                    self.creative || infinity || index > 0,
-                ));
                 a.set_owner(Some(horizon_client::mobs::Who::Player));
                 a.fired_from_weapon = weapon.clone();
                 a.pierce = pierce;

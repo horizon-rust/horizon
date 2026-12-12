@@ -330,6 +330,10 @@ pub struct Projectile {
     pub left_owner: bool,
     /// Non-arrow Projectile.hasBeenShot, independent of entity age.
     pub has_been_shot: bool,
+    /// `Projectile.canBreak`: the `AdventureModePredicate` its block hits are
+    /// judged by (`Projectile.mayBreak`), from its spawn stack's
+    /// `minecraft:can_break` component or its save's `can_break`.
+    pub can_break: Option<horizon_core::nbt::Tag>,
     shoot_event: Option<Vec3>,
     /// The shooter's bow enchantments (Power, Punch, Flame, Piercing).
     pub bonus: crate::mobs::gear::ArrowBonus,
@@ -642,6 +646,30 @@ pub fn egg_chicken_variant(stack: &crate::items::ItemStack) -> u8 {
     });
     crate::mobs::finalize::variant_index(crate::mobs::Species::Chicken, name)
 }
+/// `AdventureModePredicate.CODEC`'s result as a projectile's save reads it:
+/// one block predicate or a nonempty list of them; anything else (or an
+/// absent `can_break`) is no predicate.
+pub fn can_break_predicate(tag: &horizon_core::nbt::Tag) -> Option<horizon_core::nbt::Tag> {
+    use horizon_core::nbt::Tag;
+    match tag {
+        Tag::Compound(_) => Some(tag.clone()),
+        Tag::List(list)
+            if !list.is_empty() && list.iter().all(|p| matches!(p, Tag::Compound(_))) =>
+        {
+            Some(tag.clone())
+        }
+        _ => None,
+    }
+}
+/// A stack's `minecraft:can_break` component as a projectile predicate
+/// (`Projectile.applyImplicitComponents`): the component's own tag, when it
+/// is one a predicate codec would read.
+pub fn can_break_from_stack(stack: &crate::items::ItemStack) -> Option<horizon_core::nbt::Tag> {
+    stack
+        .data()
+        .and_then(|d| d.other("minecraft:can_break"))
+        .and_then(can_break_predicate)
+}
 impl Projectile {
     /// `Entity.getBoundingBox`: its type's square box standing on its position,
     /// a wind charge's 0.15 lower (`AbstractWindCharge.makeBoundingBox`).
@@ -707,6 +735,7 @@ impl Projectile {
             stuck_speed: Vec3::ZERO,
             left_owner: false,
             has_been_shot: false,
+            can_break: None,
             shoot_event: None,
             bonus: Default::default(),
             acceleration,
@@ -1136,6 +1165,18 @@ impl Projectile {
         self.yaw = yaw % 360.0;
         self.pitch = (pitch % 360.0).clamp(-90.0, 90.0);
         self
+    }
+    /// `AbstractArrow(type, mob, level, pickupItemStack, ...)`: the stack the
+    /// arrow (or a mob's trident) was shot as, with the implicit components it
+    /// carries applied (`Projectile.canBreak` from `minecraft:can_break`).
+    /// Only an arrow-family projectile applies them, as vanilla's
+    /// `AbstractArrow` constructor does; a throwable or hurting projectile
+    /// dispensed from the same stack (`set_thrown_stack`) never does.
+    pub fn set_arrow_item(&mut self, item: &crate::items::ItemStack) {
+        if let Some(a) = self.arrow.as_mut() {
+            a.set_item(item);
+            self.can_break = can_break_from_stack(item);
+        }
     }
     /// `Snowball(level, owner, stack)` / `ThrownEgg(level, owner, stack)`:
     /// the stack it is thrown or dispensed as (`ThrowableItemProjectile.setItem`),
