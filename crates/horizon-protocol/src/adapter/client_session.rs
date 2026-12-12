@@ -85,6 +85,9 @@ pub struct ClientSession {
     /// The entities the client was sent, by network id: their pinned type and UUID, for the older
     /// releases' entity data and 26.1's spectating by UUID.
     entities: Mutex<HashMap<i32, (i32, u128)>>,
+    /// Up to 1.21.4, per horse-like entity: its flags byte without the saddle bit, and whether it is saddled (26.3
+    /// sends the saddle as an equipment slot, those clients read a bit of the flags).
+    horse_saddles: Mutex<HashMap<i32, (i8, bool)>>,
     /// The hotbar slot the client holds (0..=8), for the swap a 1.21.3 client's `pick_item` becomes.
     held: AtomicU8,
     /// Pinned ids -> the client's of the synchronised registries that lost entries its release lacks
@@ -212,6 +215,7 @@ impl ClientSession {
             place: Mutex::new(Place::default()),
             teleports: Mutex::new(VecDeque::new()),
             entities: Mutex::new(HashMap::new()),
+            horse_saddles: Mutex::new(HashMap::new()),
             held: AtomicU8::new(0),
             synced: Mutex::new(Arc::default()),
             accepted: Mutex::new(None),
@@ -643,6 +647,40 @@ impl ClientSession {
                 return Ok((sent, extra));
             }
         }
+        // Up to 1.21.4 a horse's, donkey's, mule's and camel's saddle is a bit of its flags byte, not a slot: the flags
+        // follow the set_equipment, whose saddle slot those clients never read.
+        if id == cb::SET_EQUIPMENT
+            && self.version.at_most(ServerVersion::V1_21_4)
+            && let Some(ids) = self.version.ids()
+            && let Ok(entity) = Reader::new(payload).varint()
+            && let Some(mapped) = self.version.clientbound_id_down(state, cb::SET_ENTITY_DATA)
+        {
+            let kind = self
+                .entities
+                .lock()
+                .unwrap()
+                .get(&entity)
+                .map(|&(kind, _)| kind);
+            if step_1_21_4::is_saddled_by_flags(kind)
+                && let Some((horse, saddled)) = step_1_21_4::saddle_slot(payload)
+            {
+                let flags = {
+                    let mut horses = self.horse_saddles.lock().unwrap();
+                    let entry = horses.entry(horse).or_insert((0, false));
+                    entry.1 = saddled;
+                    entry.0
+                        | if saddled {
+                            step_1_21_4::HORSE_SADDLED_BIT
+                        } else {
+                            0
+                        }
+                };
+                let mut w = Writer::new();
+                w.varint(mapped);
+                w.bytes(&step_1_21_4::horse_flags_data(ids, horse, flags));
+                return Ok((self.clientbound_in(state, body)?, vec![w.data]));
+            }
+        }
         Ok((self.clientbound_in(state, body)?, Vec::new()))
     }
 
@@ -820,10 +858,20 @@ impl ClientSession {
         match &mut p {
             play::Clientbound::AddEntity(e) => {
                 entities.insert(e.id, (e.kind, e.uuid));
+                // A new entity lifetime (a level change sends the entities again with no remove): no saddle yet.
+                if self.version.at_most(ServerVersion::V1_21_4) {
+                    self.horse_saddles.lock().unwrap().remove(&e.id);
+                }
             }
             play::Clientbound::RemoveEntities(r) => {
                 for id in &r.ids {
                     entities.remove(id);
+                }
+                if self.version.at_most(ServerVersion::V1_21_4) {
+                    let mut horses = self.horse_saddles.lock().unwrap();
+                    for id in &r.ids {
+                        horses.remove(id);
+                    }
                 }
             }
             // The local player is never sent an add_entity: its entity data still needs the player's step.
@@ -850,6 +898,21 @@ impl ClientSession {
                 // 1.21.5's indexes go back to 1.21.4's last.
                 if self.version.at_most(ServerVersion::V1_21_4) {
                     step_1_21_4::entity_data(kind, d);
+                }
+                // A horse's saddle is a bit of its flags: keep the other bits and set that one while it is saddled.
+                if self.version.at_most(ServerVersion::V1_21_4)
+                    && step_1_21_4::is_saddled_by_flags(kind)
+                {
+                    let mut horses = self.horse_saddles.lock().unwrap();
+                    let entry = horses.entry(d.id).or_insert((0, false));
+                    for (index, _, value) in &mut d.values {
+                        if let (17, Value::Byte(flags)) = (*index, &mut *value) {
+                            entry.0 = *flags & !step_1_21_4::HORSE_SADDLED_BIT;
+                            if entry.1 {
+                                *flags |= step_1_21_4::HORSE_SADDLED_BIT;
+                            }
+                        }
+                    }
                 }
                 if self.version.at_most(ServerVersion::V1_21_3) {
                     step_1_21_3::entity_data(kind, d);
@@ -2776,6 +2839,69 @@ mod tests {
             stack.component(component::ENCHANTMENTS),
             Some(&Component::Enchantments(vec![(2, 3)]))
         );
+    }
+
+    /// A horse's saddle reaches a client through 1.21.4 as bit 4 of its flags byte (index 17), after the set_equipment
+    /// (which has no saddle slot for it), and stays through a later flags update; a new add_entity of the same id
+    /// (a level change) starts without it.
+    #[test]
+    fn a_horses_saddle_stays_a_flags_bit_for_a_client_through_1_21_4() {
+        use crate::adapter::pinned_ids::entity_type as entity;
+        use crate::item::Stack;
+        let add = play::Clientbound::AddEntity(play::AddEntity {
+            id: 42,
+            uuid: 7,
+            kind: entity::HORSE,
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: 0,
+        })
+        .encode();
+        let flags = |value: i8| {
+            play::Clientbound::SetEntityData(play::SetEntityData {
+                id: 42,
+                // 26.3's index of the horse flags: 26.1 inserted a second AgeableMob boolean before it (17 in 1.21.4).
+                values: vec![(18, serializer::BYTE, Value::Byte(value))],
+            })
+            .encode()
+        };
+        let saddle = |item: Option<Stack>| {
+            play::Clientbound::SetEquipment(play::SetEquipment {
+                id: 42,
+                slots: vec![(7, item)],
+            })
+            .encode()
+        };
+        let s = ClientSession::new(ServerVersion::V1_21_4);
+        s.reading.store(to_u8(State::Play), Ordering::Release);
+        s.writing.store(to_u8(State::Play), Ordering::Release);
+        s.clientbound(&add).unwrap().unwrap();
+        // The byte before the list's end marker (0xff) is the flags.
+        let flags_of = |sent: &[u8]| sent[sent.len() - 2];
+        // Entity 42 as a VarInt, index 17 (0x11), the byte serializer (0), the saddle bit, the end.
+        let mapped = ServerVersion::V1_21_4
+            .clientbound_id_down(State::Play, packet_ids::play::clientbound::SET_ENTITY_DATA)
+            .unwrap();
+        assert_eq!(
+            s.clientbound_all(&saddle(Some(Stack::new(1, 1)))).unwrap(),
+            [body(mapped, &[0x2a, 0x11, 0x00, 0x04, 0xff])]
+        );
+        // A later update of the flags (tamed, 2) keeps the saddle bit.
+        let sent = s.clientbound(&flags(2)).unwrap().unwrap();
+        assert_eq!(flags_of(&sent), 2 | 4);
+        // Taking the saddle off clears the bit and keeps the tamed one.
+        assert_eq!(
+            s.clientbound_all(&saddle(None)).unwrap(),
+            [body(mapped, &[0x2a, 0x11, 0x00, 0x02, 0xff])]
+        );
+        // Saddled again, then the entity is added again (a level change): no saddle until the next equipment.
+        s.clientbound_all(&saddle(Some(Stack::new(1, 1)))).unwrap();
+        s.clientbound(&add).unwrap().unwrap();
+        let sent = s.clientbound(&flags(2)).unwrap().unwrap();
+        assert_eq!(flags_of(&sent), 2);
     }
 
     /// set_equipment with a saddle is read back and written again in the client's ids for clients through

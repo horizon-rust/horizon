@@ -2124,6 +2124,7 @@ impl Game<'_> {
         let stacks = match (loot, this) {
             (Some(loot), Some(this)) if loot.has_table(table) => {
                 let params = EntityLootParams {
+                    origin: this.position,
                     this,
                     ..EntityLootParams::default()
                 };
@@ -4945,7 +4946,14 @@ impl Game<'_> {
                         && !wind
                         && breezes.contains(&id)
                     {
-                        super::wind::reverse(p);
+                        // `Projectile.hitTargetOrDeflectSelf`: the same
+                        // deflector again neither deflects (no draw, no
+                        // sound) nor runs `onHit`; it only turns back once.
+                        let first = p.last_deflected_by != Some(id);
+                        if first {
+                            super::wind::reverse(p);
+                            p.last_deflected_by = Some(id);
+                        }
                         if p.arrow.is_some() {
                             horizon_client::arrows::finish_entity_hit(
                                 p,
@@ -4960,7 +4968,9 @@ impl Game<'_> {
                                 (p.position, e)
                             }));
                         }
-                        deflections.push((id, [at.x, at.y, at.z]));
+                        if first {
+                            deflections.push((id, [at.x, at.y, at.z]));
+                        }
                         return;
                     }
                     // AbstractWindCharge.tick: out of the world's top it bursts.
@@ -6040,8 +6050,21 @@ impl Game<'_> {
                     } else {
                         "minecraft:arrow"
                     };
+                    // `Enchantment.damageContext`: ORIGIN is the victim's position.
+                    let origin = match who {
+                        Who::Player => self
+                            .player
+                            .as_ref()
+                            .map(|p| [p.position.x, p.position.y, p.position.z]),
+                        Who::Mob(id) => self
+                            .mobs
+                            .iter()
+                            .find(|m| m.id == id)
+                            .map(|m| [m.position.x, m.position.y, m.position.z]),
+                    };
                     let ctx = horizon_client::enchant::EffectContext {
                         this: victim,
+                        origin,
                         attacker: owner,
                         direct_attacker: Some(arrow_type),
                         damage_type: Some("minecraft:arrow"),
@@ -8720,12 +8743,9 @@ impl Game<'_> {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
                 if !invisible
-                    && let Some((_, name)) = self
-                        .remote_player_names()
-                        .into_iter()
-                        .find(|(id, _)| *id == mob.id)
+                    && let Some(name) = self.remote_player_name(mob.id)
                 {
-                    self.player_ears_geometry(mob, &name, camera, alpha as f32, packed, out);
+                    self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
                 self.shoulder_parrots_geometry(mob, camera, alpha as f32, packed, out);
@@ -8950,7 +8970,8 @@ impl Game<'_> {
                 let m = glam::Mat4::from_translation(c)
                     * glam::Mat4::from_rotation_y((a.yaw - 90.0).to_radians())
                     * glam::Mat4::from_rotation_z((a.pitch + 90.0).to_radians());
-                let poses = horizon_client::mobs::anim::Poses::new(model);
+                let mut poses = horizon_client::mobs::anim::Poses::pooled();
+                poses.reset(model);
                 horizon_client::mobs::render::draw(
                     model,
                     m,
@@ -8982,7 +9003,8 @@ impl Game<'_> {
                 {
                     use horizon_core::geometry::trig;
                     let tc = a.age as f32 + alpha as f32;
-                    let mut poses = horizon_client::mobs::anim::Poses::new(model);
+                    let mut poses = horizon_client::mobs::anim::Poses::pooled();
+                    poses.reset(model);
                     poses.yrot("main", a.yaw.to_radians());
                     poses.xrot("main", a.pitch.to_radians());
                     let light = (packed & 0xFF) | ((15 * 16) << 8);
@@ -9036,7 +9058,8 @@ impl Game<'_> {
                     "entity/wither/wither"
                 };
                 if let (Some(model), Some(r)) = (model, atlas.sprites.get(tex).copied()) {
-                    let mut poses = horizon_client::mobs::anim::Poses::new(model);
+                    let mut poses = horizon_client::mobs::anim::Poses::pooled();
+                    poses.reset(model);
                     poses.yrot("head", a.yaw.to_radians());
                     poses.xrot("head", a.pitch.to_radians());
                     let base = glam::Mat4::from_translation(c)
@@ -10142,6 +10165,41 @@ mod breeze_random_tests {
             game.tick_projectiles().unwrap();
             assert!(game.creatures.projectiles[0].velocity.x < 0.0);
             assert_eq!(game.world.random.state(), before);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_second_hit_on_the_same_breeze_neither_deflects_nor_hits() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let breeze = game
+                .res
+                .mob_types()
+                .get("minecraft:breeze")
+                .unwrap()
+                .clone();
+            game.mobs
+                .push(Mob::new(1, breeze, Vec3::new(0.0, 64.0, 0.0), 0.0));
+            let mut projectile =
+                Projectile::new(ProjectileKind::Snowball, Vec3::new(-2.0, 64.5, 0.0), None);
+            projectile.velocity = Vec3::new(3.0, 0.0, 0.0);
+            game.creatures.projectiles.push(projectile);
+            game.tick_projectiles().unwrap();
+            assert!(game.creatures.projectiles[0].velocity.x < 0.0);
+            let health = game.mobs[0].health;
+            // `Projectile.lastDeflectedBy` is that breeze: thrown at it
+            // again, the snowball keeps its motion and does not break on it.
+            game.creatures.projectiles.update(0, |p| {
+                p.position = Vec3::new(-2.0, 64.5, 0.0);
+                p.velocity = Vec3::new(3.0, 0.0, 0.0);
+            });
+            game.tick_projectiles().unwrap();
+            assert_eq!(game.creatures.projectiles.len(), 1, "no onHit discard");
+            assert!(
+                game.creatures.projectiles[0].velocity.x > 0.0,
+                "not deflected a second time"
+            );
+            assert_eq!(game.mobs[0].health, health);
         });
     }
 }
