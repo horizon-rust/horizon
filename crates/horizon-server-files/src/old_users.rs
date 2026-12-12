@@ -6,7 +6,7 @@ use super::{
     profiles::{self, NoAnswer},
     user_lists::{
         BanEntry, BanList, Entry, IpBanList, NameAndId, OpEntry, OpList, UserList, WhiteEntry,
-        WhiteList, format_date, parse_date, read_utf8,
+        WhiteList, parse_date, read_utf8,
     },
 };
 use std::path::Path;
@@ -307,7 +307,10 @@ mod tests {
         assert_eq!(quiet.expires, None);
         assert_eq!(quiet.reason, None);
         let bans_text = written("banned-players.json");
-        assert!(bans_text.contains(&format!("\"created\": \"{}\"", format_date(griefer.created))));
+        assert!(bans_text.contains(&format!(
+            "\"created\": \"{}\"",
+            crate::user_lists::format_date(griefer.created)
+        )));
         assert!(bans_text.contains("\"expires\": \"forever\""));
 
         // ops.txt: blank lines dropped, the line not trimmed, every op gets
