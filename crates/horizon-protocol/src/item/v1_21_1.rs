@@ -128,7 +128,7 @@ fn read_potion(r: &mut Reader) -> Result<Component> {
         rest: if n == 0 { Vec::new() } else { tail.data },
     })
 }
-fn write_potion(value: &Component, w: &mut Writer) -> Result<()> {
+pub(super) fn write_potion(value: &Component, w: &mut Writer) -> Result<()> {
     let Component::Potion {
         potion,
         color,
