@@ -1046,10 +1046,13 @@ impl Mob {
             {
                 location.landed = true;
             }
-            if self.fall_distance > 0.0 {
+            if self.fall_distance > 0.0 && !self.ignore_fall_damage {
                 self.landing_dust(w, events);
                 self.fall_on_block(w, level, events);
             }
+            // A mace smash waived this fall's damage
+            // (`setIgnoreFallDamageFromCurrentImpulse`): the landing ends it.
+            self.ignore_fall_damage = false;
             self.fall_distance = 0.0;
         }
     }

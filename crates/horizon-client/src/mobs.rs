@@ -1577,6 +1577,11 @@ pub struct Mob {
     pub max_swell: i32,
     pub ambient_timer: i32,
     pub fall_distance: f64,
+    /// `LivingEntity.setIgnoreFallDamageFromCurrentImpulse` after a mace
+    /// smash (`MaceItem.hurtEnemy`): the landing that ends this fall deals
+    /// no fall damage, and clears the flag. Not saved, like the rest of the
+    /// transient impulse context a mob carries.
+    pub ignore_fall_damage: bool,
     /// `Entity.stuckSpeedMultiplier`: the next move is scaled by it.
     pub stuck_multiplier: Vec3,
     /// `Entity.pistonDeltas` and `pistonDeltasGameTime`: how far a moving
@@ -2003,7 +2008,12 @@ pub enum MobEvent {
         source: Option<u32>,
         state: horizon_world::registry::BlockStateId,
     },
-    AttackPlayer(f32, [f64; 3]),
+    /// A melee blow on the player. `Some(attacker)` is `Mob.doHurtTarget`'s:
+    /// the amount is the pre-enchantment base damage and the game runs
+    /// `EnchantmentHelper.modifyDamage` and the weapon's attack bonus over
+    /// it before the hit. `None` paths (a hoglin's throw, a nautilus dash)
+    /// already carry their final amount.
+    AttackPlayer(f32, [f64; 3], Option<u32>),
     /// `Bee.doHurtTarget`: a sting that lands leaves its stinger and poisons.
     Sting {
         target: Who,
@@ -2020,6 +2030,9 @@ pub enum MobEvent {
         effect: &'static str,
         ticks: i32,
         amplifier: i32,
+        /// As [`MobEvent::AttackPlayer`]'s: `Some` runs the weapon's damage
+        /// effects over the base amount in the game.
+        attacker: Option<u32>,
     },
     /// Damage of a given type to the player (guardian lasers, thorns, a
     /// ravager's roar, a goat's ram).
@@ -2119,11 +2132,16 @@ pub enum MobEvent {
         amount: f32,
         source: Damage,
     },
-    /// An attack that runs post-attack effects when the hit lands.
+    /// An attack that runs post-attack effects when the hit lands. `weapon`
+    /// is `Mob.doHurtTarget`'s: the amount is the pre-enchantment base and
+    /// the game runs the held weapon's damage effects and attack bonus
+    /// over it; the paths that compute their own final amount (a hoglin's
+    /// throw, a goat's ram, a spear stab) leave it false.
     AttackMob {
         target: u32,
         amount: f32,
         source: Damage,
+        weapon: bool,
     },
     /// A melee hit on another mob whose effect rides the hit:
     /// `CaveSpider`, `Husk` and `WitherSkeleton.doHurtTarget` add it inside
@@ -2136,6 +2154,25 @@ pub enum MobEvent {
         effect: &'static str,
         ticks: i32,
         amplifier: i32,
+        /// As [`MobEvent::AttackMob`]'s `weapon`.
+        weapon: bool,
+    },
+    /// `ItemStack.hurtEnemy` of a mob's mace smash (`MaceItem.hurtEnemy`),
+    /// inside `Mob.doHurtTarget`'s `if (wasHurt)`: only if the attack event
+    /// before it hurt (`combat.hit_landed`), the attacker's fall stops, its
+    /// fall damage is waived, the smash sounds and the creatures around
+    /// `target` are knocked away. `fall` is the attacker's fall distance
+    /// when the blow was struck.
+    MaceHurtEnemyIfHit {
+        attacker: u32,
+        target: Who,
+        fall: f64,
+    },
+    /// `LivingEntity.postPiercingAttack` at the end of `Mob.doHurtTarget`,
+    /// unconditional on the blow landing: the held weapon's
+    /// `post_piercing_attack` effects (Lunge's dash) on the attacker.
+    PostPiercingAttack {
+        attacker: u32,
     },
     /// `AbstractCubeMob.dealDamage` on the player (`playerTouch`): the hit,
     /// then, only when `hurtServer` let it land, the cube's
@@ -2725,6 +2762,7 @@ impl MobEvent {
             | Self::StabDismount { target }
             | Self::Ignite(target, _)
             | Self::IgniteIfHit(target, _)
+            | Self::MaceHurtEnemyIfHit { target, .. }
             | Self::IronGolemHit { target, .. }
             | Self::SetTarget { target, .. } => *target == Who::Player,
             Self::Projectile(projectile) => matches!(
@@ -3868,6 +3906,7 @@ impl Mob {
             // Mob.ambientSoundTime starts at 0.
             ambient_timer: 0,
             fall_distance: 0.0,
+            ignore_fall_damage: false,
             stuck_multiplier: Vec3::ZERO,
             piston: Default::default(),
             persistent: false,

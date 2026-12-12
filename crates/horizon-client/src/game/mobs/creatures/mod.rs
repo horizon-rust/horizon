@@ -2531,9 +2531,18 @@ impl Game<'_> {
                 // (`entity_motion_events`, `tick_mob_sculk_events`). Birds
                 // above use their movement's flyDist/nextFlap threshold.
                 MobEvent::GameEvent { .. } => {}
-                MobEvent::AttackPlayer(amount, from) => {
+                MobEvent::AttackPlayer(amount, from, attacker) => {
+                    // `Mob.doHurtTarget`: the held weapon's damage effects
+                    // and attack bonus run over the base amount first.
+                    let (amount, kind) = match attacker {
+                        Some(id) => {
+                            let victim = self.player.as_ref().map(|p| p.entity_id as u32);
+                            self.mob_weapon_damage(id, "minecraft:player", victim, amount)
+                        }
+                        None => (amount, "minecraft:mob_attack".to_owned()),
+                    };
                     self.combat.hit_landed =
-                        self.attack_hits_player(amount, from, "minecraft:mob_attack");
+                        self.attack_hits_player(amount, from, &kind);
                 }
                 // Bee.doHurtTarget: a sting that hurt leaves the stinger in the
                 // body, then the poison; the bee's own stinger, calm-down and
@@ -2550,9 +2559,17 @@ impl Game<'_> {
                     effect,
                     ticks,
                     amplifier,
+                    attacker,
                 } => {
+                    let (amount, kind) = match attacker {
+                        Some(id) => {
+                            let victim = self.player.as_ref().map(|p| p.entity_id as u32);
+                            self.mob_weapon_damage(id, "minecraft:player", victim, amount)
+                        }
+                        None => (amount, "minecraft:mob_attack".to_owned()),
+                    };
                     self.combat.hit_landed =
-                        self.attack_hits_player(amount, from, "minecraft:mob_attack");
+                        self.attack_hits_player(amount, from, &kind);
                     if self.combat.hit_landed {
                         self.give_player_effect(effect, ticks, amplifier);
                     }
@@ -2828,7 +2845,39 @@ impl Game<'_> {
                     target,
                     amount,
                     source,
+                    weapon,
                 } => {
+                    // `Mob.doHurtTarget`: the held weapon's damage effects
+                    // and attack bonus run over the base amount first.
+                    let (amount, source) = if weapon {
+                        let attacker = match source.attacker {
+                            Some(Who::Mob(id)) => Some(id),
+                            _ => None,
+                        };
+                        let victim = self
+                            .mobs
+                            .iter()
+                            .find(|m| m.id == target)
+                            .map(|m| m.kind.id.clone());
+                        match (attacker, victim) {
+                            (Some(id), Some(victim)) => {
+                                let (amount, kind) =
+                                    self.mob_weapon_damage(id, &victim, Some(target), amount);
+                                let source = if kind == "minecraft:mace_smash" {
+                                    Damage {
+                                        kind: horizon_client::mobs::DamageKind::MaceSmash,
+                                        ..source
+                                    }
+                                } else {
+                                    source
+                                };
+                                (amount, source)
+                            }
+                            _ => (amount, source),
+                        }
+                    } else {
+                        (amount, source)
+                    };
                     self.combat.hit_landed = self.mob_attacks_mob(target, amount, source);
                 }
                 MobEvent::DamageMob {
@@ -2845,10 +2894,40 @@ impl Game<'_> {
                     effect,
                     ticks,
                     amplifier,
+                    weapon,
                 } => {
                     // CaveSpider, Husk and WitherSkeleton.doHurtTarget: the
                     // effect sits inside the branch where the hit landed, and
                     // `LivingEntity.addEffect` takes a mob as well as a player.
+                    let (amount, source) = if weapon {
+                        let attacker = match source.attacker {
+                            Some(Who::Mob(id)) => Some(id),
+                            _ => None,
+                        };
+                        let victim = self
+                            .mobs
+                            .iter()
+                            .find(|m| m.id == target)
+                            .map(|m| m.kind.id.clone());
+                        match (attacker, victim) {
+                            (Some(id), Some(victim)) => {
+                                let (amount, kind) =
+                                    self.mob_weapon_damage(id, &victim, Some(target), amount);
+                                let source = if kind == "minecraft:mace_smash" {
+                                    Damage {
+                                        kind: horizon_client::mobs::DamageKind::MaceSmash,
+                                        ..source
+                                    }
+                                } else {
+                                    source
+                                };
+                                (amount, source)
+                            }
+                            _ => (amount, source),
+                        }
+                    } else {
+                        (amount, source)
+                    };
                     self.combat.hit_landed = self.mob_attacks_mob(target, amount, source);
                     if self.combat.hit_landed
                         && let Some(t) = self.mobs.iter_mut().find(|m| m.id == target)
@@ -3590,6 +3669,22 @@ impl Game<'_> {
                     self.ignite_entity(target, seconds)?
                 }
                 MobEvent::IgniteIfHit(..) => {}
+                // `ItemStack.hurtEnemy` of a mob's mace smash, inside
+                // `Mob.doHurtTarget`'s `if (wasHurt)`: gated on the blow
+                // before it landing, like the knockback and the ignite.
+                MobEvent::MaceHurtEnemyIfHit {
+                    attacker,
+                    target,
+                    fall,
+                } if self.combat.hit_landed => {
+                    self.mob_mace_hurt_enemy(attacker, target, fall);
+                }
+                MobEvent::MaceHurtEnemyIfHit { .. } => {}
+                // `LivingEntity.postPiercingAttack` at the end of
+                // `Mob.doHurtTarget`, whether the blow landed or not.
+                MobEvent::PostPiercingAttack { attacker } => {
+                    self.mob_post_piercing_attack(attacker)
+                }
                 MobEvent::Breed {
                     parent,
                     partner,
