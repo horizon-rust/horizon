@@ -1485,6 +1485,8 @@ impl Game<'_> {
         if let Err(e) = self.enter_level(back) {
             log::error!("could not reopen {}: {e}", back.id());
         }
+        // These are shutdown saves, not individual HostEvent::Left disconnects.
+        // Do not advance player inventories past a failed world save on shutdown.
         if self.save.storage_failure().is_none() {
             self.save_leaving_pass(false, &mut panic);
         }
