@@ -1096,7 +1096,7 @@ mod tests {
         const CHILD: &str = "HORIZON_TEST_MACHINE_ZONE_CHILD";
         /// (the `TZ` the child runs under, `format_date` and `format_ban_date` at 2026-11-18
         /// 15:00:00 UTC, the October instant a month is counted from, that month later in the zone)
-        const CASES: [(&str, &str, &str, &str, &str); 3] = [
+        const CASES: [(&str, &str, &str, &str, &str); 4] = [
             (
                 "Europe/Berlin",
                 "2026-11-18 16:00:00 +0100",
@@ -1113,6 +1113,13 @@ mod tests {
             ),
             (
                 "UTC",
+                "2026-11-18 15:00:00 +0000",
+                "2026-11-18 at 15:00:00 UTC",
+                "2026-10-01 12:00:00 +0000",
+                "2026-11-01 12:00:00 +0000",
+            ),
+            (
+                "posix/Etc/UTC",
                 "2026-11-18 15:00:00 +0000",
                 "2026-11-18 at 15:00:00 UTC",
                 "2026-10-01 12:00:00 +0000",
