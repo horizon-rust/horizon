@@ -42,8 +42,8 @@ pub const MAX_WASM_MEMORY_MIB: u32 = 4096;
 pub const MAX_MANIFEST: u64 = 32 << 20;
 
 /// The most source files (`Cargo.toml`, `Cargo.lock`, `build.rs`, `src/**`, the root notices) a
-/// package selects: as many as its content files, so a port laid out one file per class fits.
-pub const MAX_SOURCE_FILES: usize = crate::content::MAX_FILES;
+/// package selects. Kept independent from content-file limits.
+pub const MAX_SOURCE_FILES: usize = 65_536;
 /// The most bytes those source files take, unpacked.
 pub const MAX_SOURCE_BYTES: u64 = 64 << 20;
 
@@ -1147,9 +1147,8 @@ impl Package {
             if source_count > MAX_SOURCE_FILES || source_bytes > MAX_SOURCE_BYTES {
                 return Err("native package exceeds its entry or size limit".into());
             }
-            if resource_count > crate::content::MAX_FILES
-                || resource_bytes > crate::content::MAX_TOTAL
-            {
+            let max_content_files = crate::content::max_files();
+            if resource_count > max_content_files || resource_bytes > crate::content::MAX_TOTAL {
                 return Err("content exceeds its entry or size limit".into());
             }
         }
