@@ -65,9 +65,27 @@ pub fn main() {
                 entities.state_changed(p, old, state(w[1]));
                 entities.insert(p, entity(w[1]));
             }
+            // A new instance of the same kind (the oracle's
+            // `addAndRegisterBlockEntity` of a fresh block entity): the old
+            // identity is retired even though the type matches.
             "replace" => {
                 let p = pos(1);
+                entities.replace(p, entity(&kinds[&p]));
+            }
+            // A same-type payload rewrite loads into the existing instance
+            // (`loadWithComponents`): identity, generation and slot stay.
+            "rewrite" => {
+                let p = pos(1);
                 entities.insert(p, entity(&kinds[&p]));
+            }
+            // A new instance of another kind at an occupied position: the
+            // state changes first, then the replacement lands.
+            "swap" => {
+                let p = pos(2);
+                let old = states.insert(p, state(w[1])).unwrap_or(0);
+                kinds.insert(p, w[1].to_owned());
+                entities.state_changed(p, old, state(w[1]));
+                entities.replace(p, entity(w[1]));
             }
             "remove" => {
                 let p = pos(1);

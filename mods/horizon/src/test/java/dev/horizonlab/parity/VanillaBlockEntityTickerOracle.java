@@ -36,7 +36,9 @@ import net.minecraft.world.level.chunk.LevelChunk;
  * positions of the live tickers are printed in list order.
  *
  * Input lines: `reset`, `load CX CZ BLOCK X Y Z ...` (a chunk's block entities in
- * its save order), `place BLOCK X Y Z`, `replace X Y Z`, `remove X Y Z`,
+ * its save order), `place BLOCK X Y Z`, `replace X Y Z` (a new instance of the
+ * kind already there), `rewrite X Y Z` (a payload load into the existing
+ * instance), `swap BLOCK X Y Z` (a new instance of another kind), `remove X Y Z`,
  * `record X Y Z 0|1` (a jukebox's has_record), `unload CX CZ`, `tick`.
  */
 public final class VanillaBlockEntityTickerOracle {
@@ -177,8 +179,29 @@ public final class VanillaBlockEntityTickerOracle {
                     at(p).addAndRegisterBlockEntity(make(p));
                 }
                 case "replace" -> {
+                    // A fresh instance of the kind already at the position.
                     BlockPos p = pos(w, 1);
                     at(p).addAndRegisterBlockEntity(make(p));
+                }
+                case "rewrite" -> {
+                    // Payload-only write: `loadWithComponents` into the
+                    // existing instance, which touches no ticker structures.
+                    BlockPos p = pos(w, 1);
+                    BlockEntity be = at(p).getBlockEntity(p);
+                    if (be != null) {
+                        be.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(
+                                net.minecraft.util.ProblemReporter.DISCARDING, ParityData.lookup,
+                                new net.minecraft.nbt.CompoundTag()));
+                    }
+                }
+                case "swap" -> {
+                    // A new instance of another kind, as `setBlockState` to a
+                    // different block entity block lands it, ticker updated.
+                    BlockPos p = pos(w, 2);
+                    cells.put(p, state(w[1]));
+                    BlockEntity be = make(p);
+                    at(p).addAndRegisterBlockEntity(be);
+                    update.invoke(at(p), be);
                 }
                 case "remove" -> {
                     BlockPos p = pos(w, 1);

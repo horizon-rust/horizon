@@ -2,9 +2,13 @@
 """Compare the order block entities tick in with vanilla's `Level.blockEntityTickers`.
 
 Random scenarios load chunks with block entities in a save order (enough in
-one chunk to make its block entity map grow), place, replace and remove block
-entities, give jukeboxes a record and take it, and unload chunks, with ticks
-in between. `VanillaBlockEntityTickerOracle` runs them on real `LevelChunk`s
+one chunk to make its block entity map grow), place, replace (a new instance
+of the same kind), rewrite (a payload load into the existing instance), swap
+(a new instance of another kind, ticking or not) and remove block entities,
+give jukeboxes a record and take it, and unload chunks, with ticks in
+between. One fixed scenario pins the replacement cases by hand: a new
+instance under a ticking state keeps its slot, a payload rewrite keeps its
+identity, and a replacement whose new state has no ticker frees the slot. `VanillaBlockEntityTickerOracle` runs them on real `LevelChunk`s
 of a server level and prints, after each tick, the positions of the live
 tickers in list order; `examples/probe/block_entity_tickers_fixture` runs the same
 on `horizon_client::block_entities::BlockEntities`. The block entities are
@@ -58,32 +62,39 @@ def scenario(rng):
     for _ in range(rng.randrange(10, 60)):
         op = rng.random()
         mine = sorted(blocks)
-        if op < 0.25 and loaded:
+        if op < 0.22 and loaded:
             cx, cz = rng.choice(sorted(loaded))
             p, kind = free(cx, cz), rng.choice(KINDS)
             blocks[p] = kind
             lines.append(f'place {kind} {p[0]} {p[1]} {p[2]}')
-        elif op < 0.4 and mine:
+        elif op < 0.34 and mine:
             p = rng.choice(mine)
             lines.append(f'replace {p[0]} {p[1]} {p[2]}')
-        elif op < 0.6 and mine:
+        elif op < 0.42 and mine:
+            p = rng.choice(mine)
+            lines.append(f'rewrite {p[0]} {p[1]} {p[2]}')
+        elif op < 0.54 and mine:
+            p = rng.choice(mine)
+            blocks[p] = kind = rng.choice(KINDS)
+            lines.append(f'swap {kind} {p[0]} {p[1]} {p[2]}')
+        elif op < 0.68 and mine:
             p = rng.choice(mine)
             del blocks[p]
             lines.append(f'remove {p[0]} {p[1]} {p[2]}')
-        elif op < 0.72:
+        elif op < 0.78:
             jukeboxes = [p for p in mine if blocks[p].startswith('jukebox')]
             if jukeboxes:
                 p = rng.choice(jukeboxes)
                 record = blocks[p] == 'jukebox'
                 blocks[p] = 'jukebox_record' if record else 'jukebox'
                 lines.append(f'record {p[0]} {p[1]} {p[2]} {int(record)}')
-        elif op < 0.78 and loaded:
+        elif op < 0.84 and loaded:
             cx, cz = rng.choice(sorted(loaded))
             loaded.discard((cx, cz))
             for p in [p for p in blocks if (p[0] >> 4, p[2] >> 4) == (cx, cz)]:
                 del blocks[p]
             lines.append(f'unload {cx} {cz}')
-        elif op < 0.85:
+        elif op < 0.91:
             load()
         else:
             lines.append('tick')
@@ -100,7 +111,31 @@ def main():
     build = lab.LOCAL / 'rust-block-entity-tickers-parity'
     build.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
-    lines = [line for _ in range(args.scenarios) for line in scenario(rng)]
+    # Pins the replacement cases the random scenarios only reach samples of:
+    # `replace` (new instance, ticking state) keeps the middle slot,
+    # `rewrite` (payload load in place) changes nothing, `swap` to another
+    # ticking kind keeps the slot and `swap` to a non-ticking kind frees it,
+    # and swapping back earns a fresh slot at the end.
+    fixed = [
+        'reset',
+        'place hopper 0 0 0',
+        'place hopper 1 0 0',
+        'place hopper 2 0 0',
+        'tick',
+        'replace 1 0 0',
+        'tick',
+        'rewrite 0 0 0',
+        'tick',
+        'swap furnace 0 0 0',
+        'tick',
+        'swap chest 2 0 0',
+        'tick',
+        'swap hopper 2 0 0',
+        'tick',
+        'rewrite 2 0 0',
+        'tick',
+    ]
+    lines = fixed + [line for _ in range(args.scenarios) for line in scenario(rng)]
     inputs = build / 'inputs.txt'
     inputs.write_text('\n'.join(lines) + '\n')
     classes = build / 'classes'
