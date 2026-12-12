@@ -371,6 +371,41 @@ fn a_failed_request_while_stopping_ends_as_cancelled() {
 }
 
 #[test]
+fn missing_windows_server_slices_name_the_build_and_archives() {
+    let fixture = Fixture::new();
+    let mut sdk = fixture.sdk(&[]).unwrap();
+    for (nightly, expected_build) in [
+        (Some("nightly-2026-11-13"), "the Nov 13 update"),
+        (Some("your Horizon version"), "your Horizon version"),
+        (None, "your Horizon version"),
+    ] {
+        sdk.index.build.nightly = nightly.map(str::to_owned);
+        let refusal = slices_in(
+            &fixture.scratch.path().join("prebuilt"),
+            &sdk,
+            &fixture.base(),
+            Route::Engine,
+            "x86_64-pc-windows-gnu",
+            Side::Server,
+            &|_| {},
+            &|| Ok(()),
+        )
+        .unwrap_err();
+        let Refusal::Refused { build, why } = refusal else {
+            panic!("expected a refusal naming the missing slices, got {refusal:?}");
+        };
+        assert_eq!(build, expected_build);
+        assert_eq!(why.contains(COMMIT), nightly.is_none(), "{why}");
+        for kind in ["runtime", "api", "engine"] {
+            assert!(
+                why.contains(&format!("{kind}-x86_64-pc-windows-gnu-server.tar.xz")),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_api_route_fetches_its_two_slices_only_and_reuses_them_on_their_stamps() {
     let fixture = Fixture::new();
     // The engine slice is listed but not published: the API route never asks for it.
