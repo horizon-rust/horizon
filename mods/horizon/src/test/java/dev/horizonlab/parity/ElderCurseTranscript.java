@@ -6,6 +6,7 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundDisguisedChatPacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
+import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
 
 /**
  * The elder guardians' curses on the player (ElderGuardian.customServerAiStep: GUARDIAN_ELDER_EFFECT, whose
@@ -36,7 +37,13 @@ final class ElderCurseTranscript implements PhasedTranscript {
         }
         if (packet instanceof ClientboundGameEventPacket p
                 && p.getEvent() == ClientboundGameEventPacket.GUARDIAN_ELDER_EFFECT) {
-            lines.add(phase + " " + p.getParam());
+            lines.add(phase + " curse " + p.getParam());
+        }
+        // The mining fatigue the curse applies, as MobEffectUtil sends it to the
+        // cursed player: the fatigue itself, not only its apparition event.
+        if (packet instanceof ClientboundUpdateMobEffectPacket p
+                && "minecraft:mining_fatigue".equals(p.getEffect().getRegisteredName())) {
+            lines.add(phase + " fatigue");
         }
     }
 

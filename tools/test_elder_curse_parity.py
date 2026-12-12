@@ -106,7 +106,6 @@ def run_side(label, command, client_command, out):
             reply('fill 0 219 0 15 219 15 minecraft:stone')
             reply(f'tp {PLAYER} 8.5 220 11.5')
             reply('tick rate 200')
-            fatigue = {}
             for name, silent, _, gamemode, teams in PHASES:
                 reply('fill 1 215 1 5 219 5 minecraft:stone')
                 reply('fill 2 216 2 4 218 4 minecraft:water')
@@ -129,8 +128,6 @@ def run_side(label, command, client_command, out):
                 server.console(f'say elder_curse_{name}')
                 server.wait_for(rf'<{PLAYER}> elder curse phase {name}', timeout=120)
                 advance(STEPS)
-                observed = reply(f'execute if entity {PLAYER}[nbt={{active_effects:[{{id:"minecraft:mining_fatigue"}}]}}]')
-                fatigue[name] = any('Test passed' in line for line in observed)
                 reply('kill @e[tag=elder_curse]')
                 reply(f'effect clear {PLAYER} minecraft:mining_fatigue')
             server.console('say elder_curse_done')
@@ -143,10 +140,15 @@ def run_side(label, command, client_command, out):
     lines = transcript.read_text().splitlines()
     assert not any(line.startswith('error ') for line in lines), lines[-10:]
     curses = []
+    fatigue = {}
     for line in lines:
-        if line.startswith('play-elder-curse '):
-            phase, param = line.split()[1:]
-            curses.append({'phase': phase, 'param': float(param)})
+        if not line.startswith('play-elder-curse '):
+            continue
+        parts = line.split()[1:]
+        if parts[1:] and parts[1] == 'fatigue':
+            fatigue[parts[0]] = True
+        elif parts[1] == 'curse':
+            curses.append({'phase': parts[0], 'param': float(parts[2])})
     return {'curses': curses, 'fatigue': fatigue}
 
 
