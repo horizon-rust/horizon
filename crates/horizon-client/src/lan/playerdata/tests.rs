@@ -854,6 +854,50 @@ fn a_saved_glide_comes_back() {
     assert!(!back.fall_flying);
 }
 
+/// `LivingEntity.addAdditionalSaveData` writes `sleeping_pos` while the
+/// player sleeps and `readAdditionalSaveData` puts them back asleep in
+/// the bed: a player saved in bed loads in bed, and an awake player's
+/// save carries no stale bed.
+#[test]
+fn a_saved_sleep_comes_back() {
+    let mut g = guest();
+    g.bed = Some([3, 64, -7]);
+    g.sleeping = true;
+    let (tag, back) = round_trip(&g);
+    assert_eq!(
+        tag.get("sleeping_pos"),
+        Some(&Tag::IntArray(vec![3, 64, -7]))
+    );
+    assert_eq!(back.bed, Some([3, 64, -7]));
+    assert!(back.sleeping);
+    // Awake: no key, however the file being written over held one.
+    let mut awake = guest();
+    awake.saved = Some(Tag::compound([(
+        "sleeping_pos",
+        Tag::IntArray(vec![3, 64, -7]),
+    )]));
+    let (tag, back) = round_trip(&awake);
+    assert_eq!(tag.get("sleeping_pos"), None);
+    assert_eq!(back.bed, None);
+    assert!(!back.sleeping);
+}
+
+/// A `sleeping_pos` that is not a 3-int array leaves the player awake.
+#[test]
+fn a_malformed_sleeping_pos_loads_awake() {
+    let mut level = Level::default();
+    store(&guest(), &mut level, None);
+    let mut tag = level.player_tag();
+    put(&mut tag, "sleeping_pos", Tag::IntArray(vec![3, 64]));
+    let mut read = Level::default();
+    read.read_player(&tag);
+    assert_eq!(read.sleeping_pos, None);
+    let mut back = guest();
+    apply(&mut back, &read, &Default::default());
+    assert_eq!(back.bed, None);
+    assert!(!back.sleeping);
+}
+
 /// `getBooleanOr` takes any numeric tag: an int `FallFlying` from
 /// another writer still starts the glide.
 #[test]

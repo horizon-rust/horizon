@@ -6935,7 +6935,9 @@ impl Game<'_> {
         self.tick_chunks.clear();
         self.clear_entities();
         self.player = None;
-        self.sleeping = None;
+        // LivingEntity.readAdditionalSaveData: the sleeper comes back in
+        // its bed; `tick_sleep` wakes it if the bed is gone.
+        self.sleeping = self.level.sleeping_pos;
         self.sleep_timer = 0;
         self.player_beds.clear();
         self.spawn = None;
@@ -8312,6 +8314,7 @@ impl Game<'_> {
         level.game_mode = mode;
         level.previous_game_mode = self.previous_mode.map(mod_api::GameMode::id);
         level.spawn = self.spawn.map(|s| [s.x, s.y, s.z]);
+        level.sleeping_pos = self.sleeping;
         level.respawn_elsewhere = self.respawn_config.map(|c| c.saved());
         level.rotation = [self.yaw, self.pitch];
         level.xp_level = self.experience.level;
