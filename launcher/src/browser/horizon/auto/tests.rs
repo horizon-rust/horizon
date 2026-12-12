@@ -679,7 +679,7 @@ fn with_ruby(dir: &Path, v1: &Path) -> PathBuf {
         p,
         &p.versions[0],
         &home,
-        &|_| Ok(()),
+        |_: &Path| Ok(None),
         &|_, _| {},
     )
     .unwrap();
@@ -708,6 +708,7 @@ fn play_fetches_no_index_without_registry_projects_or_after_a_recent_run() {
     // The shortcut still recovers an interrupted update a crash left here, as every Play did
     // before it: the file it half-wrote is put back, still without fetching the index.
     let old = installed::Installed::load(&home)
+        .unwrap()
         .find(SourceId::Horizon, "ruby")
         .unwrap()
         .clone();
