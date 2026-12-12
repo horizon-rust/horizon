@@ -107,23 +107,47 @@ fn loot_replace_furnace_fuel_refuses_non_fuel() {
 
 #[test]
 #[ignore = "daily"]
-fn loot_replace_furnace_caps_an_over_max_stack() {
+fn item_replace_from_chest_caps_furnace_stacks() {
     with_game(|game| {
         assert!(game.run_command("setblock 4 200 4 furnace"));
-        // `AbstractFurnaceBlockEntity.setItem` limitSize: a rolled stack of
-        // 100 (over the 64 maximum) stores 64, in the input and fuel alike.
-        // (`/item` never gets here: its count is refused at parse.)
-        assert!(game.run_command(r#"loot replace block 4 200 4 container.0 1 loot {"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:cobblestone","modifier":[{"type":"minecraft:limit_count","limit":{"min":100}}]}]}]}"#));
+        // A saved chest stack may hold 99 of a 64-maximum item. Copying it
+        // with `/item replace ... from ...` (loot generation would split an
+        // over-limit roll into 64+36 first, so it never reaches the writer
+        // over the limit) must store the furnace `setItem` limitSize: 64,
+        // in the input and fuel alike.
+        assert!(game.run_command(
+            r#"setblock 8 200 4 chest{Items:[{Slot:0b,id:"minecraft:coal",count:99},{Slot:1b,id:"minecraft:cobblestone",count:99}]}"#
+        ));
+        let source = |game: &mut Game<'_>, i| {
+            game.slot_get(&Slot::Block([8, 200, 4], i))
+                .map(|s| (s.item.to_string(), s.count))
+        };
+        assert_eq!(source(game, 0), Some(("minecraft:coal".into(), 99)));
+        assert_eq!(
+            source(game, 1),
+            Some(("minecraft:cobblestone".into(), 99))
+        );
+        assert!(game.run_command(
+            "item replace block 4 200 4 container.0 from block 8 200 4 container.1"
+        ));
         assert_eq!(
             game.slot_get(&Slot::Block([4, 200, 4], 0))
                 .map(|s| (s.item.to_string(), s.count)),
             Some(("minecraft:cobblestone".into(), 64))
         );
-        assert!(game.run_command(r#"loot replace block 4 200 4 container.1 1 loot {"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:coal","modifier":[{"type":"minecraft:limit_count","limit":{"min":100}}]}]}]}"#));
+        assert!(game.run_command(
+            "item replace block 4 200 4 container.1 from block 8 200 4 container.0"
+        ));
         assert_eq!(
             game.slot_get(&Slot::Block([4, 200, 4], 1))
                 .map(|s| (s.item.to_string(), s.count)),
             Some(("minecraft:coal".into(), 64))
+        );
+        // The copy leaves the source stacks untouched.
+        assert_eq!(source(game, 0), Some(("minecraft:coal".into(), 99)));
+        assert_eq!(
+            source(game, 1),
+            Some(("minecraft:cobblestone".into(), 99))
         );
     });
 }
