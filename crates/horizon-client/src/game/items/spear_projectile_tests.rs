@@ -276,3 +276,65 @@ fn a_jab_scales_by_the_attack_strength_unless_the_spear_is_in_use() {
         "using the spear itself does not scale: {main} vs {idle}"
     );
 }
+
+/// One charge tick at six blocks a second along the view (inside the iron
+/// spear's knockback window), the spear in use since tick 13.
+fn charge_tick(game: &mut Game<'_>) {
+    let stack = game.inventory[game.selected].clone().unwrap();
+    let pos = game.player.as_ref().unwrap().position;
+    game.previous_position = Vec3::new(pos.x, pos.y, pos.z - 0.3);
+    game.using = Some((game.selected, 13));
+    game.spear_tick(&stack, 13);
+}
+
+/// `KineticWeapon.damageEntities` remembers a deflected projectile like any
+/// stabbed entity (its contact cooldown), and the deflection still counts
+/// as affected for the hit feedback — but the spear_mobs trigger counts
+/// only living entities stabbed in the use, so a deflected fireball does
+/// not advance it while a stabbed pig does.
+#[test]
+#[ignore = "daily"]
+fn a_deflected_projectile_does_not_count_toward_spear_mobs() {
+    {
+        let mut game = game(false);
+        game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_spear", 1));
+        let mut ball = Projectile::fireball(
+            ProjectileKind::LargeFireball { power: 1 },
+            Vec3::new(0.5, 65.0, 3.5),
+            Some(Who::Mob(7)),
+            [0.0, 0.0, -0.1],
+        );
+        ball.id = game.take_entity_id();
+        let ball_id = ball.id;
+        game.creatures.projectiles.push(ball);
+        let area = game.creatures.projectiles[0].bounds();
+        aim_at_box(&mut game, area);
+        charge_tick(&mut game);
+        assert_eq!(
+            game.creatures.projectiles[0].owner,
+            Some(Who::Player),
+            "the charge deflected the fireball"
+        );
+        assert!(
+            game.stabbed.contains_key(&(None, ball_id)),
+            "the cooldown still remembers the projectile"
+        );
+        assert_eq!(
+            game.living_stabbed_count(None),
+            0,
+            "a deflected projectile is no living entity stabbed"
+        );
+    }
+
+    let mut game = game(false);
+    game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_spear", 1));
+    summon_pig(&mut game);
+    aim_at_mob(&mut game);
+    charge_tick(&mut game);
+    assert!(game.mobs[0].health < 10.0, "the charge stabbed the pig");
+    assert_eq!(
+        game.living_stabbed_count(None),
+        1,
+        "a stabbed mob counts toward spear_mobs"
+    );
+}

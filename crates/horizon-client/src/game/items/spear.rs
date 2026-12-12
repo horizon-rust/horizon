@@ -71,6 +71,7 @@ impl Game<'_> {
         if self.start_using_item() {
             let actor = self.lan_acting;
             self.stabbed.retain(|(who, _), _| *who != actor);
+            self.stabbed_projectiles.retain(|(who, _)| *who != actor);
             if let Some(p) = &self.player {
                 let at = [p.position.x, p.position.y, p.position.z];
                 self.audio.play(kinetic.sound, Some(at), 1.0, 1.0);
@@ -290,11 +291,15 @@ impl Game<'_> {
                     }
                     Target::Projectile(i) => {
                         self.stabbed.insert(key, now);
+                        self.stabbed_projectiles.insert(key);
                         affected |= self.stab_projectile(i, pushes);
                     }
                 }
             } else {
                 self.stabbed.insert(key, now);
+                if matches!(target, Target::Projectile(_)) {
+                    self.stabbed_projectiles.insert(key);
+                }
             }
         }
         if affected {
@@ -316,22 +321,18 @@ impl Game<'_> {
         }
         let who = actor.map_or(OWN, |conn| conn as i32);
         self.kinetic_hit_feedback(who, kinetic, [feet.x, feet.y, feet.z]);
-        // `SPEAR_MOBS_TRIGGER` counts only living entities
-        // (`stabbedEntities(e -> e instanceof LivingEntity)`): a stabbed
-        // projectile's key stays for the contact cooldown but never counts.
-        let stabbed = self
-            .stabbed
+        self.trigger_spear_mobs(self.living_stabbed_count(actor));
+    }
+
+    /// `LivingEntity.stabbedEntities(e -> e instanceof LivingEntity)` of
+    /// this use by `actor`: the stabbed keys that are not projectiles (the
+    /// cooldown remembers those too, but the spear_mobs trigger does not
+    /// count them).
+    pub(super) fn living_stabbed_count(&self, actor: Option<u32>) -> usize {
+        self.stabbed
             .keys()
-            .filter(|(who, entity)| {
-                *who == actor
-                    && !self
-                        .creatures
-                        .projectiles
-                        .iter()
-                        .any(|p| p.id == **entity)
-            })
-            .count();
-        self.trigger_spear_mobs(stabbed);
+            .filter(|key| key.0 == actor && !self.stabbed_projectiles.contains(key))
+            .count()
     }
 
     /// `Player.stabAttack` on the projectile at `index`, with
