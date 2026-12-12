@@ -256,7 +256,13 @@ impl Game<'_> {
         self.golem_drop_equipment(m);
         m.extra.opened_chest = None;
         if m.extra.leash.is_some() {
-            self.break_leash(m.id, true, false);
+            // `turnToStatue`: `dropLeash` only under `entity_drops`,
+            // else `removeLeash`.
+            let drop = self
+                .ui
+                .rules
+                .bool_at(horizon_client::gamerules::vanilla::ENTITY_DROPS);
+            self.break_leash(m.id, drop, false);
             m.extra.leash = None;
         }
         m.removed = true;
@@ -519,6 +525,10 @@ mod lifetime_tests;
 #[cfg(test)]
 #[path = "copper_golems/chest_sound_tests.rs"]
 mod chest_sound_tests;
+
+#[cfg(test)]
+#[path = "copper_golems/statue_leash_tests.rs"]
+mod statue_leash_tests;
 
 #[cfg(test)]
 #[path = "tests/golem_gift_tests.rs"]
