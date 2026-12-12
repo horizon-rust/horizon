@@ -115,11 +115,20 @@ impl Game<'_> {
             return Ok(());
         };
         let done = c.cook_tick();
-        for (_, item) in done {
+        for (slot, item) in done {
             // The world's table, as placing the item (`self.recipes()`) asked.
             let result = world_recipes!(self)
                 .cook(&self.loop_context, KIND, &item)
                 .map_or_else(|| item.clone(), |r| r.result.clone());
+            // `CampfireBlockEntity.cookTick`: a result the level's enabled
+            // features do not enable (`ItemStack.isItemEnabled`) is neither
+            // dropped nor cleared — the item stays cooking in its slot.
+            if !self.campfire_result_enabled(&result) {
+                if let Some(BlockEntity::Campfire(c)) = self.world.block_entities.get_mut(&pos) {
+                    c.items[slot] = Some(item);
+                }
+                continue;
+            }
             self.native_block_cook([pos.0, pos.1, pos.2], &item.item, &result.item);
             self.campfire_drop(pos, result);
             self.mark_block_entity_updated(pos);
@@ -132,6 +141,22 @@ impl Game<'_> {
         }
         self.sleep_idle_campfire(pos, true);
         Ok(())
+    }
+
+    /// `ItemStack.isItemEnabled(level.enabledFeatures())`: the item's
+    /// required features (vanilla's default set when it declares none) are
+    /// a subset of the level's enabled features, whose own empty list is
+    /// that same default set.
+    fn campfire_result_enabled(&self, stack: &ItemStack) -> bool {
+        let enabled = mod_api::FeatureFlags::new(self.enabled_feature_ids().clone());
+        let required: &[String] = match self.items().items.get(&stack.item) {
+            Some(info) => &info.required_features,
+            None => &[],
+        };
+        if required.is_empty() {
+            return enabled.contains("minecraft:vanilla");
+        }
+        required.iter().all(|feature| enabled.contains(feature))
     }
 
     fn sleep_idle_campfire(&mut self, pos: Pos, lit: bool) {

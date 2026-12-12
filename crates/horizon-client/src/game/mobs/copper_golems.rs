@@ -136,14 +136,28 @@ impl Game<'_> {
             self.lan_block_event(p, 1, count);
         }
     }
-    /// `ChestBlockEntity.playSound` for a chest the recheck closed.
+    /// `ChestBlockEntity.playSound` for a chest the recheck closed: a
+    /// double chest's left half is silent, its right half sounds from
+    /// half a block toward the left half (`facing.getCounterClockwise()`).
+    /// The recheck runs per half key, so both halves reach here.
     fn golem_chest_sound(&mut self, p: [i32; 3], open: bool) {
-        let name = self
-            .res
-            .facts()
-            .get(self.world.block(p[0], p[1], p[2]))
-            .name
-            .clone();
+        let block = self.world.block(p[0], p[1], p[2]);
+        let (half, facing) = self
+            .pack
+            .assets
+            .registry
+            .state(block)
+            .map(|s| {
+                (
+                    s.properties.get("type").cloned(),
+                    s.properties.get("facing").cloned(),
+                )
+            })
+            .unwrap_or_default();
+        if half.as_deref() == Some("left") {
+            return;
+        }
+        let name = self.res.facts().get(block).name.clone();
         let base = name
             .trim_start_matches("minecraft:")
             .trim_start_matches("waxed_");
@@ -157,11 +171,23 @@ impl Game<'_> {
             "copper_chest"
         };
         let side = if open { "open" } else { "close" };
-        let at = [
+        let mut at = [
             f64::from(p[0]) + 0.5,
             f64::from(p[1]) + 0.5,
             f64::from(p[2]) + 0.5,
         ];
+        if half.as_deref() == Some("right") {
+            // `facing.getCounterClockwise()`: north to west, west to
+            // south, south to east, east to north.
+            let (dx, dz) = match facing.as_deref() {
+                Some("north") => (-1, 0),
+                Some("south") => (1, 0),
+                Some("west") => (0, 1),
+                _ => (0, -1),
+            };
+            at[0] += f64::from(dx) * 0.5;
+            at[2] += f64::from(dz) * 0.5;
+        }
         let pitch = self.world.random.next_float() * 0.1 + 0.9;
         self.audio.play(
             &format!("minecraft:block.{kind}.{side}"),
@@ -489,6 +515,10 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "copper_golems/lifetime_tests.rs"]
 mod lifetime_tests;
+
+#[cfg(test)]
+#[path = "copper_golems/chest_sound_tests.rs"]
+mod chest_sound_tests;
 
 #[cfg(test)]
 #[path = "tests/golem_gift_tests.rs"]
