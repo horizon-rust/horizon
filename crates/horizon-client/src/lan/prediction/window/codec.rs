@@ -830,6 +830,7 @@ pub fn put_tick(w: &mut W, t: &ClientTick) {
         launch,
         used,
         slowed,
+        attacked: _,
     } = *t;
     w.u8(input);
     w.bool(sprinting);
@@ -861,6 +862,7 @@ pub fn get_tick(r: &mut R) -> Result<ClientTick> {
         launch: r.opt(|r| Ok((r.u8()?, r.bool()?)))?,
         used: r.opt(R::bool)?,
         slowed: r.opt(|r| Ok((r.f32()?, r.bool()?)))?,
+        attacked: false,
     })
 }
 

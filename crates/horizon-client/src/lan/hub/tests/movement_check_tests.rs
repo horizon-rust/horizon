@@ -1,5 +1,6 @@
 //! `movement` in the hub: what the replay counted weighs on the player's level until the kick, and
-//! its speed rule, while it doesn't act, is a "would be kicked" line in the log and nothing else.
+//! its log-only rules (speed while it doesn't act, partial pushes) are a "would be kicked" line
+//! in the log and nothing else.
 use super::*;
 use crate::lan::prediction::Over;
 use crate::lan::prediction::movement::MovementOver;
@@ -68,8 +69,10 @@ fn the_speed_rule_only_logs_until_it_acts() {
     let text = std::fs::read_to_string(&log).unwrap();
     let name = &hub.guests[0].name;
     assert_eq!(
-        text.matches(&format!("{name} would be kicked by movement's speed rule"))
-            .count(),
+        text.matches(&format!(
+            "{name} would be kicked by movement's log-only rules"
+        ))
+        .count(),
         1,
         "{text}"
     );
@@ -103,4 +106,87 @@ fn positionless_ticks_while_watching_another_entity_are_not_counted() {
     hub.anticheat_prediction(conn, &over, at, None, "minecraft:overworld", "none");
     let config = &hub.anticheat.as_deref().unwrap().config;
     assert!(hub.guests[0].anticheat.vl(config, check, hub.ticks) > 1.0);
+}
+
+/// A client loading its level sends tick ends and no position (`sendChanges` waits for
+/// `hasClientLoaded`): not counted while it loads, up to 30 s, and for two seconds after.
+#[test]
+fn positionless_ticks_while_loading_are_not_counted_for_long() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut hub, conn, at) = hub_logging_to(&dir.path().join("anticheat.log"));
+    let over = Over {
+        movement: MovementOver {
+            unsent: 1,
+            ..MovementOver::default()
+        },
+        ..Over::default()
+    };
+    let check = horizon_anticheat::Check::Movement;
+    let level = |hub: &Hub| {
+        let config = &hub.anticheat.as_deref().unwrap().config;
+        hub.guests[0].anticheat.vl(config, check, hub.ticks)
+    };
+    // A level change's load, until the client says it loaded.
+    hub.guests
+        .update(0, |g| g.anticheat.movement.level_loading = true);
+    for _ in 0..4 {
+        hub.anticheat_tick(20.0);
+        hub.anticheat_prediction(conn, &over, at, None, "minecraft:overworld", "none");
+        hub.ticks += 25;
+    }
+    hub.guests
+        .update(0, |g| g.anticheat.movement.level_loading = false);
+    hub.anticheat_tick(20.0);
+    hub.anticheat_prediction(conn, &over, at, None, "minecraft:overworld", "none");
+    assert_eq!(level(&hub), 0.0, "loading");
+    hub.ticks += 41;
+    hub.anticheat_prediction(conn, &over, at, None, "minecraft:overworld", "none");
+    assert!(level(&hub) > 1.0, "loaded");
+    // A client that never says it loaded is counted again after 30 s.
+    let (mut hub, conn, at) = hub_logging_to(&dir.path().join("never.log"));
+    hub.guests.update(0, |g| g.loading = true);
+    for _ in 0..=640 {
+        hub.anticheat_tick(20.0);
+        hub.ticks += 1;
+    }
+    hub.anticheat_prediction(conn, &over, at, None, "minecraft:overworld", "none");
+    assert!(level(&hub) > 1.0, "never loaded");
+}
+
+/// Ticks that sprinted backward weigh as the other acting rules do, and partial pushes only log.
+#[test]
+fn backward_sprints_act_and_partial_pushes_only_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("anticheat.log");
+    let (mut hub, conn, at) = hub_logging_to(&log);
+    let check = horizon_anticheat::Check::Movement;
+    let partial = Over {
+        movement: MovementOver {
+            partial: 1,
+            ..MovementOver::default()
+        },
+        ..Over::default()
+    };
+    for _ in 0..8 {
+        hub.anticheat_prediction(conn, &partial, at, None, "minecraft:overworld", "none");
+    }
+    let config = &hub.anticheat.as_deref().unwrap().config;
+    assert_eq!(hub.guests[0].anticheat.vl(config, check, hub.ticks), 0.0);
+    let sprints = Over {
+        movement: MovementOver {
+            sprints: 1,
+            ..MovementOver::default()
+        },
+        ..Over::default()
+    };
+    for _ in 0..4 {
+        hub.anticheat_prediction(conn, &sprints, at, None, "minecraft:overworld", "none");
+    }
+    assert!(!hub.guests[0].left_reason.is_empty(), "kicked");
+    hub.anticheat = None;
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains("would be kicked by movement's log-only rules"),
+        "{text}"
+    );
 }

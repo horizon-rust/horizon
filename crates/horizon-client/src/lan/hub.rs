@@ -4685,6 +4685,7 @@ impl Hub {
                     self.guests.update(i, |g| {
                         g.loaded = true;
                         g.loading = false;
+                        g.anticheat.movement.level_loading = false;
                         g.load_timeout = 0;
                         events.push(HostEvent::PlayerLoaded(conn));
                     });
@@ -4729,6 +4730,11 @@ impl Hub {
                 // the player (or land them on the ground, losing a falling attack's critical
                 // hit) before the game checks their reach and state.
                 S::Attack(p) => {
+                    self.guests.update_nameless(i, |g| {
+                        if let Some(record) = g.record.as_mut() {
+                            record.attacked();
+                        }
+                    });
                     if !self.anticheat_attack(i, p.id, events) {
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
@@ -4923,6 +4929,9 @@ impl Hub {
                         main.map(|s| &s.item) != g.offhand.as_ref().map(|s| &s.item)
                     };
                     self.guests.update(i, |g| {
+                        if stab && let Some(record) = g.record.as_mut() {
+                            record.attacked();
+                        }
                         let stops = p.action == 6 || (p.action == 7 && swapped(g));
                         if g.heard_use.is_some() && stops {
                             g.heard_use = None;
@@ -5961,6 +5970,9 @@ impl Hub {
                 // ClientboundRespawnPacket.KEEP_ALL_DATA.
                 keep: 3,
             }));
+            // ClientPacketListener.handleRespawn: the client loads the level before it sends a
+            // position again (`sendChanges`), and says when (ServerboundPlayerLoadedPacket).
+            g.anticheat.movement.level_loading = true;
         });
         // Its chunks, queues and entities left behind, or kept as a viewed level (arismoko/horizon#3716).
         self.leave_level(i, &left);

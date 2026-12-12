@@ -846,7 +846,12 @@ impl Replay {
                 }
             }
             let judged = !exempted && self.drift == 0;
-            self.judge_movement(&played, tick.position.is_some(), judged, new > 1, &mut over);
+            let heard = movement::Heard {
+                position: tick.position.is_some(),
+                attacked: tick.attacked,
+                burst: new > 1,
+            };
+            self.judge_movement(&played, heard, judged, &mut over);
             // A launch from the ground: vanilla's lift ends the client's ground, and a client that
             // keeps it slows on the push's tick as on the ground. The tick after it takes the
             // client's velocity, that tick alone.
@@ -956,11 +961,17 @@ impl Replay {
     /// client never said STOP: its LocalPlayer.aiStep started the sprint again, which takes the sprint
     /// key held, or forward pressed again (a double tap). Without either it would have stopped and
     /// said so: one that sprints on is played walking, until it holds the key or says STOP.
+    ///
+    /// A sprint said with the backward key held and not the forward one is played walking too
+    /// ([`movement::Movement::backward_sprint`]).
     fn sprints(&mut self, tick: &ClientTick, keys: Keys) -> bool {
         let restarted = tick.sprinting && self.claimed && !self.body.sprinting;
         self.claimed = tick.sprinting;
         let forward = std::mem::replace(&mut self.forward, keys.direction()[1] > 1.0e-5);
-        tick.sprinting && (!restarted || keys.sprint || !forward)
+        let backward = self
+            .movement
+            .backward_sprint(tick.sprinting, keys, &self.body);
+        tick.sprinting && (!restarted || keys.sprint || !forward) && !backward
     }
 
     /// Plays `tick` again. `server` is the server's copy of the player, for what the server decides

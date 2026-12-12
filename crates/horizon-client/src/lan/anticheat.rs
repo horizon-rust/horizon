@@ -347,12 +347,10 @@ impl Hub {
         if elapsed.is_some_and(|e| e > STALL) {
             ac.stalled_until = self.ticks + AFTER_STALL;
         }
+        let tick = self.ticks;
         for i in 0..self.guests.len() {
-            if self.guests[i].watching {
-                let tick = self.ticks;
-                self.guests
-                    .update(i, |g| g.anticheat.movement.watched = Some(tick));
-            }
+            self.guests
+                .update_nameless(i, |g| super::anticheat_movement::quiet(g, tick));
         }
         if !ac.config.runs(Check::Timer) {
             return events;
@@ -754,6 +752,22 @@ impl Hub {
                     Some((agreed, None)),
                 );
             }
+        }
+        events
+    }
+
+    /// `movement`: what guest `conn`'s turn still counts though the game excused it
+    /// ([`super::prediction::movement::MovementOver::excused`]).
+    pub fn anticheat_excused_movement(
+        &mut self,
+        conn: u32,
+        m: &super::prediction::movement::MovementOver,
+        dimension: &str,
+    ) -> Vec<HostEvent> {
+        let mut events = Vec::new();
+        if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
+            let dimension = &format!("{dimension}, excused turn");
+            self.anticheat_movement(i, m, dimension, &mut events);
         }
         events
     }

@@ -488,6 +488,11 @@ pub(super) enum Cheat {
     Light(f64),
     /// Flies level at `.0` a tick for `.1` ticks, plays fair for `.2`, again and again.
     Bursts(f64, usize, usize),
+    /// Sprints the way it faces while it tells the server it looks the other way with the
+    /// backward key held, and says it sprints (an omni-sprint going backward).
+    BackSprint,
+    /// Steps up this high without a jump (its own `step_height`), walking.
+    StepUp(f64),
 }
 
 /// The lines of a failed flight's trail.
@@ -727,6 +732,17 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
     // (a block's slowdown would be), and the replay starts with it.
     let at = client.position;
     client = new(at, true);
+    if let Some(Cheat::StepUp(height)) = cheat {
+        client
+            .set_modifier(
+                "minecraft:step_height",
+                "horizon:test_step",
+                height - 0.6,
+                "add_value",
+                true,
+            )
+            .unwrap();
+    }
     let mut record = Record::default();
     record.teleported([at.x, at.y, at.z], false);
     let replay = Replay::new(&body, &record.take_restart().unwrap());
@@ -760,12 +776,14 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
         // A cheat holds its keys, so its lie is the same every tick.
         pilot.yaw = 0.0;
         pilot.keys = match cheat {
-            Cheat::Speed(_) | Cheat::Fly(_) | Cheat::Bursts(..) => FORWARD,
+            Cheat::Speed(_) | Cheat::Fly(_) | Cheat::Bursts(..) | Cheat::StepUp(_) => FORWARD,
             Cheat::Rise(_) => 0,
             Cheat::Hop | Cheat::Light(_) | Cheat::Boost(_, true) | Cheat::Sprint(true) => {
                 FORWARD | SPRINT | JUMP
             }
-            Cheat::Boost(_, false) | Cheat::Sprint(false) | Cheat::NoSlow => FORWARD | SPRINT,
+            Cheat::Boost(_, false) | Cheat::Sprint(false) | Cheat::NoSlow | Cheat::BackSprint => {
+                FORWARD | SPRINT
+            }
         };
         pilot.left = u32::MAX;
     }
@@ -1057,6 +1075,9 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
         }
         let (input, yaw, pitch) = pilot.next(rng, i);
         (client.yaw, client.pitch) = (yaw, pitch);
+        // It faces where it goes, and says it looks back.
+        let back = matches!(cheat, Some(Cheat::BackSprint));
+        let yaw = if back { yaw + 180.0 } else { yaw };
         let no_slow = matches!(cheat, Some(Cheat::NoSlow));
         let idle = (cheat.is_none() || no_slow) && using.end.max(server_using.end) <= i;
         if idle && taps == 0 && (no_slow || rng.chance(chance / 4.0)) {
@@ -1159,6 +1180,7 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
         let said = match (told, cheat) {
             (Some(told), _) => told,
             (None, Some(Cheat::Sprint(_))) => input & !SPRINT,
+            (None, Some(Cheat::BackSprint)) => input & !FORWARD | BACKWARD,
             (None, _) => input,
         };
         flown.across = flown.across.max((p.x - start.x).hypot(p.z - start.z));
@@ -1269,27 +1291,30 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
         if teleport.is_some() {
             continue;
         }
-        if spin > 0 {
-            spin -= 1;
-            replay.excuse();
-            continue;
-        }
         // The game excuses a player whose glide the server has, and ticks that aren't gross where
         // the replay glides (Game::guest_replay). Before the two below, as the game knows nothing
-        // of them.
+        // of them. An excused turn keeps what the client's packets say (`MovementOver::excused`).
         let glides = over.gross == 0
             && over
                 .at_worst
                 .is_some_and(|p| p.state & Played::GLIDING != 0);
-        if server_glide || glides {
+        let excused = spin > 0 || server_glide || glides;
+        if spin > 0 {
+            spin -= 1;
+        } else if excused {
             flown.glide += over.ticks;
-            replay.excuse();
-            continue;
         }
+        if excused && (over.ticks > 0 || over.gross > 0) {
+            replay.excuse();
+        }
+        let m = if excused {
+            over.movement.excused(None)
+        } else {
+            over.movement
+        };
         // `movement` before the two below: the game excuses neither, and its rules count none of
         // what the replay can't judge.
-        if movement {
-            let m = over.movement;
+        if m.counted() {
             let v = levels.flag(
                 config,
                 Check::Movement,
@@ -1304,6 +1329,7 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
                 all.steps + m.steps,
                 all.unsent + m.unsent,
             );
+            (all.partial, all.sprints) = (all.partial + m.partial, all.sprints + m.sprints);
             all.worst = all.worst.or(m.worst);
             if flown.first.is_none() && cheat.is_none() {
                 flown.first = Some(format!("{over:?}\n{}", Vec::from(trail.clone()).join("\n")));
@@ -1312,7 +1338,7 @@ pub(super) fn fly(sim: &mut Sim<'_>, rng: &mut Rng, flight: &Flight) -> Flown {
                 flown.movement_kick.get_or_insert(i);
             }
         }
-        if over.ticks == 0 && over.gross == 0 {
+        if excused || over.ticks == 0 && over.gross == 0 {
             continue;
         }
         // The game excuses neither of these two: the ticks after them count as any other.
@@ -1474,8 +1500,14 @@ fn an_honest_client_is_never_flagged_wherever_it_goes() {
         }
     }
     println!(
-        "honest movement: level {moved:.2} at most; {:.3} blocks ahead in {} ticks, {} pushes, {} steps, {} unsent",
-        moves.ahead, moves.ahead_ticks, moves.pushes, moves.steps, moves.unsent
+        "honest movement: level {moved:.2} at most; {:.3} blocks ahead in {} ticks, {} pushes, {} partial pushes, {} backward sprints, {} steps, {} unsent",
+        moves.ahead,
+        moves.ahead_ticks,
+        moves.pushes,
+        moves.partial,
+        moves.sprints,
+        moves.steps,
+        moves.unsent
     );
     println!(
         "honest: {flights} flights, {flown_ticks} ticks ({ticks} a terrain and seed); in {} of them, {} ticks off by an item's use in a burst (never gross); {glides} ticks off in a glide, excused as the game does; {lost} ticks off soon after a start from lost history (never gross); the prediction level those ticks come to in a flight is {noisiest:.1} at most",

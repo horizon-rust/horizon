@@ -196,8 +196,9 @@ fn an_ignored_push_is_counted_and_a_taken_one_is_not() {
         assert_eq!(counted(&taken), (0, 0.0), "taken, burst {burst:?}");
         let ignored = steps_in(run(), |_, _, honest| honest, Some(push(false))).unwrap();
         assert_eq!(counted(&ignored).0, 1, "ignored, burst {burst:?}");
-        // A third of it (an anti-knockback at 30%) is too little; most of it is a client in step.
-        for (share, counts) in [(0.3, 1), (0.9, 0)] {
+        // A third of it (an anti-knockback at 30%) is too little; four fifths only logs; nearly
+        // all of it is a client in step.
+        for (share, counts, partial) in [(0.3, 1, 0), (0.8, 0, 1), (0.97, 0, 0)] {
             let cheat = |i: usize, before: Vec3, honest: Vec3| {
                 if i == 25 {
                     let v = horizon_protocol::buf::LpVec3::quantize([0.3, 0.42, -0.5]);
@@ -212,10 +213,11 @@ fn an_ignored_push_is_counted_and_a_taken_one_is_not() {
                     honest
                 }
             };
-            let partial = steps_in(run(), cheat, Some(push(true))).unwrap();
+            let steps = steps_in(run(), cheat, Some(push(true))).unwrap();
+            let partials: u32 = steps.iter().map(|s| s.over.movement.partial).sum();
             assert_eq!(
-                counted(&partial).0,
-                counts,
+                (counted(&steps).0, partials),
+                (counts, partial),
                 "{share} taken, burst {burst:?}"
             );
         }
@@ -281,4 +283,54 @@ fn ticks_with_no_position_for_longer_than_vanillas_reminder_are_counted() {
         }
         assert_eq!(unsent, counted, "a position every {sent_every} ticks");
     }
+}
+
+/// A sprint told with the backward key held and not the forward one, which vanilla's client stops
+/// before its tick moves: kicked within seconds. Sprinting forward is every honest flight's.
+#[test]
+fn a_backward_sprint_is_kicked() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let mut sim = Sim {
+        f,
+        world: room(f, "minecraft:stone", None),
+    };
+    let kicks = kicked(&mut sim, 31, Cheat::BackSprint, true);
+    assert!(all_within(&kicks, 120), "{kicks:?}");
+}
+
+/// A step hack (step height 1.25) walking up a stair of twelve full blocks: every step counts, and
+/// it is kicked before the top. The same stair walked with vanilla's step stops at the first.
+#[test]
+fn a_step_hack_counts_on_every_step_of_a_stair() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let mut world = room(f, "minecraft:stone", None);
+    let stone = f.assets.registry.default_state("minecraft:stone").unwrap();
+    let (ox, oz) = super::fuzz::origin();
+    for step in 1..=12 {
+        for x in 15..26 {
+            for z in 10 + 2 * step..12 + 2 * step {
+                for y in FLOOR..FLOOR + step {
+                    world.set(x + ox, y, z + oz, stone).unwrap();
+                }
+            }
+        }
+    }
+    let mut sim = Sim { f, world };
+    let at = Vec3::new(20.5 + f64::from(ox), f64::from(FLOOR), 8.5 + f64::from(oz));
+    let flown = fly(
+        &mut sim,
+        &mut Rng::new(3),
+        &Flight::of(at, 200, Some(Cheat::StepUp(1.25))),
+    );
+    println!(
+        "step hack: {} steps counted, up {:.1}, kicked at {:?}, movement {:.1}, {:?}",
+        flown.moves.steps, flown.up, flown.movement_kick, flown.movement, flown.moves
+    );
+    assert!(flown.up >= 8.0, "it climbed {:.1}", flown.up);
+    assert!(flown.moves.steps >= 8, "{} steps", flown.moves.steps);
+    assert!(flown.movement_kick.is_some());
 }
