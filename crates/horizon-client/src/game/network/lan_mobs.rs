@@ -144,11 +144,15 @@ pub(super) fn acts_on_player(e: &MobEvent) -> bool {
                 target: Who::Player,
                 ..
             }
+            | MobEvent::KnockbackIfHit {
+                target: Who::Player,
+                ..
+            }
             | MobEvent::StabDismount {
                 target: Who::Player,
             }
             | MobEvent::Ignite(Who::Player, _)
-            | MobEvent::ZombieIgnite(Who::Player, _)
+            | MobEvent::IgniteIfHit(Who::Player, _)
             | MobEvent::IronGolemHit {
                 target: Who::Player,
                 ..
@@ -386,6 +390,53 @@ impl Game<'_> {
         }
     }
 
+    /// [`Self::each_guest_hit_except`] for what reaches only the players whose box
+    /// meets `area`: the same guests in the same (row) order for every guest `f` can change, with the guests whose
+    /// box cannot meet `area` (`Guest::bounds`, read from the hub's box index, `GuestList::each_meeting`) left out
+    /// before their turn is entered. `f` must do nothing to a player whose box does not meet `area`. The guest whose
+    /// turn is running keeps its place whatever its row says (its body is the one in play). A mace's smash entered every
+    /// guest of the level.
+    pub(super) fn each_guest_hit_meeting_except(
+        &mut self,
+        area: Aabb,
+        except: Option<u32>,
+        mut f: impl FnMut(&mut Self),
+    ) {
+        let acting = self.lan_acting;
+        let Some(host) = self.lan.as_ref() else {
+            return;
+        };
+        let guests = &host.hub.guests;
+        let mut rows: Vec<usize> = Vec::new();
+        guests.each_meeting(area, |i, _| rows.push(i));
+        let acting_row = acting.and_then(|conn| guests.connection_index(conn));
+        if let Some(i) = acting_row {
+            rows.push(i);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        let enters = |g: &horizon_client::lan::guest::Guest| {
+            host.hub.here(g) && g.loaded && !g.dead && Some(g.conn) != except
+        };
+        let conns: Vec<u32> = rows
+            .into_iter()
+            .map(|i| &guests[i])
+            .filter(|g| enters(g))
+            .map(|g| g.conn)
+            .collect();
+        // A guest left out is one whose box does not meet the area (the acting guest is always in).
+        debug_assert!(
+            guests
+                .iter()
+                .filter(|g| enters(g) && !conns.contains(&g.conn))
+                .all(|g| !g.bounds().intersects(area)),
+            "a guest left out of the area's loop meets it"
+        );
+        for conn in conns {
+            self.guest_hit_by(conn, &mut f);
+        }
+    }
+
     /// Mob events aimed at a guest, run as that guest (`guest_hit_by`).
     pub(super) fn lan_guest_mob_events(&mut self, events: &mut Vec<(u32, u32, MobEvent)>) {
         if events.is_empty() {
@@ -403,6 +454,8 @@ impl Game<'_> {
             e,
             MobEvent::AttackPlayer(..)
                 | MobEvent::AttackPlayerWithEffect { .. }
+                // A roar, a ram, a laser: the mob that raised it caused it.
+                | MobEvent::DamagePlayer { .. }
                 | MobEvent::Sting {
                     target: Who::Player,
                     ..
@@ -475,6 +528,47 @@ impl Game<'_> {
             .collect()
     }
 
+    /// Whether `lan_projectile_targets` lists any guest.
+    pub(super) fn lan_has_projectile_targets(&self) -> bool {
+        self.lan.as_ref().is_some_and(|host| {
+            host.hub
+                .guests
+                .iter()
+                .any(|g| host.hub.here(g) && g.loaded && !g.dead && !g.spectator())
+        })
+    }
+
+    /// Whether `tick_projectiles_now` gathers the guests' boxes at the first projectile that asks for them
+    /// (`lan_projectile_guest_cells`) instead of before its loop. Nothing in that loop writes a guest (its hits
+    /// are handled after it) unless a mod hears the projectiles' section steps (`entity_section_scope`, the
+    /// loop's only call out), so the boxes are the ones the loop started with. A pass whose projectiles ask for
+    /// no player's box (stuck arrows, projectiles outside the ticking area) gathered every player's box and a
+    /// grid of them for nothing.
+    pub(super) fn lan_projectile_guests_lazy(&self) -> bool {
+        #[cfg(test)]
+        if EAGER_PROJECTILE_GUESTS.get() {
+            return false;
+        }
+        self.entity_section_scope().is_none()
+    }
+
+    /// `targets` followed by the guests' boxes (`lan_projectile_targets`), and their cells: what a projectile
+    /// that meets players is handed from.
+    pub(super) fn lan_projectile_guest_cells(
+        &self,
+        targets: &[(Who, Aabb)],
+    ) -> (
+        Vec<(Who, Aabb)>,
+        horizon_client::projectile_reach::TargetCells,
+    ) {
+        #[cfg(test)]
+        PROJECTILE_GUESTS_GATHERED.set(PROJECTILE_GUESTS_GATHERED.get() + 1);
+        let mut all = targets.to_vec();
+        all.extend(self.lan_projectile_targets());
+        let cells = horizon_client::projectile_reach::TargetCells::new(&all);
+        (all, cells)
+    }
+
     /// A projectile that hit a guest: its hit runs as theirs. False when
     /// `id` is not a guest.
     pub(super) fn lan_projectile_hit(&mut self, p: &Projectile, id: u32, at: Vec3) -> bool {
@@ -484,8 +578,7 @@ impl Game<'_> {
         let conn = host
             .hub
             .guests
-            .iter()
-            .find(|g| g.entity_id as u32 == id)
+            .find_entity(id as i32, |_| true)
             .map(|g| g.conn);
         if let Some(conn) = conn {
             self.guest_hit_by(conn, |g| {
@@ -651,6 +744,7 @@ mod tests {
             bounds: Aabb::new(Vec3::new(x, 64.0, 0.0), Vec3::new(x, 65.8, 0.0)),
             eye: [x, 65.62, 0.0],
             alive: true,
+            health: 20.0,
             invulnerable: false,
             creative,
             sneaking: false,
@@ -869,8 +963,15 @@ thread_local! {
     /// Test only: for each view, the connection and whether the light path made it.
     pub(super) static VIEWS: std::cell::RefCell<Vec<(u32, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Test only: set, this thread's projectile passes gather the guests' boxes before their loop (the
+    /// reference the lazy gathering is compared with).
+    pub(in crate::game) static EAGER_PROJECTILE_GUESTS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// Test only: how many times this thread's projectile passes gathered the guests' boxes.
+    pub(in crate::game) static PROJECTILE_GUESTS_GATHERED: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 #[path = "tests/lan_mobs_views.rs"]
-mod view_tests;
+pub(crate) mod view_tests;

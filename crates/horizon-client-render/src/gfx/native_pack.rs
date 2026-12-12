@@ -85,6 +85,8 @@ pub struct Metadata {
     pub particle_lights: Vec<horizon_shader_api::manifest::ParticleLight>,
     /// `[[lights]]`, for the colour of held and dropped items' light.
     pub light_colors: Vec<horizon_shader_api::manifest::LightColor>,
+    /// `[[entity_materials]]`, for `EntityInput.entity_material`.
+    pub entity_materials: Vec<horizon_shader_api::manifest::EntityMaterial>,
 }
 
 impl Metadata {
@@ -93,6 +95,7 @@ impl Metadata {
             name: report.manifest.name.clone(),
             particle_lights: report.manifest.particle_lights.clone(),
             light_colors: report.manifest.lights.clone(),
+            entity_materials: report.manifest.entity_materials.clone(),
         }
     }
 }
@@ -151,6 +154,20 @@ fn chosen_cells(
         values.get(*index as usize)?.parse().ok()
     });
     chosen.unwrap_or(d.cells)
+}
+
+/// `[sky] sun_path_rotation`, or the value its `sun_path_rotation_option` holds, in degrees.
+fn chosen_sun_path_rotation(
+    s: &horizon_shader_api::manifest::Stage,
+    options: &[horizon_shader_api::manifest::PackOption],
+    constants: &[(String, f64)],
+) -> f32 {
+    let chosen = s.sun_path_rotation_option.as_ref().and_then(|id| {
+        let option = options.iter().find(|o| o.id == *id)?;
+        let (_, value) = constants.iter().find(|(k, _)| k == id)?;
+        option.kind.number(*value)
+    });
+    chosen.map_or(s.sun_path_rotation.unwrap_or(0.0), |v| v as f32)
 }
 
 /// `[shadow]` with the option values `constants`: none while its `option` is off, else the
@@ -414,12 +431,15 @@ impl NativePack {
             terrain.pbr,
             terrain.linear,
         );
-        let sun_path_rotation = report
-            .sky
-            .as_ref()
-            .and_then(|s| s.sun_path_rotation)
-            .unwrap_or(0.0);
+        let sun_path_rotation = report.sky.as_ref().map_or(0.0, |s| {
+            chosen_sun_path_rotation(s, &report.manifest.options, constants)
+        });
         frame.set_sun_path_rotation(sun_path_rotation);
+        // `[sky] moon_period`, unless its option is off.
+        frame.set_moon_period(report.sky.as_ref().and_then(|s| {
+            s.moon_period
+                .filter(|_| option_on(constants, s.moon_period_option.as_ref()))
+        }));
         // One buffer of light sources for every stage of a `[ray_tracing] lights = true` pack
         // whose files name them, on a device that traces: the passes' bind groups take it as
         // they are made. Its sources and worker wait for a pass that reads them (below).
@@ -430,12 +450,23 @@ impl NativePack {
         frame.epochs = (kept.as_ref()).map(|_| super::native_post::kept::Epochs::new(reach));
         check_cancelled(cancel)?;
         // `[displacement]`, unless its option is off; nothing to displace without heights.
+        let compute_supported = device.limits().max_compute_invocations_per_workgroup > 0
+            && device.limits().max_storage_textures_per_shader_stage >= 1;
         let displacement = report
             .manifest
             .displacement
             .as_ref()
             .filter(|d| option_on(constants, d.option.as_ref()))
             .filter(|_| terrain.pbr.is_some())
+            .filter(|_| {
+                if !compute_supported {
+                    log::warn!(
+                        "Horizon native shader: skipping [displacement] because compute shaders \
+                         are unsupported on this GPU/backend"
+                    );
+                }
+                compute_supported
+            })
             .map(|d| {
                 // No more cells than the height maps have texels.
                 let texels = terrain.pbr.map_or(16, |p| p[0].width());
@@ -541,7 +572,16 @@ impl NativePack {
                     report.manifest.sky.as_ref(),
                     &frame,
                 );
-                NativeSky::new(device, globals, (&frame, kept), stage, constants, format)
+                let scale = report.manifest.sky.as_ref().and_then(|s| s.scale);
+                NativeSky::new(
+                    device,
+                    globals,
+                    (&frame, kept),
+                    stage,
+                    constants,
+                    format,
+                    scale,
+                )
             })
             .transpose()?;
         check_cancelled(cancel)?;
@@ -712,11 +752,16 @@ impl NativePack {
         if let (Some(r), Some(_)) = (&mut self.frame.ray_lights, &scene) {
             r.update(queue, frame.camera, (lights, min_y), light_revision);
         }
-        let Some(t) = &mut self.timing else {
-            return false;
-        };
-        t.begin(device, queue);
-        self.sky.is_some() && t.recording() && sky_visible && frame.skybox
+        // A small sky (`[sky] scale`) is drawn in a pass of its own, as is a timed frame's sky.
+        let small = (self.sky.as_mut())
+            .and_then(|s| s.small.as_mut())
+            .map(|s| s.world = size)
+            .is_some();
+        let timed = self.timing.as_mut().is_some_and(|t| {
+            t.begin(device, queue);
+            t.recording()
+        });
+        self.sky.is_some() && (timed || small) && sky_visible && frame.skybox
     }
 
     /// Binds the water mirror the renderer drew this frame, and outside the title screen
@@ -964,6 +1009,42 @@ file = \"material.wgsl\"
     /// Without a pack the sky is not turned and the sun and moon go up as they are; a turn
     /// moves each vertex and keeps the rest of it.
     #[test]
+    fn chosen_sun_path_rotation_reads_int_and_choice_options() {
+        let parse = |extra: &str| {
+            horizon_shader_api::Manifest::parse(&format!(
+                "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
+                 [sky]\nfile = \"sky.wgsl\"\nsun_path_rotation = 10.0\n\
+                 sun_path_rotation_option = \"tilt\"\n{extra}"
+            ))
+            .unwrap()
+        };
+        let int_m = parse(
+            "[[options]]\nid = \"tilt\"\nname = \"Tilt\"\ntype = \"int\"\n\
+             min = -90\nmax = 90\ndefault = 0\n",
+        );
+        let sky = int_m.sky.as_ref().unwrap();
+        assert_eq!(
+            super::chosen_sun_path_rotation(sky, &int_m.options, &[("tilt".into(), -35.0)]),
+            -35.0
+        );
+        // Missing constant falls back to the manifest's static `sun_path_rotation`.
+        assert_eq!(
+            super::chosen_sun_path_rotation(sky, &int_m.options, &[]),
+            10.0
+        );
+
+        let choice_m = parse(
+            "[[options]]\nid = \"tilt\"\nname = \"Tilt\"\ntype = \"choice\"\n\
+             values = [\"0\", \"25\", \"-40\"]\ndefault = \"0\"\n",
+        );
+        let sky = choice_m.sky.as_ref().unwrap();
+        assert_eq!(
+            super::chosen_sun_path_rotation(sky, &choice_m.options, &[("tilt".into(), 2.0)]),
+            -40.0
+        );
+    }
+
+    #[test]
     fn the_sun_and_moon_turn_only_with_a_tilt() {
         use crate::mesher::Vertex;
         use std::borrow::Cow;
@@ -1013,6 +1094,60 @@ file = \"material.wgsl\"
             Default::default(),
         );
         assert!(built.is_err(), "the pack should be refused");
+    }
+
+    /// The check passes 16 quarter-size `[[post]]` outputs and the pass that draws the picture
+    /// (they fit the target memory), but each pass's layout then binds every output beside the
+    /// frame's textures, past the 16 sampled textures a stage a device may expose: such a device
+    /// refuses the pack with its error, as the docs' limits say, and one with room builds it.
+    #[test]
+    fn sixteen_post_outputs_are_refused_by_a_device_with_sixteen_textures_a_stage() {
+        use horizon_shader_api::{MANIFEST, Pack, check};
+        let _gpu = crate::gfx::test_gpu::lock();
+        let instance = crate::gfx::test_gpu::instance();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let mut manifest =
+            String::from("schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n");
+        let mut files = std::collections::BTreeMap::new();
+        let post = "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n";
+        for i in 0..17 {
+            manifest += &format!("[[post]]\nfile = \"p{i}.wgsl\"\n");
+            if i < 16 {
+                manifest += &format!("output = \"o{i}\"\nscale = 0.25\n");
+            }
+            files.insert(format!("p{i}.wgsl"), post.as_bytes().to_vec());
+        }
+        files.insert(MANIFEST.to_owned(), manifest.into_bytes());
+        let report = || check(&Pack::from_files(files.clone()).unwrap()).unwrap();
+        let build = |limit: u32| {
+            let mut limits = adapter.limits();
+            if limits.max_sampled_textures_per_shader_stage < limit {
+                return None;
+            }
+            limits.max_sampled_textures_per_shader_stage = limit;
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    required_limits: limits,
+                    ..Default::default()
+                }))
+                .ok()?;
+            let (globals, empty) = terrain_layouts(&device);
+            let shape = terrain_shape(&globals, &empty);
+            Some(
+                NativePack::new(&device, &queue, &shape, report(), &[], Default::default()).is_ok(),
+            )
+        };
+        if let Some(built) = build(16) {
+            assert!(
+                !built,
+                "a device with 16 textures a stage should refuse the pack"
+            );
+        }
+        if let Some(built) = build(32) {
+            assert!(built, "a device with 32 textures a stage builds the pack");
+        }
     }
 
     /// OpenGL can't translate a stage that loads from a depth texture (naga's GLSL writer has

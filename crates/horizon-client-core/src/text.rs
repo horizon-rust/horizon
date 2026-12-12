@@ -390,19 +390,21 @@ impl Text {
     pub fn colored(s: impl Into<String>, color: u32) -> Self {
         Self::styled(s, Style::color(color))
     }
-    /// ComponentUtils.copyOnClickText: a green, bracketed clipboard link.
+    /// ComponentUtils.copyOnClickText: a green clipboard link, whose value a
+    /// Shift-click also types into the chat box (`withInsertion`), wrapped in
+    /// `chat.square_brackets` (`ComponentUtils.wrapInSquareBrackets`).
     pub fn copyable(s: impl Into<String>) -> Self {
         let s = s.into();
-        Self::literal("[")
-            .append(Self::styled(
-                s.clone(),
-                Style {
-                    click: Some(ClickEvent::CopyToClipboard(s)),
-                    hover: Some(std::sync::Arc::new(Self::translate("chat.copy.click", &[]))),
-                    ..Style::color(GREEN)
-                },
-            ))
-            .append("]")
+        let link = Self::styled(
+            s.clone(),
+            Style {
+                click: Some(ClickEvent::CopyToClipboard(s.clone())),
+                hover: Some(std::sync::Arc::new(Self::translate("chat.copy.click", &[]))),
+                insertion: Some(s),
+                ..Style::color(GREEN)
+            },
+        );
+        Self::translate("chat.square_brackets", &[link])
     }
     /// LocateCommand's coordinate link: suggest a teleport without executing it.
     /// Structure and POI results preserve the player's current height (`~`).
@@ -857,6 +859,29 @@ impl Text {
     }
     /// Parse legacy formatting codes (`§a`, `§l`, `§r`...) as the font does.
     pub fn legacy(s: &str) -> Self {
+        Self::legacy_codes(s, false)
+    }
+    /// [`Text::legacy`], also reading the hex colour form Bukkit's `ChatColor.of("#rrggbb")`
+    /// writes: `§x` and then six `§` plus hex digit pairs (`§x§f§f§0§0§a§a`). It sets that
+    /// colour and, as a colour code does, clears the decorations. A `§x` not followed by all
+    /// six pairs is dropped like any unknown code. The font itself does not read this form.
+    pub fn legacy_with_hex(s: &str) -> Self {
+        Self::legacy_codes(s, true)
+    }
+    /// The six hex digits `§x` is followed by (`§f§f§0§0§a§a`, each digit behind a `§`), as one
+    /// colour; None unless all six pairs are there.
+    fn legacy_hex_run(rest: std::str::Chars<'_>) -> Option<u32> {
+        let mut rgb = 0u32;
+        let mut it = rest;
+        for _ in 0..6 {
+            if it.next()? != '§' {
+                return None;
+            }
+            rgb = (rgb << 4) | it.next()?.to_digit(16)?;
+        }
+        Some(rgb)
+    }
+    fn legacy_codes(s: &str, hex: bool) -> Self {
         let mut out = Text::default();
         let mut style = Style::default();
         let mut current = String::new();
@@ -878,6 +903,11 @@ impl Text {
             if let Some(c) = COLORS.iter().find(|c| c.0 == code) {
                 // Colour codes reset decorations (Style.applyLegacyFormat).
                 style = Style::color(c.2);
+            } else if let (true, 'x', Some(rgb)) = (hex, code, Self::legacy_hex_run(chars.clone()))
+            {
+                // Six `§d` pairs: twelve characters.
+                chars.nth(11);
+                style = Style::color(rgb);
             } else {
                 match code {
                     'k' => style.obfuscated = Some(true),
@@ -1856,6 +1886,43 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
     #[test]
+    fn copy_on_click_text_carries_the_value_as_its_insertion() {
+        // ComponentUtils.copyOnClickText: the same text is the click event, the hover
+        // and the style's insertion, which ChatScreen.handleComponentClicked types into
+        // the chat box on a Shift-click.
+        let seed = "-9223372036854775808";
+        for (wrapper, plain) in [
+            ("[%s]", format!("[{seed}]")),
+            ("〈%s〉", format!("〈{seed}〉")),
+        ] {
+            let language = lang::Language::of(
+                lang::DEFAULT,
+                [("chat.square_brackets".to_owned(), wrapper.to_owned())],
+            );
+            let (link, _) = lang::scoped(language, || Text::copyable(seed));
+            // The language's own brackets (ComponentUtils.wrapInSquareBrackets).
+            assert_eq!(link.plain(), plain);
+            let value = link
+                .spans
+                .iter()
+                .find(|span| span.style.click.is_some())
+                .expect("the value is a link");
+            assert_eq!(value.text, seed);
+            assert_eq!(value.style.insertion.as_deref(), Some(seed));
+            assert_eq!(
+                value.style.click,
+                Some(ClickEvent::CopyToClipboard(seed.into()))
+            );
+            // The brackets wrap the link without taking its style.
+            for span in link.spans.iter().filter(|span| span.text != seed) {
+                assert_eq!(span.style.insertion, None);
+            }
+            let component = link.component();
+            assert_eq!(component["translate"], json!("chat.square_brackets"));
+            assert_eq!(component["with"][0]["insertion"], json!(seed));
+        }
+    }
+    #[test]
     fn click_events_serialize_and_inherit_as_one_style_field() {
         for (event, json) in [
             (
@@ -1878,13 +1945,22 @@ mod tests {
             let text = Text::literal("link").with_style(&style);
             assert_eq!(text.component()["click_event"], json);
             assert_eq!(text.rendered.spans[0].style.click, Some(event));
-            let child = Text::copyable("42").with_style(&style);
+            let brackets = lang::Language::of(
+                lang::DEFAULT,
+                [("chat.square_brackets".to_owned(), "[%s]".to_owned())],
+            );
+            let (child, _) = lang::scoped(brackets, || Text::copyable("42").with_style(&style));
             assert_eq!(
-                child.rendered.spans[1].style.click,
-                Some(ClickEvent::CopyToClipboard("42".into()))
+                child
+                    .rendered
+                    .spans
+                    .iter()
+                    .find(|span| span.text == "42")
+                    .map(|span| span.style.click.clone()),
+                Some(Some(ClickEvent::CopyToClipboard("42".into())))
             );
             assert_eq!(
-                child.component()["extra"][0]["click_event"],
+                child.component()["with"][0]["click_event"],
                 json!({"action": "copy_to_clipboard", "value": "42"})
             );
         }
