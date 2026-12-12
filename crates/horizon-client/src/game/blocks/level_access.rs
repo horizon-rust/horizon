@@ -17,6 +17,9 @@ impl LevelAccess for GameLevel<'_> {
     fn infiniburn(&self) -> Option<&horizon_world::level::data::BlockSet> {
         self.world.infiniburn.as_deref()
     }
+    fn golem_heads(&self) -> Option<&horizon_world::level::data::BlockSet> {
+        self.world.golem_heads.as_deref()
+    }
     fn cake_can_eat(&self, vanilla: bool) -> bool {
         if self.cake_probe {
             self.cake_requested.set(true);
@@ -1236,11 +1239,7 @@ mod command_harness_tick_range_tests {
         }));
         let tickets = manager.levels();
 
-        assert!(scheduled_tick_in_range(
-            &tickets,
-            true,
-            ChunkPos::new(2, 0)
-        ));
+        assert!(scheduled_tick_in_range(&tickets, true, ChunkPos::new(2, 0)));
         assert!(!scheduled_tick_in_range(
             &tickets,
             true,
