@@ -668,6 +668,11 @@ public final class VanillaMobAiOracle {
                             mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new net.minecraft.world.item.ItemStack(
                                 BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.parse(ic[0])), Integer.parseInt(ic[1])));
                         }
+                        case "offhand" -> {
+                            String[] ic = v.split("\\*");
+                            mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new net.minecraft.world.item.ItemStack(
+                                BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.parse(ic[0])), Integer.parseInt(ic[1])));
+                        }
                         case "cooldown" -> {
                             // Set after the seeded constructor draw (below).
                         }
@@ -1148,6 +1153,15 @@ public final class VanillaMobAiOracle {
                 // NeutralMob anger left (the angry texture), -1 when calm.
                 long end = wolf.getPersistentAngerEndTime();
                 sb.append("	wolf ").append(end > 0 ? end - wolf.level().getGameTime() : -1);
+            }
+            var mainHand = m.getMainHandItem();
+            var offHand = m.getOffhandItem();
+            if (mainHand.is(net.minecraft.world.item.Items.CROSSBOW)
+                    || offHand.is(net.minecraft.world.item.Items.CROSSBOW)) {
+                // Charged-projectile counts per hand, so the comparison verifies
+                // which crossbow the goal charged (`getWeaponHoldingHand`).
+                sb.append("\tcrossbow ").append(net.minecraft.world.item.CrossbowItem.getChargedProjectiles(mainHand).size())
+                    .append(' ').append(net.minecraft.world.item.CrossbowItem.getChargedProjectiles(offHand).size());
             }
             if (m instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
                 // Flags (roll 2, stung 4, nectar 8), anger left, ticks without nectar, flower cooldown, flower.
