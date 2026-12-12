@@ -929,6 +929,37 @@ fn installed_dimension_with_only_level_dat_old_requires_world_session_lock() {
 }
 
 #[test]
+fn export_never_repairs_an_unclean_native_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let store = root.join(STORE_DIR);
+    let backend = NativeBackend::open(
+        Arc::new(RealVfs::new(SyncMode::Fsync)),
+        &store,
+        SHAPE,
+        Arc::default(),
+    )
+    .unwrap();
+    super::write_chunk(&backend, &chunk(TARGET, 7)).unwrap();
+    let commit = store.join("commit.sec");
+    let dirty = fs::read(&commit).unwrap();
+    drop(backend);
+    fs::write(&commit, &dirty).unwrap();
+    let region = store.join("r.-1.0.sr");
+    let before = fs::read(&region).unwrap();
+    failure(root, Format::Anvil, "needs recovery");
+    assert_eq!(fs::read(&commit).unwrap(), dirty);
+    assert_eq!(fs::read(&region).unwrap(), before);
+    assert!(!root.join("region").exists());
+    assert!(!root.join("chunks.horizon.backup").exists());
+
+    fs::remove_file(&commit).unwrap();
+    failure(root, Format::Anvil, "needs recovery");
+    assert!(!commit.exists());
+    assert_eq!(fs::read(&region).unwrap(), before);
+}
+
+#[test]
 fn native_nbt_full_chunk_gets_the_strict_export_checks() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

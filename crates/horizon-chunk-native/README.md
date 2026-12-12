@@ -79,6 +79,8 @@ converter can hold it without writing outside the dimension. Symlinks below the 
 supported. If an archive omitted the lock, create an empty
 `session.lock` in the closed copy's world root first.
 
+The converter opens native input without repairing it. If the store needs recovery,
+open a separate writable copy in Horizon, close it cleanly and convert that copy.
 The converter compares the reopened staging output against Horizon's vanilla NBT export,
 including a check for missing or extra positions. It applies SaveDir's record fixes before
 comparison, including to older proto chunks, which stay NBT. It does not compare raw Anvil
