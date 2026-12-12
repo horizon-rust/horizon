@@ -793,6 +793,7 @@ impl TeleportConsumeWorld for Teleporter<'_, '_> {
             self.world,
             target,
             Some("minecraft:consumable_does_not_teleport_to"),
+            true,
             self.events,
         ))
     }

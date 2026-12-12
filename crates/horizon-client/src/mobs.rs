@@ -2315,8 +2315,11 @@ pub enum MobEvent {
         at: [f64; 3],
         motion: [f64; 3],
     },
-    /// `Mob.dropFromGiftLootTable`: a gift loot table's items dropped at `at`.
+    /// `LivingEntity.dropFromGiftLootTable`: a gift loot table's items
+    /// dropped at `at`, rolled from the table's random sequence with `mob`
+    /// as `this`.
     DropGift {
+        mob: u32,
         table: &'static str,
         at: [f64; 3],
     },

@@ -2509,21 +2509,23 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
     }
 }
 
-/// `LivingEntity.randomTeleport(x, y, z, true, avoid)` for a mob (arismoko/horizon#944), the
-/// path an enderman's own teleport takes: the target is clamped into the
-/// world border, then drops to the first block in
+/// `LivingEntity.randomTeleport(x, y, z, show_particles, avoid)` for a mob
+/// (arismoko/horizon#944), the path an enderman's own teleport takes: the
+/// target is clamped into the world border, then drops to the first block in
 /// `minecraft:entities_can_teleport_to` below it, losing a block of height per
 /// step down. The mob lands there (`checkPositionAndTeleport`) unless that
 /// ground or a block in its new box is in the `avoid` tag, the box collides or
 /// holds a liquid, or the species refuses the spot (`canRandomlyTeleportTo`:
 /// an enderman never lands on ground holding water). On landing the old
 /// position moves along (`snapTo`), the motion stays, the navigation stops
-/// (`PathfinderMob`), and entity event 46 draws the portal particles.
+/// (`PathfinderMob`), and entity event 46 draws the portal particles when
+/// `show_particles` (a cat's morning-gift hop passes false).
 pub fn random_teleport(
     m: &mut Mob,
     w: &MobWorld,
     target: Vec3,
     avoid: Option<&str>,
+    show_particles: bool,
     events: &mut Vec<MobEvent>,
 ) -> bool {
     // WorldBorder.clampVec3ToBound keeps the target inside the border
@@ -2588,12 +2590,14 @@ pub fn random_teleport(
     // Entity.teleportTo -> snapTo: the old position moves too, the motion stays.
     teleports::snap_to_with(m, Vec3::new(x, ny, z), w.section_writer.clone());
     m.ai.nav.stop();
-    // `randomTeleport(..., true)` broadcasts entity event 46.
-    events.push(MobEvent::EntityEvent {
-        mob: m.id,
-        event: 46,
-        at: [m.position.x, m.position.y, m.position.z],
-    });
+    // `randomTeleport(..., showParticles, ...)` broadcasts entity event 46.
+    if show_particles {
+        events.push(MobEvent::EntityEvent {
+            mob: m.id,
+            event: 46,
+            at: [m.position.x, m.position.y, m.position.z],
+        });
+    }
     true
 }
 
