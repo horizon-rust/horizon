@@ -810,8 +810,18 @@ impl Dragon {
         catalog: &std::sync::Arc<horizon_world::attributes::entity::Catalog>,
     ) -> f32 {
         const NAME: &str = "minecraft:max_health";
+        // The type's supplier base, as a computed read of an unbuilt map
+        // would give it: a mod's `modify_entity_attributes` addition moved
+        // it in the catalog, so the fast path below must not bypass it with
+        // the constant (only a missing row or attribute falls back to it).
+        let supplier = catalog
+            .id(NAME)
+            .and_then(|id| catalog.default_base("minecraft:ender_dragon", id))
+            .map_or(MAX_HEALTH as f64, |base| {
+                catalog.definition(NAME).map_or(base, |d| d.sanitize(base))
+            }) as f32;
         if self.live.built().is_none() && !self.live.unbuilt_names(NAME) {
-            return MAX_HEALTH;
+            return supplier;
         }
         self.live
             .read(
@@ -821,7 +831,7 @@ impl Dragon {
                 horizon_world::attribute_map::ValueKind::Computed,
                 Vec::new,
             )
-            .map_or(MAX_HEALTH, |v| v as f32)
+            .map_or(supplier, |v| v as f32)
     }
     /// `EnderDragon.isFlapping`: a wing beat between `oFlapTime` and `flapTime`
     /// (`Mth.cos(t * 6.2831855F)` crossing -0.3 upwards).

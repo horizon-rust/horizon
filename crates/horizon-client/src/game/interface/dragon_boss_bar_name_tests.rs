@@ -132,6 +132,22 @@ fn the_dragon_boss_bar_divides_by_the_live_max_health() {
         game.tick_fight();
     }
     let catalog = game.motion.attributes.clone();
+    // The unbuilt fast path reads the catalog's (a mod's
+    // `modify_entity_attributes`) dragon supplier base, not the constant.
+    {
+        let dragon = game.dragon.as_mut().expect("the fight's dragon");
+        dragon.health = 100.0;
+        dragon.live.invalidate();
+        let raised_catalog = std::sync::Arc::new(
+            catalog
+                .with_entity_additions(
+                    "minecraft:ender_dragon",
+                    &[("minecraft:max_health".into(), Some(400.0))],
+                )
+                .expect("the dragon row"),
+        );
+        assert_eq!(dragon.max_health(&raised_catalog), 400.0);
+    }
     {
         let dragon = game.dragon.as_mut().expect("the fight's dragon");
         dragon.health = 100.0;
