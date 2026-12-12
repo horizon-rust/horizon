@@ -817,7 +817,18 @@ pub(crate) fn load_tag_lists(
             raw.entry(id.to_owned()).or_default().push(&v);
         }
     }
-    let known = frozen_registry_ids(root, kind);
+    // The instrument registry is data-driven, so its members are the
+    // instruments the packs define (`load_instruments`), not a frozen
+    // export's: a tag element naming no loaded instrument is missing like
+    // any other registry's (`ElementLookup.fromFrozenRegistry` over the
+    // registry being built). A root carrying no instrument files at all
+    // keeps every element, as a root without the export does above.
+    let known = if kind == "instrument" {
+        let ids: HashSet<String> = load_instruments(root, overlay).into_keys().collect();
+        (!ids.is_empty()).then_some(ids)
+    } else {
+        frozen_registry_ids(root, kind)
+    };
     Ok(TagLayers::resolve_all(raw, |id| {
         known.as_ref().is_none_or(|ids| ids.contains(id))
     }))

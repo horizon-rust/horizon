@@ -226,7 +226,8 @@ pub fn server_ai_step(m: &mut Mob, w: &MobWorld) {
     let eye = Vec3::new(m.position.x, m.eye_y(), m.position.z);
     let nearest = w
         .nearby(m.position, DETECTION_DISTANCE, |s| {
-            can_eat(w, s)
+            s.id != m.id
+                && can_eat(w, s)
                 && !unreachable.contains(&s.id)
                 && w.line_of_sight(eye, Vec3::new(s.position.x, s.eye_y, s.position.z))
         })
@@ -1522,7 +1523,7 @@ mod tests {
     fn a_frog_eats_what_its_packs_put_in_frog_food() {
         use std::collections::{HashMap, HashSet};
         let mut outcomes = Vec::new();
-        if !crate::mobs::world::with_test_world(&[], |w, types| {
+        let ran = crate::mobs::world::with_test_world(&[], |w, types| {
             let seen = |name: &str, size: i32| {
                 let kind = std::sync::Arc::new(types.types[&format!("minecraft:{name}")].clone());
                 let mut seen = Mob::new(2, kind, Vec3::new(1.5, 64.0, 0.5), 0.0)
@@ -1549,9 +1550,8 @@ mod tests {
             packed.entity_tags = Some(&packs);
             outcomes.push(can_eat(&packed, &seen("zombie", 0)));
             outcomes.push(can_eat(&packed, &seen("slime", 2)));
-        }) {
-            return;
-        }
+        });
+        assert!(ran, "vanilla data is missing");
         assert_eq!(
             outcomes,
             [true, false, true, false, true, false],

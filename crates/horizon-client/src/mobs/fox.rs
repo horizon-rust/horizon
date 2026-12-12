@@ -2427,10 +2427,8 @@ mod seek_shelter_tests {
             }
             outcomes = Some(results);
         });
-        let Some(results) = outcomes.filter(|_| ran) else {
-            // No prepared resources under .local/horizon-client (CI).
-            return;
-        };
+        assert!(ran, "vanilla data is missing");
+        let results = outcomes.expect("the test world ran");
         assert_eq!(
             results,
             [(true, true), (false, false)],
