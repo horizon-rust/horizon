@@ -89,37 +89,25 @@ pub fn write_dat(path: &Path, tag: &Tag) -> io::Result<()> {
 fn write_via_temporary(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // A sibling written and synced, then renamed over the file: a stop or a
     // full disk leaves the old file whole, never an emptied one.
-    // A linked file is written where the link points, as `fs::write` did.
-    // A dangling link is replaced by the file, at the link's path.
-    let resolved;
-    let path = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => match fs::canonicalize(path) {
-            Ok(target) => {
-                resolved = target;
-                &resolved
-            }
-            Err(_) => path,
-        },
-        _ => path,
-    };
+    // A link at `path` is replaced by the file, at the link's path, and what
+    // it names is left as it was: a link a downloaded world planted must not
+    // send the write outside it (vanilla's `Util.safeReplaceFile` replaces a
+    // link the same way).
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temporary = path.with_file_name(format!("{name}.horizon-new"));
-    // A stale temporary from a stopped write is ours to replace; anything
-    // else with its name (a link, a folder) makes `create_new` fail.
-    if fs::symlink_metadata(&temporary).is_ok_and(|meta| meta.file_type().is_file()) {
-        fs::remove_file(&temporary)?;
-    }
     let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
     // A renamed sibling is created with the default mode; keep the file's own
     // (owner-only, say), as writing in place kept it.
     #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.is_file()
+    {
         let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777;
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
     }
-    let written = options
-        .open(&temporary)
+    // A stale temporary from a stopped write, or a link, is replaced; a folder
+    // with its name makes this fail.
+    let written = horizon_core::no_follow::create_with(options, &temporary)
         .and_then(|mut file| {
             file.write_all(bytes)?;
             file.sync_all()
@@ -770,7 +758,7 @@ pub fn adopt_dimension_saved_data(base: &Path) -> io::Result<Vec<&'static str>> 
             return Ok(Vec::new());
         }
         fs::create_dir_all(&root)?;
-        fs::write(&marker, wanted.join("\n"))?;
+        horizon_core::no_follow::write(&marker, wanted.join("\n").as_bytes(), false)?;
         wanted
     };
     let resumed = marker_resumed(&root, &pending);
@@ -809,7 +797,13 @@ fn marker_resumed(root: &Path, pending: &[&str]) -> bool {
 fn adopt_one(from: &Path, root: &Path, file: &str) -> io::Result<()> {
     fs::create_dir_all(root)?;
     let partial = root.join(format!("{file}.adopting"));
-    let copied = fs::copy(from, &partial).and_then(|_| fs::rename(&partial, root.join(file)));
+    // A link at the partial's name is replaced, never copied through.
+    let copied = fs::File::open(from)
+        .and_then(|mut source| {
+            let mut copy = horizon_core::no_follow::create(&partial)?;
+            io::copy(&mut source, &mut copy)
+        })
+        .and_then(|_| fs::rename(&partial, root.join(file)));
     if copied.is_err() {
         let _ = fs::remove_file(&partial);
     }
@@ -2270,11 +2264,11 @@ mod upgrade_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A link at the temporary's name is not written through: the write
-    /// fails, the old file and the link's target stay as they were.
+    /// A link at the temporary's name is not written through: it is replaced,
+    /// the file is written and the link's target stays as it was.
     #[cfg(unix)]
     #[test]
-    fn a_linked_dat_temporary_is_refused() {
+    fn a_linked_dat_temporary_is_replaced_not_written_through() {
         let dir = std::env::temp_dir().join(format!("horizon-dat-link-tmp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let file = dir.join("level.dat");
@@ -2284,58 +2278,55 @@ mod upgrade_tests {
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("level.dat.horizon-new"))
             .unwrap();
 
-        assert!(write_dat(&file, &Tag::compound([("DataVersion", Tag::Int(CURRENT))])).is_err());
-        assert_eq!(read_dat(&file).unwrap(), Some(old));
+        let new = Tag::compound([("DataVersion", Tag::Int(CURRENT))]);
+        write_dat(&file, &new).unwrap();
+        assert_eq!(read_dat(&file).unwrap(), Some(new));
         assert_eq!(fs::read(dir.join("elsewhere")).unwrap(), b"keep");
+        assert!(!dir.join("level.dat.horizon-new").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A linked `.dat` is written where the link points, as before.
+    /// A linked `.dat` is not written where the link points: the file replaces
+    /// the link at its own path, as `Util.safeReplaceFile` does, and the file
+    /// outside is left as it was.
     #[cfg(unix)]
     #[test]
-    fn a_linked_dat_is_written_through() {
+    fn a_linked_dat_is_replaced_not_written_through() {
         let dir = std::env::temp_dir().join(format!("horizon-dat-link-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("real")).unwrap();
-        let real = dir.join("real/level.dat");
-        write_dat(&real, &Tag::compound([("DataVersion", Tag::Int(4000))])).unwrap();
+        fs::create_dir_all(dir.join("outside")).unwrap();
+        let outside = dir.join("outside/level.dat");
+        let before = Tag::compound([("DataVersion", Tag::Int(4000))]);
+        write_dat(&outside, &before).unwrap();
         let link = dir.join("level.dat");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
 
         let new = Tag::compound([("DataVersion", Tag::Int(CURRENT))]);
         write_dat(&link, &new).unwrap();
-        assert!(
-            fs::symlink_metadata(&link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(read_dat(&real).unwrap(), Some(new));
+        assert!(fs::symlink_metadata(&link).unwrap().is_file());
+        assert_eq!(read_dat(&link).unwrap(), Some(new));
+        assert_eq!(read_dat(&outside).unwrap(), Some(before));
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A linked stats file is written where the link points, as before: the
-    /// link stays a link and no temporary is left beside it.
+    /// A linked stats file is upgraded into a file at the link's path; the
+    /// file outside is left as it was and no temporary is left beside it.
     #[cfg(unix)]
     #[test]
-    fn a_linked_stats_file_is_written_through() {
+    fn a_linked_stats_file_is_replaced_not_written_through() {
         let dir = std::env::temp_dir().join(format!("horizon-json-link-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("real")).unwrap();
-        let real = dir.join("real/player.json");
+        fs::create_dir_all(dir.join("outside")).unwrap();
+        let outside = dir.join("outside/player.json");
         let before = format!("{{ \"DataVersion\": {CURRENT} }}");
-        fs::write(&real, before.as_bytes()).unwrap();
+        fs::write(&outside, before.as_bytes()).unwrap();
         let link = dir.join("player.json");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
 
         upgrade_json(&link, Ty::Stats).unwrap();
-        assert!(
-            fs::symlink_metadata(&link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        let after = fs::read_to_string(&real).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_file());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), before);
+        let after = fs::read_to_string(&link).unwrap();
         assert_ne!(after, before);
         let units: Vec<u16> = after.encode_utf16().collect();
         let parsed = json::parse_lenient(&units).expect("the upgraded file parses");
