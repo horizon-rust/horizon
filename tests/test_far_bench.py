@@ -102,5 +102,61 @@ class FarTimingTests(unittest.TestCase):
         self.assertEqual((got['workers'], got['allowed_min']), (1, 1))
 
 
+class FarFollowTests(unittest.TestCase):
+    def test_follow_honours_bot_args_and_link_and_measures_to_the_bots_end(self):
+        clock = [1000.0]
+        launched = {}
+        linked = []
+
+        def wait_for(*args):
+            clock[0] += 2.0
+
+        def stop():
+            # A slow shutdown: it must not stretch the measured window.
+            clock[0] += 100.0
+
+        server = SimpleNamespace(process=SimpleNamespace(pid=123), wait_for=wait_for,
+                                 console=lambda *args: None, stop=stop)
+
+        def launch(command, **kwargs):
+            launched['command'] = command
+            tile = {'planned': 1, 'served': 1, 'refused': 0, 'lost': 0, 'bytes': 10,
+                    'seconds': 1.0, 'latency_ms_p50': 0, 'dump_failed': False,
+                    'follow': {'ring_ms': [None, 12.0], 'first_ms': [None, 3.0], 'wasted': 1,
+                               'near_wait_ms_p50': 1.0, 'near_wait_ms_p95': 2.0,
+                               'near_wait_ms_max': 3.0}}
+            report = Path(command[command.index('--report') + 1])
+            report.write_text(json.dumps({'per_bot': [{'far': tile}]}))
+            return SimpleNamespace(stdout=io.StringIO(''), poll=lambda: 0, wait=lambda: 0)
+
+        def serve(listen, port, rate, delay):
+            linked.append((listen, port, rate, delay))
+            return SimpleNamespace(close=lambda: launched.__setitem__('link_closed', True))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            out = directory / 'out'
+            out.mkdir()
+            with patch.object(bench, 'server', return_value=(server, 25565)), \
+                    patch.object(bench, 'thread_cpu', side_effect=lambda *args: (0.0, 0.0)), \
+                    patch.object(bench.subprocess, 'Popen', side_effect=launch), \
+                    patch.object(bench.far_link, 'serve', side_effect=serve), \
+                    patch.object(bench.lab, 'free_port', return_value=40000), \
+                    patch.object(bench.time, 'time', side_effect=lambda: clock[0]), \
+                    patch.object(bench.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+                result = bench.follow(directory, 'test', 'tp', 1, 32, None, directory, out,
+                                      'horizon-bots', 90, 10, 100, '1.0',
+                                      ['--far-inflight', '1'], (1250000.0, 50.0))
+        command = launched['command']
+        # The bots go through the link to the server, with the bot arguments asked for.
+        self.assertEqual(linked, [(40000, 25565, 1250000.0, 0.05)])
+        self.assertTrue(launched['link_closed'])
+        self.assertEqual(command[command.index('--server') + 1], '127.0.0.1:40000')
+        self.assertEqual(command[command.index('--far-inflight') + 1], '1')
+        self.assertEqual(result['link'], (1250000.0, 50.0))
+        # Measured to the bots' end (the 2 simulated seconds), not through the shutdown.
+        self.assertEqual(result['measured_seconds'], 2.0)
+
+
 if __name__ == '__main__':
     unittest.main()
