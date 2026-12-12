@@ -3364,9 +3364,10 @@ pub fn throwable_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<Project
 /// `ShulkerBullet.readAdditionalSaveData`'s `Dir`, `Steps` and per-axis target
 /// deltas: `Projectile`'s `Owner`, `LeftOwner`, `NoGravity` and the motion.
 /// `target` is the entity the caller resolved from `Target` at load; the
-/// bullet also keeps the `Target` UUID itself (`target_uuid`), which the game
-/// layer re-resolves every tick, so a bullet whose target loads late resumes
-/// homing instead of falling for good. A bullet with neither falls
+/// bullet also keeps the `Target` UUID itself (`target_uuid`), until its
+/// first tick: the game layer resolves it then, and a lookup that answers
+/// nothing drops it for good (vanilla latches `finalTarget` null), while a
+/// save before that tick writes it back. A bullet with neither falls
 /// (`ShulkerBullet.tick`).
 pub fn spit_or_bullet_from_nbt(
     tag: &Tag,

@@ -956,12 +956,36 @@ impl Game<'_> {
     /// `ShulkerBullet.readAdditionalSaveData`'s `Target`, resolved over the UUID
     /// bridge: the `Who` of the loaded player or mob that UUID names, or `None`
     /// for one that is not here. The bullet keeps the UUID itself
-    /// (`Projectile.target_uuid`, read in `spit_or_bullet_from_nbt`), which
-    /// `tick_projectiles_now` re-resolves every tick like vanilla's
-    /// `EntityReference`: a target in an unloaded chunk at load leaves the
-    /// bullet falling that tick, and homing resumes when its chunk loads.
+    /// (`Projectile.target_uuid`, read in `spit_or_bullet_from_nbt`) until it
+    /// ticks: `tick_projectiles_now` resolves it at the top of a ticking
+    /// bullet's tick like vanilla's `EntityReference`, and a lookup that
+    /// answers nothing drops the UUID for good (the bullet falls, its save
+    /// writes no `Target`). A bullet saved before its first tick keeps it.
     fn bullet_target(&self, tag: &Tag) -> Option<Who> {
         self.who_by_uuid(entity_nbt::bullet_target(tag)?)
+    }
+
+    /// `EntityReference.getEntity` for a bullet's retained `Target` UUID: the
+    /// host player or a loaded mob over the UUID bridge, or a guest — no mob,
+    /// so `who_by_uuid` cannot name it, but its entity id is in the UUID map
+    /// like any entity's (`claim_owner`'s guest branch). `None` names nobody
+    /// in the level.
+    pub(super) fn bullet_target_who(&self, uuid: [i32; 4]) -> Option<Who> {
+        if let Some(who) = self.who_by_uuid(uuid) {
+            return Some(who);
+        }
+        let id = self
+            .persist
+            .uuids
+            .iter()
+            .find(|(_, u)| **u == uuid)
+            .map(|(id, _)| *id)?;
+        self.lan
+            .as_ref()?
+            .hub
+            .guests
+            .iter()
+            .find_map(|g| (g.entity_id >= 0 && g.entity_id as u32 == id).then_some(Who::Mob(id)))
     }
     /// A saved fireball or wind charge.
     pub(super) fn load_fireball(

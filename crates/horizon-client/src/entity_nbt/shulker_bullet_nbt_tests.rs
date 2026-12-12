@@ -166,13 +166,14 @@ fn a_bullet_without_a_target_writes_no_target_key() {
 }
 
 /// The stored `Target` names a mob that is no longer loaded: vanilla keeps
-/// the UUID and re-resolves it every tick, and Horizon's `Who` can only name
+/// the UUID on the freshly read bullet, and Horizon's `Who` can only name
 /// an entity in the level, so the bullet comes back with no target and falls
 /// rather than homing on whatever the id now means — but it keeps the UUID
-/// (`target_uuid`), writes it back on the next save, and the game layer
-/// re-resolves it when the target loads. Here the id the mob had is reused by
-/// a projectile the same save holds, which is the case a bare id would get
-/// wrong.
+/// (`target_uuid`) until it ticks, so a save before that first tick writes
+/// it back (a tick that fails to resolve it drops it for good; the game
+/// layer's latch is covered in the bullet impact tests). Here the id the mob
+/// had is reused by a projectile the same save holds, which is the case a
+/// bare id would get wrong.
 #[test]
 fn a_target_that_is_not_loaded_comes_back_with_none() {
     let shulker = [9, 8, 7, 6];
@@ -205,8 +206,8 @@ fn a_target_that_is_not_loaded_comes_back_with_none() {
         (Some(5), 23, [0.15, -0.15, 0.075]),
         "the rest of the bullet is still its own"
     );
-    // Resaved while the target is still away, the UUID is written back even
-    // with no resolved target to hand the writer.
+    // Resaved before its first tick, while the target is still away, the
+    // UUID is written back even with no resolved target to hand the writer.
     let resaved = spit_or_bullet_to_nbt(&p, [1; 4], None, None, None).unwrap();
     assert_eq!(
         bullet_target(&resaved),

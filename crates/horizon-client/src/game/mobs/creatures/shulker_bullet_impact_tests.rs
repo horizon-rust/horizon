@@ -105,12 +105,15 @@ fn a_bullet_knocked_down_by_a_blow_posts_entity_damage() {
     });
 }
 
-/// `ShulkerBullet.tick` re-resolves its `EntityReference` every tick: a bullet
-/// loaded while its target is in an unloaded chunk falls targetless, keeps
-/// the `Target` UUID, and homes again once the target loads.
+/// `ShulkerBullet.tick` resolves its `EntityReference` at the top of the
+/// tick, and a lookup that answers nothing latches: a bullet loaded while
+/// its target is away keeps the `Target` UUID only until its first tick —
+/// saved before that tick it still writes `Target`, after it the reference
+/// is gone for good (loading the target later does not bring it back) and
+/// the save writes none.
 #[test]
 #[ignore = "daily"]
-fn a_loaded_bullet_homes_again_when_its_target_loads() {
+fn a_loaded_bullet_whose_target_is_away_loses_it_on_its_first_tick() {
     crate::game::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         game.world
@@ -121,6 +124,21 @@ fn a_loaded_bullet_homes_again_when_its_target_loads() {
         b.target_uuid = Some(shulker);
         game.spawn_mob_projectile(b);
 
+        // Saved before its first tick, the bullet still writes its Target.
+        let saved = horizon_client::entity_nbt::spit_or_bullet_to_nbt(
+            &game.creatures.projectiles[0],
+            [1; 4],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            horizon_client::entity_nbt::bullet_target(&saved),
+            Some(shulker),
+            "not yet ticked, the Target survives the save"
+        );
+
         game.tick_projectiles_now().unwrap();
         assert!(
             matches!(
@@ -130,9 +148,8 @@ fn a_loaded_bullet_homes_again_when_its_target_loads() {
             "the target is not in the level"
         );
         assert_eq!(
-            game.creatures.projectiles[0].target_uuid,
-            Some(shulker),
-            "the Target UUID is kept"
+            game.creatures.projectiles[0].target_uuid, None,
+            "the failed lookup latches the reference away"
         );
 
         let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
@@ -148,12 +165,65 @@ fn a_loaded_bullet_homes_again_when_its_target_loads() {
         assert!(
             matches!(
                 &game.creatures.projectiles[0].kind,
+                ProjectileKind::ShulkerBullet { target: None, .. }
+            ),
+            "the target loads too late: the latch already dropped it"
+        );
+        let saved = horizon_client::entity_nbt::spit_or_bullet_to_nbt(
+            &game.creatures.projectiles[0],
+            [1; 4],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            horizon_client::entity_nbt::bullet_target(&saved),
+            None,
+            "and the save writes no Target"
+        );
+    });
+}
+
+/// The same lookup succeeding at the first tick leaves the reference alone:
+/// a bullet whose target is in the level when it ticks homes on it and
+/// keeps its UUID.
+#[test]
+#[ignore = "daily"]
+fn a_loaded_bullet_whose_target_is_here_keeps_homing_on_it() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        game.options.dedicated = Some(Vec::new());
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let shulker = [9, 8, 7, 6];
+        let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        game.mobs.push(horizon_client::mobs::Mob::new(
+            77,
+            kind,
+            Vec3::new(0.5, 64.0, 2.5),
+            0.0,
+        ));
+        game.persist.uuids.insert(77, shulker);
+        let mut b = bullet(Vec3::new(0.5, 66.5, 0.5));
+        b.target_uuid = Some(shulker);
+        game.spawn_mob_projectile(b);
+
+        game.tick_projectiles_now().unwrap();
+        assert!(
+            matches!(
+                &game.creatures.projectiles[0].kind,
                 ProjectileKind::ShulkerBullet {
                     target: Some(Who::Mob(77)),
                     ..
                 }
             ),
-            "the bullet homes on the loaded target again"
+            "the target resolves on the first tick"
+        );
+        assert_eq!(
+            game.creatures.projectiles[0].target_uuid,
+            Some(shulker),
+            "and the UUID is kept"
         );
     });
 }
