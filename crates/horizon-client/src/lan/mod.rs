@@ -18,6 +18,7 @@ mod body;
 pub mod border;
 pub mod box_memo;
 pub mod brake;
+pub mod chunk_cache;
 pub mod chunk_watch;
 pub mod chunks;
 pub mod code_of_conduct;
@@ -132,8 +133,11 @@ pub(crate) fn event_channel() -> (
     crate::net::ingress::Producer<NetEvent>,
     crate::net::ingress::Consumer<NetEvent>,
 ) {
-    crate::net::ingress::channel(96 << 20, NetEvent::ingress_charge)
-        .expect("positive incoming byte budget")
+    crate::net::ingress::channel(
+        horizon_protocol::buf::MAX_PACKET_HEAP,
+        NetEvent::ingress_charge,
+    )
+    .expect("positive incoming byte budget")
 }
 #[cfg(test)]
 pub(crate) fn event_channel_with_capacity(
