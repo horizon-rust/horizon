@@ -205,7 +205,7 @@ fn a_projectile_runs_its_weapons_post_attack_effects_on_the_victim() {
 }
 
 /// `hitBlockEnchantmentEffects`: a datapack hit-block effect on the firing
-/// weapon runs where its arrow stuck; a plain weapon's does not.
+/// weapon runs at the clamped hit location; a plain weapon's does not.
 #[test]
 #[ignore = "daily"]
 fn a_stuck_arrow_runs_its_weapons_hit_block_effects() {
@@ -220,6 +220,7 @@ fn a_stuck_arrow_runs_its_weapons_hit_block_effects() {
                 Vec3::new(4.5, 200.5, 4.5),
                 ArrowEvent::HitBlock {
                     pos: BlockPos::new(4, 200, 4),
+                    location: Vec3::new(4.25, 200.25, 4.75),
                     weapon,
                     projectile: "minecraft:arrow",
                     owner: Some(Who::Player),
@@ -228,7 +229,11 @@ fn a_stuck_arrow_runs_its_weapons_hit_block_effects() {
             );
         }
         assert_eq!(game.bolts.len(), 1, "only the enchanted bow strikes");
-        assert_eq!(game.bolts[0].at, [4.5, 200.5, 4.5], "at the block's centre");
+        assert_eq!(
+            game.bolts[0].at,
+            [4.25, 200.25, 4.75],
+            "at the hit location clamped into the block, not its centre"
+        );
         std::fs::remove_dir_all(root).unwrap();
     });
 }

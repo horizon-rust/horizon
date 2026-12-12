@@ -278,6 +278,8 @@ fn a_server_arrow_reports_its_weapon_and_block_when_it_sticks() {
         owners: &(),
         server: true,
         border: None,
+        targets: &[],
+        skip_unread: false,
     };
     let steps = run_in(&[([1, 18, 0], 1)], 2, false, rules, |p| {
         p.arrow.as_mut().unwrap().fired_from_weapon = bow();

@@ -584,23 +584,57 @@ impl Game<'_> {
                 .flatten()
                 .enumerate()
             {
-                let e = &effect["effect"];
                 if effect["enchanted"] != "attacker" || effect["affected"] != "victim" {
                     continue;
                 }
-                let kind_of = match e["type"].as_str() {
-                    Some(k) if k.contains(':') => k.to_owned(),
-                    Some(k) => format!("minecraft:{k}"),
-                    None => continue,
-                };
-                let own = !kind_of.starts_with("minecraft:");
-                if !own && !matches!(&*kind_of, "minecraft:ignite" | "minecraft:apply_mob_effect") {
+                // An `all_of` holds its effects in order, under this entry's
+                // requirements: flatten it (depth-first) before filtering,
+                // so a wrapped ignite/apply_mob_effect still lands.
+                let mut leaves: Vec<Value> = Vec::new();
+                let mut pending = vec![effect["effect"].clone()];
+                while let Some(e) = pending.pop() {
+                    let is_all_of = e["type"].as_str().is_some_and(|t| {
+                        t.trim_start_matches("minecraft:") == "all_of"
+                            && (!t.contains(':') || t.starts_with("minecraft:"))
+                    });
+                    if is_all_of {
+                        let mut children: Vec<Value> = e["effects"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .cloned()
+                            .collect();
+                        children.reverse();
+                        pending.extend(children);
+                    } else {
+                        leaves.push(e);
+                    }
+                }
+                // Only the kinds this loop applies, in order; an entry with
+                // none (Channeling's summon/sound) draws no requirements.
+                let mut supported: Vec<(Value, String, bool)> = Vec::new();
+                for e in leaves {
+                    let kind_of = match e["type"].as_str() {
+                        Some(k) if k.contains(':') => k.to_owned(),
+                        Some(k) => format!("minecraft:{k}"),
+                        None => continue,
+                    };
+                    let own = !kind_of.starts_with("minecraft:");
+                    if !own
+                        && !matches!(&*kind_of, "minecraft:ignite" | "minecraft:apply_mob_effect")
+                    {
+                        continue;
+                    }
+                    supported.push((e, kind_of, own));
+                }
+                if supported.is_empty() {
                     continue;
                 }
+                // The entry's requirements, once, against the world's
+                // enchantment tables (a world-only damage tag counts).
                 let mut random = self.world.random.clone();
                 let ok = effect.get("requirements").is_none_or(|r| {
-                    self.res
-                        .stations()
+                    world_stations!(self)
                         .enchantments
                         .condition(r, *level, &ctx, &mut random)
                 });
@@ -608,15 +642,17 @@ impl Game<'_> {
                 if !ok {
                     continue;
                 }
-                if own {
-                    if let Some(data) = def.native_post_attack.get(&effect_index) {
-                        hook_calls.push((id.to_string(), kind_of, data.clone(), *level));
+                for (e, kind_of, own) in supported {
+                    if own {
+                        if let Some(data) = def.native_post_attack.get(&effect_index) {
+                            hook_calls.push((id.to_string(), kind_of, data.clone(), *level));
+                        }
+                    } else if kind_of == "minecraft:ignite" {
+                        ignite = ignite
+                            .max(horizon_client::enchant::level_value(&e["duration"], *level));
+                    } else {
+                        mob_effects.push((e, *level));
                     }
-                } else if kind_of == "minecraft:ignite" {
-                    ignite =
-                        ignite.max(horizon_client::enchant::level_value(&e["duration"], *level));
-                } else {
-                    mob_effects.push((e.clone(), *level));
                 }
             }
         }
@@ -682,15 +718,17 @@ impl Game<'_> {
         }
     }
     /// `AbstractArrow.hitBlockEnchantmentEffects`: the firing weapon's
-    /// `minecraft:hit_block` effects where its projectile stuck in a block
-    /// (the block's centre is where they land). Channeling's own lightning
-    /// stays the trident path's hardcoded rod strike; its requirements
-    /// (weather, a sky-seeing rod) are not ones `condition` reads, so this
-    /// loop never fires it a second time.
+    /// `minecraft:hit_block` effects where its projectile stuck in a block,
+    /// at the hit location clamped into that block
+    /// (`BlockPos.clampLocationWithin`, as `channel_rod_hit` clamps).
+    /// Channeling's own lightning stays the trident path's hardcoded rod
+    /// strike; its requirements (weather, a sky-seeing rod) are not ones
+    /// `condition` reads, so this loop never fires it a second time.
     pub(super) fn hit_block_enchantment_effects(
         &mut self,
         weapon: &ItemStack,
         pos: BlockPos,
+        location: Vec3,
         projectile: &str,
         owner: Option<Who>,
     ) {
@@ -734,10 +772,13 @@ impl Game<'_> {
                 }
             }
         }
+        let edge = f64::from(1.0e-5f32);
+        let clamp =
+            |v: f64, origin: i32| v.clamp(f64::from(origin) + edge, f64::from(origin) + 1.0 - edge);
         let at = [
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + 0.5,
-            f64::from(pos.z) + 0.5,
+            clamp(location.x, pos.x),
+            clamp(location.y, pos.y),
+            clamp(location.z, pos.z),
         ];
         for (effect, level) in &run {
             self.apply_hit_block_effect(effect, *level, at);
@@ -758,17 +799,30 @@ impl Game<'_> {
                 self.spawn_bolt(at, false);
             }
             Some("play_sound") => {
-                let Some(sound) = effect["sound"].as_str() else {
+                // `PlaySoundEffect`: the sound for the level (a list picks
+                // by level; an entry may be a `{sound_id, range}` event),
+                // volume and pitch sampled as `FloatProvider`s (a number
+                // is a constant provider, a missing field plays at 1.0).
+                let Some(sound) = super::projectile_spawned::level_sound(effect, level) else {
                     return;
                 };
-                let volume = level_value(&effect["volume"], level);
-                let pitch = level_value(&effect["pitch"], level);
-                self.audio.play(
-                    sound,
-                    Some(at),
-                    if effect["volume"].is_null() { 1.0 } else { volume },
-                    if effect["pitch"].is_null() { 1.0 } else { pitch },
-                );
+                let volume = if effect["volume"].is_null() {
+                    1.0
+                } else {
+                    match super::projectile_spawned::float_provider(&effect["volume"]) {
+                        Some(provider) => provider.sample(&mut self.world.random),
+                        None => return,
+                    }
+                };
+                let pitch = if effect["pitch"].is_null() {
+                    1.0
+                } else {
+                    match super::projectile_spawned::float_provider(&effect["pitch"]) {
+                        Some(provider) => provider.sample(&mut self.world.random),
+                        None => return,
+                    }
+                };
+                self.audio.play(sound, Some(at), volume, pitch);
             }
             _ => {}
         }

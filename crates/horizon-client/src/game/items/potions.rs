@@ -3199,7 +3199,13 @@ mod tests {
                 (0.005..0.02).contains(&risen),
                 "the column's first-tick push lifts it {risen}, gravity alone would sink it"
             );
-            // The push is first-tick only: the next tick falls again.
+            // The push is first-tick only. Take the column away so the
+            // next tick falls under gravity alone, without pinning the
+            // after-move column sweep this path does not run.
+            let air = registry.default_state("minecraft:air").unwrap();
+            for y in 64..=66 {
+                game.world.set(1, y, 1, air).unwrap();
+            }
             game.tick_thrown_potions();
             let fallen = game.potions.thrown_entities()[0].1.y;
             assert!(fallen < thrown[0].1.y, "no second push: {fallen}");
