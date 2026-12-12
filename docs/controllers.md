@@ -38,7 +38,16 @@ once per loop iteration next to winit's events.
   move vector directly (a half-tilted stick walks slowly, like Bedrock),
   instead of being rounded to WASD. The forward/back/left/right flags other
   code reads (sprint start, boats, minecarts, the server's input packet) are
-  set when the stick passes a threshold. On a server (not this game's own
+  the keys of the one of 8 headings the stick is nearest, from 0.3 of its tilt
+  (`gamepad::eight_direction_keys`), so a light diagonal holds both keys. Once
+  held they keep a margin, 0.05 of the tilt and 3 degrees past a sector's
+  edge, so a thumb resting on an edge doesn't flicker a key (two rising edges
+  of forward would be vanilla's double-tap sprint). In single player sprint
+  reads the stick's forward key, so the stick hard left with a little forward
+  strafes rather than sprinting sideways; on a server it reads the stick's and
+  the keyboard's keys together, as the server does. A context change (a screen,
+  a lost focus) lets the keys go. A mod's `ControllerMove` vector sets its keys
+  by each axis past 0.3. On a server (not this game's own
   server thread) the stick moves as those keys do, in 8 directions at full
   speed, as the server only hears the keys: an anticheat predicting from them
   pulls back a player moving at the stick's own angle and speed.
@@ -865,15 +874,11 @@ shared, so gilrs keeps reading the same pad), the HID API on Windows.
   pad is active and the window has focus), and looks again whenever gilrs
   sees a controller come or go.
 - **A pad that fails as it opens.** A handle hidapi fails on is dropped, and
-  the thread looks for the pad again. A pad that had taken its first reports
-  slept or was unplugged: it is looked for at once, though never sooner than
-  a second after it opened. A pad that failed on them (its first read or
-  write, however long that took: hidapi on Windows gives a write a second) is
-  opened again a second later, and after five of those in a row the thread
-  stops (`the DualSense opens for output and takes no report` in the log)
-  until gilrs sees a controller come or go. It used to reopen such a pad in a
-  loop with no wait, listing every HID device and writing two log lines each
-  time. The Xbox writer follows the same rule (`rescan.rs` holds it for both).
+  the thread looks for the pad again. One that failed within a second of
+  opening is opened again a second later, and after five of those in a row the
+  thread stops (`the DualSense opens for output and fails at once` in the log)
+  until gilrs sees a controller come or go; one that worked longer is looked
+  for at once (`retry.rs`, #21990). The Xbox writer follows the same rule.
 - **Off-safe.** Quitting (and the thread ending any other way) frees the
   triggers and stops the motors before the pad is closed. Another game on the
   same pad is left alone: nothing is written while this window is unfocused.
@@ -1215,13 +1220,13 @@ ids.
 - **Thread.** A report can block for milliseconds, so a thread of its own owns
   the pad, as the DualSense's does: the game hands it the vibration's steps, it
   writes the motors and ends them, and it looks for the pad again when it goes.
-- **Failures.** A failed write drops the handle and the thread scans again,
-  never sooner than a second after the pad opened. A pad that failed on its
-  first report is opened again a second later, and five times at most (the
-  DualSense's "A pad that fails as it opens"): such a pad, as one sent a report
-  ID its Bluetooth collection doesn't declare (above) used to be, isn't opened
-  and dropped thousands of times a second. The writer does *not* probe with a
-  zero-timeout read first: on Windows hidapi's overlapped read answers
+- **Failures.** A failed write drops the handle and the thread scans again
+  after the usual second: a pad that refuses every report is not opened and
+  dropped thousands of times a second, which is what a report ID its Bluetooth
+  collection doesn't declare (above) used to do, and after five failures in a
+  row within a second of opening it is left alone until a controller comes or
+  goes (`retry.rs`). The writer does *not* probe
+  with a zero-timeout read first: on Windows hidapi's overlapped read answers
   `ERROR_BUSY` (0xAA) whenever no input report is waiting, which closed the link
   on the first vibration over Bluetooth. A handle the launcher holds makes the
   HID open fail, and the writer then tries WGI, which isn't exclusive.

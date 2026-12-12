@@ -3,7 +3,7 @@
 //! do.
 use crate::dualshock;
 #[cfg(not(target_os = "ios"))]
-use crate::rescan::Rescan;
+use crate::retry::{RETRY_INTERVAL, RetryBudget};
 #[cfg(windows)]
 use crate::xbox::wgi;
 use crate::xbox::{Motors, Target};
@@ -659,6 +659,11 @@ impl Drop for Link {
     }
 }
 
+/// Looks for the pad this many times, a second apart, after a scan finds nothing (its hidraw
+/// node may appear after the controller does).
+#[cfg(not(target_os = "ios"))]
+const SCAN_TRIES: u32 = 5;
+
 #[cfg(not(target_os = "ios"))]
 struct Writer {
     api: Option<HidApi>,
@@ -674,8 +679,9 @@ struct Writer {
     /// The DualShock 4 lightbar's colour, once the game set one: every report carries it, and a
     /// pad that comes back gets it again.
     light: Option<[u8; 3]>,
-    /// When to look for the pad again.
-    rescan: Rescan,
+    retry_budget: RetryBudget,
+    scans_left: u32,
+    next_scan: Instant,
 }
 
 /// What the writer needs from an open pad. It is a trait so the state machine can be tested
@@ -704,19 +710,21 @@ impl Writer {
             step_end: None,
             sent: None,
             light: None,
-            rescan: Rescan::new(Instant::now()),
+            retry_budget: RetryBudget::default(),
+            scans_left: 1,
+            next_scan: Instant::now(),
         }
     }
 
     fn run(mut self, rx: mpsc::Receiver<Message>) {
         loop {
             let now = Instant::now();
-            if self.pad.is_none() && self.rescan.due(now) {
+            if self.pad.is_none() && self.scans_left > 0 && now >= self.next_scan {
                 self.scan();
             }
             let wake = [
                 self.step_end,
-                self.rescan.wake().filter(|_| self.pad.is_none()),
+                (self.pad.is_none() && self.scans_left > 0).then_some(self.next_scan),
             ]
             .into_iter()
             .flatten()
@@ -733,12 +741,14 @@ impl Writer {
                 }
                 Ok(Message::Light(colour)) => self.set_light(colour),
                 Ok(Message::Scan) => {
+                    self.retry_budget.reset();
                     // A pad that was unplugged while idle is found again by a write that fails;
                     // a hidapi zero-timeout read is not a liveness check on Windows (its overlapped
                     // read reports ERROR_BUSY instead of "no report yet"), so keep the handle and
                     // let the write judge it.
                     if self.pad.is_none() {
-                        self.rescan.asked(Instant::now());
+                        self.scans_left = SCAN_TRIES;
+                        self.next_scan = Instant::now();
                     }
                     continue;
                 }
@@ -754,7 +764,8 @@ impl Writer {
     }
 
     fn scan(&mut self) {
-        self.rescan.look(Instant::now());
+        self.scans_left -= 1;
+        self.next_scan = Instant::now() + RETRY_INTERVAL;
         let api = match self.api.as_mut() {
             Some(api) => api.refresh_devices().map(|()| &*api),
             None => HidApi::new().map(|api| &*self.api.insert(api)),
@@ -769,25 +780,21 @@ impl Writer {
         match found {
             Some(Ok(pad)) => {
                 log::info!("Xbox output over {:?}", pad.transport());
-                let transport = pad.transport();
-                self.take(Box::new(pad), transport);
+                self.open
+                    .store(1 + pad.transport() as u8, Ordering::Relaxed);
+                self.pad = Some(Box::new(pad));
+                self.retry_budget.opened(Instant::now());
+                self.sent = None;
+                self.scans_left = 0;
+                self.flush();
             }
             Some(Err(e)) => {
                 // No access (Linux without a udev rule): vibration stays with gilrs.
                 log::info!("Horizon: the Xbox pad can't be opened for output: {e}");
-                self.rescan.stop();
+                self.scans_left = 0;
             }
             None => {}
         }
-    }
-
-    /// A pad that just opened: its motors are stopped, and it is told the lightbar's colour.
-    fn take(&mut self, pad: Box<dyn Handle>, transport: Transport) {
-        self.open.store(1 + transport as u8, Ordering::Relaxed);
-        self.pad = Some(pad);
-        self.sent = None;
-        self.rescan.opened(Instant::now());
-        self.flush();
     }
 
     /// Keep a new lightbar colour (`None`: stop setting one): the motors may not have changed, so
@@ -826,7 +833,6 @@ impl Writer {
         }
         if self.write(motors) {
             self.sent = Some(motors);
-            self.rescan.started();
         }
     }
 
@@ -849,16 +855,21 @@ impl Writer {
         }
     }
     /// Drop a handle that hidapi failed on, and look for the pad again: one that slept or was
-    /// unplugged may come back. Nothing is written through the old handle. A pad that fails on
-    /// its first report is not opened again at once, and not for ever ([`Rescan::lost`]).
+    /// unplugged may come back. Nothing is written through the old handle. The scan waits a second
+    /// like every other one. Repeated rapid failures stop recovery until a connection change.
     fn lost(&mut self, why: &str) {
         log::info!("Xbox output closed: {why}");
         self.pad = None;
         self.sent = None;
         self.open.store(0, Ordering::Relaxed);
-        if self.rescan.lost(Instant::now()) {
+        let now = Instant::now();
+        if let Some(next_scan) = self.retry_budget.reopen_at(now, RETRY_INTERVAL) {
+            self.scans_left = SCAN_TRIES;
+            self.next_scan = next_scan;
+        } else {
+            self.scans_left = 0;
             log::warn!(
-                "Horizon: the pad opens for output and takes no report; \
+                "Horizon: the pad opens for output and fails at once; \
                  it is left alone until a controller connects"
             );
         }
@@ -915,35 +926,13 @@ mod tests {
         assert!(writer.pad.is_none());
         assert_eq!(open.load(Ordering::Relaxed), 0);
         assert!(writer.sent.is_none());
-        assert!(writer.rescan.wake().is_some());
+        assert_eq!(writer.scans_left, SCAN_TRIES);
+        // The next scan waits like any other: a pad that refuses every report is not opened
+        // thousands of times a second.
+        assert!(writer.next_scan > Instant::now() + Duration::from_millis(500));
         // The handle that failed is not written through again.
         writer.flush();
         assert_eq!(writes.lock().unwrap().len(), 1);
-    }
-
-    /// A pad that opens and fails its first write. The writer used to open it again at once, in
-    /// a loop; it waits now, and after a few of them it stops until the game asks.
-    #[test]
-    fn a_pad_that_fails_as_it_opens_is_not_opened_again_at_once() {
-        use crate::rescan::{EVERY, TRIES};
-        let open = Arc::new(AtomicU8::new(0));
-        let mut writer = Writer::new(open.clone(), Target::ANY);
-        let dead = || {
-            Box::new(FakePad {
-                writes: Arc::default(),
-                write_fails: true,
-            })
-        };
-        for _ in 1..TRIES {
-            let before = Instant::now();
-            writer.take(dead(), Transport::Usb);
-            assert!(writer.pad.is_none());
-            assert_eq!(open.load(Ordering::Relaxed), 0);
-            assert!(writer.rescan.wake() >= Some(before + EVERY));
-        }
-        writer.take(dead(), Transport::Usb);
-        assert!(writer.pad.is_none());
-        assert_eq!(writer.rescan.wake(), None);
     }
 
     #[test]

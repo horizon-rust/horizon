@@ -826,10 +826,13 @@ impl PadRouter {
                     // Its own output goes with it: a link on the old one buzzes nothing.
                     self.xbox.retain(|(pad, _)| *pad != id);
                     self.heard.retain(|heard| *heard != id);
+                    // The others' links that gave up get their tries back, as the solo reader's.
+                    self.xbox.iter().for_each(|(_, link)| link.scan());
                     events.push(PadEvent::Gone(id));
                 }
                 gilrs::EventType::Connected => {
                     log::info!("Controller connected: {}", describe(&gilrs.gamepad(id)));
+                    self.xbox.iter().for_each(|(_, link)| link.scan());
                     events.push(PadEvent::Back(id));
                 }
                 _ => {}
