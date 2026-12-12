@@ -4722,6 +4722,12 @@ impl PackPost {
         self.targets.as_ref().map(|t| &t.depth_texture)
     }
 
+    /// Whether `depthtex0` holds the scene's depth. A pack that draws no geometry and reads
+    /// no depth never writes it.
+    pub fn writes_depth(&self) -> bool {
+        self.blit_depth
+    }
+
     /// Whether the pack draws the first-person hand itself.
     pub fn has_hand(&self) -> bool {
         self.hand.is_some()

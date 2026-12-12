@@ -10973,8 +10973,14 @@ impl Renderer {
             .world_post
             .prepare(&self.device, world_window, world_always, pack_post);
         // A Java shader pack rebuilds the picture from its own buffers, over whatever the world
-        // pass drew: mods' primitives draw over its output instead, every stage in order.
-        let primitives_after_pack = world_primitives && pack_post && scaled.is_some();
+        // pass drew: mods' primitives draw over its output instead, every stage in order. A pack
+        // that draws no geometry and reads no depth keeps the world pass's picture, and leaves
+        // its own depth unwritten: they stay in the world pass then.
+        let pack_writes_depth = (self.pack_post.as_ref())
+            .and_then(|p| p.1.as_ref())
+            .is_some_and(|p| p.writes_depth());
+        let primitives_after_pack =
+            world_primitives && pack_post && pack_writes_depth && scaled.is_some();
         let pass_primitives = world_primitives && !primitives_after_pack;
         if !primitives_after_pack && let Some(p) = &mut self.pack_primitives {
             p.release();
@@ -14086,8 +14092,12 @@ impl Renderer {
                     }),
                     ..Default::default()
                 });
-                self.world_primitives
-                    .draw_through(&mut pass, &mut 0, world_primitives::STAGES - 1);
+                // A stage at a time: each stage's plain quads, then its pipeline quads.
+                let mut next = 0;
+                for stage in 0..world_primitives::STAGES {
+                    self.world_primitives
+                        .draw_through(&mut pass, &mut next, stage);
+                }
             }
         } else if let Some((color, depth)) = &scaled
             && native_post
