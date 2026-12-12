@@ -6054,9 +6054,13 @@ impl SaveDir {
     /// generation settings, as a short digest (empty for a world that has none).
     fn world_generation(&self) -> String {
         use sha2::Digest;
+        // The world is the parent of this folder's `dimensions/` (as in `DatafixContext::of`):
+        // a dimension id with a path (`moon:system/planet`) puts the folder deeper than three
+        // ancestors below the world.
         self.root
             .ancestors()
-            .nth(3)
+            .find(|at| at.file_name().is_some_and(|name| name == "dimensions"))
+            .and_then(|dimensions| dimensions.parent())
             .and_then(world_gen_settings)
             .map_or_else(String::new, |settings| {
                 sha2::Sha256::digest(format!("{settings:?}"))

@@ -115,6 +115,19 @@ class FarTimingTests(unittest.TestCase):
         self.assertEqual((got['workers'], got['allowed_min']), (1, 1))
 
 
+    def test_skipping_the_first_summary_line_leaves_the_pass_its_own(self):
+        # The memory pass of `restarts` shares the cold pass's server: the first summary after
+        # its start can still hold cold counters, so it is skipped.
+        line = ('[far] 10s: sent {sent} (0 cached, 1.0/s) | queue ms avg 1.0 max 2.0 | sample ms avg 1.0 max 2.0 '
+                '| worker busy 10% | tick wait ms avg 1.0 max 2.0 | queued to sent ms avg 1.0 max 2.0 '
+                '| refused: 0 slots full, 0 other; 0 ignored; 0 held for backlog\n')
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'server.log'
+            log.write_text(line.format(sent=100) + line.format(sent=30))
+            self.assertEqual(bench.timing(log, skip=1)['sent'], 30)
+            self.assertIsNone(bench.timing(log, skip=2))
+
+
 class FarDiskTests(unittest.TestCase):
     def test_what_a_server_keeps_of_far_terrain_is_counted_per_folder(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -163,6 +176,65 @@ class FarRestartsTests(unittest.TestCase):
         self.assertTrue(kept)
         self.assertEqual(sorted(kept.values()), ['overworld', 'the_nether'])
         self.assertEqual(len(kept), 2)
+
+
+    def test_the_cold_pass_starts_without_the_worlds_kept_samples_and_the_link_reaches_every_pass(self):
+        seen = {'cold_had_samples': None, 'links': [], 'skips': []}
+
+        def server(binary, folder, out, name, extra):
+            (out / f'{name}.log').write_text('')
+            if name.endswith('-cold'):
+                seen['cold_had_samples'] = any((folder / 'world').rglob('horizon_lod'))
+            return SimpleNamespace(stop=lambda: None), 25565
+
+        def ask(*args, **kwargs):
+            seen['links'].append(args[13])
+            seen['skips'].append(kwargs.get('timing_skip', 0))
+            return {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            out = base / 'out'
+            out.mkdir()
+            world = base / 'template-world'
+            kept = world / 'dimensions' / 'minecraft' / 'overworld' / 'horizon_lod'
+            kept.mkdir(parents=True)
+            (kept / 'a.bin').write_bytes(b'x')
+            link = (1250000.0, 50.0)
+            with patch.object(bench, 'server', side_effect=server), \
+                    patch.object(bench, 'ask', side_effect=ask), \
+                    patch.object(bench, 'disk_use', return_value={}):
+                bench.restarts(None, 'test', 1, 'together', 32, world, base / 'scratch', out, False,
+                               'horizon-bots', 90, link=link)
+            # The source world keeps its samples; only the scratch copy's were removed.
+            self.assertTrue((kept / 'a.bin').exists())
+        self.assertFalse(seen['cold_had_samples'])
+        self.assertEqual(seen['links'], [link, link, link])
+        self.assertEqual(seen['skips'], [0, 1, 0])
+
+
+class FarServerTests(unittest.TestCase):
+    def test_a_property_given_both_ways_merges_instead_of_refusing_to_start(self):
+        # `--prop horizon-lod-distance=128` puts the key in EXTRA_PROPERTIES as well as in the
+        # `extra` every run passes: merging must not raise on the duplicate.
+        class Started:
+            def wait_for(self, done, timeout):
+                pass
+
+        def server_class(command, folder, log, env):
+            return Started()
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            folder = base / 'server'
+            folder.mkdir()
+            with patch.object(bench, 'Server', server_class), \
+                    patch.object(bench, 'EXTRA_PROPERTIES', {'horizon-lod-distance': '128'}):
+                _, port = bench.server(Path('bin'), folder, base, 'test', {'horizon-lod-distance': '256'})
+            props = dict(line.split('=', 1) for line in (folder / 'server.properties').read_text().splitlines())
+        # EXTRA_PROPERTIES wins over the run's own, and the allocated port is written either way.
+        self.assertEqual(props['horizon-lod-distance'], '128')
+        self.assertEqual(int(props['server-port']), port)
 
 
 class FarFollowTests(unittest.TestCase):

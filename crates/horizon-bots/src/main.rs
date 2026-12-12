@@ -1565,7 +1565,12 @@ fn run_bot(
         let here = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
         // The abusive client doesn't wait for its chunk, as a real client must.
         let mut survival_move = false;
-        if let Some(survival) = &mut survival {
+        if bot.configuring.load(Ordering::SeqCst) {
+            // In configuration again: `send` drops what this tick would write, so nothing here may
+            // advance as if it had been written (the position, the explored distance, an attack).
+            // The movement send at the tick's end still goes through `send`, which drops it and
+            // reports it written, so the bot is not marked offline for a pause.
+        } else if let Some(survival) = &mut survival {
             if lock(&bot.held).contains(&here) {
                 survival_move =
                     survival.tick(&mut pos, &mut lock(bot.survival.as_ref().unwrap()), &send);
@@ -1744,6 +1749,7 @@ fn run_bot(
         if joined.elapsed().as_secs_f64() >= o.attack_after
             && tick % 10 == 0
             && rounds < o.attack_rounds
+            && !bot.configuring.load(Ordering::SeqCst)
         {
             let targets: Vec<i32> = lock(&bot.target).iter().filter_map(|t| t.1).collect();
             // A round counts once a target is known.

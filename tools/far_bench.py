@@ -101,17 +101,19 @@ SUMMARY = re.compile(
     r'(?: for backlog \| (\d+) workers(?:, (\d+) allowed)?(?: \| (\d+) dropped unsampled)?)?')
 
 
-def timing(log, start=0):
+def timing(log, start=0, skip=0):
     """The server's `[far]` summary lines in `log`, as one: milliseconds a tile waited in the worker's queue,
     took to sample and encode (tiles not cached), waited for the tick that sent it, and from push to sent
     (means weighted by tiles, longest of the maxes), each sampling thread's busy share (mean of the lines),
     their number (1 in the older single-thread lines) and how many of them may work, and the refusals. None when the server logged none.
-    `start` is the byte the log had reached when the pass began (a server that serves more than one)."""
+    `start` is the byte the log had reached when the pass began (a server that serves more than one); `skip` discards
+    that many leading summary lines (the first after a pass boundary on a shared server can still hold the previous
+    pass's counters, which the server only resets when a summary comes due)."""
     try:
         text = log.read_bytes()[start:].decode(errors='replace')
     except OSError:
         return None
-    lines = [m.groups() for m in map(SUMMARY.search, text.splitlines()) if m]
+    lines = [m.groups() for m in map(SUMMARY.search, text.splitlines()) if m][skip:]
     if not lines:
         return None
 
@@ -140,7 +142,9 @@ def timing(log, start=0):
 
 
 def server(binary, folder, out, name, extra):
-    props = dict(PROPERTIES, **extra, **EXTRA_PROPERTIES, **{'server-port': str(lab.free_port())})
+    # Merged as dicts, not kwargs: `--prop horizon-lod-distance=128` puts the same key in `extra`
+    # and `EXTRA_PROPERTIES`, which `dict(**a, **b)` refuses as a duplicate keyword.
+    props = {**PROPERTIES, **extra, **EXTRA_PROPERTIES, 'server-port': str(lab.free_port())}
     (folder / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in props.items()))
     (folder / 'eula.txt').write_text('eula=true\n')
     command = [binary / f'horizon-client{EXE}', '--resources', RESOURCES, '--dedicated', '--nogui']
@@ -192,7 +196,7 @@ def disk_use(world):
 
 
 def restarts(binary, label, bots, layout, distance, world, scratch, out, dump, bots_bin, seconds, bot_args=(),
-             keep=False):
+             keep=False, link=None):
     """One server's far terrain filled three ways, one pass of the bots' plan each: cold (a world copy with no
     far terrain kept), warm in memory (new bots on the same server), and warm on disk (the server stopped and
     started again on the same folder, the bots new). Returns the three results, with `pass` set to
@@ -203,6 +207,12 @@ def restarts(binary, label, bots, layout, distance, world, scratch, out, dump, b
     folder.mkdir(parents=True)
     if world:
         shutil.copytree(world, folder / 'world')
+        # The cold pass is a world with no far terrain kept: a `--world` that holds baked samples
+        # from an earlier run would otherwise start it warm on disk. The source world keeps its
+        # samples; the passes after cold make their own on this copy.
+        for folder_name in ('horizon_lod', 'horizon_far_terrain'):
+            for d in list((folder / 'world').rglob(folder_name)):
+                shutil.rmtree(d, ignore_errors=True)
     found = []
     s = None
     try:
@@ -216,8 +226,12 @@ def restarts(binary, label, bots, layout, distance, world, scratch, out, dump, b
                 log = out / f'{name}-{kind}.log'
                 s, port = server(binary, folder, out, f'{name}-{kind}', {'horizon-lod-distance': str(distance)})
             start = log.stat().st_size
+            # The memory pass shares the cold pass's server (and its timing counters, reset only when
+            # a summary comes due): its first summary line can still hold cold counters, so it is
+            # skipped. Every other pass starts a server of its own.
             r = ask(s, port, f'{name}-{kind}', label, bots, layout, distance, out, dump, bots_bin, seconds, False,
-                    bot_args, None, start, log, {'cold': 'Bot', 'memory': 'Mem', 'restart': 'Rst', 'fresh': 'Fre'}[kind])
+                    bot_args, link, start, log, {'cold': 'Bot', 'memory': 'Mem', 'restart': 'Rst', 'fresh': 'Fre'}[kind],
+                    timing_skip=1 if kind == 'memory' else 0)
             r['pass'] = kind
             r['disk'] = disk_use(folder / 'world')
             if keep:
@@ -237,7 +251,7 @@ def restarts(binary, label, bots, layout, distance, world, scratch, out, dump, b
 
 
 def ask(s, port, name, label, bots, layout, distance, out, dump, bots_bin, seconds, baseline, bot_args, link,
-        log_start=0, log=None, bot_name='Bot'):
+        log_start=0, log=None, bot_name='Bot', timing_skip=0):
     """The bots' pass on the running server `s` (listening on `port`): the measurements of `run`. `bot_name` names the
     bots (a server that serves several passes needs a new name each, to see them join). `log` is the server's
     output, from the byte `log_start` (default: `<out>/<name>.log`, all of it)."""
@@ -307,7 +321,7 @@ def ask(s, port, name, label, bots, layout, distance, out, dump, bots_bin, secon
             # Shuts the listener down (waking its accept thread) and joins it.
             link_sock.close()
     data = json.loads(report.read_text())
-    server_timing = timing(log or out / f'{name}.log', log_start)
+    server_timing = timing(log or out / f'{name}.log', log_start, timing_skip)
     per = [b['far'] for b in data['per_bot'] if b.get('far')]
     plan_seconds = [p['seconds'] for p in per if p['seconds']]
     served = sum(p['served'] for p in per)
@@ -696,7 +710,7 @@ def main():
                     for label, binary in bins:
                         if a.restart:
                             for r in restarts(binary, label, bots, layout, a.distance, world, scratch, out, a.dump,
-                                              a.bots_bin, a.seconds, shlex.split(a.bot_args), a.keep):
+                                              a.bots_bin, a.seconds, shlex.split(a.bot_args), a.keep, link):
                                 r['run'] = i
                                 results.append(r)
                             (out / 'results.json').write_text(json.dumps(results, indent=1))
