@@ -4221,7 +4221,8 @@ mod tests {
             false,
             dummy_pipeline_ref,
             dummy_solid,
-        );
+        )
+        .expect("flat terrain test pipelines");
         let mut arena = Arena::new(
             &device,
             std::mem::size_of::<TerrainVertex>() as u64,
