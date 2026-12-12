@@ -115,6 +115,7 @@ impl Paletted {
             let n = r.count(1 << bits)?;
             let mut palette = r.vec_for(n)?;
             for _ in 0..n {
+                Reader::grow_charged(&mut palette, n);
                 palette.push(r.varint()?);
             }
             palette
@@ -356,6 +357,7 @@ impl Codec<Vec<Vec<u8>>> for Layers {
                     layer.len()
                 )));
             }
+            Reader::grow_charged(&mut layers, n);
             layers.push(layer);
         }
         Ok(layers)

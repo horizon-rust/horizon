@@ -183,7 +183,14 @@ impl SlotDisplay {
         if depth > MAX_DEPTH {
             return Err(crate::Error::new("slot displays nest too deep"));
         }
-        let inner = |r: &mut Reader| Self::read_at(r, depth + 1).map(Box::new);
+        // Each boxed child is charged like a counted element before it is allocated:
+        // a composite of depth-bounded `Dyed` trees fits the compressed frame limit in
+        // far more boxes than the packet budget holds (the inline composite elements
+        // are charged by their `vec_for` instead, so they are not counted twice).
+        let inner = |r: &mut Reader| {
+            r.charge(size_of::<Self>())?;
+            Self::read_at(r, depth + 1).map(Box::new)
+        };
         Ok(match crate::adapter::ids::slot_display(r.varint()?) {
             0 => Self::Empty,
             1 => Self::AnyFuel,
@@ -251,6 +258,7 @@ impl SlotDisplay {
                 let n = r.count(r.remaining())?;
                 let mut out = r.vec_for(n)?;
                 for _ in 0..n {
+                    Reader::grow_charged(&mut out, n);
                     out.push(Self::read_at(r, depth + 1)?);
                 }
                 Self::Composite(out)
@@ -392,6 +400,7 @@ fn read_list(r: &mut Reader) -> Result<Vec<SlotDisplay>> {
     let n = r.count(r.remaining())?;
     let mut out = r.vec_for(n)?;
     for _ in 0..n {
+        Reader::grow_charged(&mut out, n);
         out.push(SlotDisplay::read(r)?);
     }
     Ok(out)
@@ -676,6 +685,7 @@ impl RecipeBookEntry {
             let k = r.count(r.remaining())?;
             let mut list = r.vec_for(k)?;
             for _ in 0..k {
+                Reader::grow_charged(&mut list, k);
                 list.push(HolderSet::read(r)?);
             }
             Some(list)
@@ -697,6 +707,7 @@ impl Codec<RecipeBookAdd> for RecipeBookAdd {
         let n = r.count(r.remaining())?;
         let mut entries = r.vec_for(n)?;
         for _ in 0..n {
+            Reader::grow_charged(&mut entries, n);
             entries.push(RecipeBookEntry::read(r)?);
         }
         Ok(Self {
@@ -732,6 +743,7 @@ impl Codec<RecipeBookRemove> for RecipeBookRemove {
         let n = r.count(r.remaining())?;
         let mut ids = r.vec_for(n)?;
         for _ in 0..n {
+            Reader::grow_charged(&mut ids, n);
             ids.push(r.varint()?);
         }
         Ok(Self { ids })

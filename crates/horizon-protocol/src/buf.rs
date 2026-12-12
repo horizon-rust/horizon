@@ -202,10 +202,22 @@ impl<'a> Reader<'a> {
         Ok(n)
     }
     /// An empty Vec for `n` counted elements, their storage charged up front: for decoders
-    /// that push elements themselves.
+    /// that push elements themselves (calling [`Self::grow_charged`] before each push, so
+    /// the capacity never passes the charge).
     pub fn vec_for<T>(&mut self, n: usize) -> Result<Vec<T>> {
         self.charge(n.saturating_mul(size_of::<T>()))?;
         Ok(Vec::with_capacity(self.initial_capacity(n)))
+    }
+    /// Grow `out` towards the `n` elements it was charged for, as they arrive: a `push`
+    /// after [`Self::vec_for`] (or a `count_of` charge) would otherwise double the capacity
+    /// past the charge (a Vec that ends at 65 elements holds 128), so the retained heap
+    /// could reach twice the accounted bytes. Growing only as elements are read keeps a
+    /// truncated packet from reserving for its whole claim, like [`Self::collect`] does.
+    /// Call it before each `push` into a counted Vec.
+    pub fn grow_charged<T>(out: &mut Vec<T>, n: usize) {
+        if out.len() == out.capacity() && out.len() < n {
+            out.reserve_exact(out.len().min(n - out.len()));
+        }
     }
     /// A counted collection (ByteBufCodecs.collection): at most `max` elements, charged
     /// up front, grown as elements arrive but never past the count.
@@ -218,9 +230,7 @@ impl<'a> Reader<'a> {
         // Not `(0..n).map(..).collect()`: that reserves for all `n` up front.
         let mut out = self.vec_for(n)?;
         for _ in 0..n {
-            if out.len() == out.capacity() {
-                out.reserve_exact(out.len().min(n - out.len()));
-            }
+            Self::grow_charged(&mut out, n);
             out.push(read(self)?);
         }
         Ok(out)
@@ -234,6 +244,21 @@ impl<'a> Reader<'a> {
     ) -> Result<T> {
         let mut inner = Reader::new(self.bytes(len)?);
         inner.heap_left = self.heap_left;
+        let out = read(&mut inner);
+        self.heap_left = inner.heap_left;
+        out
+    }
+    /// [`Self::within`] for bytes already taken from this reader (a component that was
+    /// skipped once to find its extent, then read again from the slice): the sub-reader
+    /// still charges this packet's remaining budget, and what it charges is kept.
+    pub fn within_slice<T>(
+        &mut self,
+        bytes: &'a [u8],
+        read: impl FnOnce(&mut Reader<'a>) -> Result<T>,
+    ) -> Result<T> {
+        let mut inner = Reader::new(bytes);
+        inner.heap_left = self.heap_left;
+        inner.payload_codecs = self.payload_codecs;
         let out = read(&mut inner);
         self.heap_left = inner.heap_left;
         out
@@ -613,6 +638,12 @@ impl<T, C: Codec<T>, const N: usize> Codec<Vec<T>> for ListN<C, N> {
         List::<C>::write(v, w)
     }
     fn validate(v: &Vec<T>) -> Result<()> {
+        if v.len() > N {
+            return Err(Error::new(format!(
+                "{} elements is more than allowed {N}",
+                v.len()
+            )));
+        }
         List::<C>::validate(v)
     }
 }

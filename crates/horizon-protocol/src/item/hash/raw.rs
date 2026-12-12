@@ -97,6 +97,7 @@ fn list(
     let n = r.count(r.remaining()).ok()?;
     let mut out = r.vec_for(n).ok()?;
     for _ in 0..n {
+        Reader::grow_charged(&mut out, n);
         out.push(element(r)?);
     }
     Some(HashOps::create_list(out))
@@ -176,6 +177,7 @@ pub(super) fn potion_tail(rec: RecordHash, rest: &[u8], names: &dyn Names) -> Op
     let n = r.count(r.remaining()).ok()?;
     let mut effects = r.vec_for(n).ok()?;
     for _ in 0..n {
+        Reader::grow_charged(&mut effects, n);
         effects.push(mob_effect(&mut r, names)?);
     }
     let name = if r.bool().ok()? {
@@ -372,6 +374,7 @@ pub(super) fn code(kind: i32, bytes: &[u8], names: &dyn Names) -> Option<HashCod
             let mut entries = r.vec_for(n).ok()?;
             for _ in 0..n {
                 let k = string(&r.string(32767).ok()?);
+                Reader::grow_charged(&mut entries, n);
                 entries.push((k, string(&r.string(32767).ok()?)));
             }
             HashOps::create_map(entries)

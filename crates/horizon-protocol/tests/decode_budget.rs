@@ -3,7 +3,7 @@
 //! of empty elements is refused at its count, before they are allocated.
 use horizon_protocol::buf::{Codec, List, MAX_PACKET_HEAP, Reader, Str, Writer, varint_size};
 use horizon_protocol::ids;
-use horizon_protocol::packets::{configuration as cfg, play};
+use horizon_protocol::packets::{configuration as cfg, play, recipes};
 
 /// A VarInt count `n` after `prefix`, then `n` elements of `each` zero bytes (each one an empty
 /// element), then `suffix`.
@@ -50,6 +50,83 @@ fn serverbound_known_packs_hold_at_most_64() {
     assert!(cfg::Serverbound::decode(id, &counted(&[], 65, 3, &[])).is_err());
     let clientbound = ids::configuration::clientbound::SELECT_KNOWN_PACKS;
     assert!(cfg::Clientbound::decode(clientbound, &counted(&[], 65, 3, &[])).is_ok());
+}
+
+/// Encoding is held to the same limit as decoding: the serverbound packet refuses 65 packs
+/// before allocating its body, while the clientbound list stays unbounded.
+#[test]
+fn serverbound_known_packs_try_encode_holds_at_most_64() {
+    let pack = || cfg::KnownPack {
+        namespace: String::new(),
+        id: String::new(),
+        version: String::new(),
+    };
+    let serverbound = |n: usize| {
+        cfg::Serverbound::SelectKnownPacks(cfg::SelectKnownPacks {
+            packs: (0..n).map(|_| pack()).collect(),
+        })
+    };
+    assert!(serverbound(64).try_encode().is_ok());
+    assert!(serverbound(65).try_encode().is_err());
+    let clientbound = cfg::Clientbound::SelectKnownPacks(cfg::SelectKnownPacks {
+        packs: (0..65).map(|_| pack()).collect(),
+    });
+    assert!(clientbound.try_encode().is_ok());
+}
+
+/// A counted Vec decoded by hand (`vec_for` then `push`) never grows past the element count
+/// it was charged for: 65 empty strings charge 65 slots, however the Vec doubles internally.
+#[test]
+fn a_hand_decoded_list_never_grows_past_its_charge() {
+    let id = ids::play::clientbound::UPDATE_ADVANCEMENTS;
+    let mut w = Writer::new();
+    w.bool(false);
+    w.varint(0);
+    w.varint(65);
+    for _ in 0..65 {
+        w.string("");
+    }
+    w.varint(0);
+    w.bool(false);
+    match play::Clientbound::decode(id, &w.data).unwrap() {
+        play::Clientbound::UpdateAdvancements(p) => {
+            assert_eq!(p.removed.len(), 65);
+            assert!(
+                p.removed.capacity() <= 65,
+                "capacity {} passes the charge for 65",
+                p.removed.capacity()
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The boxed children of a `SlotDisplay` are charged before they are allocated: a composite
+/// of `Dyed` leaves fits the frame in thousands of boxes the budget does not hold.
+#[test]
+fn boxed_slot_displays_charge_the_packet_budget() {
+    let mut w = Writer::new();
+    w.varint(7); // Dyed
+    w.varint(10); // dye: Composite
+    w.varint(2000);
+    for _ in 0..2000 {
+        w.varint(7); // Dyed
+        w.varint(0); // dye: Empty
+        w.varint(0); // target: Empty
+    }
+    w.varint(0); // target: Empty
+    assert!(matches!(
+        recipes::SlotDisplay::read(&mut Reader::new(&w.data)).unwrap(),
+        recipes::SlotDisplay::Dyed { .. }
+    ));
+    // Room for the composite's inline elements and its own box, not for its children's.
+    let mut r = Reader::new(&w.data);
+    r.charge(MAX_PACKET_HEAP - 2002 * size_of::<recipes::SlotDisplay>())
+        .unwrap();
+    assert!(
+        recipes::SlotDisplay::read(&mut r).is_err_and(over_budget),
+        "boxed children decoded past the remaining budget"
+    );
 }
 
 /// The largest empty-slot list an 8 MiB frame holds: a container, a state id, the slots, then the

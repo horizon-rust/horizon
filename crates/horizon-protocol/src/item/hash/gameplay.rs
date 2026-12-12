@@ -68,6 +68,7 @@ fn list<T>(r: &mut Reader, mut element: impl FnMut(&mut Reader) -> Option<T>) ->
     let n = r.count(r.remaining()).ok()?;
     let mut out = r.vec_for(n).ok()?;
     for _ in 0..n {
+        Reader::grow_charged(&mut out, n);
         out.push(element(r)?);
     }
     Some(out)
@@ -122,6 +123,7 @@ fn holder_set(registry: &str, names: &dyn Names, r: &mut Reader) -> Option<HashC
                 .filter(|n| *n <= r.remaining())?;
             let mut ids = r.vec_for(n).ok()?;
             for _ in 0..n {
+                Reader::grow_charged(&mut ids, n);
                 ids.push(entry(names, registry, int(r)?)?);
             }
             Some(if let [only] = ids[..] {

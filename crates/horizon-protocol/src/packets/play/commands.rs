@@ -252,6 +252,7 @@ impl Codec<Commands> for Commands {
             let count = r.count(r.remaining())?;
             let mut children = r.vec_for(count)?;
             for _ in 0..count {
+                Reader::grow_charged(&mut children, count);
                 children.push(r.varint()?);
             }
             let redirect = if flags & 8 != 0 {
@@ -273,6 +274,7 @@ impl Codec<Commands> for Commands {
                     suggestions = Some(r.string(32767)?);
                 }
             }
+            Reader::grow_charged(&mut nodes, n);
             nodes.push(CommandNode {
                 kind,
                 executable: flags & 4 != 0,

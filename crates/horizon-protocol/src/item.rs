@@ -289,6 +289,7 @@ fn counted<T>(
 ) -> Result<Vec<T>> {
     let mut out = r.vec_for(n)?;
     for _ in 0..n {
+        Reader::grow_charged(&mut out, n);
         out.push(read(r)?);
     }
     Ok(out)
@@ -462,6 +463,7 @@ impl Component {
                         } else {
                             None
                         };
+                        Reader::grow_charged(&mut out, n);
                         out.push((name, value, signature));
                     }
                     Ok(out)
@@ -518,6 +520,7 @@ impl Component {
                     let raw = r.varint()?;
                     // An older server's numbering, and components the pinned version lacks hide nothing.
                     if ids::dropped_component(raw).is_none() {
+                        Reader::grow_charged(&mut hidden, n);
                         hidden.push(ids::component(raw));
                     }
                 }
@@ -589,9 +592,9 @@ impl Component {
                 let start = r.position();
                 skip::component(BANNER_PATTERNS, r)?;
                 let bytes = r.since(start);
-                match Self::banner_layers(bytes) {
-                    Some(layers) => Self::BannerPatterns(layers),
-                    None => Self::Raw(bytes.to_vec()),
+                match r.within_slice(bytes, |r| Ok(Self::banner_layers(r))) {
+                    Ok(Some(layers)) => Self::BannerPatterns(layers),
+                    _ => Self::Raw(bytes.to_vec()),
                 }
             }
             other if custom::contains(other) => Self::Nbt(r.nbt()?),
@@ -603,9 +606,9 @@ impl Component {
         })
     }
     /// The layers of encoded `BannerPatternLayers` whose patterns are all
-    /// registry references (`None` when one is direct).
-    fn banner_layers(bytes: &[u8]) -> Option<Vec<(i32, i32)>> {
-        let mut r = Reader::new(bytes);
+    /// registry references (`None` when one is direct), read from the packet's
+    /// own reader (`within_slice`) so their storage charges its budget.
+    fn banner_layers(r: &mut Reader) -> Option<Vec<(i32, i32)>> {
         let n = r.count(r.remaining() / 2).ok()?;
         let mut layers = r.vec_for(n).ok()?;
         for _ in 0..n {
@@ -614,6 +617,7 @@ impl Component {
             if pattern < 1 {
                 return None;
             }
+            Reader::grow_charged(&mut layers, n);
             layers.push((
                 ids::synced_up("minecraft:banner_pattern", pattern - 1),
                 color,
@@ -858,6 +862,7 @@ fn read_optional_profile(r: &mut Reader) -> Result<Profile> {
         } else {
             None
         };
+        Reader::grow_charged(&mut properties, n);
         properties.push((name, value, signature));
     }
     Ok(Profile {
@@ -952,6 +957,7 @@ fn read_removed(r: &mut Reader, negative: usize) -> Result<Vec<i32>> {
     for _ in 0..negative {
         let raw = r.varint()?;
         if ids::dropped_component(raw).is_none() {
+            Reader::grow_charged(&mut removed, negative);
             removed.push(ids::component(raw));
         }
     }
@@ -1128,6 +1134,7 @@ impl WirePatch {
             let raw = r.varint()?;
             let len = r.count(r.remaining())?;
             if let Some((kind, component, _)) = r.within(len, |r| read_added(raw, r))? {
+                Reader::grow_charged(&mut added, positive);
                 added.push((kind, component));
             }
         }
@@ -1364,6 +1371,8 @@ fn read_stack(r: &mut Reader, delimited: bool) -> Result<Option<Stack>> {
             read_added(raw, r)?
         };
         if let Some((kind, component, value)) = read {
+            Reader::grow_charged(&mut values, positive);
+            Reader::grow_charged(&mut added, positive);
             values.push(value);
             added.push((kind, component));
         }
@@ -1458,6 +1467,7 @@ impl Codec<Stack> for Template {
         for _ in 0..positive {
             let raw = r.varint()?;
             if let Some((kind, component, _)) = read_added(raw, r)? {
+                Reader::grow_charged(&mut added, positive);
                 added.push((kind, component));
             }
         }
@@ -2299,6 +2309,30 @@ mod tests {
             Slot::write(&stack, &mut w);
             assert_eq!(w.data, bytes, "component {kind}");
         }
+    }
+
+    #[test]
+    fn banner_layers_charge_the_packets_budget_not_a_fresh_one() {
+        // 100 layers of (pattern reference 1, colour 0).
+        let mut w = Writer::new();
+        w.varint(100);
+        for _ in 0..100 {
+            w.varint(1);
+            w.varint(0);
+        }
+        let read = |r: &mut Reader| Component::read(component::BANNER_PATTERNS, r).unwrap();
+        let mut fresh = Reader::new(&w.data);
+        assert!(
+            matches!(read(&mut fresh), Component::BannerPatterns(layers) if layers.len() == 100)
+        );
+        // With less than the layers' storage left in the packet's budget, the layers are
+        // not decoded into a fresh allowance: the component keeps its raw bytes instead.
+        let mut spent = Reader::new(&w.data);
+        spent.charge(crate::buf::MAX_PACKET_HEAP - 100).unwrap();
+        assert!(
+            matches!(read(&mut spent), Component::Raw(_)),
+            "banner layers decoded past the packet's remaining budget"
+        );
     }
 
     #[test]

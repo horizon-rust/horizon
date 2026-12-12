@@ -82,12 +82,15 @@ impl Codec<UpdateAdvancements> for UpdateAdvancements {
                 let k = r.count(r.remaining())?;
                 let mut names = r.vec_for(k)?;
                 for _ in 0..k {
+                    Reader::grow_charged(&mut names, k);
                     names.push(r.string(32767)?);
                 }
+                Reader::grow_charged(&mut requirements, groups);
                 requirements.push(names);
             }
             let telemetry = r.bool()?;
             let (x, y) = (r.f32()?, r.f32()?);
+            Reader::grow_charged(&mut added, n);
             added.push(Advancement {
                 id,
                 parent,
@@ -101,6 +104,7 @@ impl Codec<UpdateAdvancements> for UpdateAdvancements {
         let n = r.count(r.remaining())?;
         let mut removed = r.vec_for(n)?;
         for _ in 0..n {
+            Reader::grow_charged(&mut removed, n);
             removed.push(r.string(32767)?);
         }
         let n = r.count(r.remaining())?;
@@ -112,8 +116,10 @@ impl Codec<UpdateAdvancements> for UpdateAdvancements {
             for _ in 0..k {
                 let name = r.string(32767)?;
                 let at = if r.bool()? { Some(r.i64()?) } else { None };
+                Reader::grow_charged(&mut criteria, k);
                 criteria.push((name, at));
             }
+            Reader::grow_charged(&mut progress, n);
             progress.push((id, criteria));
         }
         let show = r.bool()?;

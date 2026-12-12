@@ -534,6 +534,7 @@ fn read_value(kind: i32, r: &mut Reader) -> Result<Option<Value>> {
             let n = r.count(65536)?;
             let mut list = r.vec_for(n)?;
             for _ in 0..n {
+                Reader::grow_charged(&mut list, n);
                 list.push(Particle::read(r)?);
             }
             Value::Particles(list)

@@ -399,6 +399,7 @@ fn write_food(stack: &Stack, value: &Component) -> Result<Vec<u8>> {
                     for _ in 0..n {
                         let mut value = Writer::new();
                         effect(&mut r, &mut value, false)?;
+                        Reader::grow_charged(&mut group, n);
                         group.push(value.data);
                     }
                     let probability = r.f32()?;

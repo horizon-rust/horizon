@@ -68,6 +68,7 @@ impl Codec<PlayerInfoUpdate> for PlayerInfoUpdate {
             if actions & 128 != 0 {
                 e.show_hat = Some(r.bool()?);
             }
+            Reader::grow_charged(&mut entries, n);
             entries.push(e);
         }
         Ok(Self { actions, entries })

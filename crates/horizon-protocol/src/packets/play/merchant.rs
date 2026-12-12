@@ -58,6 +58,7 @@ impl Codec<Vec<NetOffer>> for Offers {
             let mut components = Vec::with_capacity(r.initial_capacity(n));
             for _ in 0..n {
                 let kind = r.varint()?;
+                Reader::grow_charged(&mut components, n);
                 components.push((kind, Component::read(kind, r)?));
             }
             Ok(NetCost {
@@ -72,6 +73,7 @@ impl Codec<Vec<NetOffer>> for Offers {
             let cost_a = cost(r)?;
             let result = Slot::read(r)?.ok_or_else(|| Error::new("empty merchant result"))?;
             let cost_b = if r.bool()? { Some(cost(r)?) } else { None };
+            Reader::grow_charged(&mut out, n);
             out.push(NetOffer {
                 cost_a,
                 result,

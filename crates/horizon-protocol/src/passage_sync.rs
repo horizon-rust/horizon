@@ -137,6 +137,7 @@ pub fn decode(data: &[u8]) -> Result<Message> {
                 if turn > 3 {
                     return Err(Error::new(format!("passage sync: turn {turn}")));
                 }
+                Reader::grow_charged(&mut passages, n);
                 passages.push(PassageForm {
                     id,
                     origin,
@@ -154,6 +155,7 @@ pub fn decode(data: &[u8]) -> Result<Message> {
             let n = r.count(MAX_COUNT)?;
             let mut ids = r.vec_for(n)?;
             for _ in 0..n {
+                Reader::grow_charged(&mut ids, n);
                 ids.push(r.i64()? as u64);
             }
             Message::Remove(ids)
