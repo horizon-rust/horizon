@@ -45,6 +45,7 @@ mod block_changes;
 pub mod chat;
 mod fake_kicks;
 pub(super) mod ghost_blocks;
+mod heard_packet;
 mod item_particles;
 mod joined;
 mod move_collision;
@@ -59,6 +60,7 @@ mod vehicle_effects;
 mod view_center;
 use advancements::AdvancementOwners;
 use chat::yellow_names;
+use heard_packet::HeardPacket;
 pub use pending_move::{
     Accepted, Hearing, MOVE_PACKET_BUDGET, MOVE_PACKET_QUEUE, MovePacket, PendingMove,
 };
@@ -197,6 +199,8 @@ pub enum HostEvent {
     ),
     /// A changed movement report is held for the game to rule on ([`Hub::resolve_move`]).
     PlayerMove(u32),
+    /// A player's packet is held for the game to rule on ([`Hub::rule_packet`]).
+    PacketHeard(u32),
     /// A validated movement packet, whether or not it changes anything (`player_move_packet`).
     PlayerMovePacket {
         conn: u32,
@@ -367,6 +371,11 @@ pub struct Hub {
     failed_logout_saves: crate::fast_hash::FxHashSet<u128>,
     /// A native mod listens to `player_move`: a changed report waits for the game ([`pending_move`]).
     pub moves_listened: bool,
+    /// A native mod listens to `serverbound_packet`: each packet waits for the game ([`heard_packet`]).
+    pub packets_listened: bool,
+    /// The packet the game is ruling on, and the guest whose next packet it passed.
+    heard: Option<HeardPacket>,
+    heard_pass: Option<u32>,
     /// A native mod listens to `player_move_packet`: every validated movement packet is told to
     /// the game.
     pub move_packets_listened: bool,
@@ -903,6 +912,9 @@ impl Hub {
             pending_logouts: Default::default(),
             failed_logout_saves: Default::default(),
             moves_listened: false,
+            packets_listened: false,
+            heard: None,
+            heard_pass: None,
             move_packets_listened: false,
             transfers: None,
             native_tracking: Vec::new(),
@@ -1012,8 +1024,8 @@ impl Hub {
             if let C::RemoveEntities(p) = packet {
                 self.send_ordered_removal(g, &p.ids);
             } else {
-                g.sender
-                    .send(body.get_or_insert_with(|| packet.encode()).clone());
+                let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+                g.sender.send_many([body.clone()]);
             }
         }
     }
@@ -1164,8 +1176,8 @@ impl Hub {
     pub fn broadcast_level(&self, packet: &C) {
         let mut body = None;
         for g in self.guests.simulation_iter().filter(|g| self.watches(g)) {
-            g.sender
-                .send(body.get_or_insert_with(|| packet.encode()).clone());
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+            g.sender.send_many([body.clone()]);
         }
     }
     /// [`Self::broadcast_level`] of a weather change, except to the players a mod gave a weather
@@ -1177,8 +1189,8 @@ impl Hub {
             .simulation_iter()
             .filter(|g| self.watches(g) && g.weather_override.is_none())
         {
-            g.sender
-                .send(body.get_or_insert_with(|| packet.encode()).clone());
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+            g.sender.send_many([body.clone()]);
         }
     }
     /// [`Self::broadcast_level`] of a clock change (`packet`, a jump or a new `rate` of the level's
@@ -1188,9 +1200,10 @@ impl Hub {
         let mut body = None;
         for g in self.guests.simulation_iter().filter(|g| self.watches(g)) {
             match g.time_override {
-                None => g
-                    .sender
-                    .send(body.get_or_insert_with(|| packet.encode()).clone()),
+                None => {
+                    let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+                    g.sender.send_many([body.clone()]);
+                }
                 Some((_, true)) => g
                     .sender
                     .send(self.time_packet_for(world, rate, g.time_override).encode()),
@@ -1245,9 +1258,10 @@ impl Hub {
     /// `DedicatedServer.sendLowDiskSpaceWarning`: the players with
     /// `PermissionLevel.ADMINS` (3) or more get `ClientboundLowDiskSpaceWarningPacket`.
     pub fn send_low_disk_space_warning(&self) {
-        let body = C::LowDiskSpaceWarning(horizon_protocol::packets::Empty).encode();
+        let body =
+            super::Body::shared(C::LowDiskSpaceWarning(horizon_protocol::packets::Empty).encode());
         for g in self.guests.iter().filter(|g| g.placed && g.permission >= 3) {
-            g.sender.send(body.clone());
+            g.sender.send_many([body.clone()]);
         }
     }
     pub fn broadcast_except(&self, conn: u32, packet: &C) {
@@ -1257,8 +1271,8 @@ impl Hub {
             .simulation_iter()
             .filter(|g| g.placed && g.conn != conn && g.participates_online())
         {
-            g.sender
-                .send(body.get_or_insert_with(|| packet.encode()).clone());
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
+            g.sender.send_many([body.clone()]);
         }
     }
     /// PlayerList.broadcastSystemMessage.
@@ -1277,17 +1291,19 @@ impl Hub {
     /// `ServerPlayer.sendSystemMessage(Component, false)` to the placed guests `to` picks: not to one whose
     /// chat is hidden (`acceptsSystemMessages`: HIDDEN, 2, takes only an overlay).
     fn send_system(&self, content: Tag, to: impl Fn(&Guest) -> bool) {
-        let body = C::SystemChat(play::SystemChat {
-            content,
-            overlay: false,
-        })
-        .encode();
+        let body = super::Body::shared(
+            C::SystemChat(play::SystemChat {
+                content,
+                overlay: false,
+            })
+            .encode(),
+        );
         for g in self
             .guests
             .iter()
             .filter(|g| g.placed && g.info.chat_visibility != 2 && to(g))
         {
-            g.sender.send(body.clone());
+            g.sender.send_many([body.clone()]);
         }
     }
     /// `ServerPlayer.sendOverlayMessage` to every guest (the action bar).
@@ -1713,7 +1729,7 @@ impl Hub {
         guest.joined_tick = self.ticks;
         guest.position = ctx.spawn;
         guest.previous_position = ctx.spawn;
-        guest.dimension = self.config.dimension.clone();
+        guest.dimension = self.config.dimension.as_str().into();
         if let Some(ac) = self.anticheat.as_deref_mut() {
             ac.admitted(&mut guest, self.ticks);
         }
@@ -2660,6 +2676,28 @@ impl Hub {
                     let conn = self.admit(*j, ctx);
                     events.push(HostEvent::Joined(conn));
                 }
+                NetEvent::Kicked {
+                    conn,
+                    player,
+                    name,
+                    reason,
+                } => {
+                    credits.push(credit);
+                    // Once only, as `Hub::kick`: a guest already disconnecting
+                    // (its kick already queued) is not kicked again.
+                    if !self
+                        .guests
+                        .iter()
+                        .any(|g| g.conn == conn && g.disconnect_pending)
+                    {
+                        events.push(HostEvent::Kicked {
+                            conn,
+                            player,
+                            name,
+                            reason,
+                        });
+                    }
+                }
                 NetEvent::Left(conn, reason) => {
                     credits.push(credit);
                     if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
@@ -2726,13 +2764,21 @@ impl Hub {
         let mut credits = Vec::new();
         let mut inbox = inbox.into_iter();
         while let Some(entry) = inbox.next() {
-            let InboxItem::Packet(packet, credit) = entry else {
-                // Never filter or acknowledge past a raw callback boundary.
-                self.guests.update(i, |g| {
-                    g.inbox.push_back(entry);
-                    g.inbox.extend(inbox);
-                });
-                break;
+            let (packet, credit) = match entry {
+                InboxItem::Packet(packet, credit) => (packet, credit),
+                InboxItem::Kept(packet, credit) => {
+                    self.guests
+                        .update(i, |g| g.inbox.push_back(InboxItem::Kept(packet, credit)));
+                    continue;
+                }
+                entry @ InboxItem::Raw(..) => {
+                    // Never filter or acknowledge past a raw callback boundary.
+                    self.guests.update(i, |g| {
+                        g.inbox.push_back(entry);
+                        g.inbox.extend(inbox);
+                    });
+                    break;
+                }
             };
             match &packet {
                 S::Chat(c) => {
@@ -2751,7 +2797,7 @@ impl Hub {
                 | S::PingRequest(_)
                 | S::Pong(_) => {
                     self.guests
-                        .update(i, |g| g.inbox.push_back(InboxItem::Packet(packet, credit)));
+                        .update(i, |g| g.inbox.push_back(InboxItem::Kept(packet, credit)));
                     continue;
                 }
                 _ => {}
@@ -2865,14 +2911,19 @@ impl Hub {
     /// The starts and stops of tracking the guests had since the last call
     /// are kept in `native_tracking`.
     pub fn collect_tracking(&mut self) {
-        self.guests.update_all(|g| {
-            take_tracking(
-                g,
-                &mut self.native_tracking,
-                &mut self.attachment_snapshots,
-                self.sync_attachments,
-            );
-        });
+        // Only the guests that have events are edited: the rest have nothing to take, and an edit
+        // of each of thousands of players a tick costs more than the scan.
+        self.guests.update_where(
+            |g| g.tracker.has_events(),
+            |g| {
+                take_tracking(
+                    g,
+                    &mut self.native_tracking,
+                    &mut self.attachment_snapshots,
+                    self.sync_attachments,
+                );
+            },
+        );
     }
 
     pub fn player_logout_pending(&self, uuid: u128) -> bool {
@@ -3303,6 +3354,9 @@ impl Hub {
                                     super::Body::Owned(std::mem::take(body))
                                 }
                                 super::Body::Shared(body) => super::Body::Shared(Arc::clone(body)),
+                                super::Body::FromMod(body) => {
+                                    super::Body::FromMod(std::mem::take(body))
+                                }
                             }
                         }
                         Body::Saved(body) => super::Body::Shared(body),
@@ -3836,6 +3890,24 @@ impl Hub {
                 continue;
             }
             let source = source.cloned();
+            // A stack that only took damage or changed its count (armour and weapons in a fight, each hit) is not
+            // converted again: its conversion is rewritten where the damage and the count sit.
+            if let Some(stack) = source.as_ref()
+                && self.guests[i].equipment_cache.patchable(index, stack)
+            {
+                self.guests
+                    .update(i, |g| g.equipment_cache.patch(index, stack));
+                // The conversion a patch leaves is the one a full conversion gives.
+                #[cfg(debug_assertions)]
+                {
+                    let full = self.stack(&source);
+                    debug_assert!(
+                        self.guests[i].equipment_cache.converted(index) == full.as_ref(),
+                        "a patched equipment conversion is the converted stack"
+                    );
+                }
+                continue;
+            }
             let converted = self.stack(&source);
             self.guests
                 .update(i, |g| g.equipment_cache.store(index, source, converted));
@@ -4565,7 +4637,17 @@ impl Hub {
                     }
                     continue;
                 }
+                InboxItem::Kept(packet, credit) => {
+                    credits.extend(credit);
+                    packet
+                }
                 InboxItem::Packet(packet, credit) => {
+                    let heard_conn = self.guests[i].conn;
+                    let Some((packet, credit)) =
+                        self.hear_or_keep(heard_conn, packet, credit, &mut credits, events)
+                    else {
+                        return true;
+                    };
                     credits.extend(credit);
                     packet
                 }
@@ -5712,7 +5794,7 @@ impl Hub {
                 g.time_override = None;
             }
             // PlayerList.respawn: into the level in place (the respawn level).
-            g.dimension = self.config.dimension.clone();
+            g.dimension = self.config.dimension.as_str().into();
             // A new player: a mod's collision exclusions were the dead one's (arismoko/horizon#3717),
             // and so were the blocks told under its ground claims.
             g.collision_exclusions.clear();
@@ -5912,11 +5994,11 @@ impl Hub {
         if self.guests[i].replay.is_some() {
             self.replay_dropped(i);
         }
-        let left = self.guests[i].dimension.clone();
+        let left = self.guests[i].dimension;
         self.guests.update(i, |g| {
             // Out of the old level with its chunks (ChunkMap.removeEntity).
             super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
-            g.dimension = self.config.dimension.clone();
+            g.dimension = self.config.dimension.as_str().into();
             g.level_entered = self.ticks;
             // A mod's collision exclusions were the old level's (arismoko/horizon#3717).
             g.collision_exclusions.clear();
