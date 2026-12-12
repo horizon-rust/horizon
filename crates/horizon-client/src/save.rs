@@ -4597,6 +4597,7 @@ pub fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// [`write_durable`], keeping the operating system's error (its kind and code).
 pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -4604,40 +4605,14 @@ pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
     let temporary = path.with_file_name(format!("{file}_new"));
-    // `remove_file` unlinks a symbolic link itself and refuses a folder.
-    match fs::remove_file(&temporary) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    write_new_synced(&temporary, bytes)?;
-    if let Err(error) = fs::rename(&temporary, path) {
+    let mut file = horizon_core::no_follow::create(&temporary)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written.and_then(|()| fs::rename(&temporary, path)) {
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
     sync_folder(path)
-}
-
-/// `bytes` in a new file at `path`, synced: nothing may be there yet (a symbolic link is not
-/// followed). The file is removed again when writing or syncing it fails.
-fn write_new_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if written.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    written
-}
-
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 /// The folder of `path` synced, so that a rename into it is on the disk (POSIX; Windows has
@@ -4709,11 +4684,9 @@ fn stage_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<PathBuf> 
         .and_then(|n| n.to_str())
         .unwrap_or("data.dat");
     let temporary = path.with_file_name(format!("{file}_new"));
-    if durable {
-        write_synced(&temporary, &compressed)?;
-    } else {
-        fs::write(&temporary, compressed)?;
-    }
+    // A link at `<name>_new` is replaced, never written through. The rename then replaces a
+    // link at `path` itself, as vanilla's `Util.safeReplaceFile` does.
+    horizon_core::no_follow::write(&temporary, &compressed, durable)?;
     Ok(temporary)
 }
 
