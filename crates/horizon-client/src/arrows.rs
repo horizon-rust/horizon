@@ -131,6 +131,10 @@ pub enum ArrowEvent {
     /// arrows never run them.
     HitBlock {
         pos: BlockPos,
+        /// The hit location on the block's face (`BlockHitResult.getLocation`),
+        /// before the arrow backs off; the consumer clamps it into the block
+        /// (`BlockPos.clampLocationWithin`) as vanilla's effects see it.
+        at: Vec3,
         /// `AbstractArrow.getWeaponStack`: the bow or crossbow the arrow was
         /// shot from, or a trident's own stack.
         weapon: crate::items::ItemStack,
@@ -1123,7 +1127,7 @@ impl Ticker<'_, '_, '_, '_> {
         if !impact {
             return Hit::None;
         }
-        self.on_hit_block(pos, state);
+        self.on_hit_block(pos, state, at);
         Hit::Block {
             pos: [pos.x, pos.y, pos.z],
             at,
@@ -1212,7 +1216,7 @@ impl Ticker<'_, '_, '_, '_> {
     }
     /// `AbstractArrow.onHitBlock`: back off the face by 0.05 along each axis
     /// it moved on, stop, and stick.
-    fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId) {
+    fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId, at: Vec3) {
         self.st.last_state = Some(state);
         // BlockState.onProjectileHit still sees the deltaMovement it hit at.
         self.st.hit_speed = self.p.velocity.length();
@@ -1238,6 +1242,7 @@ impl Ticker<'_, '_, '_, '_> {
             if let Some(weapon) = weapon {
                 self.st.events.push(ArrowEvent::HitBlock {
                     pos,
+                    at,
                     weapon,
                     projectile: self.p.kind.id(),
                     owner: self.p.owner,

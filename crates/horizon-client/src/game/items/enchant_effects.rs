@@ -542,6 +542,9 @@ impl Game<'_> {
         direct: &str,
         damage_type: &str,
     ) {
+        // Vanilla runs the source-item loop only for a damage source whose
+        // entity is a living attacker: an ownerless shot, or a mob owner
+        // already gone, has no attacker loop at all.
         let attacker_kind = match owner {
             Some(Who::Player) => Some("minecraft:player".to_owned()),
             Some(Who::Mob(id)) => self
@@ -550,6 +553,9 @@ impl Game<'_> {
                 .find(|m| m.id == id && !m.removed)
                 .map(|m| m.kind.id.clone()),
             None => None,
+        };
+        let Some(attacker_kind) = attacker_kind else {
+            return;
         };
         let (victim_index, victim_kind) = match victim {
             Who::Mob(id) => match self.mob_index.find(&self.mobs, id) {
@@ -563,9 +569,9 @@ impl Game<'_> {
         };
         let ctx = EffectContext {
             this: Some(&victim_kind),
-            attacker: attacker_kind.as_deref(),
+            attacker: Some(&attacker_kind),
             direct_attacker: Some(direct),
-            is_direct: attacker_kind.as_deref() == Some(direct),
+            is_direct: attacker_kind == direct,
             damage_type: Some(damage_type),
             items: Some(world_items!(self)),
             ..Default::default()
@@ -588,13 +594,16 @@ impl Game<'_> {
                 if effect["enchanted"] != "attacker" || effect["affected"] != "victim" {
                     continue;
                 }
-                let kind_of = match e["type"].as_str() {
+                let entry_kind = match e["type"].as_str() {
                     Some(k) if k.contains(':') => k.to_owned(),
                     Some(k) => format!("minecraft:{k}"),
                     None => continue,
                 };
-                let own = !kind_of.starts_with("minecraft:");
-                if !own && !matches!(&*kind_of, "minecraft:ignite" | "minecraft:apply_mob_effect") {
+                let entry_own = !entry_kind.starts_with("minecraft:");
+                if !entry_own
+                    && entry_kind != "minecraft:all_of"
+                    && !matches!(&*entry_kind, "minecraft:ignite" | "minecraft:apply_mob_effect")
+                {
                     continue;
                 }
                 let mut random = self.world.random.clone();
@@ -608,15 +617,34 @@ impl Game<'_> {
                 if !ok {
                     continue;
                 }
-                if own {
-                    if let Some(data) = def.native_post_attack.get(&effect_index) {
-                        hook_calls.push((id.to_string(), kind_of, data.clone(), *level));
+                // An `all_of` wraps effects with no selectors of their own:
+                // unwrap it in order, as the hit-block side does.
+                let mut stack: Vec<&Value> = vec![e];
+                while let Some(e) = stack.pop() {
+                    let kind_of = match e["type"].as_str() {
+                        Some(k) if k.contains(':') => k.to_owned(),
+                        Some(k) => format!("minecraft:{k}"),
+                        None => continue,
+                    };
+                    if kind_of == "minecraft:all_of" {
+                        if let Some(children) = e["effects"].as_array() {
+                            stack.extend(children.iter().rev());
+                        }
+                        continue;
                     }
-                } else if kind_of == "minecraft:ignite" {
-                    ignite =
-                        ignite.max(horizon_client::enchant::level_value(&e["duration"], *level));
-                } else {
-                    mob_effects.push((e.clone(), *level));
+                    let own = !kind_of.starts_with("minecraft:");
+                    if own {
+                        if let Some(data) = def.native_post_attack.get(&effect_index) {
+                            hook_calls.push((id.to_string(), kind_of, data.clone(), *level));
+                        }
+                    } else if kind_of == "minecraft:ignite" {
+                        ignite = ignite.max(horizon_client::enchant::level_value(
+                            &e["duration"],
+                            *level,
+                        ));
+                    } else if kind_of == "minecraft:apply_mob_effect" {
+                        mob_effects.push((e.clone(), *level));
+                    }
                 }
             }
         }
@@ -682,32 +710,25 @@ impl Game<'_> {
         }
     }
     /// `AbstractArrow.hitBlockEnchantmentEffects`: the firing weapon's
-    /// `minecraft:hit_block` effects where its projectile stuck in a block
-    /// (the block's centre is where they land). Channeling's own lightning
-    /// stays the trident path's hardcoded rod strike; its requirements
+    /// `minecraft:hit_block` effects where its projectile stuck in a block,
+    /// at the hit location clamped into that block
+    /// (`BlockPos.clampLocationWithin`). Channeling's own lightning stays
+    /// the trident path's hardcoded rod strike; its requirements
     /// (weather, a sky-seeing rod) are not ones `condition` reads, so this
-    /// loop never fires it a second time.
+    /// loop never fires it a second time. The requirements context is
+    /// vanilla's block-hit one: the projectile as `this`, and no
+    /// attacker or direct-attacker at all.
     pub(super) fn hit_block_enchantment_effects(
         &mut self,
         weapon: &ItemStack,
         pos: BlockPos,
+        hit: Vec3,
         projectile: &str,
         owner: Option<Who>,
+        guest: Option<u32>,
     ) {
-        let attacker_kind = match owner {
-            Some(Who::Player) => Some("minecraft:player".to_owned()),
-            Some(Who::Mob(id)) => self
-                .mobs
-                .iter()
-                .find(|m| m.id == id && !m.removed)
-                .map(|m| m.kind.id.clone()),
-            None => None,
-        };
         let ctx = EffectContext {
             this: Some(projectile),
-            attacker: attacker_kind.as_deref(),
-            direct_attacker: Some(projectile),
-            is_direct: attacker_kind.as_deref() == Some(projectile),
             items: Some(world_items!(self)),
             ..Default::default()
         };
@@ -734,28 +755,48 @@ impl Game<'_> {
                 }
             }
         }
+        // `BlockPos.clampLocationWithin`: the hit point kept inside the
+        // block by 1e-5 on each side, as Channeling's rod strike clamps its.
+        let edge = f64::from(1.0e-5f32);
+        let clamp = |v: f64, origin: i32| {
+            v.clamp(f64::from(origin) + edge, f64::from(origin) + 1.0 - edge)
+        };
         let at = [
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + 0.5,
-            f64::from(pos.z) + 0.5,
+            clamp(hit.x, pos.x),
+            clamp(hit.y, pos.y),
+            clamp(hit.z, pos.z),
         ];
+        // `SummonEntityEffect` names the summoning player as the bolt's
+        // cause, as Channeling's strike does.
+        let cause = (owner == Some(Who::Player)).then_some(guest);
         for (effect, level) in &run {
-            self.apply_hit_block_effect(effect, *level, at);
+            self.apply_hit_block_effect(effect, *level, at, cause);
         }
     }
     /// One `minecraft:hit_block` effect at the block its projectile hit:
     /// `AllOf`, `PlaySoundEffect` and `SummonEntityEffect` of a lightning
     /// bolt (a data pack's own strike). The other effect kinds act on an
     /// affected entity, which a block hit has none of.
-    fn apply_hit_block_effect(&mut self, effect: &Value, level: u32, at: [f64; 3]) {
+    fn apply_hit_block_effect(
+        &mut self,
+        effect: &Value,
+        level: u32,
+        at: [f64; 3],
+        cause: Option<Option<u32>>,
+    ) {
         match effect["type"].as_str().map(|t| t.trim_start_matches("minecraft:")) {
             Some("all_of") => {
                 for e in effect["effects"].as_array().into_iter().flatten() {
-                    self.apply_hit_block_effect(e, level, at);
+                    self.apply_hit_block_effect(e, level, at, cause);
                 }
             }
             Some("summon_entity") if effect["entity"] == "minecraft:lightning_bolt" => {
                 self.spawn_bolt(at, false);
+                if let Some(cause) = cause
+                    && let Some(bolt) = self.bolts.last_mut()
+                {
+                    bolt.cause = Some(cause);
+                }
             }
             Some("play_sound") => {
                 let Some(sound) = effect["sound"].as_str() else {
