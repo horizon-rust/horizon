@@ -37,6 +37,7 @@ impl PartRegistrar {
 }
 
 impl DimensionsRegistrar for PartRegistrar {
+    #[cfg(not(target_arch = "wasm32"))]
     fn add_preset_spawn_center(&mut self, name: &str, provider: Arc<dyn crate::PresetSpawnCenter>) {
         let id = match self.owned_declaration_id(name) {
             Ok(id) => id,

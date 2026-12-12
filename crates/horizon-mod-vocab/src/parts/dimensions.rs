@@ -45,6 +45,9 @@ impl dyn Registrar + '_ {
     /// The name must be unique and owned by the mod. The provider is consulted
     /// only when that preset is saved on the world. A cancelled
     /// `create_spawn_position` still sets the final position directly.
+    ///
+    /// Not on wasm: the server calls the provider directly during world generation.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn register_preset_spawn_center<T: crate::PresetSpawnCenter>(
         &mut self,
         name: &str,
@@ -120,6 +123,9 @@ impl dyn Registrar + '_ {
 /// Registrar operations for dimensions.
 pub trait DimensionsRegistrar {
     /// Native implementation of `register_preset_spawn_center`.
+    ///
+    /// Not on wasm: PresetSpawnCenter is a native callback, outside the worker interface.
+    #[cfg(not(target_arch = "wasm32"))]
     fn add_preset_spawn_center(
         &mut self,
         name: &str,
