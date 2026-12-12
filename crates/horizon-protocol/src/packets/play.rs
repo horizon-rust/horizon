@@ -29,7 +29,10 @@ mod merchant;
 mod player_info;
 mod waypoints;
 pub use advancements::{Advancement, AdvancementDisplay, SeenAdvancements, UpdateAdvancements};
-pub use commands::{ARGUMENT_TYPES, ArgumentProperties, CommandNode, Commands, MAX_COMMAND_NODES};
+pub use commands::{
+    ARGUMENT_TYPES, ArgumentProperties, CommandNode, Commands, MAX_COMMAND_NODES, NodeSuggestions,
+    SUGGESTION_TYPES,
+};
 pub use hud::{
     BossAction, BossEvent, NumberFormat, ResetScore, SetDisplayObjective, SetObjective,
     SetPlayerTeam, SetScore, TeamParameters,
@@ -87,6 +90,10 @@ packet!(AddEntity {
     head_yaw: i8 => Byte,
     data: i32 => VarInt,
 });
+packet!(
+    /// ClientboundAddEntityMotionPacket: an impulse applied to an entity that already exists.
+    AddEntityMotion { id: i32 => VarInt, impulse: [f64; 3] => LpVec3 }
+);
 packet!(Animate { id: i32 => VarInt, action: u8 => UByte });
 packet!(BlockChangedAck { sequence: i32 => VarInt });
 packet!(
@@ -771,7 +778,14 @@ impl Codec<(i32, Option<(String, Option<f32>)>)> for SoundHolder {
     }
     fn write(v: &(i32, Option<(String, Option<f32>)>), w: &mut Writer) {
         match &v.1 {
-            None => w.varint(v.0 + 1),
+            None if v.0 >= 0 => w.varint(v.0 + 1),
+            // A sound the other side's registry lacks (26.4 dropped `intentionally_empty`): the
+            // silent location inline, not a bare 0 with no location after it.
+            None => {
+                w.varint(0);
+                w.string("minecraft:intentionally_empty");
+                w.bool(false);
+            }
             Some((location, range)) => {
                 w.varint(0);
                 w.string(location);
@@ -1054,6 +1068,7 @@ impl Codec<Vec<(i32, i32, i32)>> for StatList {
 packet_enum!(Clientbound, crate::ids::play::clientbound {
     BundleDelimiter(Empty) = BUNDLE_DELIMITER,
     AddEntity(AddEntity) = ADD_ENTITY,
+    AddEntityMotion(AddEntityMotion) = ADD_ENTITY_MOTION,
     Animate(Animate) = ANIMATE,
     AwardStats(AwardStats) = AWARD_STATS,
     BlockChangedAck(BlockChangedAck) = BLOCK_CHANGED_ACK,

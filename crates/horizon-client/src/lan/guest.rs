@@ -1784,8 +1784,8 @@ fn write_consume_effect(
 }
 
 /// `Consumable.STREAM_CODEC` from `Consumable.CODEC`'s saved form. A field the
-/// stack leaves out is written at its codec default: 1.6 seconds, eat, the
-/// generic eat sound, particles, no effects.
+/// stack leaves out is written at its codec default: 1.6 seconds, eat, no
+/// sound, particles, no effects.
 fn write_consumable(
     value: &horizon_core::nbt::Tag,
     ids: &dyn Fn(&str, &str) -> Option<i32>,
@@ -1804,6 +1804,10 @@ fn write_consumable(
             .get("animation")
             .map_or(Some("eat".to_owned()), tag_text)?,
     )?);
+    // 26.4's `Optional<Holder<SoundEvent>>`: always present here, since a saved
+    // form without one still means the generic eat sound (26.3's default)
+    // until the 26.4 datafix that writes it out is ported.
+    w.bool(true);
     match value.get("sound") {
         Some(sound) => write_sound(sound, ids, w)?,
         None => write_sound(&Tag::String("minecraft:entity.generic.eat".into()), ids, w)?,
@@ -2497,6 +2501,10 @@ pub(super) fn network_stack(
             let hide = display
                 .and_then(|t| crate::save::number(t.get("hide_tooltip")))
                 .is_some_and(|v| v != 0);
+            let split = display
+                .and_then(|t| t.get("split_lines"))
+                .and_then(crate::item_data::component_bool)
+                .unwrap_or(true);
             let mut hidden: Vec<i32> = match display.and_then(|t| t.get("hidden_components")) {
                 Some(horizon_core::nbt::Tag::List(names)) => names
                     .iter()
@@ -2515,7 +2523,11 @@ pub(super) fn network_stack(
             }
             stack.added.push((
                 horizon_protocol::item::component::TOOLTIP_DISPLAY,
-                horizon_protocol::item::Component::TooltipDisplay { hide, hidden },
+                horizon_protocol::item::Component::TooltipDisplay {
+                    split,
+                    hide,
+                    hidden,
+                },
             ));
         }
         // `painting/variant`: a reference into the synced registry.
@@ -3179,6 +3191,7 @@ mod tests {
         let mut w = horizon_protocol::buf::Writer::new();
         w.f32(3.2);
         w.varint(8);
+        w.bool(true);
         w.varint(301);
         w.bool(false);
         w.varint(1);
@@ -3526,6 +3539,7 @@ mod tests {
         assert_eq!(
             sent.component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
+                split: true,
                 hide: true,
                 hidden: vec![13, 9],
             })
@@ -3544,6 +3558,7 @@ mod tests {
         assert_eq!(
             sent.component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
+                split: true,
                 hide: false,
                 hidden: vec![9, component::BANNER_PATTERNS],
             })
