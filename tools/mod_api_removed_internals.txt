@@ -207,3 +207,4 @@ horizon_client::game::names::Game<'_>::styled_name_tag_quads  kind=method  #2203
 horizon_client_render::gfx::surface_setup::mesh_shader::PreparedChunk  kind=struct  #11045
 horizon_client_render::gfx::surface_setup::mesh_shader::PreparedChunks  kind=enum  #11045
 horizon_client_render::gfx::surface_setup::mesh_shader::PreparedPass  kind=struct  #11045
+horizon_client_render::gfx::surface_setup::mesh_shader::MeshShaderConfig  kind=struct  #11045
