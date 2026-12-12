@@ -100,6 +100,7 @@ leaves, so a mod reads and writes chunk attachments in `chunk_load` (each arrivi
 chunk, `new` when just generated) and `level_load` (its dimension's level opening,
 before any of its chunks), addressing the holder as `Holder::Chunk([x, z])` or
 `Holder::Level`. A level's saved attachments load with its level.
+
 ## Synchronization
 
 You cannot supply a holder-aware default, custom copy handler, conditional serialization,
