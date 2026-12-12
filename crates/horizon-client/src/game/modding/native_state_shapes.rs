@@ -106,6 +106,20 @@ impl Game<'_> {
                     })
                     .unwrap_or_default()
             }
+            BlockShapeKind::Visual => {
+                match horizon_client::mobs::visual_shape(self.res.facts(), state) {
+                    horizon_client::mobs::VisualShape::Empty => Vec::new(),
+                    horizon_client::mobs::VisualShape::Block => {
+                        vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+                    }
+                    horizon_client::mobs::VisualShape::Outline(_) => {
+                        self.state_shape_boxes(world, anims, state, pos, BlockShapeKind::Outline)
+                    }
+                    horizon_client::mobs::VisualShape::Collision => {
+                        self.state_shape_boxes(world, anims, state, pos, BlockShapeKind::Collision)
+                    }
+                }
+            }
             _ => unreachable!("BlockShapeKind: unhandled variant"),
         }
     }

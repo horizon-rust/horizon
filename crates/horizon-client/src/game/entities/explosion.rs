@@ -111,6 +111,16 @@ impl RayWorld for ColliderRays<'_, '_> {
                 );
                 return Ok(shape.moved(Vec3::new(offset[0], offset[1], offset[2])));
             }
+            if mode == RayBlockMode::Visual {
+                match horizon_client::mobs::visual_shape(data.facts, state) {
+                    horizon_client::mobs::VisualShape::Empty => return Ok(VoxelShape::empty()),
+                    horizon_client::mobs::VisualShape::Block => return Ok(VoxelShape::block()),
+                    horizon_client::mobs::VisualShape::Outline(boxes) => {
+                        return super::perspective::ray_shape_from_boxes(boxes);
+                    }
+                    horizon_client::mobs::VisualShape::Collision => {}
+                }
+            }
         }
         let binding = self.scene.binding;
         binding
