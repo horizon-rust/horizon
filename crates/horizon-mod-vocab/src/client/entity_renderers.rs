@@ -4,7 +4,7 @@
 //! A renderer draws every entity of one entity type, named by its id (`mymod:bolt`). The game
 //! keeps the registrations from start and resolves each type's renderer on every resource load, so
 //! a frame hands an entity to the renderer of its type's slot and to no other mod.
-use crate::BlockEntityDrawContext;
+use crate::{BlockEntityDrawContext, ClientHost, EntityRef};
 use crate::wire::{Reader, Wire, WireError, Writer};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -31,6 +31,47 @@ impl EntityRenderStateValues {
     /// Remove and return the value registered under `key`.
     pub fn remove(&mut self, key: &str) -> Option<crate::Tag> {
         self.values.remove(key)
+    }
+}
+
+/// A mod's entity render-state modifier, called for each matching entity before its renderer or
+/// layers draw. Modifiers receive the client host to read entity data and add their own values to
+/// the per-frame snapshot.
+pub trait EntityRenderStateModifier: Send + Sync + 'static {
+    /// Add or replace this mod's values for `entity` before any renderer or layer reads the state.
+    fn modify(
+        &self,
+        host: &dyn ClientHost,
+        entity: EntityRef,
+        values: &mut EntityRenderStateValues,
+    ) -> Result<(), String>;
+}
+
+crate::wire::wire_handlers::handler!(dyn EntityRenderStateModifier, "EntityRenderStateModifier");
+
+/// Registrations of entity render-state modifiers, by entity type.
+pub trait EntityRenderStateModifiers {
+    /// Register `modifier` for every entity of type `entity_type` (`mymod:golem`) drawn this frame.
+    /// Several modifiers may register for one type; they are called in mod and registration order.
+    fn register(&mut self, entity_type: String, modifier: Arc<dyn EntityRenderStateModifier>);
+}
+
+/// The game's [`EntityRenderStateModifiers`]: registrations by entity type.
+#[derive(Default)]
+pub struct EntityRenderStateModifierRegistry {
+    modifiers: BTreeMap<String, Vec<Arc<dyn EntityRenderStateModifier>>>,
+}
+
+impl EntityRenderStateModifiers for EntityRenderStateModifierRegistry {
+    fn register(&mut self, entity_type: String, modifier: Arc<dyn EntityRenderStateModifier>) {
+        self.modifiers.entry(entity_type).or_default().push(modifier);
+    }
+}
+
+impl EntityRenderStateModifierRegistry {
+    /// Each entity type's modifiers, in registration order.
+    pub fn into_modifiers(self) -> BTreeMap<String, Vec<Arc<dyn EntityRenderStateModifier>>> {
+        self.modifiers
     }
 }
 
