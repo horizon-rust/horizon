@@ -2591,6 +2591,27 @@ pub mod tests {
         let dimension = json!({"type":"minecraft:location_check",
             "predicate":{"dimension":"minecraft:overworld"}});
         assert!(!e.condition(&dimension, 1, &at(Some([15.0, 64.0, 0.0])), &mut r));
+        // An origin-only context captured no fluid: a fluid predicate
+        // naming the empty fluid fails there (uncaptured is not empty),
+        // while a place that captured the empty fluid matches it.
+        let empty_fluid = json!({"type":"minecraft:location_check",
+            "predicate":{"fluid":{"fluids":"minecraft:empty"}}});
+        assert!(
+            !e.condition(&empty_fluid, 1, &at(Some([15.0, 64.0, 0.0])), &mut r),
+            "origin-only context must not match the empty fluid"
+        );
+        let captured_empty = horizon_world::loot::LootPlace {
+            origin: Some([15.0, 64.0, 0.0]),
+            fluid: Some("minecraft:empty".to_owned()),
+            fluid_captured: true,
+            ..Default::default()
+        };
+        let in_place = EffectContext {
+            origin: Some([15.0, 64.0, 0.0]),
+            place: Some(&captured_empty),
+            ..Default::default()
+        };
+        assert!(e.condition(&empty_fluid, 1, &in_place, &mut r));
     }
 
     /// A `damage_protection` effect gated on `location_check` fires only
