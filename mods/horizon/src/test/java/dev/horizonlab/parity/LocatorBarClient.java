@@ -225,7 +225,18 @@ public final class LocatorBarClient {
                     case "pickup" -> players.get(w[1]).send(new net.minecraft.network.protocol.game.ServerboundContainerClickPacket(
                         0, 0, Short.parseShort(w[2]), (byte) 0, net.minecraft.world.inventory.ContainerInput.PICKUP,
                         new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(), net.minecraft.network.HashedStack.EMPTY));
-                    // A stale state requests the server's complete authoritative post-click snapshot.
+                    case "creative-drop" -> {
+                        String[] a = w[2].split(" ");
+                        short slot = Short.parseShort(a[0]);
+                        net.minecraft.resources.Identifier id =
+                            net.minecraft.resources.Identifier.parse(a[1]);
+                        int count = Integer.parseInt(a[2]);
+                        net.minecraft.world.item.Item item =
+                            net.minecraft.core.registries.BuiltInRegistries.ITEM.getValue(id);
+                        players.get(w[1]).send(
+                            new net.minecraft.network.protocol.game.ServerboundSetCreativeModeSlotPacket(
+                                slot, new net.minecraft.world.item.ItemStack(item, count)));
+                    }
                     case "click" -> {
                         String[] a = w[2].split(" ");
                         Player p = players.get(w[1]);
@@ -368,6 +379,7 @@ public final class LocatorBarClient {
         private final java.util.Set<Integer> boatIds = new java.util.HashSet<>();
         private final Map<Integer, String> entityTypes = new java.util.HashMap<>();
         private final Map<Integer, String> seen = new java.util.HashMap<>();
+        private final Map<Integer, String> removedSeen = new java.util.HashMap<>();
         private final Map<Integer, UUID> trackedProfiles = new java.util.HashMap<>();
         private final Object replyLock = new Object();
         private int replies;
@@ -922,6 +934,13 @@ if (ownPoses && p instanceof net.minecraft.network.protocol.game.ClientboundSetE
                         record(String.format(java.util.Locale.ROOT, "spawn %s %.4f %.4f %.4f",
                             net.minecraft.world.entity.EntityType.getKey(a.getType()), a.getX(), a.getY(), a.getZ()));
                     }
+                    if (spawns && p instanceof net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket swing) {
+                        int sid = swing.entityId();
+                        String who = seen.get(sid);
+                        boolean postRemoval = false;
+                        if (who == null) { who = removedSeen.get(sid); postRemoval = (who != null); }
+                        if (who != null) record("swing " + who + (postRemoval ? " post-removal" : "") + " hand=" + swing.hand() + " anim=" + swing.animation());
+                    }
                     if (p instanceof net.minecraft.network.protocol.game.ClientboundAddEntityPacket a
                         && a.getType() == net.minecraft.world.entity.EntityTypes.PLAYER) {
                         String who = NAMES.getOrDefault(a.getUUID(), "uuid?");
@@ -930,7 +949,7 @@ if (ownPoses && p instanceof net.minecraft.network.protocol.game.ClientboundSetE
                     } else if (p instanceof net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket rm) {
                         rm.entityIds().forEach(id -> {
                             String who = seen.remove(id);
-                            if (who != null && players) record("remove " + who);
+                            if (who != null) { removedSeen.put(id, who); if (players) record("remove " + who); }
                         });
                     } else if (p instanceof net.minecraft.network.protocol.game.ClientboundRespawnPacket rs) {
                         if (players) record("respawn " + rs.commonPlayerSpawnInfo().dimension().identifier());

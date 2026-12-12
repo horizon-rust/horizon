@@ -143,21 +143,22 @@ impl Game<'_> {
         let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
             return;
         };
-        // A dead player acts no more, but the death screen still respawns and chats: its
-        // commands run as anyone's (ServerGamePacketListenerImpl.handleChatCommand doesn't
-        // look at the player's health). Resource-pack answers are connection status, not an
-        // action, and ServerCommonPacketListenerImpl.handleResourcePackResponse accepts them
-        // regardless of health.
-        if host.hub.guests[gi].dead
-            && !matches!(
-                packet,
-                S::ClientCommand(_)
-                    | S::ChatCommand(_)
-                    | S::ChatCommandSigned(_)
-                    | S::CustomClickAction(_)
-                    | S::ResourcePack(_)
-            )
-        {
+        // A dead player acts no more, except:
+        // - the death screen still respawns and chats (commands run as anyone's;
+        //   ServerGamePacketListenerImpl.handleChatCommand does not check health),
+        // - resource-pack responses are connection status (accepted regardless of health),
+        // - creative drops out of the screen (SetCreativeModeSlot with slot < 0) drop from
+        //   the body before and after removal in ServerGamePacketListenerImpl.handleSetCreativeModeSlot.
+        let allowed_while_dead = match &packet {
+            S::ClientCommand(_)
+            | S::ChatCommand(_)
+            | S::ChatCommandSigned(_)
+            | S::CustomClickAction(_)
+            | S::ResourcePack(_) => true,
+            S::SetCreativeModeSlot(p) => p.slot < 0,
+            _ => false,
+        };
+        if host.hub.guests[gi].dead && !allowed_while_dead {
             return;
         }
         if matches!(
