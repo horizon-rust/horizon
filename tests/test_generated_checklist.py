@@ -43,7 +43,7 @@ FIXTURE_CLASSES = [
 
 
 def fixture(classes=None):
-    return {"schema": 1, "minecraft_version": "26.3", "jacoco_version": "0.8.16",
+    return {"schema": 1, "minecraft_version": "0.0-fixture", "jacoco_version": "0.8.16",
             "generated_at": "2026-01-01T00:00:00Z",
             "run": {"selected": 3, "passed": 2, "failed": 1},
             "classes": list(FIXTURE_CLASSES if classes is None else classes)}
