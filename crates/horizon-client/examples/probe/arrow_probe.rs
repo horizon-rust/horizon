@@ -234,6 +234,9 @@ pub fn main() -> Result<()> {
                                     ));
                                 }
                             },
+                            ArrowEvent::HitBlock { pos, .. } => {
+                                events.push(format!("hit-block {} {} {}", pos.x, pos.y, pos.z))
+                            }
                             ArrowEvent::SplashEvent => events.push("splash-event".into()),
                             ArrowEvent::ShootEvent => events.push("shoot-event".into()),
                             ArrowEvent::Drop => events.push(format!(
