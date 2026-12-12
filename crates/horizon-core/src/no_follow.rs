@@ -49,7 +49,10 @@ pub fn open(options: &OpenOptions, path: &Path) -> io::Result<File> {
 /// `create_new`, which never goes through a link, so one put there meanwhile makes this fail.
 pub fn create_with(mut options: OpenOptions, path: &Path) -> io::Result<File> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if !meta.is_dir() => fs::remove_file(path)?,
+        // A link to a folder on Windows is unlinked with `remove_dir`, which removes only it.
+        Ok(meta) if !meta.is_dir() => {
+            fs::remove_file(path).or_else(|e| fs::remove_dir(path).map_err(|_| e))?
+        }
         _ => {}
     }
     options.write(true).create_new(true).open(path)
