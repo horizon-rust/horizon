@@ -341,13 +341,16 @@ def ask(s, port, name, label, bots, layout, distance, out, dump, bots_bin, secon
     }
 
 
-def follow(binary, label, mode, bots, distance, world, scratch, out, bots_bin, seconds, every, jump_chunks, speed):
+def follow(binary, label, mode, bots, distance, world, scratch, out, bots_bin, seconds, every, jump_chunks, speed,
+           bot_args=(), link=None):
     """Bots that keep their far terrain planned around where they are (`horizon-bots --far-follow`), all asking at
     once: `tp` sends each a /tp of `jump_chunks` chunks every `every` seconds (staggered, to new ground, so the
     server's cache never has it), `fly` has each fly in a straight line at `speed` blocks a second. Measured: how
     long the tiles near a bot waited from being wanted there to arriving, how long its ring of 16 chunks took to
     be served after each /tp (and its first tile), the tiles it was sent that its plan no longer had, and the server's MSPT and how
     many queued tiles it dropped unsampled."""
+    if link and len(link) != 2:
+        raise ValueError(f'--link needs RATE,DELAY, got {link!r}')
     name = f'{label}-{mode}-{bots}-{int(time.time() * 1000) % 100000}'
     folder = scratch / name
     folder.mkdir(parents=True)
@@ -355,11 +358,17 @@ def follow(binary, label, mode, bots, distance, world, scratch, out, bots_bin, s
         shutil.copytree(world, folder / 'world')
     report = out / f'{name}-bots.json'
     s, port = server(binary, folder, out, name, {'horizon-lod-distance': str(distance)})
-    command = [bots_bin, '--server', f'127.0.0.1:{port}', '--bots', bots, '--behaviour', 'explore' if mode == 'fly' else 'idle',
-               '--brand', 'horizon', '--far', distance, '--far-follow', '--far-after', FAR_AFTER, '--join-every', 0.25,
-               '--view-distance', 4, '--seconds', seconds + FAR_AFTER, '--report', report, '--name', 'Bot',
-               '--explore-speed', speed]
+    link_sock = None
     try:
+        if link:
+            # The bots reach the server over a link of that many bytes a second and milliseconds each way (far_link.py).
+            listen = lab.free_port()
+            link_sock = far_link.serve(listen, port, link[0], link[1] / 1000)
+            port = listen
+        command = [bots_bin, '--server', f'127.0.0.1:{port}', '--bots', bots, '--behaviour', 'explore' if mode == 'fly' else 'idle',
+                   '--brand', 'horizon', '--far', distance, '--far-follow', '--far-after', FAR_AFTER, '--join-every', 0.25,
+                   '--view-distance', 4, '--seconds', seconds + FAR_AFTER, '--report', report, '--name', 'Bot',
+                   '--explore-speed', speed] + list(bot_args)
         pid = s.process.pid
         far0, cpu0 = thread_cpu(pid, 'Far terrain')
         t0 = time.time()
@@ -386,8 +395,12 @@ def follow(binary, label, mode, bots, distance, world, scratch, out, bots_bin, s
                     ticks.append(t)
             time.sleep(0.25)
         far1, cpu1 = thread_cpu(pid, 'Far terrain')
+        t1 = time.time()
         bots_proc.wait()
     finally:
+        if link_sock is not None:
+            # Shuts the listener down (waking its accept thread) and joins it.
+            link_sock.close()
         s.stop()
         shutil.rmtree(folder, ignore_errors=True)
     data = json.loads(report.read_text())
@@ -416,7 +429,7 @@ def follow(binary, label, mode, bots, distance, world, scratch, out, bots_bin, s
         'ring_ms_p50': q(rings, 50), 'ring_ms_p95': q(rings, 95), 'rings': len(rings), 'rings_missed': missed,
         'first_ms_p50': q(firsts, 50), 'first_ms_p95': q(firsts, 95),
         'mspt': {k: statistics.mean(t[k] for t in ticks) for k in ('average', 'p95')} if ticks else None,
-        'far_cpu_seconds': far1 - far0, 'measured_seconds': time.time() - t0,
+        'far_cpu_seconds': far1 - far0, 'measured_seconds': t1 - t0, 'link': link,
         'latency_ms_p50': statistics.median(lat) if (lat := [p['latency_ms_p50'] for p in per
                                                               if p['latency_ms_p50'] is not None]) else None,
         'timing': timing(out / f'{name}.log'),
@@ -666,7 +679,7 @@ def main():
                 for bots in (int(b) for b in a.bots.split(',')):
                     for label, binary in bins:
                         r = follow(binary, label, a.follow, bots, a.distance, world, scratch, out, a.bots_bin,
-                                   a.seconds, a.jump_every, a.jump_chunks, a.speed)
+                                   a.seconds, a.jump_every, a.jump_chunks, a.speed, shlex.split(a.bot_args), link)
                         r['run'] = i
                         results.append(r)
                         print(json.dumps(r), flush=True)

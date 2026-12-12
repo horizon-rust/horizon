@@ -258,12 +258,13 @@ impl Player {
         let now = Instant::now();
         let mut tick = timing::Span::default();
         let mut total = timing::Span::default();
-        // Eligible replies the backlog holds, in their order.
+        // Eligible sampled replies the backlog holds, in their order. An unsampled refusal
+        // goes out anyway (below, like an ineligible reply): it frees its slot at once.
         let mut held = VecDeque::new();
         let mut busy = false;
         for mut done in std::mem::take(&mut self.ready) {
             let tile = done.level == level && has_source;
-            if tile && (busy || wire.backlog() > BACKLOG) {
+            if tile && done.sampled && (busy || wire.backlog() > BACKLOG) {
                 busy = true;
                 held.push_back(done);
                 continue;
@@ -1656,6 +1657,39 @@ mod tests {
         wait_for("sent totals settled", || {
             lock(&service.shared.report).total.count() == 2
         });
+    }
+
+    #[test]
+    fn unsampled_refusals_bypass_a_backlogged_connection_so_their_slots_free() {
+        let (gate, _, source) = gated(usize::MAX);
+        let service = Service::with_workers(64, Vec::new(), 1);
+        let (seat, tap) = seat(&service, 1, OVERWORLD, &source);
+        // The connection is backlogged: sampled replies are held for it to drain.
+        tap.backlog.store(BACKLOG + 1, Ordering::Relaxed);
+        for (id, x) in [(1, -16), (2, 16), (3, 32)] {
+            seat.request(&request(id, x), Instant::now());
+        }
+        wait_for("sampling starts", || gate.arrived() == 1);
+        // The player is now 100,000 blocks away, still in this level and source.
+        seat.settle([100_000.0, 64.0, 0.0], OVERWORLD, Some(source.clone()));
+        gate.open();
+        // The tiles still queued are refused unsampled: the refusals go out behind the
+        // backlog anyway, freeing their slots, while the sampled tile is held.
+        wait_for("the refusals", || tap.count() == 2);
+        let got: Vec<_> = tap
+            .replies()
+            .iter()
+            .map(|r| (reply_id(r), refused(r)))
+            .collect();
+        assert_eq!(got, [(Some(2), true), (Some(3), true)]);
+        {
+            let player = lock(&seat.player);
+            assert_eq!(player.ready.len(), 1);
+            assert_eq!(player.in_flight, 1);
+        }
+        tap.backlog.store(0, Ordering::Relaxed);
+        wait_for("the sampled tile", || tap.count() == 3);
+        assert_eq!(lock(&seat.player).in_flight, 0);
     }
 
     #[test]
