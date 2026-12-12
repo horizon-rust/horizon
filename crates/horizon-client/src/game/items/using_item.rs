@@ -197,7 +197,11 @@ impl Game<'_> {
             .get(&stack.item)
             .is_some_and(|i| i.is("minecraft:bow"))
         {
-            self.using = Some((slot, ticks + 1));
+            // `ItemStack.onUseTick` runs for a bow subclass's own handler
+            // before the charge ticks on, as for a shield.
+            if self.item_on_use_tick(&stack, ticks) {
+                self.using = Some((slot, ticks + 1));
+            }
             return;
         }
         if &*stack.item == "minecraft:crossbow" {

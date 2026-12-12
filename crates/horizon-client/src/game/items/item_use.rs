@@ -164,6 +164,7 @@ impl Game<'_> {
     pub(super) fn mod_use(&self, stack: &ItemStack) -> bool {
         let info = self.items().get(&stack.item);
         !stack.item.starts_with("minecraft:")
+            && !info.is_some_and(|i| i.is("minecraft:bow"))
             && info.is_some()
             && self.consumable(stack).is_none()
             && !self.stack_carries_blocks_attacks(stack, info)
