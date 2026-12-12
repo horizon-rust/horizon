@@ -6866,7 +6866,12 @@ def check_mount_chest_replace(host, guest, out):
         guest.wait(5)
         stored = mount_screen(guest)
         assert stored and stored.get(710) == 'minecraft:diamond', 'fresh window could not store cargo'
-        return {'old_window_closed': True, 'new_window_first_chest_slot': 'minecraft:diamond'}
+        host('command', command='data merge entity @e[tag=mount_chest_replace,limit=1] {Silent:1b}')
+        guest.until(lambda: guest('state').get('screen'), lambda screen: screen == 'playing', ticks=40)
+        reloaded = open_donkey()
+        assert reloaded.get(710) == 'minecraft:diamond', f'reloaded inventory lost its cargo: {reloaded}'
+        return {'old_window_closed': True, 'same_size_reload_closed_window': True,
+                'reloaded_first_chest_slot': 'minecraft:diamond'}
     finally:
         back_to_game(guest)
         host('command', command='kill @e[type=minecraft:donkey,tag=mount_chest_replace]')

@@ -17,7 +17,8 @@ use horizon_protocol::packets::play::{self, Clientbound as C};
 pub(super) struct GuestMount {
     pub(super) window: i32,
     pub(super) mob: u32,
-    pub(super) columns: usize,
+    columns: usize,
+    replaced: bool,
     state: i32,
     /// The menu's slots and the carried stack the client was last sent.
     sent: Option<(Vec<Option<ItemStack>>, Option<ItemStack>)>,
@@ -51,6 +52,7 @@ impl Game<'_> {
             window,
             mob,
             columns,
+            replaced: false,
             state: 0,
             sent: None,
         });
@@ -140,21 +142,21 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return false;
         };
-        let Some((mob, columns)) = host
+        let Some(window) = host
             .play
             .get(&conn)
             .and_then(|pl| pl.mount_window.as_ref())
             .filter(|m| m.window == p.container)
-            .map(|m| (m.mob, m.columns))
         else {
             return false;
         };
         // handleContainerClick: a menu that is no longer `stillValid` takes no click. A mount
         // that died this tick has dropped its inventory already while its body still holds it;
         // the menu itself closes in `tick_lan_mount_menus`.
+        let (mob, columns) = (window.mob, window.columns);
         if let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn)
             && !host.hub.guests[gi].spectator()
-            && self.lan_mount_valid(&host.hub.guests[gi], mob, columns)
+            && self.lan_mount_window_valid(&host.hub.guests[gi], window)
             && let Some(index) = self.mobs.iter().position(|m| m.id == mob)
         {
             let mut observation = self.provenance_click_before(conn, p);
@@ -232,6 +234,31 @@ impl Game<'_> {
         })
     }
 
+    /// Replacing a mount inventory makes every currently open window stale,
+    /// even if the replacement has the same number of slots.
+    pub(super) fn invalidate_mount_windows(&mut self, mob: u32) {
+        let Some(host) = self.lan.as_mut() else {
+            return;
+        };
+        for window in host
+            .play
+            .values_mut()
+            .filter_map(|p| p.mount_window.as_mut())
+        {
+            if window.mob == mob {
+                window.replaced = true;
+            }
+        }
+    }
+
+    pub(super) fn lan_mount_window_valid(
+        &self,
+        guest: &horizon_client::lan::guest::Guest,
+        window: &GuestMount,
+    ) -> bool {
+        !window.replaced && self.lan_mount_valid(guest, window.mob, window.columns)
+    }
+
     /// Each tick, close invalid mount menus and update the others with the
     /// mount's and the player's inventory slots. Only the level the player is in
     /// checks its menu (`ServerPlayer.tick`): another level ticking has
@@ -243,13 +270,9 @@ impl Game<'_> {
         let open: Vec<_> = host
             .play
             .iter()
-            .filter_map(|(c, p)| {
-                p.mount_window
-                    .as_ref()
-                    .map(|m| (*c, m.mob, m.window, m.columns))
-            })
+            .filter_map(|(c, p)| p.mount_window.as_ref().map(|m| (*c, m.window)))
             .collect();
-        for (conn, mob, window, columns) in open {
+        for (conn, window) in open {
             let Some(host) = self.lan.as_ref() else {
                 return;
             };
@@ -259,7 +282,15 @@ impl Game<'_> {
             if !host.hub.here(g) {
                 continue;
             }
-            if self.lan_mount_valid(g, mob, columns) {
+            let Some(menu) = host
+                .play
+                .get(&conn)
+                .and_then(|p| p.mount_window.as_ref())
+                .filter(|m| m.window == window)
+            else {
+                continue;
+            };
+            if self.lan_mount_window_valid(g, menu) {
                 self.lan_send_mount(conn);
             } else {
                 self.lan_mount_closed(conn, Some(window));
