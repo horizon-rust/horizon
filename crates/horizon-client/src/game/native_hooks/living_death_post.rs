@@ -370,6 +370,7 @@ mod tests {
                     attacker: None,
                     from: None,
                     attacker_species: None,
+                    direct: false,
                 },
             );
             mob.custom_name = Some("Bessie".into());
