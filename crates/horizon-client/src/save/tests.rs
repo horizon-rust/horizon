@@ -2468,6 +2468,23 @@ fn a_packed_block_entity_resaves_the_tag_it_was_loaded_with() {
     assert_eq!(packed.get("keepPacked"), Some(&Tag::Byte(1)));
     assert_eq!(packed.get("hit_direction"), Some(&Tag::Int(3)));
     assert_eq!(packed.get("held_field"), saved.get("held_field"));
+    // Brushing sets `hit_direction` on the model, a field the encode never
+    // writes: the encoded tags still match, but the entity was unpacked by
+    // the brush, so it saves decoded (vanilla's live branch), with no
+    // `hit_direction` and `keepPacked` false.
+    if let crate::containers::BlockEntity::Brushable(b) = &mut entity {
+        b.hit_direction = Some(5);
+    }
+    let brushed = saved_block_entity(
+        pos,
+        &entity,
+        "minecraft:suspicious_sand",
+        None,
+        Some(&saved),
+    );
+    assert_eq!(brushed.get("keepPacked"), Some(&Tag::Byte(0)));
+    assert!(brushed.get("hit_direction").is_none());
+    assert!(brushed.get("held_field").is_none());
     if let crate::containers::BlockEntity::Brushable(b) = &mut entity {
         b.item = Some(crate::items::ItemStack::new("minecraft:sand", 1));
     }

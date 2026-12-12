@@ -1658,12 +1658,13 @@ fn saved_block_entity(
         .filter(|tag| crate::block_entity_nbt::id(tag) == crate::block_entity_nbt::id(&current));
     let merged = match source {
         Some(original) => {
-            let loaded = decode_block_entity(original).map_or_else(
+            let decoded = decode_block_entity(original);
+            let loaded = decoded.as_ref().map_or_else(
                 || current.clone(),
-                |(q, e)| {
-                    let mut loaded = block_entity_encode::encode(q, &e, block);
+                |(q, loaded_entity)| {
+                    let mut loaded = block_entity_encode::encode(*q, loaded_entity, block);
                     if !matches!(
-                        e,
+                        loaded_entity,
                         crate::containers::BlockEntity::Banner(_)
                             | crate::containers::BlockEntity::Sign(_)
                             | crate::containers::BlockEntity::Mod(_)
@@ -1684,12 +1685,21 @@ fn saved_block_entity(
             // kept packed (`keepPacked`, never unpacked) saves a copy of its
             // saved tag with `keepPacked` true, load-only and unmodelled
             // fields included. An entity the game changed since loading
-            // (current differs from a fresh decode) saves decoded instead.
-            // The provenance (disk-codec) save re-encodes items from the
-            // models, so it keeps the decoded form.
+            // saves decoded instead. The change test compares the models,
+            // not only their encodings: the encode never writes every model
+            // field (a brushable's `hit_direction`, which brushing sets), so
+            // an encoded-tag match alone would resave a brushed entity's
+            // stale packed tag. `BlockEntity` has no `PartialEq`; the Debug
+            // forms are compared, and a mismatch (e.g. a map's iteration
+            // order) only falls back to the decoded save. The provenance
+            // (disk-codec) save re-encodes items from the models, so it
+            // keeps the decoded form.
             if current == loaded
                 && !horizon_core::provenance::in_disk_codec()
                 && crate::entity_nbt::flag(original, "keepPacked")
+                && decoded.as_ref().is_some_and(|(_, loaded_entity)| {
+                    format!("{loaded_entity:?}") == format!("{e:?}")
+                })
                 && let Tag::Compound(map) = original
             {
                 let mut packed = map.clone();
