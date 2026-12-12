@@ -137,6 +137,7 @@ horizon-client game::bossbars::audience_tests::fake_players_are_not_boss_viewers
 horizon-client game::bossbars::bossbar_names_tests::a_boss_bars_player_list_is_decorated_like_other_player_lists lib daily resources
 horizon-client game::bossbars::bossbar_store_tests::bossbar_name_compares_components_not_their_spelling lib daily resources
 horizon-client game::bossbars::bossbar_store_tests::bossbar_store_keeps_the_number_it_is_given lib daily resources
+horizon-client game::breezes::tests::a_passenger_breeze_crumbles_nothing_but_its_jump_trail_still_draws lib daily resources
 horizon-client game::breezes::tests::the_dust_of_a_breeze_on_a_fence_keeps_the_client_level_random lib daily resources
 horizon-client game::breezes::tests::the_dust_of_a_breeze_on_a_full_block_keeps_the_client_level_random lib daily resources
 horizon-client game::breezes::tests::the_ground_of_a_breeze_is_the_fence_wall_or_gate_it_stands_on lib daily resources

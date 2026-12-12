@@ -380,6 +380,7 @@ horizon-client-lib mobs::undead::turtle_egg_tests::the_egg_break_pitch_draws_fro
 horizon-client-lib mobs::undead::wither_arrow_tests::a_piglin_angry_at_a_mob_does_not_target_the_player lib daily resources
 horizon-client-lib mobs::undead::wither_arrow_tests::a_wither_skeletons_shot_leaves_with_the_ignite lib daily resources
 horizon-client-lib mobs::vex::owner_save_tests::a_vex_does_not_copy_a_dead_owners_target lib daily resources
+horizon-client-lib mobs::vex::owner_save_tests::a_vex_pays_for_its_spent_limited_life_with_starve_damage lib daily resources
 horizon-client-lib mobs::villager::lobotomy::tests::a_released_villager_gets_its_brain_back_at_its_next_check lib daily resources
 horizon-client-lib mobs::villager::lobotomy::tests::a_rider_is_stuck_in_the_open_and_a_sleeper_is_not_in_a_cell lib daily resources
 horizon-client-lib mobs::villager::lobotomy::tests::a_stuck_librarian_restocks_only_at_its_own_workstation_within_reach lib daily resources
