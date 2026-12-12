@@ -205,9 +205,11 @@ fn read_heights(heights: &mut HeightMap, chunk: &Chunk, batch: u32) -> Option<Co
     if h.kept && h.batch != batch {
         let now = now_ms();
         stats().heights.lookups.fetch_add(1, Ordering::Relaxed);
-        stats()
-            .heights
-            .hit(h.bytes(), now.wrapping_sub(h.made), u64::from(h.cost_us) * 1000);
+        stats().heights.hit(
+            h.bytes(),
+            now.wrapping_sub(h.made),
+            u64::from(h.cost_us) * 1000,
+        );
         h.hits += 1;
         h.used = now;
     }
@@ -265,7 +267,9 @@ fn keep_heights(
         cost_us: made.cost_us,
     };
     if h.kept {
-        stats().heights.stored(h.bytes(), u64::from(h.cost_us) * 1000);
+        stats()
+            .heights
+            .stored(h.bytes(), u64::from(h.cost_us) * 1000);
     }
     heights.insert(key, h);
 }
@@ -516,7 +520,10 @@ impl SectionCoder {
     fn timed_wire(&self, section: &Section) -> (Warmed, u32) {
         let start = std::time::Instant::now();
         let wire = self.wire(section);
-        (wire, start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32)
+        (
+            wire,
+            start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32,
+        )
     }
 }
 
@@ -542,7 +549,10 @@ fn section_wire(
             batch,
             cost_us,
         };
-        cache.lock().unwrap().store(coder, section, wire.clone(), made);
+        cache
+            .lock()
+            .unwrap()
+            .store(coder, section, wire.clone(), made);
     }
     wire
 }
@@ -788,7 +798,9 @@ pub(super) struct TerrainSections {
 impl TerrainSections {
     fn clear(&mut self) {
         self.entries.clear();
-        stats().worker_bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+        stats()
+            .worker_bytes
+            .fetch_sub(self.bytes, Ordering::Relaxed);
         self.bytes = 0;
     }
 
@@ -1429,7 +1441,9 @@ impl ChunkEncoder {
                     h.kept = true;
                     h.made = now_ms();
                     h.used = h.made;
-                    stats().heights.stored(h.bytes(), u64::from(h.cost_us) * 1000);
+                    stats()
+                        .heights
+                        .stored(h.bytes(), u64::from(h.cost_us) * 1000);
                 } else {
                     heights.remove(&key);
                 }
@@ -1489,7 +1503,7 @@ impl ChunkEncoder {
     /// Drop the sections and heightmaps read longest ago while the three caches hold more
     /// than their shared budget.
     fn enforce_budget(&self) {
-        let budget = Policy::get().budget;
+        let budget = chunk_cache::budget();
         let held = chunk_cache::retained_bytes();
         if held <= budget {
             return;
@@ -1867,7 +1881,11 @@ impl ChunkEncoder {
             cache.remove(Arc::as_ptr(s) as usize, Why::Other);
         }
         drop(cache);
-        forget_heights(&mut self.heights.lock().unwrap(), (chunk.x, chunk.z), Why::Other);
+        forget_heights(
+            &mut self.heights.lock().unwrap(),
+            (chunk.x, chunk.z),
+            Why::Other,
+        );
     }
 
     /// An encoder of the same level with caches of its own, for threads that encode saved chunks no
@@ -3724,11 +3742,16 @@ mod tests {
         // Room for one wire: the least recently read go until it is made.
         let one = wire_len(map.map[&key(2)].wire.as_ref().unwrap());
         assert!(map.evict(one) >= one);
-        assert!(map.map[&key(1)].wire.is_none(), "the oldest read goes first");
+        assert!(
+            map.map[&key(1)].wire.is_none(),
+            "the oldest read goes first"
+        );
         assert_eq!(map.bytes, held(&map));
         // Wires unread for longer than the limit go; what was read lately stays.
         map.sweep(60, &|_| 25);
-        let live: Vec<_> = (0..4).filter(|&i| map.map[&key(i)].wire.is_some()).collect();
+        let live: Vec<_> = (0..4)
+            .filter(|&i| map.map[&key(i)].wire.is_some())
+            .collect();
         assert_eq!(live, [0, 3]);
         assert_eq!(map.bytes, held(&map));
         // A section nothing holds any more goes, entry and all.

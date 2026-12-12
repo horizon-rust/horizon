@@ -3559,15 +3559,16 @@ impl SharedFrames {
         };
         let now = chunk_cache::now_ms();
         while let Some(front) = cache.order.front() {
-            let old = cache.frames.get(front).is_some_and(|e| {
-                e.bytes > 0 && now.wrapping_sub(e.made.max(e.asked)) > ttl
-            });
+            let old = cache
+                .frames
+                .get(front)
+                .is_some_and(|e| e.bytes > 0 && now.wrapping_sub(e.made.max(e.asked)) > ttl);
             if !old || !cache.pop(chunk_cache::Why::Old) {
                 break;
             }
         }
         while cache.bytes > 0
-            && chunk_cache::retained_bytes() > policy.budget
+            && chunk_cache::retained_bytes() > chunk_cache::budget()
             && cache.pop(chunk_cache::Why::Budget)
         {}
     }
@@ -3585,8 +3586,12 @@ impl SharedFrames {
             let start = Instant::now();
             let contents = horizon_protocol::frame::contents(body, Some(threshold))?;
             stats.compressions.fetch_add(1, Ordering::Relaxed);
-            stats.compress_in.fetch_add(body.len() as u64, Ordering::Relaxed);
-            stats.compress_out.fetch_add(contents.len() as u64, Ordering::Relaxed);
+            stats
+                .compress_in
+                .fetch_add(body.len() as u64, Ordering::Relaxed);
+            stats
+                .compress_out
+                .fetch_add(contents.len() as u64, Ordering::Relaxed);
             stats
                 .compress_ns
                 .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -3615,7 +3620,9 @@ impl SharedFrames {
                         _ => {
                             // Another thread is compressing it right now.
                             stats.frame_waits.fetch_add(1, Ordering::Relaxed);
-                            stats.frames.hit(0, 0, u64::from(entry.cost_us.max(1)) * 1000);
+                            stats
+                                .frames
+                                .hit(0, 0, u64::from(entry.cost_us.max(1)) * 1000);
                             entry.hits += 1;
                         }
                     }
@@ -3651,7 +3658,9 @@ impl SharedFrames {
         if made_here {
             let took = start.elapsed();
             stats.compressions.fetch_add(1, Ordering::Relaxed);
-            stats.compress_in.fetch_add(body.len() as u64, Ordering::Relaxed);
+            stats
+                .compress_in
+                .fetch_add(body.len() as u64, Ordering::Relaxed);
             stats
                 .compress_out
                 .fetch_add(contents.len() as u64, Ordering::Relaxed);

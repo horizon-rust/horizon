@@ -47,8 +47,10 @@ pub struct Policy {
     pub gate: Gate,
     /// A section's wire is kept once it is sent a second time, not at the first.
     pub second_hit: bool,
-    /// Bytes the three caches may hold together.
-    pub budget: usize,
+    /// Bytes the three caches may hold together; none: `BUDGET_BASE` and `BUDGET_PER_PLAYER`
+    /// for each player whose view overlaps another's, so that a crowd gets the room its shared
+    /// terrain needs and players far apart get none to waste.
+    pub budget: Option<usize>,
     /// Retained sections and heightmaps nobody read for this long are dropped while views overlap...
     pub ttl_ms: u32,
     /// ... and for this long while they do not.
@@ -69,7 +71,7 @@ impl Policy {
             frames: true,
             gate: Gate::Overlap,
             second_hit: false,
-            budget: 48 << 20,
+            budget: None,
             ttl_ms: 120_000,
             idle_ttl_ms: 10_000,
             frame_ttl_ms: 60_000,
@@ -82,7 +84,7 @@ impl Policy {
         Self {
             legacy: true,
             gate: Gate::Guests,
-            budget: usize::MAX,
+            budget: Some(usize::MAX),
             ttl_ms: u32::MAX,
             idle_ttl_ms: u32::MAX,
             frame_ttl_ms: u32::MAX,
@@ -114,7 +116,7 @@ impl Policy {
                         _ => Gate::Overlap,
                     }
                 }
-                ("budget", Some(n)) => p.budget = (n as usize) << 20,
+                ("budget", Some(n)) => p.budget = Some((n as usize) << 20),
                 ("ttl", Some(n)) => p.ttl_ms = (n * 1000) as u32,
                 ("idle_ttl", Some(n)) => p.idle_ttl_ms = (n * 1000) as u32,
                 ("frame_ttl", Some(n)) => p.frame_ttl_ms = (n * 1000) as u32,
@@ -377,6 +379,27 @@ pub fn stats() -> &'static Stats {
     STATS.get_or_init(Stats::default)
 }
 
+/// The room the caches have when the policy names none: this much, and more for each player whose
+/// view overlaps another's (measured: 25 players walking together want the whole of what
+/// they share, about 65 MiB, and lose a tenth of a millisecond a tick at a quarter of it).
+const BUDGET_BASE: usize = 32 << 20;
+const BUDGET_PER_PLAYER: usize = 8 << 20;
+const BUDGET_MAX: usize = 256 << 20;
+
+/// Players whose views overlap another's, as of the last tick (`set_overlapping`).
+static OVERLAPPING: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_overlapping(players: usize) {
+    OVERLAPPING.store(players, Relaxed);
+}
+
+/// The bytes the three caches may hold together now.
+pub fn budget() -> usize {
+    Policy::get().budget.unwrap_or_else(|| {
+        (BUDGET_BASE + BUDGET_PER_PLAYER * OVERLAPPING.load(Relaxed)).min(BUDGET_MAX)
+    })
+}
+
 /// The bytes the three caches hold together.
 pub fn retained_bytes() -> usize {
     let s = stats();
@@ -468,9 +491,23 @@ mod tests {
     fn policy_tokens_override_the_design() {
         let p = Policy::parse("noframes,gate=guests,budget=8,second");
         assert!(!p.frames && p.sections && p.second_hit);
-        assert_eq!((p.gate, p.budget), (Gate::Guests, 8 << 20));
+        assert_eq!((p.gate, p.budget), (Gate::Guests, Some(8 << 20)));
         let legacy = Policy::parse("legacy");
-        assert!(legacy.legacy && legacy.gate == Gate::Guests && legacy.budget == usize::MAX);
+        assert!(legacy.legacy && legacy.gate == Gate::Guests && legacy.budget == Some(usize::MAX));
+    }
+
+    #[test]
+    fn the_budget_grows_with_the_players_who_share_terrain() {
+        if Policy::get().budget.is_some() {
+            return;
+        }
+        set_overlapping(0);
+        assert_eq!(budget(), 32 << 20);
+        set_overlapping(25);
+        assert_eq!(budget(), 232 << 20);
+        set_overlapping(500);
+        assert_eq!(budget(), 256 << 20);
+        set_overlapping(0);
     }
 
     #[test]

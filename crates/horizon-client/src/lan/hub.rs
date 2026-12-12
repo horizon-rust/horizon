@@ -1110,7 +1110,11 @@ impl Hub {
             } else if g.views_level(dimension)
                 && let Some(view) = g.viewed.views.get(dimension)
             {
-                areas.extend(view.sources.iter().map(|&(centre, reach)| (i, centre, reach)));
+                areas.extend(
+                    view.sources
+                        .iter()
+                        .map(|&(centre, reach)| (i, centre, reach)),
+                );
             }
         }
         areas
@@ -1129,7 +1133,18 @@ impl Hub {
             return;
         }
         self.views_checked = self.ticks;
-        let zones = super::chunk_cache::overlap_zones(&mut self.level_areas());
+        let mut areas = self.level_areas();
+        let zones = super::chunk_cache::overlap_zones(&mut areas);
+        // The players behind the zones size the caches' budget (a crowd's overlap is every pair
+        // of it, so the count is made once the zones are many, from the areas).
+        let sharing = if zones.is_empty() {
+            0
+        } else if areas.len() > 256 {
+            areas.len()
+        } else {
+            super::chunk_cache::overlapping_players(&areas)
+        };
+        super::chunk_cache::set_overlapping(sharing);
         self.encoder.set_zones(zones);
     }
 
@@ -1142,9 +1157,10 @@ impl Hub {
             let stats = super::chunk_cache::stats();
             let areas = self.level_areas();
             stats.guests.store(self.guests.len(), Ordering::Relaxed);
-            stats
-                .guests_overlapping
-                .store(super::chunk_cache::overlapping_players(&areas), Ordering::Relaxed);
+            stats.guests_overlapping.store(
+                super::chunk_cache::overlapping_players(&areas),
+                Ordering::Relaxed,
+            );
             let queued: usize = self.guests.iter().map(|g| g.sender.queued().1).sum();
             stats.queued_bytes.store(queued, Ordering::Relaxed);
             stats.peak_queued_bytes.fetch_max(queued, Ordering::Relaxed);
