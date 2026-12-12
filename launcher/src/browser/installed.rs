@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 mod transaction;
-pub(super) use transaction::staging;
+pub(super) use transaction::{checked, move_new, staging};
 
 pub(crate) const MANIFEST: &str = "mod-browser.json";
 /// The folders the browser installs into: an entry's `file` is always inside one of them.
@@ -563,7 +563,12 @@ pub fn remove(home: &Path, name: &str) -> Result<Entry, String> {
         .lookup(name)
         .cloned()
         .ok_or_else(|| format!("{name} wasn't installed by the browser."))?;
-    let directory = entry.kind == Kind::Mod && entry.source != SourceId::Horizon;
+    // A ported mod is a folder in horizon-mods/; everything else listed is a
+    // file. Deriving this from the entry's location, not its source, keeps a
+    // jar-file entry removable, and the type check keeps a folder swapped in
+    // for a file refused by publish's prepare.
+    let directory = entry.file.split('/').next() == Some(super::java::MODS_DIR)
+        && fs::symlink_metadata(home.join(&entry.file)).is_ok_and(|m| m.is_dir());
     let settings = super::horizon::mod_id(&entry)
         .map(|id| super::java::settings(home, &[id], None))
         .transpose()?;

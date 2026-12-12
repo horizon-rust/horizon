@@ -2,6 +2,7 @@ use super::*;
 use crate::browser::{download, modrinth, FileRef, SourceId};
 use sha2::Digest;
 use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
 
 /// A source in memory: projects, their versions (newest first), and the bytes each URL serves.

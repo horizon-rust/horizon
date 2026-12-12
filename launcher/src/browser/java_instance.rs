@@ -3,7 +3,6 @@
 //! (nothing is ported). The instance's `mod-browser.json` lists them, as for Horizon's folder.
 use super::installed::{self, Entry, Installed, Step};
 use super::{details, Kind, Project, Query, Source, Version};
-use std::fs;
 use std::path::Path;
 
 /// How deep required dependencies are followed.
@@ -229,6 +228,9 @@ pub fn switch_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
     {
         return Err(format!("{file}: {}", std::io::ErrorKind::InvalidInput));
     }
+    // Same parent check install/remove/update run: a symlinked mods/ must
+    // not let a toggle rename a file outside the instance.
+    installed::checked(home, file).map_err(|e| format!("{file}: {e}"))?;
     let (jar, off) = (home.join(file), home.join(format!("{file}{OFF}")));
     let (from, to) = if on { (off, jar) } else { (jar, off) };
     if !from.exists() && to.is_file() {
@@ -241,7 +243,7 @@ pub fn switch_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
             std::io::ErrorKind::AlreadyExists
         ));
     }
-    fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))
+    installed::move_new(&from, &to).map_err(|e| format!("{}: {e}", from.display()))
 }
 
 /// The newer version `entry` can be updated to, if any.

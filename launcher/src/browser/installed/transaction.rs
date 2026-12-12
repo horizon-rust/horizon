@@ -64,7 +64,7 @@ fn vacant(path: &Path) -> io::Result<()> {
 /// Moves `from` to `to` without replacing anything already there: if a file
 /// appears at `to` after the last check, it stays intact and the move fails
 /// instead of overwriting it. `from` is left in place on failure.
-pub(super) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(in crate::browser) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if let Some(result) = move_new_linux(from, to) {
         return result;
@@ -153,7 +153,7 @@ fn discard(path: &Path) -> io::Result<()> {
     }
 }
 
-fn checked(home: &Path, file: &str) -> io::Result<PathBuf> {
+pub(in crate::browser) fn checked(home: &Path, file: &str) -> io::Result<PathBuf> {
     let path = home.join(file);
     if file != LIST {
         if !in_folders(file) || Path::new(file).components().count() != 2 {
@@ -400,13 +400,24 @@ impl Installed {
             fs::rename(&dir, &pending)?;
             for (i, change) in changes.iter().enumerate() {
                 if let Some(file) = &change.old {
-                    let path = home.join(file);
+                    // Re-checked here, not just at prepare: the file, or its
+                    // parent folder, may have been swapped since, and the
+                    // journaled digest says whether it is still the file
+                    // this publish agreed to replace. A different file is
+                    // left alone; recovery rolls back what already moved.
+                    let path = checked(home, file)?;
+                    if exists(&path)? && change.old_digest.as_ref() != Some(&digest(&path)?) {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            path.display().to_string(),
+                        ));
+                    }
                     if exists(&path)? {
                         move_new(&path, &pending.join(format!("old-{i}")))?;
                     }
                 }
                 if let Some(file) = &change.new {
-                    let path = home.join(file);
+                    let path = checked(home, file)?;
                     #[cfg(test)]
                     if FAULT.get() == Some("replace") {
                         FAULT.take();
