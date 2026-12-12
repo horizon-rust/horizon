@@ -329,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusals_reason_is_one_line_cut_between_characters() {
+    fn a_refusal_reason_is_one_line_cut_between_characters() {
         assert_eq!(reason("no window"), "no window");
         // A driver's error comes in lines; the notice wraps its own.
         assert_eq!(
