@@ -650,6 +650,154 @@ mod tests {
         assert_eq!(none.requests().len(), 8);
     }
 
+    /// The (id, tile) of each request payload.
+    fn asked(data: Vec<Vec<u8>>) -> Vec<(u32, Tile)> {
+        data.iter()
+            .map(|d| {
+                let mut r = Reader::new(d);
+                let id = r.varint().unwrap() as u32;
+                let tile = Tile {
+                    x: r.i32().unwrap(),
+                    z: r.i32().unwrap(),
+                    stride: r.varint().unwrap(),
+                };
+                (id, tile)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_following_bot_asks_for_the_plan_where_it_is_now_and_counts_what_it_wasted() {
+        let far = Far::default();
+        // An offer of 4 waiting and 20,000 a second: the replies here come at once.
+        far.offered(&[1, 64, 4, 0xA0, 0x9C, 0x01]);
+        far.start([8.0, 64.0, 8.0], 4, 64, 4, None);
+        far.follow([8.0, 64.0, 8.0]);
+        let mut waiting = std::collections::VecDeque::from(asked(far.requests()));
+        assert_eq!(waiting.len(), 4);
+        // Teleported 100,000 blocks away with four requests of the old plan still out.
+        far.follow([100_008.0, 64.0, 8.0]);
+        let mut first_after = None;
+        for _ in 0..5000 {
+            let Some((id, _)) = waiting.pop_front() else {
+                break;
+            };
+            let mut reply = Writer::new();
+            reply.varint(id as i32);
+            reply.u8(0);
+            far.reply(&reply.data);
+            let batch = asked(far.requests());
+            first_after = first_after.or(batch.first().map(|(_, tile)| *tile));
+            waiting.extend(batch);
+            if far.report()["follow"]["ring_ms"][1].is_number() {
+                break;
+            }
+        }
+        // The first tile asked for after the move is the one under the bot, not the old plan's next.
+        assert_eq!(
+            first_after,
+            Some(Tile {
+                x: 100_000,
+                z: 0,
+                stride: 1
+            })
+        );
+        let follow = far.report()["follow"].clone();
+        // The four old requests were answered after the move: served, and wasted.
+        assert_eq!(follow["wasted"], 4);
+        // Two rings: the first one never finished, the one after the jump did.
+        assert_eq!(follow["jumps"], 2);
+        assert!(
+            follow["ring_ms"][0].is_null() && follow["ring_ms"][1].is_number(),
+            "{follow}"
+        );
+        assert!(follow["near_waits"].as_u64().unwrap() > 0);
+    }
+
+    /// Reply served to everything waiting, asking for more as slots free, until none is left;
+    /// the tiles asked for along the way (the ones already waiting first).
+    fn serve_out(far: &Far, waiting: &mut VecDeque<(u32, Tile)>) -> Vec<Tile> {
+        let mut asked_tiles = Vec::new();
+        for _ in 0..10_000 {
+            let Some((id, tile)) = waiting.pop_front() else {
+                return asked_tiles;
+            };
+            asked_tiles.push(tile);
+            let mut reply = Writer::new();
+            reply.varint(id as i32);
+            reply.u8(0);
+            far.reply(&reply.data);
+            waiting.extend(asked(far.requests()));
+        }
+        panic!("still asking after 10,000 tiles");
+    }
+
+    #[test]
+    fn a_refused_tile_is_not_asked_again_when_the_bot_moves_within_its_retry() {
+        let far = Far::default();
+        far.offered(&[1, 64, 4, 0xA0, 0x9C, 0x01]);
+        far.start([8.0, 64.0, 8.0], 4, 64, 4, None);
+        far.follow([8.0, 64.0, 8.0]);
+        let mut waiting = VecDeque::from(asked(far.requests()));
+        let (id, refused_tile) = waiting.pop_front().unwrap();
+        let mut reply = Writer::new();
+        reply.varint(id as i32);
+        reply.u8(1);
+        far.reply(&reply.data);
+        // A chunk over, well within the refused tile's wait: the new plan is asked for at
+        // once, but the refused tile is not among them.
+        far.follow([24.0, 64.0, 8.0]);
+        let asked_tiles = serve_out(&far, &mut waiting);
+        assert!(
+            !asked_tiles.is_empty(),
+            "the new plan's tiles are asked for"
+        );
+        assert!(!asked_tiles.contains(&refused_tile), "{refused_tile:?}");
+    }
+
+    #[test]
+    fn returning_to_a_superseded_jump_does_not_complete_its_ring() {
+        let far = Far::default();
+        far.offered(&[1, 64, 4, 0xA0, 0x9C, 0x01]);
+        far.start([8.0, 64.0, 8.0], 4, 64, 4, None);
+        far.follow([8.0, 64.0, 8.0]);
+        let mut waiting = VecDeque::from(asked(far.requests()));
+        // Away before the first jump's ring completed, and that plan served out there.
+        far.follow([100_008.0, 64.0, 8.0]);
+        serve_out(&far, &mut waiting);
+        // Back where the first jump went, and its tiles served again.
+        far.follow([8.0, 64.0, 8.0]);
+        waiting.extend(asked(far.requests()));
+        serve_out(&far, &mut waiting);
+        let follow = far.report()["follow"].clone();
+        assert_eq!(follow["jumps"], 3);
+        // The first jump's ring is still unfinished (the next jump came first); the
+        // returning jump's completed.
+        assert!(
+            follow["ring_ms"][0].is_null() && follow["ring_ms"][2].is_number(),
+            "{follow}"
+        );
+    }
+
+    #[test]
+    fn a_following_bot_is_unfinished_again_once_a_new_plan_is_queued() {
+        let far = Far::default();
+        far.offered(&[1, 64, 4, 0xA0, 0x9C, 0x01]);
+        far.start([8.0, 64.0, 8.0], 4, 64, 4, None);
+        far.follow([8.0, 64.0, 8.0]);
+        let mut waiting = VecDeque::from(asked(far.requests()));
+        serve_out(&far, &mut waiting);
+        assert!(far.is_finished());
+        let seconds = far.report()["seconds"].clone();
+        far.follow([100_008.0, 64.0, 8.0]);
+        assert!(!far.is_finished());
+        waiting.extend(asked(far.requests()));
+        serve_out(&far, &mut waiting);
+        assert!(far.is_finished());
+        // The report's seconds stay the first pass's.
+        assert_eq!(far.report()["seconds"], seconds);
+    }
+
     #[test]
     fn a_proxys_reconfiguration_asks_the_unanswered_tiles_of_the_next_server_again() {
         let far = Far::default();
