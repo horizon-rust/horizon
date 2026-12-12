@@ -6661,7 +6661,8 @@ impl Game<'_> {
     }
 
     /// `ServerLevel.destroyBlockProgress`: breaker `breaker`'s crack on `pos`
-    /// (0..=9, anything else takes it away), for every player within 64 blocks.
+    /// (0..=9, anything else takes it away), for every other player strictly
+    /// within 32 blocks (`distSqr < 1024.0`).
     pub(super) fn server_destroy_block_progress(
         &mut self,
         breaker: i32,
@@ -6670,9 +6671,16 @@ impl Game<'_> {
     ) {
         self.destroy_block_progress(breaker, pos, progress);
         if let Some(host) = self.lan.as_ref() {
+            // Vanilla leaves out the breaker itself (`player.getId() != id`).
+            let except = host
+                .hub
+                .guests
+                .iter()
+                .find(|g| g.entity_id == breaker)
+                .map(|g| g.conn);
             host.hub.broadcast_near(
                 [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])],
-                64.0,
+                32.0,
                 &horizon_protocol::packets::play::Clientbound::BlockDestruction(
                     horizon_protocol::packets::play::BlockDestruction {
                         id: breaker,
@@ -6684,7 +6692,7 @@ impl Game<'_> {
                         },
                     },
                 ),
-                None,
+                except,
             );
         }
     }
@@ -6694,7 +6702,11 @@ impl Game<'_> {
     /// .getLocation() - entity.position()`, the interact packet's location).
     fn mob_hit(&self) -> Option<(usize, f64, [f64; 3])> {
         if let Some(hit) = self.tick_mob {
-            return hit;
+            // The tick's pick was cached before its clicks ran: a mob one of them discarded
+            // (a fish in a bucket, whose entry the creature pass drops only at the tick's
+            // end) is gone from the level at once, as `Entity.discard` leaves it in vanilla,
+            // so a later click this tick finds nothing, not the cached hit.
+            return hit.filter(|(i, _, _)| self.mobs.get(*i).is_some_and(|m| !m.removed));
         }
         self.mob_hit_within(self.entity_reach)
     }
@@ -6961,6 +6973,8 @@ impl Game<'_> {
         // The ride the player's file names, once the vehicle is in the world.
         self.pending_vehicle = level.root_vehicle;
         self.level = level;
+        // `WorldLoader`: the selection `configurePackRepository` made is the world data's.
+        self.record_pack_selection();
         self.check_mod_mismatch();
         self.world_adopted = true;
         // ServerRecipeBook.loadUntrusted: recipes the manager does not have are dropped.
@@ -7771,6 +7785,12 @@ impl Game<'_> {
                     self.sculk_actor(),
                     None,
                 );
+                // `FlintAndSteelItem.useOn`: PLACED_BLOCK on the ServerPlayer at
+                // the fire, before the stack is hurt. A fire charge has no
+                // trigger in vanilla.
+                if item == "flint_and_steel" {
+                    self.trigger_block("minecraft:placed_block", target, stack);
+                }
                 self.award_stat("used", &stack.item, 1);
                 if item == "fire_charge" {
                     self.consume_held();

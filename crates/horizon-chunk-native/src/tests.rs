@@ -369,6 +369,24 @@ fn install_once() {
 }
 
 #[test]
+fn native_pack_selection_is_readable_before_the_first_dimension_opens() {
+    install_once();
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let packs = (
+        vec!["vanilla".into(), "file/on".into()],
+        vec!["file/off".into()],
+    );
+    let mut level = save::Level {
+        data_packs: Some(packs.clone()),
+        ..Default::default()
+    };
+    save::prepare_world_storage(world, &mut level, true, true).unwrap();
+    save::validate_native_guard(world).unwrap();
+    assert_eq!(save::data_pack_selection(world), Some(packs));
+}
+
+#[test]
 fn native_world_new_dimension_follows_marker_with_switch_off() {
     install_once();
     let directory = tempfile::tempdir().unwrap();
