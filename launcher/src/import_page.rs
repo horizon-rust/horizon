@@ -30,7 +30,10 @@ impl Launcher {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             match import::what(&file) {
-                Err(e) => self.importing.note = Some(Err(e)),
+                Err(e) => {
+                    self.clear_build_import_notice();
+                    self.importing.note = Some(Err(e));
+                }
                 Ok(Dropped::Instance) => self.import_instance(file, cx),
                 // The same import the Versions page's Import button starts,
                 // after the same question to trust the build. It reports
@@ -38,6 +41,7 @@ impl Launcher {
                 // informed while it runs.
                 Ok(Dropped::Build) => {
                     if !self.can_import_build() {
+                        self.clear_build_import_notice();
                         self.importing.note = Some(Err(tr(
                             "Wait for the current operation to finish.",
                         )
@@ -47,6 +51,7 @@ impl Launcher {
                     self.start_build_import(file, true, cx);
                 }
                 Ok(Dropped::Modpack) => {
+                    self.clear_build_import_notice();
                     self.show_modpack(None);
                     self.pack_job(move |log| horizon_launcher::modpacks::import(&file, log));
                     self.importing.note = Some(Ok(trf(
@@ -55,6 +60,7 @@ impl Launcher {
                     )));
                 }
                 Ok(Dropped::Pack(_)) => {
+                    self.clear_build_import_notice();
                     let Some(i) = self.selected_instance().cloned() else {
                         continue;
                     };
@@ -68,6 +74,7 @@ impl Launcher {
                     self.game_packs.stale();
                 }
                 Ok(Dropped::DataPack) => {
+                    self.clear_build_import_notice();
                     self.importing.note = Some(Err(trf(
                         "{name} is a data pack: drop it on a world on Home, or install it into \
                          one from there.",
@@ -79,6 +86,7 @@ impl Launcher {
     }
 
     fn import_instance(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        self.clear_build_import_notice();
         self.importing.busy += 1;
         self.importing.note = None;
         let task = cx
@@ -159,6 +167,7 @@ impl Launcher {
                         .child(div().flex_1().min_w_0().child(line))
                         .child(button("import-close", "Close", Kind::Ghost, &t).on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.clear_build_import_notice();
                                 this.importing.note = None;
                                 cx.notify();
                             }),

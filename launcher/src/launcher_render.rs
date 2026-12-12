@@ -358,7 +358,6 @@ impl Render for Launcher {
         if self.pending_consent.is_some() {
             root = root.child(self.native_consent(cx));
         }
-        root = root.children(self.build_import_consent(window, cx));
         if self.welcoming() {
             root = root.child(self.welcome_screen(cx));
         } else if self.asking_consent() {
@@ -367,6 +366,7 @@ impl Render for Launcher {
         if self.asking_owner() {
             root = root.child(self.owner_screen(cx));
         }
+        root = root.children(self.build_import_consent(window, cx));
         root = root.children(self.toast_float());
         if let Some(opening) = &self.opening {
             // The wordmark arrives letter by letter, then gives way to the launcher; a click or

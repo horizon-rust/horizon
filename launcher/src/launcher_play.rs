@@ -248,6 +248,10 @@ impl Launcher {
     /// Cancel and Escape: the build asked about is not imported.
     pub(crate) fn cancel_build_import(&mut self) {
         self.pending_build_import = None;
+        self.clear_build_import_notice();
+    }
+
+    pub(crate) fn clear_build_import_notice(&mut self) {
         self.build_import_origin = None;
         self.build_import_dropped = false;
     }
@@ -278,6 +282,7 @@ impl Launcher {
                     if key == "escape" {
                         this.cancel_build_import();
                     } else if key == "tab" {
+                        KEYBOARD.store(true, Ordering::Relaxed);
                         let shift = ev.keystroke.modifiers.shift;
                         let target = if shift {
                             if this.build_import_trust_focus.is_focused(window) {
