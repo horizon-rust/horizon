@@ -487,69 +487,62 @@ impl Game<'_> {
         self.combat.explosion_source.map(Who::Mob)
     }
     /// `damageSource.getEntity()` for a redirectable projectile in this
-    /// blast (`ServerExplosion.hurtEntities`): the blast's direct entity as
-    /// a projectile's owner fields (who, UUID, guest, vehicle). A primed
-    /// TNT, fireball, wither skull, end crystal or TNT cart is
-    /// `explosion_direct`; a mob's own blast (and a native blast's source)
-    /// is `explosion_source`; a beder's, anchor's or sourceless blast has
-    /// neither, and vanilla's `EntityReference.of(null)` clears the owner.
-    /// A direct mob already gone keeps only its UUID, as an unresolved
-    /// `EntityReference` does.
+    /// blast (`ServerExplosion.hurtEntities`): `DamageSource.getEntity()`
+    /// is the *causing* entity, which the walk already resolves as the
+    /// blast's kill credit (`explosion_kill_credit`): an explicit
+    /// crystal/cart cause, a primed TNT's owner, a projectile's living
+    /// owner, the exploding mob itself, or none. Resolved here to a
+    /// projectile's owner fields (who, UUID, guest); the causing entity
+    /// is always living or null, never a vehicle. A causing mob that is
+    /// not (or no longer) in the level — the creeper its own blast
+    /// removed, a dragon or stand a native blast names — keeps only its
+    /// UUID, as an unresolved `EntityReference` does. No causing entity
+    /// (an unowned TNT, an ownerless crystal/cart source, a bed's blast)
+    /// clears the owner, as `EntityReference.of(null)` does.
     fn blast_damage_owner(
         &mut self,
-    ) -> (Option<Who>, Option<[i32; 4]>, Option<u32>, Option<u32>) {
-        let Some(id) = self.combat.explosion_direct.or(self.combat.explosion_source) else {
-            return (None, None, None, None);
-        };
-        if let Some(conn) = self.lan.as_ref().and_then(|lan| {
-            lan.hub
-                .guests
-                .iter()
-                .find(|g| g.entity_id as u32 == id)
-                .map(|g| g.conn)
-        }) {
-            let uuid = self.player_uuid_of(Some(conn));
-            return (Some(Who::Player), uuid, Some(conn), None);
+        credit: Option<super::commands::Target>,
+    ) -> (Option<Who>, Option<[i32; 4]>, Option<u32>) {
+        use super::commands::Target;
+        match credit {
+            None => (None, None, None),
+            Some(Target::Player) => (Some(Who::Player), self.player_uuid_of(None), None),
+            Some(Target::Guest(conn)) => (
+                Some(Who::Player),
+                self.player_uuid_of(Some(conn)),
+                Some(conn),
+            ),
+            Some(Target::Mob(id)) => {
+                if self.mobs.iter().any(|m| m.id == id && !m.removed) {
+                    (Some(Who::Mob(id)), Some(self.uuid_for(id)), None)
+                } else {
+                    let uuid = self
+                        .persist
+                        .uuids
+                        .get(&id)
+                        .copied()
+                        .or_else(|| Some(self.uuid_for(id)));
+                    (None, uuid, None)
+                }
+            }
+            Some(_) => (None, None, None),
         }
-        if self
-            .player
-            .as_ref()
-            .is_some_and(|p| p.entity_id as u32 == id)
-        {
-            let uuid = self.player_uuid_of(None);
-            return (Some(Who::Player), uuid, None, None);
-        }
-        if self.mobs.iter().any(|m| m.id == id && !m.removed) {
-            let uuid = Some(self.uuid_for(id));
-            return (Some(Who::Mob(id)), uuid, None, None);
-        }
-        let vehicle = (self.boats.iter().any(|b| b.id == id)
-            || self.carts.iter().any(|c| c.id == id))
-            .then_some(id);
-        let uuid = self
-            .creatures
-            .projectiles
-            .iter()
-            .find(|p| p.id == id)
-            .and_then(|p| p.uuid)
-            .or_else(|| self.persist.uuids.get(&id).copied());
-        let uuid = uuid.or_else(|| Some(self.uuid_for(id)));
-        (None, uuid, None, vehicle)
     }
 
     /// `Projectile.setOwner(damageSource.getEntity())` for the projectile
     /// at `i` when its type is in `#minecraft:redirectable_projectile` (a
-    /// ghast's fireball and both wind charges): it is the blast's direct
+    /// ghast's fireball and both wind charges): it is the blast's causing
     /// entity's now, for the damage credit and the deflection checks that
     /// read `owner` from here on. Anything else keeps its owner.
     fn blast_set_projectile_owner(
         &mut self,
         i: usize,
-        fields: &(Option<Who>, Option<[i32; 4]>, Option<u32>, Option<u32>),
+        fields: &(Option<Who>, Option<[i32; 4]>, Option<u32>),
     ) {
         self.creatures.projectiles.update(i, |p| {
             if redirectable_projectile_kind(&p.kind) {
-                (p.owner, p.owner_uuid, p.guest, p.owner_vehicle) = *fields;
+                (p.owner, p.owner_uuid, p.guest) = *fields;
+                p.owner_vehicle = None;
             }
         });
     }
@@ -564,7 +557,7 @@ impl Game<'_> {
         center: [f64; 3],
         diameter: f64,
         blast: &Blast,
-        fields: &(Option<Who>, Option<[i32; 4]>, Option<u32>, Option<u32>),
+        fields: &(Option<Who>, Option<[i32; 4]>, Option<u32>),
     ) {
         let EntityHandle::Projectile(i) = handle else {
             return;
@@ -580,7 +573,8 @@ impl Game<'_> {
             if blast_distance(center, [feet.x, feet.y, feet.z]) / diameter > 1.0 {
                 return;
             }
-            (p.owner, p.owner_uuid, p.guest, p.owner_vehicle) = *fields;
+            (p.owner, p.owner_uuid, p.guest) = *fields;
+            p.owner_vehicle = None;
         });
     }
 
@@ -1196,9 +1190,10 @@ impl Game<'_> {
         // `DamageSource.getEntity`, which for a blast is its indirect source.
         let blast_by = self.explosion_kill_credit();
         // `ServerExplosion.hurtEntities`: a redirectable projectile the
-        // blast pushes becomes `damageSource.getEntity()`'s, read once for
-        // the walk as the DamageSource was made.
-        let damage_owner = self.blast_damage_owner();
+        // blast pushes becomes `damageSource.getEntity()`'s (the causing
+        // entity `blast_by` names), read once for the walk as the
+        // DamageSource was made.
+        let damage_owner = self.blast_damage_owner(blast_by);
         let mut destroyed_contents = Vec::new();
         let provenance = self.lan.as_ref().is_some_and(|lan| lan.hub.provenance_on());
         let mut gone = Vec::new();
@@ -1488,7 +1483,7 @@ impl Game<'_> {
                     other => with_entity_mut!(self, other, e => e.push_from_explosion(push)),
                 }
                 // After the push, as vanilla: a redirectable projectile
-                // becomes the blast's direct entity's.
+                // becomes the blast's causing entity's.
                 if let EntityHandle::Projectile(i) = handle {
                     self.blast_set_projectile_owner(i, &damage_owner);
                 }

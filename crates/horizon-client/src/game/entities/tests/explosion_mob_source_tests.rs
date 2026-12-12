@@ -175,12 +175,14 @@ fn an_explicit_cause_of_none_credits_no_one() {
 }
 
 /// `ServerExplosion.hurtEntities`: a projectile whose type is in
-/// `#minecraft:redirectable_projectile` becomes `damageSource.getEntity()`'s
-/// (a ghast's fireball, both wind charges), pushed or not; the rest keep
-/// their owner. A blast with no direct entity clears the owner.
+/// `#minecraft:redirectable_projectile` becomes
+/// `damageSource.getEntity()`'s — the *causing* entity (a fireball's
+/// shooter, a primed TNT's igniter, an exploding mob itself), not the
+/// exploding entity — pushed or not; the rest keep their owner. A blast
+/// whose causing entity is null clears the owner.
 #[test]
 #[ignore = "daily"]
-fn a_blast_hands_redirectable_projectiles_to_its_direct_entity() {
+fn a_blast_hands_redirectable_projectiles_to_its_causing_entity() {
     use horizon_client::projectiles::{Projectile, ProjectileKind};
     let mut resources = None;
     let mut game = server_game(&mut resources);
@@ -195,11 +197,14 @@ fn a_blast_hands_redirectable_projectiles_to_its_direct_entity() {
         let mut p = Projectile::new(kind, at, Some(Who::Player));
         p.id = id;
         p.velocity = velocity;
+        p.owner_uuid = Some([7; 4]);
         p
     };
-    game.creatures
-        .projectiles
-        .push(shot(201, ProjectileKind::WindCharge, Vec3::new(0.0, 1.5, 0.0)));
+    game.creatures.projectiles.push(shot(
+        201,
+        ProjectileKind::WindCharge,
+        Vec3::new(0.0, 1.5, 0.0),
+    ));
     game.creatures.projectiles.push(shot(
         202,
         ProjectileKind::LargeFireball { power: 1 },
@@ -220,8 +225,33 @@ fn a_blast_hands_redirectable_projectiles_to_its_direct_entity() {
         Vec3::new(1.0, 0.0, 0.0),
     ));
     let center = [8.5, 64.0, 8.5];
-    // A mob's own blast: the mob is the damage source's entity.
-    game.combat.explosion_source = Some(ghast);
+    // Every phase starts from the same baseline: the player's projectiles.
+    let reset = |game: &mut Game<'_>| {
+        game.combat.explosion_direct = None;
+        game.combat.explosion_source = None;
+        game.combat.explosion_owner = None;
+        game.combat.blast_owner = None;
+        game.combat.blast_owner_player = false;
+        game.combat.explicit_explosion_cause = None;
+        for i in 0..game.creatures.projectiles.len() {
+            game.creatures.projectiles.update(i, |p| {
+                p.owner = Some(Who::Player);
+                p.owner_uuid = Some([7; 4]);
+                p.guest = None;
+            });
+        }
+        game.creatures.projectiles.update(0, |p| {
+            p.velocity = Vec3::new(0.0, 1.5, 0.0);
+        });
+        game.creatures.projectiles.update(1, |p| {
+            p.velocity = Vec3::new(1.0, 0.0, 0.0);
+        });
+    };
+    // A ghast's fireball going off (`LargeFireball.onHit`): the fireball
+    // is the direct entity, the ghast the causing one.
+    reset(&mut game);
+    game.combat.explosion_direct = Some(299);
+    game.combat.explosion_owner = Some(ghast);
     game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
         .unwrap();
     let (wind, fireball, small, arrow) = (
@@ -230,48 +260,71 @@ fn a_blast_hands_redirectable_projectiles_to_its_direct_entity() {
         &game.creatures.projectiles[2],
         &game.creatures.projectiles[3],
     );
-    assert_eq!(wind.owner, Some(Who::Mob(ghast)), "the wind charge's owner");
+    assert_eq!(
+        wind.owner,
+        Some(Who::Mob(ghast)),
+        "the wind charge takes the shooter's ownership, not the fireball's"
+    );
     assert_eq!(wind.owner_uuid, Some(ghast_uuid));
     assert_eq!(
         wind.velocity,
         Vec3::new(0.0, 1.5, 0.0),
         "a wind charge takes no push, only the new owner"
     );
-    assert_eq!(
-        fireball.owner,
-        Some(Who::Mob(ghast)),
-        "the ghast fireball's owner"
-    );
+    assert_eq!(fireball.owner, Some(Who::Mob(ghast)));
     assert_eq!(fireball.owner_uuid, Some(ghast_uuid));
     assert!(fireball.velocity.x > 1.0, "the fireball was pushed");
-    assert_eq!(
-        small.owner,
-        Some(Who::Player),
-        "a small fireball is not redirectable"
-    );
+    assert_eq!(small.owner, Some(Who::Player), "not redirectable");
+    assert_eq!(small.owner_uuid, Some([7; 4]), "untouched");
     assert_eq!(arrow.owner, Some(Who::Player), "an arrow keeps its owner");
-    // A blast with no entity behind it (a bed's): the owner is cleared,
-    // as `EntityReference.of(null)` is.
-    game.combat.explosion_source = None;
+    assert_eq!(arrow.owner_uuid, Some([7; 4]), "untouched");
+    // The mob's own blast: the mob is its own causing entity.
+    reset(&mut game);
+    game.combat.explosion_source = Some(ghast);
+    game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
+        .unwrap();
+    assert_eq!(
+        game.creatures.projectiles[0].owner,
+        Some(Who::Mob(ghast)),
+        "a mob's own blast"
+    );
+    assert_eq!(game.creatures.projectiles[0].owner_uuid, Some(ghast_uuid));
+    // A primed TNT its igniter lit: the igniter is the causing entity —
+    // here the player, with the UUID every later hit reads from here on.
+    reset(&mut game);
+    game.combat.explosion_direct = Some(297);
+    game.combat.blast_owner = Some((1, Text::literal("Steve")));
+    game.combat.blast_owner_player = true;
+    game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
+        .unwrap();
+    let wind = &game.creatures.projectiles[0];
+    assert_eq!(wind.owner, Some(Who::Player), "the TNT's igniter");
+    assert_eq!(wind.owner_uuid, game.player_uuid_of(None));
+    // The same TNT unowned: no causing entity, so the owner clears, as
+    // `EntityReference.of(null)` does.
+    reset(&mut game);
+    game.combat.explosion_direct = Some(297);
     game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
         .unwrap();
     let (wind, fireball) = (
         &game.creatures.projectiles[0],
         &game.creatures.projectiles[1],
     );
-    assert_eq!(wind.owner, None, "a sourceless blast clears the owner");
+    assert_eq!(wind.owner, None, "an unowned TNT clears the owner");
     assert_eq!(wind.owner_uuid, None);
     assert_eq!(fireball.owner, None);
     assert_eq!(fireball.owner_uuid, None);
-    // The player as the direct entity: theirs again, with their UUID —
-    // the owner every hit and deflect check reads from here on.
-    if let Some(player_id) = game.player.as_ref().map(|p| p.entity_id as u32) {
-        game.combat.explosion_direct = Some(player_id);
-        game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
-            .unwrap();
-        game.combat.explosion_direct = None;
-        let wind = &game.creatures.projectiles[0];
-        assert_eq!(wind.owner, Some(Who::Player));
-        assert_eq!(wind.owner_uuid, game.player_uuid_of(None));
-    }
+    // An ownerless crystal/cart source (`Some(None)` explicit cause):
+    // cleared even though a player's blast is otherwise noted.
+    reset(&mut game);
+    game.combat.explosion_direct = Some(298);
+    game.combat.blast_owner = Some((1, Text::literal("Steve")));
+    game.combat.blast_owner_player = true;
+    game.combat.explicit_explosion_cause = Some(None);
+    game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
+        .unwrap();
+    let wind = &game.creatures.projectiles[0];
+    assert_eq!(wind.owner, None, "the explicit cause of none wins");
+    assert_eq!(wind.owner_uuid, None);
+    reset(&mut game);
 }
