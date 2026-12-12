@@ -499,7 +499,11 @@ impl Game<'_> {
             damage_type: Some(damage_type),
             items: Some(world_items!(self)),
             // `Enchantment.damageContext`: ORIGIN is the victim's position.
-            origin: Some([m.position.x, m.position.y, m.position.z]),
+            origin: Some([
+                self.mobs[mob].position.x,
+                self.mobs[mob].position.y,
+                self.mobs[mob].position.z,
+            ]),
             ..Default::default()
         };
         // minecraft:post_attack effects of the attacker's weapon on the victim:
