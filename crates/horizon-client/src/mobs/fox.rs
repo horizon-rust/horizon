@@ -2333,9 +2333,9 @@ mod consume_tests {
             let chunk = Arc::make_mut(world.chunks.get_mut(&(0, 0)).unwrap());
             let section = Arc::make_mut(&mut chunk.sections[4]);
             let head = crate::chunk::index(0, 2, 0);
-            section.light = crate::chunk::Light::Full(Box::new(std::array::from_fn(|i| {
+            section.light = crate::chunk::Light::full(&std::array::from_fn(|i| {
                 if i == head { 0xE0 } else { 0 }
-            })));
+            }));
         };
         let mut outcomes = Vec::new();
         if !with_built_test_world(&[], shade, |w, _| {
@@ -2389,9 +2389,8 @@ mod seek_shelter_tests {
         // Section 4 is y 0..16: the one the fox stands in.
         let section = Arc::make_mut(&mut chunk.sections[4]);
         let lit = crate::chunk::index(0, 1, 0);
-        section.light = crate::chunk::Light::Full(Box::new(std::array::from_fn(|i| {
-            if i == lit { 0xF0 } else { 0 }
-        })));
+        section.light =
+            crate::chunk::Light::full(&std::array::from_fn(|i| if i == lit { 0xF0 } else { 0 }));
     }
 
     /// A villager of a village whose bell is at (5, 1, 5): the fox's section.

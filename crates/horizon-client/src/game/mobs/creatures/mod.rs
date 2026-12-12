@@ -1355,12 +1355,25 @@ impl Game<'_> {
         // yet (the first tick after a load, a fresh spawn) or has moved since
         // would be pushed out of a ladder or scaffolding. Refreshed here, from
         // where each mob stands now, before the snapshot others push it by.
-        let climbing: Vec<bool> = {
+        // Only a mob that ticks, or stands within a chunk of one that does, can
+        // be pushed or read this tick; the rest keep theirs until they come in
+        // reach, so their idle chunks are not read every tick.
+        let climbing: Vec<Option<bool>> = {
             let w = self.mob_world_base(&[]);
-            self.mobs.iter().map(|m| m.on_climbable(&w)).collect()
+            let levels = self.tickets.levels();
+            let near = |x: i32, z: i32| (-1..=1).any(|dx| (-1..=1).any(|dz| levels.entity_ticking(x + dx, z + dz)));
+            self.mobs
+                .iter()
+                .map(|m| {
+                    let (x, z) = (m.position.x.floor() as i32 >> 4, m.position.z.floor() as i32 >> 4);
+                    near(x, z).then(|| m.on_climbable(&w))
+                })
+                .collect()
         };
         for (m, climbing) in self.mobs.iter_mut().zip(climbing) {
-            m.on_climbable = climbing;
+            if let Some(climbing) = climbing {
+                m.on_climbable = climbing;
+            }
         }
         let mut snapshot = std::mem::take(&mut self.creatures.seen_buf);
         snapshot.extend(self.mobs.iter().map(|m| seen(m, uuid, self.items())));
