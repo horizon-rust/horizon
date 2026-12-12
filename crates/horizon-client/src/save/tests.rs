@@ -2444,6 +2444,45 @@ fn a_loot_chest_keeps_the_components_and_lock_it_was_loaded_with() {
     assert_eq!(full.get("CustomName"), Some(&name));
     assert!(full.get("keepPacked").is_none());
 }
+/// `SerializableChunkData.postLoadChunk` keeps a `keepPacked` entity packed,
+/// and `LevelChunk.getBlockEntityNbtForSaving` resaves its tag as saved
+/// (with `keepPacked` true): load-only fields (`hit_direction`, which
+/// `BrushableBlockEntity.saveAdditional` never writes) and fields no model
+/// holds survive a load-save that never touched the entity. Once the game
+/// changes it, the save is the decoded form, as an unpacked entity's is.
+#[test]
+fn a_packed_block_entity_resaves_the_tag_it_was_loaded_with() {
+    let saved = horizon_core::nbt::parse_snbt(
+        r#"{id:"minecraft:brushable_block",x:1,y:64,z:2,keepPacked:1b,hit_direction:3,held_field:{future:42}}"#,
+    )
+    .unwrap()
+    .0;
+    let (pos, mut entity) = decode_block_entity(&saved).expect("brushable");
+    let packed = saved_block_entity(
+        pos,
+        &entity,
+        "minecraft:suspicious_sand",
+        None,
+        Some(&saved),
+    );
+    assert_eq!(packed.get("keepPacked"), Some(&Tag::Byte(1)));
+    assert_eq!(packed.get("hit_direction"), Some(&Tag::Int(3)));
+    assert_eq!(packed.get("held_field"), saved.get("held_field"));
+    if let crate::containers::BlockEntity::Brushable(b) = &mut entity {
+        b.item = Some(crate::items::ItemStack::new("minecraft:sand", 1));
+    }
+    let decoded = saved_block_entity(
+        pos,
+        &entity,
+        "minecraft:suspicious_sand",
+        None,
+        Some(&saved),
+    );
+    assert_eq!(decoded.get("keepPacked"), Some(&Tag::Byte(0)));
+    assert!(decoded.get("hit_direction").is_none());
+    assert!(decoded.get("held_field").is_none());
+    assert!(decoded.get("item").is_some());
+}
 #[test]
 fn trial_spawner_save_overlay_uses_normalized_inline_configs() {
     let saved = horizon_core::nbt::parse_snbt(

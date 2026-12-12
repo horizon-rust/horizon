@@ -547,6 +547,7 @@ horizon-client game::dragon::thorns_tests::mob_thorns_melee_projectiles_and_non_
 horizon-client game::dragon::walls_tests::block_parts_answer_what_the_dragon_and_the_wither_may_destroy lib daily resources
 horizon-client game::dragon::wing_push_tests::a_shield_faces_the_dragons_origin_not_the_wing_push lib daily resources
 horizon-client game::dragon::wing_push_tests::wing_contacts_restore_motion_and_sync_only_when_hurt_is_refused lib daily resources
+horizon-client game::dragon_boss_bar_name_tests::the_dragon_boss_bar_divides_by_the_live_max_health lib daily resources
 horizon-client game::dragon_boss_bar_name_tests::the_dragon_boss_bar_takes_the_dragons_custom_name lib daily resources
 horizon-client game::dragon_fireball_motion_tests::a_summoned_dragon_fireball_moves_like_a_fireball lib daily resources
 horizon-client game::dropped_by_player_tests::a_part_keeps_the_stack_in_the_slot lib daily resources

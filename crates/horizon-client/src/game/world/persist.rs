@@ -1064,6 +1064,8 @@ impl Game<'_> {
             // parts' from the entity counter.
             d.live
                 .retain_supplier(&self.motion.attributes, "minecraft:ender_dragon");
+            // `setHealth` on load clamps to the live max health.
+            d.health = d.health.min(d.max_health(&self.motion.attributes));
             d.id = self.next_entity + 1;
             self.next_entity += 9;
             if let Some(state) = transferred {

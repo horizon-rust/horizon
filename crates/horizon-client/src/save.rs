@@ -1680,6 +1680,22 @@ fn saved_block_entity(
                     loaded
                 },
             );
+            // `LevelChunk.getBlockEntityNbtForSaving`: an entity its chunk
+            // kept packed (`keepPacked`, never unpacked) saves a copy of its
+            // saved tag with `keepPacked` true, load-only and unmodelled
+            // fields included. An entity the game changed since loading
+            // (current differs from a fresh decode) saves decoded instead.
+            // The provenance (disk-codec) save re-encodes items from the
+            // models, so it keeps the decoded form.
+            if current == loaded
+                && !horizon_core::provenance::in_disk_codec()
+                && crate::entity_nbt::flag(original, "keepPacked")
+                && let Tag::Compound(map) = original
+            {
+                let mut packed = map.clone();
+                packed.insert("keepPacked".into(), Tag::Byte(1));
+                return Tag::Compound(packed);
+            }
             merge_block_entity(original, &loaded, &current)
         }
         None => current,
