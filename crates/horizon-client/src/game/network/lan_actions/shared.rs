@@ -3491,6 +3491,10 @@ mod respawn_cooldown_tests;
 mod spin_target_tests;
 
 #[cfg(test)]
+#[path = "tests/execution_role_tests.rs"]
+mod execution_role_tests;
+
+#[cfg(test)]
 #[path = "tests/spawn_protection_tests.rs"]
 mod spawn_protection_tests;
 

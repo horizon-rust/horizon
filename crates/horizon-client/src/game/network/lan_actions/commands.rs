@@ -97,7 +97,7 @@ impl Game<'_> {
         }
         // A native mod's command, for every player its level allows,
         // whether the world allows commands or not (game/modding/native_server.rs).
-        let allowed = self.options.dedicated.is_some() || self.allow_commands();
+        let allowed = self.is_logical_server() || self.allow_commands();
         let Some(host) = self.lan.as_mut() else {
             return;
         };
@@ -306,10 +306,10 @@ impl Game<'_> {
         } else {
             std::sync::Arc::new(self.ui.dispatcher.0.without_paths(&hidden_paths))
         };
-        // Server players and lists, not the host's registries: a dedicated server has no local player.
+        // Server players and lists, not the host's registries: a logical server has no local player.
         let triggers =
             super::super::scoreboard::trigger_objectives_for(&self.score.board, &player_name);
-        let mut players = if self.options.dedicated.is_some() {
+        let mut players = if self.is_logical_server() {
             Vec::new()
         } else {
             self.ui.registries.players.clone()

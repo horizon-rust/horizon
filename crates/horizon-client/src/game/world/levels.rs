@@ -1562,6 +1562,8 @@ impl Game<'_> {
             self.load_scoreboard();
             span("tick_functions", || self.tick_functions());
             self.world.game_time += 1;
+            // `ClientLevel.tickTime` then `removeBlockBreakingProgress`, same tick.
+            self.expire_client_cracks();
             if self
                 .ui
                 .rules

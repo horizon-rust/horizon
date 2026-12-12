@@ -343,11 +343,12 @@ pub(super) fn store_in_background(
 ) -> io::Result<()> {
     let snapshot = capture(registry, facts)?;
     let (dir, root, stamps_before) = (dir.to_owned(), root.to_owned(), stamps_before.clone());
+    let pending = horizon_core::background_writes::begin();
     note_write_started();
     let spawned = std::thread::Builder::new()
         .name("block-facts-snapshot".into())
         .spawn(move || {
-            let _pending = PendingWrite;
+            let (_pending, _local_pending) = (pending, PendingWrite);
             let written = write_checked(&dir, &root, registry, &snapshot, &stamps_before);
             if let Err(error) = written {
                 log::debug!("block facts snapshot not written: {error}");
