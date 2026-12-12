@@ -112,16 +112,20 @@ fn write_via_temporary(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // link the same way).
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temporary = path.with_file_name(format!("{name}.horizon-new"));
-    let mut options = fs::OpenOptions::new();
+    let options = fs::OpenOptions::new();
     // A renamed sibling is created with the default mode; keep the file's own
     // (owner-only, say), as writing in place kept it.
     #[cfg(unix)]
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.is_file()
-    {
-        let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777;
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    }
+    let options = {
+        let mut options = options;
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && meta.is_file()
+        {
+            let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777;
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+        }
+        options
+    };
     // A stale temporary from a stopped write, or a link, is replaced; a folder
     // with its name makes this fail.
     let written = horizon_core::no_follow::create_with(
@@ -835,9 +839,13 @@ fn adopt_one(from: &Path, root: &Path, file: &str) -> io::Result<()> {
     let copied = horizon_core::no_follow::open(&source_options, from)
         .and_then(|mut source| {
             let permissions = source.metadata()?.permissions();
-            let mut options = OpenOptions::new();
+            let options = OpenOptions::new();
             #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let options = {
+                let mut options = options;
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                options
+            };
             let mut copy = horizon_core::no_follow::create_with(options, &partial, root)?;
             io::copy(&mut source, &mut copy)?;
             copy.set_permissions(permissions)
