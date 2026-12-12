@@ -1178,7 +1178,7 @@ pub fn main() -> horizon_client::Result<()> {
                 eye: [p[0], p[1] + f64::from(1.62_f32), p[2]],
                 alive: true,
                 health: 20.0,
-                invulnerable: false,
+                invulnerable: s.piercing_invulnerable,
                 invulnerable_to_piercing_weapon: s.piercing_invulnerable,
                 creative: s.creative,
                 sneaking: false,

@@ -82,8 +82,8 @@ def scenarios():
         'time=18000')
     # PiercingWeapon.canHitEntity: a mob's spear stab excludes a target invulnerable to a
     # piercing weapon (Entity.isInvulnerableToPiercingWeapon: the permanent flag or the
-    # invulnerability window) entirely. The invulnerable player is still targeted and
-    # charged, just never stabbed; the invulnerable pig stands in the charge's path.
+    # invulnerability window) entirely. An invulnerable player is not even targeted
+    # (TargetingConditions.forCombat); the invulnerable pig stands in the charge's path.
     add('zombie_spear_invulnerable_player', 120, ['player 1.2 -60 0.5 invulnerable',
                                                   'mob minecraft:zombie 0.5 -60 0.5 270 365 persistent hand=wooden_spear*1'],
         'time=18000')
