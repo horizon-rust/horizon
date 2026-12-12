@@ -192,15 +192,8 @@ pub(super) fn is_portal_projectile(p: &horizon_client::projectiles::Projectile) 
 }
 /// Width and height of a projectile that goes through a portal.
 pub(super) fn projectile_box(p: &horizon_client::projectiles::Projectile) -> (f32, f32) {
-    if is_arrow(p) {
-        (
-            horizon_client::arrows::WIDTH,
-            horizon_client::arrows::HEIGHT,
-        )
-    } else {
-        let size = p.kind.size() as f32;
-        (size, size)
-    }
+    let [w, h, _] = p.dims();
+    (w, h)
 }
 /// `Entity.calculatePassengerTransition`: the riders under `tag`'s
 /// `Passengers`, and theirs, keep their place on the vehicle: they move by

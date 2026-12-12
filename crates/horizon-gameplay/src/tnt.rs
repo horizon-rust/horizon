@@ -41,6 +41,9 @@ pub struct PrimedTnt {
     pub used_portal: bool,
     /// PrimedTnt.DATA_BLOCK_STATE_ID; None is the default TNT state.
     pub block_state: Option<horizon_world::registry::BlockStateId>,
+    /// What `entity_size` answered for its standing pose and vanilla size (`EntityEvent.Size`):
+    /// `dims` and `bounds` use it while it holds.
+    pub size_answer: Option<horizon_client::pose::SizeAnswer>,
 }
 impl PrimedTnt {
     /// The live state encoded for each existing save view.
@@ -56,13 +59,34 @@ impl PrimedTnt {
 
     /// `EntityTypes.TNT`'s `sized(0.98F, 0.98F)`, widened from the float.
     pub const SIZE: f64 = 0.98_f32 as f64;
+    /// Vanilla `[width, height, eye_height]` (`EntityType.TNT`).
+    pub fn vanilla_dims(&self) -> [f32; 3] {
+        [Self::SIZE as f32, Self::SIZE as f32, 0.15_f32]
+    }
+    /// Effective `[width, height, eye_height]`, applying a holding `entity_size` answer.
+    pub fn dims(&self) -> [f32; 3] {
+        let vanilla = self.vanilla_dims();
+        self.size_answer
+            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
+            .unwrap_or(vanilla)
+    }
+    pub fn width(&self) -> f32 {
+        self.dims()[0]
+    }
+    pub fn height(&self) -> f32 {
+        self.dims()[1]
+    }
+    pub fn eye_height(&self) -> f64 {
+        f64::from(self.dims()[2])
+    }
     pub fn bounds(&self) -> Aabb {
-        let h = Self::SIZE / 2.0;
+        let [w, height, _] = self.dims();
+        let h = f64::from(w) / 2.0;
         Aabb::new(
             Vec3::new(self.position.x - h, self.position.y, self.position.z - h),
             Vec3::new(
                 self.position.x + h,
-                self.position.y + Self::SIZE,
+                self.position.y + f64::from(height),
                 self.position.z + h,
             ),
         )

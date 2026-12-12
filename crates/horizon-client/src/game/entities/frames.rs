@@ -367,6 +367,7 @@ impl Game<'_> {
             // `applyComponentsFromItemStack` sets `CUSTOM_NAME`.
             custom_name: stack.data().and_then(|d| d.custom_name.clone()),
             random: horizon_core::random::EntityRandom::own(horizon_client::random_source::entity()),
+            size_answer: None,
         };
         // `EntityType.createDefaultStackConfig`: the item's `custom_data`, then its
         // `entity_data` merged over the frame (`TypedEntityData.loadInto`), before
@@ -842,6 +843,7 @@ impl Game<'_> {
     }
     /// BlockAttachedEntity.tick for frames.
     pub(super) fn tick_item_frames(&mut self) {
+        self.native_item_frame_sizes();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut i = 0;
@@ -1407,6 +1409,7 @@ mod map_limit_tests {
             random: horizon_core::random::EntityRandom::own(
                 horizon_core::random::LegacyRandom::new(0),
             ),
+            size_answer: None,
         }
     }
     /// A map whose `count` frame markers all count toward the limit.
@@ -1486,6 +1489,7 @@ mod game_event_tests {
             random: horizon_core::random::EntityRandom::own(
                 horizon_core::random::LegacyRandom::new(0),
             ),
+            size_answer: None,
         }
     }
     fn at(id: u32) -> Option<InteractTarget> {

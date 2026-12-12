@@ -606,6 +606,7 @@ impl Game<'_> {
     }
     /// Every boat but the ridden one (which ticks with its rider).
     pub(super) fn tick_boats(&mut self) {
+        self.native_boat_sizes();
         self.vehicles_ticking(true);
         self.tick_boats_now();
         self.vehicles_ticking(false);
@@ -949,7 +950,7 @@ impl Game<'_> {
     fn boat_reached_cells(&self, b: &Boat, is: impl Fn([i32; 3]) -> bool) -> Vec<[i32; 3]> {
         let mut cells = reached_cells(b.bounds(), &is);
         if b.previous != b.position {
-            for p in reached_cells(Boat::bounds_at(b.previous), &is) {
+            for p in reached_cells(b.bounds_for(b.previous), &is) {
                 if !cells.contains(&p) {
                     cells.push(p);
                 }
@@ -965,7 +966,7 @@ impl Game<'_> {
         // after it last, so a block the boat moves into wins over one it leaves.
         let mut cells = Vec::new();
         if b.previous != b.position {
-            cells.extend(reached_cells(Boat::bounds_at(b.previous), |_| true));
+            cells.extend(reached_cells(b.bounds_for(b.previous), |_| true));
         }
         for cell in reached_cells(b.bounds(), |_| true) {
             if !cells.contains(&cell) {
@@ -1020,7 +1021,7 @@ impl Game<'_> {
     /// cleared. True when the fire broke it.
     fn boat_fire_passes(&mut self, i: usize) -> bool {
         let b = &self.boats[i];
-        let mut steps = vec![Boat::bounds_at(b.previous)];
+        let mut steps = vec![b.bounds_for(b.previous)];
         if b.previous != b.position {
             steps.push(b.bounds());
         }

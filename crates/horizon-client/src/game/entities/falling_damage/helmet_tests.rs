@@ -66,6 +66,7 @@ fn falling_impacts_wear_the_helmet_before_normal_armor_and_reduction() {
         stuck: Vec3::ZERO,
         damage: Default::default(),
         saved: None,
+        size_answer: None,
     });
     let entity = game.falling[0].id;
     let cases: serde_json::Value = serde_json::from_str(include_str!(concat!(

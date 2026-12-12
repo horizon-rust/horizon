@@ -486,6 +486,7 @@ mod tests {
             needs_sync: false,
             stuck: Vec3::ZERO,
             was_touching_water: false,
+            size_answer: None,
         };
         let mut still = item.clone();
         assert!(still.tick(
@@ -590,6 +591,7 @@ mod tests {
             air: 300,
             following: None,
             fire_ticks: 0,
+            size_answer: None,
         };
         let mut still = orb.clone();
         assert!(still.tick(
@@ -694,6 +696,7 @@ mod tests {
             air: 300,
             following: None,
             fire_ticks: 0,
+            size_answer: None,
         };
         assert!(orb.tick(
             &world,

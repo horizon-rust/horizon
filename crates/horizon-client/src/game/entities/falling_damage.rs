@@ -237,7 +237,7 @@ impl Game<'_> {
                 };
                 self.falling_hurt_player(block.id, block.position, impact.amount, kind);
                 if let Some(host) = self.lan.as_ref() {
-                    let bounds = falling_block::bounds(block.position);
+                    let bounds = block.bounds();
                     let conns = host
                         .hub
                         .guests
@@ -533,6 +533,7 @@ mod tests {
                     stuck: Vec3::ZERO,
                     damage,
                     saved: Some(Box::new(([0, 0, 0, 1], tag))),
+                    size_answer: None,
                 }
             };
             let heard = |game: &mut Game<'_>, f: FallingBlock| {
@@ -606,6 +607,7 @@ mod tests {
                 stuck: Vec3::ZERO,
                 damage: Default::default(),
                 saved: None,
+                size_answer: None,
             });
             let mut ticks = 0;
             while !game.falling.is_empty() {
@@ -675,6 +677,7 @@ mod tests {
                     stuck: Vec3::ZERO,
                     damage: Default::default(),
                     saved: None,
+                    size_answer: None,
                 });
                 game.tick_one_falling(0, &[]).unwrap();
                 assert!(
