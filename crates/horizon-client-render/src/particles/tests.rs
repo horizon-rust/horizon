@@ -32,6 +32,7 @@ fn with_empty_particle_level(test: impl FnOnce(&ParticleLevel<'_>)) {
         air: BlockStateId(0),
         woods: HashMap::new(),
         sign_texts: HashMap::new(),
+        experience: Default::default(),
     };
     let world = World::new(BlockStateId(0), 0);
     test(&ParticleLevel {
@@ -876,6 +877,7 @@ fn mod_animation_advances_in_the_tick_with_and_without_curves() {
         air: BlockStateId(0),
         woods: HashMap::new(),
         sign_texts: HashMap::new(),
+        experience: Default::default(),
     };
     let world = World::new(BlockStateId(0), 0);
     let level = ParticleLevel {
@@ -975,6 +977,7 @@ fn mod_particle_ticks_motion_curves_and_removal() {
         air: BlockStateId(0),
         woods: HashMap::new(),
         sign_texts: HashMap::new(),
+        experience: Default::default(),
     };
     let world = World::new(BlockStateId(0), 0);
     let level = ParticleLevel {
