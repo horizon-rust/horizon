@@ -588,6 +588,57 @@ impl Game<'_> {
             true
         })
     }
+    /// Sets a declared general entity's bounding box dimensions (`width` and `height`, in blocks).
+    pub(super) fn entity_set_dimensions(
+        &mut self,
+        entity: EntityRef,
+        width: f64,
+        height: f64,
+    ) -> bool {
+        if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 {
+            return false;
+        }
+        let Some(Target::General(id)) = self.native_entity_target(entity) else {
+            return false;
+        };
+        self.resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .is_some_and(|row| {
+                row.dimensions_override = Some((width, height));
+                true
+            })
+    }
+
+    /// Sets or clears a declared general entity's render culling box (relative to its position).
+    pub(super) fn entity_set_render_bounding_box(
+        &mut self,
+        entity: EntityRef,
+        bounds: Option<[[f64; 3]; 2]>,
+    ) -> bool {
+        if let Some([min, max]) = bounds {
+            for axis in 0..3 {
+                if min[axis].is_nan() || max[axis].is_nan() || min[axis] > max[axis] {
+                    return false;
+                }
+            }
+        }
+        let Some(Target::General(id)) = self.native_entity_target(entity) else {
+            return false;
+        };
+        self.resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .is_some_and(|row| {
+                row.render_bounds_override = bounds;
+                true
+            })
+    }
+
     /// Sets the mob's no-gravity flag (`Entity.setNoGravity`). Returns false for players and guests.
     pub(super) fn entity_set_no_gravity(&mut self, entity: EntityRef, no_gravity: bool) -> bool {
         let Some(Target::Mob(id)) = self.native_entity_target(entity) else {

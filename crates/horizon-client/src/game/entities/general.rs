@@ -580,6 +580,14 @@ pub struct GeneralRow {
     pub velocity: Vec3,
     /// The yaw and pitch in degrees.
     pub rotation: [f32; 2],
+    /// The yaw and pitch when the last tick began, for frame interpolation.
+    pub previous_rotation: [f32; 2],
+    /// Ticks lived, for `EntityRenderState::age`.
+    pub age: u32,
+    /// Optional per-instance `(width, height)` override, in blocks; `None` uses the type's declared dimensions.
+    pub dimensions_override: Option<(f64, f64)>,
+    /// Optional per-instance render culling box `[min, max]` relative to position; `None` uses the entity's bounding box.
+    pub render_bounds_override: Option<[[f64; 3]; 2]>,
     /// How far the row has fallen; stage 3's load and stage 4's tick own it.
     pub fall_distance: f64,
     /// The payload's schema version, as the record carried it and the writer
@@ -593,6 +601,30 @@ pub struct GeneralRow {
     /// The entity-owned attachment registration lifetime (arismoko/horizon#796: the sole
     /// Part-data store; there is no parallel entity data map).
     pub attachment_lifetime: horizon_mod_runtime::attachments::AttachmentLifetime,
+}
+
+impl GeneralRow {
+    /// Effective `(width, height)` in blocks: per-instance override if set, otherwise the type's declared dimensions.
+    pub fn effective_dimensions(&self) -> (f64, f64) {
+        self.dimensions_override
+            .unwrap_or_else(|| general_type_catalog().dimensions(self.type_slot))
+    }
+
+    /// World-space render culling box at interpolated position `at`, widened by any per-instance override.
+    pub fn render_cull_bounds(&self, at: Vec3) -> Aabb {
+        if let Some([min, max]) = self.render_bounds_override {
+            return Aabb::new(
+                Vec3::new(at.x + min[0], at.y + min[1], at.z + min[2]),
+                Vec3::new(at.x + max[0], at.y + max[1], at.z + max[2]),
+            );
+        }
+        let (width, height) = self.effective_dimensions();
+        let half = width / 2.0;
+        Aabb::new(
+            Vec3::new(at.x - half, at.y, at.z - half),
+            Vec3::new(at.x + half, at.y + height, at.z + half),
+        )
+    }
 }
 
 impl EntityRules for GeneralRow {}
@@ -1033,6 +1065,10 @@ impl Game<'_> {
             position,
             velocity: Vec3::new(record.velocity[0], record.velocity[1], record.velocity[2]),
             rotation: record.rotation,
+            previous_rotation: record.rotation,
+            age: 0,
+            dimensions_override: None,
+            render_bounds_override: None,
             fall_distance: 0.0,
             payload_version: record.envelope.payload_version,
             payload_bytes: record.envelope.payload_bytes,
@@ -1117,7 +1153,7 @@ impl Entity for GeneralRow {
         self.rotation = rotation;
     }
     fn bounds(&self) -> Aabb {
-        let (width, height) = general_type_catalog().dimensions(self.type_slot);
+        let (width, height) = self.effective_dimensions();
         let half = width / 2.0;
         let at = self.position;
         Aabb::new(
@@ -1468,6 +1504,10 @@ mod tests {
             previous: Vec3::new(0.5, 64.0, 0.5),
             velocity: Vec3::ZERO,
             rotation: [0.0, 0.0],
+            previous_rotation: [0.0, 0.0],
+            age: 0,
+            dimensions_override: None,
+            render_bounds_override: None,
             fall_distance: 0.0,
             payload_version: 1,
             payload_bytes: Vec::new(),
@@ -1718,5 +1758,38 @@ mod tests {
             1,
             "one payload byte must add one encoded byte"
         );
+    }
+
+    #[test]
+    fn general_row_dimensions_and_render_bounds_overrides_take_precedence() {
+        let mut row = GeneralRow {
+            id: 77,
+            uuid: [9, 8, 7, 6],
+            join: horizon_client::join_seq::JoinSeq::UNJOINED,
+            type_slot: 0,
+            position: Vec3::new(10.0, 64.0, -4.0),
+            previous: Vec3::new(10.0, 64.0, -4.0),
+            velocity: Vec3::ZERO,
+            rotation: [0.0, 0.0],
+            previous_rotation: [0.0, 0.0],
+            age: 0,
+            dimensions_override: Some((2.0, 3.0)),
+            render_bounds_override: None,
+            fall_distance: 0.0,
+            payload_version: 1,
+            payload_bytes: Vec::new(),
+            mount: None,
+            attachment_lifetime: Default::default(),
+        };
+        assert_eq!(row.effective_dimensions(), (2.0, 3.0));
+        let box_from_dims = row.bounds();
+        assert_eq!(box_from_dims.min_position(), Vec3::new(9.0, 64.0, -5.0));
+        assert_eq!(box_from_dims.max_position(), Vec3::new(11.0, 67.0, -3.0));
+        assert_eq!(row.render_cull_bounds(row.position), box_from_dims);
+
+        row.render_bounds_override = Some([[-5.0, -1.0, -5.0], [5.0, 8.0, 5.0]]);
+        let widened = row.render_cull_bounds(row.position);
+        assert_eq!(widened.min_position(), Vec3::new(5.0, 63.0, -9.0));
+        assert_eq!(widened.max_position(), Vec3::new(15.0, 72.0, 1.0));
     }
 }

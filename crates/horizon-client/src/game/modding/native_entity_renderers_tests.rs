@@ -108,9 +108,14 @@ fn resolve(ids: &[&str]) -> (EntityRendererTable, Vec<String>) {
             )
         })
         .collect();
-    EntityRendererTable::resolve(&registered, &TYPES, &Default::default(), |id| {
-        ["minecraft:oak_boat", "ruby:bolt", "ruby:dart"].contains(&id)
-    })
+    let empty_general = super::general::GeneralTypeCatalog::freeze(&[]).unwrap();
+    EntityRendererTable::resolve(
+        &registered,
+        &TYPES,
+        &Default::default(),
+        &empty_general,
+        |id| ["minecraft:oak_boat", "ruby:bolt", "ruby:dart"].contains(&id),
+    )
 }
 
 #[test]
@@ -162,8 +167,14 @@ fn item_frame_and_glow_item_frame_resolve_to_their_own_slots() {
             glow_renderer.clone(),
         ),
     ]);
-    let (both, unknown) =
-        EntityRendererTable::resolve(&registered, &TYPES, &Default::default(), |_| false);
+    let empty_general = super::general::GeneralTypeCatalog::freeze(&[]).unwrap();
+    let (both, unknown) = EntityRendererTable::resolve(
+        &registered,
+        &TYPES,
+        &Default::default(),
+        &empty_general,
+        |_| false,
+    );
     assert!(unknown.is_empty());
     assert!(Arc::ptr_eq(
         &both.item_frame(false).unwrap().inner,
@@ -173,6 +184,38 @@ fn item_frame_and_glow_item_frame_resolve_to_their_own_slots() {
         &both.item_frame(true).unwrap().inner,
         &glow_renderer
     ));
+}
+
+#[test]
+fn declared_general_entity_types_resolve_to_their_catalog_slots() {
+    let carriage_decl = mod_api::__private::GeneralEntityTypeDeclaration {
+        mod_id: "create".to_owned(),
+        id: "create:carriage_contraption".to_owned(),
+        ..Default::default()
+    };
+    let seat_decl = mod_api::__private::GeneralEntityTypeDeclaration {
+        mod_id: "create".to_owned(),
+        id: "create:seat".to_owned(),
+        ..Default::default()
+    };
+    let catalog = super::general::GeneralTypeCatalog::freeze(&[carriage_decl, seat_decl]).unwrap();
+    let carriage_slot = catalog.slot("create:carriage_contraption").unwrap();
+    let seat_slot = catalog.slot("create:seat").unwrap();
+    let carriage_renderer = Raised::new(12.0) as Arc<dyn EntityRenderer>;
+    let registered = BTreeMap::from([(
+        "create:carriage_contraption".to_owned(),
+        carriage_renderer.clone(),
+    )]);
+    let (table, unknown) =
+        EntityRendererTable::resolve(&registered, &TYPES, &Default::default(), &catalog, |_| {
+            false
+        });
+    assert!(unknown.is_empty());
+    assert!(Arc::ptr_eq(
+        &table.general(carriage_slot).unwrap().inner,
+        &carriage_renderer
+    ));
+    assert!(table.general(seat_slot).is_none());
 }
 
 /// The renderers the scene's mod registers: `ruby:bolt` twice (`first` 100 blocks up, then

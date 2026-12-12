@@ -250,15 +250,16 @@ impl Game<'_> {
                 // it out of its list and drops its UUID and saved compound so a
                 // later row with that UUID starts clean.
                 Target::General(id) => {
+                    if self.riding == Some(id) {
+                        self.stop_riding();
+                    }
                     let rows = &self.resident_entities.general.rows;
                     if let Some(i) = rows.iter().position(|row| row.id == id) {
                         self.discard_entity(super::entity::EntityHandle::General(i));
                         self.forget_entity(id);
                     }
-                    // Only general rows ride general rows, and `entity_passengers`
-                    // lists none of them, so the discard left them on: they get off
-                    // here by their mount link, as `entity_stop_riding` does, and
-                    // walk and save as roots.
+                    // General rows riding this row get off by their mount link,
+                    // as `entity_stop_riding` does, and walk and save as roots.
                     let general = &mut self.resident_entities.general;
                     let mut dismounted = false;
                     for row in general.rows.iter_mut() {

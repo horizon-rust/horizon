@@ -494,7 +494,7 @@ impl Game<'_> {
                         self.mount.jump_ticks = 0;
                         self.mount.jump_scale = 0.0;
                     }
-                    Target::Stand(id) | Target::Other(id) => {
+                    Target::Stand(id) | Target::Other(id) | Target::General(id) => {
                         let Some(seat) = self.seat(id) else {
                             return false;
                         };
@@ -530,7 +530,8 @@ impl Game<'_> {
             | Target::Boat(id)
             | Target::Cart(id)
             | Target::Stand(id)
-            | Target::Other(id) => id,
+            | Target::Other(id)
+            | Target::General(id) => id,
             _ => return None,
         };
         if self.entity(vehicle_id).is_none()
@@ -543,12 +544,18 @@ impl Game<'_> {
         }
         // Intermediate vehicles can be retained objects, not ordinary handles.
         let mut current = Some(vehicle_id);
-        for _ in 0..=self.mobs.len() + self.persist.off_level.len() + 1 {
+        for _ in 0..=self.mobs.len()
+            + self.resident_entities.general.rows.len()
+            + self.persist.off_level.len()
+            + 1
+        {
             let Some(id) = current else { break };
             if rider == Target::Mob(id) {
                 return None;
             }
-            current = self.native_vehicle_id(Target::Mob(id));
+            current = self
+                .native_vehicle_id(Target::Mob(id))
+                .or_else(|| self.native_vehicle_id(Target::General(id)));
         }
         if current.is_some() {
             return None;
@@ -604,7 +611,7 @@ impl Game<'_> {
                     return None;
                 }
             }
-            Target::Stand(id) | Target::Other(id) => {
+            Target::Stand(id) | Target::Other(id) | Target::General(id) => {
                 if self.seat(id).is_none() || (!force && !self.seated_passengers(id).is_empty()) {
                     return None;
                 }
