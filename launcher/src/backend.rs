@@ -1,6 +1,7 @@
 //! Everything that is not UI: GitHub, installs, resource preparation, the game's processes and
 //! updates. The GUI, the CLI and the MCP server all go through this module. Functions here
 //! block; the GUI runs them on threads and reads their messages.
+use crate::i18n::trf;
 use crate::{account, mojang, sources};
 use horizon_platform::{prepare, prepared_files};
 use std::fs;
@@ -467,11 +468,16 @@ pub(crate) const CLIENT: &str = if cfg!(windows) {
 };
 
 /// The agent `url` is fetched with: the launcher's own user agent, through the player's proxy when
-/// one is set (`proxy`).
+/// one is set (`proxy`), over https only (plain http only on the loopback, for test fixtures).
 pub(crate) fn agent(url: &str) -> ureq::Agent {
     crate::proxy::agent(
         ureq::AgentBuilder::new()
             .user_agent(&format!("horizon-launcher/{VERSION}"))
+            .https_only(!crate::proxy::loopback(url))
+            // A loopback agent must not follow redirects itself: `https_only` is off for its
+            // plain-http hop, so ureq would follow on to a plain-http remote address unchecked.
+            // `get_unless_missing` follows those hop by hop, judging each with `secure_url`.
+            .redirects(if crate::proxy::loopback(url) { 0 } else { 5 })
             // A connection that goes quiet fails instead of waiting for ever.
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout_read(std::time::Duration::from_secs(60)),
@@ -496,30 +502,54 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
 
 /// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
 pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, String> {
-    let mut request = agent(url).get(url);
-    // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
-    if let Some(token) = std::env::var("HORIZON_GITHUB_TOKEN")
-        .ok()
-        .filter(|t| !t.is_empty())
-    {
-        if url.starts_with("https://api.github.com/") {
-            request = request.set("Authorization", &format!("Bearer {token}"));
+    // Followed hop by hop, each hop judged by `secure_url` before it is asked for: a
+    // loopback-initial agent does not follow redirects itself (see `agent`), and an https
+    // agent's own following is https-only already, so a 3xx reaching here is one of ours to
+    // judge or the end of a chain.
+    let mut current = url.to_owned();
+    for _ in 0..=5 {
+        if !crate::proxy::secure_url(&current) {
+            return Err(trf("{url} must use HTTPS", &[("url", current.as_str())]));
         }
-    }
-    match crate::download_retry::get(&request).map_err(|e| *e) {
-        Ok(response) => Ok(Some(response)),
-        Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(e) => Err(match e {
-            ureq::Error::Status(code, r)
-                if url.starts_with("https://api.github.com/")
-                    && rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
-            {
-                "GitHub's rate limit was reached. Try again in a few minutes.".into()
+        let mut request = agent(&current).get(&current);
+        // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
+        if let Some(token) = std::env::var("HORIZON_GITHUB_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty())
+        {
+            if current.starts_with("https://api.github.com/") {
+                request = request.set("Authorization", &format!("Bearer {token}"));
             }
-            ureq::Error::Status(code, _) => format!("{url} answered {code}"),
-            ureq::Error::Transport(t) => format!("No connection: {t}"),
-        }),
+        }
+        let response = match crate::download_retry::get(&request).map_err(|e| *e) {
+            Ok(response) => response,
+            Err(ureq::Error::Status(404, _)) => return Ok(None),
+            Err(e) => {
+                return Err(match e {
+                    ureq::Error::Status(code, r)
+                        if current.starts_with("https://api.github.com/")
+                            && rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
+                    {
+                        "GitHub's rate limit was reached. Try again in a few minutes.".into()
+                    }
+                    ureq::Error::Status(code, _) => format!("{current} answered {code}"),
+                    ureq::Error::Transport(t) => format!("No connection: {t}"),
+                });
+            }
+        };
+        if (300..400).contains(&response.status()) {
+            let Some(location) = response.header("Location").map(str::to_owned) else {
+                return Err(format!("{current} answered {}", response.status()));
+            };
+            let Some(target) = crate::proxy::redirect_target(&current, &location) else {
+                return Err(format!("{current} answered {}", response.status()));
+            };
+            current = target;
+            continue;
+        }
+        return Ok(Some(response));
     }
+    Err(format!("{url} redirected too many times"))
 }
 
 /// Whether a status with these headers is GitHub's rate limit: always a 429; a 403 only with
@@ -5050,6 +5080,49 @@ mod tests {
             links: serde_json::Value::Null,
             bases: vec!["https://dl.example/{tag}/{file}".to_owned()],
         }
+    }
+
+    /// A plain-http address off the loopback is refused before any request: a loader profile
+    /// naming such a repository (for its jars and their `.sha1` files) gets no download.
+    #[test]
+    fn a_plain_http_fetch_off_the_loopback_is_refused() {
+        for url in [
+            "http://maven.fabricmc.net/org/ow2/asm/asm/9.7/asm-9.7.jar",
+            "http://maven.fabricmc.net/org/ow2/asm/asm/9.7/asm-9.7.jar.sha1",
+            "ftp://maven.example/x.jar",
+        ] {
+            let error = get_bytes(url).unwrap_err();
+            assert!(error.contains("HTTPS"), "{url}: {error}");
+        }
+    }
+
+    /// A loopback http address may redirect only to a secure address: a `302` on to a
+    /// plain-http remote host is refused before it is asked for, while a redirect staying
+    /// on the loopback is followed.
+    #[test]
+    fn a_loopback_redirect_is_judged_hop_by_hop() {
+        fn serving(answers: &'static [&'static str]) -> String {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/start", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for (n, stream) in listener.incoming().enumerate() {
+                    let Ok(mut stream) = stream else { return };
+                    let _ = stream.read(&mut [0; 4096]);
+                    let answer = answers.get(n).copied().unwrap_or(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody",
+                    );
+                    let _ = stream.write_all(answer.as_bytes());
+                }
+            });
+            url
+        }
+
+        let remote = serving(&["HTTP/1.1 302 Found\r\nLocation: http://evil.example/x.jar\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]);
+        let error = get_bytes(&remote).unwrap_err();
+        assert!(error.contains("HTTPS"), "{error}");
+
+        let local = serving(&["HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]);
+        assert_eq!(get_bytes(&local).unwrap(), b"body");
     }
 
     /// A launcher installs only when its `SHA256SUMS` is the one the list pins and is signed for
