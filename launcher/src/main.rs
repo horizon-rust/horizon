@@ -363,6 +363,8 @@ struct Launcher {
     /// and why the last one failed.
     importing_build: bool,
     import_error: Option<String>,
+    /// A picked or dropped build waiting for the player to trust it (`build_import_consent`).
+    pending_build_import: Option<std::path::PathBuf>,
     /// Native mods (`native_mods`, on the Mods page): the build's step while it runs, why it
     /// failed, and the warning before a build while it is open, with the mods it names.
     native_step: Option<String>,

@@ -217,6 +217,10 @@ impl Render for Launcher {
                     this.cancel_native_consent();
                     cx.stop_propagation();
                     cx.notify();
+                } else if ev.keystroke.key == "escape" && this.pending_build_import.is_some() {
+                    this.cancel_build_import();
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -354,6 +358,7 @@ impl Render for Launcher {
         if self.pending_consent.is_some() {
             root = root.child(self.native_consent(cx));
         }
+        root = root.children(self.build_import_consent(cx));
         if self.welcoming() {
             root = root.child(self.welcome_screen(cx));
         } else if self.asking_consent() {
