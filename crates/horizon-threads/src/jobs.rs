@@ -700,9 +700,15 @@ impl Inner {
         true
     }
 
-    /// Free `worker`'s slot, called as a retired worker's thread ends.
-    fn free_slot(&self, worker: usize) {
+    /// Free `worker`'s slot, called as a retired worker's thread ends. A wake
+    /// that tried to start a worker while every slot was still marked live by
+    /// threads on their way out found nowhere to put it and was lost; retry it
+    /// now that this slot is free, if work is still queued under the target.
+    fn free_slot(self: &Arc<Self>, worker: usize) {
         lock(&self.sched).live[worker] = false;
+        if self.running.load(Ordering::SeqCst) < self.target.load(Ordering::SeqCst) && any_queued(self) {
+            self.wake_one();
+        }
     }
 }
 
