@@ -950,6 +950,7 @@ impl Game<'_> {
                         yaw: visual_rotation_y_degrees(f),
                         pitch,
                         living: None,
+                        values: Default::default(),
                     }
                     .into();
                 if self.mod_entity_renderer_geometry(

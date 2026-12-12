@@ -8,12 +8,38 @@ use crate::BlockEntityDrawContext;
 use crate::wire::{Reader, Wire, WireError, Writer};
 use std::{collections::BTreeMap, sync::Arc};
 
+/// Values a mod adds to one entity's extracted render state.
+///
+/// Keys are owned by the registering mod. Values are NBT snapshots so native and wasm mods use
+/// the same bounded representation without exposing the game's entity objects.
+#[derive(Clone, Debug, Default, PartialEq, horizon_mod_api_macros::Wire)]
+pub struct EntityRenderStateValues {
+    values: BTreeMap<String, crate::Tag>,
+}
+
+impl EntityRenderStateValues {
+    /// The value registered under `key`, if any.
+    pub fn get(&self, key: &str) -> Option<&crate::Tag> {
+        self.values.get(key)
+    }
+
+    /// Set or replace the value registered under `key`.
+    pub fn set(&mut self, key: impl Into<String>, value: crate::Tag) {
+        self.values.insert(key.into(), value);
+    }
+
+    /// Remove and return the value registered under `key`.
+    pub fn remove(&mut self, key: &str) -> Option<crate::Tag> {
+        self.values.remove(key)
+    }
+}
+
 /// One entity's frame, as `EntityRenderer.extractRenderState` fills an `EntityRenderState`:
 /// what a renderer reads to place and turn its model. Angles are in degrees, interpolated to the
 /// frame's partial tick. Plain numbers, so a frame allocates nothing, and one value for native and
 /// wasm mods alike.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 pub struct EntityRenderState {
     /// The entity's network id, as mod messages name it.
     pub id: u32,
@@ -27,6 +53,8 @@ pub struct EntityRenderState {
     pub pitch: f32,
     /// A living entity's own frame (`LivingEntityRenderState`); none for any other entity.
     pub living: Option<LivingRenderState>,
+    /// Values supplied by render-state modifiers for this entity and view.
+    pub values: EntityRenderStateValues,
 }
 
 /// What a living entity's frame adds to [`EntityRenderState`], as
@@ -153,6 +181,18 @@ mod tests {
     }
 
     #[test]
+    fn render_state_values_are_addressed_by_mod_owned_key() {
+        let mut values = EntityRenderStateValues::default();
+        values.set("example:inventory", crate::Tag::Int(2));
+        assert_eq!(values.get("example:inventory"), Some(&crate::Tag::Int(2)));
+
+        values.set("example:inventory", crate::Tag::Int(3));
+        assert_eq!(values.get("example:inventory"), Some(&crate::Tag::Int(3)));
+        assert_eq!(values.remove("example:inventory"), Some(crate::Tag::Int(3)));
+        assert_eq!(values.get("example:inventory"), None);
+    }
+
+    #[test]
     fn a_later_registration_for_a_type_replaces_the_earlier_one() {
         let mut registry = EntityRendererRegistry::default();
         registry.register("mymod:bolt".into(), Arc::new(Marked(1)));
@@ -167,6 +207,7 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             living: None,
+            values: EntityRenderStateValues::default(),
         };
         let (mut bolt, mut dart) = (Light::default(), Light::default());
         renderers["mymod:bolt"].submit(&state, &mut bolt).unwrap();
