@@ -81,11 +81,12 @@ impl Game<'_> {
                 .iter()
                 .any(|m| m.id == id && !m.removed && m.alive() && !m.invulnerable_flag),
             Target::Stand(id) => self.armor_stands.iter().any(|a| {
-                if a.id != id || a.invisible || a.marker || a.health <= 0.0 {
-                    return false;
+                // Positive health, as in `armor_stand_targets`: a NaN health
+                // a save can carry is no target either.
+                a.id == id && !a.invisible && !a.marker && a.health > 0.0 && {
+                    let (flag, window) = self.saved_invulnerability(a.id);
+                    !flag && window <= 0
                 }
-                let (flag, window) = self.saved_invulnerability(a.id);
-                !flag && window <= 0
             }),
             Target::Player | Target::Guest(_) => self
                 .native_player_facts(target)

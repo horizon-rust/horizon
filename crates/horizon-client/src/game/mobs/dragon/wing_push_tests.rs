@@ -98,8 +98,9 @@ fn a_shield_faces_the_dragons_origin_not_the_wing_push() {
 }
 
 /// `EnderDragon.knockBack`: a team that forbids friendly fire keeps the
-/// player whole (no 5 damage, no armor wear) while the push still applies
-/// its bookkeeping; lifting the gate lets the same contact hurt.
+/// player whole (no 5 damage, no armor wear) but the wing push still
+/// lands, with no hurt marking its velocity; lifting the gate lets the
+/// same contact hurt and carry another push.
 #[test]
 #[ignore = "daily"]
 fn a_team_protected_player_is_pushed_but_not_hurt_by_a_wing() {
@@ -113,12 +114,15 @@ fn a_team_protected_player_is_pushed_but_not_hurt_by_a_wing() {
         g.dragon_wing_knock_back(push, false, false);
         let p = g.player.as_ref().unwrap();
         assert_eq!(p.health.health(), 20.0);
-        assert_eq!(p.velocity, initial);
+        assert_eq!(p.velocity, initial.add_vector(push));
+        assert!(!p.health.sync_velocity);
         assert_eq!(g.armor[1].as_ref().unwrap().damage, 0);
 
         g.dragon_wing_knock_back(push, false, true);
         let p = g.player.as_ref().unwrap();
         assert_eq!(p.health.health(), 15.0);
+        assert_eq!(p.velocity, initial.add_vector(push).add_vector(push));
+        assert!(p.health.sync_velocity);
         assert_eq!(g.armor[1].as_ref().unwrap().damage, 1);
     });
 }

@@ -3574,7 +3574,10 @@ impl Game<'_> {
         if let Some((velocity, marked)) = before
             && let Some(p) = self.player.as_mut()
         {
-            if !p.health.sync_velocity {
+            // The push is tentative only for a damage refusal the teams
+            // gate did not cause: vanilla pushes before that gate, so a
+            // team-protected player keeps it (a guest's goes out at once).
+            if !p.health.sync_velocity && teams_allow {
                 p.velocity = velocity;
             }
             p.health.sync_velocity |= marked;
