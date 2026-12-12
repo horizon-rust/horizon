@@ -396,6 +396,8 @@ impl Game<'_> {
         let here = host.hub.here(&host.hub.guests[gi]);
         let g = &host.hub.guests[gi];
         if g.health <= 0.0 && !g.dead {
+            // Once dead, client_loaded() is always false until respawn.
+            let loaded_before_death = g.client_loaded();
             host.hub.guests.update(gi, |g| {
                 g.dead = true;
                 g.last_death = Some((
@@ -449,7 +451,7 @@ impl Game<'_> {
                     at[1],
                     at[2],
                     g.dimension,
-                    g.client_loaded(),
+                    loaded_before_death,
                     self.world.chunks.contains_key(&chunk),
                     g.sent_chunks.contains(&chunk),
                 );
