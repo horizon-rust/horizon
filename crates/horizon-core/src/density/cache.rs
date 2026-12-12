@@ -87,6 +87,10 @@ impl CachingDensitySampler {
     }
 }
 impl DensitySampler for CachingDensitySampler {
+    fn cell_range(&self, context: &SamplerContext, cell: DensityVolume) -> Option<Interval> {
+        self.input.cell_range(context, cell)
+    }
+
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.input])
     }

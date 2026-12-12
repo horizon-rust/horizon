@@ -1394,3 +1394,50 @@ fn reset_recycles_cache_and_plane_buffers_until_clear_scratch() {
     context.clear_scratch();
     assert!(context.cache_buffers.is_empty());
 }
+
+#[test]
+fn terrain_signs_keep_pressure_samples_and_ambiguous_cells_exact() {
+    // Two air runs separated by solid and mixed cells. The first air run
+    // straddles the aquifer cutoff, where pressure still needs exact values.
+    #[derive(Debug)]
+    struct Corners;
+    impl DensitySampler for Corners {
+        fn sample_value(
+            &self,
+            _: &mut SamplerContext,
+            [x, y, z]: [i32; 3],
+        ) -> Result<f32, SampleError> {
+            if [x, y, z] == [12, 32, 8] {
+                return Ok(f32::NAN);
+            }
+            Ok(match y {
+                -16 | -8 | 0 | 24 | 32 => -0.375,
+                8 | 16 => 0.625,
+                _ => 0.00001,
+            })
+        }
+    }
+    let sampler = UnarySampler {
+        input: Arc::new(InterpolatedSampler::new(Arc::new(Corners), 4, 8).unwrap()),
+        operation: UnaryOp::Squeeze,
+    };
+    let volume = DensityVolume::new([16, 64, 16], [0, -16, 0], [1; 3]).unwrap();
+    let mut full = vec![0.0; volume.size()];
+    sampler
+        .sample_volume(&mut SamplerContext::default(), &mut full, volume)
+        .unwrap();
+    let mut terrain = vec![f32::NAN; volume.size()];
+    SamplerContext::cached()
+        .sample_terrain(&sampler, &mut terrain, volume, -12)
+        .unwrap();
+    for (i, (&exact, &actual)) in full.iter().zip(&terrain).enumerate() {
+        let y = (i % 64) as i32 - 16;
+        if exact.is_nan() {
+            assert!(actual.is_nan());
+        } else if y <= -12 || exact.abs() < 1e-4 || (0..8).contains(&y) || (16..24).contains(&y) {
+            assert_eq!(actual.to_bits(), exact.to_bits());
+        } else {
+            assert_eq!(actual > 0.0, exact > 0.0);
+        }
+    }
+}

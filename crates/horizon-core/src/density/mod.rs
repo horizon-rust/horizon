@@ -14,6 +14,7 @@ pub use beardifier::{
     TerrainAdjustment, TerrainKernel,
 };
 mod cache;
+mod cells;
 mod world_fields;
 pub use world_fields::{
     BlendDensitySampler, ContextBoundSampler, DensityBlender, EmptyBlender, WorldField, WorldFields,
@@ -91,6 +92,7 @@ impl std::error::Error for SampleError {}
 #[derive(Debug, Default)]
 pub struct SamplerContext {
     scratch: Vec<Vec<f32>>,
+    tiles: Option<cells::Tiles>,
     cache_buffers: Vec<Vec<f32>>,
     caches: Option<Vec<cache::CacheCell>>,
     fields: WorldFields,
@@ -164,6 +166,11 @@ impl SamplerContext {
 }
 
 pub trait DensitySampler: std::fmt::Debug + Send + Sync {
+    /// Bound a terrain cell. None rejects tiling the graph. NAI keeps the
+    /// cell on the bulk path. Before capture every child must be checked.
+    fn cell_range(&self, _context: &SamplerContext, _cell: DensityVolume) -> Option<Interval> {
+        None
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -301,6 +308,10 @@ fn visit(
 #[derive(Clone, Copy, Debug)]
 pub struct ConstantSampler(pub f32);
 impl DensitySampler for ConstantSampler {
+    fn cell_range(&self, _: &SamplerContext, _: DensityVolume) -> Option<Interval> {
+        Some(Interval::exact(self.0).ok()?.widened())
+    }
+
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
     }
@@ -384,6 +395,21 @@ impl GradientSampler {
     }
 }
 impl DensitySampler for GradientSampler {
+    fn cell_range(&self, _: &SamplerContext, cell: DensityVolume) -> Option<Interval> {
+        let axis = self.axis as usize;
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for i in 0..cell.sizes()[axis] {
+            let v = self.compute(cell.coordinate(axis, i)).ok()?;
+            if !v.is_finite() {
+                return Some(Interval::NAI);
+            }
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        Some(Interval::new(lo, hi).ok()?.widened())
+    }
+
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
     }

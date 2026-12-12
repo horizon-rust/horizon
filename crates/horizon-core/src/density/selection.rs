@@ -29,6 +29,25 @@ impl RangeChoiceSampler {
     }
 }
 impl DensitySampler for RangeChoiceSampler {
+    fn cell_range(&self, context: &SamplerContext, cell: DensityVolume) -> Option<Interval> {
+        let a = self.input.cell_range(context, cell)?;
+        if context.tiles.is_some() && a.min() >= self.min_inclusive && a.max() < self.max_exclusive
+        {
+            return self.when_in_range.cell_range(context, cell);
+        }
+        if context.tiles.is_some()
+            && (a.max() < self.min_inclusive || a.min() >= self.max_exclusive)
+        {
+            return self.when_out_of_range.cell_range(context, cell);
+        }
+        let inside = self.when_in_range.cell_range(context, cell)?;
+        let outside = self.when_out_of_range.cell_range(context, cell)?;
+        if a.is_nai() || inside.is_nai() || outside.is_nai() {
+            return Some(Interval::NAI);
+        }
+        Some(Interval::encapsulating(&[inside, outside]).ok()?.widened())
+    }
+
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -165,6 +184,20 @@ fn interpolate(alpha: f32, first: f32, second: f32) -> f32 {
     }
 }
 impl DensitySampler for LerpSampler {
+    fn cell_range(&self, context: &SamplerContext, cell: DensityVolume) -> Option<Interval> {
+        let bound = |v: &DensityValue| match v {
+            DensityValue::Constant(c) => Some(Interval::exact(*c).ok()?.widened()),
+            DensityValue::Sampler(s) => s.cell_range(context, cell),
+        };
+        let alpha = self.alpha.cell_range(context, cell)?;
+        let first = bound(&self.first)?;
+        let second = bound(&self.second)?;
+        // Follow the bulk expression, including its intermediate rounding.
+        let delta = second.subtract_range(first).widened();
+        let product = alpha.multiply_range(delta).widened();
+        Some(first.add_range(product).widened())
+    }
+
     fn sample_value(
         &self,
         context: &mut SamplerContext,
