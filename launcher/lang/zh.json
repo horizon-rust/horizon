@@ -1375,3 +1375,4 @@
   "Trust and import": "信任并导入",
   "{file} is an unsigned game build: if you trust it, import it with horizon-launcher import-build --trust-unsigned.": "{file} 是未签名的游戏构建：如果你信任它，请使用 horizon-launcher import-build --trust-unsigned 导入。"
 
+}
