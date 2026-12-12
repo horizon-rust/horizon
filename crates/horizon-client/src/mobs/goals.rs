@@ -2971,7 +2971,12 @@ impl MoveToBlock {
         w: &MobWorld,
         valid: impl Fn(&MobWorld, [i32; 3]) -> bool,
     ) -> bool {
-        match self.walk(block_of(m), |p| valid(w, p)) {
+        // `MoveToBlockGoal.findNearestBlock`: `mob.isWithinHome(pos) &&
+        // isValidTarget(level, pos)`, home first.
+        let home = m.ai.home;
+        match self.walk(block_of(m), |p| {
+            home.is_none_or(|(c, r)| within_home(c, r, p)) && valid(w, p)
+        }) {
             Some(p) => {
                 self.block = p;
                 true
@@ -3932,6 +3937,47 @@ mod move_to_block_tests {
         }
         let goal = MoveToBlock::new(1.0, 24, 2);
         assert_eq!(goal.walk([5, 64, 5], |_| true), Some([5, 63, 5]));
+    }
+
+    /// `MoveToBlockGoal.findNearestBlock`: a cell counts only when it is
+    /// within the mob's home (`isWithinHome`) and valid, so a mob with a
+    /// home (a leashed one) is never sent to a valid block outside its
+    /// radius, while a homeless mob still finds that same block.
+    #[test]
+    #[ignore = "daily"]
+    fn the_search_stays_within_the_mobs_home() {
+        use crate::mobs::world::with_test_world;
+        use crate::mobs::{Mob, sensor_scan_tests};
+        use horizon_core::geometry::Vec3;
+        assert!(
+            with_test_world(&[], |w, _| {
+                let kind = sensor_scan_tests::kind();
+                let mob = |home: Option<([i32; 3], i32)>| {
+                    let mut m = Mob::new(1, kind.clone(), Vec3::new(20.5, 64.0, 0.5), 0.0);
+                    m.ai.home = home;
+                    m
+                };
+                // The only valid cell is the mob's own, 20 from the home centre.
+                let own_cell = |_: &crate::mobs::MobWorld, p: [i32; 3]| p == [20, 63, 0];
+                let mut goal = MoveToBlock::new(1.0, 24, 1);
+                assert!(
+                    !goal.find_nearest(&mob(Some(([0, 64, 0], 6))), w, own_cell),
+                    "the valid cell outside the home radius is not taken"
+                );
+                let mut goal = MoveToBlock::new(1.0, 24, 1);
+                assert!(
+                    goal.find_nearest(&mob(None), w, own_cell),
+                    "with no home the same cell is taken"
+                );
+                let mut goal = MoveToBlock::new(1.0, 24, 1);
+                assert!(
+                    goal.find_nearest(&mob(Some(([0, 64, 0], 6))), w, |_, p| p == [5, 63, 0]),
+                    "a valid cell inside the home radius is taken"
+                );
+                assert_eq!(goal.block, [5, 63, 0]);
+            }),
+            "vanilla data is missing"
+        );
     }
 }
 

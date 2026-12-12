@@ -1017,6 +1017,16 @@ impl Game<'_> {
                         self.as_guest(conn, |g| g.dismount_mount());
                     }
                 }
+                // `ejectPassengers`: a mob passenger gets off too.
+                let riders: Vec<u32> = self
+                    .mobs
+                    .iter()
+                    .filter(|m| m.extra.mount == Some(mob) && !m.removed)
+                    .map(|m| m.id)
+                    .collect();
+                for rider in riders {
+                    self.dismount_mob(rider);
+                }
                 // RunAroundLikeCrazyGoal.tick: entity event 6, smoke.
                 self.mob_event_particles(mob, 6);
             }
