@@ -22,11 +22,19 @@ pub fn check_network_nbt(tag: &Tag) -> Result<()> {
     Reader::new(&bytes).nbt().map(drop)
 }
 
+/// The most retained heap one decoded packet may own: the incoming byte budget both the
+/// client's play queue and the integrated server's event queue charge a packet against
+/// (`owned_heap_bytes()` plus its inline size). A packet decoding to more could never be
+/// queued, so [`Reader`] refuses it while decoding, before allocating past it.
+pub const MAX_PACKET_HEAP: usize = 96 << 20;
+
 /// A cursor over a received packet body.
 pub struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
     payload_codecs: Option<&'a crate::packets::custom_payload::PayloadCodecs>,
+    /// What is left of [`MAX_PACKET_HEAP`] for the values decoded so far.
+    heap_left: usize,
 }
 impl<'a> Reader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
@@ -34,6 +42,7 @@ impl<'a> Reader<'a> {
             data,
             pos: 0,
             payload_codecs: None,
+            heap_left: MAX_PACKET_HEAP,
         }
     }
     /// Read using this connection's frozen custom-payload codecs.
@@ -45,6 +54,7 @@ impl<'a> Reader<'a> {
             data,
             pos: 0,
             payload_codecs: Some(codecs),
+            heap_left: MAX_PACKET_HEAP,
         }
     }
     pub(crate) fn payload_codecs(&self) -> Option<&crate::packets::custom_payload::PayloadCodecs> {
@@ -172,6 +182,62 @@ impl<'a> Reader<'a> {
         }
         Ok(n)
     }
+    /// Charge `bytes` of decoded heap against [`MAX_PACKET_HEAP`]. Decoders call it before
+    /// allocating, so a small compressed packet cannot expand into more than the budget.
+    pub fn charge(&mut self, bytes: usize) -> Result<()> {
+        match self.heap_left.checked_sub(bytes) {
+            Some(left) => {
+                self.heap_left = left;
+                Ok(())
+            }
+            None => Err(Error::new(format!(
+                "packet decodes to more than {MAX_PACKET_HEAP} bytes"
+            ))),
+        }
+    }
+    /// [`Self::count`] for a collection of `T`, charging its element storage up front.
+    pub fn count_of<T>(&mut self, max: usize) -> Result<usize> {
+        let n = self.count(max)?;
+        self.charge(n.saturating_mul(size_of::<T>()))?;
+        Ok(n)
+    }
+    /// An empty Vec for `n` counted elements, their storage charged up front: for decoders
+    /// that push elements themselves.
+    pub fn vec_for<T>(&mut self, n: usize) -> Result<Vec<T>> {
+        self.charge(n.saturating_mul(size_of::<T>()))?;
+        Ok(Vec::with_capacity(self.initial_capacity(n)))
+    }
+    /// A counted collection (ByteBufCodecs.collection): at most `max` elements, charged
+    /// up front, grown as elements arrive but never past the count.
+    pub fn collect<T>(
+        &mut self,
+        max: usize,
+        mut read: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let n = self.count(max)?;
+        // Not `(0..n).map(..).collect()`: that reserves for all `n` up front.
+        let mut out = self.vec_for(n)?;
+        for _ in 0..n {
+            if out.len() == out.capacity() {
+                out.reserve_exact(out.len().min(n - out.len()));
+            }
+            out.push(read(self)?);
+        }
+        Ok(out)
+    }
+    /// Read the next `len` bytes with their own reader, as `Reader::new` would, but still
+    /// within this packet's heap budget (a length-prefixed field, e.g. a delimited component).
+    pub fn within<T>(
+        &mut self,
+        len: usize,
+        read: impl FnOnce(&mut Reader<'a>) -> Result<T>,
+    ) -> Result<T> {
+        let mut inner = Reader::new(self.bytes(len)?);
+        inner.heap_left = self.heap_left;
+        let out = read(&mut inner);
+        self.heap_left = inner.heap_left;
+        out
+    }
     /// The capacity to reserve up front for a Vec that will hold `n` elements
     /// read from the wire: at most 64, however large the claimed count is.
     /// A truncated packet can claim many elements while holding almost none
@@ -190,10 +256,11 @@ impl<'a> Reader<'a> {
         if s.encode_utf16().count() > max {
             return Err(Error::new(format!("string longer than {max} chars")));
         }
+        self.charge(s.capacity())?;
         Ok(s)
     }
     pub fn byte_array(&mut self, max: usize) -> Result<Vec<u8>> {
-        let len = self.count(max)?;
+        let len = self.count_of::<u8>(max)?;
         Ok(self.bytes(len)?.to_vec())
     }
     pub fn uuid(&mut self) -> Result<u128> {
@@ -207,21 +274,19 @@ impl<'a> Reader<'a> {
     pub fn nbt_within(&mut self, limits: nbt::Limits) -> Result<Tag> {
         let (tag, used) = nbt::read_network(&self.data[self.pos..], limits)
             .map_err(|e| Error::new(format!("NBT: {e}")))?;
+        // One tag is bounded by `limits`; this keeps a list of them within the packet's.
+        self.charge(crate::retained::OwnedHeap::owned_heap_bytes(&tag))?;
         self.pos += used;
         Ok(tag)
     }
     pub fn long_array(&mut self) -> Result<Vec<i64>> {
-        let n = self.count(self.remaining() / 8)?;
-        let mut out = Vec::with_capacity(self.initial_capacity(n));
-        for _ in 0..n {
-            out.push(self.i64()?);
-        }
-        Ok(out)
+        self.collect(self.remaining() / 8, Self::i64)
     }
     pub fn fixed_longs(&mut self, n: usize) -> Result<Vec<i64>> {
-        if self.remaining() < n * 8 {
+        if self.remaining() / 8 < n {
             return Err(Error::new("fixed long array past the end"));
         }
+        self.charge(n * 8)?;
         (0..n).map(|_| self.i64()).collect()
     }
 }
@@ -445,7 +510,9 @@ impl Codec<String> for Ident {
         if qualified {
             return Ok(value);
         }
-        Ok(format!("{namespace}:{path}"))
+        let value = format!("{namespace}:{path}");
+        r.charge(value.capacity())?;
+        Ok(value)
     }
     fn write(v: &String, w: &mut Writer) {
         w.string(v)
@@ -521,13 +588,7 @@ impl Codec<Vec<i64>> for Longs {
 pub struct List<C>(PhantomData<C>);
 impl<T, C: Codec<T>> Codec<Vec<T>> for List<C> {
     fn read(r: &mut Reader) -> Result<Vec<T>> {
-        let n = r.count(r.remaining())?;
-        // Not `(0..n).map(..).collect()`: that reserves for all `n` up front.
-        let mut out = Vec::with_capacity(r.initial_capacity(n));
-        for _ in 0..n {
-            out.push(C::read(r)?);
-        }
-        Ok(out)
+        r.collect(r.remaining(), C::read)
     }
     fn write(v: &Vec<T>, w: &mut Writer) {
         w.varint(v.len() as i32);
@@ -546,12 +607,7 @@ impl<T, C: Codec<T>> Codec<Vec<T>> for List<C> {
 pub struct ListN<C, const N: usize>(PhantomData<C>);
 impl<T, C: Codec<T>, const N: usize> Codec<Vec<T>> for ListN<C, N> {
     fn read(r: &mut Reader) -> Result<Vec<T>> {
-        let n = r.count(N)?;
-        let mut out = Vec::with_capacity(r.initial_capacity(n));
-        for _ in 0..n {
-            out.push(C::read(r)?);
-        }
-        Ok(out)
+        r.collect(N, C::read)
     }
     fn write(v: &Vec<T>, w: &mut Writer) {
         List::<C>::write(v, w)

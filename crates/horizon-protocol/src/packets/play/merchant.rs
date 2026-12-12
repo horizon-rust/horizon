@@ -54,8 +54,8 @@ impl Codec<Vec<NetOffer>> for Offers {
         fn cost(r: &mut Reader) -> Result<NetCost> {
             let item = r.varint()?;
             let count = r.varint()?;
-            let n = r.count(r.remaining())?;
-            let mut components = Vec::with_capacity(n.min(64));
+            let n = r.count_of::<(i32, Component)>(r.remaining())?;
+            let mut components = Vec::with_capacity(r.initial_capacity(n));
             for _ in 0..n {
                 let kind = r.varint()?;
                 components.push((kind, Component::read(kind, r)?));
@@ -66,8 +66,8 @@ impl Codec<Vec<NetOffer>> for Offers {
                 components,
             })
         }
-        let n = r.count(r.remaining())?;
-        let mut out = Vec::with_capacity(n.min(64));
+        let n = r.count_of::<NetOffer>(r.remaining())?;
+        let mut out = Vec::with_capacity(r.initial_capacity(n));
         for _ in 0..n {
             let cost_a = cost(r)?;
             let result = Slot::read(r)?.ok_or_else(|| Error::new("empty merchant result"))?;

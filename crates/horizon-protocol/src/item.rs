@@ -256,10 +256,7 @@ pub struct FireworkExplosion {
 }
 impl FireworkExplosion {
     fn read(r: &mut Reader) -> Result<Self> {
-        let ints = |r: &mut Reader| -> Result<Vec<i32>> {
-            let n = r.count(1024)?;
-            (0..n).map(|_| r.i32()).collect()
-        };
+        let ints = |r: &mut Reader| -> Result<Vec<i32>> { r.collect(1024, Reader::i32) };
         Ok(Self {
             shape: r.varint()?,
             colors: ints(r)?,
@@ -290,7 +287,7 @@ fn counted<T>(
     n: usize,
     mut read: impl FnMut(&mut Reader) -> Result<T>,
 ) -> Result<Vec<T>> {
-    let mut out = Vec::with_capacity(r.initial_capacity(n));
+    let mut out = r.vec_for(n)?;
     for _ in 0..n {
         out.push(read(r)?);
     }
@@ -384,10 +381,7 @@ impl Component {
             | MAP_POST_PROCESSING
             | OMINOUS_BOTTLE_AMPLIFIER => Self::Int(r.varint()?),
             WRITABLE_BOOK_CONTENT => {
-                let n = r.count(100)?;
-                let mut pages = (0..n)
-                    .map(|_| filterable(r, |r| r.string(1024)))
-                    .collect::<Result<Vec<_>>>()?;
+                let mut pages = r.collect(100, |r| filterable(r, |r| r.string(1024)))?;
                 let (pages, filtered) = filtered_variants(&mut pages);
                 Self::WritableBook { pages, filtered }
             }
@@ -408,10 +402,7 @@ impl Component {
                     resolved: r.bool()?,
                 })
             }
-            CHARGED_PROJECTILES | BUNDLE_CONTENTS => {
-                let n = r.count(1024)?;
-                Self::Stacks((0..n).map(|_| Template::read(r)).collect::<Result<_>>()?)
-            }
+            CHARGED_PROJECTILES | BUNDLE_CONTENTS => Self::Stacks(r.collect(1024, Template::read)?),
             DYED_COLOR => Self::Int(r.i32()?),
             UNBREAKABLE | CREATIVE_SLOT_LOCK => Self::Unit,
             ENCHANTMENT_GLINT_OVERRIDE => Self::Bool(r.bool()?),
@@ -421,10 +412,7 @@ impl Component {
             // `tooltip/<path>_background` and `_frame` sprites): an `Identifier`.
             // One arm: each arm adds to this recursive function's debug frame.
             ITEM_MODEL | TOOLTIP_STYLE => Self::Ident(r.string(32767)?),
-            LORE => {
-                let n = r.count(256)?;
-                Self::Lore((0..n).map(|_| r.nbt()).collect::<Result<_>>()?)
-            }
+            LORE => Self::Lore(r.collect(256, Reader::nbt)?),
             // SuspiciousStewEffects.Entry.STREAM_CODEC: MobEffect.STREAM_CODEC
             // (the registry id), then the duration, both varints.
             SUSPICIOUS_STEW_EFFECTS => {
@@ -465,7 +453,7 @@ impl Component {
             PROFILE => {
                 fn properties(r: &mut Reader) -> Result<Vec<(String, String, Option<String>)>> {
                     let n = r.count(1024)?;
-                    let mut out = Vec::with_capacity(r.initial_capacity(n));
+                    let mut out = r.vec_for(n)?;
                     for _ in 0..n {
                         let name = r.string(32767)?;
                         let value = r.string(32767)?;
@@ -525,7 +513,7 @@ impl Component {
             TOOLTIP_DISPLAY => {
                 let hide = r.bool()?;
                 let n = r.count(r.remaining())?;
-                let mut hidden = Vec::with_capacity(n.min(64));
+                let mut hidden = r.vec_for(n)?;
                 for _ in 0..n {
                     let raw = r.varint()?;
                     // An older server's numbering, and components the pinned version lacks hide nothing.
@@ -537,12 +525,9 @@ impl Component {
             }
             FIREWORKS => {
                 let flight = r.varint()?;
-                let n = r.count(256)?;
                 Self::Fireworks {
                     flight,
-                    explosions: (0..n)
-                        .map(|_| FireworkExplosion::read(r))
-                        .collect::<Result<_>>()?,
+                    explosions: r.collect(256, FireworkExplosion::read)?,
                 }
             }
             FIREWORK_EXPLOSION => Self::FireworkExplosion(FireworkExplosion::read(r)?),
@@ -622,7 +607,7 @@ impl Component {
     fn banner_layers(bytes: &[u8]) -> Option<Vec<(i32, i32)>> {
         let mut r = Reader::new(bytes);
         let n = r.count(r.remaining() / 2).ok()?;
-        let mut layers = Vec::with_capacity(r.initial_capacity(n));
+        let mut layers = r.vec_for(n).ok()?;
         for _ in 0..n {
             let pattern = r.varint().ok()?;
             let color = r.varint().ok()?;
@@ -864,7 +849,7 @@ fn read_optional_profile(r: &mut Reader) -> Result<Profile> {
     let name = if r.bool()? { Some(r.string(16)?) } else { None };
     let id = if r.bool()? { Some(r.uuid()?) } else { None };
     let n = r.count(16)?;
-    let mut properties = Vec::with_capacity(r.initial_capacity(n));
+    let mut properties = r.vec_for(n)?;
     for _ in 0..n {
         let name = r.string(64)?;
         let value = r.string(32767)?;
@@ -963,7 +948,7 @@ impl WirePatch {
 /// The `negative` removed component types of a patch: an older server's component the pinned version
 /// lacks ([`ids::dropped_component`]) is left out.
 fn read_removed(r: &mut Reader, negative: usize) -> Result<Vec<i32>> {
-    let mut removed = Vec::with_capacity(negative.min(64));
+    let mut removed = r.vec_for(negative)?;
     for _ in 0..negative {
         let raw = r.varint()?;
         if ids::dropped_component(raw).is_none() {
@@ -1138,11 +1123,11 @@ impl WirePatch {
         let mut r = Reader::new(patch);
         let positive = r.count(65536)?;
         let negative = r.count(65536)?;
-        let mut added = Vec::with_capacity(positive.min(64));
+        let mut added = r.vec_for(positive)?;
         for _ in 0..positive {
             let raw = r.varint()?;
             let len = r.count(r.remaining())?;
-            if let Some((kind, component, _)) = read_added(raw, &mut Reader::new(r.bytes(len)?))? {
+            if let Some((kind, component, _)) = r.within(len, |r| read_added(raw, r))? {
                 added.push((kind, component));
             }
         }
@@ -1358,22 +1343,23 @@ fn read_stack(r: &mut Reader, delimited: bool) -> Result<Option<Stack>> {
     let item = ids::item(r.varint()?);
     let positive = r.count(65536)?;
     let negative = r.count(65536)?;
-    let mut added = Vec::with_capacity(positive.min(64));
-    let mut values = Vec::with_capacity(positive.min(64));
+    let mut added = r.vec_for(positive)?;
+    let mut values = r.vec_for(positive)?;
     for _ in 0..positive {
         let raw = r.varint()?;
         let read = if delimited {
             let len = r.count(r.remaining())?;
-            let mut component_reader = Reader::new(r.bytes(len)?);
-            let read = read_added(raw, &mut component_reader)?;
-            if read
-                .as_ref()
-                .is_some_and(|(kind, ..)| custom::contains(*kind))
-                && component_reader.remaining() != 0
-            {
-                return Err(crate::Error::new("trailing custom component data"));
-            }
-            read
+            r.within(len, |component_reader| {
+                let read = read_added(raw, component_reader)?;
+                if read
+                    .as_ref()
+                    .is_some_and(|(kind, ..)| custom::contains(*kind))
+                    && component_reader.remaining() != 0
+                {
+                    return Err(crate::Error::new("trailing custom component data"));
+                }
+                Ok(read)
+            })?
         } else {
             read_added(raw, r)?
         };
@@ -1468,7 +1454,7 @@ impl Codec<Stack> for Template {
         let count = r.varint()?;
         let positive = r.count(65536)?;
         let negative = r.count(65536)?;
-        let mut added = Vec::with_capacity(positive.min(64));
+        let mut added = r.vec_for(positive)?;
         for _ in 0..positive {
             let raw = r.varint()?;
             if let Some((kind, component, _)) = read_added(raw, r)? {

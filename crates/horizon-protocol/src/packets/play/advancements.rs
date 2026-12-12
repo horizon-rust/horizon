@@ -45,7 +45,7 @@ impl Codec<UpdateAdvancements> for UpdateAdvancements {
     fn read(r: &mut Reader) -> Result<Self> {
         let reset = r.bool()?;
         let n = r.count(r.remaining())?;
-        let mut added = Vec::with_capacity(n.min(1024));
+        let mut added = r.vec_for(n)?;
         for _ in 0..n {
             let id = r.string(32767)?;
             let parent = if r.bool()? {
@@ -77,10 +77,10 @@ impl Codec<UpdateAdvancements> for UpdateAdvancements {
                 None
             };
             let groups = r.count(r.remaining())?;
-            let mut requirements = Vec::with_capacity(groups.min(256));
+            let mut requirements = r.vec_for(groups)?;
             for _ in 0..groups {
                 let k = r.count(r.remaining())?;
-                let mut names = Vec::with_capacity(r.initial_capacity(k));
+                let mut names = r.vec_for(k)?;
                 for _ in 0..k {
                     names.push(r.string(32767)?);
                 }
@@ -99,16 +99,16 @@ impl Codec<UpdateAdvancements> for UpdateAdvancements {
             });
         }
         let n = r.count(r.remaining())?;
-        let mut removed = Vec::with_capacity(r.initial_capacity(n));
+        let mut removed = r.vec_for(n)?;
         for _ in 0..n {
             removed.push(r.string(32767)?);
         }
         let n = r.count(r.remaining())?;
-        let mut progress = Vec::with_capacity(n.min(1024));
+        let mut progress = r.vec_for(n)?;
         for _ in 0..n {
             let id = r.string(32767)?;
             let k = r.count(r.remaining())?;
-            let mut criteria = Vec::with_capacity(k.min(256));
+            let mut criteria = r.vec_for(k)?;
             for _ in 0..k {
                 let name = r.string(32767)?;
                 let at = if r.bool()? { Some(r.i64()?) } else { None };

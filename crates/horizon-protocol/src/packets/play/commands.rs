@@ -246,11 +246,11 @@ pub struct Commands {
 impl Codec<Commands> for Commands {
     fn read(r: &mut Reader) -> Result<Self> {
         let n = r.count(r.remaining().min(MAX_COMMAND_NODES))?;
-        let mut nodes = Vec::with_capacity(n.min(4096));
+        let mut nodes = r.vec_for(n)?;
         for _ in 0..n {
             let flags = r.u8()?;
             let count = r.count(r.remaining())?;
-            let mut children = Vec::with_capacity(r.initial_capacity(count));
+            let mut children = r.vec_for(count)?;
             for _ in 0..count {
                 children.push(r.varint()?);
             }
