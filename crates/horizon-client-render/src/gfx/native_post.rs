@@ -3365,7 +3365,10 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
             );
             let pixels = read_screen(&device, &queue, encoder, &screen, 4);
             let lit = if intensity > 0.0 { 255 } else { 0 };
-            for row in pixels.chunks_exact(16) {
+            let (rows, remainder) = pixels.as_chunks::<16>();
+            assert!(remainder.is_empty());
+            assert_eq!(rows.len(), 4);
+            for row in rows {
                 assert_eq!(&row[..4], &[lit, lit, lit, 255]);
                 assert_eq!(&row[12..], &[0, 0, 0, 255]);
             }
