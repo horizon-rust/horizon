@@ -51,6 +51,7 @@ def validate(entries):
     pattern, an unknown predicate, or a kind without the pattern its consumers match on."""
     seen = set()
     seen_names = set()
+    seen_fields = set()
     for entry in entries:
         where = entry.get("id", "<no id>")
         unknown = set(entry) - FIELDS
@@ -67,6 +68,11 @@ def validate(entries):
             if name_key in seen_names:
                 raise ValueError(f"{where}: duplicate {entry.get('kind')} entry for name {entry['name']!r}")
             seen_names.add(name_key)
+        # A second deliberate entry for the same field would be shadowed by field_entry's first match.
+        if entry.get("kind") == "deliberate" and isinstance(entry.get("field"), str):
+            if entry["field"] in seen_fields:
+                raise ValueError(f"{where}: duplicate deliberate entry for field {entry['field']!r}")
+            seen_fields.add(entry["field"])
         if entry["kind"] not in KINDS:
             raise ValueError(f"{where}: kind {entry['kind']!r} is not one of {', '.join(KINDS)}")
         if "contributing" not in entry:
