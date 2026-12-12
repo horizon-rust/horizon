@@ -732,10 +732,27 @@ pub struct DataStore {
     /// apply them to the resource root, below every pack.
     pub filters: Vec<PackFilter>,
 }
+/// The mob variant registries a world's packs add entries to
+/// (`RegistryDataLoader.WORLDGEN_REGISTRIES`), which `SpawnRegistries` reads.
+pub const MOB_VARIANT_KINDS: [&str; 12] = [
+    "pig_variant",
+    "cow_variant",
+    "chicken_variant",
+    "cat_variant",
+    "wolf_variant",
+    "frog_variant",
+    "zombie_nautilus_variant",
+    "pig_sound_variant",
+    "cow_sound_variant",
+    "chicken_sound_variant",
+    "cat_sound_variant",
+    "wolf_sound_variant",
+];
 /// `<kind-dir>/<ns>:<path>` for a pack file the content tables read:
 /// `recipe/`, `recipe_filter/`, `loot_table/`, `advancement/`, `trade_set/`,
 /// `villager_trade/`, `dialog/`, `damage_type/`, `dimension_type/`, `data_maps/`, enchantments, songs,
-/// instruments, predicates, item modifiers, trim materials and patterns, or
+/// instruments, predicates, item modifiers, trim materials and patterns, the mob
+/// variant registries (`wolf_variant/`, `pig_sound_variant/`...), or
 /// `tags/<sub>/`, where the id keeps the sub path so a nested tag kind stays addressable.
 fn content_id(file: &str) -> Option<String> {
     let rest = file.strip_prefix("data/")?;
@@ -746,6 +763,7 @@ fn content_id(file: &str) -> Option<String> {
         | "villager_trade" | "dialog" | "damage_type" | "dimension_type" | "data_maps"
         | "enchantment" | "jukebox_song" | "instrument" | "predicate" | "item_modifier"
         | "trim_material" | "trim_pattern" => kind,
+        kind if MOB_VARIANT_KINDS.contains(&kind) => kind,
         // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
         // test:sub/mytag`), the whole path after the namespace, so nested
         // registries keep their directory (`TagLoader`'s id shape).
@@ -889,7 +907,7 @@ impl DataStore {
             // listed by both kinds: handle every file once.
             let mut seen = std::collections::BTreeSet::new();
             let builtin = pack.id == "vanilla";
-            for f in pack.list_kinds(&[
+            let kinds = [
                 "advancement",
                 "damage_type",
                 "data_maps",
@@ -910,7 +928,11 @@ impl DataStore {
                 "trim_material",
                 "trim_pattern",
                 "villager_trade",
-            ]) {
+            ];
+            // `list_kinds` walks them in name order.
+            let mut kinds: Vec<&str> = kinds.into_iter().chain(MOB_VARIANT_KINDS).collect();
+            kinds.sort_unstable();
+            for f in pack.list_kinds(&kinds) {
                 if !seen.insert(f.clone()) {
                     continue;
                 }
