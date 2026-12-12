@@ -463,9 +463,9 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
 
 
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
-    """The catalog hooks, host calls, handler traits and parts modules the head adds, when they explain every
-    generated difference; four empty sets when they don't."""
-    nothing = set(), set(), set(), set()
+    """The catalog hooks, host calls, handler traits, parts modules and listed note revisions the head adds,
+    when they explain every generated difference; five empty sets when they don't."""
+    nothing = set(), set(), set(), set(), set()
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
         return nothing
@@ -478,13 +478,16 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
     hooks = added_catalog_hooks(base_dir, head_dir) if HOOK_CATALOG in changed else set()
     if HOOK_CATALOG in changed and not hooks:
         return nothing
+    note_revisions = set()
     if "hook-notes.md" in changed:
         revisions = load_note_updates(Path(head_root or ROOT) / NOTE_UPDATES)
+        base_notes = read_text(base_dir / "hook-notes.md", [base_root] if base_root else [])
+        head_notes = read_text(head_dir / "hook-notes.md", [head_root] if head_root else [])
         if not notes_only_add_sections(
-                read_text(base_dir / "hook-notes.md", [base_root] if base_root else []),
-                read_text(head_dir / "hook-notes.md", [head_root] if head_root else []),
-                allow_new=bool(hooks), revisions=revisions):
+                base_notes, head_notes, allow_new=bool(hooks), revisions=revisions):
             return nothing
+        if not notes_only_add_sections(base_notes, head_notes, allow_new=bool(hooks)):
+            note_revisions = {heading for heading, _, _ in revisions}
     calls, handlers = set(), set()
     if GUEST_WIRE in changed:
         base = read_text(base_dir / GUEST_WIRE, [base_root] if base_root else [])
@@ -514,7 +517,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 print(f"{GUEST_WIRE} differs after the added hooks and host calls, first at: "
                       + first_difference(explained, base)[:300])
             return nothing
-    return hooks, calls, handlers, parts
+    return hooks, calls, handlers, parts, note_revisions
 
 
 def internal_entries(text):
@@ -736,7 +739,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     explained = False
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
-        hook_additions, call_additions, handler_additions, parts_additions = explained_additions(
+        hook_additions, call_additions, handler_additions, parts_additions, note_revisions = explained_additions(
             base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
@@ -746,7 +749,9 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
             print("Handler traits added with them (accepted): " + ", ".join(sorted(handler_additions)))
         if parts_additions:
             print("Parts modules added (accepted): " + ", ".join(sorted(parts_additions)))
-        explained = bool(hook_additions or call_additions or parts_additions)
+        if note_revisions:
+            print("Hook note revisions listed (accepted): " + ", ".join(sorted(note_revisions)))
+        explained = bool(hook_additions or call_additions or parts_additions or note_revisions)
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)
