@@ -2541,8 +2541,7 @@ impl Game<'_> {
                         }
                         None => (amount, "minecraft:mob_attack".to_owned()),
                     };
-                    self.combat.hit_landed =
-                        self.attack_hits_player(amount, from, &kind);
+                    self.combat.hit_landed = self.attack_hits_player(amount, from, &kind);
                 }
                 // Bee.doHurtTarget: a sting that hurt leaves the stinger in the
                 // body, then the poison; the bee's own stinger, calm-down and
@@ -2568,8 +2567,7 @@ impl Game<'_> {
                         }
                         None => (amount, "minecraft:mob_attack".to_owned()),
                     };
-                    self.combat.hit_landed =
-                        self.attack_hits_player(amount, from, &kind);
+                    self.combat.hit_landed = self.attack_hits_player(amount, from, &kind);
                     if self.combat.hit_landed {
                         self.give_player_effect(effect, ticks, amplifier);
                     }

@@ -87,10 +87,7 @@ fn a_mobs_fire_aspect_and_knockback_follow_only_a_blow_that_landed() {
 /// `setup` arms the zombie (id 41), the victim (id 42, `victim_kind`, health
 /// 100) stands by. Returns the victim's remaining health, the base damage
 /// `gear::attack_damage` reads for the zombie, and the zombie afterwards.
-fn mob_blow(
-    victim_kind: &str,
-    setup: impl FnOnce(&mut Mob),
-) -> (f32, f32, Mob) {
+fn mob_blow(victim_kind: &str, setup: impl FnOnce(&mut Mob)) -> (f32, f32, Mob) {
     let mut resources = None;
     let mut g = crate::game::game_tests::tests::server_game(&mut resources);
     g.options.dedicated = Some(Vec::new());
@@ -126,11 +123,7 @@ fn mob_blow(
     }
     g.mobs = mobs;
     g.handle_mob_events(events).unwrap();
-    (
-        g.mobs[1].health,
-        base,
-        g.mobs[0].clone(),
-    )
+    (g.mobs[1].health, base, g.mobs[0].clone())
 }
 
 /// A falling zombie's mace blow is a smash: the tiers by fall distance
@@ -142,15 +135,17 @@ fn mob_blow(
 #[ignore = "daily"]
 fn a_falling_mobs_mace_smash_carries_density_and_stops_its_fall() {
     let (health, base, attacker) = mob_blow("minecraft:cow", |m| {
-        m.extra
-            .set_main_hand(Some(Arc::from("minecraft:mace")));
+        m.extra.set_main_hand(Some(Arc::from("minecraft:mace")));
         gear::set(m, gear::MAIN, vec![(Arc::from("minecraft:density"), 2)]);
         m.fall_distance = 2.0;
         m.velocity = Vec3::new(0.0, -0.5, 0.0);
     });
     assert_eq!(health, 100.0 - base - 8.0 - 2.0, "smash tiers plus Density");
     assert_eq!(attacker.velocity.y, f64::from(0.01f32), "the fall stops");
-    assert!(attacker.ignore_fall_damage, "the landing owes no fall damage");
+    assert!(
+        attacker.ignore_fall_damage,
+        "the landing owes no fall damage"
+    );
 }
 
 /// The generic damage runner, not a hard-coded three: Smite II on the

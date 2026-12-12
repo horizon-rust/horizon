@@ -440,12 +440,7 @@ impl Game<'_> {
     /// One `post_piercing_attack` effect on the mob `attacker`: `AllOf`,
     /// `ChangeItemDamage` (the weapon's wear), `ApplyEntityImpulse` along
     /// its look and `PlaySoundEffect`; `ApplyExhaustion` has no mob side.
-    fn apply_mob_piercing_effect(
-        &mut self,
-        attacker: u32,
-        effect: &serde_json::Value,
-        level: u32,
-    ) {
+    fn apply_mob_piercing_effect(&mut self, attacker: u32, effect: &serde_json::Value, level: u32) {
         use horizon_client::mobs::finalize as f;
         let amount = || level_value(&effect["amount"], level);
         match effect["type"].as_str() {

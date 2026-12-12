@@ -504,18 +504,13 @@ impl Game<'_> {
                 let Some(p) = self.player.as_ref() else {
                     return;
                 };
-                (
-                    p.position,
-                    p.ground.on_ground,
-                    Spared::Player(p.entity_id),
-                )
+                (p.position, p.ground.on_ground, Spared::Player(p.entity_id))
             }
         };
         let Some(m) = self.mobs.iter().find(|m| m.id == attacker) else {
             return;
         };
-        if m.extra.main_hand_id() != Some("minecraft:mace")
-            || !can_smash(fall, m.extra.fall_flying)
+        if m.extra.main_hand_id() != Some("minecraft:mace") || !can_smash(fall, m.extra.fall_flying)
         {
             return;
         }
@@ -550,10 +545,7 @@ impl Game<'_> {
             .iter()
             .filter(|m| {
                 tamed_by(m, owner)
-                    || horizon_client::scoreboard::teams_allied(
-                        team.as_ref(),
-                        self.mob_team(m.id),
-                    )
+                    || horizon_client::scoreboard::teams_allied(team.as_ref(), self.mob_team(m.id))
             })
             .map(|m| m.id)
             .collect();
