@@ -76,6 +76,9 @@ fn tab_bound_to_drop_keeps_the_hovered_slot_while_focus_moves() {
         assert_eq!(game.inventory[slot].as_ref().unwrap().count, 2);
         game.mapped_key_event(KeyCode::Tab, false, false).unwrap();
 
+        game.pad_menu_frame(&TestLoop);
+        assert_eq!(game.cursor, hovered);
+
         game.modifiers = ModifiersState::CONTROL;
         assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
         game.mapped_key_event(KeyCode::Tab, true, false).unwrap();
