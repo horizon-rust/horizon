@@ -580,8 +580,12 @@ pub(super) fn set_dig_cooldown(m: &mut Mob) {
         mm.dig_cooldown.set_ttl((), DIGGING_COOLDOWN);
     }
 }
-/// `WardenAi.setDisturbanceLocation`.
+/// `WardenAi.setDisturbanceLocation`: a disturbance outside the world
+/// border sets no memories.
 pub(super) fn set_disturbance(m: &mut Mob, w: &MobWorld, position: [i32; 3]) {
+    if !warden::block_within_border(w.border, position) {
+        return;
+    }
     if warden::entity_angry_at(m, w).is_some() || mem(m).attack_target.present() {
         return;
     }
