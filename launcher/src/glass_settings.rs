@@ -108,7 +108,6 @@ fn search(query: &str) -> Vec<(usize, Option<&'static str>)> {
 pub(super) struct Built {
     pub install: Stateful<Div>,
     pub prune: Stateful<Div>,
-    pub opening: Stateful<Div>,
     pub menu_entry: Stateful<Div>,
     pub horizon: String,
     pub horizon_action: Option<AnyElement>,
@@ -656,14 +655,7 @@ impl Launcher {
             .child(self.reset_look_row(cx));
         let launcher = section(0)
             .child(self.language_row(cx))
-            .child(self.while_playing_row(n, cx))
-            .child(index_row(
-                0,
-                tr("Show the Horizon logo at startup"),
-                note("Shown for a moment while the version list loads."),
-                Some(b.opening.into_any_element()),
-                &t,
-            ));
+            .child(self.while_playing_row(n, cx));
         let network = section(5).child(self.proxy_row(n, cx));
         let game = section(4)
             .child(self.game_architecture_row(n, cx))
