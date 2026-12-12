@@ -387,11 +387,7 @@ fn stab_attack(
         // axolotl's sound to `mob_hits_mob`, which plays it when the hit
         // lands hurt, so it is not played twice; a knockback-only stab
         // and a stab of the player still play it here.
-        play_attack_sound(
-            m,
-            events,
-            deals_damage && matches!(target, Who::Mob(_)),
-        );
+        play_attack_sound(m, events, deals_damage && matches!(target, Who::Mob(_)));
     }
     affected
 }
