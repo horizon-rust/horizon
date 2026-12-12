@@ -37,9 +37,12 @@ pub enum Button {
     DPadDown,
     DPadLeft,
     DPadRight,
+    /// The touchpad's click (DualShock 4, DualSense). The surface itself is not a button: it
+    /// moves the menu pointer (`PadState::touch`).
+    Touchpad,
 }
 impl Button {
-    pub const ALL: [Button; 16] = [
+    pub const ALL: [Button; 17] = [
         Button::South,
         Button::East,
         Button::West,
@@ -56,6 +59,7 @@ impl Button {
         Button::DPadDown,
         Button::DPadLeft,
         Button::DPadRight,
+        Button::Touchpad,
     ];
     /// The name in `horizon-controller.txt` and `horizon-ctl pad`.
     pub fn name(self) -> &'static str {
@@ -76,6 +80,7 @@ impl Button {
             Button::DPadDown => "down",
             Button::DPadLeft => "left",
             Button::DPadRight => "right",
+            Button::Touchpad => "touchpad",
         }
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -108,6 +113,14 @@ pub struct PadState {
     pub left: [f32; 2],
     pub right: [f32; 2],
     pub triggers: [f32; 2],
+    /// The touchpad surface, `[x, y]` in 0..1 (right and down), while a finger is on it. The
+    /// click is `Button::Touchpad`, in `buttons`.
+    pub touch: Option<[f32; 2]>,
+    /// How many times a finger has landed on the touchpad. A lift and a new touch that happen
+    /// between two polls change it, so a slide and a fresh touch can be told apart.
+    pub touch_landings: u64,
+    /// Angular velocity from the controller gyro, normalized to roughly -1..1.
+    pub motion: [f32; 3],
 }
 impl PadState {
     pub fn set(&mut self, button: Button, down: bool) {
@@ -145,11 +158,21 @@ impl PadState {
                 (self.triggers[0] + other.triggers[0]).clamp(0.0, 1.0),
                 (self.triggers[1] + other.triggers[1]).clamp(0.0, 1.0),
             ],
+            // The surface is absolute: the real pad's finger wins over a virtual one's, which
+            // never has one.
+            touch: other.touch.or(self.touch),
+            touch_landings: self.touch_landings.max(other.touch_landings),
+            motion: [
+                (self.motion[0] + other.motion[0]).clamp(-1.0, 1.0),
+                (self.motion[1] + other.motion[1]).clamp(-1.0, 1.0),
+                (self.motion[2] + other.motion[2]).clamp(-1.0, 1.0),
+            ],
         }
     }
-    /// Anything pushed past the deadzones (the pad is in use).
+    /// Anything pushed past the deadzones, or a finger on the touchpad (the pad is in use).
     pub fn active(&self, settings: &PadSettings) -> bool {
         self.buttons != 0
+            || self.touch.is_some()
             || length(self.left) > settings.move_deadzone
             || length(self.right) > settings.look_deadzone
             || self
@@ -218,6 +241,9 @@ impl Edges {
 pub struct Activity {
     buttons: u32,
     sticks: [[f32; 2]; 2],
+    /// The touchpad's last position, so a finger landing or moving is activity and a resting
+    /// one is not.
+    touch: Option<[f32; 2]>,
 }
 impl Activity {
     pub fn observe(&mut self, state: &PadState, settings: &PadSettings) -> bool {
@@ -234,6 +260,16 @@ impl Activity {
         }
         let mut activity = buttons & !self.buttons != 0;
         self.buttons = buttons;
+        // A finger landing or moving takes the pad up; one resting on the surface doesn't.
+        let touch_moved = match (state.touch, self.touch) {
+            (Some(now), Some(was)) => {
+                (now[0] - was[0]).abs() > 0.005 || (now[1] - was[1]).abs() > 0.005
+            }
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        self.touch = state.touch;
+        activity |= touch_moved;
         for (i, (stick, deadzone)) in [
             (state.left, settings.move_deadzone),
             (state.right, settings.look_deadzone),
@@ -297,6 +333,8 @@ pub const ACTIONS: &[(&str, Option<Button>)] = &[
     ("key.fullscreen", None),
     ("key.socialInteractions", None),
     ("key.quickActions", None),
+    ("pad.gyroButton", None),
+    ("pad.gyroCalibrate", None),
     ("key.saveToolbarActivator", None),
     ("key.loadToolbarActivator", None),
     ("key.hotbar.1", None),
@@ -339,6 +377,7 @@ pub fn route(action: &str) -> Option<Route> {
         HOTBAR_PREVIOUS => Some(Route::HotbarStep { next: false }),
         HOTBAR_NEXT => Some(Route::HotbarStep { next: true }),
         RADIAL => Some(Route::Radial),
+        "pad.gyroButton" | "pad.gyroCalibrate" => Some(Route::Held),
         "key.sneak" => Some(Route::Sneak),
         "key.screenshot" => Some(Route::Screenshot),
         "key.smoothCamera" => Some(Route::SmoothCamera),
@@ -361,6 +400,8 @@ pub const RADIAL_CAPTION: &str = "horizon.pad.action.radial";
 /// Horizon's own English for the pad-only actions.
 pub fn action_caption(action: &str) -> &str {
     match action {
+        "pad.gyroButton" => "horizon.pad.action.gyro",
+        "pad.gyroCalibrate" => "horizon.pad.action.gyro_calibrate",
         HOTBAR_PREVIOUS => "Hotbar: Previous Slot",
         HOTBAR_NEXT => "Hotbar: Next Slot",
         RADIAL => RADIAL_CAPTION,
@@ -653,6 +694,41 @@ fn steam_keyboard_in(choice: TextKeyboard, var: impl Fn(&str) -> Option<String>)
         }
 }
 
+/// When motion aiming is active, after its master switch is enabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MotionMode {
+    #[default]
+    Aiming,
+    Always,
+    Hold,
+    HoldOff,
+    Toggle,
+}
+impl MotionMode {
+    pub const ALL: [Self; 5] = [
+        Self::Aiming,
+        Self::Always,
+        Self::Hold,
+        Self::HoldOff,
+        Self::Toggle,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Aiming => "aiming",
+            Self::Always => "always",
+            Self::Hold => "hold",
+            Self::HoldOff => "holdOff",
+            Self::Toggle => "toggle",
+        }
+    }
+    fn parse(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.name() == s)
+            .unwrap_or_default()
+    }
+}
+
 /// The controller settings (`horizon-controller.txt`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PadSettings {
@@ -667,6 +743,16 @@ pub struct PadSettings {
     /// A broken block ticks the pad and splitting a stack buzzes, as in Bedrock
     /// (docs/controllers.md).
     pub block_vibration: bool,
+    /// A DualShock 4's or DualSense's touchpad controls menus and provides a bindable click.
+    pub touchpad: bool,
+    /// A DualShock 4's or DualSense's gyro turns the view in gameplay.
+    pub motion_aim: bool,
+    pub motion_mode: MotionMode,
+    pub motion_invert_x: bool,
+    pub motion_invert_y: bool,
+    /// Independent multipliers for gyro aiming and touchpad pointer movement.
+    pub motion_sensitivity: f32,
+    pub touchpad_sensitivity: f32,
     /// How hard the handles buzz, 0..1: the player's own strength (docs/controllers.md
     /// "Rumble").
     pub vibration_strength: f32,
@@ -727,6 +813,13 @@ impl Default for PadSettings {
             adaptive_triggers: true,
             impulse_triggers: true,
             block_vibration: true,
+            touchpad: true,
+            motion_aim: false,
+            motion_mode: MotionMode::Aiming,
+            motion_invert_x: false,
+            motion_invert_y: false,
+            motion_sensitivity: 1.0,
+            touchpad_sensitivity: 1.0,
             vibration_strength: 1.0,
             impulse_strength: 1.0,
             lightbar: Lightbar::Health,
@@ -801,6 +894,17 @@ impl PadSettings {
                 "adaptiveTriggers" => s.adaptive_triggers = flag(s.adaptive_triggers),
                 "impulseTriggers" => s.impulse_triggers = flag(s.impulse_triggers),
                 "blockVibration" => s.block_vibration = flag(s.block_vibration),
+                "touchpad" => s.touchpad = flag(s.touchpad),
+                "motionAim" => s.motion_aim = flag(s.motion_aim),
+                "motionMode" => s.motion_mode = MotionMode::parse(value),
+                "motionInvertX" => s.motion_invert_x = flag(s.motion_invert_x),
+                "motionInvertY" => s.motion_invert_y = flag(s.motion_invert_y),
+                "motionSensitivity" => {
+                    s.motion_sensitivity = bounded(s.motion_sensitivity, 0.25, 3.0)
+                }
+                "touchpadSensitivity" => {
+                    s.touchpad_sensitivity = bounded(s.touchpad_sensitivity, 0.25, 3.0)
+                }
                 "splitVibration" => legacy_split_vibration = flag(legacy_split_vibration),
                 "vibrationStrength" => s.vibration_strength = unit(s.vibration_strength),
                 "impulseStrength" => s.impulse_strength = unit(s.impulse_strength),
@@ -922,12 +1026,14 @@ impl PadSettings {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "enabled:{}\nvibration:{}\nadaptiveTriggers:{}\nimpulseTriggers:{}\nblockVibration:{}\nvibrationStrength:{}\nimpulseStrength:{}\nlightbar:{}\nlookSensitivity:{}\ninvertX:{}\ninvertY:{}\nmoveDeadzone:{}\nlookDeadzone:{}\ntriggerThreshold:{}\ntoggleSneak:{}\nglyphs:{}\nnintendoLetters:{}\nkeyboard:{}\n",
+            "enabled:{}\nvibration:{}\nadaptiveTriggers:{}\nimpulseTriggers:{}\nblockVibration:{}\ntouchpad:{}\nmotionAim:{}\nvibrationStrength:{}\nimpulseStrength:{}\nlightbar:{}\nlookSensitivity:{}\ninvertX:{}\ninvertY:{}\nmoveDeadzone:{}\nlookDeadzone:{}\ntriggerThreshold:{}\ntoggleSneak:{}\nglyphs:{}\nnintendoLetters:{}\nkeyboard:{}\n",
             bool_text(self.enabled),
             bool_text(self.vibration),
             bool_text(self.adaptive_triggers),
             bool_text(self.impulse_triggers),
             bool_text(self.block_vibration),
+            bool_text(self.touchpad),
+            bool_text(self.motion_aim),
             self.vibration_strength,
             self.impulse_strength,
             self.lightbar.name(),
@@ -942,6 +1048,11 @@ impl PadSettings {
             bool_text(self.nintendo_letters),
             self.keyboard.name(),
         );
+        text.push_str(&format!(
+            "motionSensitivity:{}\ntouchpadSensitivity:{}\nmotionMode:{}\nmotionInvertX:{}\nmotionInvertY:{}\n",
+            self.motion_sensitivity, self.touchpad_sensitivity, self.motion_mode.name(),
+            bool_text(self.motion_invert_x), bool_text(self.motion_invert_y),
+        ));
         text.push_str(&format!(
             "craftOnServers:{}\ngameplayGuide:{}\npointerSpeed:{}\nscrollSpeed:{}\nrepeatDelay:{}\nrepeatInterval:{}\n",
             bool_text(self.craft_on_servers),
@@ -1112,6 +1223,37 @@ pub fn move_vector(stick: [f32; 2], deadzone: f32) -> Option<[f32; 2]> {
 /// Degrees per second at full tilt and the default sensitivity.
 pub const YAW_SPEED: f32 = 200.0;
 pub const PITCH_SPEED: f32 = 140.0;
+/// Degrees per second at a full-scale gyro report. The report is normalized because calibration
+/// feature reports are not available through the shared Windows Raw Input path. A DualShock 4 or
+/// DualSense reaches full scale near 2000 degrees a second, so this follows the pad's real turn.
+pub const MOTION_SPEED: f32 = 2000.0;
+/// A resting gyro reads a little above zero; anything under this (about 4 degrees a second) is
+/// stillness. A larger threshold would swallow a slow, precise turn.
+const MOTION_DEADZONE: f32 = 0.002;
+
+/// The view turn from the gyro. Yaw is the controller's Y axis and pitch its X axis; a small
+/// deadzone keeps a resting sensor from drifting.
+///
+/// The turn follows the pad's real rate, not the right stick's curve: aiming points the view
+/// where the pad points, so it must not be halved by a stick sensitivity the player set for
+/// the sticks.
+pub fn motion_delta(motion: [f32; 3], settings: &PadSettings, seconds: f32) -> (f32, f32) {
+    let deadzone = |v: f32| if v.abs() <= MOTION_DEADZONE { 0.0 } else { v };
+    let yaw = deadzone(motion[1]);
+    let pitch = deadzone(motion[0]);
+    (
+        // The controller's positive yaw is opposite to the game's positive camera yaw.
+        yaw * MOTION_SPEED
+            * settings.motion_sensitivity
+            * seconds
+            * if settings.motion_invert_x { 1.0 } else { -1.0 },
+        pitch
+            * MOTION_SPEED
+            * settings.motion_sensitivity
+            * seconds
+            * if settings.motion_invert_y { 1.0 } else { -1.0 },
+    )
+}
 
 /// The view turn from the right stick over `seconds`: `(yaw, pitch)` in
 /// degrees, pitch positive looking down as in `Entity.turn`. A squared
@@ -1713,22 +1855,22 @@ impl Rumble {
             Rumble::Hurt(amount) if amount > 0.0 => Some(Pulse {
                 // A hit is felt everywhere the pad can buzz: both handles and both trigger
                 // motors together. The handles lead, so the trigger motors can't mask them.
-                strong: (0.7 + 0.03 * amount).min(0.9),
-                weak: (0.6 + 0.03 * amount).min(0.8),
+                strong: 1.0,
+                weak: 1.0,
                 triggers: [0.65, 0.65],
-                millis: (200.0 + 20.0 * amount).min(450.0) as u32,
+                millis: (350.0 + 20.0 * amount).min(600.0) as u32,
             }),
             Rumble::Hurt(_) => None,
             // Attack is the right trigger by default, but both thumbs are on the pad: the broken
-            // block buzzes all four motors. The grips use the level and length a hit's first step
-            // proved felt (0.7 / 0.6 for 120 ms): 35% for 100 ms sat below what the grip motors
-            // answer, so only the triggers buzzed. The triggers stay at 35%, where they are light
-            // and answer at once. One fixed level, so every block feels the same.
+            // block buzzes all four motors. A wired Xbox pad proved that 120 ms can end while its
+            // grips are still spinning up, making identical writes feel random. Hold one fixed,
+            // moderate level for 250 ms so every motor reaches a perceptible speed and every block
+            // feels the same.
             Rumble::BlockBroken => Some(Pulse {
-                strong: 0.6,
-                weak: 0.6,
-                triggers: [0.35, 0.35],
-                millis: 120,
+                strong: 0.7,
+                weak: 0.65,
+                triggers: [0.45, 0.45],
+                millis: 250,
             }),
             Rumble::Explosion { distance, radius } => {
                 // Felt up to four times the blast radius, fading with distance.
@@ -2432,6 +2574,49 @@ bind_key.hotbar.2:north
     }
 
     #[test]
+    fn motion_turns_the_pads_rate_not_the_sticks_curve() {
+        let s = PadSettings::default();
+        // Half of full scale is 1000 degrees a second: the view follows it, not the stick's
+        // 0.5 sensitivity.
+        let (yaw, pitch) = motion_delta([0.5, 0.5, 0.0], &s, 1.0);
+        assert!((yaw + 1000.0).abs() < 1e-3, "yaw from the Y axis: {yaw}");
+        assert!(
+            (pitch + 1000.0).abs() < 1e-3,
+            "tilting up looks up: {pitch}"
+        );
+        // A resting gyro's drift is stillness.
+        assert_eq!(motion_delta([0.001, -0.001, 0.0], &s, 1.0), (0.0, 0.0));
+        // Inversion turns the same axes the other way.
+        let inverted = PadSettings {
+            motion_invert_x: true,
+            motion_invert_y: true,
+            ..PadSettings::default()
+        };
+        let (yaw, pitch) = motion_delta([0.5, 0.5, 0.0], &inverted, 1.0);
+        assert!((yaw - 1000.0).abs() < 1e-3 && (pitch - 1000.0).abs() < 1e-3);
+        let faster = PadSettings {
+            motion_sensitivity: 2.0,
+            ..PadSettings::default()
+        };
+        assert_eq!(motion_delta([0.0, 0.5, 0.0], &faster, 1.0).0, -2000.0);
+    }
+
+    #[test]
+    fn motion_preferences_and_bindings_round_trip() {
+        let mut s = PadSettings {
+            motion_mode: MotionMode::HoldOff,
+            motion_invert_x: true,
+            motion_invert_y: true,
+            motion_sensitivity: 1.5,
+            touchpad_sensitivity: 2.0,
+            ..PadSettings::default()
+        };
+        s.bind("pad.gyroButton", Some(Button::LeftBumper));
+        s.bind("pad.gyroCalibrate", Some(Button::Touchpad));
+        assert_eq!(PadSettings::parse(&s.serialize()), s);
+    }
+
+    #[test]
     fn the_cinematic_camera_eases_the_sticks_turn_in_and_out() {
         let frame = 1.0 / 60.0;
         let mut look = SmoothLook::default();
@@ -2860,8 +3045,9 @@ bind_key.hotbar.2:north
     fn rumble_pulses() {
         let small = Rumble::Hurt(1.0).pulse().unwrap();
         let big = Rumble::Hurt(10.0).pulse().unwrap();
-        assert!(big.strong > small.strong && big.millis > small.millis);
-        assert!(Rumble::Hurt(100.0).pulse().unwrap().strong <= 0.9);
+        assert_eq!([small.strong, small.weak], [1.0, 1.0]);
+        assert!(big.millis > small.millis);
+        assert_eq!(Rumble::Hurt(100.0).pulse().unwrap().strong, 1.0);
         assert_eq!(Rumble::Hurt(0.0).pulse(), None);
         let near = Rumble::Explosion {
             distance: 2.0,
@@ -2885,10 +3071,10 @@ bind_key.hotbar.2:north
             None
         );
         let broken = Rumble::BlockBroken.pulse().unwrap();
-        // One fixed level: the grips at a level a hit is felt at, the triggers at 35%.
+        // One fixed level, long enough for the grips to spin up.
         assert_eq!(
             (broken.strong, broken.weak, broken.triggers, broken.millis),
-            (0.6, 0.6, [0.35, 0.35], 120)
+            (0.7, 0.65, [0.45, 0.45], 250)
         );
         // Shapes open at the pulse's strength and fade; nothing for what isn't felt.
         for rumble in [
@@ -2971,7 +3157,7 @@ bind_key.hotbar.2:north
     fn the_trigger_motors_buzz_where_the_action_is() {
         // The broken block is felt in each grip and in each trigger.
         let broken = Rumble::BlockBroken.pulse().unwrap();
-        assert_eq!(broken.triggers, [0.35, 0.35]);
+        assert_eq!(broken.triggers, [0.45, 0.45]);
         assert!(broken.strong > 0.0 && broken.weak > 0.0);
         // A blast and a totem are felt in both.
         let blast = Rumble::Explosion {

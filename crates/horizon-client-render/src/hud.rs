@@ -93,6 +93,8 @@ pub struct HudAtlas {
     pub width: u32,
     pub height: u32,
     pub sprites: HashMap<String, Rect>,
+    /// Filtered controller art used when GUI scale 1 would otherwise lose thin strokes.
+    pub at_scale_one: HashMap<String, Rect>,
     /// Resolved player-profile names and UUIDs for inline head components.
     pub object_skins: HashMap<String, String>,
     pub object_skins_revision: u64,
@@ -558,6 +560,63 @@ fn gui_sprite_fits_atlas(w: u32, h: u32, blur: bool) -> bool {
 
 /// A packed atlas image: sprite name, size and RGBA pixels.
 type PackedImage = (String, u32, u32, Vec<u8>);
+
+const SCALE_ONE_ART: &str = "horizon:gui/controller/";
+pub const SCALE_ONE_ART_SUFFIX: &str = "@1x";
+
+fn resample_rgba(pixels: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((tw * th * 4) as usize);
+    let at = |x: u32, y: u32| {
+        let i = ((y.min(h - 1) * w + x.min(w - 1)) * 4) as usize;
+        [
+            f32::from(pixels[i]),
+            f32::from(pixels[i + 1]),
+            f32::from(pixels[i + 2]),
+            f32::from(pixels[i + 3]),
+        ]
+    };
+    for ty in 0..th {
+        let y0 = ty as f32 * h as f32 / th as f32;
+        let y1 = (ty + 1) as f32 * h as f32 / th as f32;
+        for tx in 0..tw {
+            let x0 = tx as f32 * w as f32 / tw as f32;
+            let x1 = (tx + 1) as f32 * w as f32 / tw as f32;
+            let mut sum = [0.0f32; 3];
+            let mut alpha = 0.0;
+            let mut count: f32 = 0.0;
+            for y in y0.floor() as u32..y1.ceil() as u32 {
+                let yc = y as f32 + 0.5;
+                if yc <= y0 || yc >= y1 {
+                    continue;
+                }
+                for x in x0.floor() as u32..x1.ceil() as u32 {
+                    let xc = x as f32 + 0.5;
+                    if xc <= x0 || xc >= x1 {
+                        continue;
+                    }
+                    let [r, g, b, a] = at(x, y);
+                    let a = a / 255.0;
+                    sum[0] += r * a;
+                    sum[1] += g * a;
+                    sum[2] += b * a;
+                    alpha += a;
+                    count += 1.0;
+                }
+            }
+            if alpha > 0.0 {
+                out.extend_from_slice(&[
+                    (sum[0] / alpha) as u8,
+                    (sum[1] / alpha) as u8,
+                    (sum[2] / alpha) as u8,
+                    (alpha / count.max(1.0) * 255.0).round() as u8,
+                ]);
+            } else {
+                out.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    out
+}
 /// A frame of an animated strip at `x, y`, nearest-resampled to the longer
 /// side of the frame: array layers are square, as `Sprites::load` keeps them
 /// for the world's sprite arrays.
@@ -1205,6 +1264,7 @@ impl HudAtlas {
             width: 1,
             height: 1,
             sprites: HashMap::new(),
+            at_scale_one: HashMap::new(),
             object_skins: HashMap::new(),
             object_skins_revision: Self::next_revision(),
             translucent: HashSet::new(),
@@ -1280,6 +1340,7 @@ impl HudAtlas {
             width,
             height,
             sprites,
+            at_scale_one: HashMap::new(),
             translucent: HashSet::new(),
             flags: HashMap::new(),
             object_skins: HashMap::new(),
@@ -1746,6 +1807,30 @@ impl HudAtlas {
                 decode_bytes(include_bytes!("jei_recipes/config_button.png"))?;
             images.push(("horizon/recipes/settings".to_owned(), width, height, rgba));
         }
+        // Keep a filtered copy of controller art for GUI scale 1. The normal art is packed at
+        // twice its drawn size so it is crisp at scale 2, but nearest sampling at scale 1 can
+        // lose thin strokes.
+        let mut scale_one = Vec::new();
+        for (name, w, h, data) in &images {
+            let Some(base) = name.strip_prefix(SCALE_ONE_ART) else {
+                continue;
+            };
+            let tall = crate::pad_glyph::DRAWN_HEIGHT as u32;
+            if *w == 0 || *h <= tall || data.len() != (w * h * 4) as usize {
+                continue;
+            }
+            let wide =
+                ((u64::from(*w) * u64::from(tall) + u64::from(*h) / 2) / u64::from(*h)) as u32;
+            if (wide, tall) != (*w, *h) {
+                scale_one.push((
+                    format!("{SCALE_ONE_ART}{base}{SCALE_ONE_ART_SUFFIX}"),
+                    wide.max(1),
+                    tall,
+                    resample_rgba(data, *w, *h, wide.max(1), tall),
+                ));
+            }
+        }
+        images.extend(scale_one);
         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         let (width, placements, glyph_region) =
             Self::layout_leaving_out(&mut images, &mut animated, &cit_names, MAX_ATLAS_SIZE)
@@ -1799,6 +1884,7 @@ impl HudAtlas {
         let height = (glyph_region + GLYPH_ROWS).next_multiple_of(1024);
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         let mut sprites = HashMap::new();
+        let mut at_scale_one = HashMap::new();
         let mut translucent = HashSet::new();
         for ((name, w, h, data), (px, py)) in images.iter().zip(placements) {
             if data
@@ -1821,17 +1907,22 @@ impl HudAtlas {
             // A sprite's logical size is its rect's: the region the UVs cover,
             // past the wrapped border, whatever the default named.
             let (gw, gh) = gui_sizes.get(name).copied().unwrap_or((w, h));
-            sprites.insert(
-                name.clone(),
-                Rect {
-                    u0: px as f32 / width as f32,
-                    v0: py as f32 / height as f32,
-                    u1: (px + w) as f32 / width as f32,
-                    v1: (py + h) as f32 / height as f32,
-                    w: gw,
-                    h: gh,
-                },
-            );
+            let rect = Rect {
+                u0: px as f32 / width as f32,
+                v0: py as f32 / height as f32,
+                u1: (px + w) as f32 / width as f32,
+                v1: (py + h) as f32 / height as f32,
+                w: gw,
+                h: gh,
+            };
+            match name.strip_suffix(SCALE_ONE_ART_SUFFIX) {
+                Some(base) => {
+                    at_scale_one.insert(base.to_owned(), rect);
+                }
+                None => {
+                    sprites.insert(name.clone(), rect);
+                }
+            }
         }
         // Every animated sprite animates: the packed strip is the raw first
         // frame, while the mcmeta's frame list may start anywhere, so each
@@ -1919,6 +2010,7 @@ impl HudAtlas {
             width,
             height,
             sprites,
+            at_scale_one,
             object_skins: HashMap::new(),
             object_skins_revision: Self::next_revision(),
             translucent,

@@ -343,6 +343,9 @@ impl Opt {
             Opt::PadAdaptiveTriggers => "horizon.options.adaptive_triggers",
             Opt::PadLightbar => "horizon.options.lightbar",
             Opt::PadLookSensitivity => "horizon.options.look_sensitivity",
+            Opt::PadMotionSensitivity => "horizon.options.motion_sensitivity",
+            Opt::PadMotionMode => "horizon.options.motion_mode",
+            Opt::PadTouchpadSensitivity => "horizon.options.touchpad_sensitivity",
             Opt::PadPointerSpeed => "horizon.options.pointer_speed",
             Opt::PadScrollSpeed => "horizon.options.scroll_speed",
             Opt::PadRepeatDelay => "horizon.options.repeat_delay",
@@ -437,6 +440,8 @@ impl Opt {
             Opt::ChatHeightUnfocused => Kind::Slider(s.chat_height_unfocused),
             Opt::ChatLineSpacing => Kind::Slider(s.chat_line_spacing),
             Opt::PadLookSensitivity => Kind::Slider(s.controller.look_sensitivity),
+            Opt::PadMotionSensitivity => unit(s.controller.motion_sensitivity, 0.25, 3.0),
+            Opt::PadTouchpadSensitivity => unit(s.controller.touchpad_sensitivity, 0.25, 3.0),
             // A strength is already 0..1: the slider's position is the value.
             Opt::PadVibrationStrength => Kind::Slider(s.controller.vibration_strength),
             Opt::PadImpulseStrength => Kind::Slider(s.controller.impulse_strength),
@@ -732,6 +737,8 @@ impl Opt {
                 ),
             ),
             Opt::PadLookSensitivity => percent(c, 2.0 * s.controller.look_sensitivity),
+            Opt::PadMotionSensitivity => percent(c, s.controller.motion_sensitivity),
+            Opt::PadTouchpadSensitivity => percent(c, s.controller.touchpad_sensitivity),
             Opt::PadPointerSpeed => percent(c, s.controller.pointer_speed),
             Opt::PadScrollSpeed => percent(c, s.controller.scroll_speed / 12.0),
             Opt::PadRepeatDelay | Opt::PadRepeatInterval => generic(
@@ -927,6 +934,13 @@ impl Opt {
             Opt::ForceUnicode => on_off(s.force_unicode),
             Opt::JapaneseGlyphs => on_off(s.japanese_glyphs),
             Opt::PadEnabled => on_off(s.controller.enabled),
+            Opt::PadMotionMode => tr(match s.controller.motion_mode {
+                gamepad::MotionMode::Aiming => "horizon.options.motion_mode.aiming",
+                gamepad::MotionMode::Always => "horizon.options.motion_mode.always",
+                gamepad::MotionMode::Hold => "horizon.options.motion_mode.hold",
+                gamepad::MotionMode::HoldOff => "horizon.options.motion_mode.hold_off",
+                gamepad::MotionMode::Toggle => "horizon.options.motion_mode.toggle",
+            }),
             Opt::PadVibration => on_off(s.controller.vibration),
             Opt::PadPlayInBackground => on_off(s.controller.play_in_background),
             Opt::PadAdaptiveTriggers => on_off(s.controller.adaptive_triggers),
@@ -1045,6 +1059,12 @@ impl Opt {
             Opt::ChatHeightUnfocused => s.chat_height_unfocused = v,
             Opt::ChatLineSpacing => s.chat_line_spacing = v,
             Opt::PadLookSensitivity => s.controller.look_sensitivity = v,
+            Opt::PadMotionSensitivity => {
+                s.controller.motion_sensitivity = step(25.0, 300.0) / 100.0
+            }
+            Opt::PadTouchpadSensitivity => {
+                s.controller.touchpad_sensitivity = step(25.0, 300.0) / 100.0
+            }
             Opt::PadPointerSpeed => s.controller.pointer_speed = step(25.0, 300.0) / 100.0,
             Opt::PadScrollSpeed => s.controller.scroll_speed = step(1.0, 36.0),
             Opt::PadRepeatDelay => s.controller.repeat_delay = step(100.0, 1000.0) / 1000.0,
@@ -1269,6 +1289,14 @@ impl Opt {
             Opt::ForceUnicode => s.force_unicode = !s.force_unicode,
             Opt::JapaneseGlyphs => s.japanese_glyphs = !s.japanese_glyphs,
             Opt::PadEnabled => s.controller.enabled = !s.controller.enabled,
+            Opt::PadMotionMode => {
+                let all = gamepad::MotionMode::ALL;
+                let i = all
+                    .iter()
+                    .position(|mode| *mode == s.controller.motion_mode)
+                    .unwrap_or(0) as u8;
+                s.controller.motion_mode = all[usize::from(next(i, all.len() as u8))];
+            }
             Opt::PadVibration => s.controller.vibration = !s.controller.vibration,
             Opt::PadPlayInBackground => {
                 s.controller.play_in_background = !s.controller.play_in_background

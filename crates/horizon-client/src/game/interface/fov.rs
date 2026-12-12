@@ -92,6 +92,20 @@ impl Game<'_> {
             .and_then(|(slot, _)| self.stack_in(slot))
             .is_some_and(|s| &*s.item == "minecraft:spyglass")
     }
+    /// Using an item that aims the view: bow, crossbow, trident, or spyglass.
+    pub(super) fn motion_aiming(&self) -> bool {
+        self.using
+            .and_then(|(slot, _)| self.stack_in(slot))
+            .is_some_and(|s| {
+                matches!(
+                    &*s.item,
+                    "minecraft:bow"
+                        | "minecraft:crossbow"
+                        | "minecraft:trident"
+                        | "minecraft:spyglass"
+                )
+            })
+    }
     /// `options.fovEffectScale`.
     pub(super) fn fov_effect_scale(&self) -> f32 {
         self.settings.file.double("fovEffectScale") as f32

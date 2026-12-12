@@ -100,7 +100,7 @@ impl Game<'_> {
         mod_api::__private::game::input_glyph(
             glyph.label().into(),
             [pad_glyph::width(&self.gui.atlas, glyph), pad_glyph::HEIGHT],
-            Some((family, api_button(button))),
+            api_button(button).map(|button| (family, button)),
         )
     }
 
@@ -144,10 +144,12 @@ impl Game<'_> {
 // are not engine button numbers.
 macro_rules! controller_buttons {
     ($($button:ident),+ $(,)?) => {
-        fn api_button(button: Button) -> ControllerButton {
-            match button {
+        fn api_button(button: Button) -> Option<ControllerButton> {
+            Some(match button {
                 $(Button::$button => ControllerButton::$button,)+
-            }
+                // The touchpad's click has no engine button yet: a mod is shown its text.
+                Button::Touchpad => return None,
+            })
         }
 
         fn engine_button(button: ControllerButton) -> Option<Button> {

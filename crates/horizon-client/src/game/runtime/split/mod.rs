@@ -863,14 +863,13 @@ impl ApplicationHandler for Split<'_> {
             &mut self.host.pad,
             self.p1_pad.owner,
             self.host.settings.controller.impulse_triggers,
-            false,
         );
         for g in &mut self.guests {
             // A guest's game has no output path of its own: the router drives its pad's four
             // motors, with that player's own Impulse Triggers setting.
             let impulse = g.game.settings.controller.impulse_triggers;
             self.pads
-                .play_rumbles(&mut g.game.pad, g.pad, impulse, true);
+                .play_rumbles(&mut g.game.pad, g.pad, impulse);
         }
         self.turn(0);
         let rendered = Instant::now();

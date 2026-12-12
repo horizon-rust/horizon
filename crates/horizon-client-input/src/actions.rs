@@ -100,6 +100,8 @@ actions! {
     HotbarPrevious, "pad.hotbarPrevious", None;
     HotbarNext, "pad.hotbarNext", None;
     Radial, "pad.radial", None;
+    GyroButton, "pad.gyroButton", None;
+    GyroCalibrate, "pad.gyroCalibrate", None;
 }
 
 impl Action {

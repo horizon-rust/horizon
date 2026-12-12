@@ -1,0 +1,9 @@
+The Xbox, PlayStation and Nintendo glyphs are adapted from:
+GreatDocBrown — Gamepad UI / Controller Prompts Pack
+https://greatdocbrown.itch.io/gamepad-ui
+
+The author offers the artwork under Creative Commons Zero 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Player direction and variant curation: Atreus171
+Native integration: Horizon contributors

@@ -431,7 +431,6 @@ impl Game<'_> {
     /// not compared with the old one's, and the radial menu closes as for a cancel, as a commit
     /// would run on the new body (a death with immediate respawn, the End's exit).
     pub(in crate::game) fn pad_player_replaced(&mut self) {
-        self.pad.player_replaced();
         self.pad_radial_cancel();
     }
 
