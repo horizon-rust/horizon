@@ -117,3 +117,40 @@ A clean diff needs the randoms synced before the setup on both sides, which
 the runner does (`digest-sync` on Horizon's console; the dump agent's
 first-tick sync on vanilla's server thread, where the seed agent's
 uniquifier lives).
+
+## Sessions on both servers
+
+`tools/state_sessions.py` generalises the scene above into a session matrix:
+each session is defined once — a name and ordered steps of console commands
+interleaved with stepped ticks — and run on both dedicated servers from fresh
+scratch worlds, then diffed as above. Commands between steps run while both
+servers stay frozen, so a session can summon, move or remove things
+mid-flight and the diff still names the first differing tick and field.
+
+```sh
+python3 tools/state_sessions.py list
+python3 tools/state_sessions.py run --binary <state-digest horizon-client> --out OUT
+    [--session NAME ...] [--session-file FILE ...] [--strict]
+```
+
+Built-in sessions are `scene` (the comparison scene above, unchanged),
+`falling-and-flow` and `summon-move-remove`. `--session-file` adds sessions
+in JSON without code changes — one session object, or a list of them:
+
+```json
+{"name": "mine", "steps": [{"commands": ["..."], "ticks": 5}, {"ticks": 10}]}
+```
+
+A step is `commands` (single console lines, run between ticks) and `ticks`
+(stepped after them); at least one step must step ticks. Duplicate names and
+unknown `--session` names are rejected, so a session name means one
+definition everywhere. The matrix writes `report.txt` under `--out` with each
+session's verdict and exits 0 when every session is identical, 1 when some
+session differs, and 2 when a capture failed (the remaining sessions still
+run). It reuses `state_dump.py`'s launcher, agents and diff, and syncs the
+randoms the same way before the first step. With the current sync points —
+vanilla's agent syncs its level random on the first tick, Horizon's
+`digest-sync` runs at the freeze — the two engines draw differently between
+vanilla's sync and the freeze, so `level_random` is expected to differ from
+tick 0 (the single-scene runner above shows the same first difference); the
+report still names every later field difference per session.
