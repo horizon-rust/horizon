@@ -2751,7 +2751,7 @@ impl Game<'_> {
             entity,
             block,
             source,
-            self.world.block_names.get(&key),
+            self.world.block_name(key),
             self.world.block_lock(key),
         ))
     }
@@ -3531,6 +3531,8 @@ impl Game<'_> {
             self.is_logical_server()
                 && mod_api::__private::listened(mod_api::HookId::ChunkTicketLevelUpdated),
         );
+        // An aliased level's levels are by stored chunk.
+        self.tickets.set_alias(self.world.chunks.alias());
         self.tickets.update(sources);
         self.run_chunk_ticket_level_updates();
     }
@@ -6968,6 +6970,9 @@ impl Game<'_> {
         self.world_debug = horizon_client::save::WorldGen::read(&save_root)
             .is_some_and(|w| w.preset == horizon_client::save::WorldPreset::Debug);
         self.block_ticks = self.levels.new_ticks(self.level.seed as i32);
+        // The level's alias reaches its ticks at once, before a level-load handler schedules any.
+        self.block_ticks
+            .set_alias(self.world.chunks.alias().clone());
         self.tick_chunks.clear();
         self.clear_entities();
         self.player = None;

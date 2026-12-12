@@ -45,6 +45,7 @@ use crate::{
     heightmap::{HeightmapState, HeightmapType},
     registry::{BlockRegistry, BlockStateId},
 };
+use horizon_core::chunk_alias::LevelAlias;
 use horizon_core::{
     biome::{BiomeZoom, obfuscate_seed},
     density::{DensitySampler, LatticeSamples, SamplerContext},
@@ -262,6 +263,42 @@ impl ProtoChunk {
     pub fn block(&self, x: i32, y: i32, z: i32) -> BlockStateId {
         self.terrain.block(x, y, z)
     }
+    /// Move this chunk `[dx, dz]` chunks with everything it holds at absolute positions (ticks,
+    /// block entity data, entities): a stored chunk stands in for an alias of itself while a
+    /// region across an aliased edge decorates, then moves back.
+    pub fn shift_chunks(&mut self, [dx, dz]: [i32; 2]) {
+        if dx == 0 && dz == 0 {
+            return;
+        }
+        self.terrain.shift_chunks([dx, dz]);
+        Arc::make_mut(&mut self.biomes).shift_chunks([dx, dz]);
+        let (bx, bz) = (dx * 16, dz * 16);
+        for (pos, _) in &mut self.block_entities {
+            pos[0] += bx;
+            pos[2] += bz;
+        }
+        for entity in &mut self.entities {
+            if let Some(horizon_core::nbt::Tag::List(pos)) = entity.get_mut(&"Pos".into()) {
+                for (i, by) in [(0, bx), (2, bz)] {
+                    if let Some(horizon_core::nbt::Tag::Double(bits)) = pos.get_mut(i) {
+                        *bits = (f64::from_bits(*bits) + f64::from(by)).to_bits();
+                    }
+                }
+            }
+            // A hanging entity's attachment moves with it (`block_pos`, or the old `TileX`/`TileZ`).
+            if let Some(horizon_core::nbt::Tag::IntArray(at)) = entity.get_mut(&"block_pos".into())
+                && at.len() == 3
+            {
+                at[0] += bx;
+                at[2] += bz;
+            }
+            for (key, by) in [("TileX", bx), ("TileZ", bz)] {
+                if let Some(horizon_core::nbt::Tag::Int(at)) = entity.get_mut(&key.into()) {
+                    *at += by;
+                }
+            }
+        }
+    }
     /// Lay `shaper`'s runs over this chunk (`chunk_shaper::chunk_shaper_for`), as its last
     /// generation step: each block of a run is set to its block's default state, the parts
     /// outside the chunk or its height are left out, and a block the registry doesn't know is
@@ -346,6 +383,18 @@ impl ProtoChunk {
     /// Also restores a saved proto chunk that was decorated before it was saved.
     pub fn set_decorated(&mut self) {
         self.decorated = true;
+    }
+    /// Undoes [`Self::set_decorated`] after a structures-only pass, so the full decoration still
+    /// runs (the pass for the starts across an aliased edge).
+    pub fn clear_decorated(&mut self) {
+        self.decorated = false;
+    }
+    /// Puts `starts` in place of the starts referencing this chunk, returning the old ones.
+    pub fn replace_structure_starts(
+        &mut self,
+        starts: Vec<Arc<super::structure::start::StructureStart>>,
+    ) -> Vec<Arc<super::structure::start::StructureStart>> {
+        std::mem::replace(&mut self.structure_starts, starts)
     }
     /// Whether this stands for a full chunk in a decoration region ([`Self::set_full`]).
     pub fn is_full(&self) -> bool {
@@ -1163,24 +1212,35 @@ where
         )
         .map_err(stage("noise"))?;
         chunk.set_generation_stage(PreLightChunkStage::Biomes);
-        let (references, own_starts) = match &self.structures {
+        let (references, own_starts, across) = match &self.structures {
             Some(structures)
                 if self
                     .mod_terrain
                     .as_ref()
                     .is_none_or(|terrain| terrain.stages_at(pos).structures) =>
             {
+                let alias = worker.alias.clone();
                 let mut queries = StructureQueries {
                     pipeline: self,
                     worker,
                     valid: BTreeSet::new(),
                 };
+                // Across an aliased edge, the starts reaching an alias of this chunk shape its
+                // terrain too, moved back by the alias's offset (they are placed there as well).
+                let mut across = Vec::new();
+                alias.aliases_near(pos.x, pos.z, 8, |(x, z)| {
+                    let starts = structures.references(&mut queries, ChunkPos::new(x, z));
+                    if !starts.is_empty() {
+                        across.push((starts, [(x - pos.x) * 16, (z - pos.z) * 16]));
+                    }
+                });
                 (
                     structures.references(&mut queries, pos),
                     structures.starts_at(&mut queries, pos),
+                    across,
                 )
             }
-            _ => (Vec::new(), Starts::default()),
+            _ => (Vec::new(), Starts::default(), Vec::new()),
         };
         // `FlatLevelSource.buildTerrain`: the layers, and nothing else (no noise, surface or carvers).
         if let Some(flat) = &self.flat {
@@ -1239,7 +1299,7 @@ where
         let beard = self
             .structures
             .as_ref()
-            .and_then(|s| s.beardifier(&references, pos));
+            .and_then(|s| s.beardifier(&references, &across, pos));
         if beard.is_some() || !blender.is_empty() {
             let mut fields = horizon_core::density::WorldFields::default();
             if let Some(beard) = beard {
@@ -1697,6 +1757,9 @@ impl<R: RandomSource + 'static> super::structure::start::StartContext for Struct
 where
     R::Positional: Clone + Send + Sync,
 {
+    fn alias(&self) -> LevelAlias {
+        self.worker.alias.clone()
+    }
     fn is_old_chunk(&self, chunk: ChunkPos) -> bool {
         self.pipeline
             .old_world
@@ -2135,6 +2198,9 @@ pub(super) struct WorkerState {
     heights: FxHashMap<(i32, i32, u8), i32>,
     /// Decorate with structure pieces only (for structure parity checks).
     pub(super) structures_only: bool,
+    /// The level's chunk alias: only stored chunks own structure starts
+    /// (`StartContext::alias`).
+    pub(super) alias: LevelAlias,
     pub(super) structure_mobs: Option<Arc<dyn StructureMobs>>,
     /// The world's surface rule compiled once for this worker's chunks: a
     /// `CompiledSurfaceRule` of the pipeline's random.
@@ -2220,6 +2286,12 @@ trait SeededPipeline: Send + Sync {
         approximate: bool,
     ) -> Result<Vec<LodColumn>, GeneratorError>;
     fn structure_starts(
+        &self,
+        worker: &mut WorkerState,
+        pos: ChunkPos,
+    ) -> Vec<Arc<super::structure::start::StructureStart>>;
+    /// The starts whose pieces reach chunk `pos` (STRUCTURE_REFERENCES).
+    fn structure_references(
         &self,
         worker: &mut WorkerState,
         pos: ChunkPos,
@@ -2406,6 +2478,23 @@ where
     }
     fn level(&self) -> (i32, i32) {
         (self.settings.level_min_y, self.settings.level_height)
+    }
+    fn structure_references(
+        &self,
+        worker: &mut WorkerState,
+        pos: ChunkPos,
+    ) -> Vec<Arc<super::structure::start::StructureStart>> {
+        match &self.structures {
+            Some(structures) => structures.references(
+                &mut StructureQueries {
+                    pipeline: self,
+                    worker,
+                    valid: BTreeSet::new(),
+                },
+                pos,
+            ),
+            None => Vec::new(),
+        }
     }
     fn structure_starts(
         &self,
@@ -3569,6 +3658,7 @@ impl OverworldGenerator {
                 structure_biomes: FxHashMap::default(),
                 timings: StageTimings::default(),
                 structures_only: false,
+                alias: LevelAlias::NONE,
                 structure_mobs: None,
                 heights: FxHashMap::default(),
                 surface_rule: None,
@@ -3736,6 +3826,20 @@ impl GeneratorWorker {
     /// (for structure placement parity checks).
     pub fn set_structures_only(&mut self, only: bool) {
         self.state.structures_only = only;
+    }
+    /// The level's chunk alias: only stored chunks own structure starts, and a chunk beside an
+    /// aliased edge takes the starts reaching its aliases into its terrain.
+    pub fn set_alias(&mut self, alias: LevelAlias) {
+        self.state.alias = alias;
+    }
+    /// The structure starts whose pieces reach chunk `pos`, as its proto chunk keeps them (of
+    /// stored chunks only, with an alias): a chunk beside an aliased edge asks at its aliases for
+    /// the starts across it.
+    pub fn structure_references(
+        &mut self,
+        pos: ChunkPos,
+    ) -> Vec<Arc<super::structure::start::StructureStart>> {
+        self.pipeline.structure_references(&mut self.state, pos)
     }
     pub fn set_structure_mobs(&mut self, mobs: Arc<dyn StructureMobs>) {
         self.state.structure_mobs = Some(mobs);

@@ -14,8 +14,10 @@ use crate::{
     world::World,
 };
 use horizon_core::biome::BiomeZoom;
+use horizon_core::chunk_alias::LevelAlias;
 use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source};
 use horizon_world::worldgen::decoration_order::DecorationOrder;
+use smallvec::SmallVec;
 use std::{
     collections::{BinaryHeap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, TryLockError},
@@ -755,10 +757,11 @@ impl DecorationWait<'_> {
     }
 
     fn waits_for(&self, x: i32, z: i32) -> bool {
+        let (x, z) = self.ranges.stored(x, z);
         self.wants(x, z)
             && (-1..=1).all(|dz| {
                 (-1..=1).all(|dx| {
-                    let n = (x + dx, z + dz);
+                    let n = self.ranges.stored(x + dx, z + dz);
                     if self.world.chunks.contains_key(&n) {
                         self.saves_beside_final
                     } else {
@@ -980,6 +983,11 @@ pub struct Streaming {
     mesh_jobs_scratch: Vec<Queued>,
     sequence: u64,
     pub center: (i32, i32),
+    /// The level's chunk alias (`horizon_core::chunk_alias`), taken from its chunk map at each
+    /// update: the areas are then moved to their stored chunks (`ChunkMap::canonical`).
+    alias: LevelAlias,
+    /// `alias`, shared with far terrain's samplers (`lod_source`).
+    lod_alias: Arc<std::sync::Mutex<LevelAlias>>,
     /// The view distance around `center`; below 0, no area there (a dedicated
     /// server nobody is on).
     pub radius: i32,
@@ -1228,6 +1236,7 @@ impl GenerationScan {
                     x1 = x1.max(next_x1);
                 }
                 for x in x0..=x1 {
+                    let (x, z) = input.ranges.stored(x, z);
                     if !input.ranges.requested(x, z, input.decorates)
                         || input.world.chunks.contains_key(&(x, z))
                         || input.generating.contains(&(x, z))
@@ -1251,7 +1260,7 @@ impl GenerationScan {
             for &(fx, fz) in input.ranges.forced {
                 for dz in -reach..=reach {
                     for dx in -reach..=reach {
-                        let (x, z) = (fx + dx, fz + dz);
+                        let (x, z) = input.ranges.stored(fx + dx, fz + dz);
                         // As in the sweep above: a failed generation is one
                         // attempt until the sweep drops its mark (neither the
                         // area nor any forced chunk's ring asks for the
@@ -1276,6 +1285,7 @@ impl GenerationScan {
                 cover: input.ranges.cover,
                 forced_cover: None,
                 band: input.ranges.band,
+                alias: input.ranges.alias,
             };
             self.remember(ranges, input.world);
             if wanted.is_empty() {
@@ -1525,6 +1535,7 @@ pub struct WorkerContext {
     /// The client `BlockPart` answers the mesher reads (`Mesher::part_tables`); empty for none.
     pub part_tables: Arc<crate::mesher::part_tables::PartTables>,
 }
+mod alias_lod;
 mod bounded;
 mod dynamic_emission;
 mod queue_census;
@@ -1642,6 +1653,8 @@ impl Streaming {
             mesh_jobs_scratch: Vec::new(),
             sequence: 0,
             center: (0, 0),
+            alias: LevelAlias::default(),
+            lod_alias: Default::default(),
             radius: 8,
             forced: HashSet::new(),
             commanded: HashSet::new(),
@@ -1684,9 +1697,14 @@ impl Streaming {
             nearby_cooldown: Default::default(),
         }
     }
-    /// Shares generation resources, but gives distant work its own worker state.
+    /// Shares generation resources, but gives distant work its own worker state. Far terrain
+    /// from this level's generator and saves; with a chunk alias, asked of each column's stored
+    /// column (`alias_lod`).
     pub fn lod_source(&self) -> Arc<dyn LodSource> {
-        self.saves.clone()
+        Arc::new(alias_lod::AliasLodSource {
+            inner: self.saves.clone(),
+            alias: self.lod_alias.clone(),
+        })
     }
     /// Resource packs reloaded (`LevelExtractor.allChanged`): mesh with the new
     /// models and sprites, and rebuild every loaded section. Meshes in flight
@@ -1731,7 +1749,7 @@ impl Streaming {
         let mask = SectionMask::below(world.layout().sections());
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let n = (key.0 + dx, key.1 + dz);
+                let n = world.chunks.canonical((key.0 + dx, key.1 + dz));
                 if n == key || world.chunks.contains_key(&n) {
                     world.dirty_sections.insert_column_mask(n, mask);
                 }
@@ -1874,12 +1892,18 @@ impl Streaming {
         // (`abort_generation`): its late result must not take it below zero.
         self.decorating = self.decorating.saturating_sub(1);
         for i in &finals {
-            self.decorating_finals
-                .remove(&(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1));
+            let key = self.stored(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1);
+            self.decorating_finals.remove(&key);
         }
         let (kept, failed) = keep_decorated(region, (x, z), &finals, &*self.generated);
+        // Across an aliased edge a neighbour is its stored chunk.
+        let failed: Vec<(i32, i32)> = failed
+            .into_iter()
+            .map(|(fx, fz)| self.stored(fx, fz))
+            .collect();
         self.failed.extend(failed.iter().copied());
-        for (key, proto) in kept {
+        for ((kx, kz), proto) in kept {
+            let key = self.stored(kx, kz);
             self.light_views.remove(&key);
             self.protos.insert(key, Some(proto));
             self.written.insert(key);
@@ -2005,7 +2029,7 @@ impl Streaming {
         }
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let n = (key.0 + dx, key.1 + dz);
+                let n = world.chunks.canonical((key.0 + dx, key.1 + dz));
                 if !loaded || world.chunks.get(&n).is_some_and(|c| !c.light_loaded) {
                     world.dirty_light.insert(n);
                 }
@@ -2032,7 +2056,9 @@ impl Streaming {
         let mut complete = true;
         for dz in 0..3 {
             for dx in 0..3 {
-                let n = (x + dx as i32 - 1, z + dz as i32 - 1);
+                let n = world
+                    .chunks
+                    .canonical((x + dx as i32 - 1, z + dz as i32 - 1));
                 region[dz][dx] = match world.chunks.get(&n) {
                     Some(chunk) => Some(chunk.clone()),
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
@@ -2090,13 +2116,19 @@ impl Streaming {
         }
         Some(Arc::new(region))
     }
+    /// The stored chunk chunk (`x`, `z`) names on an aliased level (`ChunkMap::canonical`): the
+    /// columns this keeps are stored ones, whatever alias a caller names.
+    fn stored(&self, x: i32, z: i32) -> (i32, i32) {
+        self.alias.chunk(x, z)
+    }
     pub fn is_lit(&self, x: i32, z: i32) -> bool {
-        self.lit.contains(&(x, z))
+        self.lit.contains(&self.stored(x, z))
     }
     /// The non-air sections of a column that is a decorated proto chunk
     /// here (vanilla's INITIALIZE_LIGHT and on), if it is one: a level
     /// chunk's light layers count them (#4294).
     pub fn proto_sections(&self, x: i32, z: i32) -> Option<SectionMask> {
+        let (x, z) = self.stored(x, z);
         if !self.decorated.contains(&(x, z)) {
             return None;
         }
@@ -2111,7 +2143,7 @@ impl Streaming {
         z: i32,
     ) -> Option<crate::level_loading::Status> {
         use crate::level_loading::Status;
-        let key = (x, z);
+        let key = self.stored(x, z);
         Some(if self.lit.contains(&key) {
             Status::Full
         } else if world.chunks.contains_key(&key) {
@@ -2234,6 +2266,10 @@ impl Streaming {
 
     /// Start planning, yielding before any late-generated column is saved.
     pub fn begin_plan_update(&mut self, world: &mut World) -> PlanStep {
+        if !self.alias.same(world.chunks.alias()) {
+            self.alias = world.chunks.alias().clone();
+            *self.lod_alias.lock().unwrap_or_else(|e| e.into_inner()) = self.alias.clone();
+        }
         let mut hz_laps = crate::spans::laps();
         if self.paused {
             return PlanStep::Ready(StreamingUpdate {
@@ -2242,6 +2278,19 @@ impl Streaming {
                 far: Vec::new(),
                 paused: true,
             });
+        }
+        if self.alias.is_some() {
+            self.center = self.alias.chunk(self.center.0, self.center.1);
+            for (centre, _) in &mut self.extra {
+                *centre = self.alias.chunk(centre.0, centre.1);
+            }
+            // The pregeneration band moves with its corner, as the alias moves every chunk near
+            // a position with it (`ChunkAlias::stored`): its chunks are asked for, kept and
+            // finished at stored positions like the player's.
+            if let Some(band) = &mut self.band {
+                let (x, z) = self.alias.chunk(band.x0, band.z0);
+                band.shift(x - band.x0, z - band.z0);
+            }
         }
         ExtraCover::refresh(&mut self.cover, &self.extra);
         if self.forced.is_empty() {
@@ -2470,13 +2519,17 @@ impl Streaming {
                     .protos
                     .iter()
                     .filter(|&(&(x, z), p)| {
+                        // Far at every alias (an aliased level's areas sit at stored chunks).
                         p.is_some()
-                            && (self.radius < 0
-                                || i64::from(x - center.0).pow(2) + i64::from(z - center.1).pow(2)
-                                    > r4 * r4)
-                            && !ranges.in_extra(x, z, 4)
-                            && !ranges.in_band(x, z, 4)
-                            && !ranges.forced_within(x, z, FORCED_TERRAIN_RING)
+                            && ranges.images(x, z).all(|(x, z)| {
+                                (self.radius < 0
+                                    || i64::from(x - center.0).pow(2)
+                                        + i64::from(z - center.1).pow(2)
+                                        > r4 * r4)
+                                    && !ranges.in_extra(x, z, 4)
+                                    && !ranges.in_band(x, z, 4)
+                                    && !ranges.forced_within(x, z, FORCED_TERRAIN_RING)
+                            })
                     })
                     .map(|(k, _)| *k)
                     .collect();
@@ -2558,7 +2611,8 @@ impl Streaming {
                     }
                     let ready = (-1..=1).all(|dz| {
                         (-1..=1).all(|dx| {
-                            self.decorated.contains(&(x + dx, z + dz))
+                            self.decorated
+                                .contains(&world.chunks.canonical((x + dx, z + dz)))
                                 || world.chunks.contains_key(&(x + dx, z + dz))
                         })
                     });
@@ -2610,6 +2664,7 @@ impl Streaming {
                 cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                 forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                 band: self.band.as_ref(),
+                alias: &self.alias,
             };
             retain_decoration_order(&mut self.decoration_order, &ranges, &self.protos);
         }
@@ -2648,6 +2703,7 @@ impl Streaming {
                     cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                     forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                     band: self.band.as_ref(),
+                    alias: &self.alias,
                 };
                 decoration_queue(
                     &mut order,
@@ -2675,18 +2731,28 @@ impl Streaming {
                     if self.decorating >= workers * 2 * scale {
                         break;
                     }
-                    if self.decoration_order.blocked(x, z, |nx, nz| {
-                        if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
-                            return known;
-                        }
-                        let known = waits_for(self, nx, nz);
-                        waiting.borrow_mut().insert((nx, nz), known);
-                        known
-                    }) {
+                    let alias = self.alias.clone();
+                    let stored = move |x: i32, z: i32| alias.chunk(x, z);
+                    if self
+                        .decoration_order
+                        .blocked_stored(x, z, stored, |nx, nz| {
+                            if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
+                                return known;
+                            }
+                            let known = waits_for(self, nx, nz);
+                            waiting.borrow_mut().insert((nx, nz), known);
+                            known
+                        })
+                    {
                         continue;
                     }
-                    let keys: [(i32, i32); 9] =
-                        std::array::from_fn(|i| (x + (i as i32 % 3) - 1, z + (i as i32 / 3) - 1));
+                    // On an aliased level a neighbour across the aliased edge is its stored chunk:
+                    // the region's slots hold it where its alias lies.
+                    let keys: [(i32, i32); 9] = std::array::from_fn(|i| {
+                        world
+                            .chunks
+                            .canonical((x + (i as i32 % 3) - 1, z + (i as i32 / 3) - 1))
+                    });
                     // A final neighbour cannot be generated again: a generator that
                     // can decorates beside it (a chunk of an older world), writing
                     // into it as vanilla's features do; the others skip decoration
@@ -2803,6 +2869,7 @@ impl Streaming {
                     cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                     forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                     band: self.band.as_ref(),
+                    alias: &self.alias,
                 };
                 self.waiting.retain(|&(x, sy, z)| {
                     let back = ranges.in_view(x, z);
@@ -2837,6 +2904,7 @@ impl Streaming {
                 cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                 forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                 band: self.band.as_ref(),
+                alias: &self.alias,
             };
             for ((x, z), sections) in columns.iter().copied() {
                 if !world.chunks.contains_key(&(x, z)) {
@@ -2858,7 +2926,7 @@ impl Streaming {
                 // back.
                 let ready = (-1..=1).all(|dz| {
                     (-1..=1).all(|dx| {
-                        let n = (x + dx, z + dz);
+                        let n = world.chunks.canonical((x + dx, z + dz));
                         self.lit.contains(&n) && !self.lighting.contains_key(&n)
                     })
                 });
@@ -2916,6 +2984,7 @@ impl Streaming {
                 cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                 forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                 band: self.band.as_ref(),
+                alias: &self.alias,
             },
             world,
             generating: &self.generating,
@@ -3055,6 +3124,7 @@ impl Streaming {
             cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
             forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
             band: self.band.as_ref(),
+            alias: &self.alias,
         }
     }
     fn near_finished(&self, x: i32, z: i32, reach: i32) -> bool {
@@ -3298,7 +3368,8 @@ impl Streaming {
     pub fn rank_full_task(&mut self, x: i32, z: i32) {
         for dx in -1..=1 {
             for dz in -1..=1 {
-                self.decoration_order.rank_or_append(x + dx, z + dz);
+                let (x, z) = self.stored(x + dx, z + dz);
+                self.decoration_order.rank_or_append(x, z);
             }
         }
     }
@@ -3323,6 +3394,7 @@ impl Streaming {
     /// Update one saved forced ticket without waiting for generation. An add
     /// ranks decoration; gameplay uses `set_forced_loaded` for the load barrier.
     pub fn set_forced(&mut self, x: i32, z: i32, forced: bool) -> bool {
+        let (x, z) = self.stored(x, z);
         let mut changed = false;
         self.set_forced_area((x, z), (x, z), forced, |_, _, c| changed = c);
         changed
@@ -3330,6 +3402,7 @@ impl Streaming {
     /// `ServerLevel.setChunkForced`: a newly forced column is present before
     /// returning. Repeated adds and removals only report the set change.
     pub fn set_forced_loaded(&mut self, world: &mut World, x: i32, z: i32, forced: bool) -> bool {
+        let (x, z) = self.stored(x, z);
         let changed = self.set_forced(x, z, forced);
         if forced && changed {
             while !world.chunks.contains_key(&(x, z)) {
@@ -3459,12 +3532,25 @@ impl Streaming {
             self.settle(chunk);
         }
     }
+    /// The level's chunk alias, given when the level opens: what [`Streaming::load_forced`] keeps
+    /// its chunks by. Each plan update takes the world's alias again.
+    pub fn set_alias(&mut self, alias: LevelAlias) {
+        self.alias = alias;
+    }
+    /// The level's chunk alias.
+    pub fn alias(&self) -> &LevelAlias {
+        &self.alias
+    }
     /// The level's saved forced state: `/forceload`'s chunks, and the mods'
     /// tickets (of controllers that are registered), which wait in
     /// `take_loaded_tickets`.
     pub fn load_forced(&mut self, commanded: HashSet<(i32, i32)>, tickets: Vec<ModTicket>) {
         self.mod_tickets = ModTickets::from_saved(tickets);
-        self.commanded = commanded;
+        // Kept by stored chunk, as `set_forced` keeps them.
+        self.commanded = commanded
+            .into_iter()
+            .map(|(x, z)| self.stored(x, z))
+            .collect();
         self.forced.clear();
         let held: Vec<_> = self.commanded.iter().copied().collect();
         for chunk in held {
@@ -3540,12 +3626,14 @@ impl Streaming {
     ) {
         for x in x0..=x1 {
             for z in z0..=z1 {
+                // Kept by stored chunk: an area may be named at any alias.
+                let key = self.stored(x, z);
                 let changed = if forced {
-                    self.commanded.insert((x, z))
+                    self.commanded.insert(key)
                 } else {
-                    self.commanded.remove(&(x, z))
+                    self.commanded.remove(&key)
                 };
-                self.settle((x, z));
+                self.settle(key);
                 each(x, z, changed);
             }
         }
@@ -3558,6 +3646,7 @@ impl Streaming {
     /// ranked before.
     fn rank_forced(&mut self, x0: i32, z0: i32, x1: i32, z1: i32) {
         for (x, z) in horizon_world::worldgen::decoration_order::forced_order(x0, z0, x1, z1) {
+            let (x, z) = self.stored(x, z);
             self.decoration_order.rank_or_append(x, z);
         }
     }
@@ -3703,8 +3792,17 @@ impl ViewArrival {
 const FORCED_FULL_RING: i32 = 2;
 const FORCED_FEATURES_RING: i32 = 3;
 const FORCED_TERRAIN_RING: i32 = 4;
+/// How far past the stored chunks an aliased level's areas reach (`Ranges::images`): the widest
+/// view distance with the generation margins and rings past it.
+const IMAGE_REACH: i32 = 48;
+/// No alias, for the ranges of a level without one.
+#[cfg(test)]
+static NO_ALIAS: LevelAlias = LevelAlias::NONE;
 /// The areas kept loaded: circles around the player and `extra`, and forced chunks.
 struct Ranges<'a> {
+    /// The level's chunk alias. The areas are given at stored chunks, and a stored chunk counts
+    /// as near one when an alias of it beside the stored ones is (`images`).
+    alias: &'a LevelAlias,
     center: (i32, i32),
     radius: i32,
     extra: &'a [((i32, i32), i32)],
@@ -3732,6 +3830,17 @@ pub struct Band {
     pub circle: Option<((i32, i32), i32)>,
 }
 impl Band {
+    /// The same band moved `dx`, `dz` chunks.
+    pub fn shift(&mut self, dx: i32, dz: i32) {
+        self.x0 += dx;
+        self.x1 += dx;
+        self.z0 += dz;
+        self.z1 += dz;
+        if let Some(((cx, cz), _)) = &mut self.circle {
+            *cx += dx;
+            *cz += dz;
+        }
+    }
     /// Whether (x, z) lies within `margin` (Chebyshev) of one of the band's
     /// chunks: the square of side `2 * margin + 1` around it meets the
     /// rectangle at a point inside the circle.
@@ -3994,8 +4103,8 @@ impl Ranges<'_> {
     /// `distance`, or the band's nearer priority close to it.
     fn priority(&self, x: i32, z: i32) -> i64 {
         let own = self.distance(x, z);
-        match self.band {
-            Some(band) if band.within(x, z, 4) => own.min(band.priority(x, z)),
+        match (self.band, self.band_image(x, z, 4)) {
+            (Some(band), Some((x, z))) => own.min(band.priority(x, z)),
             _ => own,
         }
     }
@@ -4041,6 +4150,22 @@ impl Ranges<'_> {
     /// circles, so a fixed margin alone misses the corners of those squares
     /// (render distance 2 never finished the chunks next to the player).
     fn near_finished(&self, x: i32, z: i32, reach: i32) -> bool {
+        self.images(x, z)
+            .any(|(x, z)| self.near_finished_flat(x, z, reach))
+    }
+    /// The stored chunk chunk (`x`, `z`) names: itself, without an alias.
+    fn stored(&self, x: i32, z: i32) -> (i32, i32) {
+        self.alias.chunk(x, z)
+    }
+    /// The positions of stored chunk (`x`, `z`) an area at stored chunks can be near: itself, and
+    /// on an aliased level its aliases within [`IMAGE_REACH`] of a stored chunk.
+    fn images(&self, x: i32, z: i32) -> impl Iterator<Item = (i32, i32)> {
+        let mut images: SmallVec<[(i32, i32); 4]> = smallvec::smallvec![(x, z)];
+        self.alias
+            .aliases_near(x, z, IMAGE_REACH, |at| images.push(at));
+        images.into_iter()
+    }
+    fn near_finished_flat(&self, x: i32, z: i32, reach: i32) -> bool {
         let gap = |d: i32| i64::from((d.abs() - reach).max(0));
         let (dx, dz) = (gap(x - self.center.0), gap(z - self.center.1));
         let r = i64::from(self.radius + 1);
@@ -4050,13 +4175,44 @@ impl Ranges<'_> {
             || self.in_band(x, z, 1 + reach)
     }
     fn in_range(&self, x: i32, z: i32, margin: i32) -> bool {
+        self.images(x, z)
+            .any(|(x, z)| self.in_range_flat(x, z, margin))
+    }
+    fn in_range_flat(&self, x: i32, z: i32, margin: i32) -> bool {
         self.in_main_range(x, z, margin)
             || self.in_extra(x, z, margin)
             || self.in_band(x, z, margin)
     }
-    /// Within `margin` of the pregeneration band.
+    /// Within `margin` of the pregeneration band, at any position naming stored chunk (`x`, `z`).
     fn in_band(&self, x: i32, z: i32, margin: i32) -> bool {
-        self.band.is_some_and(|b| b.within(x, z, margin))
+        self.band_image(x, z, margin).is_some()
+    }
+    /// The position naming stored chunk (`x`, `z`) within `margin` of the pregeneration band:
+    /// itself, or an alias. A band can reach much farther past the stored chunks than
+    /// [`IMAGE_REACH`] (a wide square or circle across an aliased edge), so its aliases are asked
+    /// out to the band's far edge.
+    fn band_image(&self, x: i32, z: i32, margin: i32) -> Option<(i32, i32)> {
+        let band = self.band?;
+        if band.within(x, z, margin) {
+            return Some((x, z));
+        }
+        if !self.alias.is_some() {
+            return None;
+        }
+        let reach = [band.x0, band.x1, band.z0, band.z1]
+            .into_iter()
+            .map(|v| v.unsigned_abs())
+            .max()
+            .unwrap_or(0)
+            .saturating_add(margin.unsigned_abs())
+            .min(i32::MAX as u32) as i32;
+        let mut image = None;
+        self.alias.aliases_near(x, z, reach, |(ax, az)| {
+            if image.is_none() && band.within(ax, az, margin) {
+                image = Some((ax, az));
+            }
+        });
+        image
     }
     /// Within `margin` of an extra area's square (Chebyshev distance, as
     /// vanilla's ticket levels spread).
@@ -4073,7 +4229,9 @@ impl Ranges<'_> {
     /// The columns meshed for drawing: those vanilla draws around the
     /// player (`in_view_distance`), and forced ones.
     fn in_view(&self, x: i32, z: i32) -> bool {
-        in_view_distance(self.center, self.radius, x, z) || self.forced.contains(&(x, z))
+        self.images(x, z).any(|(x, z)| {
+            in_view_distance(self.center, self.radius, x, z) || self.forced.contains(&(x, z))
+        })
     }
     fn in_main_range(&self, x: i32, z: i32, margin: i32) -> bool {
         let r = i64::from(self.radius + margin);
@@ -4229,7 +4387,9 @@ fn take_resent_column(
     if relight {
         for dz in -1..=1 {
             for dx in -1..=1 {
-                world.dirty_light.insert((key.0 + dx, key.1 + dz));
+                world
+                    .dirty_light
+                    .insert(world.chunks.canonical((key.0 + dx, key.1 + dz)));
             }
         }
     }
@@ -4560,6 +4720,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         retain_decoration_order(&mut order, &spawn_ranges, &empty_protos);
         for (x, z) in [(0, 0), (-1, 0), (0, -1), (1, 0)] {
@@ -4614,6 +4775,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: Some(&band),
+            alias: &NO_ALIAS,
         };
         let mut order = DecorationOrder::default();
         for z in band.z0 - 4..=band.z1 + 4 {
@@ -5785,6 +5947,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         let generate = |x, z, priority, order| Queued {
             priority,
@@ -6027,6 +6190,7 @@ mod tests {
                     cover: None,
                     forced_cover: None,
                     band: None,
+                    alias: &NO_ALIAS,
                 },
                 world: &self.world,
                 generating: &self.generating,
@@ -6550,6 +6714,7 @@ mod tests {
                     cover: None,
                     forced_cover: None,
                     band: None,
+                    alias: &NO_ALIAS,
                 };
                 let square = |x: i32, z: i32, n: i32| {
                     (-n..=n).flat_map(move |dz| (-n..=n).map(move |dx| (x + dx, z + dz)))
@@ -6607,6 +6772,7 @@ mod tests {
                     cover: None,
                     forced_cover: None,
                     band: None,
+                    alias: &NO_ALIAS,
                 };
                 let span = radius * 3 + 20;
                 for x in -span..=span {
@@ -6629,6 +6795,94 @@ mod tests {
         }
     }
 
+    /// On an aliased level the areas sit at stored chunks, and a stored chunk across the aliased
+    /// edge from one is kept as its alias beside the area is: a player at chunk 1 of a level
+    /// whose X repeats every 64 chunks keeps chunk 63 (its alias -1) and a forced chunk at 0 keeps
+    /// 63 meshed and loaded, as an endless level keeps -1.
+    /// A pregeneration band wider than the image reach across an aliased edge still asks for the
+    /// stored chunks its far aliases name: on a 64-chunk X repeat, a square band over X 63..=127
+    /// needs stored X 50 (its alias 114), and a circle shifted to X 1..=255 needs stored X 0 (its
+    /// alias 128).
+    #[test]
+    fn a_wide_band_across_an_aliased_edge_reaches_its_far_aliases() {
+        let alias = LevelAlias::new(Some(Arc::new(horizon_core::chunk_alias::RepeatX(64))));
+        let forced = HashSet::new();
+        let ranges = |band| Ranges {
+            center: (0, 0),
+            radius: -1,
+            extra: &[],
+            forced: &forced,
+            cover: None,
+            forced_cover: None,
+            band: Some(band),
+            alias: &alias,
+        };
+        let square = Band {
+            x0: 63,
+            x1: 127,
+            z0: 968,
+            z1: 1032,
+            circle: None,
+        };
+        assert!(ranges(&square).in_range(50, 1000, 0));
+        assert!(!ranges(&square).in_range(50, 900, 0));
+        let circle = Band {
+            x0: 1,
+            x1: 255,
+            z0: 860,
+            z1: 880,
+            circle: Some(((128, 1000), 128)),
+        };
+        assert!(ranges(&circle).in_range(0, 873, 0));
+    }
+
+    #[test]
+    fn an_area_beside_an_aliased_edge_keeps_the_chunks_across_it() {
+        let alias = LevelAlias::new(Some(Arc::new(horizon_core::chunk_alias::RepeatX(64))));
+        let forced = HashSet::from([(0, 40)]);
+        let r = Ranges {
+            center: (1, 0),
+            radius: 8,
+            extra: &[],
+            forced: &forced,
+            cover: None,
+            forced_cover: None,
+            band: None,
+            alias: &alias,
+        };
+        let flat = Ranges {
+            center: (1, 0),
+            radius: 8,
+            extra: &[],
+            forced: &forced,
+            cover: None,
+            forced_cover: None,
+            band: None,
+            alias: &NO_ALIAS,
+        };
+        for decorates in [true, false] {
+            for z in -12..=12 {
+                for x in 0..64 {
+                    // The alias of `x` beside the stored chunks at 0..64: x - 64 for the east end.
+                    let near = if x >= 32 { x - 64 } else { x };
+                    assert_eq!(
+                        r.requested(x, z, decorates),
+                        flat.requested(near, z, decorates),
+                        "({x}, {z})"
+                    );
+                    assert_eq!(
+                        r.unloaded(x, z, decorates),
+                        flat.unloaded(near, z, decorates),
+                        "({x}, {z})"
+                    );
+                    assert_eq!(r.in_view(x, z), flat.in_view(near, z), "({x}, {z})");
+                }
+            }
+        }
+        assert!(r.requested(63, 0, false) && !r.unloaded(63, 40, false));
+        assert_eq!(r.stored(-1, 5), (63, 5));
+    }
+
     /// An idle dedicated server keeps no area around its centre: only a spawn
     /// search's chunk (FULL alone: its 3x3 decorated, 5x5 generated) and the
     /// forced chunks.
@@ -6644,6 +6898,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         for x in -5i32..=15 {
             for z in -13i32..=7 {
@@ -6678,6 +6933,7 @@ mod tests {
                 cover: None,
                 forced_cover: None,
                 band: None,
+                alias: &NO_ALIAS,
             };
             let level = |x: i32, z: i32| 31 + ((x - 40).abs().max((z + 9).abs()) - view).max(0);
             for x in 40 - view - 8..=40 + view + 8 {
@@ -6733,6 +6989,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         let level = |x: i32, z: i32| 31 + (x - 40).abs().max((z + 40).abs());
         for x in 40 - 6..=40 + 6 {
@@ -6874,6 +7131,7 @@ mod cover_tests {
                 cover,
                 forced_cover: None,
                 band: None,
+                alias: &NO_ALIAS,
             };
             let (scan, grid) = (ranges(None), ranges(Some(&cover)));
             let span = [4, 30, 120][case % 3] + 40;
@@ -6918,6 +7176,7 @@ mod cover_tests {
                 cover,
                 forced_cover: None,
                 band: None,
+                alias: &NO_ALIAS,
             };
             let (scan, buckets) = (ranges(None), ranges(Some(&cover)));
             // Around each area, and on a coarse lattice over the whole spread. A debug build
@@ -6994,6 +7253,7 @@ mod cover_tests {
                 cover,
                 forced_cover: None,
                 band: None,
+                alias: &NO_ALIAS,
             };
             // The columns streaming asks about: everything kept, and the
             // generation scan's ring past it.
