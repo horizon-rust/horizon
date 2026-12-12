@@ -173,3 +173,105 @@ fn an_explicit_cause_of_none_credits_no_one() {
         "an explicit cause of none"
     );
 }
+
+/// `ServerExplosion.hurtEntities`: a projectile whose type is in
+/// `#minecraft:redirectable_projectile` becomes `damageSource.getEntity()`'s
+/// (a ghast's fireball, both wind charges), pushed or not; the rest keep
+/// their owner. A blast with no direct entity clears the owner.
+#[test]
+#[ignore = "daily"]
+fn a_blast_hands_redirectable_projectiles_to_its_direct_entity() {
+    use horizon_client::projectiles::{Projectile, ProjectileKind};
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.build_registries();
+    let ghast = 91;
+    let kind = game.res.mob_types().get("minecraft:ghast").unwrap().clone();
+    game.mobs
+        .push(Mob::new(ghast, kind, Vec3::new(40.0, 64.0, 40.0), 0.0));
+    let ghast_uuid = game.uuid_for(ghast);
+    let at = Vec3::new(10.5, 64.0, 8.5);
+    let shot = |id: u32, kind: ProjectileKind, velocity: Vec3| {
+        let mut p = Projectile::new(kind, at, Some(Who::Player));
+        p.id = id;
+        p.velocity = velocity;
+        p
+    };
+    game.creatures
+        .projectiles
+        .push(shot(201, ProjectileKind::WindCharge, Vec3::new(0.0, 1.5, 0.0)));
+    game.creatures.projectiles.push(shot(
+        202,
+        ProjectileKind::LargeFireball { power: 1 },
+        Vec3::new(1.0, 0.0, 0.0),
+    ));
+    game.creatures.projectiles.push(shot(
+        203,
+        ProjectileKind::SmallFireball,
+        Vec3::new(1.0, 0.0, 0.0),
+    ));
+    game.creatures.projectiles.push(shot(
+        204,
+        ProjectileKind::Arrow {
+            base_damage: 2.0,
+            critical: false,
+            effect: None,
+        },
+        Vec3::new(1.0, 0.0, 0.0),
+    ));
+    let center = [8.5, 64.0, 8.5];
+    // A mob's own blast: the mob is the damage source's entity.
+    game.combat.explosion_source = Some(ghast);
+    game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
+        .unwrap();
+    let (wind, fireball, small, arrow) = (
+        &game.creatures.projectiles[0],
+        &game.creatures.projectiles[1],
+        &game.creatures.projectiles[2],
+        &game.creatures.projectiles[3],
+    );
+    assert_eq!(wind.owner, Some(Who::Mob(ghast)), "the wind charge's owner");
+    assert_eq!(wind.owner_uuid, Some(ghast_uuid));
+    assert_eq!(
+        wind.velocity,
+        Vec3::new(0.0, 1.5, 0.0),
+        "a wind charge takes no push, only the new owner"
+    );
+    assert_eq!(
+        fireball.owner,
+        Some(Who::Mob(ghast)),
+        "the ghast fireball's owner"
+    );
+    assert_eq!(fireball.owner_uuid, Some(ghast_uuid));
+    assert!(fireball.velocity.x > 1.0, "the fireball was pushed");
+    assert_eq!(
+        small.owner,
+        Some(Who::Player),
+        "a small fireball is not redirectable"
+    );
+    assert_eq!(arrow.owner, Some(Who::Player), "an arrow keeps its owner");
+    // A blast with no entity behind it (a bed's): the owner is cleared,
+    // as `EntityReference.of(null)` is.
+    game.combat.explosion_source = None;
+    game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
+        .unwrap();
+    let (wind, fireball) = (
+        &game.creatures.projectiles[0],
+        &game.creatures.projectiles[1],
+    );
+    assert_eq!(wind.owner, None, "a sourceless blast clears the owner");
+    assert_eq!(wind.owner_uuid, None);
+    assert_eq!(fireball.owner, None);
+    assert_eq!(fireball.owner_uuid, None);
+    // The player as the direct entity: theirs again, with their UUID —
+    // the owner every hit and deflect check reads from here on.
+    if let Some(player_id) = game.player.as_ref().map(|p| p.entity_id as u32) {
+        game.combat.explosion_direct = Some(player_id);
+        game.server_explode(center, 4.0, BlockInteraction::Destroy, false)
+            .unwrap();
+        game.combat.explosion_direct = None;
+        let wind = &game.creatures.projectiles[0];
+        assert_eq!(wind.owner, Some(Who::Player));
+        assert_eq!(wind.owner_uuid, game.player_uuid_of(None));
+    }
+}
