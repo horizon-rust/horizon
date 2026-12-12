@@ -301,10 +301,19 @@ impl Game<'_> {
     /// plain stack the generic port synthesizes for a count-1 held stack
     /// with no components, so its provenance id survives; any enchantments
     /// or trim the synthesized stack carried from the gear store stay on it.
+    /// That swap is only for the main hand the generic port took in this
+    /// call: on the death path `finish_death` may already have dropped and
+    /// cleared it while the transport copy remains, leaving a later
+    /// preserved slot first in the drops.
     pub(super) fn golem_preserved_equipment(m: &mut Mob) -> Vec<ItemStack> {
         let carried = held(m).cloned();
-        let preserved_mainhand =
-            carried.is_some() && horizon_client::mobs::drops::is_preserved(m, "mainhand");
+        let preserved_mainhand = carried.is_some()
+            && horizon_client::mobs::drops::is_preserved(m, "mainhand")
+            && horizon_client::mobs::finalize::equipment_stack(
+                m,
+                horizon_core::equipment_slot::EquipmentSlot::MainHand,
+            )
+            .is_some_and(|s| s.count > 0 && &*s.item != "minecraft:air");
         let mut dropped = horizon_client::mobs::drops::drop_preserved_equipment(m);
         if preserved_mainhand
             && let Some(stack) = dropped.first_mut()

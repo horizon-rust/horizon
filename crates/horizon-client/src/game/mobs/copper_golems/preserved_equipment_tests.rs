@@ -113,6 +113,49 @@ fn a_tracked_held_stack_keeps_its_identity_on_statue_conversion() {
     });
 }
 
+/// On the death path `finish_death` has already dropped and cleared a
+/// preserved main hand when this wrapper runs, but the transport copy
+/// remains. The first generic drop is then a later preserved slot and
+/// must keep its own stack, even when it carries the same item.
+#[test]
+#[ignore = "daily"]
+fn a_later_preserved_slot_is_not_overwritten_by_the_held_stack() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+        let mut m = golem(game);
+        let held_id = horizon_core::provenance::StackId::from_raw(0x5eed_0000_0000_0002);
+        let mut held_stack = ItemStack::new("minecraft:diamond", 1);
+        held_stack.stack_id = held_id;
+        set_held(&mut m, Some(held_stack));
+        let head_id = horizon_core::provenance::StackId::from_raw(0x5eed_0000_0000_0003);
+        let mut head_stack = ItemStack::new("minecraft:diamond", 1);
+        head_stack.stack_id = head_id;
+        head_stack.damage = 7;
+        m.extra.set_slot_stack(
+            horizon_items::equipment::HEAD,
+            Some(head_stack),
+        );
+        // `finish_death` dropped the preserved main hand and cleared its
+        // slot; the transport copy it does not clear is still held here.
+        m.extra.set_main_hand_stack(None);
+        let mut chances = [horizon_client::mobs::drops::DEFAULT_DROP_CHANCE; 8];
+        chances[MAINHAND] = 2.0;
+        chances[HEAD] = 2.0;
+        m.extra.drop_chances = Some(Box::new(chances));
+
+        let dropped = Game::golem_preserved_equipment(&mut m);
+        assert_eq!(dropped.len(), 1, "only the preserved head slot drops here");
+        assert!(
+            dropped[0].stack_id.same_id(head_id),
+            "the head stack keeps its identity: {:?}",
+            dropped[0].stack_id
+        );
+        assert!(held(&m).is_none(), "the transport copy left the golem");
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn unpreserved_equipment_stays_on_the_golem() {
