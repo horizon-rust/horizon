@@ -1104,7 +1104,7 @@ mod tests {
 
     #[test]
     fn old_better_grass_migration_matches_saved_options_precedence() {
-        let mut extras = Extras::default();
+        let mut extras = Extras::parse(" betterGrass:off\n");
         extras.read_old_options(
             " betterGrass:off\n",
             "horizonBetterGrass:\"fast\"\nhorizonBetterGrass:\"fancy\"\n",
