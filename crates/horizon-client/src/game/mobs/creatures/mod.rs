@@ -1734,11 +1734,34 @@ impl Game<'_> {
             let drawn = horizon_client::mobs::cube::split_count(&mut dying);
             if drawn > 0 {
                 let count = self.mob_split_count(&dying, drawn);
+                // `AbstractCubeMob.remove` captures `getTeam()` into the
+                // `ConversionParams` before the loop; `ConversionType.
+                // convertCommon` adds each child to that team and takes the
+                // parent out of it while it is still the parent's team.
+                self.load_scoreboard();
+                let dying_name = horizon_client::save::uuid_text(self.uuid_for(dying.id));
+                let team = self
+                    .score
+                    .board
+                    .players_team(&dying_name)
+                    .map(|t| t.name.clone());
                 for i in 0..count {
                     self.next_entity += 1;
                     let mut child =
                         Mob::new(self.next_entity, dying.kind.clone(), dying.position, 0.0);
                     horizon_client::mobs::cube::split_child(&mut dying, &mut child, i);
+                    if let Some(team) = &team {
+                        let child_name = horizon_client::save::uuid_text(self.uuid_for(child.id));
+                        self.score.board.add_to_team(&child_name, team);
+                        if self
+                            .score
+                            .board
+                            .players_team(&dying_name)
+                            .is_some_and(|t| &t.name == team)
+                        {
+                            self.score.board.remove_from_team(&dying_name);
+                        }
+                    }
                     self.mobs.push(child);
                     self.native_mobs_joined(self.mobs.len() - 1, false);
                 }
@@ -9519,6 +9542,48 @@ mod tests {
             let new = uuid_text(game.uuid_for(id));
             assert_eq!(game.score.board.players_team(&new).unwrap().name, "test");
             assert!(game.score.board.players_team(&old).is_none());
+        });
+    }
+
+    /// `AbstractCubeMob.remove` + `ConversionType.convertCommon`: a dead
+    /// cube's split children join the parent's scoreboard team, and the
+    /// parent leaves it.
+    #[test]
+    #[ignore = "daily"]
+    fn split_cube_children_inherit_the_parents_team() {
+        use horizon_client::{mobs::Mob, save::uuid_text};
+        use horizon_core::geometry::Vec3;
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let kind = game.res.mob_types().get("minecraft:slime").unwrap().clone();
+            let mut parent = Mob::new(100, kind, Vec3::ZERO, 0.0);
+            horizon_client::mobs::cube::set_size(&mut parent, 4);
+            game.mobs.push(parent.clone());
+            game.next_entity = 100;
+            let old = uuid_text(game.uuid_for(100));
+            game.load_scoreboard();
+            game.score.board.add_team("test");
+            game.score.board.add_to_team(&old, "test");
+            game.split_dead_cube(parent);
+            let children: Vec<u32> = game
+                .mobs
+                .iter()
+                .filter(|m| m.id != 100)
+                .map(|m| m.id)
+                .collect();
+            assert!(children.len() >= 2, "a size-4 slime splits: {children:?}");
+            for id in &children {
+                let name = uuid_text(game.uuid_for(*id));
+                assert_eq!(
+                    game.score.board.players_team(&name).unwrap().name,
+                    "test",
+                    "split child {id} keeps the parent's team"
+                );
+            }
+            assert!(
+                game.score.board.players_team(&old).is_none(),
+                "the dead parent leaves the team"
+            );
         });
     }
 
