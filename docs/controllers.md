@@ -58,7 +58,8 @@ once per loop iteration next to winit's events.
   enough to read a "my controller does nothing" report:
   - `Controller reader started: N connected` when gilrs opens (the Gamepad
     option is on and this build has controllers). Without it, the game never
-    looked for a pad.
+    looked for a pad; `Controller reader unavailable` says gilrs has no backend
+    on that system.
   - `Controller connected: <name> (<vendor>:<product>, mapping sdl|driver|none,
     uuid <id>)` for each pad there at that moment and each one that connects
     later: what `horizon-ctl pad status` lists. `mapping` is where the layout

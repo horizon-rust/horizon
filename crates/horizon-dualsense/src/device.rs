@@ -569,7 +569,7 @@ impl Writer {
             self.scans_left = 0;
             log::warn!(
                 "Horizon: the DualSense opens for output and fails at once; \
-                 it is left alone until a controller connects"
+                 it is left alone until a controller comes or goes"
             );
         }
     }

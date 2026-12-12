@@ -150,7 +150,10 @@ fn open_reader() -> Option<gilrs::Gilrs> {
             }
             Some(gilrs)
         }
-        Err(gilrs::Error::NotImplemented(_)) => None,
+        Err(gilrs::Error::NotImplemented(_)) => {
+            log::info!("Controller reader unavailable: gilrs has no backend on this system");
+            None
+        }
         Err(e) => {
             log::warn!("Horizon: controllers are unavailable: {e}");
             None
@@ -455,7 +458,7 @@ impl Pads {
                     self.devices.shown_light = None;
                 }
                 E::Disconnected => {
-                    log::info!("Controller disconnected: {}", gilrs.gamepad(id).name());
+                    log::info!("Controller disconnected: {}", describe(&gilrs.gamepad(id)));
                     self.devices.known.retain(|known| *known != id);
                     self.devices.heard.retain(|heard| *heard != id);
                     self.connections.push(Connection::Disconnected {
@@ -822,7 +825,7 @@ impl PadRouter {
                     }
                 }
                 gilrs::EventType::Disconnected => {
-                    log::info!("Controller disconnected: {}", gilrs.gamepad(id).name());
+                    log::info!("Controller disconnected: {}", describe(&gilrs.gamepad(id)));
                     // Its own output goes with it: a link on the old one buzzes nothing.
                     self.xbox.retain(|(pad, _)| *pad != id);
                     self.heard.retain(|heard| *heard != id);
