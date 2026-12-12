@@ -211,6 +211,12 @@ pub(super) struct MoveOrigin {
     pub(super) rests_on_ground: bool,
 }
 
+/// Detailed position and damage logs are for isolated movement diagnostics only.
+pub fn trace_movement() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("HORIZON_TRACE_MOVEMENT").is_some_and(|v| v == "1"))
+}
+
 pub struct Guest {
     /// Identity generation and journal binding
     pub residency: crate::join_seq::residency::member::Member,
@@ -718,6 +724,13 @@ pub struct Guest {
 }
 
 impl Guest {
+    /// Mark the change of owner on the same log timeline as movement corrections and deaths.
+    pub fn trace_handoff(&self, reason: &str) {
+        if trace_movement() {
+            log::info!("[handoff] {}: {reason} in {}", self.name, self.dimension);
+        }
+    }
+
     /// Allocate the next protocol window and a non-reusable menu identity.
     pub fn next_menu_window(&mut self) -> i32 {
         self.next_window = self.next_window % 100 + 1;

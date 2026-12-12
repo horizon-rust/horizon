@@ -295,6 +295,9 @@ impl Hub {
         to: [f64; 3],
         ctx: &TickCtx,
     ) {
+        if !crate::lan::guest::trace_movement() {
+            return;
+        }
         let ticks = self.ticks;
         let chunk = |p: [f64; 3]| ((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4);
         let held = |p: [f64; 3]| ctx.world.chunks.contains_key(&chunk(p));

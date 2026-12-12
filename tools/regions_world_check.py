@@ -132,7 +132,7 @@ def prepare(directory, world, port, view, seed, regions, ops=()):
 
 
 def start_server(command, directory, log):
-    server = sb.Server(command, directory, log)
+    server = sb.Server(command, directory, log, env=lab.game_env(HORIZON_TRACE_MOVEMENT=1))
     server.wait_for(sb.DONE, 900)
     return server
 

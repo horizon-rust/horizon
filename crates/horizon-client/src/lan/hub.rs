@@ -1113,6 +1113,9 @@ impl Hub {
     /// A region's hub that is merged into this one: its guests and what its tick left. They were never home,
     /// so unlike [`Hub::take_guests_back`] nothing of the server's roster changes hands.
     pub fn take_peer_guests(&mut self, peer: &mut Hub) {
+        for guest in peer.guests.iter() {
+            guest.trace_handoff("merge");
+        }
         self.guests.extend(peer.guests.take_rows());
         self.native_menu_events.append(&mut peer.native_menu_events);
         self.native_tracking.append(&mut peer.native_tracking);

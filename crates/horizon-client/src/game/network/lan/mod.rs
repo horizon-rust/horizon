@@ -180,6 +180,9 @@ impl LanHost {
         r.hub.copy_region_settings(&self.hub);
         r.native_commands_sent = self.native_commands_sent;
         r.sleep_ignored = self.sleep_ignored.clone();
+        for guest in &guests {
+            guest.trace_handoff("split");
+        }
         r.hub.guests.extend(guests);
         for conn in conns {
             if let Some(p) = self.play.remove(conn) {
@@ -244,6 +247,7 @@ impl LanHost {
         if let Some((id, s)) = kit.mob_state {
             self.mob_state.entry(dim).or_default().insert(id, s);
         }
+        kit.guest.trace_handoff("transfer");
         self.hub.guests.push(kit.guest);
         self.hub.restore_guest_order();
     }

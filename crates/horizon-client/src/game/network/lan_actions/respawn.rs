@@ -432,7 +432,7 @@ impl Game<'_> {
             // Where in its life the guest died (horizon-rust/horizon#16273): the deaths around a join, a
             // hand-off or a chunk still loading are told from the rest by this line and the death message that
             // follows it.
-            {
+            if horizon_client::lan::guest::trace_movement() {
                 let ticks = host.hub.ticks;
                 let g = &host.hub.guests[gi];
                 let chunk = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);

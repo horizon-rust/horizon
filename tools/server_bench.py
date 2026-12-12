@@ -852,7 +852,8 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
     if args.nice:
         command = ['nice', '-n', str(args.nice), *command]
     started = time.time()
-    server = Server(command, directory, out / f'{name}.log')
+    server = Server(command, directory, out / f'{name}.log',
+                    env=lab.game_env(HORIZON_TRACE_MOVEMENT=1) if kind == 'horizon' else None)
     try:
         server.wait_for(PUMPKIN_READY if kind == 'pumpkin' else DONE, 600)
         result['start_seconds'] = round(time.time() - started, 2)
