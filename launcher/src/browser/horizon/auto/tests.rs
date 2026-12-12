@@ -176,7 +176,7 @@ fn a_new_version_that_drops_content_is_named() {
 
 /// The installed ruby: the browser's entry and the file's bytes.
 fn installed_ruby(home: &Path) -> (String, Vec<u8>) {
-    let list = installed::Installed::load(home);
+    let list = installed::Installed::load(home).unwrap();
     let e = list.find(SourceId::Horizon, "ruby").unwrap();
     (e.version.clone(), fs::read(home.join(&e.file)).unwrap())
 }
@@ -196,7 +196,7 @@ fn updates_holds_and_keeps_the_replaced_file_until_the_next_start() {
         p,
         &p.versions[0],
         &home,
-        &|_| Ok(()),
+        |_| Ok(None),
         &|_, _| {},
     )
     .unwrap();
@@ -296,7 +296,7 @@ fn wasm_update_waits_for_the_player() {
         p,
         &p.versions[0],
         &home,
-        &|_| Ok(()),
+        |_| Ok(None),
         &|_, _| {},
     )
     .unwrap();
@@ -324,11 +324,11 @@ fn backup_paths_stay_in_the_backup_folder() {
         p,
         &p.versions[0],
         &home,
-        &|_| Ok(()),
+        |_| Ok(None),
         &|_, _| {},
     )
     .unwrap();
-    let mut entry = installed::Installed::load(&home).entries.remove(0);
+    let mut entry = installed::Installed::load(&home).unwrap().entries.remove(0);
     entry.version = "../../outside".into();
     let kept = keep(&home, &entry).unwrap();
     assert_eq!(kept.copy, "mod-browser/replaced/ruby");
@@ -363,11 +363,11 @@ fn failed_restore_keeps_its_record_for_retry() {
         p,
         &p.versions[0],
         &home,
-        &|_| Ok(()),
+        |_| Ok(None),
         &|_, _| {},
     )
     .unwrap();
-    let entry = installed::Installed::load(&home).entries.remove(0);
+    let entry = installed::Installed::load(&home).unwrap().entries.remove(0);
     let mut kept = keep(&home, &entry).unwrap();
     kept.pid = 0;
     save_kept(&home, &[kept.clone()]).unwrap();
@@ -406,11 +406,11 @@ fn an_update_cut_short_is_rolled_back_at_the_next_start() {
         p,
         &p.versions[0],
         &home,
-        &|_| Ok(()),
+        |_| Ok(None),
         &|_, _| {},
     )
     .unwrap();
-    let before = installed::Installed::load(&home);
+    let before = installed::Installed::load(&home).unwrap();
     let old = before.find(SourceId::Horizon, "ruby").unwrap().clone();
     // An earlier launcher kept 1.0.0, then stopped with a half-written file and the list still
     // naming 1.0.0.
@@ -508,12 +508,12 @@ fn auto_update_and_manual_mutation_do_not_race_or_lose_entries() {
         p_ruby,
         &p_ruby.versions[1], // 1.0.0
         &home,
-        &|_| Ok(()),
+        |_| Ok(None),
         &|_, _| {},
     )
     .unwrap();
 
-    let initial = installed::Installed::load(&home);
+    let initial = installed::Installed::load(&home).unwrap();
     assert_eq!(initial.entries.len(), 1);
     assert_eq!(initial.entries[0].version, "1.0.0");
 
@@ -552,7 +552,7 @@ fn auto_update_and_manual_mutation_do_not_race_or_lose_entries() {
             p_coords,
             &p_coords.versions[0],
             &home_manual,
-            &|_| Ok(()),
+            |_| Ok(None),
             &|_, _| {},
         )
     });
@@ -565,7 +565,7 @@ fn auto_update_and_manual_mutation_do_not_race_or_lose_entries() {
     let manual_result = manual_thread.join().expect("manual thread finished");
     assert!(manual_result.is_ok(), "{:?}", manual_result.err());
 
-    let final_installed = installed::Installed::load(&home);
+    let final_installed = installed::Installed::load(&home).unwrap();
     assert_eq!(
         final_installed.entries.len(),
         2,
@@ -603,7 +603,7 @@ fn auto_update_does_not_revive_concurrently_removed_mod() {
         p_ruby,
         &p_ruby.versions[1],
         &home,
-        &|_| Ok(()),
+        |_| Ok(None),
         &|_, _| {},
     )
     .unwrap();
@@ -614,12 +614,12 @@ fn auto_update_does_not_revive_concurrently_removed_mod() {
         p_coords,
         &p_coords.versions[0],
         &home,
-        &|_| Ok(()),
+        |_| Ok(None),
         &|_, _| {},
     )
     .unwrap();
 
-    assert_eq!(installed::Installed::load(&home).entries.len(), 2);
+    assert_eq!(installed::Installed::load(&home).unwrap().entries.len(), 2);
 
     let (auto_started_tx, auto_started_rx) = channel();
     let (auto_resume_tx, auto_resume_rx) = channel();
@@ -655,7 +655,7 @@ fn auto_update_does_not_revive_concurrently_removed_mod() {
     let remove_result = remove_thread.join().expect("remove thread finished");
     assert!(remove_result.is_ok(), "{:?}", remove_result.err());
 
-    let final_installed = installed::Installed::load(&home);
+    let final_installed = installed::Installed::load(&home).unwrap();
     assert_eq!(final_installed.entries.len(), 1);
     assert!(final_installed
         .find(SourceId::Horizon, "coords_hud")
