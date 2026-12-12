@@ -1191,7 +1191,7 @@ impl Game<'_> {
                 .mobs
                 .iter()
                 .find(|m| m.id == id)
-                .map_or(true, |m| warden::box_within_border(Some(geometry), m.bounds())),
+                .is_none_or(|m| warden::box_within_border(Some(geometry), m.bounds())),
             None => true,
         };
         let ctx = warden::heard_by(
