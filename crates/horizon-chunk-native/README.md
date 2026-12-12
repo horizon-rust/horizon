@@ -25,13 +25,15 @@ One writer serializes batches per dimension. Pair reads, including installation 
 delta baseline, are serialized with writes to the same exact position. Unrelated chunk
 loads can proceed during encode and sync. Encoding large batches uses a persistent pool.
 
-A replacement base, deletion or NBT record is synced before removing its old delta. After
-an interruption between commits, a native base ignores the old stamp; deletion and NBT
-reads ignore the part key entirely. A replacement native base also syncs removal of the
-obsolete delta before acknowledging the write. For deletion and NBT, cleanup rides on the
-next batch's sync. If that batch
-writes a new delta at the same position, the delta wins; if it replaces the base again,
-cleanup waits. After a reopen, the next base write to that position queues cleanup again.
+Every nonempty flush syncs the commit file after the region files. After an unclean
+stop, a failed checksum in the last committed flush is reported as damage instead of
+silently restoring an older version. This costs one extra sync per nonempty flush.
+
+A replacement base, deletion or NBT record removes the old delta in the same region
+index. If a payload in an uncommitted region is torn, recovery uses the previous
+index for the whole region, including its deltas. This does not make a batch atomic
+across different regions.
+
 Only a durable write can seed the tracker. An encode failure writes nothing, forgets the
 batch's reservations and allows a later write.
 
