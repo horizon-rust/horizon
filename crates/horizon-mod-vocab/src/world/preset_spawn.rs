@@ -11,3 +11,14 @@ pub trait PresetSpawnCenter: Send + Sync + 'static {
     /// including any edits to the preset. The same seed can have different stems.
     fn center(&self, seed: i64, overworld: &Compound) -> Option<[i32; 2]>;
 }
+
+/// Lookup for the server's initial spawn search.
+// hidden: mods register providers, only the server looks up the saved preset.
+#[doc(hidden)]
+pub fn preset_spawn_center(id: &str) -> Option<&'static dyn PresetSpawnCenter> {
+    crate::parts::installed()?
+        .preset_spawn_centers
+        .iter()
+        .find(|(preset, _)| preset.as_ref() == id)
+        .map(|(_, provider)| provider.as_ref())
+}

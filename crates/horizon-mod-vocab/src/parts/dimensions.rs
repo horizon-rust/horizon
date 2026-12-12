@@ -1,15 +1,5 @@
 use super::*;
 
-// hidden: only the server looks up a preset's provider when starting a spawn search.
-#[doc(hidden)]
-pub fn preset_spawn_center(id: &str) -> Option<&'static dyn crate::PresetSpawnCenter> {
-    installed()?
-        .preset_spawn_centers
-        .iter()
-        .find(|(preset, _)| preset.as_ref() == id)
-        .map(|(_, provider)| provider.as_ref())
-}
-
 /// The dimensions registered at startup, for the executable to hand to the engine.
 pub(crate) fn installed_dimension_list() -> &'static [crate::world::dimension::DimensionInfo] {
     installed().map_or(&[], |installed| installed.dimensions.as_slice())
