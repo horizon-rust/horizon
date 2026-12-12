@@ -1850,6 +1850,37 @@ impl Behaviours {
         };
         sim.can_be_replaced(sim.state(ctx.clicked_pos), &inner)
     }
+    /// `BlockPlaceContext.canPlace`: the clicked block can be replaced by
+    /// the item, or the block beside it (past the clicked face) can. The
+    /// second reading carries the real context (clicked face, hit point,
+    /// sneaking, item), so stackable cells (a slab the item stacks on, a
+    /// snow layer, candles unless sneaking) answer as placement reads them.
+    pub fn block_place_can_place<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        ctx: &PlaceContext,
+    ) -> bool {
+        let sim = self.sim(level, ticks);
+        let mut inner = PlacementContext {
+            pos: ctx.clicked_pos,
+            hit_pos: ctx.clicked_pos,
+            face: ctx.face,
+            hit: ctx.hit,
+            inside: ctx.inside,
+            yaw: ctx.yaw,
+            pitch: ctx.pitch,
+            sneaking: ctx.sneaking,
+            item: ctx.item.clone(),
+            replace_clicked: true,
+        };
+        inner.replace_clicked = sim.can_be_replaced(sim.state(ctx.clicked_pos), &inner);
+        if inner.replace_clicked {
+            return true;
+        }
+        inner.pos = rel(ctx.clicked_pos, ctx.face);
+        sim.can_be_replaced(sim.state(inner.pos), &inner)
+    }
     /// What `BlockItem.place` would place for `ctx`, without writing anything
     /// (None when vanilla's placement fails).
     pub fn placement_preview<L: LevelAccess + ?Sized>(

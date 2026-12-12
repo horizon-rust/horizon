@@ -317,11 +317,7 @@ impl Game<'_> {
             // smoke of a lit candle an empty hand snuffs (CandleBlock.useItemOn)
             // or a lit candle cake (CandleCakeBlock.useItemOn).
             if !spectator && vanilla_block {
-                // `RedStoneOreBlock.useItemOn` on this client: the dust only
-                // when the held block item cannot be placed.
-                if !self.redstone_ore_can_place(hit.pos, hit.face, hit.point, held.as_ref()) {
-                    self.redstone_ore_particles(hit.pos);
-                }
+                self.redstone_ore_particles(hit.pos);
                 let state = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
                 let name = self.block_name(hit.pos);
                 let lit =

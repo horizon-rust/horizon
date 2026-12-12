@@ -3763,6 +3763,18 @@ mod stand_stuck_tests {
     use horizon_client::motion::PlayerMotion;
     use horizon_core::{geometry::Vec3, position::BlockPos};
 
+    /// One particle-engine tick: queued spawns go live (`particlesToAdd`).
+    fn tick_particles(game: &mut crate::game::Game<'_>) {
+        let level = horizon_client::particles::ParticleLevel {
+            world: &game.world,
+            facts: game.res.facts(),
+            collision: game.collision,
+            player: None,
+            cached_chunk: std::cell::Cell::new(None),
+        };
+        game.particles.tick(&level);
+    }
+
     /// A game with a stone floor at y 189, commands on, and a stand summoned at `y` over
     /// (4.5, 4.5) after `setup`.
     fn stand_game<'a>(
@@ -3834,7 +3846,8 @@ mod stand_stuck_tests {
         game.tick_armor_stands().unwrap();
         let state = game.world.block(4, 190, 4);
         assert_eq!(
-            &*game.res.facts().get(state).name, "minecraft:air",
+            &*game.res.facts().get(state).name,
+            "minecraft:air",
             "the burning stand melts the snow outside the border"
         );
         assert!(
@@ -3851,17 +3864,18 @@ mod stand_stuck_tests {
     #[ignore = "daily"]
     fn a_stand_moving_through_powder_snow_throws_snowflakes() {
         let mut resources = None;
-        let mut game = stand_game(
-            &mut resources,
-            "fill 0 190 0 15 196 15 powder_snow",
-            193.0,
-        );
+        let mut game = stand_game(&mut resources, "fill 0 190 0 15 196 15 powder_snow", 193.0);
         game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
+        // `ClientLevel.addParticle` drops flakes past 32 blocks of the camera.
+        game.particles.camera = [4.5, 193.0, 4.5];
+        // Spawned particles queue in the engine until its next tick.
+        tick_particles(&mut game);
         let before = game.particles.len();
         for _ in 0..40 {
             game.armor_stands[0].velocity.x = 0.3;
             game.tick_armor_stands().unwrap();
         }
+        tick_particles(&mut game);
         assert!(
             game.particles.len() > before,
             "a sideways stand in powder snow throws snowflakes: {} -> {}",
