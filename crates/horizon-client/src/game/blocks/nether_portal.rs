@@ -723,7 +723,10 @@ impl Game<'_> {
             }
             ExitSearch::NoPortal => {}
         }
-        let logical = if to_nether { 128 } else { 384 };
+        // `PortalForcer.createPortal` caps the search at the destination
+        // level's `getLogicalHeight` (its dimension type's `logical_height`),
+        // which a data pack can give a different value than vanilla's.
+        let logical = self.level_shapes.get(plan.dim.id()).logical_height;
         let (approximate, x_axis) = (plan.approximate, plan.entry_x_axis);
         let created = self.with_level(|b, level, ticks| {
             b.create_portal(level, ticks, approximate, x_axis, &border, logical)
@@ -1905,7 +1908,23 @@ impl Game<'_> {
                         continue;
                     }
                     Exit::Missing => {
-                        log::error!("Unable to create a portal, likely target out of worldborder");
+                        // No exit can be built now (e.g. the destination's
+                        // logical height leaves no placeable height, or the
+                        // target is outside the world border): the traveller
+                        // has already left its source level, so keep its
+                        // arrival queued for a later attempt instead of
+                        // discarding it.
+                        self.portals.arrivals.insert(
+                            i,
+                            Arrival {
+                                tnt_used_portal,
+                                plan,
+                                tag,
+                                transferred,
+                            },
+                        );
+                        self.portals.dirty = true;
+                        i += 1;
                         continue;
                     }
                 }
