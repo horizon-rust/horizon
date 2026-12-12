@@ -2193,6 +2193,9 @@ impl Game<'_> {
         let mut overload_warned: Option<Instant> = None;
         // When the watchdog last took its performance-stats snapshot from
         // this loop; the watchdog thread cannot reach a stuck tick for it.
+        // The snapshot walks every entity and block entity, so it refreshes
+        // every 30 s (the first at once): the watchdog only fires after
+        // `max-tick-time` (60 s by default), so a fresher one buys nothing.
         let mut watchdog_stats_at: Option<Instant> = None;
         // `/stop`, or a stop signal (the shutdown hook's `halt`): either way the players and levels are
         // saved below, after the wait `[transfer]` may make (transfer.rs).
@@ -2203,7 +2206,7 @@ impl Game<'_> {
             // (`server_prelude` with `server_console`, `server_after`; `tick_other` is the rest).
             let stretch = horizon_client::server_perf::spans::Stretch::start();
             if let Some(watchdog) = &watchdog {
-                if watchdog_stats_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+                if watchdog_stats_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
                     let (random_tick_rate, level_stats) = self.watchdog_stats();
                     watchdog.set_stats(random_tick_rate, level_stats);
                     watchdog_stats_at = Some(Instant::now());
