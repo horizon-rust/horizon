@@ -411,12 +411,12 @@ pub enum LevelEvent {
         state: BlockStateId,
         feature: Arc<str>,
     },
-    /// `TntBlock.prime`: spawn primed TNT at `pos`. The push angle is drawn
-    /// by `new PrimedTnt` only on the successful path, so it belongs to the
-    /// client handler after the rule check, not here. The primed sound and
+    /// `TntBlock.prime`: spawn primed TNT at `pos`, pushed along `rot`
+    /// (radians, drawn from the level random by `new PrimedTnt` as the prime
+    /// happens, after the rule check). The primed sound and
     /// game event follow as their own events. Only a prime that succeeded is
     /// announced; each caller removes the block as vanilla's does.
-    PrimeTnt { pos: BlockPos },
+    PrimeTnt { pos: BlockPos, rot: f64 },
     /// Block-entity or entity side effects the caller implements: `"dispense"`
     /// (dispenser/dropper/crafter scheduled tick), `"brushable"` (a suspicious
     /// block's scheduled tick: `checkReset`), `"hatch"` (frogspawn

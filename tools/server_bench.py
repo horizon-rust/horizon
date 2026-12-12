@@ -156,6 +156,10 @@ class Server:
 
     def __init__(self, command, directory, log_path, env=None):
         self.lines = []
+        # Monotonic arrival time of each line, parallel to `lines`: a duration measured to a
+        # line (a save's `Saved the game`) must not include however long the reader was busy
+        # before polling for it.
+        self.line_times = []
         self.lock = threading.Lock()
         self.log = log_path.open('w', encoding='utf-8')
         self.process = subprocess.Popen([str(c) for c in command], cwd=directory, stdin=subprocess.PIPE,
@@ -168,6 +172,7 @@ class Server:
         for line in self.process.stdout:
             with self.lock:
                 self.lines.append(line.rstrip('\n'))
+                self.line_times.append(time.monotonic())
             self.log.write(line)
             self.log.flush()
 
@@ -178,6 +183,14 @@ class Server:
     def since(self, n):
         with self.lock:
             return self.lines[n:]
+
+    def line_time(self, n, needle):
+        """When (monotonic) the first line from `n` containing `needle` arrived, or None."""
+        with self.lock:
+            for line, at in zip(self.lines[n:], self.line_times[n:]):
+                if needle in line:
+                    return at
+        return None
 
     def wait_for(self, pattern, timeout):
         regex = re.compile(pattern)
@@ -351,22 +364,49 @@ def pumpkin_config(text, port, args):
     return head + rest
 
 
-def tick_query(server):
-    """Asks `tick query` and reads the average and percentiles it prints (both servers print the same)."""
+def save_stats(lines):
+    """The last `save-palette-stats` line the server printed (HORIZON_SAVE_STATS=1), as numbers."""
+    found = [l for l in lines if 'save-palette-stats' in l]
+    if not found:
+        return {}
+    return {'save_palette': {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', found[-1])}}
+
+
+def tick_query_start(server):
+    """Sends `tick query` and returns the state `tick_query_poll` reads its answer from."""
     start = server.count()
     server.console('tick query')
-    deadline = time.time() + 5
-    average = percentiles = None
-    while time.time() < deadline and (average is None or percentiles is None):
-        for line in server.since(start):
-            if (m := TICK_AVERAGE.search(line)) and average is None:
-                average = float(m.group(1))
-            if (m := TICK_PERCENTILES.search(line)) and percentiles is None:
-                percentiles = tuple(float(g) for g in m.groups())
-        time.sleep(0.05)
-    if average is None or percentiles is None:
-        return None
-    return {'average': average, 'p50': percentiles[0], 'p95': percentiles[1], 'p99': percentiles[2]}
+    return {'from': start, 'deadline': time.monotonic() + 5, 'average': None, 'percentiles': None}
+
+
+def tick_query_poll(server, query):
+    """Reads what a started `tick query` has printed so far, without waiting for the rest.
+
+    Returns `(result, done)`: the average and percentiles (both servers print the same) once
+    both lines are in, `None` once the five-second deadline passes without them.
+    """
+    for line in server.since(query['from']):
+        if (m := TICK_AVERAGE.search(line)) and query['average'] is None:
+            query['average'] = float(m.group(1))
+        if (m := TICK_PERCENTILES.search(line)) and query['percentiles'] is None:
+            query['percentiles'] = tuple(float(g) for g in m.groups())
+    if query['average'] is not None and query['percentiles'] is not None:
+        p = query['percentiles']
+        return {'average': query['average'], 'p50': p[0], 'p95': p[1], 'p99': p[2]}, True
+    if time.monotonic() >= query['deadline']:
+        return None, True
+    return None, False
+
+
+def tick_query(server):
+    """Asks `tick query` and reads the average and percentiles it prints, waiting for them."""
+    query = tick_query_start(server)
+    result, done = None, False
+    while not done:
+        result, done = tick_query_poll(server, query)
+        if not done:
+            time.sleep(0.05)
+    return result
 
 
 # The server's own profile of region ticking (one line every 200 ticks), and what a problem looks like in its log.
@@ -866,20 +906,58 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
         cache_before = chunk_cache_stats(server.since(0)) if kind == 'horizon' else None
         measure_start = time.time()
         measure_lines = server.count()
-        rss, cpu, ticks = [], [], []
+        rss, ticks = [], []
         _, last_cpu = tree_usage(server.process.pid)
         last_time = time.time()
+        first_cpu, first_time = last_cpu, last_time
+        next_sample = last_time + 1
         next_query = time.time()
+        next_save = time.time() + (args.save_every or 0)
+        saves = []
+        # A save in flight: (timer started just before the command, its deadline, first new line).
+        pending_save = None
+        # A `tick query` in flight, polled like the save: waiting it out blocked
+        # the loop for up to five seconds, stalling both the sampler and the
+        # save poll.
+        pending_query = None
         while time.time() - measure_start < args.seconds:
-            time.sleep(1)
+            # Poll pending work finely instead of waiting it out, so the
+            # one-second resource sampler keeps running through it.
+            time.sleep(0.05 if pending_save or pending_query else 1)
             now = time.time()
-            r, c = tree_usage(server.process.pid)
-            rss.append(r)
-            cpu.append((c - last_cpu) / (now - last_time) * 100)
-            last_cpu, last_time = c, now
-            if now >= next_query:
-                if (t := tick_query(server)) is not None:
-                    ticks.append(t)
+            if now >= next_sample:
+                r, c = tree_usage(server.process.pid)
+                rss.append(r)
+                last_cpu, last_time = c, now
+                next_sample = now + 1
+            if pending_save is not None:
+                started, deadline, begin = pending_save
+                # `save-all flush` returns after every queued chunk write is on disk. End
+                # the duration at the line's arrival, not at this poll: the loop may have
+                # been sampling (or a tick query may have just been answered) since.
+                if (saved_at := server.line_time(begin, 'Saved the game')) is not None:
+                    saves.append(round(saved_at - started, 3))
+                    pending_save = None
+                    next_save = now + args.save_every
+                elif time.monotonic() >= deadline:
+                    saves.append(None)
+                    pending_save = None
+                    next_save = now + args.save_every
+            elif args.save_every and now >= next_save:
+                # Start the timer here, immediately before the command: the
+                # duration is the save's, not the sampling work before it.
+                started = time.monotonic()
+                begin = server.count()
+                server.console('save-all flush')
+                pending_save = (started, started + 60, begin)
+            if pending_query is not None:
+                t, done = tick_query_poll(server, pending_query)
+                if done:
+                    if t is not None:
+                        ticks.append(t)
+                    pending_query = None
+            elif now >= next_query:
+                pending_query = tick_query_start(server)
                 next_query = now + 5
         stop_sidecars.set()
         for proc in sidecars[1]:
@@ -924,7 +1002,9 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
             # /tick query reports times, not the rate: 20 while the average fits in 50 ms.
             'tps': round(min(20.0, 1000 / max(statistics.fmean([t['average'] for t in ticks]), 1e-9)), 2) if ticks else None,
             'rss_mb': {'mean': mean([r / 1e6 for r in rss]), 'max': round(max(rss) / 1e6, 1) if rss else None},
-            'cpu_percent': mean(cpu),
+            # Total CPU time over total elapsed time, so samples spanning a
+            # pending save (or a tick query) weigh by their span, not equally.
+            'cpu_percent': round((last_cpu - first_cpu) / (last_time - first_time) * 100, 2) if last_time > first_time else None,
             'chunks_per_second': mean([l['chunks_per_second'] for l in window]),
             # Over the measured window: different chunks reaching the bots, chunks they had dropped and got
             # again (walking back), ticks the bots stood still waiting for their own chunk, and moves the server
@@ -955,6 +1035,8 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
             # With --regions: the server's own profile of its region ticking, one line a 200 ticks (split
             # ticks, why regions came home, where the tick time goes).
             **({'regions_profile': [l for l in server.since(0) if REGION_WINDOW.search(l)][-6:]} if args.regions_on else {}),
+            **({'save_all_seconds': saves} if args.save_every else {}),
+            **save_stats(server.since(0)),
         })
         if args.regions_on:
             # Split ticks and the reasons, over the measure window only.
@@ -1061,6 +1143,9 @@ def parse_args(argv=None):
                         help='every bot says a line in chat every N ticks (Horizon bots); 0, the default, never')
     parser.add_argument('--capture', type=Path, help='capture first bot play packets for protocol replay (overwritten each run)')
     parser.add_argument('--warmup', type=int, default=60)
+    parser.add_argument('--save-every', type=int, default=0,
+                        help='run `save-all flush` every N seconds of the measure window and report how long each takes; '
+                             'the Horizon save-palette counters in the report also need HORIZON_SAVE_STATS=1 in the environment')
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--seed', type=int, default=12345)
     parser.add_argument('--explore-speed', type=float, default=0,
