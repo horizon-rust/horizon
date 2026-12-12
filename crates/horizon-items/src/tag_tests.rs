@@ -223,12 +223,10 @@ fn a_pack_added_enchantment_satisfies_has_tag() {
     let mut sharp = crate::items::ItemStack::new("minecraft:diamond_sword", 1);
     sharp.enchant("minecraft:sharpness", 5);
     assert!(!enchantments.has_tag(&sharp, "minecraft:prevents_bee_spawns_when_mining"));
-    assert!(
-        !enchantments.has_tag(
-            &crate::items::ItemStack::new("minecraft:diamond_pickaxe", 1),
-            "minecraft:prevents_bee_spawns_when_mining"
-        )
-    );
+    assert!(!enchantments.has_tag(
+        &crate::items::ItemStack::new("minecraft:diamond_pickaxe", 1),
+        "minecraft:prevents_bee_spawns_when_mining"
+    ));
 }
 
 #[test]
