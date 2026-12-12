@@ -1338,6 +1338,16 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             Rank::new(class, q.priority)
         })
     }
+    fn queued(&self) -> usize {
+        if self
+            .shared
+            .aborted
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return usize::from(self.next().is_some());
+        }
+        self.shared.queue.lock().unwrap().len()
+    }
     fn run(&self, worker: usize) -> bool {
         let Some(job) = self.shared.queue.lock().unwrap().pop() else {
             return false;

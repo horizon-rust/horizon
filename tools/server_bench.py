@@ -7,7 +7,11 @@ then measures for a while:
 
 - MSPT (average, P50, P95, P99) from each server's own `/tick query`, asked every 5 seconds on the console:
   vanilla's ServerTickRateManager numbers, which Horizon reproduces, so both measure themselves the same way;
-- RSS and CPU of the server's whole process tree, once a second;
+- RSS and CPU of the server's whole process tree, once a second; on Linux also its anonymous memory, peak RSS and
+  job pool workers (threads named `horizon-worker-*`: how many, and their CPU over the window), Horizon's own memory
+  report (`memory` on the engine's control endpoint) and the resident part of the guest-sized thread stacks at the end
+  of the window, and the seconds until the bots' different chunks reach 98 % of the run's most (a full view, for
+  `stand` bots); `--linger N` keeps measuring for N seconds after the bots leave (what the server gives back);
 - chunks the bots receive per second (new terrain while the `explore` bots fly outwards), chunks sent again
   while a bot still held them, and the moves the server refused (pull-backs; "moved too quickly" and
   "moved wrongly" lines);
@@ -133,6 +137,115 @@ def tree_usage(root):
     rss = sum(rows[p][1] for p in tree if p in rows)
     cpu = sum(rows[p][2] for p in tree if p in rows)
     return rss, cpu
+
+
+CLOCK_TICKS = os.sysconf('SC_CLK_TCK') if hasattr(os, 'sysconf') else 100
+
+
+def tree_pids(root):
+    """The pids of a process and all its descendants (Linux, from /proc)."""
+    children = {}
+    for entry in Path('/proc').iterdir():
+        if entry.name.isdigit():
+            try:
+                stat = (entry / 'stat').read_text()
+            except OSError:
+                continue
+            children.setdefault(int(stat.rpartition(')')[2].split()[1]), []).append(int(entry.name))
+    tree, frontier = [root], [root]
+    while frontier:
+        for child in children.get(frontier.pop(), []):
+            tree.append(child)
+            frontier.append(child)
+    return tree
+
+
+def tree_detail(root):
+    """Linux only, else None: the tree's anonymous resident bytes (RssAnon), the sum of each process's peak
+    resident set (VmHWM), and its job pool workers (threads named `horizon-worker-*`): how many and their
+    CPU seconds."""
+    if not Path('/proc/self/status').exists():
+        return None
+    anon = peak = workers = 0
+    worker_cpu = 0.0
+    for pid in tree_pids(root):
+        base = Path('/proc') / str(pid)
+        try:
+            for line in (base / 'status').read_text().splitlines():
+                if line.startswith('RssAnon:'):
+                    anon += int(line.split()[1]) * 1024
+                elif line.startswith('VmHWM:'):
+                    peak += int(line.split()[1]) * 1024
+            tasks = list((base / 'task').iterdir())
+        except OSError:
+            continue
+        for task in tasks:
+            try:
+                if not (task / 'comm').read_text().startswith('horizon-worker'):
+                    continue
+                fields = (task / 'stat').read_text().rpartition(')')[2].split()
+            except OSError:
+                continue
+            workers += 1
+            worker_cpu += (int(fields[11]) + int(fields[12])) / CLOCK_TICKS
+    return {'anon': anon, 'peak': peak, 'workers': workers, 'worker_cpu': worker_cpu}
+
+
+GUEST_STACK = (128 + 8) * 1024 * 1024
+
+
+def stack_rss(root):
+    """The guest-sized thread stacks of the tree (horizon_guest_stack, 136 MiB reserved each) from
+    /proc/<pid>/smaps: how many, and the bytes of them resident. Linux only, else None."""
+    count = rss = 0
+    for pid in tree_pids(root):
+        try:
+            text = (Path('/proc') / str(pid) / 'smaps').read_text()
+        except OSError:
+            continue
+        inside = False
+        for line in text.splitlines():
+            head = line.split()
+            if head and '-' in head[0] and len(head) >= 5 and not head[0].endswith(':'):
+                try:
+                    start, end = (int(x, 16) for x in head[0].split('-'))
+                except ValueError:
+                    continue
+                inside = len(head) == 5 and GUEST_STACK <= end - start <= GUEST_STACK + (1 << 16)
+                count += inside
+            elif inside and line.startswith('Rss:'):
+                rss += int(head[1]) * 1024
+    return {'stacks': count, 'rss_mb': round(rss / 1e6, 1)} if count else None
+
+
+def engine_memory(directory):
+    """Horizon's own memory report (`horizon-ctl memory`, the engine's control endpoint), or None."""
+    import socket
+    try:
+        endpoint = json.loads((directory / '.horizon/engine.json').read_text())
+        with socket.create_connection(('127.0.0.1', endpoint['port']), timeout=30) as conn:
+            stream = conn.makefile('rw', encoding='utf-8')
+            for line in (f'auth {endpoint["token"]}', 'memory'):
+                stream.write(line + '\n')
+                stream.flush()
+                reply = json.loads(stream.readline())
+            return reply
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def view_complete_seconds(samples, bots):
+    """Seconds from the first bot online until the bots' different chunks first reach 98 % of what they held
+    when the last one joined plus the view settling: the first second whose `unique` reaches 98 % of the
+    run's plateau, the plateau being the largest `unique` of the run (stand and idle bots stop there)."""
+    online = [s for s in samples if s.get('online')]
+    if not online or bots == 0:
+        return None
+    plateau = max(s['unique'] for s in online)
+    if not plateau:
+        return None
+    first = online[0]['t']
+    return next((s['t'] - first for s in online if s['unique'] >= 0.98 * plateau), None)
 
 
 class Server:
@@ -622,9 +735,10 @@ def run_once(kind, bots, behaviour, args, out):
             time.sleep(bots * args.join_every + args.warmup)
         profiling = start_profile(server, kind, args)
         measure_start = time.time()
-        rss, cpu, ticks = [], [], []
+        rss, cpu, ticks, details = [], [], [], []
         _, last_cpu = tree_usage(server.process.pid)
         last_time = time.time()
+        first_detail = tree_detail(server.process.pid)
         next_query = time.time()
         while time.time() - measure_start < args.seconds:
             time.sleep(1)
@@ -633,11 +747,31 @@ def run_once(kind, bots, behaviour, args, out):
             rss.append(r)
             cpu.append((c - last_cpu) / (now - last_time) * 100)
             last_cpu, last_time = c, now
+            if (d := tree_detail(server.process.pid)) is not None:
+                details.append(d)
             if now >= next_query:
                 if (t := tick_query(server)) is not None:
                     ticks.append(t)
                 next_query = now + 5
+        memory_loaded = engine_memory(directory) if kind == 'horizon' else None
+        if memory_loaded is not None:
+            memory_loaded['guest_stacks'] = stack_rss(server.process.pid)
         bot_process.wait(timeout=total + 120)
+        if args.linger:
+            # The bots are gone: what the server gives back while nobody is on.
+            linger_rss, linger_anon = [], []
+            for _ in range(args.linger):
+                time.sleep(1)
+                linger_rss.append(tree_usage(server.process.pid)[0])
+                if (d := tree_detail(server.process.pid)) is not None:
+                    linger_anon.append(d['anon'])
+            result['after_disconnect'] = {
+                'seconds': args.linger,
+                'rss_mb_end': round(linger_rss[-1] / 1e6, 1),
+                'rss_mb_min': round(min(linger_rss) / 1e6, 1),
+                'anon_mb_end': round(linger_anon[-1] / 1e6, 1) if linger_anon else None,
+                'memory': engine_memory(directory) if kind == 'horizon' else None,
+            }
         time.sleep(0.5)
         errors_read.join(timeout=5)
         if bot_process.returncode and bot_errors:
@@ -672,6 +806,17 @@ def run_once(kind, bots, behaviour, args, out):
             'tps': round(min(20.0, 1000 / max(statistics.fmean([t['average'] for t in ticks]), 1e-9)), 2) if ticks else None,
             'rss_mb': {'mean': mean([r / 1e6 for r in rss]), 'max': round(max(rss) / 1e6, 1) if rss else None},
             'cpu_percent': mean(cpu),
+            **({'anon_mb': {'mean': mean([d['anon'] / 1e6 for d in details]),
+                            'max': round(max(d['anon'] for d in details) / 1e6, 1)},
+                'peak_rss_mb': round(details[-1]['peak'] / 1e6, 1),
+                'workers': {'min': min(d['workers'] for d in details), 'max': max(d['workers'] for d in details),
+                            'mean': mean([d['workers'] for d in details])},
+                # Busy share of the worker threads that existed: their CPU over (mean workers x window).
+                'worker_utilization': round((details[-1]['worker_cpu'] - first_detail['worker_cpu'])
+                                            / max(statistics.fmean([d['workers'] for d in details]) * len(details), 1e-9), 3)
+                if first_detail else None} if details else {}),
+            'view_complete_seconds': view_complete_seconds(measured, bots),
+            'memory_loaded': memory_loaded,
             'chunks_per_second': mean([l['chunks_per_second'] for l in window]),
             # Over the measured window: different chunks reaching the bots, chunks they had dropped and got
             # again (walking back), ticks the bots stood still waiting for their own chunk, and moves the server
@@ -786,6 +931,8 @@ def parse_args(argv=None):
     parser.add_argument('--profile', nargs='?', const='', default=None, metavar='ARGS',
                         help="record Horizon's measure window with horizon-report (ARGS: its flags, as "
                              "--profile=--no-samples) and attach the run's record to the capture")
+    parser.add_argument('--linger', type=int, default=0, metavar='SECONDS',
+                        help='after the bots leave, measure the memory the server gives back for this long')
     parser.add_argument('--repeat', type=int, default=1,
                         help='rounds: every server and bot count once per round, the servers alternated')
     args = parser.parse_args(argv)
@@ -837,6 +984,16 @@ def main():
               f'{r["mspt"]["p95"]!s:>6} {r["mspt"]["p99"]!s:>6} {r["rss_mb"]["mean"]!s:>7} {r["cpu_percent"]!s:>6} '
               f'{r["chunks_per_second"]!s:>8} {per_bot!s:>6} {r["resent"]!s:>6} {r["pulled_back"]!s:>6} '
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')
+    detailed = [r for r in runs if 'anon_mb' in r]
+    if detailed:
+        print(f'\n{"server":8} {"pass":8} {"bots":>4} {"anon MB":>8} {"peak MB":>8} {"workers":>9} {"busy":>5} '
+              f'{"view s":>6} {"after MB":>8}')
+        for r in detailed:
+            w = r['workers']
+            after = (r.get('after_disconnect') or {}).get('rss_mb_end')
+            print(f'{r["server"]:8} {r["behaviour"]:8} {r["bots"]:>4} {r["anon_mb"]["mean"]!s:>8} '
+                  f'{r["peak_rss_mb"]!s:>8} {w["min"]:>4}-{w["max"]:<4} {r["worker_utilization"]!s:>5} '
+                  f'{r["view_complete_seconds"]!s:>6} {after!s:>8}')
     built = [r for r in runs if 'block_changes' in r]
     if built:
         print('\nBlock changes a second (as the server told the bots; chests opened, chat lines, /msg in the run):')
