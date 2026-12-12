@@ -3244,9 +3244,10 @@ mod tests {
                      registry: &horizon_world::registry::BlockRegistry| {
             for cx in -2..=3 {
                 for cz in -2..=1 {
-                    world
-                        .chunks
-                        .insert((cx, cz), std::sync::Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                    world.chunks.insert(
+                        (cx, cz),
+                        std::sync::Arc::new(crate::chunk::Chunk::empty(cx, cz)),
+                    );
                 }
             }
             let dirt = registry.default_state("minecraft:dirt").unwrap();

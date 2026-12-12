@@ -604,23 +604,35 @@ mod tests {
     fn setting_the_evil_variant_applies_its_bite_at_once_and_takes_it_back_off() {
         // `Rabbit.setVariant(EVIL)`: armor 8, attack plus 5 as a transient
         // modifier, the bite goal and the name, all before any tick runs.
-        use crate::mobs::finalize::{Attr, base_value, has_modifier, has_transient_modifier, value};
+        use crate::mobs::finalize::{
+            Attr, base_value, has_modifier, has_transient_modifier, value,
+        };
         let mut m = rabbit();
         register(&mut m);
         set_variant(&mut m, EVIL);
         assert_eq!(base_value(&m, Attr::Armor), 8.0);
         assert_eq!(value(&m, Attr::AttackDamage), 5.0);
-        assert!(has_transient_modifier(&m, Attr::AttackDamage, "minecraft:evil"));
+        assert!(has_transient_modifier(
+            &m,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
         assert!(!has_modifier(&m, Attr::AttackDamage, "minecraft:evil"));
         assert!(m.ai.goals.has("MeleeAttack"));
         assert!(
-            m.custom_name.as_deref().is_some_and(|n| n.contains("killer_bunny")),
+            m.custom_name
+                .as_deref()
+                .is_some_and(|n| n.contains("killer_bunny")),
             "{:?}",
             m.custom_name
         );
         // `setVariant` of any other variant removes the attack bonus again.
         set_variant(&mut m, 0);
-        assert!(!has_transient_modifier(&m, Attr::AttackDamage, "minecraft:evil"));
+        assert!(!has_transient_modifier(
+            &m,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
         assert_eq!(value(&m, Attr::AttackDamage), 0.0);
     }
 
@@ -636,7 +648,10 @@ mod tests {
         set_variant(&mut m, EVIL);
         let types = HashMap::from([(m.kind.id.clone(), m.kind.clone())]);
         let tag = crate::entity_nbt::mob_to_nbt(&m, [0, 0, 0, 1], None, None, |_| None);
-        assert_eq!(tag.get("RabbitType"), Some(&horizon_core::nbt::Tag::Int(99)));
+        assert_eq!(
+            tag.get("RabbitType"),
+            Some(&horizon_core::nbt::Tag::Int(99))
+        );
         assert!(
             !format!("{tag:?}").contains("minecraft:evil"),
             "the transient bonus is not saved: {tag:?}"
@@ -644,8 +659,15 @@ mod tests {
         let back = crate::entity_nbt::mob_from_nbt(&tag, &types, 2, None).unwrap();
         assert_eq!(back.extra.variant, EVIL);
         assert_eq!(value(&back, Attr::AttackDamage), 5.0);
-        assert!(has_transient_modifier(&back, Attr::AttackDamage, "minecraft:evil"));
-        assert_eq!(modifier_amount(&back, Attr::AttackDamage, "minecraft:evil"), None);
+        assert!(has_transient_modifier(
+            &back,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
+        assert_eq!(
+            modifier_amount(&back, Attr::AttackDamage, "minecraft:evil"),
+            None
+        );
         assert!(back.ai.goals.has("MeleeAttack"));
 
         let (old, _) = horizon_core::nbt::parse_snbt(
@@ -653,9 +675,20 @@ mod tests {
         )
         .unwrap();
         let loaded = crate::entity_nbt::mob_from_nbt(&old, &types, 3, None).unwrap();
-        assert_eq!(value(&loaded, Attr::AttackDamage), 5.0, "counted once, not twice");
-        assert_eq!(modifier_amount(&loaded, Attr::AttackDamage, "minecraft:evil"), None);
-        assert!(has_transient_modifier(&loaded, Attr::AttackDamage, "minecraft:evil"));
+        assert_eq!(
+            value(&loaded, Attr::AttackDamage),
+            5.0,
+            "counted once, not twice"
+        );
+        assert_eq!(
+            modifier_amount(&loaded, Attr::AttackDamage, "minecraft:evil"),
+            None
+        );
+        assert!(has_transient_modifier(
+            &loaded,
+            Attr::AttackDamage,
+            "minecraft:evil"
+        ));
     }
 
     #[test]
