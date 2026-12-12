@@ -585,6 +585,31 @@ impl Game<'_> {
             if let Some(owner) = owner {
                 t.guest = owner.guest;
             }
+            // `ThrownTrident.tick`'s non-player owner (a drowned that threw
+            // its Loyalty trident): its eye and `getBbWidth()`, for the
+            // return pull and the discard at its eye. A dead or removed
+            // owner is no acceptable return owner, so the trident flies on.
+            let mob_owner = if owner.is_none() {
+                t.owner_uuid.and_then(|uuid| match self.who_by_uuid(uuid) {
+                    Some(Who::Mob(id)) => self
+                        .mobs
+                        .iter()
+                        .find(|m| m.id == id && m.alive() && !m.removed)
+                        .map(|m| {
+                            (
+                                Vec3::new(
+                                    m.position.x,
+                                    m.position.y + m.eye_height(),
+                                    m.position.z,
+                                ),
+                                m.dims().0,
+                            )
+                        }),
+                    _ => None,
+                })
+            } else {
+                None
+            };
             // `isAcceptibleReturnOwner` fails for a dead or spectating owner: the
             // trident drops as an item when it can be picked up, then goes.
             if t.loyalty > 0
@@ -596,6 +621,17 @@ impl Game<'_> {
                 }
                 continue;
             }
+            // `ThrownTrident.tick`: a returning trident whose owner is not
+            // a player is discarded within `getBbWidth() + 1.0` of the
+            // owner's eye (a player's is taken by the pickup below instead).
+            if t.loyalty > 0
+                && (t.dealt_damage || t.no_physics)
+                && let Some((eye, width)) = mob_owner
+                && t.position.distance(eye) < width + 1.0
+            {
+                continue;
+            }
+            let owner_eye = owner_eye.or_else(|| mob_owner.map(|(eye, _)| eye));
             if t.loyalty > 0
                 && (t.dealt_damage || t.no_physics)
                 && let Some(owner_eye) = owner_eye
@@ -914,6 +950,28 @@ impl Game<'_> {
                             && t.stack.enchantment_level("minecraft:channeling") > 0
                         {
                             self.channel_lightning(at, t.guest);
+                        }
+                        // `ThrownTrident.onHitEntity`:
+                        // `doPostAttackEffectsWithItemSourceOnBreak` — the
+                        // victim's worn loop answers the thrower (Thorns),
+                        // then the trident item's attacker loop runs on the
+                        // victim (Fire Aspect ignites it, Bane slows it).
+                        if hurt_at.is_some() {
+                            self.mob_post_attack(
+                                id,
+                                Some(Who::Player),
+                                Some("minecraft:trident"),
+                                Some("minecraft:trident"),
+                            );
+                            let stack = t.stack.clone();
+                            self.item_post_attack(
+                                &stack,
+                                Who::Mob(id),
+                                Some(Who::Player),
+                                "minecraft:trident",
+                                "minecraft:trident",
+                                t.guest.is_none(),
+                            );
                         }
                         if hurt_at.is_some()
                             && let Some(m) = self.mobs.iter().find(|m| m.id == id)
@@ -1263,6 +1321,157 @@ mod tests {
             assert_eq!(t.position.y, 64.5);
             // (4, 0, 0) * -0.1, then the air drag.
             assert_eq!(t.velocity.x, -0.4 * f64::from(0.99_f32));
+        });
+    }
+
+    /// `ThrownTrident.tick`: a returning Loyalty trident owned by a mob (a
+    /// drowned that threw its own) is discarded within `getBbWidth() + 1.0`
+    /// of the owner's eye — a drowned's width is 0.6, so at 1.0 block from
+    /// its eye the trident is gone, dropped nowhere.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mob_owned_loyalty_trident_is_discarded_at_its_owners_eye() {
+        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+        with_probe(Action::Allow, true, |game, _observed| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:drowned")
+                .unwrap()
+                .clone();
+            let mut mob = Mob::new(7, kind, Vec3::new(2.5, 64.0, 2.5), 0.0);
+            mob.no_ai = true;
+            game.mobs.push(mob);
+            let uuid = [7, 0, 0, 0];
+            game.persist.uuids.insert(7, uuid);
+            let eye = Vec3::new(2.5, 64.0 + game.mobs[0].eye_height(), 2.5);
+            let mut t =
+                super::ThrownTrident::remote(9, eye.add_vector(Vec3::new(1.0, 0.0, 0.0)), 0.0, 0.0);
+            (t.loyalty, t.dealt_damage) = (3, true);
+            t.owner_uuid = Some(uuid);
+            game.tridents.push(t);
+            game.tickets.update(None);
+            game.tick_tridents();
+            assert!(game.tridents.is_empty(), "discarded at the owner's eye");
+        });
+    }
+
+    /// `ThrownTrident.onHitEntity`:
+    /// `doPostAttackEffectsWithItemSourceOnBreak` runs the trident item's
+    /// attacker loop on the victim. Stock Fire Aspect does not ignite from
+    /// a trident — its `is_direct` requirement fails, a trident's damage
+    /// source is indirect — but a datapack `post_attack` ignite on the
+    /// trident item with no such requirement does (4 seconds = 80 ticks).
+    #[test]
+    #[ignore = "daily"]
+    fn a_tridents_own_post_attack_effects_run_on_the_victim() {
+        use crate::game::PlayerMotion;
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+        use serde_json::json;
+        use std::sync::Arc;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            // A datapack defining trident_test:hot: post_attack ignite, attacker -> victim.
+            let root = std::env::temp_dir().join(format!(
+                "horizon-trident-post-attack-{}",
+                std::process::id()
+            ));
+            let pack = root.join("datapacks/postattack");
+            let definitions = pack.join("data/trident_test/enchantment");
+            std::fs::create_dir_all(&definitions).unwrap();
+            std::fs::write(
+                pack.join("pack.mcmeta"),
+                r#"{"pack":{"description":"post_attack fixture"}}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("datapacks.json"),
+                r#"{"enabled":["file/postattack"],"disabled":[]}"#,
+            )
+            .unwrap();
+            let definition = json!({
+                "description": "fixture", "supported_items": "#minecraft:enchantable/trident",
+                "weight": 1, "max_level": 1,
+                "min_cost": {"base": 1, "per_level_above_first": 0},
+                "max_cost": {"base": 1, "per_level_above_first": 0},
+                "anvil_cost": 1, "slots": ["mainhand"],
+                "effects": {"minecraft:post_attack": [{
+                    "enchanted": "attacker", "affected": "victim",
+                    "effect": {"type": "minecraft:ignite", "duration": 4.0},
+                }]},
+            });
+            std::fs::write(
+                definitions.join("hot.json"),
+                serde_json::to_vec(&definition).unwrap(),
+            )
+            .unwrap();
+            game.world_root = root.clone();
+            let stack = game.reload_datapacks(false, &[]).unwrap();
+            let resources = game.options.resources.clone();
+            game.world_tables = game
+                .stage_world_tables(&stack, false, &resources)
+                .unwrap()
+                .0;
+            assert!(
+                game.stations()
+                    .enchantments
+                    .get("trident_test:hot")
+                    .is_some(),
+                "fixture enchantment did not load"
+            );
+
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let throw = |game: &mut super::Game<'_>,
+                         mob_id: u32,
+                         trident_id: u32,
+                         enchant: &str,
+                         feet: Vec3| {
+                let mut mob = Mob::new(mob_id, kind.clone(), feet, 0.0);
+                mob.no_ai = true;
+                game.mobs.push(mob);
+                let mut t = super::ThrownTrident::remote(
+                    trident_id,
+                    Vec3::new(feet.x - 1.0, feet.y + 0.5, feet.z),
+                    0.0,
+                    0.0,
+                );
+                t.stack.enchant(enchant, 1);
+                t.velocity = Vec3::new(1.0, 0.0, 0.0);
+                t.owner_uuid = game.level.player_uuid;
+                game.tridents.push(t);
+                game.tickets.update(None);
+                game.tick_tridents();
+            };
+            // Stock Fire Aspect: indirect, so its requirement refuses it.
+            throw(
+                game,
+                4242,
+                4343,
+                "minecraft:fire_aspect",
+                Vec3::new(2.5, 64.0, 2.5),
+            );
+            assert_eq!(game.mobs[0].health, 2.0, "the hit itself landed");
+            assert_eq!(game.mobs[0].fire_ticks, 0, "fire aspect needs a direct hit");
+            // The datapack ignite on the trident item runs.
+            throw(
+                game,
+                4244,
+                4345,
+                "trident_test:hot",
+                Vec3::new(2.5, 64.0, 8.5),
+            );
+            assert_eq!(game.mobs[1].fire_ticks, 80, "4 seconds of fire");
+            let _ = std::fs::remove_dir_all(root);
         });
     }
 

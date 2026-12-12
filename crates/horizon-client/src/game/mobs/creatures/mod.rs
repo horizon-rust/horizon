@@ -5776,6 +5776,19 @@ impl Game<'_> {
                 };
                 let outcome = if hurt {
                     self.shot_post_attack(p, who, "minecraft:trident", "minecraft:trident");
+                    // `ThrownTrident.onHitEntity`'s attacker loop on the
+                    // trident item: Fire Aspect ignites the victim even
+                    // when the thrower is a mob or gone.
+                    if let Some(stack) = p.arrow.as_ref().map(|a| a.pickup_item.clone()) {
+                        self.item_post_attack(
+                            &stack,
+                            who,
+                            p.owner,
+                            "minecraft:trident",
+                            "minecraft:trident",
+                            p.owner == Some(Who::Player) && p.guest.is_none(),
+                        );
+                    }
                     EntityHit::Hurt
                 } else {
                     EntityHit::Refused

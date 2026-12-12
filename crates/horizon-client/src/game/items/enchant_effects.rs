@@ -411,14 +411,62 @@ impl Game<'_> {
         let Some(held) = self.held().cloned() else {
             return;
         };
-        let Some(m) = self.mobs.get(mob) else { return };
-        let kind = m.kind.id.clone();
-        let victim = m.id;
+        let Some(id) = self.mobs.get(mob).map(|m| m.id) else {
+            return;
+        };
+        self.item_post_attack(
+            &held,
+            Who::Mob(id),
+            Some(Who::Player),
+            "minecraft:player",
+            "minecraft:player",
+            true,
+        );
+    }
+    /// `EnchantmentHelper.doPostAttackEffectsWithItemSourceOnBreak`'s
+    /// attacker loop for one weapon `stack` (a melee weapon, a thrown
+    /// trident's item): its `enchanted: attacker`, `affected: victim`
+    /// effects on the victim (fire aspect's ignite, bane's mob effect, a
+    /// mod's own kind), and its bursts on the attacker when `bursts` (the
+    /// attacker is this game's player) says they land here. No attacker
+    /// (`None`, an ownerless trident) still runs the item's loop.
+    pub(super) fn item_post_attack(
+        &mut self,
+        stack: &ItemStack,
+        victim: Who,
+        attacker: Option<Who>,
+        direct: &str,
+        damage_type: &str,
+        bursts: bool,
+    ) {
+        let Who::Mob(victim_id) = victim else {
+            return;
+        };
+        let Some(mob) = self.mobs.iter().position(|m| m.id == victim_id) else {
+            return;
+        };
+        let kind = self.mobs[mob].kind.id.clone();
+        let attacker_kind = match attacker {
+            Some(Who::Player) => Some("minecraft:player".to_owned()),
+            Some(Who::Mob(id)) => self
+                .mobs
+                .iter()
+                .find(|m| m.id == id && !m.removed)
+                .map(|m| m.kind.id.clone())
+                .or_else(|| {
+                    self.dragon
+                        .as_ref()
+                        .filter(|d| d.id == id)
+                        .map(|_| "minecraft:ender_dragon".to_owned())
+                }),
+            None => None,
+        };
         let ctx = EffectContext {
             this: Some(&kind),
-            attacker: Some("minecraft:player"),
-            direct_attacker: Some("minecraft:player"),
-            is_direct: true,
+            attacker: attacker_kind.as_deref(),
+            direct_attacker: Some(direct),
+            is_direct: attacker_kind.as_deref() == Some(direct),
+            damage_type: Some(damage_type),
             items: Some(world_items!(self)),
             ..Default::default()
         };
@@ -428,7 +476,7 @@ impl Game<'_> {
         let mut mob_effects = Vec::new();
         let mut hook_calls: Vec<(String, String, std::sync::Arc<horizon_core::nbt::Tag>, u32)> =
             Vec::new();
-        for (id, level) in held.all_enchantments().iter() {
+        for (id, level) in stack.all_enchantments().iter() {
             let Some(def) = world_stations!(self).enchantments.get(id) else {
                 continue;
             };
@@ -487,9 +535,11 @@ impl Game<'_> {
             self.apply_mob_effect(mob, &effect, level);
         }
         for (id, kind_of, data, level) in hook_calls {
-            self.native_enchant_effect(&id, &kind_of, &data, level, victim);
+            self.native_enchant_effect(&id, &kind_of, &data, level, victim_id);
         }
-        self.post_attack_bursts(&held, &kind);
+        if bursts {
+            self.post_attack_bursts(stack, &kind);
+        }
     }
     /// `EnchantmentHelper.doPostPiercingAttackEffects`: the
     /// `minecraft:post_piercing_attack` effects of the weapon in hand after a
