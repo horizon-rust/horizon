@@ -71,6 +71,12 @@ struct Keystrokes {
     held: [bool; 7],
     cps: Widget<(u32, u32)>,
 }
+const ARROWS: [&str; 3] = [
+    "minecraft:arrow",
+    "minecraft:spectral_arrow",
+    "minecraft:tipped_arrow",
+];
+
 impl Game<'_> {
     /// Whether the custom crosshair replaces vanilla's sprite.
     pub(in crate::game) fn custom_crosshair(&self) -> bool {
@@ -768,7 +774,9 @@ impl Game<'_> {
         let counts = |s: &horizon_client::items::ItemStack| match ranged {
             // `ProjectileWeaponItem.ARROW_ONLY`: the `#minecraft:arrows` tag,
             // which a data pack may add its own arrows to.
-            true => self.items().item_in_tag("minecraft:arrows", &s.item),
+            true => {
+                ARROWS.contains(&&*s.item) || self.items().item_in_tag("minecraft:arrows", &s.item)
+            }
             false => s.item == held.item,
         };
         let slots = self.inventory.iter().map(Option::as_ref).enumerate();

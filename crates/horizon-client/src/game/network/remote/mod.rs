@@ -1948,12 +1948,12 @@ fn use_ends_click(info: &horizon_client::items::ItemInfo, fall_flying: bool) -> 
 /// spear starting its charge, `ItemUtils.startUsingInstantly`'s food, drink,
 /// spyglass, shield and goat horn, and the ender eye's SUCCESS_SERVER (the
 /// server's swing source, not this client's).
-fn remote_use_swings(held: &ItemStack, consumable: bool, bow: bool) -> bool {
+fn remote_use_swings(held: &ItemStack, consumable: bool) -> bool {
     let id = &*held.item;
-    !bow
-        && !matches!(
-            id,
-            "minecraft:crossbow"
+    !matches!(
+        id,
+        "minecraft:bow"
+            | "minecraft:crossbow"
             | "minecraft:trident"
             | "minecraft:spyglass"
             | "minecraft:goat_horn"
