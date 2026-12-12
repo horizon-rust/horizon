@@ -266,6 +266,11 @@ struct QueuedInstall {
     source: InstallSource,
 }
 
+struct PendingBuildImport {
+    path: std::path::PathBuf,
+    instance: instances::Instance,
+}
+
 struct Launcher {
     theme: Theme,
     page: Page,
@@ -364,7 +369,14 @@ struct Launcher {
     importing_build: bool,
     import_error: Option<String>,
     /// A picked or dropped build waiting for the player to trust it (`build_import_consent`).
-    pending_build_import: Option<std::path::PathBuf>,
+    pending_build_import: Option<PendingBuildImport>,
+    /// The page where a dropped build import started, so its progress and result stay there.
+    build_import_origin: Option<Page>,
+    build_import_dropped: bool,
+    /// The unsigned-build question owns focus while it is visible.
+    build_import_focus: FocusHandle,
+    build_import_cancel_focus: FocusHandle,
+    build_import_trust_focus: FocusHandle,
     /// Native mods (`native_mods`, on the Mods page): the build's step while it runs, why it
     /// failed, and the warning before a build while it is open, with the mods it names.
     native_step: Option<String>,

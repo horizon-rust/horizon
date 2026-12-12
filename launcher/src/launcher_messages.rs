@@ -300,12 +300,26 @@ impl Launcher {
                 Msg::DiskUse(disk) => self.disk = disk,
                 Msg::Storage(result) => self.storage_arrived(result),
                 Msg::Imported(result) => {
+                    let dropped = self.build_import_dropped;
                     self.importing_build = false;
                     self.installed = backend::installed();
                     match result {
                         // Import already used the build for the selected instance on disk.
-                        Ok(_) => self.reload_instances(),
+                        Ok(tag) => {
+                            self.reload_instances();
+                            if dropped {
+                                self.importing.note = Some(Ok(trf(
+                                    "Imported build {version}.",
+                                    &[("version", &tag)],
+                                )));
+                            }
+                        }
+                        Err(e) if dropped => self.importing.note = Some(Err(e)),
                         Err(e) => self.import_error = Some(e),
+                    }
+                    if !dropped {
+                        self.build_import_origin = None;
+                        self.build_import_dropped = false;
                     }
                 }
                 Msg::Pruned(gone) => {

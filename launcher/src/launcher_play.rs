@@ -195,7 +195,7 @@ impl Launcher {
             };
             let _ = this.update(cx, |this, cx| {
                 // Another picker's import, or a removal, may have started meanwhile.
-                this.start_build_import(path, cx);
+                this.start_build_import(path, false, cx);
             });
         })
         .detach();
@@ -211,21 +211,29 @@ impl Launcher {
     /// [`Self::import_build`] so a file dropped on the window asks the same
     /// question (`import_dropped`) without a picker. Does nothing when an import
     /// is already running or asked about.
-    pub(crate) fn start_build_import(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
-        if self.selected_instance().is_none() || !self.can_import_build() {
+    pub(crate) fn start_build_import(
+        &mut self,
+        path: std::path::PathBuf,
+        dropped: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(instance) = self.selected_instance().cloned() else {
+            return;
+        };
+        if !self.can_import_build() {
             return;
         }
         self.import_error = None;
-        self.pending_build_import = Some(path);
+        self.importing.note = None;
+        self.build_import_origin = Some(self.page);
+        self.build_import_dropped = dropped;
+        self.pending_build_import = Some(PendingBuildImport { path, instance });
         cx.notify();
     }
     /// The player trusts the build asked about: imports it on a thread.
     /// `Msg::Imported` ends it. The only way the window imports a build.
     fn trust_build_import(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.pending_build_import.take() else {
-            return;
-        };
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(PendingBuildImport { path, instance }) = self.pending_build_import.take() else {
             return;
         };
         self.importing_build = true;
@@ -240,19 +248,55 @@ impl Launcher {
     /// Cancel and Escape: the build asked about is not imported.
     pub(crate) fn cancel_build_import(&mut self) {
         self.pending_build_import = None;
+        self.build_import_origin = None;
+        self.build_import_dropped = false;
     }
     /// The question before a picked or dropped build is imported: nothing signed
     /// it, so it runs with the player's rights only if they say they trust it,
     /// as `import-build --trust-unsigned` does.
-    pub(crate) fn build_import_consent(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let path = self.pending_build_import.as_ref()?;
+    pub(crate) fn build_import_consent(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let path = self.pending_build_import.as_ref()?.path.clone();
+        if !self.build_import_focus.contains_focused(window, cx) {
+            window.focus(&self.build_import_focus, cx);
+        }
         let t = self.theme;
         let file = path.display().to_string();
         Some(
             div()
+                .track_focus(&self.build_import_focus)
+                .tab_group()
+                .tab_stop(false)
                 .absolute()
                 .inset_0()
                 .occlude()
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    let key = ev.keystroke.key.as_str();
+                    if key == "escape" {
+                        this.cancel_build_import();
+                    } else if key == "tab" {
+                        let shift = ev.keystroke.modifiers.shift;
+                        let target = if shift {
+                            if this.build_import_trust_focus.is_focused(window) {
+                                &this.build_import_cancel_focus
+                            } else {
+                                &this.build_import_trust_focus
+                            }
+                        } else if this.build_import_cancel_focus.is_focused(window) {
+                            &this.build_import_trust_focus
+                        } else {
+                            &this.build_import_cancel_focus
+                        };
+                        window.focus(target, cx);
+                    } else {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -299,6 +343,7 @@ impl Launcher {
                                         Kind::Secondary,
                                         &t,
                                     )
+                                        .track_focus(&self.build_import_cancel_focus)
                                         .w(px(120.))
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                             this.cancel_build_import();
@@ -312,6 +357,7 @@ impl Launcher {
                                         Kind::Primary,
                                         &t,
                                     )
+                                    .track_focus(&self.build_import_trust_focus)
                                     .w(px(160.))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.trust_build_import(cx);
@@ -366,7 +412,7 @@ impl Launcher {
     }
 
     pub(super) fn prepare_and_play(&mut self) {
-        if self.play_blocked_by_migration() {
+        if self.pending_build_import.is_some() || self.play_blocked_by_migration() {
             return;
         }
         let Some((tag, instance)) = self
@@ -449,6 +495,9 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
+        if self.pending_build_import.is_some() {
+            return;
+        }
         let id = self
             .selected_instance()
             .map_or(instances::DEFAULT, |i| i.id.as_str());
@@ -503,6 +552,9 @@ impl Launcher {
     /// (downloaded the first time, their lines in the log), then `drain` starts the game when
     /// the command arrives.
     pub(crate) fn start_java(&mut self, instance: instances::Instance, server: Option<String>) {
+        if self.pending_build_import.is_some() {
+            return;
+        }
         self.client_error = None;
         self.crash = None;
         self.prepare_log.clear();
@@ -571,6 +623,7 @@ impl Launcher {
     pub(crate) fn can_start(&self, tag: &str) -> bool {
         let running = self.client.is_some() || self.starting_client.is_some();
         self.settings.instance_versions_migrated
+            && self.pending_build_import.is_none()
             && starts_now(backend::is_prepared(tag), self.preparing, running)
     }
 
@@ -585,6 +638,9 @@ impl Launcher {
     /// a start whose pre-launch command still runs owns the window's Stop (Windows), and the
     /// queued Play waits rather than taking the Stop over.
     pub(crate) fn start_queued_play(&mut self) -> bool {
+        if self.pending_build_import.is_some() {
+            return false;
+        }
         let start_busy = self.preparing
             || self.pre_launch_stoppable()
             || self.starting_client.is_some()
@@ -626,6 +682,9 @@ impl Launcher {
     /// Whether a server's Join starts the selected instance now: a Java instance too, as Play
     /// would (no game running or starting).
     pub(crate) fn can_join_selected(&self) -> bool {
+        if self.pending_build_import.is_some() {
+            return false;
+        }
         match self.selected_instance() {
             Some(i) if i.java.is_some() => self.client.is_none() && self.starting_client.is_none(),
             _ => self.can_start_selected(),
@@ -646,7 +705,10 @@ impl Launcher {
     /// Starts the game: the session first (a network round trip when the token needs
     /// renewing), then `drain` starts the process when it arrives.
     pub(crate) fn start_client(&mut self, tag: String, instance_id: Option<String>) {
-        if self.play_blocked_by_migration() || !self.version_still_installed(&tag) {
+        if self.pending_build_import.is_some()
+            || self.play_blocked_by_migration()
+            || !self.version_still_installed(&tag)
+        {
             self.starting_pack = None;
             self.joining = None;
             self.quick_play = None;
