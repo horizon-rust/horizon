@@ -2023,6 +2023,14 @@ impl Game<'_> {
         amount: f32,
         mut source: Damage,
     ) -> bool {
+        // A named kind read where no catalog was at hand (a mob spear's
+        // `damage_type` component) carries no tags: take the catalog's.
+        if let horizon_client::mobs::DamageKind::Named(named) = source.kind
+            && let Some(registered) =
+                horizon_client::mobs::NamedDamage::registered(&self.health_resources.damage, named.name)
+        {
+            source.kind = horizon_client::mobs::DamageKind::Named(registered);
+        }
         if source.attacker_species.is_none()
             && let Some(Who::Mob(id)) = source.attacker
         {
@@ -2882,6 +2890,17 @@ impl Game<'_> {
                     source,
                 } => {
                     self.combat.hit_landed = self.mob_attacks_mob(target, amount, source);
+                }
+                MobEvent::StabPostAttack {
+                    attacker,
+                    target,
+                    damage_type,
+                } => {
+                    // `LivingEntity.stabAttack`: doPostAttackEffects only
+                    // when the stab dealt its damage.
+                    if self.combat.hit_landed {
+                        self.stab_post_attack(attacker, target, damage_type);
+                    }
                 }
                 MobEvent::DamageMob {
                     target,
