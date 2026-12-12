@@ -565,7 +565,21 @@ impl Game<'_> {
                 self.command_block_output(pos, reply);
             }
             let successes = if run {
-                self.run_as_game_master(&command, source)
+                let name_at = self
+                    .command_block(pos)
+                    .map(|c| {
+                        format!(
+                            "{} @ BlockPos{{x={}, y={}, z={}}}",
+                            Text::plain(&c.name()),
+                            pos.0,
+                            pos.1,
+                            pos.2
+                        )
+                    })
+                    .unwrap_or_default();
+                Self::executing_command_block(name_at, &command, || {
+                    self.run_as_game_master(&command, source)
+                })
             } else {
                 0
             };
@@ -581,6 +595,27 @@ impl Game<'_> {
             };
         }
         true
+    }
+    /// `BaseCommandBlock.performCommand`'s guard: a command that throws is
+    /// rethrown as a `ReportedException` whose report is titled "Executing
+    /// command block" and carries the block's `Name` and `Command` details
+    /// (`CrashReport.forThrowable`). Horizon's crash flow is its panic hook,
+    /// so the two details go on the report's flat detail list and the panic
+    /// resumes unchanged; a command that merely fails returns its result
+    /// here with no details recorded.
+    pub(super) fn executing_command_block<T>(
+        name_at: String,
+        command: &str,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+            Ok(done) => done,
+            Err(payload) => {
+                horizon_client::crash::set_detail("Name", name_at);
+                horizon_client::crash::set_detail("Command", command.to_owned());
+                std::panic::resume_unwind(payload)
+            }
+        }
     }
     /// `Commands.performPrefixedCommand` for a `BaseCommandBlock`: `command`
     /// from `source` at game master level, and how many of its results
@@ -1282,6 +1317,62 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// `BaseCommandBlock.performCommand`: a command that throws records the
+    /// block's name and command on the crash report ("Executing command
+    /// block") and the throw resumes; a command that merely returns keeps
+    /// its result and records nothing.
+    #[test]
+    fn a_throwing_command_records_its_name_and_command_then_rethrows() {
+        // The detail list is the crash backend's; entering a mod scope is
+        // what installs it outside a running game.
+        let _runtime = mod_platform::content::crash::enter_native_mod(
+            mod_api::content::crash::ModCall {
+                id: "command-block-test",
+                hook: "test",
+                part: None,
+            },
+        );
+        horizon_client::crash::clear_detail("Name");
+        horizon_client::crash::clear_detail("Command");
+        let payload = std::panic::catch_unwind(|| {
+            Game::executing_command_block(
+                "@ @ BlockPos{x=1, y=64, z=2}".to_owned(),
+                "say boom",
+                || panic!("command exploded"),
+            )
+        })
+        .unwrap_err();
+        let text = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or_default();
+        assert!(text.contains("command exploded"), "{text:?}");
+        let details = mod_platform::content::crash::details();
+        assert!(
+            details
+                .iter()
+                .any(|(k, v)| *k == "Name" && v == "@ @ BlockPos{x=1, y=64, z=2}"),
+            "{details:?}"
+        );
+        assert!(
+            details
+                .iter()
+                .any(|(k, v)| *k == "Command" && v == "say boom"),
+            "{details:?}"
+        );
+        horizon_client::crash::clear_detail("Name");
+        horizon_client::crash::clear_detail("Command");
+        let successes =
+            Game::executing_command_block("fine".to_owned(), "say fine", || 3);
+        assert_eq!(successes, 3);
+        let details = mod_platform::content::crash::details();
+        assert!(
+            !details.iter().any(|(k, _)| *k == "Name" || *k == "Command"),
+            "an ordinary result records no crash details: {details:?}"
+        );
     }
 
     #[test]

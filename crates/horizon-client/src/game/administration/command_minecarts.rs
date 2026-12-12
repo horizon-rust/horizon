@@ -92,7 +92,22 @@ impl Game<'_> {
                 self.cart_command_output(id, reply);
             }
             let successes = if run {
-                self.run_as_game_master(&command, source)
+                // `BaseCommandBlock.performCommand`: the cart's name at its
+                // block position, for the "Executing command block" report.
+                let name_at = self
+                    .edit_command_cart(id, |c| {
+                        format!(
+                            "{} @ BlockPos{{x={}, y={}, z={}}}",
+                            Text::plain(&c.command.name()),
+                            at[0],
+                            at[1],
+                            at[2]
+                        )
+                    })
+                    .unwrap_or_default();
+                Self::executing_command_block(name_at, &command, || {
+                    self.run_as_game_master(&command, source)
+                })
             } else {
                 0
             };

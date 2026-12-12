@@ -2244,7 +2244,29 @@ fn free_position(
                     let (a, c) = (b.min_position(), b.max_position());
                     a.x < hi.x && c.x > lo.x && a.y < hi.y && c.y > lo.y && a.z < hi.z && c.z > lo.z
                 });
-                if !touches {
+                // CollisionGetter.findFreePosition: a block shape whose bounds
+                // lie outside the world border is dropped before it is
+                // inflated, so it cannot push the mob to another spot.
+                let shape_bounds = boxes.iter().fold(None::<(Vec3, Vec3)>, |acc, b| {
+                    let (a, c) = (b.min_position(), b.max_position());
+                    Some(match acc {
+                        None => (a, c),
+                        Some((lo, hi)) => (
+                            Vec3::new(lo.x.min(a.x), lo.y.min(a.y), lo.z.min(a.z)),
+                            Vec3::new(hi.x.max(c.x), hi.y.max(c.y), hi.z.max(c.z)),
+                        ),
+                    })
+                });
+                let within_border = match (w.border, shape_bounds) {
+                    (None, _) => true,
+                    (Some(_), None) => true,
+                    (Some(border), Some((lo, hi))) => {
+                        let inset = f64::from(1.0e-5_f32);
+                        border.is_within_bounds(lo.x, lo.z, 0.0)
+                            && border.is_within_bounds(hi.x - inset, hi.z - inset, 0.0)
+                    }
+                };
+                if !touches || !within_border {
                     continue;
                 }
                 for b in boxes {
