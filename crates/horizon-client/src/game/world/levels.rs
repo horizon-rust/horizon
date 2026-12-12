@@ -153,6 +153,8 @@ pub(super) struct Parked {
     /// Which of this level's chunks may hold a portal (`Game::find_portals`), kept per level:
     /// one cache asked by two levels in turn read every palette of both again each tick.
     pub(super) portal_sections: horizon_client::portal_sections::PortalSections,
+    /// `Portals::travel_sections` of this level.
+    pub(super) travel_sections: horizon_client::portal_sections::PortalSections,
     falling: horizon_client::join_seq::JoinList<FallingBlock, false>,
     paintings: horizon_client::join_seq::JoinList<horizon_client::entities::Painting>,
     item_frames: horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>,
@@ -675,6 +677,14 @@ impl Levels {
         self.parked.values().map(|level| &level.streaming)
     }
 
+    /// Abort every parked level's generation, as a crash stop does for the
+    /// level in place (`Streaming::abort_generation_for_a_crash`).
+    pub(super) fn abort_parked_generation_for_a_crash(&mut self) {
+        for level in self.parked.values_mut() {
+            level.streaming.abort_generation_for_a_crash();
+        }
+    }
+
     /// The level not in place, in `dim`; a change through it cancels a queued close
     /// (`close_idle_levels`).
     pub(super) fn parked_mut(&mut self, dim: Dim) -> Option<&mut Parked> {
@@ -823,6 +833,7 @@ impl Game<'_> {
             Some(&self.save),
         )?;
         save.install_profession_snapshot(self.stations().professions.clone());
+        self.share_emergency(&streaming);
         if let Some(terrain) = &locator {
             terrain.set_mob_maps(self.mob_map_snapshot());
         }
@@ -848,6 +859,7 @@ impl Game<'_> {
             end_areas: Vec::new(),
             end_tickets: Vec::new(),
             portal_sections: Default::default(),
+            travel_sections: Default::default(),
             falling: Default::default(),
             paintings: Default::default(),
             item_frames: Default::default(),
@@ -959,6 +971,10 @@ impl Game<'_> {
             }
         }
         loop {
+            if self.stopped_by_a_crash() {
+                log::warn!("Horizon: a worker panicked while the world was loading");
+                return;
+            }
             self.update_chunk_tickets();
             let levels = self.tickets.levels();
             let streaming = &self.streaming;
@@ -1010,6 +1026,7 @@ impl Game<'_> {
         swap(&mut self.end.areas, &mut p.end_areas);
         swap(&mut self.end.tickets, &mut p.end_tickets);
         swap(&mut self.portals.sections, &mut p.portal_sections);
+        swap(&mut self.portals.travel_sections, &mut p.travel_sections);
         swap(&mut self.falling, &mut p.falling);
         swap(&mut self.paintings, &mut p.paintings);
         swap(&mut self.item_frames, &mut p.item_frames);
@@ -2408,6 +2425,7 @@ mod tests {
             fire_ticks: 0,
             health: 0,
             fall_distance: 0,
+            gravity: 0,
             support: stand.support,
             flags: [false; 7],
             blocks: game.world.region_stamp([0; 3], [1; 3]).unwrap(),
