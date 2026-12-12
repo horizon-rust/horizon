@@ -437,7 +437,6 @@ fn player_census(hub: &Hub) -> Players {
             + set(g.far_sent_chunks.capacity())
             + vec_bytes(&g.chunk_queue)
             + vec_bytes(&g.far_queue)
-            + vec_bytes(&g.far_pending)
             + g.tracker.heap_bytes();
         rows.push((
             g.name.clone(),

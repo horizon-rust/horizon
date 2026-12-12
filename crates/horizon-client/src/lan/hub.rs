@@ -3492,7 +3492,7 @@ impl Hub {
                 }
                 g.sent_chunks.extend(near_keys.chain(far_keys));
                 g.far_cursor -= far.partition_point(|&idx| idx < g.far_cursor);
-                for index in &mut g.far_pending {
+                if let Some(index) = &mut g.far_retry {
                     *index -= far.partition_point(|idx| *idx < *index);
                 }
                 remove_batch(&mut g.chunk_queue, &taken);
@@ -3567,7 +3567,7 @@ impl Hub {
                 }
             }
             g.far_cursor = 0;
-            g.far_pending.clear();
+            g.far_retry = None;
             requeue(&mut g.chunk_queue, &g.sent_chunks, (cx, cz), r);
             if reach > r {
                 requeue_ring(&mut g.far_queue, &g.sent_chunks, (cx, cz), r, reach);
@@ -3652,34 +3652,27 @@ impl Hub {
             .collect();
         let mut far = Vec::new();
         let mut cursor = g.far_cursor;
-        let mut pending = smallvec::SmallVec::<[usize; super::far::ASKED]>::new();
+        let mut retry = None;
         if let (Some(ring), Some((cx, cz))) = (self.far.as_mut(), g.center) {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
-            let start = g.far_cursor % len.max(1);
-            let mut looked = 0;
-            // A large ring can outlive the body cache in a single sweep. Revisit actual
-            // reads first, reserving at least half the scan for new columns even if all
-            // readers stall. Missing and backlogged columns get their turn on wrap.
-            let mut retries = g.far_pending.iter().copied();
-            for _ in 0..super::far::LOOKS {
+            // Walk from the first waiting column, including reads that could not join
+            // the full queue. Reserve half the scan for advancing past stalled reads.
+            // Offsets from the retry point keep both ranges disjoint across a wrap.
+            let start = g.far_retry.unwrap_or(g.far_cursor) % len.max(1);
+            let forward = (g.far_cursor + len - start) % len.max(1);
+            let revisit = forward.min(super::far::LOOKS / 2);
+            let mut next = 0;
+            for offset in (0..revisit).chain(forward..len).take(super::far::LOOKS) {
                 if left == 0 {
                     break;
                 }
-                let idx = if let Some(idx) = retries.next() {
-                    idx
-                } else {
-                    if looked == len {
-                        break;
-                    }
-                    let idx = (start + looked) % len;
-                    looked += 1;
-                    if g.far_pending.contains(&idx) {
-                        continue;
-                    }
-                    idx
-                };
+                if next < offset {
+                    retry.get_or_insert((start + next) % len);
+                }
+                next = offset + 1;
+                let idx = (start + offset) % len;
                 let (x, z) = g.far_queue[idx];
                 if !tracked(cx, cz, ring.limit(), x, z) {
                     continue;
@@ -3697,10 +3690,8 @@ impl Hub {
                         super::far::Saved::Body(body) => Column::Saved(body),
                         super::far::Saved::Missing => continue,
                         super::far::Saved::Waiting => {
-                            if len > super::far::LOOKS
-                                && ring.in_flight(x, z, rules.as_ref().map_or(0, |r| r.generation))
-                            {
-                                pending.push(idx);
+                            if len > super::far::LOOKS {
+                                retry.get_or_insert(idx);
                             }
                             continue;
                         }
@@ -3709,8 +3700,10 @@ impl Hub {
                 left -= 1;
                 far.push((idx, column));
             }
-            pending.extend(retries);
-            cursor = (start + looked) % len.max(1);
+            if next < forward {
+                retry.get_or_insert((start + next) % len);
+            }
+            cursor = (start + next.max(forward)) % len.max(1);
             // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
         }
@@ -3718,8 +3711,7 @@ impl Hub {
         // negative, so the next tick's `.min(chunks_per_tick)` cap holds again.
         self.guests.update(i, |g| {
             g.far_cursor = cursor;
-            g.far_pending.clear();
-            g.far_pending.extend_from_slice(&pending);
+            g.far_retry = retry;
             if burst {
                 g.batch_quota = g.batch_quota.max(near.len() as f32);
             }
@@ -5951,7 +5943,7 @@ impl Hub {
             g.far_sent_chunks.clear();
             g.chunk_queue.clear();
             g.far_queue.clear();
-            g.far_pending.clear();
+            g.far_retry = None;
             g.viewed.forget_views();
             g.entity_id
         });
@@ -5989,7 +5981,7 @@ impl Hub {
             g.far_sent_chunks.clear();
             g.chunk_queue.clear();
             g.far_queue.clear();
-            g.far_pending.clear();
+            g.far_retry = None;
             g.tracker.clear();
         });
         self.resend_teleport(i, None);
