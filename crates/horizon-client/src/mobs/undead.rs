@@ -507,6 +507,7 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
         if m.extra.anger == 0 && m.ai.target.is_none() {
             m.set_ai_target(cx.w, None);
             m.extra.angry_at = None;
+            m.extra.angry_at_ref = None;
             m.extra.anger_end = -1;
             m.extra.flag2 = false;
         }
@@ -518,6 +519,7 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
     if let Some(target) = m.ai.target {
         m.extra.flag2 = true;
         m.extra.angry_at = Some(target);
+        m.extra.angry_at_ref = None;
         m.extra.anger = 400 + m.random.next_int_bound(381).unwrap_or(0);
     } else {
         m.extra.flag2 = false;

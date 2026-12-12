@@ -719,6 +719,7 @@ pub(super) fn update_persistent_anger(m: &mut Mob, w: &MobWorld) {
     });
     if let Some(target) = target {
         m.extra.angry_at = Some(target);
+        m.extra.angry_at_ref = None;
         // Wolf.startPersistentAngerTimer: TimeUtil.rangeOfSeconds(20, 39).
         m.extra.anger = 400 + m.random.next_int_bound(381).unwrap_or(0);
     } else if m.extra.anger > 0 {

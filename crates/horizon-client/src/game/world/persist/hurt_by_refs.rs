@@ -67,4 +67,38 @@ impl Game<'_> {
             ai.last_hurt_by_ref = None;
         }
     }
+    /// `NeutralMob.readPersistentAngerSaveData`: `setTarget(getLivingEntity(angry_at))`.
+    /// A saved `angry_at` UUID naming an entity now in the level (a mob, or
+    /// the player) becomes the anger target and, while the mob has no target
+    /// yet, its target, as the read sets it. One naming nothing here stays a
+    /// bare UUID beside the `Who::Mob(0)` sentinel, still saved as it was
+    /// read; a bee keeps its reference in its own state.
+    pub(in crate::game) fn resolve_angry_at_refs(&mut self) {
+        let resolved: Vec<(usize, Who)> = self
+            .mobs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let uuid = match m.species() {
+                    horizon_client::mobs::Species::Bee => {
+                        horizon_client::mobs::bee::angry_at_ref(m)?
+                    }
+                    _ => m.extra.angry_at_ref?,
+                };
+                Some((i, self.who_by_uuid(uuid)?))
+            })
+            .collect();
+        for (i, who) in resolved {
+            let m = &mut self.mobs[i];
+            if m.species() == horizon_client::mobs::Species::Bee {
+                horizon_client::mobs::bee::set_angry_at_resolved(m, who);
+            } else {
+                m.extra.angry_at = Some(who);
+                m.extra.angry_at_ref = None;
+            }
+            if m.ai.target.is_none() {
+                m.set_target(Some(who));
+            }
+        }
+    }
 }
