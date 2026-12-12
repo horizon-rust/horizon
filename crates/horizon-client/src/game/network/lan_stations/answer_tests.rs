@@ -220,3 +220,29 @@ fn a_claim_with_other_components_does_not_match() {
         assert!(!hub.claim_matches(&hash(&plain), &sword));
     });
 }
+
+/// `broadcastChanges` ends in `synchronizeCarriedToRemote`: a button's answer sends the cursor
+/// when it is no longer what the client was sent (an enchant listener acting as the player may
+/// change it), and leaves it alone when it is.
+#[test]
+#[ignore = "daily"]
+fn a_button_answer_sends_a_cursor_that_changed() {
+    with_game(|game| {
+        let rx = stick_guest(game);
+        let window = stonecutter_with_stone(game);
+        sent(&rx);
+
+        game.lan_station_button(1, window, 0);
+        assert_eq!(cursors(&sent(&rx)), [], "the cursor the open sent");
+
+        let host = game.lan.as_mut().unwrap();
+        host.hub.update_guest(1, |g| {
+            g.carried = Some(ItemStack::new("minecraft:stone", 3));
+        });
+        game.lan_station_button(1, window, 1);
+        assert_eq!(cursors(&sent(&rx)), [Some(3)]);
+
+        game.lan_station_button(1, window, 0);
+        assert_eq!(cursors(&sent(&rx)), [], "sent once");
+    });
+}

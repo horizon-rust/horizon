@@ -29,6 +29,8 @@ pub(super) struct GuestStation {
     /// The menu's own slots as the client was last sent them (`remoteSlots`). The player's
     /// inventory below them is the guest's `menu_sent`.
     sent: Vec<Option<ItemStack>>,
+    /// The stack on the client's cursor as it was last sent or claimed (`remoteCarried`).
+    sent_carried: Option<ItemStack>,
     /// The data slots the client was last sent. `None` is not sent yet,
     /// which is not a cost: an anvil's signed cost may be `i32::MIN`.
     sent_data: Vec<Option<i32>>,
@@ -188,6 +190,7 @@ impl Game<'_> {
                 pos,
                 menu,
                 sent: Vec::new(),
+                sent_carried: None,
                 sent_data: Vec::new(),
                 last_sound: 0,
             });
@@ -1168,9 +1171,14 @@ impl Game<'_> {
                         item: host.hub.stack(&items[slot]),
                     }));
                 }
-                if let Answer::Click(p) = answer
-                    && !host.hub.claim_matches(&p.carried, &carried)
-                {
+                // `synchronizeCarriedToRemote`: a click's claim is what the client holds; a
+                // button's answer goes by what it was last sent (an enchant listener may have
+                // changed the cursor).
+                let held = match answer {
+                    Answer::Click(p) => host.hub.claim_matches(&p.carried, &carried),
+                    _ => gs.sent_carried == carried,
+                };
+                if !held {
                     packets.push(C::SetCursorItem(play::SetCursorItem {
                         item: host.hub.stack(&carried),
                     }));
@@ -1179,6 +1187,7 @@ impl Game<'_> {
         }
         items.truncate(own);
         gs.sent = items;
+        gs.sent_carried = carried;
         // ContainerSetData's value is a short. An anvil cost outside it
         // would change sign (`-65535` as `+1`), so the signed cost follows
         // on `horizon:anvil_cost` after that short.
