@@ -482,9 +482,9 @@ impl Extras {
     /// know, so it is read there once, the first start after the update.
     pub fn read_old_options(&mut self, own: &str, options_txt: &str) {
         fn line<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-            text.lines().find_map(|l| {
+            text.lines().rev().find_map(|l| {
                 l.split_once(':')
-                    .filter(|(key, _)| *key == name)
+                    .filter(|(key, _)| key.trim() == name)
                     .map(|(_, value)| value)
             })
         }
@@ -1100,6 +1100,23 @@ mod tests {
             extras.read_old_options("", &format!("horizonBetterGrass:\"{value}\"\n"));
             assert_eq!(extras.better_grass, mode, "{value}");
         }
+    }
+
+    #[test]
+    fn old_better_grass_migration_matches_saved_options_precedence() {
+        let mut extras = Extras::default();
+        extras.read_old_options(
+            " betterGrass:off\n",
+            "horizonBetterGrass:\"fast\"\nhorizonBetterGrass:\"fancy\"\n",
+        );
+        assert_eq!(extras.better_grass, BetterGrassMode::Off);
+
+        let mut extras = Extras::default();
+        extras.read_old_options(
+            "",
+            "horizonBetterGrass:\"fast\"\nhorizonBetterGrass:\"fancy\"\n",
+        );
+        assert_eq!(extras.better_grass, BetterGrassMode::Fancy);
     }
 
     #[test]
