@@ -1165,6 +1165,49 @@ fn refuses_a_backup_named_folder_that_holds_a_dimension_store() {
 }
 
 #[test]
+fn refuses_nested_dimensions_inside_a_backups_storage_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fixture_world(world);
+    run_world(world, Format::Native);
+    let backup = save::dimension_dir(world, DIMS[2].0).join("chunks.anvil.backup");
+    // Both the backup name and its storage folder can be segments of a level ID.
+    for folder in ["region", "entities", "poi"] {
+        let store = backup.join(folder).join(STORE_DIR);
+        fs::create_dir(&store).unwrap();
+        let marker = store.join("commit.sec");
+        fs::write(&marker, b"store").unwrap();
+        fail_world(world, Format::Anvil, "nested directory");
+        assert!(world.join(save::NATIVE_LEVEL).is_file());
+        assert!(!world.join(save::CONVERT_JOURNAL).exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"store");
+        fs::remove_file(marker).unwrap();
+        fs::remove_dir(store).unwrap();
+    }
+    run_world(world, Format::Anvil);
+}
+
+#[test]
+fn nested_anvil_storage_is_refused_before_it_can_be_hidden_in_a_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (level, _) = fixture_world(world);
+    let dim = save::dimension_dir(world, DIMS[2].0);
+    for parent in [
+        dim.join("region"),
+        dim.join("chunks.horizon.backup").join(STORE_DIR),
+    ] {
+        let nested = parent.join("region");
+        fs::create_dir_all(&nested).unwrap();
+        fail_world(world, Format::Native, "nested directory");
+        assert_eq!(fs::read(world.join("level.dat")).unwrap(), level);
+        assert!(!world.join(save::CONVERT_JOURNAL).exists());
+        assert!(!world.join(save::NATIVE_LEVEL).exists());
+        fs::remove_dir(nested).unwrap();
+    }
+}
+
+#[test]
 fn keep_staging_retains_every_unpublished_dimension_when_a_later_one_fails() {
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path();

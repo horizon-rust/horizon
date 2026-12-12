@@ -857,7 +857,10 @@ fn walk_dimensions(
                 // A store holds only files; a `chunks.horizon` folder holding folders is a
                 // level below this one.
                 match store_dir_kind(&path)? {
-                    StoreDir::Native => has_native_store = true,
+                    StoreDir::Native => {
+                        require_flat_storage(&path)?;
+                        has_native_store = true;
+                    }
                     StoreDir::Empty => has_native_store |= native_world,
                     StoreDir::Dimension => subdirs.push(path),
                 }
@@ -866,6 +869,7 @@ fn walk_dimensions(
                 if !file_type.is_dir() {
                     return Err(format!("{} is not a directory", path.display()).into());
                 }
+                require_flat_storage(&path)?;
                 has_anvil_dir = true;
             }
             Some(backup @ ("chunks.anvil.backup" | "chunks.horizon.backup")) => {
@@ -939,6 +943,22 @@ fn walk_dimensions(
     Ok(())
 }
 
+/// The switch moves whole storage folders into the backup. Check both the source
+/// and existing backups so a retry never rejects a backup we just created.
+fn require_flat_storage(path: &Path) -> Result<()> {
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            return Err(format!(
+                "{} is not a regular storage file; a nested directory could hide a dimension",
+                entry.path().display()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// A conversion backup holds only the storage folders the conversion replaced. Any other
 /// folder means a level below this one uses the backup's name, and skipping it would leave
 /// that level's chunks unconverted while the world switches format. Files hide no level.
@@ -966,6 +986,9 @@ fn require_conversion_backup(path: &Path, name: &str) -> Result<()> {
                 allowed.join(", ")
             )
             .into());
+        }
+        if known {
+            require_flat_storage(&entry.path())?;
         }
     }
     Ok(())
