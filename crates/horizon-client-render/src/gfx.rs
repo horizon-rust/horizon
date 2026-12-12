@@ -1972,6 +1972,7 @@ pub struct Renderer {
     celestial_after_solid_globals: wgpu::Buffer,
     celestial_after_solid_group: wgpu::BindGroup,
     celestial_buffer: wgpu::Buffer,
+    celestial_scratch: Vec<Vertex>,
     mod_celestial: Option<mod_celestial::Layer>,
     end_sky: end_sky::EndSky,
     stars: stars::Stars,
@@ -2630,7 +2631,7 @@ fn filtering_uniform(texture_filtering: u32, sprite_width: u32, mipmaps: u32) ->
 }
 /// terrain.wgsl's group 0.
 #[allow(clippy::too_many_arguments)]
-fn terrain_group(
+pub(in crate::gfx) fn terrain_group(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::BindGroupLayout,
@@ -5217,8 +5218,10 @@ impl Renderer {
                 Some(cull)
             });
         let mesh_terrain = flat.as_ref().and_then(|f| {
-            surface_setup::mesh_shader::MeshTerrain::new(
+            surface_setup::mesh_shader::MeshTerrain::new_autotuned(
                 &device,
+                &queue,
+                &adapter_info,
                 &bindings,
                 &f.draw_layout,
                 cull.as_ref().and_then(|c| c.hiz_read_layout()),
@@ -5394,6 +5397,7 @@ impl Renderer {
             celestial_after_solid_globals,
             celestial_after_solid_group,
             celestial_buffer,
+            celestial_scratch: Vec::new(),
             mod_celestial,
             end_sky: end_sky::EndSky::default(),
             stars,
@@ -6327,7 +6331,14 @@ impl Renderer {
         if let (Some(mesh_terrain), Some(s)) = (&mut self.mesh_terrain, section.as_ref())
             && s.solid > 0
         {
-            mesh_terrain.insert_section_mesh(s.page, s.solid_base(), s.packed, &s.sides, mesh);
+            mesh_terrain.insert_section_mesh(
+                s.page,
+                s.solid_base(),
+                [key.0, key.1, key.2],
+                s.packed,
+                &s.sides,
+                mesh,
+            );
         }
         let drawn = section.is_some() || facts.empty;
         if drawn {
@@ -11580,12 +11591,14 @@ impl Renderer {
             self.end_sky.prepare(&self.device, frame.end_sky_sprite);
         }
         if celestial_vertices > 0 {
-            self.uploads.buffer(
-                &mut encoder,
-                &self.celestial_buffer,
-                0,
-                &native_pack::celestial_bytes(pack_tilt, frame, celestial_vertices),
+            let bytes = native_pack::celestial_bytes(
+                pack_tilt,
+                frame,
+                celestial_vertices,
+                &mut self.celestial_scratch,
             );
+            self.uploads
+                .buffer(&mut encoder, &self.celestial_buffer, 0, bytes);
         }
         if defer_sky && (celestial_vertices > 0 || frame.end_sky) {
             let sky_celestial_globals = Globals {
@@ -11882,6 +11895,10 @@ impl Renderer {
         {
             let eye_xyz = eye.map_or([0.0; 3], |e| e.to_array());
             let low_y = mirror_low.unwrap_or(eye_xyz[1]).min(eye_xyz[1]);
+            let depth_size = match &scaled {
+                Some((_, depth)) => depth.texture().size(),
+                None => self.depth.as_ref().expect(WINDOW_DEPTH).texture().size(),
+            };
             let Some(mesh_calls) = mesh_terrain.prepare_gpu_cull_frame(
                 &self.device,
                 &mut self.uploads,
@@ -11891,6 +11908,7 @@ impl Renderer {
                 view.planes.map(|p| p.to_array()),
                 jittered.to_cols_array_2d(),
                 [eye_xyz[0], eye_xyz[1], eye_xyz[2], low_y],
+                [depth_size.width as f32, depth_size.height as f32],
                 eye.is_none(),
                 mesh_occluding,
                 self.own_timing.as_mut(),
