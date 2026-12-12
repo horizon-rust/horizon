@@ -73,6 +73,19 @@ pub(crate) fn secure_url(url: &str) -> bool {
     }
 }
 
+/// `location` against `current`, as the clients resolve a redirect: the absolute address the
+/// next hop would reach, for [`secure_url`] to judge before it is asked for. A loopback-initial
+/// ureq agent cannot follow redirects itself (`https_only` is off for its own plain-http hop, so
+/// ureq would follow a `302` to a plain-http remote address unchecked); its callers follow
+/// hop by hop through this instead.
+pub(crate) fn redirect_target(current: &str, location: &str) -> Option<String> {
+    reqwest::Url::parse(current)
+        .ok()?
+        .join(location)
+        .ok()
+        .map(|joined| joined.to_string())
+}
+
 /// `builder`, reaching `url` through the proxy when one is set. For the parts that ask for a few
 /// addresses; the ones that fetch file after file keep their agent instead (`keep`).
 pub fn agent(builder: ureq::AgentBuilder, url: &str) -> ureq::AgentBuilder {
@@ -164,6 +177,17 @@ mod tests {
     fn a_local_address_takes_no_proxy() {
         assert_eq!(spec_for("http://127.0.0.1:8130/api/v1/status"), None);
         assert_eq!(spec_for("http://localhost/api/v1/status"), None);
+        // The spellings `secure_url` allows as loopback are the ones reached directly:
+        // a plain-http loopback address must never travel to a proxy in the clear.
+        for url in [
+            "http://localhost./api/v1/status",
+            "http://2130706433/api/v1/status",
+            "http://0x7f000001/api/v1/status",
+            "http://[0:0:0:0:0:0:0:1]:9000/x",
+        ] {
+            assert!(secure_url(url), "{url}");
+            assert_eq!(spec_for(url), None, "{url}");
+        }
     }
 
     #[test]

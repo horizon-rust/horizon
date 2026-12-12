@@ -62,6 +62,10 @@ pub(super) fn agent(url: &str) -> ureq::Agent {
                 crate::backend::REPO
             ))
             .https_only(!crate::proxy::loopback(url))
+            // As in `backend::agent`: a loopback agent does not follow redirects itself, so
+            // an allowed loopback http initial cannot `302` on to a plain-http remote address
+            // unchecked; `fetch_from` follows those hop by hop instead.
+            .redirects(if crate::proxy::loopback(url) { 0 } else { 5 })
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout_read(std::time::Duration::from_secs(60));
         match proxy {
@@ -221,16 +225,34 @@ pub(super) fn fetch_from(
     if let Some(why) = refuse_from(file, listed) {
         return Err(why);
     }
-    if !crate::proxy::secure_url(&file.url) {
-        return Err(trf("{url} must use HTTPS", &[("url", file.url.as_str())]));
-    }
-    let response = agent(&file.url)
-        .get(&file.url)
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("{} answered {code}.", file.url),
+    // Followed hop by hop, each hop judged by `secure_url` before it is asked for (see
+    // `agent`): a loopback http initial may redirect only to loopback http or https.
+    let mut current = file.url.clone();
+    let mut response = None;
+    for _ in 0..=5 {
+        if !crate::proxy::secure_url(&current) {
+            return Err(trf("{url} must use HTTPS", &[("url", current.as_str())]));
+        }
+        let answer = agent(&current).get(&current).call().map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("{current} answered {code}."),
             ureq::Error::Transport(t) => format!("No connection: {t}"),
         })?;
+        if (300..400).contains(&answer.status()) {
+            let Some(location) = answer.header("Location").map(str::to_owned) else {
+                return Err(format!("{current} answered {}.", answer.status()));
+            };
+            let Some(target) = crate::proxy::redirect_target(&current, &location) else {
+                return Err(format!("{current} answered {}.", answer.status()));
+            };
+            current = target;
+            continue;
+        }
+        response = Some(answer);
+        break;
+    }
+    let Some(response) = response else {
+        return Err(format!("{} redirected too many times.", file.url));
+    };
     save_from_anywhere(file, response.into_reader(), folder, progress)
 }
 
