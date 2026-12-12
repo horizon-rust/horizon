@@ -1125,15 +1125,7 @@ impl TrialSpawnerExt for TrialSpawner {
             // `Mob.checkSpawnObstruction`: a mob's alone; a non-mob entity
             // is added as it loaded.
             if !spawn_selection::position_ok(l, &id, Reason::TrialSpawner, placed, pending, || {
-                spawn_selection::spawn_obstruction(
-                    s,
-                    l,
-                    bounds,
-                    Some(&[]),
-                    own[0],
-                    own[1],
-                    own[2],
-                )
+                spawn_selection::spawn_obstruction(s, l, bounds, Some(&[]), own[0], own[1], own[2])
             }) {
                 return None;
             }
