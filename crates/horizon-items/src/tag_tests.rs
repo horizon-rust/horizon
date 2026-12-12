@@ -162,8 +162,7 @@ fn pack_block_tag_missing_a_required_block_is_left_empty() {
 /// stays present, empty), and pack-defined instruments resolve.
 #[test]
 fn instrument_tag_elements_resolve_against_the_loaded_instruments() {
-    let root =
-        std::env::temp_dir().join(format!("horizon-tag-instrument-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("horizon-tag-instrument-{}", std::process::id()));
     for (ns, name) in [("minecraft", "ponder_goat_horn"), ("test", "pack_horn")] {
         let dir = root.join(format!("data/{ns}/instrument"));
         fs::create_dir_all(&dir).unwrap();
