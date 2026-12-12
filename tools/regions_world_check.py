@@ -18,8 +18,20 @@ and checks, in order:
 2. **No `entity ids exhausted`, no panic, no failed region** for the whole run (`--minutes`, 30 by default), with
    the crowd walking on foot (`roam`) and saying a line a minute.
 3. **A save and a restart.** `save-all flush` and `stop`; the log must not say `regions: save lost entities` or an
-   error; the server starts again on the same folder, the bots stand where they were saved, and every player's
-   dimension, position and inventory must be the same after a second save as before the stop.
+   error; the server starts again on the same folder and the bots stand where they were saved. The bots are in
+   survival and some die, so what the saved player files say is checked in parts that a death cannot confuse
+   (`report.json` has each part, and `survival` has every death with its cause):
+   - the **login**: each player's login line (before any death) is within 2 blocks of the file it was cloned from
+     (first run) or saved to (after the restart);
+   - the **files**: every player who joined, and the offline ones (Dead0, Dead1), has a readable file with a
+     dimension, a position and an inventory after each stop, and no check passes on a file that is missing;
+   - the **players who lived**: dimension, position (2 blocks) and inventory are the same after the second stop as
+     after the first (a player who died after the login is left out, and listed);
+   - the **players who stayed offline** (Dead0, Dead1, the testers who did not come back): their files are unchanged;
+   - the **entities**: from the saved entity files (tools/world_entities.py), every persistent entity's UUID saved
+     before the restart is saved after it, and no UUID is saved twice in any dimension. The console's `@e` is not
+     used: with regions on it sees only what the server's own game holds.
+   Both stops must exit with code 0, and the restart's log must show no error or panic.
 
 With `--more`, a third operator bot (Tester2, on a cloned overworld player's place) also types, in its own region,
 and the server checks what came of it, before the stop and again after the restart (where it must have been kept):
@@ -62,10 +74,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 try:
-    from . import lab, server_bench as sb, world_players as wp
+    from . import lab, server_bench as sb, world_entities as we, world_players as wp
 except ImportError:
     import lab
     import server_bench as sb
+    import world_entities as we
     import world_players as wp
 
 OVERWORLD, NETHER, END = 'minecraft:overworld', 'minecraft:the_nether', 'minecraft:the_end'
@@ -76,7 +89,6 @@ STEP, READ_AFTER, READ_FOR = 120, 30, 45
 NEAR = 90.0
 POS = re.compile(r'has the following entity data: \[(-?[0-9.eE+-]+)d, (-?[0-9.eE+-]+)d, (-?[0-9.eE+-]+)d\]')
 DIM = re.compile(r'has the following entity data: "([a-z_:]+)"')
-COUNT = re.compile(r'#n has (\d+) \[chk\]')
 BLOCK_DATA = re.compile(r'has the following block data: (\S+)')
 ENTITY_DATA = re.compile(r'has the following entity data: (\S+)')
 PASSED = re.compile(r'Test passed')
@@ -178,33 +190,118 @@ def far(a, b):
     return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
 
 
-def entity_count(server):
-    for line in ('scoreboard objectives add chk dummy', 'scoreboard players set #n chk 0'):
-        server.console(line)
-    time.sleep(1)
-    server.console('execute as @e[type=!minecraft:player] run scoreboard players add #n chk 1')
-    time.sleep(3)
-    m = read_console(server, 'scoreboard players get #n chk', COUNT)
-    return int(m.group(1)) if m else None
-
-
 def player_snapshot(world, names):
-    """{name: (dimension, position, inventory hash)} from the saved player files of the offline players `names`."""
+    """{name: record} from the saved player files of the offline players `names`: a record is the dimension, the
+    position (rounded to blocks), a digest of the inventory (None when the file has no Inventory tag) and its item
+    count, or {'error': ...} when the file cannot be read. A name with no file is absent."""
     out = {}
     for name in names:
         path = world / 'players' / 'data' / f'{wp.offline_uuid(name)}.dat'
         if not path.exists():
             continue
-        root = wp.read_nbt(path.read_bytes())[1]
-        pos, dim = wp.describe(root)
-        _, inventory = wp.field(root, 'Inventory')
-        digest = hashlib.sha256()
-        if inventory is not None:
-            buf = io.BytesIO()
-            wp.write_payload(buf, 9, inventory)
-            digest.update(buf.getvalue())
-        out[name] = (dim, pos, digest.hexdigest()[:16])
+        try:
+            root = wp.read_nbt(path.read_bytes())[1]
+            pos, dim = wp.describe(root)
+            _, inventory = wp.field(root, 'Inventory')
+            digest = None
+            if inventory is not None:
+                buf = io.BytesIO()
+                wp.write_payload(buf, 9, inventory)
+                digest = hashlib.sha256(buf.getvalue()).hexdigest()[:16]
+        except Exception as e:  # a damaged file is a finding, not a crash
+            out[name] = {'error': f'{type(e).__name__}: {e}'}
+            continue
+        out[name] = {'dimension': dim, 'position': pos, 'inventory': digest,
+                     'items': len(inventory[2]) if inventory is not None else None}
     return out
+
+
+def unusable(record):
+    """Why a player record cannot be compared (None when it can): unreadable, or no dimension, position or inventory."""
+    if record is None:
+        return 'no file'
+    if 'error' in record:
+        return record['error']
+    gaps = [k for k in ('dimension', 'position', 'inventory') if record[k] is None]
+    return 'no ' + ', '.join(gaps) + ' saved' if gaps else None
+
+
+def missing_files(snapshot, expected):
+    """{name: reason} for every expected player whose saved file is absent, unreadable or has no dimension, position
+    or inventory. Empty when all are there."""
+    return {n: unusable(snapshot.get(n)) for n in expected if unusable(snapshot.get(n))}
+
+
+def snapshot_differences(before, after, names):
+    """{player: {field: detail}} for each of `names` whose saved file differs between two snapshots: `missing` (which
+    snapshot lacks it), `unreadable`, `dimension` as (before, after), `position_delta` in blocks (over 2) and
+    `inventory` as (before digest, after digest). A name that cannot be compared is a difference, never a pass."""
+    out = {}
+    for name in names:
+        a, b = before.get(name), after.get(name)
+        if a is None or b is None:
+            out[name] = {'missing': [w for w, r in (('before', a), ('after', b)) if r is None]}
+        elif unusable(a) or unusable(b):
+            out[name] = {'unreadable': unusable(a) or unusable(b)}
+        else:
+            found = {}
+            if a['dimension'] != b['dimension']:
+                found['dimension'] = (a['dimension'], b['dimension'])
+            if far(a['position'], b['position']) > 2:
+                found['position_delta'] = round(far(a['position'], b['position']), 2)
+            if a['inventory'] != b['inventory']:
+                found['inventory'] = (a['inventory'], b['inventory'])
+            if found:
+                out[name] = found
+    return out
+
+
+LOGIN = re.compile(r'\]: (\w+)\[/[^\]]*\] logged in with entity id \d+ at \(([^,]+), ([^,]+), ([^)]+)\)')
+CHAT = re.compile(r'\]: System chat: (\w+) (.+)$')
+NOT_A_DEATH = ('joined the game', 'left the game', 'has made the advancement', 'has completed the challenge',
+               'has reached the goal')
+# What a log line has when the stop or the start went wrong.
+ERRORS = ('regions: save lost entities', 'ERROR', 'Horizon crashed')
+
+
+def parse_logins(lines):
+    """{player: (x, y, z)} where each player's first login line of `lines` puts them."""
+    out = {}
+    for line in lines:
+        if m := LOGIN.search(line):
+            out.setdefault(m.group(1), tuple(float(m.group(i)) for i in (2, 3, 4)))
+    return out
+
+
+def parse_deaths(lines, names):
+    """The death messages of `names` in `lines`, in order: [{'player', 'cause', 'time'}]. A survival death after a
+    login changes the saved file (respawn place, dropped inventory), so it is a result of its own."""
+    names = set(names)
+    out = []
+    for line in lines:
+        m = CHAT.search(line)
+        if m and m.group(1) in names and not m.group(2).startswith(NOT_A_DEATH):
+            out.append({'player': m.group(1), 'cause': m.group(2).strip(), 'time': line[1:9] if line.startswith('[') else None})
+    return out
+
+
+def login_differences(saved, logins, names):
+    """{player: detail} for each of `names` that did not log in, has no usable saved record in `saved`, or logged in
+    more than 2 blocks from the saved place. The login line is written before any survival death can happen."""
+    out = {}
+    for name in names:
+        if name not in logins:
+            out[name] = {'no_login': True}
+        elif unusable(saved.get(name)):
+            out[name] = {'unreadable_saved': unusable(saved.get(name))}
+        elif (delta := far(saved[name]['position'], logins[name])) > 2:
+            out[name] = {'position_delta': round(delta, 2), 'saved': saved[name]['position'],
+                         'login': tuple(round(v, 1) for v in logins[name])}
+    return out
+
+
+def log_errors(lines):
+    return [l.strip()[:160] for l in lines if any(e in l for e in ERRORS)]
 
 
 def teleport_plan(sources, tester_positions):
@@ -253,6 +350,16 @@ def check(args):
     if args.more:
         extras.append(('Tester2', OVERWORLD))
     cloned = wp.assign(world, args.bots, 'Bot', extras)
+    bots = [f'Bot{i}' for i in range(args.bots)]
+    tester_names = ['Tester0', 'Tester1'] + (['Tester2'] if args.more else [])
+    # Saved for players who never log in: they must come out of the whole check as they went in.
+    offline = ['Dead0', 'Dead1']
+    everyone = bots + tester_names + offline
+    snap_initial = player_snapshot(world, everyone)
+    report['fresh_bots'] = [n for n in bots if n not in cloned]
+    gaps = missing_files(snap_initial, list(cloned))
+    checks.add('every cloned player has a readable saved file (dimension, position, inventory)', not gaps,
+               f'{len(cloned) - len(gaps)} of {len(cloned)}' + (f'; {dict(list(gaps.items())[:5])}' if gaps else ''))
     report['players'] = {'bots': len([n for n in cloned if n.startswith('Bot')]),
                          'dimensions': {d: sum(e['dim'] == d for e in cloned.values()) for d in {e['dim'] for e in cloned.values()}}}
     plan = teleport_plan(cloned, {n: cloned[n]['pos'] for n in ('Tester0', 'Tester1')})
@@ -262,7 +369,6 @@ def check(args):
     server = start_server(command, directory, log)
     failed = False
     try:
-        names = [f'Bot{i}' for i in range(args.bots)]
         watch = minutes * 60
         crowd, crowd_lines = start_bots(args, port, 'Bot', args.bots, 'roam', watch + 900, out / 'crowd.json',
                                         ['--say-every', 1200])
@@ -329,8 +435,10 @@ def check(args):
         bad = {k: v for k, v in report['problems'].items() if k != 'entity_ids_exhausted'}
         checks.add('no entity pass left lifted, panic, failed region or lost entities on a save', not bad, json.dumps(bad))
 
-        # 3. Save, stop, start again, save again: nothing lost.
-        before_count = entity_count(server)
+        # 3. Save, stop, start again, save again. What a player's file says is compared in separate parts, so that a
+        # survival death (the bots are in survival, and a bot that dies is saved at its respawn) is a result of its
+        # own and never the reason a persistence check fails: the login, the files, the players who lived, the
+        # players who were offline, and the entities by UUID.
         server.console('save-all flush')
         time.sleep(15)
         stop_bots(crowd)
@@ -341,7 +449,24 @@ def check(args):
         stop_lines = server.since(stopping)
         lost = [l for l in stop_lines if 'regions: save lost entities' in l or 'ERROR' in l or 'Horizon crashed' in l]
         checks.add('a save and a stop log no lost entities and no error', not lost, '; '.join(l.strip()[:160] for l in lost[:3]))
-        snap_before = player_snapshot(world, names)
+        stops = [server.process.returncode]
+        run1 = server.since(0)
+        logins1, deaths1 = parse_logins(run1), parse_deaths(run1, everyone)
+        snap_saved = player_snapshot(world, everyone)
+        joined = bots + [n for n in tester_names if n in logins1]
+        # Initial login: where the server put each player on the first login, against the file it was cloned from.
+        bad = login_differences(snap_initial, logins1, [n for n in joined if n in cloned])
+        report['login_differences_first_run'] = bad
+        checks.add('first run: every cloned player logs in where its saved file had it (within 2 blocks)', not bad,
+                   f'{len(bad)} differ' + (f': {dict(list(bad.items())[:5])}' if bad else ''))
+        gaps = missing_files(snap_saved, joined + offline)
+        checks.add('first run: every player who joined, and each offline player, has a readable file after the stop', not gaps,
+                   f'{len(joined) + len(offline) - len(gaps)} of {len(joined) + len(offline)}' + (f'; {dict(list(gaps.items())[:5])}' if gaps else ''))
+        bad = snapshot_differences(snap_initial, snap_saved, offline)
+        checks.add('first run: players who never log in are unchanged (dimension, place, inventory)', not bad, json.dumps(bad))
+        stats_saved = {}
+        entities_saved = we.read_world(world, stats_saved)
+
         server = start_server(command, directory, out / 'server-restart.log')
         crowd2, lines2 = start_bots(args, port, 'Bot', args.bots, 'stand', 900, out / 'crowd2.json')
         try:
@@ -349,7 +474,6 @@ def check(args):
         except RuntimeError as e:
             checks.add('after the restart every bot holds its chunks', False, str(e))
             return finish(checks, report, out, server, [crowd2], directory)
-        after_count = entity_count(server)
         if site:
             tester, _ = start_bots(args, port, 'Tester', 1, 'stand', 300, out / 'Tester2-restart.json', first=2, join_every=1)
             time.sleep(30)
@@ -360,16 +484,54 @@ def check(args):
         time.sleep(15)
         stop_bots(crowd2)
         server.stop()
-        snap_after = player_snapshot(world, names)
-        differ = [n for n in snap_before if n not in snap_after or snap_before[n][0] != snap_after[n][0]
-                  or snap_before[n][2] != snap_after[n][2] or far(snap_before[n][1], snap_after[n][1]) > 2]
-        checks.add('every player is as saved after the restart (dimension, place within 2 blocks, inventory)', not differ,
-                   f'{len(differ)} of {len(snap_before)} differ' + (f': {differ[:5]}' if differ else ''))
-        if before_count is not None and after_count is not None:
-            checks.add('entities are not lost by the restart (`@e`, 80 %)', after_count >= 0.8 * before_count,
-                       f'{before_count} before, {after_count} after')
-        report['entities'] = {'before': before_count, 'after': after_count}
-        report['problems_restart'] = sb.problems(server.since(0))
+        stops.append(server.process.returncode)
+        run2 = server.since(0)
+        logins2, deaths2 = parse_logins(run2), parse_deaths(run2, everyone)
+        snap_final = player_snapshot(world, everyone)
+        stats_final = {}
+        entities_final = we.read_world(world, stats_final)
+
+        report['survival'] = {'first_run': deaths1, 'after_restart': deaths2}
+        checks.add('both stops exit with code 0', stops == [0, 0], f'exit codes {stops}')
+        report['problems_restart'] = sb.problems(run2)
+        errors = log_errors(run2)
+        checks.add('the restart logs no error, panic, failed region or lost entities', not report['problems_restart'] and not errors,
+                   json.dumps(report['problems_restart']) + ('; ' + '; '.join(errors[:3]) if errors else ''))
+        expected_in = bots + (['Tester2'] if site else [])
+        bad = login_differences(snap_saved, logins2, expected_in)
+        report['login_differences_restart'] = bad
+        checks.add('after the restart: every player logs in where it was saved (within 2 blocks)', not bad,
+                   f'{len(bad)} differ' + (f': {dict(list(bad.items())[:5])}' if bad else ''))
+        gaps = missing_files(snap_final, joined + offline)
+        checks.add('after the restart: every expected player file is still there and readable', not gaps,
+                   f'{len(joined) + len(offline) - len(gaps)} of {len(joined) + len(offline)}' + (f'; {dict(list(gaps.items())[:5])}' if gaps else ''))
+        died = {d['player'] for d in deaths2}
+        lived = [n for n in expected_in if n not in died]
+        bad = snapshot_differences(snap_saved, snap_final, lived)
+        report['player_snapshot_differences'] = bad
+        checks.add('after the restart: every player who lived is as saved (dimension, place within 2 blocks, inventory)',
+                   bool(lived) and not bad,
+                   f'{len(bad)} of {len(lived)} differ ({len(died)} died after the login: report.json survival)'
+                   + (f': {dict(list(bad.items())[:5])}' if bad else '') + ('' if lived else '; nobody lived to compare'))
+        # What the deaths changed, with their cause, for the reader: not a check.
+        report['survival']['changes_of_the_dead'] = snapshot_differences(snap_saved, snap_final, sorted(died))
+        quiet = [n for n in tester_names + offline if n not in logins2]
+        bad = snapshot_differences(snap_saved, snap_final, quiet)
+        checks.add('after the restart: players who stayed offline keep their file unchanged', bool(quiet) and not bad,
+                   f'{len(quiet)} offline, {len(bad)} differ' + (f': {dict(list(bad.items())[:5])}' if bad else ''))
+        # Entities: the persistent ones of the saved entity files, by UUID, before against after the restart.
+        conserved = we.conservation(entities_saved, entities_final, stats_saved, stats_final)
+        report['entities'] = {'before': we.summary(entities_saved), 'after': we.summary(entities_final),
+                              'conservation': conserved}
+        checks.add('saved entity files are readable and hold persistent entities', not conserved['data_problems'],
+                   '; '.join(conserved['data_problems']) or f'{conserved["persistent_before"]} persistent entities before')
+        checks.add('no entity UUID is saved twice (any dimension, before or after the restart)',
+                   not conserved['duplicates_before'] and not conserved['duplicates_after'],
+                   f'{conserved["duplicates_before"]} before, {conserved["duplicates_after"]} after: '
+                   f'{conserved["duplicate_examples"]}' if conserved['duplicates_before'] or conserved['duplicates_after'] else 'none')
+        checks.add('every persistent entity saved before the restart is saved after it (by UUID)',
+                   conserved['persistent_before'] > 0 and not conserved['lost'],
+                   f'{conserved["persistent_before"]} before, {conserved["lost"]} lost {conserved["lost_kinds"] or ""}')
     except Exception as e:  # a failed check, not a crash: the report says what ran
         checks.add('the check ran to its end', False, f'{type(e).__name__}: {e}')
         failed = True

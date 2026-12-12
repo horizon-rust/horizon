@@ -11,7 +11,9 @@ are persistent: everything but what vanilla removes by itself (dropped items, ex
 blocks, primed TNT, clouds) and mobs that despawn far from players (`Mob.removeWhenFarAway`: monsters, water
 creatures, bats, phantoms...) unless they are named or `PersistenceRequired`. With `--json` it writes them by UUID.
 
-`compare` says which persistent entities of BEFORE are missing from AFTER (by UUID), by kind.
+`compare` says which persistent entities of BEFORE are missing from AFTER (by UUID), by kind, and which UUIDs either
+saves twice. It fails when nothing could be followed (no persistent entity in BEFORE, none without a UUID) rather than
+pass on no data; `restart` also fails on an error or panic in the restart's log and on a stop that does not exit 0.
 
 `restart` is the measurement for a server folder another tool left (tools/regions_world_check.py's `--out`/server):
 it reads the saved entities, starts the server on the folder again (its own settings: port, regions, autosave) with N
@@ -57,8 +59,9 @@ DESPAWNS = {
 DIMENSIONS = {'minecraft:overworld': '', 'minecraft:the_nether': 'DIM-1', 'minecraft:the_end': 'DIM1'}
 
 
-def chunks(path):
-    """Each chunk's NBT root (a compound) in the region file at `path`."""
+def chunks(path, stats=None):
+    """Each chunk's NBT root (a compound) in the region file at `path`. A chunk kept in a file of its own (`.mcc`) is
+    not read: `stats['external_chunks']` counts them, so that a reader can tell that something was left out."""
     data = path.read_bytes()
     for i in range(1024):
         offset, sectors = struct.unpack('>I', data[i * 4:i * 4 + 4])[0] >> 8, data[i * 4 + 3]
@@ -70,6 +73,8 @@ def chunks(path):
         body = data[start + 5:start + 4 + length]
         if kind & 0x80:
             # Stored in a file of its own beside the region (`c.X.Z.mcc`).
+            if stats is not None:
+                stats['external_chunks'] = stats.get('external_chunks', 0) + 1
             continue
         if kind == 1:
             import gzip
@@ -117,15 +122,20 @@ def walk(tag, out):
             walk(p, out)
 
 
-def read_world(world):
-    """{dimension: [entity facts]} of a world folder."""
+def read_world(world, stats=None):
+    """{dimension: [entity facts]} of a world folder. `stats`, when given, gets `files` (entity region files read) and
+    `external_chunks` (chunks not read), so that an empty result can be told from a world with no entity files."""
     world = Path(world)
+    if stats is not None:
+        stats.update(files=0, external_chunks=0)
     found = {}
     for dim, folder in DIMENSIONS.items():
         base = world / folder if folder else world
         entities = []
         for path in sorted((base / 'entities').glob('r.*.mca')):
-            for root in chunks(path):
+            if stats is not None:
+                stats['files'] += 1
+            for root in chunks(path, stats):
                 _, listed = wp.field(root, 'Entities')
                 for tag in (listed[2] if listed else []):
                     walk(tag, entities)
@@ -152,8 +162,49 @@ def compare(before, after):
         persistent = [e for e in entities if e['persistent'] and e['uuid']]
         lost = [e for e in persistent if e['uuid'] not in everywhere]
         out[dim] = {'persistent_before': len(persistent), 'kept_here': sum(e['uuid'] in there for e in persistent),
-                    'lost': len(lost), 'lost_kinds': dict(collections.Counter(e['kind'] for e in lost))}
+                    'lost': len(lost), 'lost_kinds': dict(collections.Counter(e['kind'] for e in lost)),
+                    'lost_uuids': [e['uuid'] for e in lost[:50]],
+                    # A persistent entity with no UUID cannot be followed: it is counted, never skipped silently.
+                    'no_uuid': sum(e['persistent'] and not e['uuid'] for e in entities)}
     return out
+
+
+def duplicates(found):
+    """{uuid: [{'dimension', 'kind'}, ...]} for each UUID that one snapshot saves more than once (in one dimension
+    or in two)."""
+    seen = collections.defaultdict(list)
+    for dim, entities in found.items():
+        for e in entities:
+            if e['uuid']:
+                seen[e['uuid']].append({'dimension': dim, 'kind': e['kind']})
+    return {u: where for u, where in seen.items() if len(where) > 1}
+
+
+def conservation(before, after, before_stats=None, after_stats=None):
+    """Whether the persistent entities saved in `before` are all saved in `after`, by UUID, with the reasons a
+    comparison cannot be trusted (`data_problems`: no entity files, chunks left unread, no persistent entity to
+    follow, entities with no UUID) kept apart from what it found (`lost`, `duplicates_*`). Nothing is a pass
+    when there was nothing to compare."""
+    compared = compare(before, after)
+    persistent = sum(c['persistent_before'] for c in compared.values())
+    data = []
+    for label, stats in (('before', before_stats), ('after', after_stats)):
+        if stats is not None and not stats.get('files'):
+            data.append(f'no entity region file {label} the restart')
+        if stats is not None and stats.get('external_chunks'):
+            data.append(f'{stats["external_chunks"]} entity chunks {label} the restart are in .mcc files and were not read')
+    if not persistent:
+        data.append('no persistent entity was saved before the restart: nothing to follow')
+    no_uuid = sum(c['no_uuid'] for c in compared.values())
+    if no_uuid:
+        data.append(f'{no_uuid} persistent entities have no UUID')
+    dup_before, dup_after = duplicates(before), duplicates(after)
+    return {'data_problems': data, 'persistent_before': persistent,
+            'lost': sum(c['lost'] for c in compared.values()),
+            'lost_kinds': dict(sum((collections.Counter(c['lost_kinds']) for c in compared.values()), collections.Counter())),
+            'duplicates_before': len(dup_before), 'duplicates_after': len(dup_after),
+            'duplicate_examples': {u: dup_before.get(u) or dup_after.get(u) for u in list({**dup_before, **dup_after})[:5]},
+            'compare': compared}
 
 
 def restart(args):
@@ -161,7 +212,8 @@ def restart(args):
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     world = directory / 'world'
-    before = read_world(world)
+    stats_before, stats_after = {}, {}
+    before = read_world(world, stats_before)
     (out / 'entities-before.json').write_text(json.dumps(before))
     if not (directory / 'server.toml').exists() or not (world / 'level.dat').exists():
         raise SystemExit(f'{directory} is not a server folder another run left (no server.toml or world/level.dat)')
@@ -197,17 +249,23 @@ def restart(args):
         except Exception:
             crowd.kill()
         server.stop()
-    after = read_world(world)
+    after = read_world(world, stats_after)
     (out / 'entities-after.json').write_text(json.dumps(after))
-    report = {'ready_seconds': ready, 'before': summary(before), 'after': summary(after),
-              'compare': compare(before, after),
-              'problems': sb.problems(server.since(0))}
+    result = conservation(before, after, stats_before, stats_after)
+    errors = [l.strip()[:160] for l in server.since(0)
+              if 'ERROR' in l or 'regions: save lost entities' in l or 'Horizon crashed' in l]
+    report = {'ready_seconds': ready, 'before': summary(before), 'after': summary(after), 'conservation': result,
+              'problems': sb.problems(server.since(0)), 'errors': errors, 'exit_code': server.process.returncode}
     (out / 'restart-entities.json').write_text(json.dumps(report, indent=2) + '\n')
-    lost = sum(d['lost'] for d in report['compare'].values())
-    for dim, c in report['compare'].items():
+    for dim, c in result['compare'].items():
         print(f'{dim}: {c["persistent_before"]} persistent before, {c["lost"]} lost {c["lost_kinds"] or ""}')
-    print(f'{"NOTHING LOST" if lost == 0 else f"{lost} PERSISTENT ENTITIES LOST"}; {out / "restart-entities.json"}')
-    return 0 if lost == 0 else 1
+    failed = [*result['data_problems'], *([f'{result["lost"]} persistent entities lost'] if result['lost'] else []),
+              *([f'{result["duplicates_before"]} + {result["duplicates_after"]} UUIDs saved twice'] if
+                result['duplicates_before'] or result['duplicates_after'] else []),
+              *(['the restart logged problems or errors'] if report['problems'] or errors else []),
+              *([f'the server exited with {report["exit_code"]}'] if report['exit_code'] != 0 else [])]
+    print(f'{"NOTHING LOST" if not failed else "FAILED: " + "; ".join(failed)}; {out / "restart-entities.json"}')
+    return 0 if not failed else 1
 
 
 def main():
@@ -233,9 +291,9 @@ def main():
         print(json.dumps(summary(found), indent=2))
         return 0
     if args.command == 'compare':
-        result = compare(json.loads(args.before.read_text()), json.loads(args.after.read_text()))
+        result = conservation(json.loads(args.before.read_text()), json.loads(args.after.read_text()))
         print(json.dumps(result, indent=2))
-        return 0 if all(d['lost'] == 0 for d in result.values()) else 1
+        return 0 if not (result['data_problems'] or result['lost'] or result['duplicates_before'] or result['duplicates_after']) else 1
     return restart(args)
 
 
