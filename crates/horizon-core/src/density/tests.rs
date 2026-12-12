@@ -1437,7 +1437,10 @@ fn terrain_signs_keep_pressure_samples_and_ambiguous_cells_exact() {
         } else if y <= -12 || exact.abs() < 1e-4 || (0..8).contains(&y) || (16..24).contains(&y) {
             assert_eq!(actual.to_bits(), exact.to_bits());
         } else {
-            assert_eq!(actual > 0.0, exact > 0.0);
+            // Sign only, but strictly: a never-written NaN (or a wrong zero)
+            // must not pass for a negative reference.
+            assert!(actual.is_finite());
+            assert_eq!(actual < 0.0, exact < 0.0);
         }
     }
 }
