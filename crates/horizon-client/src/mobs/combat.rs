@@ -82,7 +82,7 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     if super::creaking::is_creaking(m) {
         super::creaking::on_attack(m, cx.events);
     }
-    let mut amount = super::gear::attack_damage(m, cx.w.items);
+    let amount = super::gear::attack_damage(m, cx.w.items);
     let from = [m.position.x, m.position.y, m.position.z];
     let source = Damage::mob(m.id, from).with_species(m.species());
     let first_event = cx.events.len();
@@ -120,13 +120,13 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
         }),
         _ => {}
     }
-    // The held weapon's enchantments: Sharpness, Smite, Bane of Arthropods,
-    // Fire Aspect and Knockback.
-    let target_species = match who {
-        Who::Mob(id) => cx.w.seen(id).map(|s| s.species),
-        Who::Player => None,
-    };
-    amount += super::gear::melee_bonus(m, target_species);
+    // `Mob.doHurtTarget`: the amount so far is
+    // `getAttributeValue(ATTACK_DAMAGE)` (the mob's own value plus its held
+    // weapon's attack-damage modifiers, in `gear::attack_damage`).
+    // `EnchantmentHelper.modifyDamage` and the weapon's
+    // `getAttackDamageBonus` (a mace's smash bonus) run over it in the
+    // game, which reads the weapon's enchantments from the registry: the
+    // attack events below carry this base amount with `weapon` set.
     // The effect picked above goes with the hit: it applies only when the
     // target takes damage (a shield-blocked hit gives none), for a mob as for
     // the player, since those `doHurtTarget`s take any `LivingEntity`.
@@ -150,8 +150,9 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
                 effect,
                 ticks,
                 amplifier,
+                attacker: Some(m.id),
             },
-            None => MobEvent::AttackPlayer(amount, from),
+            None => MobEvent::AttackPlayer(amount, from, Some(m.id)),
         })),
         Who::Mob(id) => cx.events.push(match effect {
             Some((effect, ticks, amplifier)) => MobEvent::AttackMobWithEffect {
@@ -161,11 +162,13 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
                 effect,
                 ticks,
                 amplifier,
+                weapon: true,
             },
             None => MobEvent::AttackMob {
                 target: id,
                 amount,
                 source,
+                weapon: true,
             },
         }),
     }
@@ -187,6 +190,38 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
                 x: f64::from(m.yaw.to_radians().msin()),
                 z: f64::from(-m.yaw.to_radians().mcos()),
                 source,
+            }));
+    }
+    // `weaponItem.hurtEnemy(target, this)` between the knockback and the
+    // post-attack effects: only `MaceItem.hurtEnemy` acts (the fall stop of
+    // a smash), and only when the blow landed and the target is living.
+    // The fall stop itself runs here, at blow time and before this tick's
+    // travel, as vanilla's does; the game confirms the blow landed (the
+    // event below) and, if it did not, puts back the fall speed and the
+    // impulse context the tick found (`hurtEnemy` never ran in vanilla).
+    // The pre-blow state rides the event for that rollback.
+    if super::gear::can_smash_attack(m) {
+        // `MaceItem.calculateImpactPosition`: an earlier impact at or below
+        // the attacker stays, else the attacker's own position.
+        let impact = match m.impulse_impact {
+            Some(at) if m.is_ignoring_fall_damage() && at.y <= m.position.y => at,
+            _ => m.position,
+        };
+        let prev_impulse = m.impulse_impact.map(|at| [at.x, at.y, at.z]);
+        let prev_grace = m.impulse_grace_time;
+        let fall_velocity_y = m.velocity.y;
+        m.velocity =
+            horizon_core::geometry::Vec3::new(m.velocity.x, f64::from(0.01f32), m.velocity.z);
+        m.set_ignore_fall_damage(true, Some(impact));
+        cx.events
+            .push(cx.w.route_player_event(MobEvent::MaceHurtEnemyIfHit {
+                attacker: m.id,
+                target: who,
+                fall: m.fall_distance,
+                impact: [impact.x, impact.y, impact.z],
+                fall_velocity_y,
+                prev_impulse,
+                prev_grace,
             }));
     }
     let burn = super::gear::fire_aspect(m);
@@ -232,6 +267,18 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     {
         cx.events
             .push(cx.w.route_player_event(MobEvent::IgniteIfHit(who, 2 * difficulty as i32)));
+    }
+    // `Mob.doHurtTarget` ends with `postPiercingAttack()`, unconditional on
+    // the blow landing: the held weapon's `post_piercing_attack` effects
+    // (Lunge's dash) run in the game, which reads the enchantment
+    // definitions. Gated here only on the main hand carrying enchantments
+    // at all, as vanilla's helper finds none to run on a plain weapon.
+    if super::gear::main_hand_enchanted(m) {
+        cx.events
+            .push(cx.w.route_player_event(MobEvent::PostPiercingAttack {
+                attacker: m.id,
+                player_target: who == Who::Player,
+            }));
     }
     let _ = Fluid::None;
 }

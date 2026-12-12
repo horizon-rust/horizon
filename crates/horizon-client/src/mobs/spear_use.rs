@@ -347,6 +347,7 @@ fn stab_attack(
                 target: id,
                 amount: damage,
                 source,
+                weapon: false,
             }),
         }
         affected = true;

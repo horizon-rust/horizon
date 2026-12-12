@@ -8,7 +8,7 @@ use horizon_client::{
     enchant::EffectContext,
     health::ArmorWeapon,
     items::ItemStack,
-    mobs::{Damage, Mob, MobEvent, Species},
+    mobs::{Damage, Mob, MobEvent, Species, Who},
     particles::{ParticleOptions, ParticleType},
 };
 use horizon_core::{
@@ -117,12 +117,12 @@ fn smash_push(center: Vec3, heavy: f64, at: Vec3, velocity: &mut Vec3, resistanc
 }
 
 /// `MaceItem.canSmashAttack` with explicit actor state.
-pub(super) fn can_smash(fall: f64, fall_flying: bool) -> bool {
+pub(in crate::game) fn can_smash(fall: f64, fall_flying: bool) -> bool {
     fall > FALL_THRESHOLD && !fall_flying
 }
 
 /// `MaceItem.getAttackDamageBonus`, with an explicit stack, actor fall and RNG.
-pub(super) fn stack_smash_damage(
+pub(in crate::game) fn stack_smash_damage(
     enchantments: &horizon_items::enchant::Enchantments,
     stack: &horizon_items::items::ItemStack,
     fall: f64,
@@ -489,6 +489,107 @@ impl Game<'_> {
         if let Some(fall) = self.mace_smash_self(target_on_ground) {
             let target = &self.mobs[index];
             self.smash_knockback(target.position, Spared::Mob(target.id), None, fall);
+        }
+    }
+    /// `MaceItem.hurtEnemy` for a mob's smash (`Mob.doHurtTarget`'s
+    /// `if (wasHurt)`, target living): the ground or air smash sounds at
+    /// the attacker's feet, and the knockback around the target spares the
+    /// attacker, the target, whatever is allied to the attacker and a
+    /// tamable owned by the target. The fall stop and waiver themselves ran
+    /// in the tick at blow time (see `do_hurt_target`), before this tick's
+    /// travel; a blow that did not land takes the waiver back there.
+    /// `fall` is the fall distance the blow was struck at. A mob is no
+    /// `ServerPlayer`:
+    /// no motion packet and no spawn-extra-particles flag follow it, and
+    /// `Mob.doHurtTarget` never calls `postHurtEnemy`, so the fall distance
+    /// itself is not reset here.
+    pub(in crate::game) fn mob_mace_hurt_enemy(&mut self, attacker: u32, target: Who, fall: f64) {
+        let (target_pos, target_on_ground, spared, target_owner) = match target {
+            Who::Mob(id) => {
+                let Some(m) = self.mobs.iter().find(|m| m.id == id) else {
+                    return;
+                };
+                (m.position, m.on_ground, Spared::Mob(id), m.extra.owner)
+            }
+            Who::Player => {
+                let Some(p) = self.player.as_ref() else {
+                    return;
+                };
+                (
+                    p.position,
+                    p.ground.on_ground,
+                    Spared::Player(p.entity_id),
+                    Some(self.acting_uuid()),
+                )
+            }
+        };
+        let Some(m) = self.mobs.iter().find(|m| m.id == attacker) else {
+            return;
+        };
+        if m.extra.main_hand_id() != Some("minecraft:mace") || !can_smash(fall, m.extra.fall_flying)
+        {
+            return;
+        }
+        let feet = [m.position.x, m.position.y, m.position.z];
+        let team = self.mob_team(attacker).cloned();
+        let sound = if target_on_ground {
+            if fall > HEAVY_THRESHOLD {
+                "minecraft:item.mace.smash_ground_heavy"
+            } else {
+                "minecraft:item.mace.smash_ground"
+            }
+        } else {
+            "minecraft:item.mace.smash_air"
+        };
+        self.audio.play(sound, Some(feet), 1.0, 1.0);
+        // `MaceItem.knockback`: the dust pillar under the target, then every
+        // living entity within 3.5 blocks of it but the attacker and the
+        // target pushed away and up, harder after a fall of more than five.
+        let on_pos = [
+            target_pos.x.floor() as i32,
+            (target_pos.y - f64::from(1.0e-5f32)).floor() as i32,
+            target_pos.z.floor() as i32,
+        ];
+        self.level_event_at(2013, on_pos, 750);
+        let heavy = if fall > HEAVY_THRESHOLD { 2.0 } else { 1.0 };
+        // `knockbackPredicate`: spared are the attacker and the target, what
+        // is allied to the attacker, and a tamable owned by the target.
+        let allied: Vec<u32> = self
+            .mobs
+            .iter()
+            .filter(|m| {
+                tamed_by(m, target_owner)
+                    || horizon_client::scoreboard::teams_allied(team.as_ref(), self.mob_team(m.id))
+            })
+            .map(|m| m.id)
+            .collect();
+        for m in self.mobs.iter_mut().filter(|m| {
+            m.id != attacker
+                && target != Who::Mob(m.id)
+                && m.alive()
+                && !m.removed
+                && !allied.contains(&m.id)
+        }) {
+            let resistance = m.knockback_resistance();
+            smash_push(target_pos, heavy, m.position, &mut m.velocity, resistance);
+        }
+        for s in self.armor_stands.iter_mut().filter(|s| !s.marker) {
+            smash_push(target_pos, heavy, s.position, &mut s.velocity, 0.0);
+        }
+        // The players are pushed like a guest's smash pushes them: the mob
+        // is nobody's connection, so the host and every guest are bystanders
+        // (`u32::MAX` is no connection, so the sweep spares none of them).
+        let push = SmashPush {
+            center: target_pos,
+            heavy,
+            attacker: Some(u32::MAX),
+            target: spared,
+            team,
+        };
+        if self.lan_acting.is_some() {
+            self.creatures.smash_pushes.push(push);
+        } else {
+            self.smash_push_players(&push);
         }
     }
     /// The attacker's side of `MaceItem.hurtEnemy` for a smash: the fall

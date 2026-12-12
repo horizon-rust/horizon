@@ -82,3 +82,238 @@ fn a_mobs_fire_aspect_and_knockback_follow_only_a_blow_that_landed() {
         "a refused blow neither burns, pushes nor slows"
     );
 }
+
+/// One zombie blow at a mob victim (`Mob.doHurtTarget` through the game):
+/// `setup` arms the zombie (id 41), the victim (id 42, `victim_kind`, health
+/// 100) stands by. Returns the victim's remaining health, the base damage
+/// `gear::attack_damage` reads for the zombie, and the zombie afterwards.
+fn mob_blow(victim_kind: &str, setup: impl FnOnce(&mut Mob)) -> (f32, f32, Mob) {
+    let mut resources = None;
+    let mut g = crate::game::game_tests::tests::server_game(&mut resources);
+    g.options.dedicated = Some(Vec::new());
+    g.world = World::new(g.res.facts().air, 1);
+    let zombie = g.res.mob_types().get("minecraft:zombie").unwrap().clone();
+    let mut attacker = Mob::new(41, zombie, Vec3::new(2.5, 64.0, 0.5), 0.0);
+    setup(&mut attacker);
+    let base = gear::attack_damage(&attacker, Some(g.res.items()));
+    let victim_type = g.res.mob_types().get(victim_kind).unwrap().clone();
+    let mut victim = Mob::new(42, victim_type, Vec3::new(2.5, 64.0, 1.5), 0.0);
+    victim.health = 100.0;
+    // No armour of its own: the blow's whole amount lands, so the health
+    // left reads the damage the weapon dealt.
+    horizon_client::mobs::finalize::set_base(
+        &mut victim,
+        horizon_client::mobs::finalize::Attr::Armor,
+        0.0,
+    );
+    g.mobs.push(attacker);
+    g.mobs.push(victim);
+    let mut mobs = std::mem::take(&mut g.mobs);
+    let mut test_level = horizon_client::health::TestLevel::new(0);
+    let mut level = test_level.level();
+    let mut events = Vec::new();
+    {
+        let w = g.mob_world_base(&[]);
+        let mut cx = Cx {
+            w: &w,
+            level: &mut level,
+            events: &mut events,
+        };
+        do_hurt_target(&mut mobs[0], Who::Mob(42), &mut cx);
+    }
+    g.mobs = mobs;
+    g.handle_mob_events(events).unwrap();
+    (g.mobs[1].health, base, g.mobs[0].clone())
+}
+
+/// A falling zombie's mace blow is a smash: the tiers by fall distance
+/// (2 blocks: 4 each = 8) plus Density II's block bonus for the fall
+/// (1.0 a block x 2 = 2) ride on the base damage, the fall stops at the
+/// hit (`MaceItem.hurtEnemy`, velocity y 0.01) and its fall damage is
+/// waived. Constants are vanilla's (`MaceItem` tiers, `density.json`).
+#[test]
+#[ignore = "daily"]
+fn a_falling_mobs_mace_smash_carries_density_and_stops_its_fall() {
+    let (health, base, attacker) = mob_blow("minecraft:cow", |m| {
+        m.extra.set_main_hand(Some(Arc::from("minecraft:mace")));
+        gear::set(m, gear::MAIN, vec![(Arc::from("minecraft:density"), 2)]);
+        m.fall_distance = 2.0;
+        m.velocity = Vec3::new(0.0, -0.5, 0.0);
+    });
+    assert_eq!(health, 100.0 - base - 8.0 - 2.0, "smash tiers plus Density");
+    assert_eq!(attacker.velocity.y, f64::from(0.01f32), "the fall stops");
+    assert_eq!(
+        attacker.impulse_impact,
+        Some(Vec3::new(2.5, 64.0, 0.5)),
+        "the waiver is recorded at the blow, impact at the attacker"
+    );
+    assert_eq!(
+        attacker.impulse_grace_time, 40,
+        "with vanilla's 40-tick grace"
+    );
+}
+
+/// One falling zombie's mace blow at a player inside the hurt cooldown,
+/// where `hurtServer` refuses it; `prev` is the impulse context standing
+/// before the blow. Returns the zombie afterwards.
+fn rejected_mace_blow(prev: Option<(Vec3, i32)>) -> Mob {
+    let mut resources = None;
+    let mut g = crate::game::game_tests::tests::server_game(&mut resources);
+    g.options.dedicated = Some(Vec::new());
+    g.world = World::new(g.res.facts().air, 1);
+    g.player = Some(PlayerMotion::new(g.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+    let p = g.player.as_mut().unwrap();
+    p.entity_id = 77;
+    p.health.hurt.cooldown = 20;
+    p.health.hurt.last_hurt = 100.0;
+    let type_ = g.res.mob_types().get("minecraft:zombie").unwrap().clone();
+    let mut m = Mob::new(41, type_, Vec3::new(2.5, 64.0, 0.5), 0.0);
+    m.extra
+        .set_main_hand(Some(Arc::from("minecraft:mace")));
+    m.fall_distance = 2.0;
+    m.velocity = Vec3::new(0.0, -0.5, 0.0);
+    if let Some((impact, grace)) = prev {
+        m.impulse_impact = Some(impact);
+        m.impulse_grace_time = grace;
+    }
+    g.mobs.push(m);
+    let mut mobs = std::mem::take(&mut g.mobs);
+    let mut test_level = horizon_client::health::TestLevel::new(0);
+    let mut level = test_level.level();
+    let mut events = Vec::new();
+    {
+        let w = g.mob_world_base(&[]);
+        let mut cx = Cx {
+            w: &w,
+            level: &mut level,
+            events: &mut events,
+        };
+        do_hurt_target(&mut mobs[0], Who::Player, &mut cx);
+    }
+    g.mobs = mobs;
+    g.handle_mob_events(events).unwrap();
+    g.mobs[0].clone()
+}
+
+/// A mace blow the hurt cooldown refused never ran `MaceItem.hurtEnemy`:
+/// the fall stop the tick applied at blow time comes back (the -0.5 fall
+/// speed is restored), and an impulse context the blow reused — here one
+/// struck below the attacker, which `calculateImpactPosition` keeps, with
+/// 7 grace ticks left — stands exactly as it stood, not cleared and not
+/// refreshed to 40. With no earlier context, none stands afterwards.
+#[test]
+#[ignore = "daily"]
+fn a_rejected_mace_blow_restores_the_fall_and_the_earlier_impulse_context() {
+    let earlier = Vec3::new(2.5, 60.0, 0.5);
+    let attacker = rejected_mace_blow(Some((earlier, 7)));
+    assert_eq!(
+        attacker.velocity.y, -0.5,
+        "a refused blow does not stop the fall"
+    );
+    assert_eq!(
+        attacker.impulse_impact,
+        Some(earlier),
+        "the earlier impulse context survives the refused blow"
+    );
+    assert_eq!(attacker.impulse_grace_time, 7, "and keeps its own grace");
+    let attacker = rejected_mace_blow(None);
+    assert_eq!(attacker.velocity.y, -0.5);
+    assert_eq!(
+        attacker.impulse_impact, None,
+        "a refused blow leaves no waiver behind"
+    );
+    assert_eq!(attacker.impulse_grace_time, 0);
+}
+
+/// The generic damage runner, not a hard-coded three: Smite II on the
+/// zombie's sword adds its 2.5 a level against an undead victim and
+/// nothing against a cow, both read from the enchantment definition's
+/// `entity_properties` requirement in the game.
+#[test]
+#[ignore = "daily"]
+fn smite_runs_through_the_registry_for_a_mobs_blow() {
+    let arm = |m: &mut Mob| {
+        m.extra
+            .set_main_hand(Some(Arc::from("minecraft:iron_sword")));
+        gear::set(m, gear::MAIN, vec![(Arc::from("minecraft:smite"), 2)]);
+    };
+    let (undead, base, _) = mob_blow("minecraft:zombie", arm);
+    assert_eq!(undead, 100.0 - base - 5.0, "Smite II vs the undead");
+    let (cow, base, _) = mob_blow("minecraft:cow", arm);
+    assert_eq!(cow, 100.0 - base, "no Smite bonus vs a cow");
+}
+
+/// `Mob.doHurtTarget`'s last step is unconditional: a zombie holding a
+/// Lunge spear dashes along its look after the blow (0.458 a level along
+/// +z facing south, `lunge.json`), landed or not.
+#[test]
+#[ignore = "daily"]
+fn a_mobs_lunge_spear_dashes_after_its_blow() {
+    let arm = |m: &mut Mob| {
+        m.extra
+            .set_main_hand(Some(Arc::from("minecraft:iron_spear")));
+        gear::set(m, gear::MAIN, vec![(Arc::from("minecraft:lunge"), 1)]);
+    };
+    let (_, _, attacker) = mob_blow("minecraft:cow", arm);
+    assert!(
+        (attacker.velocity.z - 0.458).abs() < 1e-6,
+        "Lunge I dashes 0.458 along the look, got {}",
+        attacker.velocity.z
+    );
+    assert!(attacker.velocity.x.abs() < 1e-9);
+}
+
+/// `MaceItem.knockback`'s predicate spares a tamable owned by the target
+/// (`isOwnedBy(target)`), not one owned by the attacker: the victim's own
+/// wolf stands, the attacker's wolf is pushed with the rest.
+#[test]
+#[ignore = "daily"]
+fn a_smash_spares_the_targets_own_tamed_wolf_but_not_the_attackers() {
+    let mut resources = None;
+    let mut g = crate::game::game_tests::tests::server_game(&mut resources);
+    g.options.dedicated = Some(Vec::new());
+    g.world = World::new(g.res.facts().air, 1);
+    let zombie = g.res.mob_types().get("minecraft:zombie").unwrap().clone();
+    let mut attacker = Mob::new(41, zombie, Vec3::new(2.5, 64.0, 0.5), 0.0);
+    attacker
+        .extra
+        .set_main_hand(Some(Arc::from("minecraft:mace")));
+    attacker.extra.owner = Some([9, 9, 9, 9]);
+    attacker.fall_distance = 2.0;
+    let cow = g.res.mob_types().get("minecraft:cow").unwrap().clone();
+    let mut victim = Mob::new(42, cow, Vec3::new(2.5, 64.0, 1.5), 0.0);
+    victim.health = 100.0;
+    victim.extra.owner = Some([1, 2, 3, 4]);
+    let wolf = g.res.mob_types().get("minecraft:wolf").unwrap().clone();
+    let mut targets_wolf = Mob::new(43, wolf.clone(), Vec3::new(3.5, 64.0, 1.5), 0.0);
+    targets_wolf.extra.tame = true;
+    targets_wolf.extra.owner = Some([1, 2, 3, 4]);
+    let mut attackers_wolf = Mob::new(44, wolf, Vec3::new(3.5, 64.0, 1.5), 0.0);
+    attackers_wolf.extra.tame = true;
+    attackers_wolf.extra.owner = Some([9, 9, 9, 9]);
+    g.mobs.push(attacker);
+    g.mobs.push(victim);
+    g.mobs.push(targets_wolf);
+    g.mobs.push(attackers_wolf);
+    let mut mobs = std::mem::take(&mut g.mobs);
+    let mut test_level = horizon_client::health::TestLevel::new(0);
+    let mut level = test_level.level();
+    let mut events = Vec::new();
+    {
+        let w = g.mob_world_base(&[]);
+        let mut cx = Cx {
+            w: &w,
+            level: &mut level,
+            events: &mut events,
+        };
+        do_hurt_target(&mut mobs[0], Who::Mob(42), &mut cx);
+    }
+    g.mobs = mobs;
+    g.handle_mob_events(events).unwrap();
+    assert_eq!(g.mobs[2].velocity.y, 0.0, "the target's own wolf is spared");
+    assert!(
+        (g.mobs[3].velocity.y - 0.7).abs() < 1e-6,
+        "the attacker's wolf is pushed up 0.7, got {}",
+        g.mobs[3].velocity.y
+    );
+}
