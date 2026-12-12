@@ -2319,6 +2319,10 @@ impl Game<'_> {
                     .get("minecraft:inverted_healing_and_harm")
                     .is_some_and(|t| t.contains(&self.mobs[i].kind.id));
                 for (id, duration, amp) in effects {
+                    // Resolved before the mob borrow below: the exact acting
+                    // player's UUID for a player-owned cloud.
+                    let credit_uuid =
+                        (owner == Some(Who::Player)).then(|| self.player_uuid_of(guest)).flatten();
                     // A mod's `onEffectAdded` may have changed the mobs.
                     let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) else {
                         return;
@@ -2338,8 +2342,14 @@ impl Game<'_> {
                                     source,
                                     "minecraft:area_effect_cloud",
                                 ) && owner == Some(Who::Player)
-                                    && let Some(uuid) = self.player_uuid_of(guest)
+                                    && let Some(uuid) = credit_uuid
                                 {
+                                    // The exact acting player stands in the
+                                    // mob's own reference too, as
+                                    // `remember_mob_player_credit` leaves it,
+                                    // so a conversion copies the player, not
+                                    // a placeholder.
+                                    m.ai.last_hurt_by_player_ref = Some(uuid);
                                     self.last_hurt_by_player.insert(
                                         mob,
                                         super::combat::PlayerCredit(
@@ -2791,6 +2801,13 @@ impl Game<'_> {
                                 horizon_client::lan::playerdata::ints_uuid(uuid),
                             ),
                         );
+                        // The exact acting player stands in the mob's own
+                        // reference too, as `remember_mob_player_credit`
+                        // leaves it, so a conversion copies the player, not
+                        // a placeholder.
+                        if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
+                            m.ai.last_hurt_by_player_ref = Some(uuid);
+                        }
                     }
                     // What the mob's Resistance and absorption took goes to the thrower.
                     if owner.player {
