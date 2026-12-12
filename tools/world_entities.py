@@ -130,7 +130,9 @@ def read_world(world, stats=None):
         stats.update(files=0, external_chunks=0)
     found = {}
     for dim, folder in DIMENSIONS.items():
-        base = world / folder if folder else world
+        base = world / 'dimensions' / dim.replace(':', '/')
+        if not base.is_dir():
+            base = world / folder  # Legacy worlds use the root, DIM-1 and DIM1.
         entities = []
         for path in sorted((base / 'entities').glob('r.*.mca')):
             if stats is not None:
