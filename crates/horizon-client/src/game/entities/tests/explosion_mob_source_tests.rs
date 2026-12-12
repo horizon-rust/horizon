@@ -291,6 +291,9 @@ fn a_blast_hands_redirectable_projectiles_to_its_causing_entity() {
     assert_eq!(game.creatures.projectiles[0].owner_uuid, Some(ghast_uuid));
     // A primed TNT its igniter lit: the igniter is the causing entity —
     // here the player, with the UUID every later hit reads from here on.
+    // Pin the host UUID so the assertion cannot pass vacuously on none.
+    let host_uuid = [9, 9, 9, 9];
+    game.level.player_uuid = Some(host_uuid);
     reset(&mut game);
     game.combat.explosion_direct = Some(297);
     game.combat.blast_owner = Some((1, Text::literal("Steve")));
@@ -299,7 +302,7 @@ fn a_blast_hands_redirectable_projectiles_to_its_causing_entity() {
         .unwrap();
     let wind = &game.creatures.projectiles[0];
     assert_eq!(wind.owner, Some(Who::Player), "the TNT's igniter");
-    assert_eq!(wind.owner_uuid, game.player_uuid_of(None));
+    assert_eq!(wind.owner_uuid, Some(host_uuid), "the host player's UUID");
     // The same TNT unowned: no causing entity, so the owner clears, as
     // `EntityReference.of(null)` does.
     reset(&mut game);
