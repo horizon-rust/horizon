@@ -1555,6 +1555,9 @@ mod tests {
         /// Ticks `.0 .. .1` arrive together: the server plays them all at tick `.1`, in one
         /// catch-up, as it does when its tick lags the client's.
         burst: Option<(usize, usize)>,
+        /// The client takes the push a tick before the record says it saw it (a mob's knockback
+        /// sent ahead of the tick's ping).
+        push_early: bool,
         /// Ticks `.0 .. .1` are never played, and the record keeps fewer than the gap: at tick `.1`
         /// the replay can't catch up and starts again ([`Replay::rebased`]) where the client is.
         gap: Option<(usize, usize)>,
@@ -1601,6 +1604,7 @@ mod tests {
                 glider: false,
                 teleport: None,
                 burst: None,
+                push_early: false,
                 gap: None,
                 blocks: Vec::new(),
                 attributes: None,
@@ -1702,9 +1706,17 @@ mod tests {
                 if push.heard {
                     record.changed(tick, Change::Velocity(velocity));
                 }
-                if push.taken {
+                if push.taken && !run.push_early {
                     client.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
                 }
+            }
+            // The client handles the push before the ping of the tick that sent it.
+            if let Some(push) = push
+                .as_ref()
+                .filter(|p| run.push_early && p.taken && p.tick == i + 1)
+            {
+                let v = horizon_protocol::buf::LpVec3::quantize(push.velocity);
+                client.velocity = Vec3::new(v[0], v[1], v[2]);
             }
             if let Some((_, sprint)) = run_attributes.filter(|&(at, _)| at == i) {
                 record.changed(tick, Change::Attributes { sprint });

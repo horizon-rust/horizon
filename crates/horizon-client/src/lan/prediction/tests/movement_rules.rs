@@ -224,6 +224,37 @@ fn an_ignored_push_is_counted_and_a_taken_one_is_not() {
     }
 }
 
+/// A mob's knockback the client handled before the ping of the tick that sent it: taken a tick
+/// before the replay applies it counts nothing; ignored, it still counts.
+#[test]
+fn a_push_taken_a_tick_early_is_taken() {
+    let push = |taken| Push {
+        tick: 25,
+        velocity: [0.3, 0.42, -0.5],
+        heard: true,
+        excused: false,
+        taken,
+    };
+    let run = || Run {
+        push_early: true,
+        ..Run::walk()
+    };
+    let Some(early) = steps_in(run(), |_, _, honest| honest, Some(push(true))) else {
+        return;
+    };
+    let pushes = |steps: &[Step]| -> (u32, u32) {
+        steps.iter().fold((0, 0), |(n, partial), s| {
+            (
+                n + s.over.movement.pushes,
+                partial + s.over.movement.partial,
+            )
+        })
+    };
+    assert_eq!(pushes(&early), (0, 0));
+    let ignored = steps_in(run(), |_, _, honest| honest, Some(push(false))).unwrap();
+    assert_eq!(pushes(&ignored).0, 1);
+}
+
 /// A tick on the ground that climbs a block (a step hack), where vanilla steps 0.6 at most: the
 /// walk's own half-slab step counts nothing.
 #[test]

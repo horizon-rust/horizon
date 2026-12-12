@@ -73,6 +73,8 @@ pub struct Movement {
     backward: u32,
     /// Ticks left whose pushes aren't judged after the client attacked.
     attacked: u8,
+    /// How far the last tick played landed from the replay ([`Played::off`]).
+    last_off: Option<[f64; 3]>,
 }
 
 /// What the client's packets told of a tick played.
@@ -266,6 +268,7 @@ impl Replay {
             Played::WATER | Played::GLIDING | Played::SWIMMING | Played::FLYING | Played::RIDING;
         let m = &mut self.movement;
         let out = &mut over.movement;
+        let off_before = m.last_off.replace(played.off);
         m.unsent = if has_position { 0 } else { m.unsent + 1 };
         if m.unsent > UNSENT_TICKS {
             m.unsent = 0;
@@ -317,16 +320,25 @@ impl Replay {
             // Across and up apart: a client may drop either (an anti-knockback that keeps the
             // lift, or the other way round). Each: its size, and how far short of it the client
             // fell along it (the replay applied it).
-            let off = played.off;
+            //
+            // A client may take a push a tick before the replay does: the server sends a mob's
+            // knockback as it happens, ahead of the ping that ends its tick, so the client can
+            // handle it before it answers that ping. A push the tick before went along by
+            // [`TAKEN`] of it, across and up alike, was taken then (the replay's push on top of
+            // the velocity it left can't be measured against).
+            let (off, early) = (played.off, off_before.unwrap_or_default());
             let across_p = p[0].hypot(p[2]);
+            let along = |o: [f64; 3]| (o[0] * p[0] + o[2] * p[2]) / across_p;
+            let up = |o: [f64; 3]| o[1] * p[1].signum();
             let parts = [
-                (across_p, -(off[0] * p[0] + off[2] * p[2]) / across_p, true),
-                (p[1].abs(), -off[1] * p[1].signum(), false),
+                (across_p, -along(off), along(early), true),
+                (p[1].abs(), -up(off), up(early), false),
             ];
-            let least = parts
-                .into_iter()
-                .filter(|&(size, ..)| size >= MIN_PUSH)
-                .map(|(size, short, across)| (1.0 - short / size, short, across))
+            let judged = || parts.into_iter().filter(|&(size, ..)| size >= MIN_PUSH);
+            let taken_early = judged().all(|(size, _, early, _)| early >= TAKEN * size);
+            let least = judged()
+                .filter(|_| !taken_early)
+                .map(|(size, short, _, across)| (1.0 - short / size, short, across))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((taken, short, across)) = least {
                 let short_across = if across { short } else { f64::INFINITY };
