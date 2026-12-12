@@ -753,11 +753,7 @@ impl Game<'_> {
         let level = self.experience.level;
         // A selector asks a candidate's type repeatedly; fill the mob id cache once for this
         // selection so `target_type` does not scan every mob for every candidate.
-        if candidates.len() >= 4
-            && candidates
-                .iter()
-                .any(|t| matches!(t, Target::Mob(_)))
-        {
+        if candidates.len() >= 4 && candidates.iter().any(|t| matches!(t, Target::Mob(_))) {
             self.mob_index.rebuild(&self.mobs);
         }
         // EntitySelector tests the type before any predicate. With no scores=
@@ -1321,17 +1317,19 @@ impl Game<'_> {
             extra: None,
         })
     }
-    /// `ItemStack.getDisplayName`: the hover name (custom name in italics,
-    /// a written book's title, a potion's effect name, a lodestone compass, else the item's
-    /// translated name) in brackets, in the rarity colour and showing the
-    /// stack on hover unless it is empty.
-    pub(super) fn stack_display_name(&self, s: &ItemStack) -> Text {
+    /// `ItemStack.getHoverName` as `Text`: the custom name, a part's
+    /// `item_name`, else vanilla's hover name (potion contents, lodestone
+    /// compass, `item_name` component, written book title, shield color,
+    /// player head, ominous banner, or the item's translated name).
+    pub(in crate::game) fn stack_hover_name_text(&self, s: &ItemStack) -> Text {
         let item = &*s.item;
-        let empty = item == "minecraft:air" || s.count == 0;
-        let custom = s.data().and_then(|data| data.custom_name.as_ref());
-        let hover = if let Some(c) = custom {
-            horizon_client::component::name_text(c)
-        } else if let Some(key) = horizon_client::brewing::contents_name_key(s) {
+        if let Some(c) = s.data().and_then(|data| data.custom_name.as_ref()) {
+            return horizon_client::component::name_text(c);
+        }
+        if let Some(name) = self.part_item_name(s) {
+            return name;
+        }
+        if let Some(key) = horizon_client::brewing::contents_name_key(s) {
             // A potion's or tipped arrow's own name, over its `item_name`.
             Text::translate(&key, &[])
         } else if item == "minecraft:compass"
@@ -1346,6 +1344,11 @@ impl Game<'_> {
             // renaming shows here as it does on the tooltip's first line, and
             // a content mod's default name for its item as well.
             name
+        } else if s
+            .data()
+            .is_some_and(|d| d.other("!minecraft:item_name").is_some())
+        {
+            Text::empty()
         } else if let Some(title) = s
             .data()
             .and_then(|d| d.written.as_ref())
@@ -1377,7 +1380,17 @@ impl Game<'_> {
                 item_key
             };
             Text::translate(&key, &[])
-        };
+        }
+    }
+    /// `ItemStack.getDisplayName`: the hover name (custom name in italics,
+    /// a part's `item_name`, a written book's title, a potion's effect name,
+    /// a lodestone compass, else the item's translated name) in brackets, in
+    /// the rarity colour and showing the stack on hover unless it is empty.
+    pub(super) fn stack_display_name(&self, s: &ItemStack) -> Text {
+        let item = &*s.item;
+        let empty = item == "minecraft:air" || s.count == 0;
+        let custom = s.data().and_then(|data| data.custom_name.as_ref());
+        let hover = self.stack_hover_name_text(s);
         // Component.empty().append(getHoverName()), italic for a custom name.
         let mut name = Text::empty().append(hover);
         if custom.is_some() {
