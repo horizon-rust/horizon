@@ -494,6 +494,8 @@ impl Game<'_> {
                 p.position.z + w,
             ),
         );
+        let entity_invulnerable =
+            p.health.permanently_invulnerable || p.health.invulnerable_time > 0;
         Some(PlayerView {
             position: p.position,
             bounds,
@@ -504,9 +506,8 @@ impl Game<'_> {
             ],
             alive: !p.health.dead_or_dying(),
             health: p.health.health(),
-            invulnerable: p.invulnerable
-                || p.health.permanently_invulnerable
-                || p.health.invulnerable_time > 0,
+            invulnerable: p.invulnerable || entity_invulnerable,
+            entity_invulnerable,
             creative: self.creative || self.spectator(),
             on_climbable: p.on_climbable,
             sneaking: self.keys.held(Action::Sneak),
