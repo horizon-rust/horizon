@@ -209,6 +209,7 @@ mod tests {
         // dimension checksum can tell the entry is not the decoded image.
         bytes[8..12].copy_from_slice(&256u32.to_le_bytes());
         bytes[12..16].copy_from_slice(&64u32.to_le_bytes());
+        fs::write(&key, &bytes).unwrap();
         assert!(unpack(&bytes).is_none());
         assert_eq!(decode_in(&dir, &file).unwrap(), decoded);
         assert_eq!(unpack(&fs::read(&key).unwrap()).unwrap(), decoded);
