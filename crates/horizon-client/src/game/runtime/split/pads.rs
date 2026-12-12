@@ -344,6 +344,7 @@ impl Split<'_> {
         let owned = self.p1_pad.owner == Some(id);
         self.p1_pad.gone(id);
         if owned {
+            self.host.pad_lost();
             if self.in_world() {
                 self.lost.push(Lost { seat: 1, id, uuid });
                 self.host.split_hud.notice.raise(Notice::new(
@@ -359,6 +360,7 @@ impl Split<'_> {
             return;
         };
         g.pad = None;
+        g.game.pad_lost();
         let Some(name) = g.name.clone() else {
             // Still picking a profile: as if it pressed Cancel (`pick_profiles`).
             g.game.set_screen(crate::game::Screen::Playing);

@@ -992,6 +992,14 @@ impl Game<'_> {
         self.pad_vibrate(rumble, pulse);
     }
 
+    /// The pad this player played with is gone (disconnected): nothing drives until another is
+    /// touched, and its on-screen keyboard closes, the text typed so far kept. It opens again
+    /// once a pad is back (`pad_auto_keyboard`). Splitscreen's router says so for its players.
+    pub(in crate::game) fn pad_lost(&mut self) {
+        self.pad.in_use = false;
+        self.pad_keyboard_yields();
+    }
+
     /// `horizon-ctl pad ...`.
     /// A controller came or went with no splitscreen router: say so on this view, in its one
     /// notice. Nothing here decides what the controller drives; a player who turned controllers
@@ -999,8 +1007,7 @@ impl Game<'_> {
     fn pad_connection_notice(&mut self, change: Connection) {
         // The pad that was playing is gone: nothing is driving until another is touched.
         if matches!(change, Connection::Disconnected { active: true }) {
-            self.pad.in_use = false;
-            self.pad_keyboard_yields();
+            self.pad_lost();
         }
         if !self.settings.controller.enabled {
             return;
