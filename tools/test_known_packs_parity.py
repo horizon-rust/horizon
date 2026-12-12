@@ -35,7 +35,7 @@ def body(packs):
 
 def cases():
     empty = ('', '', '')
-    named = ('minecraft', 'core', '26.3')
+    named = ('minecraft', 'core', '1')
     for direction in ('sb', 'cb'):
         for count in (0, 1, 63, 64, 65, 100):
             yield direction, body([empty] * count)
