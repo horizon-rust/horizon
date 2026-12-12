@@ -28,6 +28,9 @@
 //! A teleport that lands more than 64 blocks from both the bot and the spot its walk centres on isn't a pull-back:
 //! the server moved the bot (a /tp, as `tools/server_bench.py --spread` sends), and it walks around where it
 //! landed from then on.
+//! `pulls` (src/pulls.rs) tells the pull-backs apart: `early` (within 10 s of the join or a respawn), `repeat` (the same wall
+//! again within 2 s: a bot can't see blocks) and `isolated` (the ones to look into), `jump` (the server had the bot more than
+//! 2 blocks from where its last move said it was) and `deaths_early` (within 30 s of the join or a respawn).
 
 //! The report also has wire bytes in and out (`bytes_in`, `bytes_out`, per bot and in total, after
 //! compression) and join-time percentiles (`join_time`: p50, p99 and max in milliseconds).
@@ -50,6 +53,7 @@ use horizon_protocol::{
 use serde_json::json;
 mod build;
 mod far;
+mod pulls;
 mod survive;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -571,6 +575,8 @@ struct Bot {
     forgotten: AtomicU64,
     /// Teleports after the spawn one that land near the bot or its anchor: the server refused a move.
     pulled_back: AtomicU64,
+    /// Those pull-backs by kind (early, repeat, isolated, jump) and the early deaths (src/pulls.rs).
+    pulls: pulls::Pulls,
     /// Ticks the bot couldn't move because it didn't hold its chunk yet.
     waited: AtomicU64,
     /// Attack packets sent (fight bots and --attack).
@@ -1343,6 +1349,9 @@ fn read(
             cb::SET_HEALTH => {
                 if let Ok(play::Clientbound::SetHealth(p)) = play::Clientbound::decode(id, &body) {
                     *lock(&bot.health) = Some(p.health);
+                    if wants_respawn(p.health) {
+                        bot.pulls.died();
+                    }
                     if wants_respawn(p.health) && !bot.no_respawn.load(Ordering::Relaxed) {
                         // The death screen's button: ServerboundClientCommandPacket, action 0.
                         let _ = send(
@@ -1382,7 +1391,10 @@ fn read(
                     });
                     *at = Some(pos);
                     match anchor {
-                        None => anchor = Some(pos),
+                        None => {
+                            anchor = Some(pos);
+                            bot.pulls.begin_life();
+                        }
                         Some(old) => {
                             let last = lock(&bot.sent).unwrap_or(old);
                             if let Some(new) = re_anchor(old, last, pos) {
@@ -1391,6 +1403,7 @@ fn read(
                                 *lock(&bot.moved) = Some(new);
                             } else {
                                 bot.pulled_back.fetch_add(1, Ordering::Relaxed);
+                                bot.pulls.note(pulls::sideways(last, pos));
                             }
                         }
                     }
@@ -2051,6 +2064,7 @@ fn main() {
         "chunks": bots.iter().map(|b| b.chunks.load(Ordering::Relaxed)).sum::<u64>(),
         "resent": bots.iter().map(|b| b.resent.load(Ordering::Relaxed)).sum::<u64>(),
         "pulled_back": bots.iter().map(|b| b.pulled_back.load(Ordering::Relaxed)).sum::<u64>(),
+        "pulls": pulls::total(bots.iter().map(|b| &b.pulls)),
         "waited_ticks": bots.iter().map(|b| b.waited.load(Ordering::Relaxed)).sum::<u64>(),
         "attacks": bots.iter().map(|b| b.attacks.load(Ordering::Relaxed)).sum::<u64>(),
         "respawns": bots.iter().map(|b| b.respawns.load(Ordering::Relaxed)).sum::<u64>(),
@@ -2077,6 +2091,7 @@ fn main() {
             "resent": b.resent.load(Ordering::Relaxed),
             "forgotten": b.forgotten.load(Ordering::Relaxed),
             "pulled_back": b.pulled_back.load(Ordering::Relaxed),
+            "pulls": pulls::report(&b.pulls),
             "waited_ticks": b.waited.load(Ordering::Relaxed),
             "explore_complete": b.explore_complete.load(Ordering::Relaxed),
             "error": *lock(&b.error),

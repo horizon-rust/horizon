@@ -12,6 +12,7 @@ use super::{
     entity::{Entities, EntityState},
     equipment_cache,
     guest::{Guest, InboxItem, SentEffect, stack_to_network},
+    pullback::Cause,
 };
 use crate::{
     chunk::Chunk,
@@ -6010,7 +6011,9 @@ impl Hub {
         // updateAwaitingTeleport: moves wait for the client to accept the
         // teleport, which is sent again after 20 ticks without an answer.
         if let Some((_, at)) = g.awaiting_teleport {
-            if self.ticks - g.teleport_tick > 20 {
+            if self.ticks.saturating_sub(g.teleport_tick) > 20 {
+                let claim = pos.unwrap_or(g.position);
+                self.note_pullback(i, Cause::Unanswered, at, claim, ctx);
                 self.resend_teleport(i, Some(at));
             }
             return self.snap_rotation(i, rot);
@@ -6164,18 +6167,26 @@ impl Hub {
                         handled
                     });
                 if resend && !handled {
+                    let cause = if self.guests[i].sleeping {
+                        Cause::Sleeping
+                    } else {
+                        Cause::TooQuickly
+                    };
+                    let from = self.guests[i].position;
+                    self.note_pullback(i, cause, from, to, ctx);
                     self.resend_teleport(i, None);
                 }
                 return;
             }
         };
-        let (wrongly, refused, stands) = self.collide(i, to, ctx);
+        let (wrongly, refusal, stands) = self.collide(i, to, ctx);
         if wrongly {
             let line = format!("{} moved wrongly!", self.guests[i].name);
             events.push(HostEvent::Warn(line));
         }
-        if refused {
+        if let Some(cause) = refusal {
             self.guests.update(i, |g| (g.yaw, g.pitch) = (yaw, pitch));
+            self.note_pullback(i, cause, start, to, ctx);
             self.resend_teleport(i, Some(start));
             return;
         }

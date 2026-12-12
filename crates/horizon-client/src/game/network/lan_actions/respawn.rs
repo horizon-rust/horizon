@@ -408,6 +408,31 @@ impl Game<'_> {
             let drops = (g.game_mode != SPECTATOR)
                 .then(|| [at[0], at[1] + g.eye_height() - f64::from(0.3f32), at[2]]);
             let cause = host.play.get_mut(&conn).and_then(|p| p.death_cause.take());
+            // Where in its life the guest died (horizon-rust/horizon#16273): the deaths around a join, a
+            // hand-off or a chunk still loading are told from the rest by this line and the death message that
+            // follows it.
+            {
+                let ticks = host.hub.ticks;
+                let g = &host.hub.guests[gi];
+                let chunk = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
+                log::info!(
+                    "[death] {name} ({}): {} ticks after joining, {} after being placed, {} after entering the level, \
+                     {} after the last teleport; at ({:.2}, {:.2}, {:.2}) in {}; client loaded {}; chunk held by the \
+                     level {}, sent to the client {}",
+                    cause.as_deref().unwrap_or("combat"),
+                    ticks.saturating_sub(g.joined_tick),
+                    ticks.saturating_sub(g.placed_at),
+                    ticks.saturating_sub(g.level_entered),
+                    ticks.saturating_sub(g.teleport_tick),
+                    at[0],
+                    at[1],
+                    at[2],
+                    g.dimension,
+                    g.client_loaded(),
+                    self.world.chunks.contains_key(&chunk),
+                    g.sent_chunks.contains(&chunk),
+                );
+            }
             // ServerPlayer.die opens with `gameEvent(ENTITY_DIE)` at the player:
             // sculk sensors and wardens hear the death.
             if here {

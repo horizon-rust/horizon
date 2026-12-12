@@ -599,6 +599,8 @@ pub struct Guest {
     /// Packets waiting for the player's next turn, and their bytes on the wire.
     pub inbox: VecDeque<InboxItem>,
     pub joined_tick: u64,
+    /// What sent this guest back, and how often (diagnostics, `lan::pullback`).
+    pub(super) pullbacks: super::pullback::Tally,
     pub ticks: u64,
     /// The moves accepted since the game last looked, for ServerPlayer.doCheckFallDamage.
     pub moves: Vec<GuestMove>,
@@ -1039,6 +1041,7 @@ impl Guest {
             sent_selected: 0,
             inbox: VecDeque::new(),
             joined_tick: 0,
+            pullbacks: Default::default(),
             ticks: 0,
             moves: Vec::new(),
             moves_from_ground: false,

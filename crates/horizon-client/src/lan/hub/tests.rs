@@ -36,6 +36,7 @@ mod sound_tests;
 mod terrain_send_bench;
 mod terrain_view_tests;
 mod timer_stall_tests;
+mod unanswered_teleport_tests;
 use super::*;
 use crate::fast_hash::FxHashSet;
 use crate::lan::{Body, Holding, Joined, PlayerSender, flush_all};
