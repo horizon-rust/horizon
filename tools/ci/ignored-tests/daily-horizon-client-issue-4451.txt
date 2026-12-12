@@ -868,6 +868,8 @@ horizon-client game::lan_actions::item_on_block_cooldown_tests::failed_stick_use
 horizon-client game::lan_actions::menu_still_valid_tests::a_mod_menu_part_decides_whether_its_menu_stays_open lib daily resources
 horizon-client game::lan_actions::movement::collision_exclusion_wall_tests::a_block_in_a_players_exclusions_does_not_push_it_out lib daily resources
 horizon-client game::lan_actions::movement::collision_exclusion_wall_tests::a_block_in_a_players_exclusions_does_not_suffocate_it lib daily resources
+horizon-client game::lan_actions::movement::collision_exclusion_wall_tests::solid_boxes_on_three_sides_nudge_the_body_to_the_free_side lib daily resources
+horizon-client game::lan_actions::movement::collision_exclusion_wall_tests::the_bodys_own_box_does_not_push_it_out lib daily resources
 horizon-client game::lan_actions::pickup_xp_tests::pickup_xp_is_the_same_with_and_without_a_listener lib daily resources
 horizon-client game::lan_actions::pickups::pickup_post_tests::guest_pickup_hooks_name_the_ground_item_entity lib daily resources
 horizon-client game::lan_actions::pickups::pickup_post_tests::guest_pickup_tells_whole_and_partial_pickups_apart_and_keeps_listener_changes lib daily resources

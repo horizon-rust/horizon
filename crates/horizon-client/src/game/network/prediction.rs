@@ -145,6 +145,9 @@ impl Game<'_> {
         if let Some(recorder) = recorder.as_deref_mut() {
             recorder.heard_blocks(dim, &mut self.world);
         }
+        // The boxes the guests' moves collide with, as the drain set them: the list the
+        // guest's own client gathered for its movement, which the replay's nudge reads too.
+        let colliders = host.hub.entity_colliders.clone();
         let over = host
             .hub
             .update_guest(conn, |g| {
@@ -172,9 +175,17 @@ impl Game<'_> {
                     motion.item_use_speed = item_use.map(|(speed, _)| speed);
                     motion.item_use_slows_sprint = item_use.is_some_and(|(_, slows)| slows);
                 }
+                // A passenger or spectator gets no nudge (aiStep), so its vehicle-stack
+                // boxes — which the hub's list keeps for a passenger's move — stay out.
+                let boxes: &[horizon_core::geometry::Aabb] = if g.vehicle.is_some() || g.spectator() {
+                    &[]
+                } else {
+                    &colliders
+                };
                 let run = |body: &mut PlayerMotion, keys, sprinting| {
                     // Game.sync_player_body's part that depends on the blocks.
-                    body.nudge = super::closest_space_nudge(body, &self.world, self.res.facts());
+                    body.nudge =
+                        super::closest_space_nudge(body, &self.world, self.res.facts(), boxes);
                     MotionWorld {
                         entities: &[],
                         player: body,

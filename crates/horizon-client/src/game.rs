@@ -2668,12 +2668,17 @@ impl Game<'_> {
     /// suffocating block sets a 0.1 speed towards the nearest side that is
     /// free, on that side's axis; a later corner overwrites an earlier one.
     /// Suffocating is a full collision cube that is also a full render cube,
-    /// as `in_wall` has it.
+    /// as `in_wall` has it. The entity colliders this player's movement
+    /// gathers (which leave its own vehicle out) block columns the same
+    /// way, so the escape side is free of boxes as well as blocks.
     fn closest_space_nudge(&self) -> [Option<f64>; 2] {
         match self.player.as_ref() {
-            Some(p) if !p.spectator && self.riding.is_none() => {
-                closest_space_nudge(p, &self.world, self.res.facts())
-            }
+            Some(p) if !p.spectator && self.riding.is_none() => closest_space_nudge(
+                p,
+                &self.world,
+                self.res.facts(),
+                &self.player_entity_collisions(),
+            ),
             _ => [None; 2],
         }
     }

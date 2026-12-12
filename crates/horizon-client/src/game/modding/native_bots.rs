@@ -95,7 +95,8 @@ impl Game<'_> {
             body.velocity = Vec3::new(x, y, z);
         }
         // Game.sync_player_body's part that depends on the blocks, as the replay does.
-        body.nudge = crate::game::closest_space_nudge(&body, &self.world, self.res.facts());
+        // No boxes: this simulation's movement below also runs with no entity colliders.
+        body.nudge = crate::game::closest_space_nudge(&body, &self.world, self.res.facts(), &[]);
         MotionWorld {
             entities: &[],
             player: &mut body,
