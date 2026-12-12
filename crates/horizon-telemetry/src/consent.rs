@@ -72,7 +72,9 @@ pub struct Consent {
     /// Random, made with the install ID and replaced whenever it is. It proves possession to
     /// the server on `DELETE /v1/installs/<id>` and is kept only on this machine: the server
     /// gets (and keeps) only its SHA-256 ([`delete_hash`]), from the batches this install
-    /// sends, so learning an install ID is no longer enough to delete what it sent. Empty
+    /// sends, so learning an install ID is no longer enough to delete what it sent once a
+    /// batch has registered it (an install with rows but no hash yet keeps that residual:
+    /// whoever registers a hash for it first chooses the secret). Empty
     /// until the first yes (or a reset), and on answers saved before it existed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub delete_secret: String,

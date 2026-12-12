@@ -262,10 +262,15 @@ fn delete_my_data_in(
 ) -> Result<String, String> {
     let mut consent = Consent::load(home);
     // An install saved before delete secrets existed gains and keeps one now, so the deletion
-    // below presents the same secret its next upload would register.
+    // below presents the same secret its next upload would register. One that cannot be saved
+    // here is dropped again rather than presented — this machine may not retain it, so no
+    // upload would register its hash and the server could only refuse it (as in
+    // `upload::flush`, which withholds the hash in that case).
     let had_secret = horizon_telemetry::consent::is_delete_secret(&consent.delete_secret);
-    if consent.ensure_delete_secret() && !had_secret {
-        let _ = consent.save(home);
+    let mut unsaved_new_secret = false;
+    if consent.ensure_delete_secret() && !had_secret && consent.save(home).is_err() {
+        consent.delete_secret.clear();
+        unsaved_new_secret = true;
     }
     let remote = match endpoint {
         _ if consent.install_id.is_empty() => {
@@ -278,6 +283,15 @@ fn delete_my_data_in(
                 "Sending is turned off here (HORIZON_TELEMETRY_URL=off), so the server \
                 can't be asked to delete what was sent. Nothing is waiting, and this install keeps \
                 its ID so you can ask again with sending on."
+                    .into(),
+            );
+        }
+        Some(_) if unsaved_new_secret => {
+            return Err(
+                "The delete secret for this install could not be saved on this machine, so \
+                 the server can't be asked to delete what was sent with a proof it would \
+                 refuse. Nothing was deleted, and this install keeps its ID and its waiting \
+                 items, so it can be asked again once the secret can be saved."
                     .into(),
             );
         }
@@ -710,6 +724,42 @@ mod tests {
             "a legacy install mints a real secret: {presented}"
         );
         assert!(persisted.get(), "the presented secret was saved first");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A legacy install whose freshly minted secret cannot be saved keeps its ID and
+    /// waiting items, and the server is never asked with a secret this machine may not
+    /// retain (no upload would ever register its hash).
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_legacy_install_with_an_unsavable_secret_asks_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = std::env::temp_dir().join(format!(
+            "horizon-launcher-delete-unsaved-secret-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut consent = Consent::load(&home);
+        consent.answer(Choices::ALL);
+        consent.delete_secret.clear();
+        consent.save(&home).unwrap();
+        let id = consent.install_id.clone();
+        let item = Item::new(Source::Launcher, "0.1.5", Payload::Crash(Crash::default()));
+        assert!(outbox::push(&home, &item).unwrap());
+        let dir = horizon_telemetry::dir(&home);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let asked = std::cell::Cell::new(false);
+        let refused = delete_my_data_in(&home, Some("https://example.org".into()), |_, _, _| {
+            asked.set(true);
+            Ok(())
+        })
+        .unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.contains("could not be saved"), "{refused}");
+        assert!(!asked.get(), "an unsaved secret is never presented");
+        assert_eq!(Consent::load(&home).install_id, id);
+        assert_eq!(outbox::pending(&home).len(), 1, "still waiting to be sent");
         std::fs::remove_dir_all(&home).unwrap();
     }
 }
