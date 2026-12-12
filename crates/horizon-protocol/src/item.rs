@@ -115,6 +115,8 @@ pub mod component {
     pub const LODESTONE_TRACKER: i32 = 69;
     pub const FIREWORK_EXPLOSION: i32 = 70;
     pub const FIREWORKS: i32 = 71;
+    /// `TypedEntityData<EntityType>`: the type's registry id, then the compound (a bare CustomData before 1.21.9).
+    pub const ENTITY_DATA: i32 = 60;
     pub const BLOCK_ENTITY_DATA: i32 = 62;
     pub const OMINOUS_BOTTLE_AMPLIFIER: i32 = 65;
     pub const USE_REMAINDER: i32 = 25;
@@ -367,6 +369,16 @@ impl Component {
         }
         if kind == component::PROFILE && ids::quirks().optional_profile_fields {
             return read_optional_profile(r).map(Self::Profile);
+        }
+        if kind == component::BEES
+            && matches!(ids::active(), Some((ids, ids::Way::Up)) if ids.quirks.bees_without_entity_type)
+        {
+            return read_untyped_bees(r).map(Self::Raw);
+        }
+        if (kind == component::ENTITY_DATA || kind == component::BLOCK_ENTITY_DATA)
+            && let Some((active, ids::Way::Up)) = ids::active()
+        {
+            return typed_entity_data_up(kind, active, r).map(Self::Raw);
         }
         if let Some(bytes) = v1_21_5::read(kind, r)? {
             return Ok(Self::Raw(bytes));
@@ -632,6 +644,12 @@ impl Component {
                     && matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates)
                 {
                     write_legacy_container(bytes).ok()
+                } else if kind == component::BEES
+                    && matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.bees_without_entity_type)
+                {
+                    write_untyped_bees(bytes).ok()
+                } else if kind == component::ENTITY_DATA || kind == component::BLOCK_ENTITY_DATA {
+                    typed_entity_data_down(kind, bytes)
                 } else {
                     v1_21_5::write(kind, bytes)
                 };
@@ -921,6 +939,92 @@ fn write_legacy_container(bytes: &[u8]) -> Result<Vec<u8>> {
         };
         write_slot(stack.as_ref(), &mut w);
     }
+    Ok(w.data)
+}
+/// Bees as a client before 1.21.9 writes them (a creative slot, a click), read into the pinned layout: each occupant
+/// gets the entity type VarInt of a bee (a bee nest holds nothing else); its entity data (a compound) and the two
+/// tick counts are kept as they are. The reverse of [`write_untyped_bees`].
+fn read_untyped_bees(r: &mut Reader) -> Result<Vec<u8>> {
+    let mut w = Writer::new();
+    let n = r.count(65536)?;
+    w.varint(n as i32);
+    for _ in 0..n {
+        w.varint(crate::adapter::pinned_ids::entity_type::BEE);
+        let start = r.position();
+        r.nbt()?;
+        w.bytes(r.since(start));
+        w.varint(r.varint()?);
+        w.varint(r.varint()?);
+    }
+    Ok(w.data)
+}
+
+/// Bees for a client before 1.21.9: each occupant's entity type VarInt is left out, its entity data (a
+/// compound) and the two tick counts are kept as they are.
+fn write_untyped_bees(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut r = Reader::new(bytes);
+    let mut w = Writer::new();
+    let n = r.count(65536)?;
+    w.varint(n as i32);
+    for _ in 0..n {
+        r.varint()?;
+        let start = r.position();
+        r.nbt()?;
+        w.bytes(r.since(start));
+        w.varint(r.varint()?);
+        w.varint(r.varint()?);
+    }
+    Ok(w.data)
+}
+
+/// entity_data and block_entity_data for an older client. From 1.21.9 both are TypedEntityData: the registry id of
+/// the entity or block entity type, then the compound. Before 1.21.9 (`bees_without_entity_type`) the id is left
+/// out. Otherwise the id is renumbered to the client's registry; `None` keeps the value as it is when that client
+/// has no such type.
+fn typed_entity_data_down(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
+    let Some((active, ids::Way::Down)) = ids::active() else {
+        return None;
+    };
+    let mut r = Reader::new(bytes);
+    let id = r.varint().ok()?;
+    let start = r.position();
+    r.nbt().ok()?;
+    if r.remaining() != 0 {
+        return None;
+    }
+    let mut w = Writer::new();
+    if !active.quirks.bees_without_entity_type {
+        let id = if kind == component::BLOCK_ENTITY_DATA {
+            active.block_entity_type.down(id)?
+        } else {
+            ids::down_or_substitute(active.entity_type, active.substitutes.entity_type, id)?
+        };
+        w.varint(id);
+    }
+    w.bytes(r.since(start));
+    Some(w.data)
+}
+
+/// entity_data and block_entity_data from an older client, the way back of [`typed_entity_data_down`]. From 1.21.9
+/// the client's registry id comes first and is renumbered to the pinned one (a client's type that has no pinned
+/// counterpart is refused). Before 1.21.9 the client sends a bare compound that names its type only as text, and
+/// the engine has no table from such a name to a pinned id, so that is refused instead of misread as a type id.
+fn typed_entity_data_up(kind: i32, active: &ids::Ids, r: &mut Reader) -> Result<Vec<u8>> {
+    if active.quirks.bees_without_entity_type {
+        return Err(crate::Error::new("entity data without a type id"));
+    }
+    let id = r.varint()?;
+    let start = r.position();
+    r.nbt()?;
+    let id = if kind == component::BLOCK_ENTITY_DATA {
+        active.block_entity_type.up(id)
+    } else {
+        active.entity_type.up(id)
+    }
+    .ok_or_else(|| crate::Error::new("entity data type absent from the pinned registry"))?;
+    let mut w = Writer::new();
+    w.varint(id);
+    w.bytes(r.since(start));
     Ok(w.data)
 }
 
@@ -2481,5 +2585,104 @@ mod tests {
             written(ServerVersion::V26_2, vec![(component::DAMAGE_TYPE, raw(5))]),
             [1, 0x9e, 0x07, 1, 0, 8, 5]
         );
+    }
+
+    #[test]
+    fn bees_lose_the_entity_type_before_1_21_9() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        // Two occupants, each: entity type, an empty compound, ticks in hive, minimum ticks.
+        let pinned = Component::Raw(vec![2, 5, 0x0a, 0, 100, 10, 1, 0x0a, 0, 0, 0]);
+        let mut w = Writer::new();
+        pinned.write(component::BEES, &mut w);
+        assert_eq!(w.data, [2, 5, 0x0a, 0, 100, 10, 1, 0x0a, 0, 0, 0]);
+        // 1.21.8 holds CustomData: the entity type is not there.
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_8.ids().unwrap(), Way::Down);
+            pinned.write(component::BEES, &mut w);
+        }
+        assert_eq!(w.data, [2, 0x0a, 0, 100, 10, 0x0a, 0, 0, 0]);
+        // 1.21.10 holds TypedEntityData: the type stays.
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_10.ids().unwrap(), Way::Down);
+            pinned.write(component::BEES, &mut w);
+        }
+        assert_eq!(w.data, [2, 5, 0x0a, 0, 100, 10, 1, 0x0a, 0, 0, 0]);
+    }
+
+    /// A client before 1.21.9 writes bees without the entity type: reading its creative slot puts a bee's type back.
+    #[test]
+    fn bees_from_a_client_before_1_21_9_get_the_bee_type() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        let older = [2, 0x0a, 0, 100, 10, 0x0a, 0, 0, 0];
+        let read = |version: ServerVersion| {
+            let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
+            Component::read(component::BEES, &mut Reader::new(&older)).unwrap()
+        };
+        // Pinned bee is 11; the two compounds, ticks in hive and minimum ticks stay.
+        let expected = vec![2, 11, 0x0a, 0, 100, 10, 11, 0x0a, 0, 0, 0];
+        assert!(matches!(read(ServerVersion::V1_21_8), Component::Raw(b) if b == expected));
+        assert!(matches!(read(ServerVersion::V1_20_6), Component::Raw(b) if b == expected));
+    }
+
+    #[test]
+    fn entity_data_and_block_entity_data_follow_the_older_layout() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        // Entity type 101 (a pig in 26.3) and an empty compound.
+        let pinned = Component::Raw(vec![0x65, 0x0a, 0]);
+        let mut w = Writer::new();
+        pinned.write(component::ENTITY_DATA, &mut w);
+        assert_eq!(w.data, [0x65, 0x0a, 0]);
+        // 1.21.8 holds CustomData: the type id is not there.
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_8.ids().unwrap(), Way::Down);
+            pinned.write(component::ENTITY_DATA, &mut w);
+        }
+        assert_eq!(w.data, [0x0a, 0]);
+        // 1.21.10 holds TypedEntityData: the pig is 97 there.
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_10.ids().unwrap(), Way::Down);
+            pinned.write(component::ENTITY_DATA, &mut w);
+        }
+        assert_eq!(w.data, [0x61, 0x0a, 0]);
+        // A beehive is block entity type 33 in 26.3 and 34 in 1.21.10.
+        let hive = Component::Raw(vec![0x21, 0x0a, 0]);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_10.ids().unwrap(), Way::Down);
+            hive.write(component::BLOCK_ENTITY_DATA, &mut w);
+        }
+        assert_eq!(w.data, [0x22, 0x0a, 0]);
+        // Entity type 33 (a cushion) is not in 1.21.10: the value is kept as it is.
+        let cushion = Component::Raw(vec![0x21, 0x0a, 0]);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_10.ids().unwrap(), Way::Down);
+            cushion.write(component::ENTITY_DATA, &mut w);
+        }
+        assert_eq!(w.data, [0x21, 0x0a, 0]);
+    }
+
+    /// The way back: a 1.21.10 client's pig (97) and beehive (34) are the pinned 101 and 33, once, not twice.
+    /// A client before 1.21.9 sends a bare compound, which is refused instead of read as a type id.
+    #[test]
+    fn entity_data_and_block_entity_data_from_a_client_are_renumbered_once() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        let read = |version: ServerVersion, kind: i32, bytes: &[u8]| {
+            let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
+            Component::read(kind, &mut Reader::new(bytes))
+        };
+        assert!(matches!(
+            read(ServerVersion::V1_21_10, component::ENTITY_DATA, &[0x61, 0x0a, 0]),
+            Ok(Component::Raw(b)) if b == [0x65, 0x0a, 0]
+        ));
+        assert!(matches!(
+            read(ServerVersion::V1_21_10, component::BLOCK_ENTITY_DATA, &[0x22, 0x0a, 0]),
+            Ok(Component::Raw(b)) if b == [0x21, 0x0a, 0]
+        ));
+        assert!(read(ServerVersion::V1_21_8, component::ENTITY_DATA, &[0x0a, 0]).is_err());
     }
 }
