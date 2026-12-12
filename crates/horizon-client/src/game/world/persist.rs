@@ -983,6 +983,7 @@ impl Game<'_> {
                 .map(Who::Mob)
         })
     }
+
     /// A saved fireball or wind charge.
     pub(super) fn load_fireball(
         &mut self,

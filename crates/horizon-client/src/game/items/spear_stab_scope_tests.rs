@@ -92,7 +92,9 @@ fn summon_pig(game: &mut Game<'_>, x: f64, z: f64) -> u32 {
 /// Attacker (`LivingEntity.getAttackRangeWith`): a jab reaches as far as the
 /// held spear stack's `attack_range`, not always the builtin spear reach
 /// (2 to 4.5). A patch replaces it (`max_reach` 6.5 reaches the far pig a
-/// plain spear misses; 2.0 misses the near pig a plain spear hits).
+/// plain spear misses; 2.0 misses the near pig a plain spear hits), and
+/// removing it falls back to `AttackRange.defaultFor` (0 to the entity
+/// interaction range, 3.0 in survival), which also misses the near pig.
 #[test]
 #[ignore = "daily"]
 fn a_spear_jab_follows_its_stack_attack_range() {
@@ -132,6 +134,19 @@ fn a_spear_jab_follows_its_stack_attack_range() {
         assert!(game.jab().is_some(), "the spear jabbed");
     };
 
+    let mut removed = ItemStack::new("minecraft:wooden_spear", 1);
+    removed.data_mut().set_other(
+        "!minecraft:attack_range",
+        Some(horizon_client::scoreboard::json_to_tag(
+            &serde_json::json!({}),
+        )),
+    );
+    jab(&mut game, removed, near_plain);
+    assert_eq!(
+        health(&game, near_plain),
+        10.0,
+        "a spear with attack_range removed falls back to defaultFor and misses the near pig"
+    );
     jab(&mut game, spear(None), near_plain);
     assert!(
         health(&game, near_plain) < 10.0,
