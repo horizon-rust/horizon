@@ -731,6 +731,14 @@ fn validate_real_metadata(path: &Path) -> Result<Vec<u8>> {
     let data = root
         .get("Data")
         .ok_or_else(|| format!("{}: missing Data compound", path.display()))?;
+    // Do not publish metadata that the world list and recovery screen reject.
+    if save::level_data_version(data).is_none() {
+        return Err(format!(
+            "{}: unknown storage version in Data.version",
+            path.display()
+        )
+        .into());
+    }
     if let Some(version) = data.get("Version") {
         if let Some(series) = save::text(version.get("Series"))
             && series != "main"

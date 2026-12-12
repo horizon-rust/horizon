@@ -376,7 +376,16 @@ fn convert_world_refuses_legacy_layout() {
 
 #[test]
 fn convert_world_refuses_non_current_data_version_and_incompatible_series() {
-    let cases: [(&str, Box<dyn Fn(&mut Tag)>, &str); 5] = [
+    let cases: [(&str, Box<dyn Fn(&mut Tag)>, &str); 6] = [
+        (
+            "unknown storage version",
+            Box::new(|data| {
+                if let Tag::Compound(map) = data {
+                    map.insert("version".into(), Tag::Int(19131));
+                }
+            }),
+            "unknown storage version",
+        ),
         (
             "older DataVersion",
             Box::new(|data| {
