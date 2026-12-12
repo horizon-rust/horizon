@@ -46,8 +46,12 @@ webhook or other secret (only the world folder is copied, never the server's set
 stand where those players stood. The bots are held to `--ready-timeout`: the measure window starts, after
 `--warmup`, only once every bot holds the chunks round it (`ready` in horizon-bots' line), and the run reports
 how long that took (`load_seconds`). `--regions alternate` with `--repeat N` runs regions off and on, one after
-the other and in the opposite order every second round; the report gives each regions-on run's split ticks and
+the other in the opposite order every second round; the report gives each regions-on run's split ticks and
 the reasons regions came home (`region_windows`).
+
+Three more load shapes for the chunk senders (`--churn`, `--slow`, `--hop`, below) run beside the main bots; with
+`HORIZON_CHUNK_STATS=10` Horizon logs how its chunk caches did (`chunk_cache` in each run), and
+`HORIZON_CHUNK_CACHE=...` changes their policy (src/lan/chunk_cache.rs).
 
 `--profile[=ARGS]` has Horizon record its measure window with `horizon-report ARGS` and attaches the run's record with `horizon-perf attach` (docs/hosting.md).
 
@@ -693,6 +697,65 @@ def stopped_lines(lines):
     return out
 
 
+CHUNK_CACHE = re.compile(r'\[chunk-cache\] (\{.*\})')
+
+
+def chunk_cache_stats(lines):
+    """The last `[chunk-cache]` statistics line in `lines` (`HORIZON_CHUNK_STATS`), or None."""
+    for line in reversed(lines):
+        if match := CHUNK_CACHE.search(line):
+            return json.loads(match.group(1))
+    return None
+
+
+def start_sidecars(server, args, port, bot_lines, stop):
+    """`--churn`, `--slow` and `--hop` beside the main bots, until `stop` is set. Returns the threads and
+    processes to wait for and end."""
+    procs, threads = [], []
+
+    def spawn(name, count, behaviour, seconds, *extra):
+        proc = subprocess.Popen(
+            [*bots_command(args), '--server', f'{args.connect}:{port}', '--bots', str(count), '--behaviour', behaviour,
+             '--join-every', '0.5', '--seconds', str(max(int(seconds), 5)), '--seed', str(args.seed), '--name', name,
+             *extra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(proc)
+        return proc
+
+    if args.churn:
+        count, period = (int(n) for n in args.churn.split(','))
+
+        def churn():
+            # Players who leave and come back: each round is new names, so a new join and a new view.
+            round_ = 0
+            while not stop.is_set():
+                proc = spawn(f'Churn{round_}x', count, 'walk', period)
+                round_ += 1
+                while proc.poll() is None and not stop.is_set():
+                    time.sleep(0.5)
+        threads.append(threading.Thread(target=churn, daemon=True))
+    if args.slow:
+        # Clients that connect and never read: what is sent to them queues up on the server.
+        spawn('Slow', args.slow, 'walk', 10 ** 6, '--no-read')
+    if args.hop:
+        def hop():
+            # Every few seconds half the bots go to the End and back: levels changing under the senders.
+            while not stop.wait(args.hop):
+                spawn_at, _, _ = bots_status(list(bot_lines))
+                if spawn_at is None:
+                    continue
+                x, y, z = spawn_at
+                for i in range(0, args.bots_hopping, 2):
+                    server.console(f'execute in minecraft:the_end run tp Bot{i} {100 * i} 100 {100 * i}')
+                if stop.wait(args.hop):
+                    return
+                for i in range(0, args.bots_hopping, 2):
+                    server.console(f'execute in minecraft:overworld run tp Bot{i} {x + 40 * i} {y + BOT_HEIGHT} {z}')
+        threads.append(threading.Thread(target=hop, daemon=True))
+    for thread in threads:
+        thread.start()
+    return threads, procs
+
+
 def run_once(kind, bots, behaviour, args, out, regions=None):
     """One run. `regions` is None for a server without the setting (or when --regions is plain on or off), else
     True or False, the side of a `--regions alternate` pair."""
@@ -795,7 +858,12 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
             for b in range(0, bots, max(1, bots // 12)):
                 server.console(f'data get entity Bot{b} Pos')
             time.sleep(2)
+        stop_sidecars = threading.Event()
+        args.bots_hopping = bots
+        sidecars = start_sidecars(server, args, port, bot_lines, stop_sidecars) if kind == 'horizon' else ([], [])
         profiling = start_profile(server, kind, args)
+        # Horizon's chunk caches' counters as the measured window starts (the server logs them every few seconds).
+        cache_before = chunk_cache_stats(server.since(0)) if kind == 'horizon' else None
         measure_start = time.time()
         measure_lines = server.count()
         rss, cpu, ticks = [], [], []
@@ -813,6 +881,9 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
                 if (t := tick_query(server)) is not None:
                     ticks.append(t)
                 next_query = now + 5
+        stop_sidecars.set()
+        for proc in sidecars[1]:
+            proc.terminate()
         # The bots end on their own at `total`; a run that gated on their chunks ends them here instead.
         try:
             bot_process.stdin.write('stop\n')
@@ -872,6 +943,11 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
             'anticheat_flags': flag_count(directory),
             'moved_wrongly': sum('moved wrongly!' in l for l in server.since(0)),
             'bots_joined': summary.get('joined'),
+            # Wire bytes the bots received over the whole run (after compression), and sent.
+            'bots_bytes_in': summary.get('bytes_in'),
+            'bots_bytes_out': summary.get('bytes_out'),
+            'chunk_cache_before': cache_before,
+            'chunk_cache': chunk_cache_stats(server.since(0)) if kind == 'horizon' else None,
             # From the bot's first packet to its spawn position, in ms.
             'join_ms': summary.get('join_time'),
             'bots_failed': [b for b in summary.get('per_bot', []) if b.get('error')],
@@ -995,6 +1071,12 @@ def parse_args(argv=None):
                              "no locator bar yet)")
     parser.add_argument('--entities', default='', metavar='ITEMS,CARTS,MOBS',
                         help='fill the level with this many dropped items, minecarts and chickens once the bots are in')
+    parser.add_argument('--churn', default='', metavar='N,SECONDS',
+                        help='horizon only: N more bots that leave and rejoin (as new players) every SECONDS')
+    parser.add_argument('--slow', type=int, default=0, metavar='N',
+                        help='horizon only: N more bots that connect and never read what they are sent')
+    parser.add_argument('--hop', type=int, default=0, metavar='SECONDS',
+                        help='horizon only: every SECONDS half the bots go to the End and back')
     parser.add_argument('--spread', type=int, default=0, metavar='N',
                         help='once the bots are in, teleport them to random points (from --seed) in an N × N square '
                              'centred on the spawn: a server whose players are spread out')
