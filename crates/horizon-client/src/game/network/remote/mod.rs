@@ -517,6 +517,8 @@ pub(super) struct Remote {
     /// The block, item and fluid tags of `registries` by name, as native mods read them
     /// (`install_remote_tags`).
     pub(super) tags: Option<horizon_client::items::Items>,
+    /// Synced data maps sent by the server on join or `/reload` (`install_remote_data_maps`).
+    pub(in crate::game) data_maps: Option<crate::game::native_data_maps::DataMaps>,
     /// The game's enchantments and the server's that it lacks (a data
     /// pack's), from their synced data; `None` when the server has none.
     pub(super) enchantments: Option<Arc<horizon_client::enchant::Enchantments>>,

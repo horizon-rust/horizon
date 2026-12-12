@@ -1,4 +1,5 @@
 pub use world::data_maps::{
-    DataMap, DataMapEntry, DataMapError, DataMapProjection, DataMapProjectionError,
-    data_map_entries, data_map_value, project_data_map,
+    DataMap, DataMapDecodedEntries, DataMapEntry, DataMapEntryDecodeError, DataMapError,
+    DataMapProjection, DataMapProjectionError, data_map_decoded_entries, data_map_entries,
+    data_map_value, project_data_map,
 };

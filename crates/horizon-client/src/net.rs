@@ -2013,6 +2013,7 @@ fn configure(
     let mut negotiation =
         horizon_protocol::payload_negotiation::Negotiation::new(payloads.local.manifest.clone());
     crate::datapack_net::clear_received();
+    crate::data_maps_net::clear_received();
     let reply = |p: cfg::Serverbound| -> Result<(), Reason> {
         match writer.lock().unwrap().as_mut() {
             Some(w) => p
@@ -2102,6 +2103,9 @@ fn configure(
             }
             cfg::Clientbound::CustomPayload(p) if p.channel == crate::datapack_net::CHANNEL => {
                 crate::datapack_net::accept_chunk(&p.data).map_err(Reason::plain)?;
+            }
+            cfg::Clientbound::CustomPayload(p) if p.channel == crate::data_maps_net::CHANNEL => {
+                crate::data_maps_net::accept_chunk(&p.data).map_err(Reason::plain)?;
             }
             cfg::Clientbound::CustomPayload(p) => {
                 let endpoint = crate::raw_payloads::Endpoint::client(
@@ -2238,6 +2242,7 @@ fn configure(
                     .map_err(Reason::plain)?;
                 }
                 crate::datapack_net::finish_transfer().map_err(Reason::plain)?;
+                crate::data_maps_net::finish_transfer().map_err(Reason::plain)?;
                 registries.custom_components = content_verified;
                 // A failed write keeps its exception for the disconnect report.
                 let mut lost = None;
