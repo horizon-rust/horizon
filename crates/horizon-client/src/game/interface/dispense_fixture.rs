@@ -74,6 +74,24 @@ fn event_sound(line: &str) -> Option<String> {
     Some(format!("S {pos} {sound}"))
 }
 
+impl Game<'_> {
+    /// The `S` line for level event 2001 (`LevelEventHandler`: the broken block's
+    /// break sound, none for air). Since #20866 the game plays it unshared like
+    /// the other level-event sounds, so the capture no longer holds it.
+    fn break_event_sound(&self, line: &str) -> Option<String> {
+        let mut parts = line.strip_prefix("L 2001 ")?.split(' ');
+        let (pos, data) = (parts.next()?, parts.next()?.parse::<u32>().ok()?);
+        let state = BlockStateId(data);
+        if self.res.facts().is_air(state) {
+            return None;
+        }
+        let mut xyz = pos.split(',').map(|v| v.parse::<i32>());
+        let at = [xyz.next()?.ok()?, xyz.next()?.ok()?, xyz.next()?.ok()?];
+        let sound = self.block_sound_type(at, state, None, mod_api::BlockSoundCause::Break);
+        Some(format!("S {pos} {}", sound.break_sound))
+    }
+}
+
 /// Java's `String.format("%.6f")`: the exact value rounded half up (away
 /// from zero) where Rust rounds a tie to even.
 fn num(v: f64) -> String {
@@ -489,7 +507,10 @@ impl Game<'_> {
             self.fixture_vehicle_items(i, t, &mut out);
         }
         let log = LOG.with(|log| log.borrow_mut().take()).unwrap_or_default();
-        let event_sounds: Vec<String> = log.iter().filter_map(|l| event_sound(l)).collect();
+        let event_sounds: Vec<String> = log
+            .iter()
+            .filter_map(|l| event_sound(l).or_else(|| self.break_event_sound(l)))
+            .collect();
         out.extend(log);
         out.extend(event_sounds);
         for sound in self.audio.capture.take().unwrap_or_default() {
