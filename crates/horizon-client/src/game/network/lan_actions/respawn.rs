@@ -87,6 +87,16 @@ impl Game<'_> {
             Some(d) => (d.to.dim, [d.to.at.x, d.to.at.y, d.to.at.z]),
             None => (level, spawn),
         };
+        // A `PlayerRespawnPosition` listener may have removed a fake guest
+        // ahead of this one, shifting its row: find it again by connection
+        // before indexing the guest list with the stale row.
+        let Some(i) = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guests.iter().position(|g| g.conn == conn))
+        else {
+            return;
+        };
         let Some(host) = self.lan.as_mut() else {
             return;
         };
