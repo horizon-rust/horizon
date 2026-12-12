@@ -101,18 +101,21 @@ pub fn register(m: &mut Mob) {
 pub(super) fn long_jump_activity(m: &mut Mob, w: &MobWorld) -> bool {
     ram_cooldown(m) > 0 && m.ai.nav.is_done() && !tempted(m, w) && !breeding(m, w)
 }
-/// `TemptingSensor.forAnimal`: a player within 10 blocks holds goat food.
+/// `TemptingSensor.forAnimal`: any player of the level within 10 blocks
+/// holds goat food (`TEMPTING_PLAYER` is set).
 fn tempted(m: &Mob, w: &MobWorld) -> bool {
     let holds = |item: &Option<std::sync::Arc<str>>| {
         item.as_deref()
             .is_some_and(|i| m.kind.food.iter().any(|f| f.as_str() == i))
     };
-    w.selected_player().is_some_and(|p| {
+    w.level_players().any(|(key, p)| {
         p.alive
             && !p.spectator
             && m.distance_sqr(p.position) <= 100.0
             && (holds(&p.main_hand) || holds(&p.off_hand))
-            && m.rider.is_none()
+            // `!body.hasPassenger(player)`: this player, not any rider.
+            && p.riding_vehicle != Some(m.id)
+            && m.extra.rider.is_none_or(|rider| key.0 != Some(rider))
     })
 }
 /// `AnimalMakeLove.checkExtraStartConditions`: the goat is in love and an

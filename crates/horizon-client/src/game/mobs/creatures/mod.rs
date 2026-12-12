@@ -2358,6 +2358,8 @@ impl Game<'_> {
             let actor = frame.actor;
             let broke = &mut frame.broke;
             match e {
+                // The mob ticks' routing takes it out; one left over does nothing.
+                MobEvent::SeePlayer { .. } => {}
                 MobEvent::ForPlayer { conn, event } => {
                     let mut event = *event;
                     // An alert carries its player itself rather than running as a guest.
