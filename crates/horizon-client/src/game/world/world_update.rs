@@ -304,9 +304,9 @@ impl Game<'_> {
         });
         let (commit, protos) = self.streaming.prepare_commit(&mut self.world, plan);
         self.native_proto_snapshots(&protos);
+        self.streaming.submit_protos(protos);
         let (uploads, unloaded) = horizon_client::spans::time("streaming", || {
-            self.streaming
-                .submit_commit(&mut self.world, commit, protos)
+            self.streaming.complete_commit(&mut self.world, commit)
         });
         // A render distance shrink releases its memory only once the unloads it causes are over:
         // the smaller view is resident already, so the first update after the change has nothing
