@@ -1834,19 +1834,29 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
 
 /// What an install does once its folder is in place (an imported build's too, `build_import`):
 /// another installed version's resources if it has none, whatever its resources lack, then its
-/// data file.
+/// data file and the game's startup caches.
 pub(crate) fn reuse_prepared_for(tag: &str) {
     let about = crate::native_mods::about(tag);
     let tag = about.as_ref().map_or(tag, |about| about.base.as_str());
     reuse_prepared(&versions_dir(), tag);
     complete_assets(tag);
     forget_prepared();
+    spawn_cache_preparation(tag);
+}
+
+/// On a thread of its own: the version's data file, then the game's startup caches, so a
+/// version supplied with resources pays neither on its first start.
+fn spawn_cache_preparation(tag: &str) {
     let resources = resources(tag);
+    let version = tag.to_owned();
     let spawned = std::thread::Builder::new()
         .name("Prepared data file".into())
         .spawn(move || {
             if let Err(e) = write_data_file(&resources) {
                 eprintln!("{}: not written: {e}", resources.display());
+            }
+            if let Err(e) = prepare_game_caches(&version) {
+                eprintln!("{version}: the startup caches were not written: {e}");
             }
         });
     if let Err(e) = spawned {
@@ -1867,6 +1877,26 @@ fn write_data_file(resources: &Path) -> std::io::Result<()> {
     prepared_files::write_with_readers(resources, readers)
 }
 
+/// Runs the game once without a window (`--warm-cache`) so the snapshots it keeps in the game
+/// folder's `.horizon-cache` exist before the first start, as they do before every later one. The
+/// game reads a snapshot that is still valid for its build and sources and writes only the others,
+/// so an install that changed nothing they depend on costs a load and no more.
+fn prepare_game_caches(tag: &str) -> std::io::Result<()> {
+    if !prepared_at(&resources(tag)) {
+        return Ok(());
+    }
+    let status = client_command(tag)
+        .arg("--warm-cache")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| std::io::Error::other(format!("the game ended with {status}")))
+}
+
 /// `reuse_prepared` for every installed version that is not prepared, oldest first, so a
 /// version prepared this way can serve the next. Launchers before 0.1.4 installed new versions
 /// without it; this catches those up. Returns each (version, where its resources came from).
@@ -1881,6 +1911,11 @@ pub fn reuse_prepared_everywhere() -> Vec<(String, String)> {
         // download of thousands of files is not for the moment the game is waited for.
         refill_own_store(&tag);
         complete_assets(&tag);
+    }
+    // A version this catch-up just supplied with resources gets the same background
+    // data-file and cache preparation as after an install, once its assets are complete.
+    for (tag, _) in &reused {
+        spawn_cache_preparation(tag);
     }
     reused
 }
