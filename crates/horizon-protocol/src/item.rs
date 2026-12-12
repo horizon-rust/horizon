@@ -664,7 +664,11 @@ impl Component {
                 w.varint(ids::synced_down_or_first("minecraft:trim_pattern", *pattern) + 1);
             }
             Self::TrimDirect { material, pattern } => {
-                material.write(w, TrimMaterial::write);
+                if ids::quirks_written().trim_material_asset_group {
+                    material.write(w, TrimMaterial::write_asset_group);
+                } else {
+                    material.write(w, TrimMaterial::write);
+                }
                 pattern.write(w, TrimPattern::write);
             }
             Self::Instrument(id) => {
@@ -2263,6 +2267,22 @@ mod tests {
         assert_eq!(
             code,
             Component::Raw(raw.data).code(component::TRIM, &NoNames)
+        );
+    }
+
+    #[test]
+    fn direct_trim_material_before_26_3_is_an_asset_group() {
+        // 1.21.6 TrimMaterial.STREAM_CODEC: MaterialAssetGroup (base suffix "gold", then the override map
+        // with one entry keyed by minecraft:gold -> "gold_darker"), then the description as network NBT.
+        let material = TrimMaterial {
+            palette_id: "minecraft:gold".into(),
+            description: Tag::String("Inline material".into()),
+        };
+        let mut writer = Writer::new();
+        material.write_asset_group(&mut writer);
+        assert_eq!(
+            writer.data,
+            &b"\x04gold\x01\x0eminecraft:gold\x0bgold_darker\x08\x00\x0fInline material"[..]
         );
     }
 
