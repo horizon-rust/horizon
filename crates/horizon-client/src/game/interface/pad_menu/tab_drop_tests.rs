@@ -67,13 +67,16 @@ fn tab_bound_to_drop_keeps_the_hovered_slot_while_focus_moves() {
         let hovered = (x + sx + 8.0, y + sy + 8.0);
         game.cursor = hovered;
         assert_eq!(game.slot_at(&batch, hovered.0, hovered.1), Some(slot));
+        widgets::record("Second focus target", [8.0, 8.0, 30.0, 20.0], true);
+        widgets::end_frame(u64::MAX);
 
         // The real window handler sends these in this order for a Tab press.
         assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
-        assert!(game.pad.menu.focus.is_some());
+        let first_focus = game.pad.menu.focus.unwrap().rect;
         assert_eq!(game.cursor, hovered);
         game.mapped_key_event(KeyCode::Tab, true, false).unwrap();
-        assert_eq!(game.inventory[slot].as_ref().unwrap().count, 2);
+        let after_tab = game.inventory[slot].as_ref().unwrap().count;
+        assert_eq!(after_tab, 2);
         game.mapped_key_event(KeyCode::Tab, false, false).unwrap();
 
         game.pad_menu_frame(&TestLoop);
@@ -81,7 +84,17 @@ fn tab_bound_to_drop_keeps_the_hovered_slot_while_focus_moves() {
 
         game.modifiers = ModifiersState::CONTROL;
         assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
+        let focus_advanced = game.pad.menu.focus.unwrap().rect != first_focus;
+        assert!(focus_advanced);
         game.mapped_key_event(KeyCode::Tab, true, false).unwrap();
-        assert!(game.inventory[slot].is_none());
+        let after_control_tab = game.inventory[slot].as_ref().map_or(0, |stack| stack.count);
+        assert_eq!(after_control_tab, 0);
+        if let Some(path) = std::env::var_os("HORIZON_TAB_DROP_OUTPUT") {
+            std::fs::write(
+                path,
+                format!("true {after_tab}\n{focus_advanced} {after_control_tab}\n"),
+            )
+            .unwrap();
+        }
     });
 }
