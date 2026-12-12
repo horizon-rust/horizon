@@ -1352,8 +1352,10 @@ fn is_air_hover_candidate(played: &Played, exempt: bool) -> bool {
         // ground in the air is the ground check's; a replay landed under an airborne client
         // still counts.
         && played.ground != (played.state & Played::GROUND != 0)
-        && played.client[1] >= -0.02
-        && played.client[1] <= 0.10
+        // Held up, climbing slower than the vertical flight rule, or sinking slowly: whatever it
+        // does, it ended at least 0.55 above where vanilla's movement put it.
+        && played.client[1] >= -0.50
+        && played.client[1] < 0.65
         && played.off[1] >= 0.55
 }
 
@@ -2873,13 +2875,25 @@ mod tests {
             },
             false
         ));
+        // A jump: the replay rises with the client, so the client is not above it.
         assert!(!is_air_hover_candidate(
             &Played {
                 client: [0.0, 0.42, 0.0],
+                off: [0.0, 0.0, 0.0],
                 ..hover
             },
             false
         ));
+        // A slow climb or a slow sink held above the replay is a hover too.
+        for climb in [0.3, -0.05] {
+            assert!(is_air_hover_candidate(
+                &Played {
+                    client: [0.0, climb, 0.0],
+                    ..hover
+                },
+                false
+            ));
+        }
         assert!(!is_air_hover_candidate(&hover, true));
         assert!(is_air_hover_candidate(
             &Played {
