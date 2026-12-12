@@ -388,6 +388,8 @@
   "horizon.splitscreen.no_world": "P1 ist in keiner Welt",
   "horizon.splitscreen.forget_in_use": "Dieses Profil kann nicht entfernt werden, solange es spielt oder angemeldet ist.",
   "horizon.splitscreen.could_not_stay": "%s konnte nicht bleiben",
+  "horizon.splitscreen.invalid_profile": "Ungültiger Offline-Profilname",
+  "horizon.splitscreen.existing_spelling": "Verwende die bestehende Schreibweise: %s",
   "Block Entities": "Blockentitäten",
   "Shulker Boxes": "Shulker-Kisten",
   "Reuses settled boxes; lid movement stays animated.": "Verwendet ruhende Kisten erneut; die Deckelbewegung bleibt animiert.",

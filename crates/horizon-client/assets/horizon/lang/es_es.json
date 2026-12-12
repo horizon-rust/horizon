@@ -837,6 +837,8 @@
   "horizon.splitscreen.no_world": "P1 no está en un mundo",
   "horizon.splitscreen.forget_in_use": "Este perfil no se puede olvidar mientras juega o tiene la sesión iniciada.",
   "horizon.splitscreen.could_not_stay": "%s no ha podido quedarse",
+  "horizon.splitscreen.invalid_profile": "Nombre de perfil sin conexión no válido",
+  "horizon.splitscreen.existing_spelling": "Usa la grafía existente: %s",
   "horizon.splitscreen.online_only": "Este servidor está en modo en línea: los perfiles sin conexión no pueden unirse; cada jugador necesita su propia cuenta de Minecraft.",
   "horizon.splitscreen.own_account": "Este servidor requiere la cuenta de Minecraft de cada jugador",
   "horizon.splitscreen.profiles.create": "Crear",

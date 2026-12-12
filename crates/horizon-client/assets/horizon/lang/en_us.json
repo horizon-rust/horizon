@@ -702,6 +702,8 @@
   "horizon.splitscreen.no_world": "P1 is not in a world",
   "horizon.splitscreen.forget_in_use": "This profile cannot be forgotten while it is playing or signed in.",
   "horizon.splitscreen.could_not_stay": "%s could not stay",
+  "horizon.splitscreen.invalid_profile": "Invalid offline profile name",
+  "horizon.splitscreen.existing_spelling": "Use the existing spelling: %s",
   "Block Entities": "Block Entities",
   "Shulker Boxes": "Shulker Boxes",
   "Reuses settled boxes; lid movement stays animated.": "Reuses settled boxes; lid movement stays animated.",
