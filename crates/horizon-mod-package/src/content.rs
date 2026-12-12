@@ -19,8 +19,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Content files per mod, bytes per file and bytes per mod.
-pub const MAX_FILES: usize = 65_536;
+/// Content files per mod, bytes per file and bytes per mod. A big decoration mod carries
+/// more than 65,536 files (about 87,000 in about 200 MiB), so the file count is
+/// 2^18 and the bytes stay what bounds a mod.
+pub const MAX_FILES: usize = 1 << 18;
 pub const MAX_FILE: u64 = 16 << 20;
 pub const MAX_TOTAL: u64 = 512 << 20;
 
@@ -2330,6 +2332,17 @@ capabilities = ["registries"]
         let collision = block.collision_shapes.as_ref().unwrap();
         assert_eq!(collision.property_names(), ["axis"]);
         assert!(collision.values["x"].is_empty());
+    }
+
+    /// A mod of more than 65,536 small files loads.
+    #[test]
+    fn a_mod_may_hold_more_than_65536_files() {
+        let names: Vec<String> = (0..70_000)
+            .map(|i| format!("assets/ruby/textures/block/t{i}.png"))
+            .collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        let content = hmod("many-files", MANIFEST_TEXT, &files).unwrap();
+        assert_eq!(content.files.len(), 70_000);
     }
 
     fn hmod(name: &str, manifest: &str, files: &[(&str, &[u8])]) -> Result<Content, String> {
