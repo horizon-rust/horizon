@@ -11,7 +11,7 @@ use super::{
 };
 use crate::health::DamageLevel;
 use horizon_core::{geometry::Vec3, random::RandomSource};
-use horizon_world::attributes::{Modifier, Operation};
+use horizon_world::attributes::{Modifier, Operation, Packed};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -647,6 +647,48 @@ pub(crate) mod adopt_body_tests {
         }
         assert!(plain.length_squared() > 0.0, "the launch moved the cube");
     }
+
+    /// A reloaded cube's fresh map (created from the type's defaults on its
+    /// first tick) is seeded from what the load restored — knockback
+    /// resistance's permanent modifier from the finalize store beside the
+    /// archetype transient, another archetype attribute from its loaded
+    /// entry — instead of losing both at the reload.
+    #[test]
+    fn a_reloaded_cubes_map_keeps_its_saved_permanent_modifiers() {
+        use horizon_core::nbt::Tag;
+        let mut m = cube(Some("minecraft:tnt"));
+        crate::mobs::finalize::add_modifier(
+            &mut m,
+            crate::mobs::finalize::Attr::KnockbackResistance,
+            "minecraft:test_permanent_knockback_resistance",
+            0.25,
+            crate::mobs::finalize::Op::AddValue,
+        );
+        let saved = Tag::List(vec![Tag::compound([
+            ("id", Tag::String("minecraft:friction_modifier".into())),
+            ("base", Tag::Double(2.0f64.to_bits())),
+            (
+                "modifiers",
+                Tag::List(vec![Tag::compound([
+                    ("id", Tag::String("minecraft:test_friction".into())),
+                    ("amount", Tag::Double(0.5f64.to_bits())),
+                    ("operation", Tag::String("add_value".into())),
+                ])]),
+            ),
+        ])]);
+        m.extra.live.load(Some(&saved), |_| true);
+        let catalog = map(&mut m).catalog().clone();
+        let mut fresh = catalog.create("minecraft:sulfur_cube").unwrap();
+        seed_saved_attributes(&mut fresh, &m);
+        m.extra.armor_attributes = Some(Box::new(fresh));
+        assert_eq!(value(&mut m, FRICTION), 2.5, "the saved friction entry");
+        adopt_body(&mut m);
+        assert_eq!(
+            super::knockback_resistance(&m),
+            -0.75,
+            "explosive -1 beside the saved permanent +0.25, as before the reload"
+        );
+    }
 }
 pub fn archetype(m: &Mob) -> Option<&'static Archetype> {
     m.extra.body_id().and_then(archetype_of)
@@ -1141,10 +1183,89 @@ pub fn knockback_resistance(m: &Mob) -> f64 {
     {
         return instance.value();
     }
-    archetype(m).map_or_else(
-        || m.knockback_resistance(),
-        |a| a.knockback_resistance,
-    )
+    archetype(m).map_or_else(|| m.knockback_resistance(), |a| a.knockback_resistance)
+}
+/// Seeds a fresh archetype map with the saved base and permanent modifiers
+/// a load restored, before `adopt_body` adds the archetype's transient ones:
+/// knockback resistance from the finalize store (`read_attribute_modifiers`
+/// puts its permanent modifiers there; its base only when one was set), the
+/// other archetype attributes from the loaded entries the live map kept.
+/// Without this a reloaded cube loses a permanent `+0.25` knockback
+/// resistance (`-0.75` before the reload, the archetype's `-1` after it).
+pub fn seed_saved_attributes(
+    map: &mut horizon_world::attributes::entity::EntityAttributes,
+    m: &Mob,
+) {
+    use super::finalize::{Attr, Op};
+    use horizon_core::nbt::Tag;
+    for id in ARCHETYPE_ATTRIBUTES {
+        let (base, modifiers): (Option<f64>, Vec<Modifier>) =
+            if id == "minecraft:knockback_resistance" {
+                let Some(attrs) = m.extra.attributes.as_deref() else {
+                    continue;
+                };
+                let base = attrs
+                    .bases
+                    .iter()
+                    .find(|(attr, _)| *attr == Attr::KnockbackResistance)
+                    .map(|(_, value)| *value);
+                let modifiers: Vec<Modifier> = attrs
+                    .modifiers
+                    .iter()
+                    .filter(|x| x.attr == Attr::KnockbackResistance)
+                    .filter_map(|x| {
+                        let operation = match x.op {
+                            Op::AddValue => Operation::AddValue,
+                            Op::AddMultipliedBase => Operation::AddMultipliedBase,
+                            Op::AddMultipliedTotal => Operation::AddMultipliedTotal,
+                        };
+                        Modifier::new(&x.id, x.amount, operation).ok()
+                    })
+                    .collect();
+                if base.is_none() && modifiers.is_empty() {
+                    continue;
+                }
+                (base, modifiers)
+            } else if let Some(entry) = m.extra.live.saved_entry(id) {
+                let modifiers = match entry.get("modifiers") {
+                    Some(Tag::List(list)) => list
+                        .iter()
+                        .filter_map(|x| {
+                            let operation = match crate::save::text(x.get("operation")).as_deref() {
+                                Some("add_value") => Operation::AddValue,
+                                Some("add_multiplied_base") => Operation::AddMultipliedBase,
+                                Some("add_multiplied_total") => Operation::AddMultipliedTotal,
+                                _ => return None,
+                            };
+                            Modifier::new(
+                                &crate::save::text(x.get("id"))?,
+                                crate::save::float(x.get("amount"))?,
+                                operation,
+                            )
+                            .ok()
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                (crate::save::float(entry.get("base")), modifiers)
+            } else {
+                continue;
+            };
+        let Some(key) = map.catalog().id(id) else {
+            continue;
+        };
+        let base = base
+            .map(|value| {
+                map.catalog().definition(id).map_or(value, |definition| {
+                    crate::living_attributes::loaded_base(id, definition, value)
+                })
+            })
+            .or_else(|| map.base_value(key).ok())
+            .unwrap_or(0.0);
+        map.edit(key, |instance, observer| {
+            let _ = instance.apply(&Packed { base, modifiers }, observer);
+        });
+    }
 }
 /// What `SulfurCube.knockback` adds to the cube's movement for a blow of `damage`: the
 /// archetype's `powers` (horizontal, vertical) turned by where the blow came from (`from`, the

@@ -469,14 +469,17 @@ impl Game<'_> {
         Some((uuid, id))
     }
     /// A sulfur cube's attribute map (`LivingEntity.attributes`), from its
-    /// type's defaults, before its first tick adopts the body's archetype
+    /// type's defaults and the saved bases and permanent modifiers its load
+    /// restored, before its first tick adopts the body's archetype
     /// modifiers. A map already there (commands, armor) is kept.
     fn init_sulfur_attribute_maps(&mut self) {
         for m in &mut self.mobs {
             if m.species() == horizon_client::mobs::Species::SulfurCube
                 && m.extra.armor_attributes.is_none()
+                && let Some(mut map) = self.motion.attributes.create(&m.kind.id)
             {
-                m.extra.armor_attributes = self.motion.attributes.create(&m.kind.id).map(Box::new);
+                horizon_client::mobs::sulfur_cube::seed_saved_attributes(&mut map, m);
+                m.extra.armor_attributes = Some(Box::new(map));
             }
         }
     }

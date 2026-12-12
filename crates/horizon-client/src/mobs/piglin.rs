@@ -167,6 +167,11 @@ pub struct Memories {
     /// A hit stopped the admiring (`wasHurtBy`): the `FinishAdmiring` it raised
     /// doesn't barter.
     pub hit_stop: bool,
+    /// A hoglin's `BREED_TARGET`: the partner its breed walk is heading to,
+    /// set when the breed goal starts and erased by `wasHurtBy` and by taking
+    /// an attack target (`setAttackTarget`). Erasing it stops the walk; the
+    /// love timer (`in_love`) is a separate state vanilla does not touch there.
+    pub breed_target: Option<u32>,
 }
 /// `PiglinAi.setAngerTarget` and `PiglinBruteAi.setAngerTarget`: remember
 /// `who` as `ANGRY_AT` for 600 ticks, erasing the can't-reach walk time. The
@@ -968,9 +973,16 @@ fn hoglin_retaliates(m: &mut Mob, w: &MobWorld, by: Who, at: Vec3) -> bool {
         && !much_further_than_target(m, w, at)
         && attackable(m, w, by, true)
 }
+/// Erases a hoglin's `BREED_TARGET` memory (`HoglinAi.wasHurtBy` and
+/// `HoglinAi.setAttackTarget` both do): the breed goal the walk rides on
+/// then stops at its next check. The love timer is not this memory: vanilla
+/// leaves the hoglin in love (hearts keep running, and the walk can start
+/// again once it is idle), so clearing `in_love` here would overreach.
+pub fn forget_breed_target(m: &mut Mob) {
+    m.extra.piglin.breed_target = None;
+}
 /// `HoglinAi.wasHurtBy`, which `Hoglin.hurtServer` calls: erases `PACIFIED`
-/// and `BREED_TARGET`, the latter read here as the love the breed goal walks
-/// on (`in_love`): a hit ends the pacified state and a hurt hoglin stops
+/// and `BREED_TARGET`: a hit ends the pacified state and a hurt hoglin stops
 /// approaching its partner; a baby retreats from the attacker, an adult
 /// retaliates when `maybeRetaliate` allows. The hurt-by goal does the
 /// retaliating, so a hit that does not get it is used up. A retaliation is
@@ -984,7 +996,7 @@ fn hoglin_hurt(
     by: Who,
 ) {
     m.extra.ints[0] = 0;
-    m.extra.in_love = 0;
+    forget_breed_target(m);
     let Some(at) = w.target_info(by).map(|t| t.position) else {
         return;
     };
@@ -995,11 +1007,11 @@ fn hoglin_hurt(
         m.ai.last_hurt_by = None;
     } else {
         for &mob in &m.extra.piglin.adults {
-            events.push(MobEvent::HoglinAttackTarget {
+            events.push(w.route_player_event(MobEvent::HoglinAttackTarget {
                 mob,
                 target: by,
                 player: None,
-            });
+            }));
         }
     }
 }
@@ -2687,10 +2699,10 @@ fn find_piglin_repellent(m: &Mob, w: &MobWorld) -> Option<[i32; 3]> {
 fn throw_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     let resistance = match who {
         Who::Mob(id) => cx.w.seen(id).map_or(0.0, |s| s.knockback_resistance),
-        Who::Player => cx
-            .w
-            .selected_player()
-            .map_or(0.0, |p| p.knockback_resistance),
+        Who::Player => {
+            cx.w.selected_player()
+                .map_or(0.0, |p| p.knockback_resistance)
+        }
     };
     let power = m.attrs.attack_knockback - resistance;
     let Some(t) = cx.w.target_info(who) else {
@@ -2735,11 +2747,12 @@ fn on_hit_target(m: &mut Mob, who: Who, cx: &mut Cx) {
         broadcast_retreat(m, cx.w, who, at, cx.events);
     } else {
         for &mob in &m.extra.piglin.adults {
-            cx.events.push(MobEvent::HoglinAttackTarget {
-                mob,
-                target: who,
-                player: None,
-            });
+            cx.events
+                .push(cx.w.route_player_event(MobEvent::HoglinAttackTarget {
+                    mob,
+                    target: who,
+                    player: None,
+                }));
         }
     }
 }
@@ -2780,7 +2793,8 @@ pub fn hoglin_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
         && let burn = super::gear::fire_aspect(m)
         && burn > 0
     {
-        cx.events.push(cx.w.route_player_event(MobEvent::IgniteIfHit(who, burn)));
+        cx.events
+            .push(cx.w.route_player_event(MobEvent::IgniteIfHit(who, burn)));
     }
     if !m.is_baby() {
         throw_target(m, who, cx);
@@ -4582,9 +4596,9 @@ mod hoglin_pacified_feeding_tests {
         });
         assert!(ran, "vanilla data is missing");
     }
-    /// `HoglinAi.wasHurtBy` erases `PACIFIED` and `BREED_TARGET` together:
-    /// a hit hoglin in love stops walking to its partner, because the
-    /// breed goal it walks on only starts while `in_love > 0`.
+    /// `HoglinAi.wasHurtBy` erases `PACIFIED` and `BREED_TARGET` together,
+    /// and nothing else: a hit hoglin stops walking to its partner (the breed
+    /// goal consults the breed target) but stays in love, hearts and all.
     #[test]
     #[ignore = "daily"]
     fn a_hit_hoglin_forgets_its_breed_target() {
@@ -4593,10 +4607,12 @@ mod hoglin_pacified_feeding_tests {
             let mut m = hoglin(0);
             m.extra.ints[0] = 200;
             m.extra.in_love = 600;
+            m.extra.piglin.breed_target = Some(21);
             let mut events = Vec::new();
             hoglin_hurt(&mut m, w, &mut lr, &mut events, Who::Mob(999));
             assert_eq!(m.extra.ints[0], 0, "PACIFIED erased");
-            assert_eq!(m.extra.in_love, 0, "BREED_TARGET erased: no love walk");
+            assert_eq!(m.extra.piglin.breed_target, None, "BREED_TARGET erased");
+            assert_eq!(m.extra.in_love, 600, "the love timer is not erased");
         });
         assert!(ran, "vanilla data is missing");
     }
@@ -4691,31 +4707,35 @@ mod hoglin_hurt_target_tests {
         gear: Option<super::super::gear::Gear>,
         f: impl FnOnce(&mut Mob, &[MobEvent]),
     ) {
-        let ran = with_built_test_world(&[], |_, _| {}, |w, types| {
-            let mut w = w.clone();
-            let mut player = test_player(Vec3::new(2.5, 0.0, 0.5));
-            player.knockback_resistance = resistance;
-            w.player = Some(player);
-            let mut kind = types.types["minecraft:hoglin"].clone();
-            // The type's base attack knockback is not the attribute's: the
-            // throw reads the attribute (`attrs`), set here apart from it.
-            kind.attack_knockback = 0.0;
-            let mut m = Mob::new(1, Arc::new(kind), Vec3::new(0.5, 0.0, 0.5), 0.0);
-            m.extra.age = 0;
-            m.attrs.attack_knockback = 1.0;
-            m.attrs.attack_damage = 4.0;
-            m.extra.piglin.adults = vec![77];
-            m.extra.gear = gear.map(Box::new);
-            let mut level = crate::health::TestLevel::new(0);
-            let mut events = Vec::new();
-            let mut cx = Cx {
-                w: &w,
-                level: &mut level.level(),
-                events: &mut events,
-            };
-            hoglin_hurt_target(&mut m, Who::Player, &mut cx);
-            f(&mut m, &events);
-        });
+        let ran = with_built_test_world(
+            &[],
+            |_, _| {},
+            |w, types| {
+                let mut w = w.clone();
+                let mut player = test_player(Vec3::new(2.5, 0.0, 0.5));
+                player.knockback_resistance = resistance;
+                w.player = Some(player);
+                let mut kind = types.types["minecraft:hoglin"].clone();
+                // The type's base attack knockback is not the attribute's: the
+                // throw reads the attribute (`attrs`), set here apart from it.
+                kind.attack_knockback = 0.0;
+                let mut m = Mob::new(1, Arc::new(kind), Vec3::new(0.5, 0.0, 0.5), 0.0);
+                m.extra.age = 0;
+                m.attrs.attack_knockback = 1.0;
+                m.attrs.attack_damage = 4.0;
+                m.extra.piglin.adults = vec![77];
+                m.extra.gear = gear.map(Box::new);
+                let mut level = crate::health::TestLevel::new(0);
+                let mut events = Vec::new();
+                let mut cx = Cx {
+                    w: &w,
+                    level: &mut level.level(),
+                    events: &mut events,
+                };
+                hoglin_hurt_target(&mut m, Who::Player, &mut cx);
+                f(&mut m, &events);
+            },
+        );
         assert!(ran, "vanilla data is missing");
     }
     fn pushed(events: &[MobEvent]) -> Option<[f64; 3]> {

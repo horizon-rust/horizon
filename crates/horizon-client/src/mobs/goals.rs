@@ -2327,6 +2327,12 @@ impl Goal for Breed {
             return false;
         }
         let species = m.species();
+        // `AnimalMakeLove.canStart`: no walk starts while a breed target
+        // stands (for a hoglin the goal's own start-stop cycle is that
+        // memory's keeper, as in `start`/`stop` below).
+        if species == Species::Hoglin && m.extra.piglin.breed_target.is_some() {
+            return false;
+        }
         // Wolf.canMate and Cat.canMate: both tame. The sitting pose sits on the
         // partner side only, and only for a wolf (`wolf.isInSittingPose()`), so
         // a tamed mob ordered to sit still walks off to breed.
@@ -2388,14 +2394,31 @@ impl Goal for Breed {
             .map(|s| s.id);
         self.partner.is_some()
     }
-    fn can_continue(&mut self, _: &mut Mob, cx: &mut Cx) -> bool {
+    fn start(&mut self, m: &mut Mob, _: &mut Cx) {
+        // `AnimalMakeLove.start` remembers the partner as `BREED_TARGET`;
+        // a hoglin's walk rides on that memory (see its erasure in
+        // `piglin::forget_breed_target`), the love timer aside.
+        if m.species() == Species::Hoglin {
+            m.extra.piglin.breed_target = self.partner;
+        }
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         self.partner
             .and_then(|p| cx.w.seen(p))
             // BreedGoal.canContinueToUse: `!this.partner.isPanicking()`.
             .is_some_and(|s| s.alive && s.in_love && !s.panicking)
             && self.love_time < 60
+            // A hoglin whose `BREED_TARGET` was erased (hurt, or a taken
+            // attack target) stops walking to its partner even though it
+            // stays in love and the partner does too.
+            && (m.species() != Species::Hoglin
+                || m.extra.piglin.breed_target == self.partner)
     }
-    fn stop(&mut self, _: &mut Mob, _: &mut Cx) {
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        if m.species() == Species::Hoglin {
+            m.extra.piglin.breed_target = None;
+            m.nav_stop();
+        }
         self.partner = None;
         self.love_time = 0;
     }
@@ -4502,5 +4525,57 @@ mod breed_continue_tests {
             (Some(true), Some(true)),
             "the breed goal starts for a calm partner and stops when it panics"
         );
+    }
+
+    /// `HoglinAi.wasHurtBy` / `setAttackTarget` erase `BREED_TARGET`: a
+    /// running hoglin breed walk cannot continue at the erasure even though
+    /// the hoglin (and its partner) stay in love. (The goal runner may start
+    /// the walk again once the hoglin is idle again, as `AnimalMakeLove`
+    /// does in vanilla; what the erasure guarantees is the stop.)
+    #[test]
+    #[ignore = "daily"]
+    fn a_hoglin_breed_goal_stops_when_its_breed_target_is_erased() {
+        let mut kind = None;
+        if !with_test_world(&[], |_, types| {
+            kind = Some(Arc::new(types.types["minecraft:hoglin"].clone()));
+        }) {
+            return;
+        }
+        let Some(kind) = kind else { return };
+        let mut partner = Mob::new(2, kind.clone(), Vec3::new(2.5, 64.0, 0.5), 0.0);
+        partner.extra.in_love = 600;
+        let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+        m.extra.in_love = 600;
+        let seen = [partner.seen(None, &crate::items::Items::empty())];
+        let mut continued = None;
+        if !with_test_world(&seen, |w, _| {
+            let mut damage = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            let mut cx = Cx {
+                w,
+                level: &mut damage.level(),
+                events: &mut events,
+            };
+            let mut goal = Breed {
+                speed: 1.0,
+                partner: Some(2),
+                love_time: 0,
+            };
+            goal.start(&mut m, &mut cx);
+            let walking = goal.can_continue(&mut m, &mut cx);
+            crate::mobs::piglin::forget_breed_target(&mut m);
+            let erased = goal.can_continue(&mut m, &mut cx);
+            goal.stop(&mut m, &mut cx);
+            continued = Some((walking, erased));
+        }) {
+            return;
+        }
+        assert_eq!(
+            continued,
+            Some((true, false)),
+            "the walk continues while its breed target stands and stops at the erasure"
+        );
+        assert_eq!(m.extra.in_love, 600, "the love timer survives the erasure");
+        assert_eq!(m.extra.piglin.breed_target, None);
     }
 }

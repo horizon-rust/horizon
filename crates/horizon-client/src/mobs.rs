@@ -2834,6 +2834,7 @@ impl MobEvent {
             | Self::Ignite(target, _)
             | Self::IgniteIfHit(target, _)
             | Self::IronGolemHit { target, .. }
+            | Self::HoglinAttackTarget { target, .. }
             | Self::SetTarget { target, .. } => *target == Who::Player,
             Self::Projectile(projectile) => matches!(
                 &projectile.kind,

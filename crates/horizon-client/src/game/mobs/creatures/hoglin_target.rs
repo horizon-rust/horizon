@@ -27,13 +27,14 @@ impl Game<'_> {
             self.mobs.iter().find(|m| m.id == mob).and_then(|m| {
                 horizon_client::mobs::piglin::receive_attack_target(m, target, position)
             });
-        if let Some(target) = proposal {
+        if let Some(target) = proposal
+            && self.set_event_ai_target(mob, Some(target), player)
+            && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
+        {
             // `HoglinAi.setAttackTarget` also erases `BREED_TARGET`: taking
-            // the target ends the love walk the breed goal reads (`in_love`).
-            if let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) {
-                m.extra.in_love = 0;
-            }
-            self.set_event_ai_target(mob, Some(target), player);
+            // the target ends the love walk. Only an accepted target takes
+            // it — a cancelled proposal leaves the walk (and the love) alone.
+            horizon_client::mobs::piglin::forget_breed_target(m);
         }
     }
 }
