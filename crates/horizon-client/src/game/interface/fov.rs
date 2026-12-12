@@ -50,7 +50,10 @@ const REMOTE_PLAYER_WALKING_SPEED: f32 = 0.1;
 /// (the speed attribute as the server sent it, with sprint and effects),
 /// and its use item and ticks as the living flags count them. `None` for
 /// any other entity, whose modifier stays 1.
-fn spectated_player_fov(m: &horizon_client::mobs::Mob) -> Option<FovPlayer> {
+fn spectated_player_fov(
+    m: &horizon_client::mobs::Mob,
+    items: &horizon_client::items::Items,
+) -> Option<FovPlayer> {
     if &*m.kind.id != "minecraft:player" {
         return None;
     }
@@ -60,14 +63,18 @@ fn spectated_player_fov(m: &horizon_client::mobs::Mob) -> Option<FovPlayer> {
         } else {
             horizon_items::equipment::MAINHAND
         };
-        let item = m
-            .extra
-            .slot_stack(slot)
-            .map_or(UseItem::Other, |stack| match &*stack.item {
-                "minecraft:bow" => UseItem::Bow,
-                "minecraft:spyglass" => UseItem::Spyglass,
-                _ => UseItem::Other,
-            });
+        let item = m.extra.slot_stack(slot).map_or(UseItem::Other, |stack| {
+            if items
+                .get(&stack.item)
+                .is_some_and(|i| i.is("minecraft:bow"))
+            {
+                UseItem::Bow
+            } else if &*stack.item == "minecraft:spyglass" {
+                UseItem::Spyglass
+            } else {
+                UseItem::Other
+            }
+        });
         (item, m.extra.using_item)
     });
     Some(FovPlayer {
@@ -123,10 +130,16 @@ impl Game<'_> {
         let p = self.player.as_ref()?;
         let using = self.using.and_then(|(slot, ticks)| {
             let stack = self.stack_in(slot)?;
-            let item = match &*stack.item {
-                "minecraft:bow" => UseItem::Bow,
-                "minecraft:spyglass" => UseItem::Spyglass,
-                _ => UseItem::Other,
+            let item = if self
+                .items()
+                .get(&stack.item)
+                .is_some_and(|i| i.is("minecraft:bow"))
+            {
+                UseItem::Bow
+            } else if &*stack.item == "minecraft:spyglass" {
+                UseItem::Spyglass
+            } else {
+                UseItem::Other
             };
             Some((item, ticks as i32))
         });
@@ -156,7 +169,7 @@ impl Game<'_> {
         if let Some(e) = self.spectated_camera_snapshot() {
             let target = self
                 .camera_mob()
-                .and_then(spectated_player_fov)
+                .and_then(|m| spectated_player_fov(m, self.items()))
                 .map_or(1.0, |player| {
                     field_of_view_modifier(&player, first_person, effect)
                 });
@@ -405,14 +418,15 @@ mod tests {
         let mut player = mob("minecraft:player");
         player.attrs.speed = 0.2;
         player.extra.sprinting = true;
-        let fov = spectated_player_fov(&player).expect("a player");
+        let fov = spectated_player_fov(&player, &horizon_client::items::Items::empty())
+            .expect("a player");
         assert!(!fov.flying);
         assert_eq!(fov.walking_speed, 0.1);
         let modifier = field_of_view_modifier(&fov, true, 1.0);
         assert!((modifier - 1.8).abs() < 1e-6, "{modifier}");
 
         let zombie = mob("minecraft:zombie");
-        assert!(spectated_player_fov(&zombie).is_none());
+        assert!(spectated_player_fov(&zombie, &horizon_client::items::Items::empty()).is_none());
     }
 
     /// The spectated player's spyglass narrows the view in first person
@@ -430,7 +444,8 @@ mod tests {
                 1,
             )),
         );
-        let fov = spectated_player_fov(&player).expect("a player");
+        let fov = spectated_player_fov(&player, &horizon_client::items::Items::empty())
+            .expect("a player");
         assert_eq!(field_of_view_modifier(&fov, true, 1.0), 0.1);
         assert_eq!(field_of_view_modifier(&fov, false, 1.0), 1.0);
     }

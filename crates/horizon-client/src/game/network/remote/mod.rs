@@ -1948,12 +1948,12 @@ fn use_ends_click(info: &horizon_client::items::ItemInfo, fall_flying: bool) -> 
 /// spear starting its charge, `ItemUtils.startUsingInstantly`'s food, drink,
 /// spyglass, shield and goat horn, and the ender eye's SUCCESS_SERVER (the
 /// server's swing source, not this client's).
-fn remote_use_swings(held: &ItemStack, consumable: bool) -> bool {
+fn remote_use_swings(held: &ItemStack, consumable: bool, bow: bool) -> bool {
     let id = &*held.item;
-    !matches!(
-        id,
-        "minecraft:bow"
-            | "minecraft:crossbow"
+    !bow
+        && !matches!(
+            id,
+            "minecraft:crossbow"
             | "minecraft:trident"
             | "minecraft:spyglass"
             | "minecraft:goat_horn"
@@ -1998,6 +1998,7 @@ pub(super) fn item_has_use(info: &horizon_client::items::ItemInfo) -> bool {
     let id = info.id.trim_start_matches("minecraft:");
     id.ends_with("_spear")
         || info.is("minecraft:fishing_rod") // a content mod's rod too
+        || info.is("minecraft:bow") // a content mod's bow too
         || info.consumable.is_some()
         || (info.equip_slot.is_some() && info.swappable)
         || info.blocks_attacks.is_some()
@@ -2007,8 +2008,7 @@ pub(super) fn item_has_use(info: &horizon_client::items::ItemInfo) -> bool {
         || id.ends_with("_bundle")
         || matches!(
             id,
-            "bow"
-                | "crossbow"
+            "crossbow"
                 | "trident"
                 | "spyglass"
                 | "snowball"

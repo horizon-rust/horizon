@@ -766,7 +766,11 @@ impl Game<'_> {
     /// the inventory and off hand (arrows for a bow or crossbow). None for a single item.
     fn held_count(&self) -> Option<(usize, Arc<str>, u32)> {
         let held = self.held()?;
-        let ranged = matches!(&*held.item, "minecraft:bow" | "minecraft:crossbow");
+        let ranged = &*held.item == "minecraft:crossbow"
+            || self
+                .items()
+                .get(&held.item)
+                .is_some_and(|i| i.is("minecraft:bow"));
         let counts = |s: &horizon_client::items::ItemStack| match ranged {
             true => ARROWS.contains(&&*s.item),
             false => s.item == held.item,

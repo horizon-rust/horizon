@@ -3967,7 +3967,7 @@ fn a_thrown_item_swinging_on_a_server_and_a_charge_not() {
         "minecraft:writable_book",
         "minecraft:map",
     ] {
-        assert!(remote_use_swings(&stack(id), false), "{id} swings");
+        assert!(remote_use_swings(&stack(id), false, false), "{id} swings");
     }
     // CONSUME: the charges and startUsingInstantly's uses, a drinkable
     // potion among them (`consumable` set).
@@ -3979,12 +3979,14 @@ fn a_thrown_item_swinging_on_a_server_and_a_charge_not() {
         "minecraft:goat_horn",
         "minecraft:ender_eye",
     ] {
-        assert!(!remote_use_swings(&stack(id), false), "{id} does not swing");
+        assert!(!remote_use_swings(&stack(id), false, id == "minecraft:bow"), "{id} does not swing");
     }
     // The kinetic weapons charge like a trident.
-    assert!(!remote_use_swings(&stack("minecraft:iron_spear"), false));
+    assert!(!remote_use_swings(&stack("minecraft:iron_spear"), false, false));
+    // A content mod's bow (templated on `minecraft:bow`) charges like one.
+    assert!(!remote_use_swings(&stack("ruby:electric_bow"), false, true));
     // A consumable (food, a drink) starts its use without a swing.
-    assert!(!remote_use_swings(&stack("minecraft:apple"), true));
+    assert!(!remote_use_swings(&stack("minecraft:apple"), true, false));
 }
 
 /// Minecraft.tick: CLIENT_TICK_END only while a level exists. None before
