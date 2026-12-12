@@ -12247,8 +12247,11 @@ pub(crate) fn run_with(
     }
     // A dedicated server too: vanilla's "Server Shutdown Thread" (`DedicatedServer.initServer`'s
     // shutdown hook) halts the server and saves its players and levels on SIGTERM, SIGINT or SIGHUP.
-    if options.execution_role.is_client()
-        || options.execution_role == execution_role::ExecutionRole::DedicatedServer
+    // A cache-only run (`--warm-cache`) never enters an event loop that would consume the counted
+    // request, so it keeps the default handling: one Ctrl-C or SIGTERM stops the preparation.
+    if (options.execution_role.is_client()
+        || options.execution_role == execution_role::ExecutionRole::DedicatedServer)
+        && !options.prepare_caches
     {
         horizon_threads::catch_stop_signals();
     }

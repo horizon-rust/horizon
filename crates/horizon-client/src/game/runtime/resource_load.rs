@@ -990,15 +990,26 @@ pub(super) fn prepare_caches(
         &Progress::new(),
         &mut |_, _| {},
     )?;
+    // Finish the data file first: `sync_data` fingerprints the resources root for the
+    // recipe snapshot's key, top-level files included, so a `horizon-data.bin` created
+    // afterwards would invalidate the snapshot just written and the next start would
+    // build it again. An existing file skips the write, as on an ordinary start.
+    write_prepared_files(vanilla_root);
+    let data_file_done =
+        horizon_core::background_writes::wait_idle(std::time::Duration::from_secs(300));
     // The data a world's first entry reads, where the recipe snapshot is made.
     lan::sync::sync_data(
         &loaded.root,
         &loaded.resources.core.item_data,
         &horizon_world::loot::PackOverlay::NONE,
     )?;
-    write_prepared_files(vanilla_root);
-    if !horizon_core::background_writes::wait_idle(std::time::Duration::from_secs(300)) {
-        log::warn!("Horizon: some cache files were still being written after five minutes");
+    // A writer still pending after five minutes fails the run: the launcher discards this
+    // process's output and checks only its exit status, so a warning here would read as a
+    // prepared cache. Snapshots already written stay written.
+    if !data_file_done
+        || !horizon_core::background_writes::wait_idle(std::time::Duration::from_secs(300))
+    {
+        return Err("some cache files were still being written after five minutes".into());
     }
     Ok(())
 }

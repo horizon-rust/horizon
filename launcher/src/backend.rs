@@ -1811,6 +1811,12 @@ pub(crate) fn reuse_prepared_for(tag: &str) {
     reuse_prepared(&versions_dir(), tag);
     complete_assets(tag);
     forget_prepared();
+    spawn_cache_preparation(tag);
+}
+
+/// On a thread of its own: the version's data file, then the game's startup caches, so a
+/// version supplied with resources pays neither on its first start.
+fn spawn_cache_preparation(tag: &str) {
     let resources = resources(tag);
     let version = tag.to_owned();
     let spawned = std::thread::Builder::new()
@@ -1875,6 +1881,11 @@ pub fn reuse_prepared_everywhere() -> Vec<(String, String)> {
         // download of thousands of files is not for the moment the game is waited for.
         refill_own_store(&tag);
         complete_assets(&tag);
+    }
+    // A version this catch-up just supplied with resources gets the same background
+    // data-file and cache preparation as after an install, once its assets are complete.
+    for (tag, _) in &reused {
+        spawn_cache_preparation(tag);
     }
     reused
 }
