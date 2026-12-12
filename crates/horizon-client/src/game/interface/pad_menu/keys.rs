@@ -141,7 +141,12 @@ impl Game<'_> {
         }
         self.key_focus_sends(|game| match (act, focus) {
             (Act::Focus(i), _) => {
+                let hovered = game.cursor;
                 game.focus_on(event_loop, targets[i], !drop_with_tab);
+                // Focusing a text field may synthesize a click at its caret.
+                if drop_with_tab && game.cursor != hovered {
+                    game.pad_pointer_to(event_loop, hovered);
+                }
                 game.pad.menu.slider_edit = key_focus::slider_edit_on_focus(nav);
             }
             (Act::Step(button), Some(focus)) => {
