@@ -580,16 +580,29 @@ impl Game<'_> {
         let mut out = Vec::new();
         for z in cz - chunk_radius..=cz + chunk_radius {
             for x in cx - chunk_radius..=cx + chunk_radius {
-                match self.world.chunks.get(&(x, z)) {
-                    Some(c) => out.extend(c.blocks_where(is_portal)),
-                    None => out.extend_from_slice(&self.save.saved_portal_blocks(
-                        x,
-                        z,
-                        self.pack.assets.registry,
-                        world_biomes!(self),
-                        is_portal,
-                    )),
-                }
+                // With a chunk alias the chunk is kept, and saved, at its stored position and names
+                // its blocks there: they move to the alias searched, or a portal at an alias was
+                // somewhere else and the way back built another.
+                let (sx, sz) = self.world.chunks.canonical((x, z));
+                let found = match self.world.chunks.get(&(sx, sz)) {
+                    Some(c) => c.blocks_where(is_portal),
+                    None => self
+                        .save
+                        .saved_portal_blocks(
+                            sx,
+                            sz,
+                            self.pack.assets.registry,
+                            world_biomes!(self),
+                            is_portal,
+                        )
+                        .to_vec(),
+                };
+                let (dx, dz) = ((x - sx) * 16, (z - sz) * 16);
+                out.extend(
+                    found
+                        .into_iter()
+                        .map(|p| BlockPos::new(p.x + dx, p.y, p.z + dz)),
+                );
             }
         }
         out

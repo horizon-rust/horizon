@@ -342,6 +342,10 @@ impl Game<'_> {
             this.forget_gone_hoppers();
         }
         let ticking = this.block_ticking_area();
+        // With a chunk alias each block entity ticks at the alias its players are at: kept at its
+        // stored position, a spawner or beacon beside a player at an alias looked for players at
+        // the stored one and found none. Everything keyed by a block takes any alias.
+        let viewers = this.alias_viewers();
         this.spawner_tick_positions.clear();
         this.trial_spawner_tick_positions.clear();
         this.item_columns = Some(Default::default());
@@ -453,6 +457,7 @@ impl Game<'_> {
             {
                 continue;
             }
+            let pos = this.in_view(&viewers, pos);
             horizon_threads::work::set_chunk(chunk.0, chunk.1);
             horizon_threads::work::set_entity(horizon_threads::work::entity_id(
                 this.world.block_entities.get(&pos).map_or("", ticker_name),
