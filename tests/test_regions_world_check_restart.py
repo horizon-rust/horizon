@@ -99,6 +99,21 @@ class EntityConservation(unittest.TestCase):
         got = we.conservation(before, after, self.STATS, self.STATS)
         self.assertEqual((got['lost'], got['lost_kinds']), (1, {'cow': 1}))
 
+    def test_aquatic_despawns_exclude_pets_and_bucketed_mobs(self):
+        def tracked(kind, *fields):
+            name = ('minecraft:' + kind).encode()
+            tag = ('compound', [(8, b'id', struct.pack('>H', len(name)) + name), *fields])
+            return we.entity_facts(tag)[2]
+
+        self.assertFalse(tracked('axolotl'))
+        self.assertTrue(tracked('axolotl', (1, b'FromBucket', b'\x01'), (1, b'PersistenceRequired', b'\x00')))
+        self.assertFalse(tracked('nautilus'))
+        self.assertTrue(tracked('nautilus', (11, b'Owner', bytes(20))))
+
+    def test_a_new_entity_without_a_uuid_fails_the_restart(self):
+        got = we.conservation({OW: [entity('u1')]}, {OW: [entity('u1'), entity(None)]}, self.STATS, self.STATS)
+        self.assertTrue(any('no UUID after' in p for p in got['data_problems']))
+
     def test_a_uuid_saved_in_two_dimensions_or_twice_is_a_duplicate(self):
         found = {OW: [entity('u1'), entity('u1')], END: [entity('u1'), entity('u9')]}
         self.assertEqual(sorted(len(v) for v in we.duplicates(found).values()), [3])

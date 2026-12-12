@@ -54,7 +54,7 @@ DESPAWNS = {
     'pillager', 'vindicator', 'evoker', 'illusioner', 'ravager', 'vex', 'guardian', 'blaze', 'ghast', 'hoglin',
     'zoglin', 'piglin', 'piglin_brute', 'zombified_piglin', 'breeze', 'creaking', 'bat', 'squid', 'glow_squid',
     'cod', 'salmon', 'tropical_fish', 'pufferfish', 'dolphin', 'wandering_trader', 'trader_llama', 'parched',
-    'camel_husk',
+    'camel_husk', 'axolotl', 'nautilus', 'zombie_nautilus',
 }
 DIMENSIONS = {'minecraft:overworld': '', 'minecraft:the_nether': 'DIM-1', 'minecraft:the_end': 'DIM1'}
 
@@ -107,8 +107,10 @@ def entity_facts(tag):
             uuid = '-'.join(f'{v & 0xffffffff:08x}' for v in struct.unpack('>4i', payload[4:20]))
         elif name == b'CustomName':
             named = True
-        elif name == b'PersistenceRequired':
-            required = payload != b'\x00'
+        elif name in (b'PersistenceRequired', b'FromBucket', b'Tame', b'tame'):
+            required |= payload != b'\x00'
+        elif name in (b'Owner', b'owner', b'leash', b'Leash'):
+            required = True
     persistent = kind not in TRANSIENT and (kind not in DESPAWNS or named or required)
     return kind, uuid, persistent
 
@@ -199,7 +201,10 @@ def conservation(before, after, before_stats=None, after_stats=None):
         data.append('no persistent entity was saved before the restart: nothing to follow')
     no_uuid = sum(c['no_uuid'] for c in compared.values())
     if no_uuid:
-        data.append(f'{no_uuid} persistent entities have no UUID')
+        data.append(f'{no_uuid} persistent entities have no UUID before the restart')
+    missing_after = sum(e['persistent'] and not e['uuid'] for entries in after.values() for e in entries)
+    if missing_after:
+        data.append(f'{missing_after} persistent entities have no UUID after the restart')
     dup_before, dup_after = duplicates(before), duplicates(after)
     return {'data_problems': data, 'persistent_before': persistent,
             'lost': sum(c['lost'] for c in compared.values()),

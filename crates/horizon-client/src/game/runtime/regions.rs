@@ -992,6 +992,7 @@ impl Game<'_> {
         self.server_items.clone_from(&from.server_items);
         // The ban, op and whitelist lists, shared: a ban the anticheat makes on a region's thread is the server's.
         self.server_lists.clone_from(&from.server_lists);
+        self.copy_region_permissions(from);
         self.share_spawn_conditions();
         self.copy_tick_settings_from(from);
         self.lend_scoreboard_from(from);
