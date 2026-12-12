@@ -59,6 +59,12 @@ impl Game<'_> {
             let (knockback, _) =
                 self.extra_knockback("minecraft:ender_dragon", origin, scale);
             self.attack_effects(area, sweep, None, false, super::mace::Spared::Nothing, None);
+            // `itemAttackInteraction` on the part's parent dragon:
+            // `hurtEnemy` wears the weapon before the post-attack effects.
+            // A crystal is no LivingEntity, so destroying one never wears it.
+            if id < super::dragon::CRYSTAL_IDS && let Some(stack) = self.held().cloned() {
+                self.weapon_wear(&stack);
+            }
             self.post_attack_dragon_burst();
             self.special_attack_slowdown(knockback);
             self.special_attack_exhaustion();
