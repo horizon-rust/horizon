@@ -1,4 +1,6 @@
-# A player's ender pearls leave with them and come back at login (#20694): prepared resources.
+# Player ender pearls keep their chunk ticking and leave with their owner at logout (#20694, #21577): prepared resources.
 # PACKAGE TEST TARGET daily REASON, sorted.
 horizon-client game::lan_ender_pearls_tests::a_joining_guests_pearls_come_back_with_a_ticket lib daily resources
 horizon-client game::lan_ender_pearls_tests::a_leaving_guests_pearl_goes_into_their_file lib daily resources
+horizon-client game::lan_ender_pearls_tests::a_live_ender_pearl_keeps_refreshing_its_chunk_ticket lib daily resources
+horizon-client game::lan_ender_pearls_tests::an_offline_or_unticked_ender_pearl_does_not_refresh_its_ticket lib daily resources

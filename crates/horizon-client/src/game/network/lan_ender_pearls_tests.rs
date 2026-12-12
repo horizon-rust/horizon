@@ -76,7 +76,7 @@ fn pearl(uuid: i32, owner: [i32; 4], pos: [f64; 3]) -> Tag {
     let [x, y, z] = pos;
     let [a, b, c, d] = owner;
     parse_snbt(&format!(
-        "{{id:\"minecraft:ender_pearl\",Pos:[{x}d,{y}d,{z}d],Motion:[0d,0d,0d],\
+        "{{id:\"minecraft:ender_pearl\",Pos:[{x}d,{y}d,{z}d],Motion:[0d,0d,0d],NoGravity:1b,\
          UUID:[I;7,7,7,{uuid}],Owner:[I;{a},{b},{c},{d}]}}"
     ))
     .unwrap()
@@ -196,5 +196,85 @@ fn a_joining_guests_pearls_come_back_with_a_ticket() {
     assert_eq!(
         pearls_of(&game, OWNER),
         vec![[4.5, 101.0, 4.5], [1000.5, 101.0, 2000.5]]
+    );
+}
+
+/// A live pearl refreshes its `ENDER_PEARL` ticket every level tick, keeping
+/// its distant chunk entity-ticking after its owner leaves.
+#[test]
+#[ignore = "daily"]
+fn a_live_ender_pearl_keeps_refreshing_its_chunk_ticket() {
+    let mut game = server_with_guest();
+    let chunk = (62, 125);
+    game.load_throwable(
+        pearl(1, OWNER, [1000.5, 101.0, 2000.5]),
+        Some([7, 7, 7, 1]),
+        None,
+    );
+    game.tickets.add_ender_pearl(chunk);
+
+    for _ in 0..45 {
+        game.tickets.tick_portal(|_| true);
+        game.update_chunk_tickets();
+        game.tick_projectiles_now().unwrap();
+    }
+
+    let ticket = game
+        .tickets
+        .ender_pearl_tickets()
+        .iter()
+        .find(|ticket| ticket.chunk == chunk)
+        .expect("the live pearl continues to hold an ender-pearl ticket");
+    assert_eq!(ticket.ticks_left, 40, "the live pearl resets the timeout");
+    assert!(
+        game.tickets.levels().entity_ticking(chunk.0, chunk.1),
+        "the pearl keeps its chunk ticking beyond the owner's view"
+    );
+}
+
+/// A ticket expires when the pearl's owner is offline or the pearl does not
+/// tick, matching ThrownEnderpearl.tick's owner lookup and entity tick list.
+#[test]
+#[ignore = "daily"]
+fn an_offline_or_unticked_ender_pearl_does_not_refresh_its_ticket() {
+    let mut game = server_with_guest();
+    let offline_owner = [0, 0, 0, 2];
+    let offline_chunk = (62, 125);
+    let unticked_chunk = (100, 150);
+    game.load_throwable(
+        pearl(1, offline_owner, [1000.5, 101.0, 2000.5]),
+        Some([7, 7, 7, 1]),
+        None,
+    );
+    game.load_throwable(
+        pearl(2, OWNER, [1600.5, 101.0, 2400.5]),
+        Some([7, 7, 7, 2]),
+        None,
+    );
+    let offline_id = game
+        .creatures
+        .projectiles
+        .iter()
+        .find(|p| p.owner_uuid == Some(offline_owner))
+        .expect("the offline owner's pearl loaded")
+        .id;
+    game.tickets.add_ender_pearl(offline_chunk);
+    game.tickets.add_ender_pearl(unticked_chunk);
+
+    // The first projectile ticks without its owner in the hub. The second
+    // belongs to the online guest but falls beyond EntityTickList's cutoff.
+    game.ticked_entities_through = offline_id;
+    for _ in 0..45 {
+        game.tickets.tick_portal(|_| true);
+        game.update_chunk_tickets();
+        game.tick_projectiles_now().unwrap();
+    }
+
+    assert!(
+        game.tickets
+            .ender_pearl_tickets()
+            .iter()
+            .all(|ticket| ticket.chunk != offline_chunk && ticket.chunk != unticked_chunk),
+        "neither a ticked pearl with an offline owner nor an unticked pearl refreshes its ticket"
     );
 }
