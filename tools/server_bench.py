@@ -413,6 +413,7 @@ def tick_query(server):
 REGION_WINDOW = re.compile(r'regions: region ticks .*?split ticks (\d+) \(.*?; landed for: ?(.*)$')
 # The regions' own ticks in a window, on their threads (each region on its own schedule).
 REGION_OWN_TICKS = re.compile(r'regions: region ticks (\d+) \(avg ([\d.]+) p95 ([\d.]+) p99 ([\d.]+) max ([\d.]+) ms\)')
+REGION_CHANGE = re.compile(r'regions: region \d+ (split off|merged into) region \d+(?: in ([\d.]+) ms)?')
 REGION_REASON = re.compile(r'\s*(.+?) (\d+)\s*(?:,|$)')
 REGION_TICKS_PER_WINDOW = 200
 PROBLEMS = {
@@ -431,10 +432,16 @@ def region_windows(lines):
     with the regions' own ticks (how many, their average, and the worst window's P99 and max, in ms) when the lines
     have them. None when there is no such line (regions off, or a window too short to log one)."""
     windows = ticks = split_ticks = 0
+    changes = {'splits': [], 'merges': []}
     reasons = {}
     own = {'ticks': 0, 'sum': 0.0, 'p95': 0.0, 'p99': 0.0, 'max': 0.0}
     for line in lines:
         if 'regions: ' not in line:
+            continue
+        change = REGION_CHANGE.search(line)
+        if change:
+            kind = 'splits' if change.group(1) == 'split off' else 'merges'
+            changes[kind].append(float(change.group(2)) if change.group(2) else None)
             continue
         m = REGION_WINDOW.search(line)
         if not m:
@@ -456,6 +463,11 @@ def region_windows(lines):
     out = {'windows': windows, 'ticks': ticks, 'split_ticks': split_ticks,
            'split_share': round(split_ticks / ticks, 3),
            'reasons': dict(sorted(reasons.items(), key=lambda kv: -kv[1]))}
+    for kind, events in changes.items():
+        times = sorted(t for t in events if t is not None)
+        out[kind] = {'count': len(events), 'timed': len(times)}
+        if times:
+            out[kind].update(p99_ms=times[int(len(times) * 0.99)], max_ms=times[-1])
     if own['ticks']:
         out['region_ticks'] = {'ticks': own['ticks'], 'average': round(own['sum'] / own['ticks'], 2),
                                'p95': own['p95'], 'p99': own['p99'], 'max': own['max']}
@@ -808,7 +820,7 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
     port = args.port = lab.free_port()
     view = str(args.view or PROPERTIES['view-distance'])
     props = dict(PROPERTIES, **{'server-port': str(port), 'level-seed': str(args.seed),
-                                'view-distance': view, 'simulation-distance': view})
+                                'view-distance': view, 'simulation-distance': str(args.simulation_distance or view)})
     if args.ground:
         props.update({'level-type': 'minecraft\\:flat', 'generate-structures': 'false', 'gamemode': 'survival'})
     if behaviour in ('roam', 'stand'):
@@ -1113,6 +1125,12 @@ def regions_summary(runs):
             why = ', '.join(f'{k} {v}' for k, v in windows['reasons'].items()) or 'none'
             parts.append(f'split ticks {windows["split_ticks"]}/{windows["ticks"]} ({windows["split_share"]:.0%}); '
                          f'landed for: {why}')
+            for kind in ('splits', 'merges'):
+                events = windows.get(kind)
+                if events:
+                    parts.append(f'{kind} {events["count"]}')
+                    if events['timed']:
+                        parts.append(f'p99 {events["p99_ms"]} max {events["max_ms"]} ms')
             own = windows.get('region_ticks')
             if own:
                 parts.append(f'region ticks {own["ticks"]}: avg {own["average"]} p95 {own["p95"]} p99 {own["p99"]} '
@@ -1189,8 +1207,10 @@ def parse_args(argv=None):
     parser.add_argument('--ready-timeout', type=int, default=900,
                         help='seconds the bots get to hold their chunks (their join time not counted); the run '
                              'fails when they do not')
+    parser.add_argument('--simulation-distance', type=int, default=0,
+                        help='server simulation distance (defaults to the view distance)')
     parser.add_argument('--view', type=int, default=0,
-                        help='view and simulation distance of the server and the bots (default 10, or '
+                        help='view distance of the server and the bots (default 10, or '
                              'HORIZON_BENCH_VIEW)')
     parser.add_argument('--ground', action='store_true',
                         help='a flat survival world, the bots walking on its ground and saying so in every move '
@@ -1259,7 +1279,7 @@ def main():
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')
     summary = regions_summary(runs)
     if summary:
-        print('\nLoading and regions (split ticks: ticks that split or merged regions, of the ticks logged):')
+        print('\nLoading and regions (split ticks count server-thread work, splits and merges count individual events):')
         print('\n'.join(summary))
     built = [r for r in runs if 'block_changes' in r]
     if built:

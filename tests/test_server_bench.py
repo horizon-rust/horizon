@@ -343,6 +343,17 @@ class ServerBenchWorldTests(unittest.TestCase):
         self.assertEqual(got['reasons'], {'no host': 10})
         self.assertIsNone(region_windows(['no profile here']))
 
+    def test_region_events_are_independent_of_server_split_ticks(self):
+        from tools.server_bench import region_windows
+        got = region_windows(['regions: region 2 split off region 3 in 15.250 ms',
+                              'regions: region 2 split off region 4 in 52.125 ms',
+                              'regions: region 5 merged into region 6',
+                              'regions: region ticks 40 (avg 1.0 p95 1.0 p99 1.0 max 1.0 ms), '
+                              'split ticks 0 (avg 0.0 ms, 0.0 ms max); landed for: '])
+        self.assertEqual(got['split_ticks'], 0)
+        self.assertEqual(got['splits'], {'count': 2, 'timed': 2, 'p99_ms': 52.125, 'max_ms': 52.125})
+        self.assertEqual(got['merges'], {'count': 1, 'timed': 0})
+
     def test_region_windows_read_the_regions_own_ticks(self):
         from tools.server_bench import region_windows
         line = ('regions: region ticks {n} (avg {avg} p95 40.0 p99 {p99} max 90.0 ms), global 2.0 ms, regions 0.0 ms (avg), '

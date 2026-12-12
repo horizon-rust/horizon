@@ -2587,9 +2587,15 @@ impl Game<'_> {
                 carved_all = false;
                 break;
             };
+            let started = std::time::Instant::now();
             match self.carve_into(dest, cut.area_of(g), &link) {
                 Ok(born) => {
-                    log::info!("regions: region {} split off region {}", link.id, born.id);
+                    log::info!(
+                        "regions: region {} split off region {} in {:.3} ms",
+                        link.id,
+                        born.id,
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
                     report.born.push(born)
                 }
                 Err(mut dest) => {
@@ -2945,11 +2951,6 @@ impl Game<'_> {
             let mut laps = SplitLaps::new("merge");
             big.absorb_region(&mut small);
             laps.lap("absorb");
-            log::info!(
-                "regions: region {} merged into region {}",
-                gone_slot.uid,
-                slot.uid
-            );
             set.shared.map.reassign(gone_slot.uid, slot.uid);
             self.regions.tasks.merge_region(gone_slot.uid, slot.uid);
             slot.conns.append(&mut gone_slot.conns);
@@ -2971,6 +2972,12 @@ impl Game<'_> {
             self.regions.spares.give(small);
             laps.lap("slot");
             laps.finish();
+            log::info!(
+                "regions: region {} merged into region {} in {:.3} ms",
+                gone_slot.uid,
+                slot.uid,
+                now.elapsed().as_secs_f64() * 1000.0
+            );
             merged = true;
         }
         merged
