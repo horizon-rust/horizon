@@ -1877,7 +1877,23 @@ impl Game<'_> {
                         continue;
                     }
                     Exit::Missing => {
-                        log::error!("Unable to create a portal, likely target out of worldborder");
+                        // No exit can be built now (e.g. the destination's
+                        // logical height leaves no placeable height, or the
+                        // target is outside the world border): the traveller
+                        // has already left its source level, so keep its
+                        // arrival queued for a later attempt instead of
+                        // discarding it.
+                        self.portals.arrivals.insert(
+                            i,
+                            Arrival {
+                                tnt_used_portal,
+                                plan,
+                                tag,
+                                transferred,
+                            },
+                        );
+                        self.portals.dirty = true;
+                        i += 1;
                         continue;
                     }
                 }

@@ -90,11 +90,25 @@ fn a_created_exit_portal_respects_the_destination_logical_height() {
             game.world.block(entry.x, entry.y, entry.z) != portal,
             "nothing was built"
         );
+        // Through `resolve_arrivals` the traveller is not discarded when no
+        // exit can be built: its arrival stays queued.
+        game.resolve_arrivals();
+        assert_eq!(
+            game.portals.arrivals.len(),
+            1,
+            "the traveller waits for a buildable exit instead of being lost"
+        );
         *game.level_shapes.get_mut("minecraft:the_nether") =
             horizon_client::chunk::LevelShape::NETHER;
         let Exit::Found(_) = game.resolve_exit_portal(&plan) else {
             panic!("the vanilla logical height builds the exit portal");
         };
+        game.resolve_arrivals();
+        assert!(
+            game.portals.arrivals.is_empty(),
+            "the queued traveller lands once an exit can be built"
+        );
+        assert_eq!(game.dropped.len(), 1, "the item traveller survives the wait");
     });
 }
 
