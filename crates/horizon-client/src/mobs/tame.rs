@@ -2846,6 +2846,13 @@ mod texture_table_tests {
 
     #[test]
     fn wolf_texture_table_matches_every_variant_mood_and_age() {
+        // The built-in tables are the fallback when no variant registry has
+        // been synced: keep a parallel test's installed looks (process-global)
+        // out, and clear any a finished one left behind.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
+        crate::mobs::pack_variants::install_synced_looks(
+            &horizon_protocol::registry::Dynamic::default(),
+        );
         const EXPECTED_BASES: [&str; 9] = [
             "wolf",
             "wolf_spotted",
@@ -2891,6 +2898,11 @@ mod texture_table_tests {
 
     #[test]
     fn cat_texture_table_matches_every_variant_and_age() {
+        // As the wolf table above: no synced looks may stand.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
+        crate::mobs::pack_variants::install_synced_looks(
+            &horizon_protocol::registry::Dynamic::default(),
+        );
         const EXPECTED_STEMS: [&str; 11] = [
             "tabby",
             "black",

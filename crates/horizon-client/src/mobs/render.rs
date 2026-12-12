@@ -5567,6 +5567,11 @@ mod texture_table_tests {
         let mut stray_cat = mob_of_species(Species::Cat);
         stray_cat.extra.variant = 255;
         assert_eq!(body(&stray_cat).1, "entity/cat/cat_all_black");
+        // Leave no synced looks behind for tests that draw the built-in
+        // tables without taking the guard.
+        crate::mobs::pack_variants::install_synced_looks(
+            &horizon_protocol::registry::Dynamic::default(),
+        );
     }
 
     #[test]
