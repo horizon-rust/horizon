@@ -423,7 +423,13 @@ impl MobData {
                 };
                 let mut flags = 0;
                 if !f.full_collision {
-                    flags |= LAND | AIR | VALID_EMPTY_SPAWN;
+                    flags |= LAND | AIR;
+                    // `isValidEmptySpawnBlock` refuses a non-empty fluid for
+                    // every type, so a fluid state must not take the exported
+                    // flag's fast path when the export is missing.
+                    if f.fluid == Fluid::None {
+                        flags |= VALID_EMPTY_SPAWN;
+                    }
                 }
                 if f.fluid == Fluid::Water {
                     flags |= WATER;
@@ -628,6 +634,25 @@ mod adjacent_flags_tests {
             ADJ_WATER_FLUID,
         ];
         let data = MobData::fallback(&facts);
+        // The fallback's empty-spawn bit: set for a non-full, fluid-free state
+        // (air, campfire), clear for a full block (stone) and for every fluid
+        // state (lava, waterlogged campfire, water, modded fluid), whose
+        // cells `isValidEmptySpawnBlock` always refuses.
+        for (i, want) in [
+            (0, true),
+            (1, false),
+            (3, false),
+            (6, true),
+            (7, false),
+            (12, false),
+            (13, false),
+        ] {
+            assert_eq!(
+                data.states[i].flags & VALID_EMPTY_SPAWN != 0,
+                want,
+                "fallback empty-spawn bit for state index {i}"
+            );
+        }
         let table = data.resolved_states(&facts);
         assert_eq!(table.len(), expected_flags.len());
         for (i, &want) in expected_flags.iter().enumerate() {
