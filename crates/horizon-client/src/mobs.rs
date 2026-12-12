@@ -608,9 +608,10 @@ impl NamedDamage {
     pub const BYPASSES_ENCHANTMENTS: u32 = 1 << 10;
     pub const SULFUR_CUBE_WITH_BLOCK_IMMUNE_TO: u32 = 1 << 11;
     pub const WITHER_IMMUNE_TO: u32 = 1 << 12;
+    pub const BYPASSES_WOLF_ARMOR: u32 = 1 << 13;
 
     /// Each flag with the damage tag it stands for.
-    const TAG_FLAGS: [(u32, &'static str); 13] = [
+    const TAG_FLAGS: [(u32, &'static str); 14] = [
         (Self::IS_FIRE, "minecraft:is_fire"),
         (Self::BYPASSES_ARMOR, "minecraft:bypasses_armor"),
         (Self::NO_KNOCKBACK, "minecraft:no_knockback"),
@@ -633,6 +634,7 @@ impl NamedDamage {
             "minecraft:sulfur_cube_with_block_immune_to",
         ),
         (Self::WITHER_IMMUNE_TO, "minecraft:wither_immune_to"),
+        (Self::BYPASSES_WOLF_ARMOR, "minecraft:bypasses_wolf_armor"),
     ];
 
     pub const fn new(name: &'static str, tags: u32) -> Self {
@@ -766,6 +768,31 @@ impl DamageKind {
         }
         matches!(self, DamageKind::OutOfWorld | DamageKind::GenericKill)
     }
+    /// DamageTypeTags.BYPASSES_WOLF_ARMOR: a wolf's armour does not take these
+    /// hits (`Wolf.canArmorAbsorb`). The builtin kinds below are the tag's
+    /// direct members; `out_of_world` and `generic_kill` belong to it only
+    /// transitively through `#bypasses_invulnerability`, which the builtin
+    /// kinds answer separately (their caller combines both checks), while a
+    /// named type resolves the nested tag and so carries this flag already.
+    pub fn bypasses_wolf_armor(self) -> bool {
+        if let Self::Named(named) = self {
+            return named.has(NamedDamage::BYPASSES_WOLF_ARMOR);
+        }
+        matches!(
+            self,
+            DamageKind::Cramming
+                | DamageKind::Drown
+                | DamageKind::DryOut
+                | DamageKind::Freeze
+                | DamageKind::InWall
+                | DamageKind::IndirectMagic
+                | DamageKind::Magic
+                | DamageKind::OutsideBorder
+                | DamageKind::Starve
+                | DamageKind::Thorns
+                | DamageKind::Wither
+        )
+    }
     /// DamageTypeTags.BYPASSES_ENCHANTMENTS: `sonic_boom` alone in vanilla.
     pub fn bypasses_enchantments(self) -> bool {
         if let Self::Named(named) = self {
@@ -789,6 +816,12 @@ pub struct Damage {
     pub attacker: Option<Who>,
     pub from: Option<[f64; 3]>,
     pub attacker_species: Option<Species>,
+    /// `DamageSource.getDirectEntity() != null` where the factory's direct
+    /// entity is not already implied by `kind`/`attacker`: an explosion
+    /// whose direct entity is the exploding entity itself (an ownerless
+    /// primed TNT, cart or crystal), with no causing entity. See
+    /// [`Damage::has_direct_entity`].
+    pub direct: bool,
 }
 impl Damage {
     pub fn fall() -> Self {
@@ -800,6 +833,7 @@ impl Damage {
             attacker: None,
             from: None,
             attacker_species: None,
+            direct: false,
         }
     }
     pub fn player(from: [f64; 3]) -> Self {
@@ -808,6 +842,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     /// `DamageSources.mace`: a player's smash attack.
@@ -817,6 +852,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     /// `DamageSources.spear`: a player's stab with a spear.
@@ -826,6 +862,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     /// `DamageSources.indirectMagic(potion, owner)`: `attacker` is the owner
@@ -837,6 +874,7 @@ impl Damage {
             attacker,
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     /// `DamageSources.fireworks(rocket, owner)`: `attacker` is the owner
@@ -848,6 +886,7 @@ impl Damage {
             attacker,
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     pub fn mob(id: u32, from: [f64; 3]) -> Self {
@@ -856,6 +895,7 @@ impl Damage {
             attacker: Some(Who::Mob(id)),
             from: Some(from),
             attacker_species: None,
+            direct: true,
         }
     }
     pub fn with_species(mut self, species: Species) -> Self {
@@ -964,6 +1004,46 @@ impl Damage {
                 | DamageKind::Wither
                 | DamageKind::Spear
         )
+    }
+    /// `DamageSource.getDirectEntity() != null`, as the vanilla factories
+    /// leave it: a projectile, rocket, potion or spit is the direct entity
+    /// even with no owner, and a melee factory passes its living attacker as
+    /// both direct and causing entity. A falling block, anvil or stalactite
+    /// is its own falling entity, and an explosion with no causing entity
+    /// has the exploding entity itself as its direct entity; kind and
+    /// `attacker` alone cannot tell either from the same kind with neither,
+    /// so those read [`Damage::direct`] alone (set by the falling-block
+    /// walk and the blast, and left false by `/damage` with no `by`/`cause`).
+    pub fn has_direct_entity(&self) -> bool {
+        if self.direct || self.is_projectile() {
+            return true;
+        }
+        match self.kind {
+            DamageKind::Fireworks | DamageKind::IndirectMagic | DamageKind::Spit => true,
+            DamageKind::PlayerAttack
+            | DamageKind::MaceSmash
+            | DamageKind::Spear
+            | DamageKind::MobAttack
+            | DamageKind::MobAttackNoAggro
+            | DamageKind::Sting
+            | DamageKind::Thorns
+            | DamageKind::SonicBoom => self.attacker.is_some(),
+            DamageKind::Named(named) => {
+                self.attacker.is_some()
+                    && matches!(
+                        named.name,
+                        "minecraft:player_attack"
+                            | "minecraft:mob_attack"
+                            | "minecraft:mob_attack_no_aggro"
+                            | "minecraft:mace_smash"
+                            | "minecraft:spear"
+                            | "minecraft:sting"
+                            | "minecraft:sonic_boom"
+                            | "minecraft:thorns"
+                    )
+            }
+            _ => false,
+        }
     }
     pub fn is_projectile(&self) -> bool {
         if let DamageKind::Named(named) = self.kind {
@@ -1162,6 +1242,11 @@ pub struct Extra {
     /// `NeutralMob.getPersistentAngerTarget`: the entity the mob is angry
     /// at, which the save keeps with it.
     pub angry_at: Option<Who>,
+    /// The `angry_at` UUID read from a save naming a mob the level has not
+    /// resolved yet (`EntityReference`): `angry_at` is `Who::Mob(0)` while
+    /// this is set, and the UUID is what a save writes back until the mob
+    /// enters the level (`Game::resolve_angry_at_refs`).
+    pub angry_at_ref: Option<[i32; 4]>,
     /// `IronGolem.isPlayerCreated` (`PlayerCreated`): built from blocks.
     pub player_created: bool,
     pub carried: Option<horizon_world::registry::BlockStateId>,
@@ -1274,8 +1359,12 @@ pub struct Extra {
     pub leash_spin: f64,
     /// More species scratch values.
     pub scratch: [i32; 4],
-    /// Block positions a species remembers (a sniffer's explored ground).
+    /// Block positions a species remembers (a bat's `targetPosition`).
     pub positions: Vec<[i32; 3]>,
+    /// A sniffer's explored ground (`SNIFFER_EXPLORED_POSITIONS`, newest
+    /// first): a `GlobalPos`, because vanilla only refuses to dig a position
+    /// it explored in the same dimension it is digging in.
+    pub explored_positions: Vec<allay::GlobalPos>,
     /// A warden's brain, anger and vibrations.
     pub warden: Option<Box<warden::Warden>>,
     /// An allay's vibration listener and liked note block.
@@ -2326,8 +2415,11 @@ pub enum MobEvent {
         at: [f64; 3],
         motion: [f64; 3],
     },
-    /// `Mob.dropFromGiftLootTable`: a gift loot table's items dropped at `at`.
+    /// `LivingEntity.dropFromGiftLootTable`: a gift loot table's items
+    /// dropped at `at`, rolled from the table's random sequence with `mob`
+    /// as `this`.
     DropGift {
+        mob: u32,
         table: &'static str,
         at: [f64; 3],
     },
@@ -3020,6 +3112,7 @@ impl Mob {
                 m.attrs.speed,
             ],
             sitting: m.extra.sitting,
+            sitting_pose: m.extra.sitting_pose,
             silent: m.silent,
             lying: m.species() == Species::Cat && (m.extra.flag || m.extra.relax_one),
             ridden: m.rider.is_some() || m.extra.rider.is_some() || m.extra.mount.is_some(),
@@ -3038,6 +3131,8 @@ impl Mob {
             hunted_recently: m.species() == Species::Piglin && m.extra.ints[0] > 0,
             hurt_recently: m.species() == Species::Piglin && m.extra.piglin.hurt,
             huntable: m.species() == Species::Hoglin && !m.is_baby() && !m.extra.cannot_be_hunted,
+            cannot_hunt: m.extra.piglin.cannot_hunt,
+            follow_range: m.attrs.follow_range,
         }
     }
     /// `EntityType.getCategory`'s name.
@@ -6164,6 +6259,7 @@ mod fire_resistance_damage_tests {
             attacker: Some(Who::Player),
             from: None,
             attacker_species: None,
+            direct: false,
         };
         assert!(mob.damage(level, 1.0, source));
         assert_eq!(mob.health, 10.0);
@@ -6423,6 +6519,7 @@ mod magic_absorb_tests {
             attacker: Some(Who::Player),
             from: Some([4.0, 2.0, 3.0]),
             attacker_species: None,
+            direct: false,
         };
         // playSecondaryHurtSound: HOSTILE for every non-player.
         let sounds = |m: &Mob| -> Vec<(&'static str, [f64; 3], f32, f32)> {
@@ -6499,6 +6596,7 @@ mod magic_absorb_tests {
             attacker: Some(Who::Mob(m.id)),
             from: None,
             attacker_species: Some(Species::Witch),
+            direct: false,
         };
         m.damage(level, 20.0, own);
         assert_eq!(m.health, 10.0);
