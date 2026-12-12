@@ -414,9 +414,10 @@ pub fn server_ai_step(m: &mut Mob, cx: &mut Cx) {
         roll_out(m, events);
     }
     if m.extra.armadillo.panic_activity && !m.extra.armadillo.ball_up && m.on_ground && !liquid(m) {
-        // ArmadilloBallUp.start: `Behavior.tryStart` ends it 6000 ticks on
-        // (`ArmadilloAi`'s `ArmadilloBallUp` duration); no draw varies a
-        // fixed duration.
+        // ArmadilloBallUp.start: `Behavior.tryStart` draws the duration from
+        // the level random even though 6000 cannot vary (`nextInt(1)` still
+        // advances the LCG), and ends it that many ticks on.
+        let _ = cx.level.random().next_int_bound(1);
         m.extra.armadillo.ball_up = true;
         m.extra.armadillo.ball_up_end = i64::from(m.age) + BALL_UP_DURATION;
         roll_up(m, events);
@@ -753,6 +754,54 @@ mod tests {
         ball_up_tick(&mut m, &mut events);
         assert!(!m.extra.armadillo.ball_up);
         assert_eq!(state(&m), IDLE, "cannot stay rolled up, so it unrolls");
+    }
+
+    /// `Behavior.tryStart` draws the duration from the level random at every
+    /// start, made even when it cannot vary: `nextInt(6000 + 1 - 6000)` is
+    /// `nextInt(1)`, which still advances the LCG one primitive draw.
+    /// Starting `ArmadilloBallUp` consumes exactly that one draw from the
+    /// level stream (and no other level draw happens on that tick).
+    #[test]
+    #[ignore = "daily"]
+    fn a_started_ball_up_draws_the_duration_from_the_level_random() {
+        use horizon_core::random::RandomSource;
+        let ran = crate::mobs::world::with_test_world(&[], |w, types| {
+            let kind = Arc::new(types.types["minecraft:armadillo"].clone());
+            let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+            m.on_ground = true;
+            let a = &mut m.extra.armadillo;
+            a.panic_activity = true;
+            a.danger = 80;
+            a.sensor = 5;
+            let mut test_level = crate::health::TestLevel::new(99);
+            let mut expected = test_level.random().clone();
+            let mut events = Vec::new();
+            {
+                let mut level = test_level.level();
+                server_ai_step(
+                    &mut m,
+                    &mut Cx {
+                        w,
+                        level: &mut level,
+                        events: &mut events,
+                    },
+                );
+            }
+            assert!(m.extra.armadillo.ball_up, "the ball-up started");
+            assert_eq!(
+                m.extra.armadillo.ball_up_end,
+                i64::from(m.age) + BALL_UP_DURATION,
+                "6000 ticks on"
+            );
+            // The level stream advanced by exactly the one duration draw.
+            assert_eq!(expected.next_int_bound(1), Ok(0));
+            assert_eq!(
+                test_level.random().next_int(),
+                expected.next_int(),
+                "one primitive level draw consumed at the start"
+            );
+        });
+        assert!(ran, "vanilla data is missing");
     }
 
     /// Spider eyes are armadillo food. Rolled up, the click fails; a brush
