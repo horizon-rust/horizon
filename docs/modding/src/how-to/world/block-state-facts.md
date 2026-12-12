@@ -24,6 +24,8 @@ Use `StateConstraint` for each partial constraint; `StateMatchError` identifies 
 
 A player's whole answer is `player.has_correct_tool_for_drops(host, state)` (`Player.hasCorrectToolForDrops`: no tool needed, or the selected hotbar stack is a correct one). It is vanilla's rule alone: the `can_harvest_block` and `player_harvest_check` hooks are not asked, so their listeners may call it. Whether the block at a position conducts redstone is `level.is_redstone_conductor(host, pos)` (`BlockState.isRedstoneConductor`), on a server, answered by the game's redstone engine; like the engine it ignores a block entity's live shape today, so an open shulker box still conducts.
 
+A block's own dig time is the block part's `destroy_progress` (`BlockBehaviour.getDestroyProgress`, which a Java block overrides): return the share of the block one tick of the player's dig breaks, from `event.state` (`None` leaves the state to vanilla), and vanilla's hardness, tool and speed rule is not asked for that dig, nor are `can_harvest_block` and `player_break_speed`. Read the state with `event.state.property(&host.block_states(), "lit")`, so an ore can dig as fast as the rock it sits in. It is asked on both sides every dig tick, so a client predicts its own progress: answer alike on both. `1.0` or more breaks in one tick; a negative or non-finite answer counts as `0.0`, which never breaks.
+
 Queries return `None` for an unknown state or block, including an invalid local ordinal, and on a host with no game behind it (a mod's test double). The ordinal order is defined by the complete canonical property constraints, not by the engine's numeric enumeration.
 
 ## Fluid-state facts
