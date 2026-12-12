@@ -140,6 +140,10 @@ class Server:
 
     def __init__(self, command, directory, log_path, env=None):
         self.lines = []
+        # Monotonic arrival time of each line, parallel to `lines`: a duration measured to a
+        # line (a save's `Saved the game`) must not include however long the reader was busy
+        # before polling for it.
+        self.line_times = []
         self.lock = threading.Lock()
         self.log = log_path.open('w', encoding='utf-8')
         self.process = subprocess.Popen([str(c) for c in command], cwd=directory, stdin=subprocess.PIPE,
@@ -152,6 +156,7 @@ class Server:
         for line in self.process.stdout:
             with self.lock:
                 self.lines.append(line.rstrip('\n'))
+                self.line_times.append(time.monotonic())
             self.log.write(line)
             self.log.flush()
 
@@ -162,6 +167,14 @@ class Server:
     def since(self, n):
         with self.lock:
             return self.lines[n:]
+
+    def line_time(self, n, needle):
+        """When (monotonic) the first line from `n` containing `needle` arrived, or None."""
+        with self.lock:
+            for line, at in zip(self.lines[n:], self.line_times[n:]):
+                if needle in line:
+                    return at
+        return None
 
     def wait_for(self, pattern, timeout):
         regex = re.compile(pattern)
@@ -343,22 +356,41 @@ def save_stats(lines):
     return {'save_palette': {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', found[-1])}}
 
 
-def tick_query(server):
-    """Asks `tick query` and reads the average and percentiles it prints (both servers print the same)."""
+def tick_query_start(server):
+    """Sends `tick query` and returns the state `tick_query_poll` reads its answer from."""
     start = server.count()
     server.console('tick query')
-    deadline = time.time() + 5
-    average = percentiles = None
-    while time.time() < deadline and (average is None or percentiles is None):
-        for line in server.since(start):
-            if (m := TICK_AVERAGE.search(line)) and average is None:
-                average = float(m.group(1))
-            if (m := TICK_PERCENTILES.search(line)) and percentiles is None:
-                percentiles = tuple(float(g) for g in m.groups())
-        time.sleep(0.05)
-    if average is None or percentiles is None:
-        return None
-    return {'average': average, 'p50': percentiles[0], 'p95': percentiles[1], 'p99': percentiles[2]}
+    return {'from': start, 'deadline': time.monotonic() + 5, 'average': None, 'percentiles': None}
+
+
+def tick_query_poll(server, query):
+    """Reads what a started `tick query` has printed so far, without waiting for the rest.
+
+    Returns `(result, done)`: the average and percentiles (both servers print the same) once
+    both lines are in, `None` once the five-second deadline passes without them.
+    """
+    for line in server.since(query['from']):
+        if (m := TICK_AVERAGE.search(line)) and query['average'] is None:
+            query['average'] = float(m.group(1))
+        if (m := TICK_PERCENTILES.search(line)) and query['percentiles'] is None:
+            query['percentiles'] = tuple(float(g) for g in m.groups())
+    if query['average'] is not None and query['percentiles'] is not None:
+        p = query['percentiles']
+        return {'average': query['average'], 'p50': p[0], 'p95': p[1], 'p99': p[2]}, True
+    if time.monotonic() >= query['deadline']:
+        return None, True
+    return None, False
+
+
+def tick_query(server):
+    """Asks `tick query` and reads the average and percentiles it prints, waiting for them."""
+    query = tick_query_start(server)
+    result, done = None, False
+    while not done:
+        result, done = tick_query_poll(server, query)
+        if not done:
+            time.sleep(0.05)
+    return result
 
 
 def server_command(kind, directory, args):
@@ -640,10 +672,14 @@ def run_once(kind, bots, behaviour, args, out):
         saves = []
         # A save in flight: (timer started just before the command, its deadline, first new line).
         pending_save = None
+        # A `tick query` in flight, polled like the save: waiting it out blocked
+        # the loop for up to five seconds, stalling both the sampler and the
+        # save poll.
+        pending_query = None
         while time.time() - measure_start < args.seconds:
-            # Poll a pending save finely instead of waiting it out, so the
-            # one-second resource sampler keeps running through the save.
-            time.sleep(0.05 if pending_save else 1)
+            # Poll pending work finely instead of waiting it out, so the
+            # one-second resource sampler keeps running through it.
+            time.sleep(0.05 if pending_save or pending_query else 1)
             now = time.time()
             if now >= next_sample:
                 r, c = tree_usage(server.process.pid)
@@ -652,9 +688,11 @@ def run_once(kind, bots, behaviour, args, out):
                 next_sample = now + 1
             if pending_save is not None:
                 started, deadline, begin = pending_save
-                # `save-all flush` returns after every queued chunk write is on disk.
-                if any('Saved the game' in l for l in server.since(begin)):
-                    saves.append(round(time.monotonic() - started, 3))
+                # `save-all flush` returns after every queued chunk write is on disk. End
+                # the duration at the line's arrival, not at this poll: the loop may have
+                # been sampling (or a tick query may have just been answered) since.
+                if (saved_at := server.line_time(begin, 'Saved the game')) is not None:
+                    saves.append(round(saved_at - started, 3))
                     pending_save = None
                     next_save = now + args.save_every
                 elif time.monotonic() >= deadline:
@@ -668,9 +706,14 @@ def run_once(kind, bots, behaviour, args, out):
                 begin = server.count()
                 server.console('save-all flush')
                 pending_save = (started, started + 60, begin)
-            if now >= next_query:
-                if (t := tick_query(server)) is not None:
-                    ticks.append(t)
+            if pending_query is not None:
+                t, done = tick_query_poll(server, pending_query)
+                if done:
+                    if t is not None:
+                        ticks.append(t)
+                    pending_query = None
+            elif now >= next_query:
+                pending_query = tick_query_start(server)
                 next_query = now + 5
         bot_process.wait(timeout=total + 120)
         time.sleep(0.5)
@@ -794,7 +837,8 @@ def parse_args(argv=None):
     parser.add_argument('--capture', type=Path, help='capture first bot play packets for protocol replay (overwritten each run)')
     parser.add_argument('--warmup', type=int, default=60)
     parser.add_argument('--save-every', type=int, default=0,
-                        help='run `save-all flush` every N seconds of the measure window and report how long each takes')
+                        help='run `save-all flush` every N seconds of the measure window and report how long each takes; '
+                             'the Horizon save-palette counters in the report also need HORIZON_SAVE_STATS=1 in the environment')
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--seed', type=int, default=12345)
     parser.add_argument('--explore-speed', type=float, default=0,

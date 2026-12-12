@@ -69,7 +69,8 @@ pub(super) fn report(budget: &SavedPaletteBudget) {
 /// Prints the counters unconditionally (when `HORIZON_SAVE_STATS` is set) and
 /// restarts the throttle window, so the last line of a save reports every
 /// section it encoded, even one that ended inside the window. Called when a
-/// save's writes are on disk (`SaveDir::flush`).
+/// save's writes are on disk: by `SaveDir::flush`, and once per drain by
+/// `SaveDir::writes_finished`, for saves awaited only by polling.
 pub(super) fn report_final(budget: &SavedPaletteBudget) {
     use std::sync::atomic::Ordering;
     if !stats_enabled() {
