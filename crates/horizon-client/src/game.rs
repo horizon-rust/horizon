@@ -12364,6 +12364,15 @@ pub(crate) fn run_with(
     mods::register_particles(options.execution_role);
     mods::freeze_declarations()?;
     mod_phase.advance(mod_api::__private::ModPhase::Setup)?;
+    // Only the caches: before the start's own marks in options.txt, so the player's first
+    // launch still is one.
+    if options.prepare_caches {
+        let cache_dir = std::env::current_dir()?.join(".horizon-cache");
+        horizon_client::lan::recipe_snapshot::set_cache_dir(cache_dir.clone());
+        Behaviours::set_cache_dir(cache_dir);
+        let settings = Settings::load(&Game::options_path());
+        return resource_load::prepare_caches(&options, &settings, vanilla_root, started);
+    }
     // Minecraft.<init>: read the last start's flag, then mark this one as not
     // finished until onGameLoadFinished. A dedicated server has no options.txt.
     if options.execution_role.is_client() {

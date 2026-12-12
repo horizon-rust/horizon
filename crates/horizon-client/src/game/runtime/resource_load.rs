@@ -942,9 +942,11 @@ pub(super) fn write_prepared_files(root: PathBuf) {
     if prepared_files::open(&root).is_some() || !root.join("horizon-resources.json").is_file() {
         return;
     }
+    let pending = horizon_core::background_writes::begin();
     let spawned = horizon_guest_stack::builder()
         .name("Prepared data file".into())
         .spawn(move || {
+            let _pending = pending;
             horizon_threads::idle_current();
             let started = Instant::now();
             match prepared_files::write(&root) {
@@ -962,4 +964,41 @@ pub(super) fn write_prepared_files(root: PathBuf) {
             horizon_core::prepared_files::FILE_NAME
         );
     }
+}
+
+/// `--warm-cache`: the loads a start does that keep a snapshot in the game folder's
+/// `.horizon-cache` (the behaviours, the registry, the block facts, the network recipes and
+/// `horizon-data.bin`), then wait for the writers that run beside them. A snapshot that is
+/// valid for this build and these sources is read, not written again.
+pub(super) fn prepare_caches(
+    options: &Options,
+    settings: &Settings,
+    vanilla_root: PathBuf,
+    started: Instant,
+) -> Result<()> {
+    let selected_root = packs::startup_root(&vanilla_root, &settings.resource_packs, &[], &options.mods)
+        .or_else(|_| mods::content_root(&vanilla_root, &options.mods))?;
+    let loaded = load_resources(
+        selected_root,
+        pack_finders::data_packs(&options.mods),
+        None,
+        &vanilla_root,
+        settings,
+        started,
+        false,
+        mods::LoadRole::startup(options.execution_role),
+        &Progress::new(),
+        &mut |_, _| {},
+    )?;
+    // The data a world's first entry reads, where the recipe snapshot is made.
+    lan::sync::sync_data(
+        &loaded.root,
+        &loaded.resources.core.item_data,
+        &horizon_world::loot::PackOverlay::NONE,
+    )?;
+    write_prepared_files(vanilla_root);
+    if !horizon_core::background_writes::wait_idle(std::time::Duration::from_secs(300)) {
+        log::warn!("Horizon: some cache files were still being written after five minutes");
+    }
+    Ok(())
 }
