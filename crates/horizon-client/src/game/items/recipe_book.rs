@@ -303,6 +303,10 @@ impl Game<'_> {
     }
     /// Ctrl+A/C/V/X in the search box.
     pub(super) fn recipe_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+        if self.legacy_typing() {
+            self.legacy_shortcut(shortcut);
+            return;
+        }
         if let Some(search) = self.recipe_ui.search.as_mut() {
             search.shortcut(shortcut, &mut self.clipboard);
         }
@@ -311,6 +315,10 @@ impl Game<'_> {
     pub(super) fn recipe_key(&mut self, event: &winit::event::KeyEvent) {
         use winit::keyboard::{KeyCode, PhysicalKey};
         if self.legacy_typing() {
+            if let Some(shortcut) = self.edit_shortcut(event) {
+                self.legacy_shortcut(shortcut);
+                return;
+            }
             let code = match event.physical_key {
                 PhysicalKey::Code(code) => Some(code),
                 _ => None,

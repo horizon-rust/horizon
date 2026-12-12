@@ -811,6 +811,28 @@ impl Game<'_> {
         state.places.remove(SEARCH);
     }
 
+    /// Ctrl+A/C/V/X in the search box. It has no cursor or selection to show: Copy and Cut take
+    /// the whole query, Paste adds at its end, Select All leaves it as it is.
+    pub(in crate::game) fn legacy_shortcut(
+        &mut self,
+        shortcut: horizon_client::clipboard::EditShortcut,
+    ) {
+        use horizon_client::clipboard::EditShortcut;
+        match shortcut {
+            EditShortcut::SelectAll => {}
+            EditShortcut::Copy => self.clipboard.set_text(&self.pad.legacy.query),
+            EditShortcut::Cut => {
+                self.clipboard.set_text(&self.pad.legacy.query);
+                self.pad.legacy.query.clear();
+                self.pad.legacy.places.remove(SEARCH);
+            }
+            EditShortcut::Paste => {
+                let text = self.clipboard.text();
+                self.legacy_type(Some(&text), false, false);
+            }
+        }
+    }
+
     /// The keyboard went away: typing ends.
     pub(in crate::game) fn legacy_stop_typing(&mut self) {
         self.pad.legacy.typing = false;

@@ -177,7 +177,8 @@ pub fn resolve(facts: &Facts, settings: &PadSettings) -> Guide {
             row("key.inventory", player.then_some("key.inventory")),
             row(
                 crate::gamepad::CRAFTING,
-                player.then_some("horizon.legacy_craft.guide"),
+                // Off, the action opens nothing, wherever it's bound.
+                (player && settings.legacy_crafting).then_some("horizon.legacy_craft.guide"),
             ),
             row(
                 "key.drop",
@@ -588,6 +589,19 @@ mod tests {
                 (Button::DPadRight, crate::gamepad::RADIAL_CAPTION),
             ]
         );
+    }
+
+    #[test]
+    fn crafting_shows_only_with_console_crafting_on() {
+        let mut settings = PadSettings::default();
+        settings.bind(crate::gamepad::CRAFTING, Some(Button::DPadLeft));
+        let facts = walking();
+        let shown = |s: &PadSettings| {
+            captions(&resolve(&facts, s).left).contains(&"horizon.legacy_craft.guide")
+        };
+        assert!(!shown(&settings));
+        settings.legacy_crafting = true;
+        assert!(shown(&settings));
     }
 
     #[test]
