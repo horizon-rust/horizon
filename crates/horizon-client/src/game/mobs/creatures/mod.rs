@@ -1751,9 +1751,10 @@ impl Game<'_> {
                     let mut child =
                         Mob::new(self.next_entity, dying.kind.clone(), dying.position, 0.0);
                     horizon_client::mobs::cube::split_child(&mut dying, &mut child, i);
+                    let mut child_name = None;
                     if let Some(team) = &team {
-                        let child_name = horizon_client::save::uuid_text(self.uuid_for(child.id));
-                        self.score.board.add_to_team(&child_name, team);
+                        let name = horizon_client::save::uuid_text(self.uuid_for(child.id));
+                        self.score.board.add_to_team(&name, team);
                         if self
                             .score
                             .board
@@ -1762,9 +1763,19 @@ impl Game<'_> {
                         {
                             self.score.board.remove_from_team(&dying_name);
                         }
+                        child_name = Some(name);
                     }
+                    let child_id = child.id;
                     self.mobs.push(child);
                     self.native_mobs_joined(self.mobs.len() - 1, false);
+                    // A mod canceling the join takes the child back out and
+                    // forgets its UUID, so the destroyed-entity cleanup can
+                    // no longer find its team entry: drop it here instead.
+                    if let Some(name) = child_name
+                        && !self.mobs.iter().any(|m| m.id == child_id)
+                    {
+                        self.score.board.remove_from_team(&name);
+                    }
                 }
             }
         }
