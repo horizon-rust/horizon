@@ -333,8 +333,7 @@ impl Game<'_> {
         }
         let toggle_options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
         let held_elsewhere = !pressed
-            && toggle_slot(key)
-                .is_some_and(|slot| self.toggle_held_elsewhere(slot, key, source));
+            && toggle_slot(key).is_some_and(|slot| self.toggle_held_elsewhere(slot, key, source));
         let screen_open = !gameplay_has_keyboard(
             self.screen,
             self.title.is_some(),

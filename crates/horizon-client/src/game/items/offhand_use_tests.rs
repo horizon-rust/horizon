@@ -238,6 +238,7 @@ fn client_game(main: &str, off: Option<&str>) -> Option<Game<'static>> {
 /// prediction of the off hand's candle on the cake is SUCCESS, which ends the
 /// click and swings the off hand, so no UseItem follows for it.
 #[test]
+#[ignore = "daily"]
 fn the_prediction_runs_the_off_hands_block_use() {
     let Some(mut game) = client_game("minecraft:stick", Some("minecraft:candle")) else {
         return;
@@ -265,6 +266,7 @@ fn the_prediction_runs_the_off_hands_block_use() {
 /// hand (a stick in the main one) ends the click with SUCCESS, swings the off
 /// hand and draws the wick's smoke on this client.
 #[test]
+#[ignore = "daily"]
 fn the_prediction_snuffs_the_off_hands_lit_candle() {
     let Some(mut game) = client_game("minecraft:stick", None) else {
         return;
