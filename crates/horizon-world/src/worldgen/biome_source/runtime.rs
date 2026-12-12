@@ -253,6 +253,26 @@ impl<'a> BiomeSourceResolver<'a> {
             _ => Ok(None),
         }
     }
+    pub(crate) fn prepare_volume_with_buffers(
+        &self,
+        context: &mut SamplerContext,
+        minimum: [i32; 3],
+        extents: [i32; 3],
+        storage: &mut [Vec<f32>; 6],
+    ) -> Result<Option<ClimateVolume>, BiomeSourceError> {
+        match self {
+            Self::MultiNoise(source) => Ok(Some(
+                source.prepare_volume_with_buffers(context, minimum, extents, storage)?,
+            )),
+            Self::Regions(source) => Ok(Some(
+                source.prepare_volume_with_buffers(context, minimum, extents, storage)?,
+            )),
+            Self::Mapped(base, _) => {
+                base.prepare_volume_with_buffers(context, minimum, extents, storage)
+            }
+            _ => Ok(None),
+        }
+    }
     #[inline]
     pub fn sample_prepared(
         &mut self,

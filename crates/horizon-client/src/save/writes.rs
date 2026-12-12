@@ -43,50 +43,61 @@ impl SaveDir {
         wait: bool,
     ) -> Result<()> {
         if !records.is_empty() {
-            let mut batch = Vec::with_capacity(records.len());
-            {
-                let mut pending = self.pending.lock().map_err(|_| "pending writes poisoned")?;
-                for (key, record) in records {
-                    let seq = self.sequence.fetch_add(1, Ordering::Relaxed);
-                    pending.insert((folder, key.0, key.1), (seq, record.clone()));
-                    batch.push((key, record, seq));
-                }
+            self.submit(self.register(folder, records)?)?;
+        }
+        if wait {
+            self.flush()?;
+        }
+        Ok(())
+    }
+    pub(super) fn register(
+        &self,
+        folder: Folder,
+        records: Vec<((i32, i32), Record)>,
+    ) -> Result<WriteBatch> {
+        let mut batch = Vec::with_capacity(records.len());
+        {
+            let mut pending = self.pending.lock().map_err(|_| "pending writes poisoned")?;
+            for (key, record) in records {
+                let seq = self.sequence.fetch_add(1, Ordering::Relaxed);
+                pending.insert((folder, key.0, key.1), (seq, record.clone()));
+                batch.push((key, record, seq));
             }
-            // After the pending writes: a search reads the new chunks from here on.
-            self.outstanding
-                .portals
-                .written(folder, batch.iter().map(|(key, _, _)| *key));
+        }
+        // After the pending writes: a search reads the new chunks from here on.
+        self.outstanding
+            .portals
+            .written(folder, batch.iter().map(|(key, _, _)| *key));
+        Ok((folder, batch))
+    }
+    pub(super) fn submit(&self, (folder, batch): WriteBatch) -> Result<()> {
+        *self
+            .outstanding
+            .count
+            .lock()
+            .map_err(|_| "writer poisoned")? += 1;
+        let mut writer = self.writer.lock().map_err(|_| "writer poisoned")?;
+        let writer = writer.get_or_insert_with(|| self.start_writer());
+        let chunks = if folder == Folder::Region {
+            batch.len()
+        } else {
+            0
+        };
+        self.outstanding.chunks.fetch_add(chunks, Ordering::Release);
+        if writer.send.send((folder, batch)).is_err() {
+            self.outstanding.chunks.fetch_sub(chunks, Ordering::Release);
+            *self
+                .outstanding
+                .error
+                .lock()
+                .map_err(|_| "writer poisoned")? = Some("the region writer stopped".into());
             *self
                 .outstanding
                 .count
                 .lock()
-                .map_err(|_| "writer poisoned")? += 1;
-            let mut writer = self.writer.lock().map_err(|_| "writer poisoned")?;
-            let writer = writer.get_or_insert_with(|| self.start_writer());
-            let chunks = if folder == Folder::Region {
-                batch.len()
-            } else {
-                0
-            };
-            self.outstanding.chunks.fetch_add(chunks, Ordering::Relaxed);
-            if writer.send.send((folder, batch)).is_err() {
-                self.outstanding.chunks.fetch_sub(chunks, Ordering::Relaxed);
-                *self
-                    .outstanding
-                    .error
-                    .lock()
-                    .map_err(|_| "writer poisoned")? = Some("the region writer stopped".into());
-                *self
-                    .outstanding
-                    .count
-                    .lock()
-                    .map_err(|_| "writer poisoned")? -= 1;
-                self.outstanding.done.notify_all();
-                return Err("the region writer stopped".into());
-            }
-        }
-        if wait {
-            self.flush()?;
+                .map_err(|_| "writer poisoned")? -= 1;
+            self.outstanding.done.notify_all();
+            return Err("the region writer stopped".into());
         }
         Ok(())
     }
@@ -100,6 +111,7 @@ impl SaveDir {
         );
         let pending = self.pending.clone();
         let outstanding = self.outstanding.clone();
+        let backend = self.backend.clone();
         // Encoding a record can enter a wasm mod, which needs the guest stack.
         let thread = horizon_guest_stack::spawn("horizon-region-writer".into(), move || {
             let mut buffer: std::collections::VecDeque<WriteBatch> =
@@ -124,20 +136,36 @@ impl SaveDir {
                     Folder::Poi => &poi_regions,
                 };
                 let folder = kind.name();
-                // IOWorker.pendingWrites: a chunk queued again since is
-                // written once, by its newest batch.
-                let newest = |k: &(i32, i32), seq: u64| {
-                    pending.lock().map_or(true, |p| {
-                        p.get(&(kind, k.0, k.1)).is_none_or(|p| p.0 <= seq)
-                    })
-                };
-                let resolved: Vec<_> = batch
-                    .iter()
-                    .filter(|(k, _, seq)| newest(k, *seq))
-                    .filter_map(|(k, r, _)| Some((*k, resolve_poi(&root, cache, *k, r)?)))
-                    .collect();
-                let records: Vec<_> = resolved.iter().map(|(k, r)| (*k, r)).collect();
-                let result = write_region_records(&root, cache, folder, &records);
+                // Encoding can enter a mod, and a panic there must not end the thread: the batches
+                // behind this one, and every `flush`, would wait for it forever. The batch fails.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut resolved = Vec::with_capacity(batch.len());
+                    for (key, record, seq) in &batch {
+                        // Producers can submit out of registration order. A missing entry
+                        // means a newer write already finished, including a deletion.
+                        let current = pending
+                            .lock()
+                            .map_err(|_| "pending writes poisoned")?
+                            .get(&(kind, key.0, key.1))
+                            .is_some_and(|p| p.0 == *seq);
+                        if current
+                            && let Some(record) =
+                                resolve_poi(&root, cache, backend.as_deref(), *key, record)
+                        {
+                            resolved.push((*key, record));
+                        }
+                    }
+                    let records: Vec<_> = resolved.iter().map(|(k, r)| (*k, r)).collect();
+                    write_region_records(&root, cache, folder, backend.as_deref(), &records)
+                }))
+                .unwrap_or_else(|payload| {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_default();
+                    Err(format!("the region writer panicked: {message}").into())
+                });
                 if let Err(e) = &result {
                     let message = format!("failed to write {folder} files: {e}");
                     log::warn!("Horizon: {message}");
@@ -158,7 +186,7 @@ impl SaveDir {
                     }
                 }
                 if kind == Folder::Region {
-                    outstanding.chunks.fetch_sub(batch.len(), Ordering::Relaxed);
+                    outstanding.chunks.fetch_sub(batch.len(), Ordering::Release);
                 }
                 if let Ok(mut count) = outstanding.count.lock() {
                     *count -= batch_count;
@@ -185,9 +213,25 @@ impl SaveDir {
         }
         self.write_result()
     }
+    /// Wait until queued chunk writes drop below `limit` (or all writes finish).
+    pub(super) fn wait_for_chunk_writes_below(&self, limit: usize) -> Result<()> {
+        let mut count = self
+            .outstanding
+            .count
+            .lock()
+            .map_err(|_| "writer poisoned")?;
+        while *count > 0 && self.outstanding.chunks.load(Ordering::Acquire) >= limit {
+            count = self
+                .outstanding
+                .done
+                .wait(count)
+                .map_err(|_| "writer poisoned")?;
+        }
+        self.write_result()
+    }
     /// `ChunkMap.activeChunkWrites`: chunk records, excluding entity/POI IO.
     pub fn active_chunk_writes(&self) -> usize {
-        self.outstanding.chunks.load(Ordering::Relaxed)
+        self.outstanding.chunks.load(Ordering::Acquire)
     }
     /// Poll durability without holding up the event loop. Errors remain visible
     /// to every waiter, including a later synchronous shutdown.

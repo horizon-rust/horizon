@@ -54,7 +54,12 @@ impl ModBiomeMapperType for MapperType {
 fn installed_biome_mapper_types() -> ModBiomeMapperTypes {
     mod_api::__private::biome_mapper_type_declarations()
         .into_iter()
-        .map(|(id, mapper)| (id, Arc::new(MapperType(mapper)) as Arc<dyn ModBiomeMapperType>))
+        .map(|(id, mapper)| {
+            (
+                id,
+                Arc::new(MapperType(mapper)) as Arc<dyn ModBiomeMapperType>,
+            )
+        })
         .collect()
 }
 
@@ -123,7 +128,10 @@ mod tests {
         assert!(factory.decode(r#"{"enabled":false}"#).is_err());
         let mapper = factory.decode(r#"{"enabled":true}"#).unwrap();
         assert_eq!(mapper.additional_biomes(), ["minecraft:desert"]);
-        assert_eq!(mapper.map("minecraft:plains", [7, 0, 0], 7).unwrap(), Some(0));
+        assert_eq!(
+            mapper.map("minecraft:plains", [7, 0, 0], 7).unwrap(),
+            Some(0)
+        );
         assert_eq!(mapper.map("minecraft:forest", [7, 0, 0], 7).unwrap(), None);
     }
 
@@ -198,7 +206,7 @@ mod tests {
         let errors = install_parts(&[ModEntry::new("test", Box::new(Invalid))]).unwrap_err();
         let expected = [
             "test registered biome source test:stripes twice",
-            "test registered biome source test:stripes twice",
+            "test registered biome mapper type test:stripes with an already registered biome source id",
             "test declares \"other:stripes\" in unowned namespace \"other\"",
             "test registered biome source test:empty, whose possible_biomes lists no biome",
             "test registered dimension test:pocket with the unknown biome source \"test:gone\"",

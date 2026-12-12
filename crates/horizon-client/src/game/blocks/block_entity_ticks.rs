@@ -346,10 +346,37 @@ impl Game<'_> {
         this.trial_spawner_tick_positions.clear();
         this.item_columns = Some(Default::default());
         this.pass_mobs = Some(Default::default());
-        let tickers = this.world.block_entity_tickers();
+        let awake = this.world.awake_block_entity_tickers();
+        let wake_epoch = this.world.block_entities.wake_epoch();
+        // Once something wakes mid-pass, the rest of the pass walks the full ticker list from
+        // where it got to, skipping sleepers below: one switch, not a rebuild per wake.
+        let mut all: Option<std::sync::Arc<Vec<(Pos, u32)>>> = None;
         let mut last_chunk = (i32::MIN, i32::MIN);
         let mut last_chunk_ticking = false;
-        for ticker in tickers.iter().copied() {
+        let mut idx = 0usize;
+        let mut last_order: Option<u64> = None;
+        loop {
+            let ticker = if let Some(all) = &all {
+                let Some(&ticker) = all.get(idx) else {
+                    break;
+                };
+                idx += 1;
+                ticker
+            } else {
+                if let Some(prev) = last_order
+                    && this.world.block_entities.wake_epoch() != wake_epoch
+                {
+                    all = Some(this.world.block_entities.ticker_slots());
+                    idx = this.world.block_entities.ticker_index_after(prev);
+                    continue;
+                }
+                let Some(&(pos, ticker_slot, order)) = awake.get(idx) else {
+                    break;
+                };
+                idx += 1;
+                last_order = Some(order);
+                (pos, ticker_slot)
+            };
             let pos = ticker.0;
             let chunk = (pos.0 >> 4, pos.2 >> 4);
             let chunk_ticking = if chunk == last_chunk {
@@ -369,14 +396,40 @@ impl Game<'_> {
             {
                 continue;
             }
-            let Some((kind, mod_type)) = this
+            let ticked = this
                 .world
                 .block_entities
                 .get(&pos)
-                .and_then(TickedKind::with_type)
-            else {
+                .and_then(TickedKind::with_type);
+            let Some((kind, mod_type)) = ticked else {
+                // `BoundTickingBlockEntity.tick`: a block entity whose type
+                // is invalid for the block state at its position is skipped
+                // with one warning per ticker; a removed one (no entity
+                // here) stays silent, as vanilla's `isRemoved` check does.
+                if this.world.block_entities.get(&pos).is_some()
+                    && this.world.block_entities.warn_invalid_once(ticker)
+                {
+                    let kind_name = this
+                        .world
+                        .block_entities
+                        .get(&pos)
+                        .map_or("?", ticker_name);
+                    let state = this.world.block(pos.0, pos.1, pos.2);
+                    let state_name = this
+                        .pack
+                        .assets
+                        .registry
+                        .state(state)
+                        .map_or("?", |definition| &*definition.name);
+                    log::warn!(
+                        "Horizon: Block entity {kind_name} @ ({}, {}, {}) state {state_name} invalid for ticking:",
+                        pos.0, pos.1, pos.2
+                    );
+                }
                 continue;
             };
+            // A valid tick resets the invalid-state warning.
+            this.world.block_entities.clear_invalid_warned(ticker);
             match slot.before(&mut BlockEntityTick {
                 game: this,
                 pos,
@@ -410,6 +463,7 @@ impl Game<'_> {
                     this.pack.assets.registry,
                     this.world.block(pos.0, pos.1, pos.2),
                 );
+            let timer = crate::game::native_profile_session::block_entity_timer();
             match kind {
                 // A mod block's template ticker (a furnace burning its fuel and input) is the
                 // template's own: it waits while the block's mod is off. The slots still run.
@@ -444,6 +498,12 @@ impl Game<'_> {
                     }
                 }
             }
+            crate::game::native_profile_session::block_entity_done(
+                timer,
+                || this.world.block_entities.get(&pos).map_or("", ticker_name),
+                this.dim.id(),
+                chunk,
+            );
             slot.after(&mut BlockEntityTick {
                 game: this,
                 pos,
@@ -501,12 +561,14 @@ impl Game<'_> {
             {
                 continue;
             }
-            let tick = self
-                .be_anims
-                .shulkers
-                .get_mut(&pos)
-                .map(|shulker| shulker.tick(pos, facing));
-            let Some(tick) = tick else { continue };
+            let Some(shulker) = self.be_anims.shulkers.get_mut(&pos) else {
+                continue;
+            };
+            let tick = shulker.tick(pos, facing);
+            if tick.neighbor_updates != 0 {
+                // The neighbour updates need the collision shape for this tick.
+                self.world.shulkers.insert(pos, shulker.clone());
+            }
             // `ShulkerBoxBlockEntity.doNeighborUpdates` at the start and the
             // end of an opening or closing lid: the box's collision shape
             // moved, so the neighbours' shapes and their redstone updates run.
@@ -608,6 +670,11 @@ impl Game<'_> {
     /// `AbstractFurnaceBlockEntity.serverTick` of the furnace at `pos`, and
     /// its block's `lit` following it.
     pub(super) fn tick_furnace(&mut self, pos: Pos) -> Result<()> {
+        if matches!(self.world.block_entities.get(&pos), Some(BlockEntity::Furnace(f))
+            if f.items[..2].iter().flatten().any(|stack| self.quarantine_holds(stack)))
+        {
+            return Ok(());
+        }
         // What the hooks need from before the tick, without cloning stacks: the
         // fuel's id only while the furnace is out (it can light this tick), the
         // input's id (a last item is gone after it smelts) and the result count.
@@ -693,6 +760,14 @@ impl Game<'_> {
         }
         if let Some((Some(item), result)) = smelted {
             self.native_furnace_smelt([pos.0, pos.1, pos.2], &item, &result);
+            if let Some(mint) = super::provenance_mint::MintHost::new(self.lan.as_ref(), self.dim)
+                && let Some(BlockEntity::Furnace(furnace)) = self.world.block_entities.get_mut(&pos)
+                && let Some(stack) = &mut furnace.items[2]
+                && stack.item == result
+                && stack.count > before.3
+            {
+                mint.furnace_result(world_items!(self), stack, [pos.0, pos.1, pos.2], before.3);
+            }
         }
         for stack in drops {
             self.campfire_drop(pos, stack);
@@ -1869,6 +1944,69 @@ mod own_block_entity_tests {
             assert_eq!(swap.after, [a, c]);
             assert_eq!(ticks_of(game, a), [2]);
             assert_eq!(ticks_of(game, c), [1, 1]);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn waking_a_later_sleeping_ticker_runs_it_in_the_same_pass() {
+        if run_fresh_cases(
+            "game::block_entity_ticks::own_block_entity_tests::waking_a_later_sleeping_ticker_runs_it_in_the_same_pass",
+            "HORIZON_OWN_BLOCK_ENTITIES_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        struct WakeLater {
+            a: Pos,
+            wake: Vec<Pos>,
+            woke: bool,
+            seen: Vec<Pos>,
+        }
+        impl BlockEntityTickSlot for WakeLater {
+            fn before(&mut self, tick: &mut BlockEntityTick<'_, '_>) -> LoopFlow {
+                self.seen.push(tick.pos);
+                if tick.pos == self.a && !self.woke {
+                    self.woke = true;
+                    for &pos in &self.wake {
+                        let _ = tick.game.world.block_entities.get_mut(&pos);
+                    }
+                }
+                LoopFlow::Continue
+            }
+        }
+        let mods: Mods = vec![ModEntry::new("own_a", Box::new(Machines::new(A, None)))].into();
+        let (early, a, b, c) = ((1, 64, 1), (3, 64, 1), (5, 64, 1), (7, 64, 1));
+        with_machines(mods, &[(early, A), (a, A), (b, A), (c, A)], |game| {
+            // First pass initializes states and promotes slots in placement order (early < a < b < c).
+            game.tick_block_entities().unwrap();
+            game.world.block_entities.sleep(early);
+            game.world.block_entities.sleep(b);
+            game.world.block_entities.sleep(c);
+
+            // Visiting a wakes both early (slot < a) and b (slot > a); b runs in this same pass in
+            // slot order, early waits until the next pass, and c stays skipped.
+            let mut slot = WakeLater {
+                a,
+                wake: vec![early, b],
+                woke: false,
+                seen: Vec::new(),
+            };
+            game.tick_block_entities_with(&mut slot).unwrap();
+            assert_eq!(slot.seen, [a, b]);
+            assert_eq!(ticks_of(game, early), [1]);
+            assert_eq!(ticks_of(game, a), [1, 1]);
+            assert_eq!(ticks_of(game, b), [1, 1]);
+            assert_eq!(ticks_of(game, c), [1]);
+            assert!(game.world.block_entities.is_asleep(&c));
+
+            slot.seen.clear();
+            game.tick_block_entities_with(&mut slot).unwrap();
+            assert_eq!(slot.seen, [early, a, b]);
+            assert_eq!(ticks_of(game, early), [1, 1]);
+            assert_eq!(ticks_of(game, a), [1, 1, 1]);
+            assert_eq!(ticks_of(game, b), [1, 1, 1]);
+            assert_eq!(ticks_of(game, c), [1]);
         });
     }
 }

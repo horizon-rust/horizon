@@ -242,12 +242,12 @@ fn biome_mapper_reads_each_saved_stem_in_real_chunk_generation() {
         });
     let registry = Box::leak(Box::new(load_registry(&root).unwrap()));
     let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
-    let make_world = |replacement: &str| {
+    let make_world = |source: Value| {
         let stem = json!({
             "type": "minecraft:overworld",
             "generator": {
                 "type": "minecraft:noise", "settings": "minecraft:overworld",
-                "biome_source": mapped_source(replacement)
+                "biome_source": source
             }
         });
         let saved = serde_json::to_vec(&stem).unwrap();
@@ -262,16 +262,52 @@ fn biome_mapper_reads_each_saved_stem_in_real_chunk_generation() {
         )
         .unwrap()
     };
-    let desert = make_world("minecraft:desert");
-    let badlands = make_world("minecraft:badlands");
+    let desert = make_world(mapped_source("minecraft:desert"));
+    let badlands = make_world(mapped_source("minecraft:badlands"));
     for (world, expected) in [
         (desert, "minecraft:desert"),
         (badlands, "minecraft:badlands"),
-        (make_world("minecraft:desert"), "minecraft:desert"),
+        (
+            make_world(mapped_source("minecraft:desert")),
+            "minecraft:desert",
+        ),
     ] {
         let chunk = world.worker().generate_proto(ChunkPos::new(0, 0)).unwrap();
         assert_eq!(chunk.biome_at(0, 64, 0), expected);
         assert_eq!(chunk.biome_at(4, 64, 0), "minecraft:plains");
         println!("saved mapper {expected}: chunk 0,0 has {expected} at x=0 and plains at x=4");
     }
+
+    // Mapping plains to itself must keep the base source's feature encounter order.
+    let base = json!({"type": "minecraft:multi_noise", "preset": "minecraft:overworld"});
+    let mut identity = mapped_source("minecraft:plains");
+    identity["base"] = base.clone();
+    let decorate = |source| {
+        let world = make_world(source);
+        let mut worker = world.worker();
+        let mut region = std::array::from_fn(|i| {
+            worker
+                .generate_proto(ChunkPos::new(i as i32 % 3 - 1, i as i32 / 3 - 1))
+                .unwrap()
+        });
+        worker.decorate(&mut region).unwrap();
+        region
+    };
+    let vanilla = decorate(base);
+    let mapped = decorate(identity);
+    for (expected, actual) in vanilla.iter().zip(&mapped) {
+        for y in -64..320 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    assert_eq!(
+                        expected.block(x, y, z),
+                        actual.block(x, y, z),
+                        "mapped decoration at {:?} ({x},{y},{z})",
+                        expected.position()
+                    );
+                }
+            }
+        }
+    }
+    println!("seed 77: identity mapping matches all 884736 blocks across the decorated 3x3 region");
 }

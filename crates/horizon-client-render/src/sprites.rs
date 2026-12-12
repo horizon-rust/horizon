@@ -217,6 +217,12 @@ impl SpriteAnimation {
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
+    /// Whether any texel across all frames has alpha > 252 (`> 0.99`, OIT's
+    /// `OIT_FULLY_OPAQUE_ALPHA` threshold).
+    pub fn has_opaque_alpha(&self) -> bool {
+        (0..self.frame_count())
+            .any(|f| self.pixels(f).as_chunks::<4>().0.iter().any(|p| p[3] > 252))
+    }
     /// Compress CPU frame buffers with LZ4 once the GPU holds the animation frames.
     /// Subsequent [`Self::pixels`] calls transparently decompress on demand.
     pub fn pack(&mut self) {
@@ -308,11 +314,20 @@ pub const DEFAULT_TEXTURE_BUDGET: u64 = 256 << 20;
 /// The budget in bytes the next resource load keeps to (`set_texture_budget`).
 static TEXTURE_BUDGET: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(DEFAULT_TEXTURE_BUDGET);
+/// Scales the default texture budget on low-RAM machines when the user leaves
+/// `textureBudgetMiB` at 0 (Auto).
+pub fn default_texture_budget_for_ram(ram_bytes: Option<u64>) -> u64 {
+    match ram_bytes {
+        Some(b) if b <= (4u64 << 30) => 64 << 20,
+        Some(b) if b <= (8u64 << 30) => 128 << 20,
+        _ => DEFAULT_TEXTURE_BUDGET,
+    }
+}
 /// The block textures' budget from the `textureBudgetMiB` setting (0 for the default), for
 /// resources loaded from now on.
 pub fn set_texture_budget(mib: u32) {
     let bytes = match mib {
-        0 => DEFAULT_TEXTURE_BUDGET,
+        0 => default_texture_budget_for_ram(horizon_system::ram_bytes()),
         mib => u64::from(mib) << 20,
     };
     TEXTURE_BUDGET.store(bytes, std::sync::atomic::Ordering::Relaxed);
@@ -329,14 +344,50 @@ pub fn set_labpbr_maps(on: bool) {
 pub fn labpbr_maps() -> bool {
     LABPBR_MAPS.load(std::sync::atomic::Ordering::Relaxed)
 }
+/// The LabPBR maps' budget in bytes from the `pbrBudgetMiB` setting (0 follows the block
+/// textures' budget), for resources loaded from now on.
+static PBR_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The LabPBR maps' budget from the `pbrBudgetMiB` setting, so a pack's colours and its maps
+/// can be sized apart; 0 gives the maps their share of the block textures' budget again.
+pub fn set_pbr_budget(mib: u32) {
+    PBR_BUDGET.store(u64::from(mib) << 20, std::sync::atomic::Ordering::Relaxed);
+}
 /// Budget for either complete normal or specular image set: a quarter of the block textures'
 /// budget, so raising `textureBudgetMiB` sharpens a pack's LabPBR maps along with its colours.
 fn map_bytes(texture_budget: u64) -> u64 {
     texture_budget / 4
 }
-/// [`map_bytes`] for the budget the next resource load keeps to.
+/// The budget the next resource load keeps a map set to: `pbrBudgetMiB` when set, else
+/// [`map_bytes`] of the block textures' budget.
 fn max_map_bytes() -> u64 {
-    map_bytes(TEXTURE_BUDGET.load(std::sync::atomic::Ordering::Relaxed))
+    map_budget(
+        TEXTURE_BUDGET.load(std::sync::atomic::Ordering::Relaxed),
+        PBR_BUDGET.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+/// The side a sheet's LabPBR maps are laid out at, from its largest map and its colours' side,
+/// for given budgets in bytes (`pbr_budget` 0 for unset). An explicit `pbrBudgetMiB` may keep
+/// maps sharper than the colours; without it the maps never exceed them.
+fn pbr_side(
+    largest_map: u32,
+    colour_side: u32,
+    layers: u64,
+    texture_budget: u64,
+    pbr_budget: u64,
+) -> u32 {
+    let cap = if pbr_budget == 0 {
+        largest_map.min(colour_side)
+    } else {
+        largest_map
+    };
+    side_within(cap, layers, map_budget(texture_budget, pbr_budget))
+}
+/// [`max_map_bytes`] for given budgets: `pbr_budget` in bytes, 0 for unset.
+fn map_budget(texture_budget: u64, pbr_budget: u64) -> u64 {
+    match pbr_budget {
+        0 => map_bytes(texture_budget),
+        bytes => bytes,
+    }
 }
 /// Fewer layers than any game has (vanilla's are about 1300): what a map is kept at while
 /// loading assumes at least these many share the array.
@@ -348,10 +399,20 @@ pub const NO_SPECULAR: [u8; 4] = [0, 0, 0, 0];
 /// The largest power-of-two side from `start` down (at least `SPRITE_SIZE`, at most a full
 /// atlas side, whatever the budget) at which `layers` square RGBA layers take at most `bytes`.
 fn side_within(start: u32, layers: u64, bytes: u64) -> u32 {
+    side_within_scaled(start, layers, bytes, false)
+}
+/// Same as [`side_within`], but accounts for the ~33% extra memory of a full mipmap chain.
+fn side_within_mipped(start: u32, layers: u64, bytes: u64) -> u32 {
+    side_within_scaled(start, layers, bytes, true)
+}
+fn side_within_scaled(start: u32, layers: u64, bytes: u64, mipped: bool) -> u32 {
     let mut size = start
         .clamp(SPRITE_SIZE, crate::hud::MAX_ATLAS_SIZE)
         .next_power_of_two();
-    let take = |size: u32| u128::from(layers) * u128::from(size).pow(2) * 4;
+    let take = |size: u32| {
+        let mip0 = u128::from(layers) * u128::from(size).pow(2) * 4;
+        if mipped { mip0 * 4 / 3 } else { mip0 }
+    };
     while size > SPRITE_SIZE && take(size) > u128::from(bytes) {
         size /= 2;
     }
@@ -608,7 +669,7 @@ impl Sprites {
         let largest = self.native.iter().map(|n| n.0).max().unwrap_or(SPRITE_SIZE);
         self.minimum_size = self.native.iter().map(|n| n.0).min().unwrap_or(SPRITE_SIZE);
         let budget = TEXTURE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
-        let size = side_within(largest, layers, budget);
+        let size = side_within_mipped(largest, layers, budget);
         if pixels {
             log::info!(
                 "Horizon: block sprites: {layers} layers at {size} px (largest {largest} px, budget {} MiB)",
@@ -648,7 +709,13 @@ impl Sprites {
         self.specular.clear();
         let largest_map = self.pbr.iter().flatten().flatten().map(|m| m.0).max();
         self.pbr_size = largest_map.map_or(SPRITE_SIZE, |l| {
-            side_within(l.min(size), layers, max_map_bytes())
+            pbr_side(
+                l,
+                size,
+                layers,
+                TEXTURE_BUDGET.load(std::sync::atomic::Ordering::Relaxed),
+                PBR_BUDGET.load(std::sync::atomic::Ordering::Relaxed),
+            )
         });
         if largest_map.is_some() {
             let pbr_size = self.pbr_size;
@@ -797,6 +864,19 @@ impl Sprites {
     /// in reverse name order, until the rest fit; the missing texture stands in for them.
     /// Vanilla's textures are never given up. A pack that fits is left as it is.
     pub fn plan_within_capacity<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        let names: Vec<&str> = names.into_iter().collect();
+        // Only textures this would newly insert count against the arrays known so far: a
+        // name repeated by several models, or already planned, takes no new layer.
+        let new: std::collections::BTreeSet<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| !self.layers.contains_key(*n) && !self.dropped.contains(*n))
+            .collect();
+        // Past the arrays known so far, the boot renderer opening beside this load may report
+        // an adapter that binds more (#21509): wait for it rather than give textures up.
+        if self.native.len() + new.len() > max_layers().saturating_sub(LATE_LAYERS) {
+            crate::gfx::await_adapter();
+        }
         self.plan_within(names, max_layers().saturating_sub(LATE_LAYERS));
     }
     fn plan_within<'a>(&mut self, names: impl IntoIterator<Item = &'a str>, capacity: usize) {
@@ -1654,6 +1734,18 @@ mod tests {
         assert_eq!(side_within(512, 1300, 1), SPRITE_SIZE);
     }
     #[test]
+    fn mipmap_aware_and_ram_scaled_texture_budget() {
+        assert_eq!(default_texture_budget_for_ram(Some(4 << 30)), 64 << 20);
+        assert_eq!(default_texture_budget_for_ram(Some(8 << 30)), 128 << 20);
+        assert_eq!(
+            default_texture_budget_for_ram(Some(16 << 30)),
+            DEFAULT_TEXTURE_BUDGET
+        );
+        // 1300 layers of 512 px mip0 = ~1.36 GB; with mipmap chain (~1.82 GB) it exceeds 1.5 GiB so drops to 256.
+        assert_eq!(side_within(512, 1300, 1536 << 20), 512);
+        assert_eq!(side_within_mipped(512, 1300, 1536 << 20), 256);
+    }
+    #[test]
     fn labpbr_maps_follow_the_texture_budget() {
         // 1300 layers of 1024 px maps: 64 px at the default budget, 256 px at 1536 MiB.
         assert_eq!(
@@ -1661,6 +1753,20 @@ mod tests {
             64
         );
         assert_eq!(side_within(1024, 1300, map_bytes(1536 << 20)), 256);
+    }
+    #[test]
+    fn a_separate_pbr_budget_overrides_the_maps_without_touching_the_textures() {
+        // Unset, the maps keep their quarter of the textures' budget.
+        assert_eq!(
+            map_budget(DEFAULT_TEXTURE_BUDGET, 0),
+            map_bytes(DEFAULT_TEXTURE_BUDGET)
+        );
+        // Set, they ignore it: 1300 layers in 4 MiB pack at 16 px, in 384 MiB at 256 px.
+        assert_eq!(side_within(1024, 1300, map_budget(1536 << 20, 4 << 20)), 16);
+        assert_eq!(
+            side_within(1024, 1300, map_budget(DEFAULT_TEXTURE_BUDGET, 384 << 20)),
+            256
+        );
     }
     #[test]
     fn a_labpbr_map_selects_whole_texels_and_missing_layers_get_defaults() {
@@ -1733,6 +1839,27 @@ mod tests {
         assert_eq!(
             sprites.specular[..128 * 128 * 4],
             resample(&maps[2], 16, 128)
+        );
+    }
+    #[test]
+    fn an_explicit_pbr_budget_keeps_maps_sharper_than_the_colours() {
+        // `pbr_side` takes the budgets as arguments, so this never sets the process-wide
+        // `PBR_BUDGET` that the other `finish()` tests read in parallel.
+        let side = |pbr_mib: u64| pbr_side(64, 16, 1, DEFAULT_TEXTURE_BUDGET, pbr_mib << 20);
+        assert_eq!(side(0), 16);
+        assert_eq!(side(64), 64);
+        let mut sprites = Sprites {
+            native: vec![(16, Arc::new(vec![vec![0; 16 * 16 * 4]]), 0)],
+            pbr: vec![[
+                Some((64, Arc::new(vec![[9, 8, 7, 6].repeat(64 * 64)]))),
+                None,
+            ]],
+            ..Default::default()
+        };
+        sprites.finish();
+        assert_eq!(
+            sprites.pbr_size, 16,
+            "without pbrBudgetMiB the maps follow the colours"
         );
     }
     #[test]

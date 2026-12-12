@@ -210,6 +210,8 @@ pub(super) enum PendingWorldEntry {
         realm: bool,
         /// A transfer's carried-over server cookies (`TransferState`).
         cookies: Option<horizon_client::net::Cookies>,
+        /// Quick play's join (`--quickPlayMultiplayer`, `--server`).
+        quick_play: bool,
     },
     StudioReplay(std::path::PathBuf),
     /// A mod's replay, already read (`replay_open`): it is carried, never reopened by name.
@@ -266,6 +268,9 @@ pub(super) fn run_loading(
     started: Instant,
 ) -> Result<()> {
     let progress = Progress::new();
+    // The loading screen's renderer opens beside the loader: its block textures are planned
+    // for that GPU's sprite arrays.
+    horizon_client::gfx::expect_adapter();
     let (receiver, loader) = startup_menu::spawn_loader(
         &options,
         &settings,
@@ -304,14 +309,14 @@ pub(super) fn run_loading(
     narrator::stop();
     match &mut app {
         // Ready: splitscreen around P1's game.
-        App::Ready(split) => leave_fullscreen_after(&result, &mut split.host.settings),
+        App::Ready(split) => leave_fullscreen_after(&result, &mut split.game().settings),
         App::Loading(loading) => leave_fullscreen_after(&result, &mut loading.settings),
     }
     result?;
     match app {
         App::Ready(mut split) => {
-            write_report(&split.host)?;
-            if let Some(e) = split.host.error.take() {
+            write_report(split.game())?;
+            if let Some(e) = split.game().error.take() {
                 return Err(e);
             }
         }

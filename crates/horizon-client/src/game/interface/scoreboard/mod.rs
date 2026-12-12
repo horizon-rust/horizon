@@ -20,7 +20,10 @@ use horizon_client::{
 };
 use horizon_core::nbt::Tag;
 use horizon_protocol::packets::play::Clientbound;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+#[cfg(test)]
+mod tab_latency_tests;
 
 /// What `ServerPlayer` last recorded for the criteria that follow the player.
 #[derive(Default)]
@@ -115,19 +118,33 @@ impl Game<'_> {
         if root.is_none() && dim == super::Dim::Overworld {
             root = save::read_dat(&self.world_root.join("data/minecraft/world_border.dat"));
         }
-        root.as_ref()
+        let border = root
+            .as_ref()
             .and_then(|root| root.get("data"))
             .map(horizon_client::worldborder::WorldBorder::unpack)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.levels.limit_border(border)
     }
-    /// Save the border of the level in place (`SavedData`, one per level).
+    /// Save the border of the level in place (`SavedData`, one per level). `WorldBorder`'s
+    /// listeners `setDirty` on every change, a change back to the default included, so a level
+    /// with a saved border writes it again whatever it holds; a default border with no file yet
+    /// writes nothing, as vanilla's new, clean `WorldBorder` does.
     pub(super) fn save_border(&self) {
         if !self.score.loaded || self.remote.is_some() {
             return;
         }
-        if self.border != horizon_client::worldborder::WorldBorder::default()
+        let path = self.border_path(self.dim);
+        // The Overworld also loads the root file older builds wrote: a reset must replace it.
+        let saved = path.exists()
+            || (self.dim == super::Dim::Overworld
+                && self
+                    .world_root
+                    .join("data/minecraft/world_border.dat")
+                    .exists());
+        // Not `!= WorldBorder::default()`: that counts `max-world-size`, which is never saved.
+        if (saved || !self.border.is_default_when_saved())
             && let Err(e) = save::write_dat(
-                &self.border_path(self.dim),
+                &path,
                 Tag::compound([
                     ("data", self.border.pack()),
                     ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
@@ -385,9 +402,18 @@ impl Game<'_> {
                 }
             }
             if ok && !s.predicates.is_empty() {
-                // EntityPredicates: the datapack predicate with the entity as
-                // `this` and the entity's position as origin.
-                let view = self.entity_view_of(t);
+                // `EntitySelectorOptions`' `predicate` option: the datapack
+                // predicate with the entity as `this` and the entity's
+                // position as origin. A player's `PlayerPredicate` reads that
+                // player's food, level, stats, recipes and advancements, as
+                // `/execute if predicate` does: fill what the predicates ask.
+                let asked = (s.predicates.iter())
+                    .filter_map(|(id, _)| self.fns.store.predicates.get(id))
+                    .fold(
+                        horizon_client::advancements::FactsAsked::default(),
+                        |all, json| all.or(horizon_client::advancements::facts_asked_in(json)),
+                    );
+                let view = self.entity_view_asking(t, asked);
                 let origin = self.target_position(t).unwrap_or_default();
                 for (id, negated) in &s.predicates {
                     // EntitySelectorOptions rejects a missing registry entry
@@ -480,9 +506,21 @@ impl Game<'_> {
         };
         host.hub.teams.clone_from(&self.score.board.teams);
         let view = horizon_client::lan::scoreboard::View::of(&self.score.board);
-        host.hub.guests.update_all(|g| {
-            if g.placed && g.scoreboard != view {
-                let packets = g.scoreboard.changes(&view);
+        host.hub.guests.update_where(
+            // The rows the closure below would leave as they are are not edited.
+            |g| g.placed && (!g.scoreboard_synced || g.scoreboard != view),
+            |g| {
+                if !g.placed {
+                    return;
+                }
+                let packets = if !g.scoreboard_synced {
+                    g.scoreboard_synced = true;
+                    view.initial_packets()
+                } else if g.scoreboard != view {
+                    g.scoreboard.changes(&view)
+                } else {
+                    return;
+                };
                 if g.sent_sidebar_claims_slot
                     && packets.iter().any(
                         |packet| matches!(packet, Clientbound::SetDisplayObjective(d) if d.slot == 1),
@@ -490,10 +528,12 @@ impl Game<'_> {
                 {
                     g.sent_sidebar_claims_slot = false;
                 }
-                g.send_all(&packets);
+                if !packets.is_empty() {
+                    g.send_all(&packets);
+                }
                 g.scoreboard = view.clone();
-            }
-        });
+            },
+        );
     }
     /// `ServerPlayer.doTick` score updates and the statistic criteria.
     pub(super) fn tick_scoreboard(&mut self) {
@@ -720,7 +760,8 @@ impl Game<'_> {
             };
         }
         // One pass over the mobs, not one per mob.
-        let tame_owners: HashMap<u32, [i32; 4]> = self
+        // Keyed by ids and names: the fast hasher (these sets were the server's SipHash hot spot).
+        let tame_owners: horizon_client::fast_hash::FxHashMap<u32, [i32; 4]> = self
             .mobs
             .iter()
             .filter_map(|m| Some((m.id, tame_owner(m)?)))
@@ -730,11 +771,11 @@ impl Game<'_> {
         // are such texts are read once, and an entity none of them names, with no tame owner,
         // has no team: the answer `team_with_owner` gives, without formatting its name.
         let members: Vec<&str> = self.score.board.team_members().collect();
-        let uuids: std::collections::HashSet<[i32; 4]> = members
+        let uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> = members
             .iter()
             .filter_map(|m| uuid_from_text(m).filter(|u| uuid_text(*u) == *m))
             .collect();
-        let names: std::collections::HashSet<&str> = members.into_iter().collect();
+        let names: horizon_client::fast_hash::FxHashSet<&str> = members.into_iter().collect();
         horizon_client::mobs::Teams {
             player: self.player_team(),
             mobs: self
@@ -968,6 +1009,13 @@ impl Game<'_> {
         }
         self.client_hooks_frame();
     }
+    /// What `draw_tab_list` does for the world's skins, on a frame that
+    /// doesn't draw the tab list layer.
+    pub(super) fn skins_frame_without_tab_list(&mut self) {
+        self.flush_skin_slots();
+        self.update_remote_skins();
+        self.publish_tab_object_skins();
+    }
     /// `Hud.extractTabList`: the player list while the player-list key is
     /// held. A local world shows it with a joined LAN guest or a `list`
     /// objective.
@@ -1040,6 +1088,9 @@ impl Game<'_> {
         for p in players.iter_mut().filter(|p| faces.contains(&p.uuid)) {
             p.skin = self.face_skin(p.uuid, &p.skin);
         }
+        let mut latency_width = tab_list::LATENCY_WIDTH;
+        self.native_tab_list_latency_width(&mut latency_width);
+        let draw_latency = mod_api::__private::listened(mod_api::HookId::TabListLatencyDraw);
         let board = &self.score.board;
         let objective = board.display_objective(sb::SLOT_LIST);
         let up = |id: u128| upside_down.contains(&id);
@@ -1064,8 +1115,35 @@ impl Game<'_> {
             upside_down: &up,
             mark: &marked,
         };
-        let draws = self.tab_list.layout(&inputs, &self.gui.atlas.font);
-        horizon_client::hud_layout::paint(batch, &self.gui.atlas, &draws);
+        let mut slots = Vec::new();
+        let draws = self.tab_list.layout_with_latency(
+            &inputs,
+            &self.gui.atlas.font,
+            latency_width,
+            draw_latency.then_some(&mut slots),
+        );
+        let atlas = &self.gui.atlas;
+        let mut start = 0;
+        for slot in slots {
+            let at = slot.sprite_at;
+            horizon_client::hud_layout::paint(batch, atlas, &draws[start..at]);
+            let mark = batch.vertices.len();
+            let mut canceled = false;
+            self.native_tab_list_latency_draw(
+                slot.player.uuid,
+                &slot.player.name,
+                slot.player.latency,
+                slot.bounds,
+                batch,
+                &mut canceled,
+            );
+            if batch.vertices.len() != mark {
+                let [x0, y0, x1, y1] = slot.bounds.map(|n| n as f32);
+                batch.clip_since(mark, x0, y0, x1, y1);
+            }
+            start = at + usize::from(canceled);
+        }
+        horizon_client::hud_layout::paint(batch, atlas, &draws[start..]);
     }
 }
 
@@ -1387,9 +1465,9 @@ mod criterion_tests;
 #[cfg(test)]
 mod empty_tag_tests;
 #[cfg(test)]
-mod team_without_members_tests;
-#[cfg(test)]
 mod guest_advancement_tests;
+#[cfg(test)]
+mod team_without_members_tests;
 
 #[cfg(test)]
 mod source_holder_tests;

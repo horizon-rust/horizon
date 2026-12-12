@@ -43,12 +43,7 @@ pub trait BiomeMapper: Send + Sync + 'static {
     /// Return an index into the additional biomes, or `None` to keep the base biome.
     /// An out-of-range index or an error fails sampling. On worldgen workers, the same
     /// base biome, quart coordinates and world seed must always give the same result.
-    fn map(
-        &self,
-        base_biome: &str,
-        quart: [i32; 3],
-        seed: i64,
-    ) -> Result<Option<u16>, String>;
+    fn map(&self, base_biome: &str, quart: [i32; 3], seed: i64) -> Result<Option<u16>, String>;
 }
 
 /// A registered native mapper type.
