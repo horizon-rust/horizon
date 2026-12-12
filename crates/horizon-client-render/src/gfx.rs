@@ -10976,6 +10976,9 @@ impl Renderer {
         // pass drew: mods' primitives draw over its output instead, every stage in order.
         let primitives_after_pack = world_primitives && pack_post && scaled.is_some();
         let pass_primitives = world_primitives && !primitives_after_pack;
+        if !primitives_after_pack && let Some(p) = &mut self.pack_primitives {
+            p.release();
+        }
         // GameRenderer.useImprovedTransparency. A shader pack keeps its own
         // path. Without the room for its targets (#13624) this frame draws translucent things
         // the ordinary way.

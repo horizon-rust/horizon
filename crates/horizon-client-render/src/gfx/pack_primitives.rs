@@ -100,6 +100,13 @@ impl PackPrimitives {
         }
     }
 
+    /// Lets go of the pack's depth texture and the converted depth, on a frame that draws no
+    /// mod primitives over a pack: a pack turned off, reloaded or resized keeps none of them.
+    pub(super) fn release(&mut self) {
+        self.group = None;
+        self.depth = None;
+    }
+
     /// Writes the world's depth of `pack_depth` (the pack's `depthtex0`) into a target `size`
     /// pixels big, and gives its view.
     pub(super) fn depth(
@@ -257,6 +264,11 @@ mod tests {
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;
         };
+        // Reading the depth back copies a depth texture, which GL adapters may not do.
+        let copies = wgpu::DownlevelFlags::DEPTH_TEXTURE_AND_BUFFER_COPIES;
+        if !adapter.get_downlevel_capabilities().flags.contains(copies) {
+            return;
+        }
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
         else {
             return;
