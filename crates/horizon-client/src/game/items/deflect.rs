@@ -223,7 +223,7 @@ impl Game<'_> {
 
     /// The deflection itself: the view as the new movement, the player as
     /// owner. False, and nothing changes, when the projectile refuses.
-    fn turn_projectile(&mut self, i: usize) -> bool {
+    pub(super) fn turn_projectile(&mut self, i: usize) -> bool {
         let dir = view_vector(self.yaw, self.pitch);
         let (guest, owner_uuid) = (self.lan_acting, Some(self.acting_player_uuid()));
         self.creatures.projectiles.update(i, |p| {

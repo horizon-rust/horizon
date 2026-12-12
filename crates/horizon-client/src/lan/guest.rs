@@ -1397,9 +1397,15 @@ impl Guest {
         f64::from(self.dimensions().eye_height)
     }
     /// `Player.isWithinBlockInteractionRange(pos, buffer)` for the guest:
-    /// its block interaction range is 4.5, 5 in creative.
+    /// its `BLOCK_INTERACTION_RANGE` attribute (4.5, 5 in creative, more
+    /// with `/attribute`), as `may_reach_block` reads it.
     pub fn within_block_range(&self, pos: [i32; 3], buffer: f64) -> bool {
-        let range = if self.creative() { 5.0 } else { 4.5 };
+        let otherwise = if self.creative() { 5.0 } else { 4.5 };
+        let range = self
+            .motion
+            .as_ref()
+            .and_then(|m| m.attribute_value("minecraft:block_interaction_range"))
+            .unwrap_or(otherwise);
         within_block_range(self.eye(), range + buffer, pos)
     }
     /// Where the guest's eyes are: its feet raised by its pose's eye height.
@@ -3641,6 +3647,28 @@ mod tests {
         assert!(g.may_reach_block([0, 71, 0]));
         g.sneaking = true;
         assert!(!g.may_reach_block([0, 71, 0]));
+    }
+
+    /// `within_block_range` reads the guest's `BLOCK_INTERACTION_RANGE`
+    /// attribute, not the survival/creative defaults `may_reach_block`
+    /// falls back to without a body: a modified range reaches further at
+    /// the same buffer.
+    #[test]
+    fn within_block_range_reads_the_guests_block_interaction_range() {
+        let Some((_assets, resources)) = resources() else {
+            return;
+        };
+        let mut g = guest_at([0.5, 64.0, 0.5]);
+        // Survival (4.5 + 1 from the eyes): five blocks off horizontally,
+        // not one further.
+        assert!(g.within_block_range([5, 64, 0], 1.0));
+        assert!(!g.within_block_range([6, 64, 0], 1.0));
+        // `/attribute ... block_interaction_range base set 9`.
+        let mut m = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5)).unwrap();
+        set_base(&mut m, "minecraft:block_interaction_range", 9.0);
+        g.motion = Some(Box::new(m));
+        assert!(g.within_block_range([10, 64, 0], 1.0));
+        assert!(!g.within_block_range([11, 64, 0], 1.0));
     }
 
     /// A shulker box's `minecraft:container` crosses to a guest, so its

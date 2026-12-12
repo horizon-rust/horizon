@@ -1,0 +1,7 @@
+# Prepared-resource tests for spear stabs on projectiles, attacker slowdown and used-hand scaling.
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+horizon-client game::spear_projectile_tests::a_jab_cuts_the_attackers_speed_to_three_fifths lib daily resources
+horizon-client game::spear_projectile_tests::a_jab_deflects_a_wind_charge lib daily resources
+horizon-client game::spear_projectile_tests::a_jab_scales_by_the_attack_strength_unless_the_spear_is_in_use lib daily resources
+horizon-client game::spear_projectile_tests::a_kinetic_charge_deflects_a_fireball lib daily resources
+horizon-client game::spear_projectile_tests::a_melee_blow_cuts_the_attackers_speed_to_three_fifths lib daily resources

@@ -54,6 +54,11 @@ impl Game<'_> {
         if let (Some(area), Hurt::Landed { .. }) = (area, hurt) {
             let (knockback, _) = self.extra_knockback("minecraft:ender_dragon", scale);
             self.attack_effects(area, sweep, None, false, super::mace::Spared::Nothing, None);
+            // `itemAttackInteraction` on the part's parent dragon:
+            // `hurtEnemy` wears the weapon before the post-attack effects.
+            if let Some(stack) = self.held().cloned() {
+                self.weapon_wear(&stack);
+            }
             self.post_attack_dragon_burst();
             self.special_attack_slowdown(knockback);
             self.special_attack_exhaustion();
