@@ -98,6 +98,11 @@ pub struct Memories {
     pub cannot_hunt: bool,
     /// `AVOID_TARGET`.
     pub avoid: Option<AvoidTarget>,
+    /// `BREED_TARGET`: the hoglin partner its breed walk heads to. Erased
+    /// by a hit (`HoglinAi.wasHurtBy`) and when an attack target is taken
+    /// (`HoglinAi.setAttackTarget`), separately from the love timer
+    /// itself, which keeps running.
+    pub breed_target: Option<u32>,
     /// `RIDE_TARGET`.
     pub ride: Option<RideTarget>,
     /// A piglin's `HURT_BY` is set: the `HurtBySensor` saw damage taken
@@ -969,13 +974,13 @@ fn hoglin_retaliates(m: &mut Mob, w: &MobWorld, by: Who, at: Vec3) -> bool {
         && attackable(m, w, by, true)
 }
 /// `HoglinAi.wasHurtBy`, which `Hoglin.hurtServer` calls: erases `PACIFIED`
-/// and `BREED_TARGET`, the latter read here as the love the breed goal walks
-/// on (`in_love`): a hit ends the pacified state and a hurt hoglin stops
-/// approaching its partner; a baby retreats from the attacker, an adult
-/// retaliates when `maybeRetaliate` allows. The hurt-by goal does the
-/// retaliating, so a hit that does not get it is used up. A retaliation is
-/// broadcast to the visible adult hoglins (`broadcastAttackTarget`,
-/// `NEAREST_VISIBLE_ADULT_HOGLINS`).
+/// and `BREED_TARGET` (the love timer itself is untouched, so the hoglin
+/// stays in love and the walk can start again): a hit ends the pacified
+/// state and stops the breed walk to its partner; a baby retreats from the
+/// attacker, an adult retaliates when `maybeRetaliate` allows. The hurt-by
+/// goal does the retaliating, so a hit that does not get it is used up. A
+/// retaliation is broadcast to the visible adult hoglins
+/// (`broadcastAttackTarget`, `NEAREST_VISIBLE_ADULT_HOGLINS`).
 fn hoglin_hurt(
     m: &mut Mob,
     w: &MobWorld,
@@ -984,7 +989,7 @@ fn hoglin_hurt(
     by: Who,
 ) {
     m.extra.ints[0] = 0;
-    m.extra.in_love = 0;
+    m.extra.piglin.breed_target = None;
     let Some(at) = w.target_info(by).map(|t| t.position) else {
         return;
     };
@@ -2687,10 +2692,10 @@ fn find_piglin_repellent(m: &Mob, w: &MobWorld) -> Option<[i32; 3]> {
 fn throw_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     let resistance = match who {
         Who::Mob(id) => cx.w.seen(id).map_or(0.0, |s| s.knockback_resistance),
-        Who::Player => cx
-            .w
-            .selected_player()
-            .map_or(0.0, |p| p.knockback_resistance),
+        Who::Player => {
+            cx.w.selected_player()
+                .map_or(0.0, |p| p.knockback_resistance)
+        }
     };
     let power = m.attrs.attack_knockback - resistance;
     let Some(t) = cx.w.target_info(who) else {
@@ -2735,11 +2740,12 @@ fn on_hit_target(m: &mut Mob, who: Who, cx: &mut Cx) {
         broadcast_retreat(m, cx.w, who, at, cx.events);
     } else {
         for &mob in &m.extra.piglin.adults {
-            cx.events.push(MobEvent::HoglinAttackTarget {
-                mob,
-                target: who,
-                player: None,
-            });
+            cx.events
+                .push(cx.w.route_player_event(MobEvent::HoglinAttackTarget {
+                    mob,
+                    target: who,
+                    player: None,
+                }));
         }
     }
 }
@@ -2780,7 +2786,8 @@ pub fn hoglin_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
         && let burn = super::gear::fire_aspect(m)
         && burn > 0
     {
-        cx.events.push(cx.w.route_player_event(MobEvent::IgniteIfHit(who, burn)));
+        cx.events
+            .push(cx.w.route_player_event(MobEvent::IgniteIfHit(who, burn)));
     }
     if !m.is_baby() {
         throw_target(m, who, cx);
@@ -4582,21 +4589,61 @@ mod hoglin_pacified_feeding_tests {
         });
         assert!(ran, "vanilla data is missing");
     }
-    /// `HoglinAi.wasHurtBy` erases `PACIFIED` and `BREED_TARGET` together:
-    /// a hit hoglin in love stops walking to its partner, because the
-    /// breed goal it walks on only starts while `in_love > 0`.
+    /// `HoglinAi.wasHurtBy` erases `PACIFIED` and `BREED_TARGET` only: the
+    /// love timer (and its hearts) survive, the breed walk stops because
+    /// its target memory is gone, and the walk can start again while the
+    /// hoglin is still in love, as `AnimalMakeLove` can.
     #[test]
     #[ignore = "daily"]
-    fn a_hit_hoglin_forgets_its_breed_target() {
+    fn a_hit_hoglin_forgets_its_breed_target_but_stays_in_love() {
+        use crate::mobs::goals::{Breed, Goal};
+        // A calm in-love partner hoglin east of the hoglin.
+        let mut partner = hoglin(0);
+        partner.id = 2;
+        partner.position = Vec3::new(2.5, 0.0, 0.5);
+        partner.extra.in_love = 600;
+        let calm = [partner.seen(None, &crate::items::Items::empty())];
         let mut lr = crate::mobs::world::level_random(5);
-        let ran = with_built_test_world(&[], build(false), |w, _| {
+        let ran = with_built_test_world(&calm, build(false), |w, _| {
             let mut m = hoglin(0);
             m.extra.ints[0] = 200;
             m.extra.in_love = 600;
+            let mut level = crate::health::TestLevel::new(0);
             let mut events = Vec::new();
-            hoglin_hurt(&mut m, w, &mut lr, &mut events, Who::Mob(999));
+            let mut cx = Cx {
+                w,
+                level: &mut level.level(),
+                events: &mut events,
+            };
+            let mut breed = Breed::new(1.0);
+            assert!(breed.can_use(&mut m, &mut cx), "a partner in love");
+            breed.start(&mut m, &mut cx);
+            assert_eq!(
+                m.extra.piglin.breed_target,
+                Some(2),
+                "the walk remembers its partner"
+            );
+            assert!(
+                breed.can_continue(&mut m, &mut cx),
+                "walking to the partner"
+            );
+
+            let mut hurt_events = Vec::new();
+            hoglin_hurt(&mut m, w, &mut lr, &mut hurt_events, Who::Mob(999));
             assert_eq!(m.extra.ints[0], 0, "PACIFIED erased");
-            assert_eq!(m.extra.in_love, 0, "BREED_TARGET erased: no love walk");
+            assert_eq!(
+                m.extra.in_love, 600,
+                "the love timer and hearts survive the hit"
+            );
+            assert_eq!(m.extra.piglin.breed_target, None, "BREED_TARGET erased");
+            assert!(
+                !breed.can_continue(&mut m, &mut cx),
+                "the active breed walk stops with its target memory gone"
+            );
+            assert!(
+                breed.can_use(&mut m, &mut cx),
+                "still in love with the memory erased, the walk can start again"
+            );
         });
         assert!(ran, "vanilla data is missing");
     }
@@ -4691,31 +4738,35 @@ mod hoglin_hurt_target_tests {
         gear: Option<super::super::gear::Gear>,
         f: impl FnOnce(&mut Mob, &[MobEvent]),
     ) {
-        let ran = with_built_test_world(&[], |_, _| {}, |w, types| {
-            let mut w = w.clone();
-            let mut player = test_player(Vec3::new(2.5, 0.0, 0.5));
-            player.knockback_resistance = resistance;
-            w.player = Some(player);
-            let mut kind = types.types["minecraft:hoglin"].clone();
-            // The type's base attack knockback is not the attribute's: the
-            // throw reads the attribute (`attrs`), set here apart from it.
-            kind.attack_knockback = 0.0;
-            let mut m = Mob::new(1, Arc::new(kind), Vec3::new(0.5, 0.0, 0.5), 0.0);
-            m.extra.age = 0;
-            m.attrs.attack_knockback = 1.0;
-            m.attrs.attack_damage = 4.0;
-            m.extra.piglin.adults = vec![77];
-            m.extra.gear = gear.map(Box::new);
-            let mut level = crate::health::TestLevel::new(0);
-            let mut events = Vec::new();
-            let mut cx = Cx {
-                w: &w,
-                level: &mut level.level(),
-                events: &mut events,
-            };
-            hoglin_hurt_target(&mut m, Who::Player, &mut cx);
-            f(&mut m, &events);
-        });
+        let ran = with_built_test_world(
+            &[],
+            |_, _| {},
+            |w, types| {
+                let mut w = w.clone();
+                let mut player = test_player(Vec3::new(2.5, 0.0, 0.5));
+                player.knockback_resistance = resistance;
+                w.player = Some(player);
+                let mut kind = types.types["minecraft:hoglin"].clone();
+                // The type's base attack knockback is not the attribute's: the
+                // throw reads the attribute (`attrs`), set here apart from it.
+                kind.attack_knockback = 0.0;
+                let mut m = Mob::new(1, Arc::new(kind), Vec3::new(0.5, 0.0, 0.5), 0.0);
+                m.extra.age = 0;
+                m.attrs.attack_knockback = 1.0;
+                m.attrs.attack_damage = 4.0;
+                m.extra.piglin.adults = vec![77];
+                m.extra.gear = gear.map(Box::new);
+                let mut level = crate::health::TestLevel::new(0);
+                let mut events = Vec::new();
+                let mut cx = Cx {
+                    w: &w,
+                    level: &mut level.level(),
+                    events: &mut events,
+                };
+                hoglin_hurt_target(&mut m, Who::Player, &mut cx);
+                f(&mut m, &events);
+            },
+        );
         assert!(ran, "vanilla data is missing");
     }
     fn pushed(events: &[MobEvent]) -> Option<[f64; 3]> {

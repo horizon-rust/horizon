@@ -1141,10 +1141,7 @@ pub fn knockback_resistance(m: &Mob) -> f64 {
     {
         return instance.value();
     }
-    archetype(m).map_or_else(
-        || m.knockback_resistance(),
-        |a| a.knockback_resistance,
-    )
+    archetype(m).map_or_else(|| m.knockback_resistance(), |a| a.knockback_resistance)
 }
 /// What `SulfurCube.knockback` adds to the cube's movement for a blow of `damage`: the
 /// archetype's `powers` (horizontal, vertical) turned by where the blow came from (`from`, the

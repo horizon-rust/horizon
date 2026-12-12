@@ -2327,6 +2327,13 @@ impl Goal for Breed {
             return false;
         }
         let species = m.species();
+        // `AnimalMakeLove` only starts while `BREED_TARGET` is absent (a
+        // hoglin already walking to a remembered partner does not restart
+        // for another, and a hit erasing the memory is what lets it start
+        // again).
+        if species == Species::Hoglin && m.extra.piglin.breed_target.is_some() {
+            return false;
+        }
         // Wolf.canMate and Cat.canMate: both tame. The sitting pose sits on the
         // partner side only, and only for a wolf (`wolf.isInSittingPose()`), so
         // a tamed mob ordered to sit still walks off to breed.
@@ -2388,14 +2395,30 @@ impl Goal for Breed {
             .map(|s| s.id);
         self.partner.is_some()
     }
-    fn can_continue(&mut self, _: &mut Mob, cx: &mut Cx) -> bool {
+    fn start(&mut self, m: &mut Mob, _: &mut Cx) {
+        // `AnimalMakeLove.start`: the partner becomes the hoglin's
+        // `BREED_TARGET`, the memory its walk then keys on.
+        if m.species() == super::Species::Hoglin {
+            m.extra.piglin.breed_target = self.partner;
+        }
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         self.partner
             .and_then(|p| cx.w.seen(p))
             // BreedGoal.canContinueToUse: `!this.partner.isPanicking()`.
             .is_some_and(|s| s.alive && s.in_love && !s.panicking)
             && self.love_time < 60
+            // `AnimalMakeLove.canStillUse`: a hoglin's `BREED_TARGET` must
+            // still name this partner, so a hit erasing it stops the walk
+            // here even though the love timer runs on.
+            && (m.species() != super::Species::Hoglin
+                || m.extra.piglin.breed_target == self.partner)
     }
-    fn stop(&mut self, _: &mut Mob, _: &mut Cx) {
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        // `AnimalMakeLove.stop` erases its own `BREED_TARGET`.
+        if m.species() == super::Species::Hoglin && m.extra.piglin.breed_target == self.partner {
+            m.extra.piglin.breed_target = None;
+        }
         self.partner = None;
         self.love_time = 0;
     }
