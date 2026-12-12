@@ -211,6 +211,9 @@ impl SaveDir {
                 .wait(count)
                 .map_err(|_| "writer poisoned")?;
         }
+        drop(count);
+        // The writes are on disk: their counters are final for this save.
+        section_nbt::report_final(&self.section_palettes);
         self.write_result()
     }
     /// Wait until queued chunk writes drop below `limit` (or all writes finish).

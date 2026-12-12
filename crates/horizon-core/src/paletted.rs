@@ -1135,13 +1135,33 @@ impl PalettedContainer {
     }
 
     /// Whether `palette` and `words` are exactly what [`Self::pack`] writes: a
-    /// list palette of two or more values, each used, first used in index
-    /// order, in the width `pack` picks, with zero padding. Loaded containers
-    /// are, until an edit leaves an unused or reordered entry.
+    /// list palette of two or more distinct values, each used, first used in
+    /// index order, in the width `pack` picks, with zero padding. Loaded
+    /// containers are, until an edit leaves an unused or reordered entry.
+    /// Duplicate values (different saved names resolving to one id on load)
+    /// are not the saved form: `pack` canonicalizes them away.
     fn resident_is_saved_form(&self) -> bool {
         let Palette::List(list) = &self.palette else {
             return false;
         };
+        // `pack` writes distinct values only; a repeated value would come
+        // back as a shorter palette (or a single value, with no data).
+        if list.len() <= 256 {
+            let mut sorted = [0u32; 256];
+            sorted[..list.len()].copy_from_slice(list);
+            sorted[..list.len()].sort_unstable();
+            if sorted[..list.len()]
+                .windows(2)
+                .any(|pair| pair[0] == pair[1])
+            {
+                return false;
+            }
+        } else {
+            let mut seen = std::collections::HashSet::with_capacity(list.len());
+            if list.iter().any(|value| !seen.insert(*value)) {
+                return false;
+            }
+        }
         let entries = self.strategy.entries();
         if list.len() < 2 || self.bits == 0 || self.words.len() != storage_len(self.bits, entries) {
             return false;

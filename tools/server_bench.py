@@ -630,28 +630,44 @@ def run_once(kind, bots, behaviour, args, out):
             time.sleep(bots * args.join_every + args.warmup)
         profiling = start_profile(server, kind, args)
         measure_start = time.time()
-        rss, cpu, ticks = [], [], []
+        rss, ticks = [], []
         _, last_cpu = tree_usage(server.process.pid)
         last_time = time.time()
+        first_cpu, first_time = last_cpu, last_time
+        next_sample = last_time + 1
         next_query = time.time()
         next_save = time.time() + (args.save_every or 0)
         saves = []
+        # A save in flight: (timer started just before the command, its deadline, first new line).
+        pending_save = None
         while time.time() - measure_start < args.seconds:
-            time.sleep(1)
+            # Poll a pending save finely instead of waiting it out, so the
+            # one-second resource sampler keeps running through the save.
+            time.sleep(0.05 if pending_save else 1)
             now = time.time()
-            r, c = tree_usage(server.process.pid)
-            rss.append(r)
-            cpu.append((c - last_cpu) / (now - last_time) * 100)
-            last_cpu, last_time = c, now
-            if args.save_every and now >= next_save:
+            if now >= next_sample:
+                r, c = tree_usage(server.process.pid)
+                rss.append(r)
+                last_cpu, last_time = c, now
+                next_sample = now + 1
+            if pending_save is not None:
+                started, deadline, begin = pending_save
                 # `save-all flush` returns after every queued chunk write is on disk.
+                if any('Saved the game' in l for l in server.since(begin)):
+                    saves.append(round(time.monotonic() - started, 3))
+                    pending_save = None
+                    next_save = now + args.save_every
+                elif time.monotonic() >= deadline:
+                    saves.append(None)
+                    pending_save = None
+                    next_save = now + args.save_every
+            elif args.save_every and now >= next_save:
+                # Start the timer here, immediately before the command: the
+                # duration is the save's, not the sampling work before it.
+                started = time.monotonic()
                 begin = server.count()
                 server.console('save-all flush')
-                deadline = time.time() + 60
-                while time.time() < deadline and not any('Saved the game' in l for l in server.since(begin)):
-                    time.sleep(0.02)
-                saves.append(round(time.time() - now, 3) if time.time() < deadline else None)
-                next_save = time.time() + args.save_every
+                pending_save = (started, started + 60, begin)
             if now >= next_query:
                 if (t := tick_query(server)) is not None:
                     ticks.append(t)
@@ -690,7 +706,9 @@ def run_once(kind, bots, behaviour, args, out):
             # /tick query reports times, not the rate: 20 while the average fits in 50 ms.
             'tps': round(min(20.0, 1000 / max(statistics.fmean([t['average'] for t in ticks]), 1e-9)), 2) if ticks else None,
             'rss_mb': {'mean': mean([r / 1e6 for r in rss]), 'max': round(max(rss) / 1e6, 1) if rss else None},
-            'cpu_percent': mean(cpu),
+            # Total CPU time over total elapsed time, so samples spanning a
+            # pending save (or a tick query) weigh by their span, not equally.
+            'cpu_percent': round((last_cpu - first_cpu) / (last_time - first_time) * 100, 2) if last_time > first_time else None,
             'chunks_per_second': mean([l['chunks_per_second'] for l in window]),
             # Over the measured window: different chunks reaching the bots, chunks they had dropped and got
             # again (walking back), ticks the bots stood still waiting for their own chunk, and moves the server

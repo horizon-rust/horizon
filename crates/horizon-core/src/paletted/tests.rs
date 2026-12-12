@@ -241,6 +241,39 @@ fn pack_nbt_budget_cap_and_retry_after_drop() {
 }
 
 #[test]
+fn duplicate_palette_values_are_not_the_saved_form() {
+    let name = |id| Tag::Int(id as i32);
+    let budget = Arc::new(SavedPaletteBudget::new(1 << 20));
+    let mut words = vec![0; storage_len(4, BLOCKS.entries())];
+    // Indices 0,0,0,1,0,...: both entries used, in first-use order.
+    words[0] = 0x10;
+    // Two saved names resolved to the same id: `pack` writes one entry and
+    // no data, so the resident words are not the saved form.
+    let duplicate = PalettedContainer::from_packed(BLOCKS, vec![3, 3], Some(&words))
+        .expect("duplicate palette loads");
+    assert!(!duplicate.resident_is_saved_form());
+    assert_eq!(
+        duplicate.pack_nbt(Some(&budget), name),
+        duplicate.pack_nbt(None, name),
+        "duplicate values fall back to packing"
+    );
+    assert_eq!(budget.stats().resident, 0);
+
+    // The same words with distinct values are the saved form and keep the
+    // resident fast path.
+    let distinct = PalettedContainer::from_packed(BLOCKS, vec![3, 4], Some(&words))
+        .expect("distinct palette loads");
+    assert!(distinct.resident_is_saved_form());
+    assert_eq!(
+        distinct.pack_nbt(Some(&budget), name),
+        distinct.pack_nbt(None, name)
+    );
+    assert!(matches!(distinct.saved_nbt.get(), Some(Saved::Resident)));
+    assert_eq!(budget.stats().resident, 1);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
 fn pack_nbt_matches_pack_across_cases_and_isolates_budgets() {
     let budget_a = Arc::new(SavedPaletteBudget::new(1 << 20));
     let budget_b = Arc::new(SavedPaletteBudget::new(1 << 20));

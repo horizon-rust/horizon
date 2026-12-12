@@ -11,39 +11,77 @@ pub(super) fn new_budget() -> Arc<SavedPaletteBudget> {
     Arc::new(SavedPaletteBudget::new(DEFAULT_PALETTE_CACHE_BYTES))
 }
 
-/// Prints the cache's counters to stderr at most every 5 seconds while a save
-/// runs, when `HORIZON_SAVE_STATS` is set (`tools/server_bench.py --save-every`
-/// reads them): `save-palette-stats hits=… resident=… packs=… admitted=…
-/// rejected=… released=… used=… peak=…`.
-pub(super) fn report(budget: &SavedPaletteBudget) {
-    use std::sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-    };
+fn stats_enabled() -> bool {
+    use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("HORIZON_SAVE_STATS").is_some()) {
-        return;
-    }
-    let now = START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs()
-        + 1;
-    let last = LAST.load(Ordering::Relaxed);
-    if now < last + 5
-        || LAST
-            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-    {
-        return;
-    }
+    *ON.get_or_init(|| std::env::var_os("HORIZON_SAVE_STATS").is_some())
+}
+
+fn last_print() -> &'static std::sync::atomic::AtomicU64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    &LAST
+}
+
+fn stats_start() -> &'static std::sync::OnceLock<std::time::Instant> {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    &START
+}
+
+fn print_stats(budget: &SavedPaletteBudget) {
     let s = budget.stats();
     eprintln!(
         "save-palette-stats hits={} resident={} packs={} admitted={} rejected={} released={} used={} peak={}",
         s.hits, s.resident, s.packs, s.admitted, s.rejected, s.released, s.used, s.peak
     );
+}
+
+/// Prints the cache's counters to stderr at most every 5 seconds while a save
+/// runs, when `HORIZON_SAVE_STATS` is set (`tools/server_bench.py --save-every`
+/// reads them): `save-palette-stats hits=… resident=… packs=… admitted=…
+/// rejected=… released=… used=… peak=…`. The window starts at the first call,
+/// so a save that finishes inside it still prints; [`report_final`] prints the
+/// counters again once the save is complete.
+pub(super) fn report(budget: &SavedPaletteBudget) {
+    use std::sync::atomic::Ordering;
+    if !stats_enabled() {
+        return;
+    }
+    // One-based so 0 stays the never-printed sentinel.
+    let now = stats_start()
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+        + 1;
+    let last = last_print();
+    loop {
+        let seen = last.load(Ordering::Relaxed);
+        if seen != 0 && now < seen + 5 {
+            return;
+        }
+        match last.compare_exchange(seen, now, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(_) => continue,
+        }
+    }
+    print_stats(budget);
+}
+
+/// Prints the counters unconditionally (when `HORIZON_SAVE_STATS` is set) and
+/// restarts the throttle window, so the last line of a save reports every
+/// section it encoded, even one that ended inside the window. Called when a
+/// save's writes are on disk (`SaveDir::flush`).
+pub(super) fn report_final(budget: &SavedPaletteBudget) {
+    use std::sync::atomic::Ordering;
+    if !stats_enabled() {
+        return;
+    }
+    let now = stats_start()
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+        + 1;
+    last_print().store(now, Ordering::Relaxed);
+    print_stats(budget);
 }
 
 fn block_state_nbt(id: u32, registry: &BlockRegistry, tables: Option<&SaveTables>) -> Tag {
