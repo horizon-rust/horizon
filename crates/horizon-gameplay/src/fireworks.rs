@@ -64,6 +64,10 @@ pub struct Rocket {
     pub was_touching_water: bool,
     /// `Entity.firstTick`: no splash on the tick it appears in water.
     pub first_tick: bool,
+    /// `Projectile.lastDeflectedBy`: the mob that last turned this rocket.
+    /// A second hit on that same mob neither deflects again nor runs
+    /// `onHit`. Not saved.
+    pub last_deflected_by: Option<u32>,
 }
 impl Rocket {
     /// A rocket a server sent (`handleAddEntity`): placed and moved by it.
@@ -99,6 +103,7 @@ impl Rocket {
             stuck: Vec3::ZERO,
             was_touching_water: false,
             first_tick: true,
+            last_deflected_by: None,
         }
     }
     /// `Projectile.setOwner`; the UUID is kept only for an owner `who` can't name.
@@ -171,6 +176,7 @@ impl Rocket {
             stuck: Vec3::ZERO,
             was_touching_water: false,
             first_tick: true,
+            last_deflected_by: None,
         }
     }
     /// `Entity.load` over a live rocket (`/data merge`, `/data modify`): what
@@ -300,12 +306,9 @@ impl Rocket {
             self.position.y + moved.y,
             self.position.z + moved.z,
         );
-        // setDeltaMovement(movement2): the motion before the move's scaling.
-        self.velocity = if horizontal {
-            Vec3::new(self.velocity.x, motion.y, self.velocity.z)
-        } else {
-            motion
-        };
+        // `setDeltaMovement(movement2)`: the accelerated motion, restored
+        // even when the move hit a wall, so its 1.15 factor is not lost.
+        self.velocity = motion;
         Some((from, wanted, moved))
     }
     /// Position and motion (the dispenser parity fixture).
