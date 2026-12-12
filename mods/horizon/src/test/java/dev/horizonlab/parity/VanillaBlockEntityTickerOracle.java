@@ -186,12 +186,21 @@ public final class VanillaBlockEntityTickerOracle {
                 case "rewrite" -> {
                     // Payload-only write: `loadWithComponents` into the
                     // existing instance, which touches no ticker structures.
+                    // `loadAdditional` may call `setChanged`, which reaches
+                    // the fake level's (absent) chunk source, so the load
+                    // runs with no level and the old one is put back.
                     BlockPos p = pos(w, 1);
                     BlockEntity be = at(p).getBlockEntity(p);
                     if (be != null) {
-                        be.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(
-                                net.minecraft.util.ProblemReporter.DISCARDING, ParityData.lookup,
-                                new net.minecraft.nbt.CompoundTag()));
+                        Level level = be.getLevel();
+                        set(BlockEntity.class, be, "level", null);
+                        try {
+                            be.loadWithComponents(net.minecraft.world.level.storage.TagValueInput.create(
+                                    net.minecraft.util.ProblemReporter.DISCARDING, ParityData.lookup,
+                                    new net.minecraft.nbt.CompoundTag()));
+                        } finally {
+                            set(BlockEntity.class, be, "level", level);
+                        }
                     }
                 }
                 case "swap" -> {
