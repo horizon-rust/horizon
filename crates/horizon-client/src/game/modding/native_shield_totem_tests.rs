@@ -5,8 +5,8 @@ use super::native_entity_refs::tests::with_game;
 use horizon_client::mobs::{Damage, DamageKind, Mob};
 use horizon_core::{geometry::Vec3, random::RandomSource};
 use mod_api::{
-    self, Hand, Hooks, LevelRandomHost, LivingDamagePostEvent, LivingShieldBlockEvent,
-    LivingUseTotemEvent,
+    self, Hand, Hooks, LevelRandomHost, LivingDamagePostEvent, LivingDeathProtectionEvent,
+    LivingShieldBlockEvent, LivingUseTotemEvent,
 };
 use std::sync::{Arc, Mutex};
 
@@ -17,9 +17,12 @@ struct Heard {
     /// The shield hook's entity, damage and whether vanilla blocked.
     shield: Vec<(i32, f32, bool)>,
     totem: Vec<(i32, Hand, String)>,
+    death_protection: Vec<(i32, String)>,
     /// What the shield hook sets: `blocked`, `blocked_damage`.
     set_block: Option<(bool, f32)>,
     cancel_totem: bool,
+    supply_protection: Option<&'static str>,
+    cancel_protection: bool,
     random_draw: bool,
 }
 
@@ -59,6 +62,25 @@ impl Hooks for Probe {
             .totem
             .push((event.entity, event.hand, event.item.to_string()));
         if heard.cancel_totem {
+            return mod_api::Flow::Cancel;
+        }
+        mod_api::Flow::Continue
+    }
+    fn living_death_protection(
+        &self,
+        _: &mut dyn LevelRandomHost,
+        event: &mut LivingDeathProtectionEvent<'_>,
+    ) -> mod_api::Flow {
+        let mut heard = self.0.lock().unwrap();
+        heard.order.push("death_protection");
+        heard
+            .death_protection
+            .push((event.entity, event.kind.to_string()));
+        if let Some(item) = heard.supply_protection {
+            let key = mod_api::__private::item_key(item).expect("registered item key");
+            *event.stack = Some(mod_api::ItemStack::new(key, 1).expect("valid stack"));
+        }
+        if heard.cancel_protection {
             return mod_api::Flow::Cancel;
         }
         mod_api::Flow::Continue
@@ -206,4 +228,120 @@ fn the_shield_hook_draws_from_the_hits_random() {
     let mut stream = horizon_core::random::LegacyRandom::new(5);
     let place = (0..64).find(|_| stream.next_int() == without).unwrap();
     assert_eq!(after(true), stream.next_int(), "after {place} draws");
+}
+
+#[test]
+#[ignore = "daily"]
+fn death_protection_fallback_saves_mob_with_empty_hands_and_applies_effects() {
+    let setup = Heard {
+        supply_protection: Some("minecraft:totem_of_undying"),
+        ..Heard::default()
+    };
+    let heard = heard(setup, |game| {
+        let mut hit = zombie(game, 226008);
+        hit.damage(
+            damage_level_of!(game),
+            1000.0,
+            Damage::of(DamageKind::Generic),
+        );
+        assert_eq!(hit.health, 1.0);
+        assert!(hit.has_effect("minecraft:regeneration"));
+        assert!(hit.has_effect("minecraft:absorption"));
+        assert!(hit.has_effect("minecraft:fire_resistance"));
+        assert!(hit.extra.main_hand_stack().is_none());
+        assert!(hit.extra.off_hand_id().is_none());
+    });
+    assert!(heard.totem.is_empty());
+    assert_eq!(
+        heard.death_protection,
+        [(226008, "minecraft:zombie".to_string())]
+    );
+    assert_eq!(heard.order, ["shield", "death_protection", "post"]);
+}
+
+#[test]
+#[ignore = "daily"]
+fn death_protection_fallback_none_or_cancel_still_kills_mob() {
+    // No supplied stack -> mob dies.
+    let no_answer = heard(Heard::default(), |game| {
+        let mut hit = zombie(game, 226009);
+        hit.damage(
+            damage_level_of!(game),
+            1000.0,
+            Damage::of(DamageKind::Generic),
+        );
+        assert_eq!(hit.health, 0.0);
+    });
+    assert_eq!(no_answer.death_protection.len(), 1);
+
+    // Supplied stack + cancel -> mob still dies.
+    let canceled = heard(
+        Heard {
+            supply_protection: Some("minecraft:totem_of_undying"),
+            cancel_protection: true,
+            ..Heard::default()
+        },
+        |game| {
+            let mut hit = zombie(game, 226010);
+            hit.damage(
+                damage_level_of!(game),
+                1000.0,
+                Damage::of(DamageKind::Generic),
+            );
+            assert_eq!(hit.health, 0.0);
+        },
+    );
+    assert_eq!(canceled.death_protection.len(), 1);
+
+    // Source bypassing invulnerability never calls the fallback hook.
+    let bypass = heard(
+        Heard {
+            supply_protection: Some("minecraft:totem_of_undying"),
+            ..Heard::default()
+        },
+        |game| {
+            let mut hit = zombie(game, 226011);
+            hit.damage(
+                damage_level_of!(game),
+                1000.0,
+                Damage::of(DamageKind::OutOfWorld),
+            );
+            assert_eq!(hit.health, 0.0);
+        },
+    );
+    assert!(bypass.death_protection.is_empty());
+}
+
+#[test]
+#[ignore = "daily"]
+fn death_protection_fallback_saves_player_and_uses_supplied_protector_in_apply_totem() {
+    let setup = Heard {
+        supply_protection: Some("minecraft:totem_of_undying"),
+        ..Heard::default()
+    };
+    let heard = heard(setup, |game| {
+        game.inventory[game.selected] = None;
+        game.offhand = None;
+        game.update_totem_ready();
+        game.hurt_player_by("minecraft:generic", 1000.0);
+        assert!(game.player.as_ref().unwrap().health.totem_used);
+        assert!(game.player.as_ref().unwrap().health.totem_item.is_some());
+        let body = game.apply_totem().expect("supplied protector applies");
+        assert_eq!(
+            body.protector.as_ref().map(|s| &*s.item),
+            Some("minecraft:totem_of_undying")
+        );
+        let p = game.player.as_ref().unwrap();
+        assert_eq!(p.health.health(), 1.0);
+        assert!(!p.health.totem_used);
+        assert!(p.health.totem_item.is_none());
+        assert!(game.inventory[game.selected].is_none());
+        assert!(game.offhand.is_none());
+        assert!(game.potions.effects.get("regeneration").is_some());
+        assert!(game.potions.effects.get("absorption").is_some());
+        assert!(game.potions.effects.get("fire_resistance").is_some());
+    });
+    assert!(heard.totem.is_empty());
+    assert_eq!(heard.death_protection.len(), 1);
+    assert_eq!(heard.death_protection[0].1, "minecraft:player");
 }
