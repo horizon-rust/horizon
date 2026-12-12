@@ -1061,6 +1061,36 @@ mod tests {
                 (Some(water), update)
             );
         }
+        // A differing third candidate, asserted directly (not via Previous,
+        // which shares this resolver). Air at the same level exerts no
+        // pressure against either fluid, so only the (a, c) water-lava
+        // pressure of 2 can form stone here: at gap02 24 it adds
+        // 2 * (1 - 24/25) = 0.08, and at 25 the check is skipped entirely.
+        let dry = Some(FluidStatus {
+            level: 63,
+            state: air,
+        });
+        aquifer.statuses[..4].copy_from_slice(&[wet, dry, hot, wet]);
+        for (gap02, density, block, update) in [
+            (24, -0.05, None, false),
+            (24, -0.1, Some(water), true),
+            (25, -0.05, Some(water), true),
+        ] {
+            let result = aquifer
+                .resolve(
+                    &mut context,
+                    [0; 3],
+                    density,
+                    [0, 0, gap02, gap02],
+                    [0, 1, 2, 3],
+                )
+                .unwrap();
+            assert_eq!(
+                (result, aquifer.should_schedule_fluid_update()),
+                (block, update),
+                "gap02 {gap02} density {density}"
+            );
+        }
     }
 
     /// The closest-cell search before the cell arrays, kept verbatim: a
@@ -1191,6 +1221,8 @@ mod tests {
     /// classification answer what the code before them answered, bit for bit:
     /// the same block (or default block), the same pending fluid update and the
     /// same errors, then the same cached locations, statuses and surfaces.
+    /// `Previous` shares the current `resolve`, so its pressure boundaries
+    /// are asserted directly in `water_lava_pressure_and_flow_boundaries`.
     /// Columns are swept top-down as the noise fill does (ocean water, the
     /// lava level below -54, cave air with barriers between aquifers), then
     /// blocks are asked in a scrambled order, then outside the grid.
