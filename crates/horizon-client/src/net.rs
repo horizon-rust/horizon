@@ -283,7 +283,7 @@ pub struct Session {
     /// Monotonic play epoch incremented on `StartConfiguration`.
     play_epoch: Arc<AtomicU64>,
     /// Play epoch last acknowledged by the game thread via `Event::Reconfigured`.
-    client_play_epoch: AtomicU64,
+    client_play_epoch: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
     pub address: String,
     pub name: String,
@@ -439,7 +439,7 @@ impl Session {
             writer: Arc::new(Mutex::new(None)),
             configuring: Arc::new(AtomicBool::new(false)),
             play_epoch: Arc::new(AtomicU64::new(0)),
-            client_play_epoch: AtomicU64::new(0),
+            client_play_epoch: Arc::new(AtomicU64::new(0)),
             thread: None,
             payloads: crate::raw_payloads::Transport::empty(),
             address: "studio-replay".to_owned(),
@@ -474,9 +474,10 @@ impl Session {
             .cloned()
             .unwrap_or_else(|_| crate::raw_payloads::Transport::empty());
         let thread_payloads = payloads.clone();
-        let writer = Arc::new(Mutex::new(None));
+        let writer: Arc<Mutex<Option<QueuedWriter>>> = Arc::new(Mutex::new(None));
         let configuring = Arc::new(AtomicBool::new(true));
         let play_epoch = Arc::new(AtomicU64::new(0));
+        let client_play_epoch = Arc::new(AtomicU64::new(0));
         let counters = Arc::new(Mutex::new(None));
         // Connection.initiateServerboundPlayConnection: a transfer's
         // handshake says so (ClientIntent.TRANSFER).
@@ -487,6 +488,64 @@ impl Session {
         let thread_configuring = configuring.clone();
         let thread_play_epoch = play_epoch.clone();
         let far = Arc::new(crate::lod_net::Inbox::default());
+        // The samplers' requests go out from their own threads, as `Session::send` does.
+        far.attach({
+            let (writer, configuring, play_epoch, client_play_epoch) = (
+                writer.clone(),
+                configuring.clone(),
+                play_epoch.clone(),
+                client_play_epoch.clone(),
+            );
+            Arc::new(
+                move |data: &[u8], inbox: &crate::lod_net::Inbox, epoch: u64| {
+                    use crate::lod_net::SinkOutcome;
+                    let packet = play::Serverbound::CustomPayload(cfg::CustomPayload {
+                        channel: crate::lod_net::CHANNEL.into(),
+                        data: data.to_vec(),
+                    });
+                    let Ok(body) = packet.try_encode() else {
+                        // Not sent: the game thread's `send` refuses it (with a
+                        // log) rather than the request vanishing here.
+                        return SinkOutcome::Declined;
+                    };
+                    // Sent only inside `send_if_current`, under the writer lock:
+                    // a cancellation (or reset) that completes before this point
+                    // bumps the inbox epoch first, so the stale request is
+                    // declined here and never reaches the (new) server.
+                    inbox.send_if_current(epoch, || {
+                        let mut writer = writer.lock().unwrap();
+                        // Not while the server has the connection back in configuration (a proxy's
+                        // next server): the game thread's `send_far_terrain` finds it there.
+                        // Configuration ends (and this clears) before the game thread
+                        // necessarily handles `Reconfiguring` and resets the inbox, so
+                        // also require, as `Session::send` does, that the game has
+                        // acknowledged the current play epoch: an old-world request
+                        // must not reach the new server in that window.
+                        if configuring.load(Ordering::Relaxed)
+                            || client_play_epoch.load(Ordering::Acquire)
+                                != play_epoch.load(Ordering::Acquire)
+                        {
+                            return SinkOutcome::Declined;
+                        }
+                        match writer.as_mut() {
+                            Some(w) => {
+                                if w.send(&body).is_err() {
+                                    // The writer queue full-closed the transport: this
+                                    // request is gone, not sent. Report it gone so the
+                                    // inbox releases its waiter instead of retrying on
+                                    // the dead writer.
+                                    w.shutdown();
+                                    SinkOutcome::Gone
+                                } else {
+                                    SinkOutcome::Sent
+                                }
+                            }
+                            None => SinkOutcome::Declined,
+                        }
+                    })
+                },
+            )
+        });
         let thread_far = far.clone();
         let recorder = Arc::new(Mutex::new(None));
         let thread_recorder = recorder.clone();
@@ -545,7 +604,7 @@ impl Session {
             writer,
             configuring,
             play_epoch,
-            client_play_epoch: AtomicU64::new(0),
+            client_play_epoch,
             thread,
             address: address.to_owned(),
             name: name.to_owned(),
@@ -1138,9 +1197,25 @@ fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersio
     if !older_servers_enabled() {
         return None;
     }
-    let (json, _) = ping(address, Duration::from_secs(5)).ok()?;
-    let protocol = i32::try_from(json["version"]["protocol"].as_i64()?).ok()?;
-    ServerVersion::from_protocol(protocol).filter(|v| *v != ServerVersion::Current)
+    let (json, _) = match ping(address, Duration::from_secs(5)) {
+        Ok(res) => res,
+        Err(e) => {
+            log::warn!("older_server ping failed for {address}: {e}");
+            return None;
+        }
+    };
+    let Some(protocol) = json["version"]["protocol"]
+        .as_i64()
+        .and_then(|p| i32::try_from(p).ok())
+    else {
+        log::warn!("older_server ping for {address} returned no valid protocol number");
+        return None;
+    };
+    let Some(version) = ServerVersion::from_protocol(protocol) else {
+        log::warn!("older_server ping for {address} returned unrecognized protocol {protocol}");
+        return None;
+    };
+    (version != ServerVersion::Current).then_some(version)
 }
 
 /// `Connection.exceptionCaught`: a read that timed out ends with
@@ -1458,6 +1533,38 @@ fn publish_bundle(send: &ingress::Producer<Event>, events: Vec<Event>) -> Result
         .map_err(bundle_refusal)
 }
 
+/// Defensive fallback for 1.21.1-layout `player_position` packets (`34..=38` bytes:
+/// `x: f64, y: f64, z: f64, yaw: f32, pitch: f32, flags: u8, teleport: VarInt`).
+fn decode_legacy_player_position(payload: &[u8]) -> Option<play::PlayerPosition> {
+    if !(34..=38).contains(&payload.len()) {
+        return None;
+    }
+    let mut r = horizon_protocol::buf::Reader::new(payload);
+    let x = r.f64().ok()?;
+    let y = r.f64().ok()?;
+    let z = r.f64().ok()?;
+    let yaw = r.f32().ok()?;
+    let pitch = r.f32().ok()?;
+    let flags = r.u8().ok()?;
+    let teleport = r.varint().ok()?;
+    if r.remaining() != 0 {
+        return None;
+    }
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() || !yaw.is_finite() || !pitch.is_finite()
+    {
+        return None;
+    }
+    let f = i32::from(flags);
+    Some(play::PlayerPosition {
+        teleport,
+        position: [x, y, z],
+        delta: [0.0; 3],
+        yaw,
+        pitch,
+        relatives: f | ((f & 7) << 5),
+    })
+}
+
 fn receive_play(
     reader: &mut ConnReader,
     shared_writer: &Arc<Mutex<Option<QueuedWriter>>>,
@@ -1502,20 +1609,37 @@ fn receive_play(
             ) {
                 Ok(p) => p,
                 Err(err) => {
-                    if id == horizon_protocol::ids::play::clientbound::CUSTOM_PAYLOAD {
-                        return Err(Reason::exception(
-                            format!("custom play payload refused: {err}"),
-                            err.to_string(),
-                        ));
+                    if id == horizon_protocol::ids::play::clientbound::PLAYER_POSITION
+                        && (34..=38).contains(&payload.len())
+                        && shared_writer.lock().unwrap().as_ref().is_some_and(|w| {
+                            w.server_version() != horizon_protocol::adapter::ServerVersion::Current
+                        })
+                        && let Some(pos) = decode_legacy_player_position(&payload)
+                    {
+                        log::warn!(
+                            "Decoded 1.21.1-layout player_position ({}B) via legacy fallback",
+                            payload.len(),
+                        );
+                        play::Clientbound::PlayerPosition(pos)
+                    } else {
+                        if id == horizon_protocol::ids::play::clientbound::CUSTOM_PAYLOAD {
+                            return Err(Reason::exception(
+                                format!("custom play payload refused: {err}"),
+                                err.to_string(),
+                            ));
+                        }
+                        let name = horizon_protocol::ids::name(
+                            horizon_protocol::State::Play,
+                            horizon_protocol::Direction::Clientbound,
+                            id,
+                        )
+                        .unwrap_or("?");
+                        let _ = send.send(Event::DecodeError(format!(
+                            "{name} ({}B): {err}",
+                            payload.len()
+                        )));
+                        continue;
                     }
-                    let name = horizon_protocol::ids::name(
-                        horizon_protocol::State::Play,
-                        horizon_protocol::Direction::Clientbound,
-                        id,
-                    )
-                    .unwrap_or("?");
-                    let _ = send.send(Event::DecodeError(format!("{name}: {err}")));
-                    continue;
                 }
             };
             if matches!(&packet, play::Clientbound::BundleDelimiter(_)) {
@@ -2502,6 +2626,56 @@ mod tests {
         assert!(super::older_servers_setting(None));
         assert!(super::older_servers_setting(Some(OsStr::new("1"))));
         assert!(!super::older_servers_setting(Some(OsStr::new("0"))));
+    }
+
+    #[test]
+    fn legacy_player_position_fallback_decodes_34_byte_payload_and_rejects_short() {
+        let mut w = horizon_protocol::buf::Writer::new();
+        w.f64(10.5);
+        w.f64(64.0);
+        w.f64(-22.25);
+        w.f32(90.0);
+        w.f32(-15.0);
+        w.u8(0b0000_0101); // relative X and Z
+        w.varint(42);
+        assert_eq!(w.data.len(), 34);
+
+        let pos = super::decode_legacy_player_position(&w.data).expect("34B 1.21.1 payload");
+        assert_eq!(pos.position, [10.5, 64.0, -22.25]);
+        assert_eq!(pos.delta, [0.0; 3]);
+        assert_eq!(pos.yaw, 90.0);
+        assert_eq!(pos.pitch, -15.0);
+        assert_eq!(pos.teleport, 42);
+        assert_eq!(pos.relatives, 0b0000_0101 | ((0b0000_0101 & 7) << 5));
+
+        assert!(super::decode_legacy_player_position(&[0u8; 10]).is_none());
+        let mut extra = w.data.clone();
+        extra.push(0);
+        assert!(super::decode_legacy_player_position(&extra).is_none());
+
+        // Coordinates whose IEEE-754 bytes start with >=0x80 (e.g. negative x) fail 26.3's
+        // leading VarInt decode with "VarInt too big", not "needed "; legacy fallback must
+        // still decode them when the negotiated server version is not Current.
+        let mut neg = horizon_protocol::buf::Writer::new();
+        neg.f64(-125_356.538_201_987_74);
+        neg.f64(64.0);
+        neg.f64(0.0);
+        neg.f32(0.0);
+        neg.f32(0.0);
+        neg.u8(0);
+        neg.varint(1);
+        assert_eq!(neg.data.len(), 34);
+        assert!(
+            play::Clientbound::decode_with_payload_codecs(
+                horizon_protocol::ids::play::clientbound::PLAYER_POSITION,
+                &neg.data,
+                &Default::default(),
+            )
+            .is_err()
+        );
+        let neg_pos =
+            super::decode_legacy_player_position(&neg.data).expect("negative x legacy 34B");
+        assert_eq!(neg_pos.position[0], -125_356.538_201_987_74);
     }
 
     use super::*;
@@ -3661,7 +3835,7 @@ mod tests {
                 writer: writer.clone(),
                 configuring: Arc::new(AtomicBool::new(false)),
                 play_epoch: Arc::new(AtomicU64::new(0)),
-                client_play_epoch: AtomicU64::new(0),
+                client_play_epoch: Arc::new(AtomicU64::new(0)),
                 thread: Some(thread),
                 address: "local".into(),
                 name: "TestPlayer".into(),
@@ -4079,7 +4253,7 @@ mod tests {
             writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
             configuring: Arc::new(AtomicBool::new(false)),
             play_epoch: Arc::new(AtomicU64::new(0)),
-            client_play_epoch: AtomicU64::new(0),
+            client_play_epoch: Arc::new(AtomicU64::new(0)),
             thread: None,
             address: "local".into(),
             name: "Player".into(),
@@ -4126,7 +4300,7 @@ mod tests {
             writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
             configuring: Arc::new(AtomicBool::new(false)),
             play_epoch: Arc::new(AtomicU64::new(0)),
-            client_play_epoch: AtomicU64::new(0),
+            client_play_epoch: Arc::new(AtomicU64::new(0)),
             thread: None,
             address: "local".into(),
             name: "Player".into(),
@@ -4467,7 +4641,7 @@ mod tests {
             writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
             configuring: Arc::new(AtomicBool::new(false)),
             play_epoch: Arc::new(AtomicU64::new(0)),
-            client_play_epoch: AtomicU64::new(0),
+            client_play_epoch: Arc::new(AtomicU64::new(0)),
             thread: None,
             address: "local".into(),
             name: "StudioTester".into(),
@@ -5382,7 +5556,7 @@ mod tests {
             writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
             configuring: Arc::new(AtomicBool::new(false)),
             play_epoch: Arc::new(AtomicU64::new(0)),
-            client_play_epoch: AtomicU64::new(0),
+            client_play_epoch: Arc::new(AtomicU64::new(0)),
             thread: None,
             address: "local".into(),
             name: "Player".into(),
