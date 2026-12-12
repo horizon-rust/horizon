@@ -12,7 +12,7 @@ use super::{
 use crate::health::{Attack, DamageLevel, mob_source};
 use crate::sculk::{self, Context, Info};
 use horizon_core::{
-    geometry::{Vec3, trig::Mth},
+    geometry::{Aabb, Axis, Vec3, border::BorderGeometry, trig::Mth},
     random::RandomSource,
 };
 use horizon_protocol::entity_data::PositionSource;
@@ -424,11 +424,39 @@ fn allied(teams: &super::Teams<'_>, warden: u32, source: Option<Who>) -> bool {
     };
     crate::scoreboard::teams_allied(teams.of(Who::Mob(warden)), teams.of(source))
 }
+/// `WorldBorder.isWithinBounds(BlockPos)`: the block's own x/z, no margin;
+/// no border in this world view counts as within.
+pub fn block_within_border(border: Option<&BorderGeometry>, pos: [i32; 3]) -> bool {
+    border.is_none_or(|b| b.is_within_bounds(f64::from(pos[0]), f64::from(pos[2]), 0.0))
+}
+/// `WorldBorder.isWithinBounds(AABB)`: both corners, the far one pulled in
+/// by `1.0E-5F`; no border in this world view counts as within.
+pub fn box_within_border(border: Option<&BorderGeometry>, bounds: Aabb) -> bool {
+    let Some(border) = border else { return true };
+    let inset = f64::from(1.0e-5_f32);
+    border.is_within_bounds(bounds.min(Axis::X), bounds.min(Axis::Z), 0.0)
+        && border.is_within_bounds(
+            bounds.max(Axis::X) - inset,
+            bounds.max(Axis::Z) - inset,
+            0.0,
+        )
+}
 /// A `GameEvent.Context` as this warden reads it: `canReceiveVibration`
 /// refuses a living source its `canTargetEntity` rejects, allies included.
-pub fn heard_by(ctx: Context, teams: &super::Teams<'_>, warden: u32) -> Context {
+/// `source_in_border` is that rejection's border half
+/// (`isWithinBounds` of the source's box), by caller, which holds the
+/// source; a living source with no player or mob actor is an armor stand,
+/// which `canTargetEntity` excludes outright.
+pub fn heard_by(
+    ctx: Context,
+    teams: &super::Teams<'_>,
+    warden: u32,
+    source_in_border: bool,
+) -> Context {
     Context {
         targetable: ctx.targetable
+            && source_in_border
+            && !(ctx.living && ctx.source.and_then(|source| source.actor()).is_none())
             && !allied(teams, warden, ctx.source.and_then(|source| source.actor())),
         ..ctx
     }
@@ -441,7 +469,8 @@ pub fn can_be_targeted(m: &Mob) -> bool {
 }
 
 /// `Warden.canTargetEntity`: living, neither creative nor spectator, not a
-/// warden, not an ally, not invulnerable, alive.
+/// warden, not an ally, not invulnerable, alive, and its box within the
+/// world border. (An armor stand never arrives as a `Who`.)
 pub fn can_target(w: &MobWorld, warden: u32, who: Who) -> bool {
     let targetable = match who {
         Who::Player => w
@@ -451,7 +480,10 @@ pub fn can_target(w: &MobWorld, warden: u32, who: Who) -> bool {
             .seen(id)
             .is_some_and(|s| s.alive && s.species != Species::Warden && !s.invulnerable),
     };
-    targetable && !allied(&w.teams, warden, Some(who))
+    targetable
+        && !allied(&w.teams, warden, Some(who))
+        && w.target_info(who)
+            .is_some_and(|t| box_within_border(w.border, t.bounds))
 }
 fn position_of(w: &MobWorld, who: Who) -> Option<Vec3> {
     w.target_info(who).map(|t| t.position)
@@ -601,8 +633,14 @@ pub fn brain_target(m: &Mob) -> Option<Who> {
 
 // ---- vibrations ----
 
-/// `Warden.VibrationUser.canReceiveVibration`.
-pub fn can_receive_vibration(m: &Mob, _now: i64, ctx: &Context) -> bool {
+/// `Warden.VibrationUser.canReceiveVibration`: the event's block within the
+/// world border, besides the cooldown, digging and targetable tests.
+pub fn can_receive_vibration(
+    m: &Mob,
+    border: Option<&BorderGeometry>,
+    pos: [i32; 3],
+    ctx: &Context,
+) -> bool {
     let Some(st) = m.extra.warden.as_ref() else {
         return false;
     };
@@ -610,6 +648,7 @@ pub fn can_receive_vibration(m: &Mob, _now: i64, ctx: &Context) -> bool {
         && m.alive()
         && !st.brain.mem.vibration_cooldown.present()
         && !digging_or_emerging(m)
+        && block_within_border(border, pos)
         && (!ctx.living || ctx.targetable)
 }
 /// `VibrationSystem.Listener.handleGameEvent` for the warden: a free
@@ -622,6 +661,7 @@ pub fn listen(
     event: &'static str,
     pos: [f64; 3],
     ctx: &Context,
+    border: Option<&BorderGeometry>,
     occluded: impl Fn([f64; 3], [f64; 3]) -> bool,
 ) -> bool {
     let eye = [m.position.x, m.position.y + m.kind.eye_height, m.position.z];
@@ -647,8 +687,13 @@ pub fn listen(
     {
         return true;
     }
+    let at = [
+        pos[0].floor() as i32,
+        pos[1].floor() as i32,
+        pos[2].floor() as i32,
+    ];
     if !sculk::valid_vibration(listens, event, ctx)
-        || !can_receive_vibration(m, i64::from(m.age), ctx)
+        || !can_receive_vibration(m, border, at, ctx)
         || occluded(pos, eye)
     {
         return false;
@@ -700,9 +745,10 @@ pub fn hear_mob_events(
             living: true,
             ..Context::default()
         };
+        let source_in_border = who.is_some_and(|s| box_within_border(w.border, s.bounds()));
         for m in mobs.iter_mut().filter(|m| m.extra.warden.is_some()) {
-            let ctx = heard_by(ctx, &w.teams, m.id);
-            listen(m, w.game_time, event, at, &ctx, |a, b| {
+            let ctx = heard_by(ctx, &w.teams, m.id, source_in_border);
+            listen(m, w.game_time, event, at, &ctx, w.border, |a, b| {
                 sculk::is_occluded(a, b, |p| {
                     let block = w.world.block(p.x, p.y, p.z);
                     w.has_tag(

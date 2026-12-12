@@ -1169,14 +1169,43 @@ impl Game<'_> {
             return;
         }
         let now = self.world.game_time;
-        let ctx = warden::heard_by(*ctx, &self.mob_teams(), self.mobs[index].id);
+        // `Warden.canTargetEntity` on the source: its box within the border
+        // (an armor stand has no player or mob actor, so it is refused in
+        // `heard_by` itself).
+        let geometry = self.border.geometry();
+        let source_in_border = match ctx.source.and_then(|s| s.actor()) {
+            Some(Who::Player) => self
+                .player
+                .as_ref()
+                .is_some_and(|p| warden::box_within_border(Some(geometry), p.bounds())),
+            Some(Who::Mob(id)) => self
+                .mobs
+                .iter()
+                .find(|m| m.id == id)
+                .is_some_and(|m| warden::box_within_border(Some(geometry), m.bounds())),
+            None => true,
+        };
+        let ctx = warden::heard_by(
+            *ctx,
+            &self.mob_teams(),
+            self.mobs[index].id,
+            source_in_border,
+        );
         let (occludes, world) = (&self.sculk.tables.occludes, &self.world);
-        let avoided = warden::listen(&mut self.mobs[index], now, event, pos, &ctx, |a, b| {
-            sculk::is_occluded(a, b, |p| {
-                let state = world.block(p.x, p.y, p.z);
-                occludes.get(state.0 as usize).copied().unwrap_or(false)
-            })
-        });
+        let avoided = warden::listen(
+            &mut self.mobs[index],
+            now,
+            event,
+            pos,
+            &ctx,
+            Some(geometry),
+            |a, b| {
+                sculk::is_occluded(a, b, |p| {
+                    let state = world.block(p.x, p.y, p.z);
+                    occludes.get(state.0 as usize).copied().unwrap_or(false)
+                })
+            },
+        );
         if avoided {
             self.trigger_player("minecraft:avoid_vibration");
         }

@@ -345,9 +345,23 @@ pub(super) fn convert_to_villager(
 ) -> Vec<ItemStack> {
     carry_over(from, to, false);
     let mut drops_out = Vec::new();
-    // `EquipmentSlot.VALUES` order: main hand, off hand, feet, legs, chest, head.
-    for (slot, name) in drops::SLOTS.iter().take(6).enumerate() {
-        let Some(stack) = finalize::item_stack(from, slot) else {
+    // `dropPreservedEquipment` over `EquipmentSlot.VALUES` order: main hand,
+    // off hand, feet, legs, chest, head, body, saddle — nothing stays worn.
+    for (slot, name) in drops::SLOTS.iter().enumerate() {
+        // `finalize::item_stack` has no body stack (the body item and its
+        // components live in the extra), so read that slot's stack directly;
+        // a saddle's kept stack likewise, falling back to the synthesized one.
+        let stack = if slot == horizon_items::equipment::BODY {
+            from.extra.body_stack().cloned()
+        } else if slot == horizon_items::equipment::SADDLE {
+            from.extra
+                .slot_stack(slot)
+                .cloned()
+                .or_else(|| finalize::item_stack(from, slot))
+        } else {
+            finalize::item_stack(from, slot)
+        };
+        let Some(stack) = stack else {
             continue;
         };
         drops::clear_slot(to, name);
@@ -400,11 +414,19 @@ mod tests {
         assert_eq!(zombie.extra.body_id(), Some("minecraft:wolf_armor"));
         assert_eq!(zombie.extra.body_damage(), 7);
         assert_eq!(zombie.extra.body_stack(), source.extra.body_stack());
+        zombie.set_saddle(Some(horizon_client::items::ItemStack::new(
+            "minecraft:saddle",
+            1,
+        )));
         let mut cured = mob(3, "minecraft:villager");
-        convert_to_villager(&zombie, &mut cured, true, &Enchantments::default());
-        assert_eq!(cured.extra.body_id(), Some("minecraft:wolf_armor"));
-        assert_eq!(cured.extra.body_damage(), 7);
-        assert_eq!(cured.extra.body_stack(), source.extra.body_stack());
+        let drops = convert_to_villager(&zombie, &mut cured, true, &Enchantments::default());
+        // `dropPreservedEquipment` runs over every slot: the body armour is
+        // not preserved on a zombie villager, so it vanishes unworn.
+        assert_eq!(cured.extra.body_id(), None);
+        assert_eq!(cured.extra.body_stack(), None);
+        // A saddle's drop chance is preserved, so it drops instead of staying.
+        assert_eq!(drops.len(), 1, "{drops:?}");
+        assert_eq!(drops[0].item.as_ref(), "minecraft:saddle");
     }
 
     #[test]
