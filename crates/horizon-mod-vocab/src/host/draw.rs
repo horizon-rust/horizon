@@ -417,6 +417,18 @@ pub trait BlockEntityDrawContext {
     fn set_glint(&mut self, glint: bool) {
         unimplemented!("BlockEntityDrawContext::draw_set_glint")
     }
+    /// `RenderTypes.text`: with `false`, what is drawn next is lit as text is (`AllIcons.render`
+    /// draws Create's in-world icons so), by its light and tint alone, with no shading by the way
+    /// it faces, until `set_shade(true)`. Shaded, an entity's faces take `Lighting`'s two level
+    /// lights (a face towards north or south about 0.74 of its colour, east or west about 0.5,
+    /// down 0.4). It covers quads, boxes, blocks, models and model parts. Text and fluid boxes are
+    /// never shaded by direction, `terrain_model` has its own `shade` option, and items keep their
+    /// own lighting. Each call starts shaded; kept geometry (`keep`) stays as it was drawn. Under
+    /// a shader pack the pack gets these faces' unshaded colour and their normal, and lights
+    /// them as the rest of the block entity or mob.
+    fn set_shade(&mut self, shade: bool) {
+        unimplemented!("BlockEntityDrawContext::draw_set_shade")
+    }
     /// In an entity layer (`EntityRenderLayer::submit`), moves what is drawn next into vanilla's
     /// model frame of the entity: the pose `LivingEntityRenderer` draws the model and its layers
     /// in, after the bed offset, the entity's scale, `setupRotations` (lying in a bed, the swim

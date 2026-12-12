@@ -236,6 +236,9 @@ pub struct BlockEntityDraw {
     records: Vec<PreparedRecord>,
     /// What is drawn shows the enchanted armour glint (`native_draw_set_glint`).
     glint: bool,
+    /// What is drawn is shaded by the way it faces, as an entity's faces are; clear, it is lit
+    /// as text is (`native_draw_set_shade`).
+    shade: bool,
     /// In an entity layer's draw: the step from its first pose to vanilla's model frame of the
     /// entity (`native_draw_model_frame`). None in every other draw.
     model_frame: Option<Mat4>,
@@ -332,7 +335,9 @@ pub(super) fn place_turning(
         let mut v = *v;
         if let Some(m) = turn {
             v.pos = m.transform_point3(Vec3::from_array(v.pos)).to_array();
-            if v.normal[3] != 0 {
+            // An unshaded face (`w` 0, `shade_from`) keeps its normal for a shader pack: it
+            // turns too.
+            if v.normal[..3] != [0; 3] {
                 let n = Vec3::new(
                     f32::from(v.normal[0]),
                     f32::from(v.normal[1]),
@@ -380,6 +385,7 @@ impl BlockEntityDraw {
             prepared: false,
             records: Vec::new(),
             glint: false,
+            shade: true,
             model_frame: None,
         }
     }
@@ -416,10 +422,11 @@ impl BlockEntityDraw {
         self.spins.last().is_some_and(|(_, spin)| spin.is_some())
     }
 
-    /// Record a prepared copy at the current vertex, unless this draw is CPU-only, spinning or
-    /// glinting (the glint is the CPU vertices' own).
+    /// Record a prepared copy at the current vertex, unless this draw is CPU-only, spinning,
+    /// glinting (the glint is the CPU vertices' own) or unshaded (prepared copies are shaded by
+    /// their normals).
     fn defer_model(&mut self, slot: u32, generation: u64, tint: u32) -> bool {
-        if !self.prepared || self.spinning() || self.glint {
+        if !self.prepared || self.spinning() || self.glint || !self.shade {
             return false;
         }
         self.records.push(PreparedRecord {
@@ -600,6 +607,23 @@ impl BlockEntityDraw {
             v.glint_uv = v.uv;
         }
     }
+    /// The vertices from `start` on are lit as text is when shading is off
+    /// (`native_draw_set_shade`): a normal the entity shader shades by (`normal.w` of magnitude
+    /// 64 or more) no longer shades, and a face culled from behind stays culled (`w` 1). The
+    /// normal itself stays, for a shader pack's lighting.
+    fn shade_from(&mut self, start: usize) {
+        if self.shade {
+            return;
+        }
+        for v in self.vertices.iter_mut().skip(start) {
+            v.normal[3] = match v.normal[3] {
+                // -126 shades and culls (`entityCutoutCull`); -127 and 127 shade both sides.
+                -126..=-64 => 1,
+                64..=127 | -128..=-127 => 0,
+                w => w,
+            };
+        }
+    }
     /// A quad of `corners` (blocks, under the pose) with unit UVs, shaded as
     /// vanilla's block entity models are (`Lighting`'s two lights).
     fn quad(&mut self, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4], sprite: Rect, tint: u32) {
@@ -623,8 +647,20 @@ impl BlockEntityDraw {
         // normal, the shader lights it, as `draw_block`'s faces are lit);
         // a part standing still keeps its light in its colour.
         let (color, normal) = if self.spinning() {
+            // Unshaded, the normal still turns with the part, for a shader pack; its `w` is 0
+            // so the entity shader does not shade by it.
             let n = (normal * 127.0).round();
-            (shaded(tint, 1.0), [n.x as i8, n.y as i8, n.z as i8, 127])
+            (
+                shaded(tint, 1.0),
+                [
+                    n.x as i8,
+                    n.y as i8,
+                    n.z as i8,
+                    if self.shade { 127 } else { 0 },
+                ],
+            )
+        } else if !self.shade {
+            (shaded(tint, 1.0), [0; 4])
         } else {
             (shaded(tint, diffuse(normal, self.lights)), [0; 4])
         };
@@ -827,6 +863,7 @@ impl Game<'_> {
             ),
             records: Vec::new(),
             glint: false,
+            shade: true,
             model_frame: None,
         };
         let now = self.world.game_time;
@@ -893,6 +930,7 @@ impl Game<'_> {
             draw.spins.clear();
             draw.records.clear();
             draw.glint = false;
+            draw.shade = true;
             self.api_block_entity_submit(pos, block, id, entity, &mut draw);
             self.finish_prepared_draw(&mut draw, corner, camera);
             // The turning parts, from the start of this block's vertices.
@@ -1052,6 +1090,13 @@ impl Game<'_> {
     /// models and model parts, not items (an item's own foil), text, terrain models or fluids.
     pub(super) fn native_draw_set_glint(&self, draw: &mut BlockEntityDraw, glint: bool) {
         draw.glint = glint;
+    }
+    /// `RenderTypes.text`: what is drawn next is lit by its light and tint alone, as text is, with
+    /// no shading by the way it faces, until `native_draw_set_shade(true)`: quads, boxes, blocks,
+    /// models and model parts. Text and fluid boxes are never shaded by direction, terrain models
+    /// have their own option and items their own lighting.
+    pub(super) fn native_draw_set_shade(&self, draw: &mut BlockEntityDraw, shade: bool) {
+        draw.shade = shade;
     }
     /// In an entity layer's draw, multiplies the current pose by the step to vanilla's model
     /// frame of the entity (`LivingEntityRenderer`'s pose for the model and its layers): true.
@@ -1242,6 +1287,7 @@ impl Game<'_> {
         let pose = draw.pose();
         let start = draw.vertices.len();
         self.block_model_vertices(id, 42, pose, draw.light, true, &mut draw.vertices);
+        draw.shade_from(start);
         draw.glint_from(start);
         true
     }
@@ -1288,6 +1334,7 @@ impl Game<'_> {
             &mut draw.vertices,
         );
         super::minecarts::scale_tint_alpha(&mut draw.vertices[start..], faces, tint);
+        draw.shade_from(start);
         draw.glint_from(start);
         Ok(())
     }
@@ -1454,6 +1501,7 @@ mod tests {
             prepared: false,
             records: Vec::new(),
             glint: false,
+            shade: true,
             model_frame: None,
         }
     }
@@ -2994,6 +3042,169 @@ mod tests {
         assert_eq!(v.color >> 24, 0xFF);
     }
 
+    /// Each face of a block, with what vanilla's entity lighting leaves of a colour on it:
+    /// `minecraft_mix_light` (`min(1, 0.4 + 0.6 * (max(0, l0.n) + max(0, l1.n)))`) under
+    /// `Lighting`'s level lights `l0 = (0.2, 1, -0.7)` and `l1 = (-0.2, 1, 0.7)`, normalised:
+    /// down 0.4, up 1 (clamped), north and south 0.4 + 0.6 * 0.7 / sqrt(1.53), east and west
+    /// 0.4 + 0.6 * 0.2 / sqrt(1.53). Worked by hand, not by the code under test.
+    const VANILLA_SHADE: [(Direction, [f32; 3], f32); 6] = [
+        (Direction::Down, [0.0, -1.0, 0.0], 0.4),
+        (Direction::Up, [0.0, 1.0, 0.0], 1.0),
+        (Direction::North, [0.0, 0.0, -1.0], 0.739_567),
+        (Direction::South, [0.0, 0.0, 1.0], 0.739_567),
+        (Direction::West, [-1.0, 0.0, 0.0], 0.497_014),
+        (Direction::East, [1.0, 0.0, 0.0], 0.497_014),
+    ];
+
+    /// A whole block's face towards `direction`, as `FaceBakery` bakes a model element's.
+    fn block_face(direction: Direction) -> horizon_assets::bake::ModelQuad {
+        let (from, to) = ([0.0; 3], [16.0; 3]);
+        let material = Material {
+            sprite: String::new(),
+            force_translucent: false,
+        };
+        bake_flat_face(
+            from,
+            to,
+            default_uv(from, to, direction),
+            direction,
+            material,
+            -1,
+        )
+        .unwrap()
+    }
+
+    /// `draw` with its block's six faces drawn, one quad each, in `VANILLA_SHADE`'s order: as
+    /// `quad` draws them (`model` set), or as `model` and `block` draw a model's faces.
+    fn six_faces(draw: &mut BlockEntityDraw, model: bool) {
+        for (direction, _, _) in VANILLA_SHADE {
+            let quad = block_face(direction);
+            let start = draw.vertices.len();
+            if model {
+                let face = super::super::minecarts::PreparedModelFace::new(&quad, sprite());
+                super::super::minecarts::emit_model_faces(
+                    [(face, draw.light)],
+                    draw.pose(),
+                    true,
+                    |_| None,
+                    &mut draw.vertices,
+                );
+                draw.shade_from(start);
+            } else {
+                draw.quad(quad.positions, quad.uv, sprite(), 0xFFFFFF);
+            }
+        }
+    }
+
+    /// `set_shade(false)` (`RenderTypes.text`): a quad keeps its tint whichever way it faces, and
+    /// a model's faces lose the normal the entity shader shades by, while shaded ones keep
+    /// vanilla's entity shading; an unshaded model is never handed to the prepared (GPU
+    /// instance) path, which shades its copies by their normals.
+    #[test]
+    fn an_unshaded_face_is_lit_by_its_light_alone_whichever_way_it_faces() {
+        let mut shaded_draw = draw();
+        six_faces(&mut shaded_draw, false);
+        for (i, (direction, _, shade)) in VANILLA_SHADE.into_iter().enumerate() {
+            let v = shaded_draw.vertices[i * 4];
+            let want = 255.0 * shade;
+            for channel in v.color.to_le_bytes()[..3].iter() {
+                assert!(
+                    (f32::from(*channel) - want).abs() <= 1.0,
+                    "{direction:?}: {:#x} for {want}",
+                    v.color
+                );
+            }
+        }
+        let mut model = draw();
+        six_faces(&mut model, true);
+        assert!(model.vertices.iter().all(|v| v.normal[3] == 127));
+
+        let mut unshaded = draw();
+        unshaded.shade = false;
+        six_faces(&mut unshaded, false);
+        six_faces(&mut unshaded, true);
+        assert_eq!(unshaded.vertices.len(), 48);
+        for v in &unshaded.vertices {
+            assert_eq!(v.color, u32::MAX);
+            assert_eq!(v.normal[3], 0, "no direction shading in the shader");
+            assert_eq!(v.light, 0xF0F0);
+        }
+        // The model faces keep their outward normal for a shader pack's own lighting.
+        assert_eq!(unshaded.vertices[24].normal[..3], [0, -127, 0]);
+
+        unshaded.prepared = true;
+        assert!(!unshaded.defer_model(0, 1, u32::MAX));
+        unshaded.shade = true;
+        assert!(unshaded.defer_model(0, 1, u32::MAX));
+    }
+
+    /// The pixels vanilla draws a full-bright white face in, shaded (an entity render type) and
+    /// not (`RenderTypes.text`), facing each way, through the real entity shader: the texel
+    /// times the light map's colour (the test frame's is 128, 192, 255), times `VANILLA_SHADE`
+    /// when shaded. Both routes: `quad`'s baked colour and a model's shader-lit normal.
+    #[test]
+    #[ignore = "daily"]
+    fn unshaded_faces_draw_the_texel_and_shaded_ones_vanillas_entity_shading() {
+        const LIGHT_MAP: [f32; 3] = [128.0, 192.0, 255.0];
+        let white = [255u8; 16 * 16 * 4];
+        let full = Rect {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 1.0,
+            v1: 1.0,
+            w: 16,
+            h: 16,
+        };
+        for model in [false, true] {
+            for shade in [true, false] {
+                let mut d = draw();
+                d.poses = vec![Mat4::IDENTITY];
+                d.shade = shade;
+                for (direction, normal, vanilla) in VANILLA_SHADE {
+                    let quad = block_face(direction);
+                    d.vertices.clear();
+                    if model {
+                        let face = super::super::minecarts::PreparedModelFace::new(&quad, full);
+                        super::super::minecarts::emit_model_faces(
+                            [(face, d.light)],
+                            Mat4::IDENTITY,
+                            true,
+                            |_| None,
+                            &mut d.vertices,
+                        );
+                        d.shade_from(0);
+                    } else {
+                        d.quad(quad.positions, quad.uv, full, 0xFFFFFF);
+                    }
+                    // Look straight at the face: its outward normal turned towards the viewer.
+                    let normal = Vec3::from_array(normal);
+                    let centre = Vec3::splat(0.5) + normal * 0.5;
+                    let view = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5))
+                        * Mat4::from_scale(Vec3::new(1.5, 1.5, 0.1))
+                        * Mat4::from_quat(Quat::from_rotation_arc(normal, Vec3::Z))
+                        * Mat4::from_translation(-centre);
+                    let pixels = horizon_client::gfx::entity_pixel_test::render(
+                        &d.vertices,
+                        [16, 16],
+                        &white,
+                        view,
+                        false,
+                    )
+                    .expect("software Vulkan entity pixels");
+                    let at = (32 * 64 + 32) * 4;
+                    let factor = if shade { vanilla } else { 1.0 };
+                    for (got, light) in pixels[at..at + 3].iter().zip(LIGHT_MAP) {
+                        let want = light * factor;
+                        assert!(
+                            (f32::from(*got) - want).abs() <= 1.0,
+                            "model {model}, shade {shade}, {direction:?}: {got} for {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// A frustum that sees nothing.
     struct Blind;
     impl Cull for Blind {
@@ -3084,6 +3295,50 @@ mod tests {
             &mut out,
         );
         assert!(close(out[1].pos, [11.0, 0.5, 0.5]), "{:?}", out[1].pos);
+    }
+
+    /// An unshaded model face (`set_shade(false)`: `w` 0, its normal kept for a shader pack)
+    /// turns its normal with a spinning part, and stays unshaded.
+    #[test]
+    fn an_unshaded_spinning_face_turns_its_normal_and_stays_unshaded() {
+        let mut draw = draw();
+        draw.spin([0.0, 1.0, 0.0], [0.5, 0.5, 0.5], 90.0, 0.0);
+        draw.vertices.push(Vertex {
+            pos: [1.0, 0.5, 0.5],
+            normal: [127, 0, 0, 0],
+            ..bytemuck::Zeroable::zeroed()
+        });
+        let mut out = Vec::new();
+        // One tick: a quarter turn about +y takes +x to -z.
+        place_turning(&draw.vertices, &draw.spins, 1.0, Vec3::ZERO, &mut out);
+        assert_eq!(out[0].normal, [0, 0, -127, 0]);
+    }
+
+    /// An unshaded spinning `quad` (likewise `cube`/`model_part`, which draw through it or
+    /// keep a model's normal) keeps its outward normal turned for a shader pack, with `w` 0
+    /// so the entity shader still does not shade it: east turned a quarter about +y faces -z.
+    #[test]
+    fn an_unshaded_spinning_quad_keeps_a_turning_normal_for_a_shader_pack() {
+        let mut draw = draw();
+        draw.shade = false;
+        draw.spin([0.0, 1.0, 0.0], [0.5; 3], 90.0, 0.0);
+        let east = [
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ];
+        draw.quad(east, [[0.0; 2]; 4], sprite(), 0xFFFFFF);
+        assert!(
+            draw.vertices
+                .iter()
+                .all(|v| v.normal == [127, 0, 0, 0] && v.color == u32::MAX),
+            "{:?}",
+            draw.vertices.iter().map(|v| v.normal).collect::<Vec<_>>()
+        );
+        let mut out = Vec::new();
+        place_turning(&draw.vertices, &draw.spins, 1.0, Vec3::ZERO, &mut out);
+        assert!(out.iter().all(|v| v.normal == [0, 0, -127, 0]));
     }
 
     #[test]
