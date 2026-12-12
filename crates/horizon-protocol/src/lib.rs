@@ -30,6 +30,9 @@ pub mod secure_chat;
 pub mod server_status;
 pub mod servers;
 pub mod text;
+/// Wire primitives for the legacy Minecraft 1.12.2 / Forge 1.12 handshake.
+/// This protocol is deliberately separate from the current 26.3 packet tables.
+pub mod v1_12_2;
 pub mod viewed_levels;
 
 /// SharedConstants.getProtocolVersion().

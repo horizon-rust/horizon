@@ -1,0 +1,101 @@
+jar,mod_ids,names,versions,declared_dependencies,reverse_engineering_status,native_replacement,test_status
+AE2WTLib-1.12.2-1.0.6.jar,ae2wtlib,AE2 Wireless Terminals (AE2WTLib),1.12.2-1.0.6,,asset subset carried over; runtime behavior not ported,ported-mods/ae2wtlib (assets only),not tested
+AppleSkin-mc1.12-1.0.9.jar,appleskin,AppleSkin,1.0.9,,not yet behavior-analyzed,,not tested
+appliedenergistics2-rv6-stable-6.jar,appliedenergistics2,Applied Energistics 2,rv6-stable-6,,asset subset carried over; runtime behavior not ported,ported-mods/appliedenergistics2 (assets only),not tested
+badwithernocookiereloaded-1.12.2-3.3.16.jar,badwithernocookiereloaded,Bad Wither No Cookie! Reloaded,1.12.2-3.3.16,,not yet behavior-analyzed,,not tested
+base-1.12.2-3.12.0.jar,base,B.A.S.E,1.12.2-3.12.0,,not yet behavior-analyzed,,not tested
+bedpatch-2.2-1.12.2.jar,bedpatch,Bed Patch,2.2-1.12.2,,not yet behavior-analyzed,,not tested
+beebetteratbees-1.12.2-2.0.3.jar,beebetteratbees,Bee Better at Bees,1.12.2-2.0.3,,not yet behavior-analyzed,,not tested
+BetterBuildersWands-1.12.2-0.13.2.271+5997513.jar,betterbuilderswands,Better Builder's Wands,0.13.2,,not yet behavior-analyzed,,not tested
+BetterFps-1.4.8.jar,metadata not found,,,,not yet behavior-analyzed,,not tested
+bettermobgriefinggamerule-1.12.2-7.0.1.jar,bettermobgriefinggamerule,Better mobGriefing GameRule,1.12.2-7.0.1,,not yet behavior-analyzed,,not tested
+BetterQuesting-3.5.287.jar,betterquesting,Better Questing,3.5.287,,not yet behavior-analyzed,,not tested
+biggerpacketsplz-since1.8-1.2.jar,biggerpacketsplz,"Bigger Packets, please !",1.2,,not yet behavior-analyzed,,not tested
+binnie-mods-1.12.2-2.5.1.188.jar,binniecore; extrabees; extratrees; botany; genetics,Binnie Core; Binnie's Extra Bees; Binnie's Extra Trees; Binnie's Botany; Binnie's Genetics,2.5.1.188,,not yet behavior-analyzed,,not tested
+blockcraftery-1.12.2-1.2.0.jar,blockcraftery,Blockcraftery,1.2.0,,not yet behavior-analyzed,,not tested
+BuildingGadgets-2.6.8.jar,buildinggadgets,Building Gadgets,2.6.8,,not yet behavior-analyzed,,not tested
+CarryOn MC1.12.2 v1.12.1.jar,carryon,Carry On,1.12.1,,not yet behavior-analyzed,,not tested
+Ceramics-1.12-1.3.6.jar,ceramics,Ceramics,1.12-1.3.6,,not yet behavior-analyzed,,not tested
+Chameleon-1.12-4.1.3.jar,chameleon,Chameleon,1.12-4.1.3,,not yet behavior-analyzed,,not tested
+Chisel-MC1.12.2-0.2.1.35.jar,metadata not found,,,,asset subset carried over; runtime behavior not ported,ported-mods/chisel (assets only),not tested
+Clumps-3.1.2.jar,clumps,Clumps,3.1.2,,behavior inspected; partial server-side Rust replacement implemented; custom orb entity/rendering not covered,ported-mods/clumps,Rust cargo check and format passed; .hmod built and package-checked for pinned Horizon 26.3 build; not game-launched
+CodeChickenLib-1.12.2-3.2.2.353-universal.jar,codechickenlib,CodeChicken Lib,3.2.2.353,,not yet behavior-analyzed,,not tested
+ConsoleFilter-1.12.2-1.1.1.jar,consolefilter,Console Filter,1.12.2-1.1.1,,not yet behavior-analyzed,,not tested
+ContainerFix MC1.12.2 v1.0.jar,containerfix,ContainerFix,1.0,,not yet behavior-analyzed,,not tested
+ContentTweaker-1.12.2-4.9.1.jar,contenttweaker,ContentTweaker,1.12.2-4.9.1,,pack-owned items/recipes ported separately; mod runtime not ported,gregblock_content content port,GregBlock pack-owned content HMOD built and package-checked; not game-launched
+Controlling-3.0.6.jar,controlling,Controlling,3.0.6,,not yet behavior-analyzed,,not tested
+CraftingTweaks_1.12.2-8.1.9.jar,craftingtweaks,Crafting Tweaks,8.1.9,,not yet behavior-analyzed,,not tested
+CraftTweaker2-1.12-4.1.16.jar,crafttweaker,CraftTweaker2,1.12-4.1.16,,not yet behavior-analyzed,,not tested
+CTM-MC1.12.2-0.3.3.22.jar,ctm,CTM,MC1.12.2-0.3.3.22,,not yet behavior-analyzed,,not tested
+CustomMainMenu-MC1.12.2-2.0.9.jar,custommainmenu,Custom Main Menu,2.0.9,,not yet behavior-analyzed,,not tested
+DefaultOptions_1.12.2-9.2.8.jar,defaultoptions,Default Options,9.2.8,,not yet behavior-analyzed,,not tested
+DefaultWorldGenerator-port-1.12-2.3.jar,metadata not found,,,,not yet behavior-analyzed,,not tested
+ExCompressum_1.12.2-3.0.26.jar,excompressum,Ex Compressum,3.0.26,,not yet behavior-analyzed,,not tested
+exnihilocreatio-1.12.2-0.3.9.jar,exnihilocreatio,Ex Nihilo Creatio,1.12.2-0.3.9,,not yet behavior-analyzed,,not tested
+ExtraCells-1.12.2-2.6.2a.jar,extracells,Extra Cells 2,2.6.2,,not yet behavior-analyzed,,not tested
+FastFurnace-1.12.2-1.2.2.jar,fastfurnace,FastFurnace,1.12.2-1.2.2,,not yet behavior-analyzed,,not tested
+FastLeafDecay-v14.jar,metadata not found,,,,not yet behavior-analyzed,,not tested
+FastWorkbench-1.12.2-1.6.1.jar,fastbench,FastWorkbench,1.12.2-1.6.1,,not yet behavior-analyzed,,not tested
+findme-1.12.2-1.1.0-8.jar,findme,FindMe,1.12.2-1.1.0-8,,not yet behavior-analyzed,,not tested
+FloodLights-1.12.2-1.3.2-14.jar,FloodLights,Flood Lights,1.3.2-14,,not yet behavior-analyzed,,not tested
+foamfix-0.10.3-1.12.2.jar,foamfix,FoamFix,@VERSION@,,not yet behavior-analyzed,,not tested
+forestry_1.12.2-5.8.2.387.jar,forestry,Forestry,5.8.2.387,,not yet behavior-analyzed,,not tested
+Forgelin-1.8.2.jar,forgelin,Shadowfacts' Forgelin,1.8.2,,not yet behavior-analyzed,,not tested
+ForgeMultipart-1.12.2-2.6.1.81-universal.jar,forgemultipartcbe; minecraftmultipartcbe; microblockcbe,Forge Multipart CBE; Minecraft Multipart Plugin; Forge Microblocks,2.6.1.81,,not yet behavior-analyzed,,not tested
+ForgivingVoid_1.12.2-1.0.21.jar,forgivingvoid,Forgiving Void,1.0.21,,not yet behavior-analyzed,,not tested
+FTBLib-5.4.1.93.jar,ftblib,FTB Library,5.4.1.93,,not yet behavior-analyzed,,not tested
+FTBUtilities-5.4.0.88.jar,ftbutilities,FTB Utilities,5.4.0.88,,not yet behavior-analyzed,,not tested
+FTBUtilitiesBackups-1.0.0.2.jar,ftbbackups,FTB Utilities: Backups,1.0.0.2,,not yet behavior-analyzed,,not tested
+GarbageBins-1.1.1.jar,trashcansreborn,Garbage Bins,1.1.1,,not yet behavior-analyzed,,not tested
+GregBlockUtilities-1.12.2-1.2.2.jar,gregblockutils,GregBlockUtils,1.12.2-1.2.2,,not yet behavior-analyzed,,not tested
+GregicAdditions-1.12.2-1.4.2.jar,gtadditions,Gregic Additions,1.12.2-1.4.2,,not yet behavior-analyzed,,not tested
+GregsConstruct-1.12.2-1.0.1.jar,gtconstruct,Greg's Construct,1.12.2-1.0.1,,not yet behavior-analyzed,,not tested
+gregtech-1.12.2-1.6.6.374.jar,gregtech,GregTech Community Edition,1.6.6.374,,not yet behavior-analyzed,,not tested
+GTCEBees-1.12.2-1.0.3.jar,gtcebees,GTCEBees,1.12.2-1.0.3,,not yet behavior-analyzed,,not tested
+incontrol-1.12-3.9.6.jar,incontrol,InControl,1.12-3.9.6,,not yet behavior-analyzed,,not tested
+InventoryTweaks-1.63.jar,inventorytweaks,Inventory Tweaks,1.63+release.109.220f184,,not yet behavior-analyzed,,not tested
+itlt-1.12-1.0.0.jar,itlt,It's the little things,1.0.0,,not yet behavior-analyzed,,not tested
+jei_1.12.2-4.15.0.268.jar,jei,Just Enough Items,4.15.0.268,,not yet behavior-analyzed,,not tested
+jeibees-0.9.0.5-mc1.12.2.jar,jeibees,JEI Bees,0.9.0.5,,not yet behavior-analyzed,,not tested
+justthetips-1.12-1.0.1.1.jar,justthetips,JustTheTips,1.12-1.0.1.1,,not yet behavior-analyzed,,not tested
+KleeSlabs_1.12.2-5.4.11.jar,kleeslabs,KleeSlabs,5.4.11,,not yet behavior-analyzed,,not tested
+Mantle-1.12-1.3.3.42.jar,mantle,Mantle,1.3.3.42,,not yet behavior-analyzed,,not tested
+modtweaker-4.0.16.jar,modtweaker,Mod Tweaker,4.0.16,,not yet behavior-analyzed,,not tested
+moreoverlays-1.14-mc1.12.2.jar,moreoverlays,MoreOverlays,1.14,,not yet behavior-analyzed,,not tested
+Morpheus-1.12.2-3.5.106.jar,morpheus,Morpheus,1.12.2-3.5.106,,not yet behavior-analyzed,,not tested
+MouseTweaks-2.10-mc1.12.2.jar,mousetweaks,Mouse Tweaks,2.10,,not yet behavior-analyzed,,not tested
+MrTJPCore-1.12.2-2.1.3.35-universal.jar,mrtjpcore,MrTJPCore,2.1.3.35,,not yet behavior-analyzed,,not tested
+MTLib-3.0.6.jar,mtlib,MTLib,3.0.6,,not yet behavior-analyzed,,not tested
+mysticallib-1.12.2-1.1.1.jar,mysticallib,Mystical Lib,1.1.1,,not yet behavior-analyzed,,not tested
+NoMobSpawningOnTrees-1.2.2-mc1.12.2.jar,nmsot,No Mob Spawning on Trees,1.2.2-mc1.12.2,,not yet behavior-analyzed,,not tested
+NuclearCraft-2.14c-1.12.2.jar,nuclearcraft,NuclearCraft,2.14c-1.12.2,,not yet behavior-analyzed,,not tested
+OreExcavation-1.4.137.jar,oreexcavation,OreExcavation,1.4.137,,not yet behavior-analyzed,,not tested
+p455w0rdslib-1.12.2-2.0.36.jar,metadata not found,,,,not yet behavior-analyzed,,not tested
+PackagedAuto-1.12.2-1.0.1.5.jar,metadata not found,,,,not yet behavior-analyzed,,not tested
+Placebo-1.12.2-1.5.1.jar,placebo,Placebo,1.12.2-1.5.1,,not yet behavior-analyzed,,not tested
+pneumaticcraft-repressurized-1.12.2-0.9.3-324.jar,pneumaticcraft,PneumaticCraft: Repressurized,1.12.2-0.9.3-324,,asset subset carried over; runtime behavior not ported,ported-mods/pneumaticcraft (assets only),not tested
+ProjectRed-1.12.2-4.9.1.92-Base.jar,projectred-core,ProjectRed Core,4.9.1.92,,not yet behavior-analyzed,,not tested
+ProjectRed-1.12.2-4.9.1.92-fabrication.jar,projectred-fabrication,ProjectRed Fabrication,4.9.1.92,,not yet behavior-analyzed,,not tested
+ProjectRed-1.12.2-4.9.1.92-integration.jar,projectred-transmission; projectred-integration,ProjectRed Transmission; ProjectRed integration,4.9.1.92,,not yet behavior-analyzed,,not tested
+ProjectRed-1.12.2-4.9.1.92-mechanical.jar,projectred-expansion; projectred-transportation; projectred-relocation,ProjectRed Expansion; ProjectRed Transportation; ProjectRed Relocation,4.9.1.92,,not yet behavior-analyzed,,not tested
+questbook-3.1.1-1.12.jar,questbook,Better Questing Quest Book,3.1.1-1.12,,not yet behavior-analyzed,,not tested
+randompatches-1.12.2-1.15.0.2.jar,randompatches,RandomPatches,1.12.2-1.15.0.2,,not yet behavior-analyzed,,not tested
+randomtweaks-1.12.2-2.4.3.2.jar,randomtweaks,RandomTweaks,1.12.2-2.4.3.2,,not yet behavior-analyzed,,not tested
+reauth-3.6.0.jar,reauth,ReAuth,3.6.0,,not yet behavior-analyzed,,not tested
+ResourceLoader-MC1.12.1-1.5.3.jar,resourceloader,Resource Loader,1.5.3,,not yet behavior-analyzed,,not tested
+simpletrophies-1.1.0.jar,simple_trophies,Simple Trophies,1.1.0,,not yet behavior-analyzed,,not tested
+SourceBottles-1.0.2.jar,sourcebottles,SourceBottles,1.0.2,,not yet behavior-analyzed,,not tested
+spikemod-1.12-2.1.0.jar,spikemod,Spike Mod,2.1.0,,not yet behavior-analyzed,,not tested
+StandardExpansion-3.4.148.jar,bq_standard,Standard Expansion,3.4.148,,not yet behavior-analyzed,,not tested
+StorageDrawers-1.12.2-5.3.8.jar,storagedrawers,Storage Drawers,1.12.2-5.3.8,,not yet behavior-analyzed,,not tested
+TConstruct-1.12.2-2.12.0.123.jar,tconstruct,Tinkers' Construct,1.12.2-2.12.0.123,,not yet behavior-analyzed,,not tested
+theoneprobe-1.12-1.4.28.jar,theoneprobe,The One Probe,1.12-1.4.28,,not yet behavior-analyzed,,not tested
+TinkersExtras-1.12.2-1.0.9.jar,tinkersextras,TinkersExtras,1.12.2-1.0.9,,not yet behavior-analyzed,,not tested
+tinkersjei-1.0.jar,tinkersjei,Tinker's JEI,1.0,,not yet behavior-analyzed,,not tested
+TinkerToolLeveling-1.12.2-1.1.0.jar,tinkertoolleveling,Tinkers Tool Leveling,1.12.2-1.1.0,,not yet behavior-analyzed,,not tested
+TipTheScales-1.12.2-1.0.4.jar,tipthescales,TipTheScales,1.12.2-1.0.4,,not yet behavior-analyzed,,not tested
+Toast Control-1.12.2-1.8.0.jar,toastcontrol,Toast Control,1.12.2-1.8.0,,not yet behavior-analyzed,,not tested
+topaddons-1.12.2-1.10.1.jar,topaddons,TOP Addons,1.12.2-1.10.1,,not yet behavior-analyzed,,not tested
+TS2K16-1.2.10.jar,ts2k16,Twerk-Sim 2K16,1.2.10,,not yet behavior-analyzed,,not tested
+voidislandcontrol-1.5.3.jar,voidislandcontrol,Void Island Control,1.5.3,,not yet behavior-analyzed,,not tested
+WirelessCraftingTerminal-1.12.2-3.11.88.jar,wct,Wireless Crafting Terminal 2,1.12.2-3.11.88,,not yet behavior-analyzed,,not tested
