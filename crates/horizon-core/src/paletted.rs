@@ -1231,10 +1231,16 @@ impl PalettedContainer {
     /// Heap bytes held by the palette and the storage.
     fn storage_heap_bytes(&self) -> usize {
         self.words.capacity() * 8
-            + self
-                .packed
-                .as_ref()
-                .map_or(0, |packed| packed.heap_bytes() / Arc::strong_count(packed))
+            + self.packed.as_ref().map_or(0, |packed| {
+                // Clones share the packed bytes and each counts its share, but a warm
+                // thread cache's `Arc` clones (see `warm`) are not containers holding
+                // them: dividing by the whole strong count would count the allocation
+                // less than once over the containers.
+                let owners = Arc::strong_count(packed)
+                    .saturating_sub(packed.cached_refs())
+                    .max(1);
+                packed.heap_bytes() / owners
+            })
             + match &self.palette {
                 Palette::List(list) => list.capacity() * 4,
                 _ => 0,

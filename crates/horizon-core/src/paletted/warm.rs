@@ -28,6 +28,9 @@ const HIT_BATCH: u64 = 256;
 pub struct PackedWords {
     bytes: Box<[u8]>,
     words: usize,
+    /// Thread caches holding an `Arc` to this set (see [`Cached`]): not containers, so the
+    /// containers' share of the bytes must not be divided by them.
+    cached: AtomicUsize,
 }
 
 impl std::fmt::Debug for PackedWords {
@@ -71,6 +74,7 @@ impl PackedWords {
         let packed = Self {
             bytes: bytes.into_boxed_slice(),
             words: words.len(),
+            cached: AtomicUsize::new(0),
         };
         LIVE.fetch_add(1, Ordering::Relaxed);
         LIVE_PACKED.fetch_add(packed.bytes.len(), Ordering::Relaxed);
@@ -110,6 +114,13 @@ impl PackedWords {
     pub(super) fn heap_bytes(&self) -> usize {
         self.bytes.len()
     }
+
+    /// `Arc` clones of this set held by thread caches (see [`Cached`]). The containers
+    /// holding it are the rest of its strong count; a share divided by the whole count
+    /// would count the bytes less than once over the containers.
+    pub(super) fn cached_refs(&self) -> usize {
+        self.cached.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for PackedWords {
@@ -121,8 +132,25 @@ impl Drop for PackedWords {
 }
 
 /// A packed set and its unpacked copy (an `Rc`: a reader runs outside the cache's borrow, so it
-/// may read another warm container meanwhile).
-type Cached = (Arc<PackedWords>, Rc<[u64]>);
+/// may read another warm container meanwhile). Holding the set counts against it while cached:
+/// the cache's `Arc` is not a container holding the words.
+struct Cached {
+    packed: Arc<PackedWords>,
+    words: Rc<[u64]>,
+}
+
+impl Cached {
+    fn new(packed: Arc<PackedWords>, words: Rc<[u64]>) -> Self {
+        packed.cached.fetch_add(1, Ordering::Relaxed);
+        Self { packed, words }
+    }
+}
+
+impl Drop for Cached {
+    fn drop(&mut self) {
+        self.packed.cached.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 thread_local! {
     /// Most recently used first.
@@ -147,10 +175,10 @@ fn hit() {
 pub(super) fn with<R>(packed: &Arc<PackedWords>, f: impl FnOnce(&[u64]) -> R) -> R {
     let words = CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if let Some(at) = cache.iter().position(|(p, _)| Arc::ptr_eq(p, packed)) {
+        if let Some(at) = cache.iter().position(|e| Arc::ptr_eq(&e.packed, packed)) {
             hit();
             let entry = cache.remove(at);
-            let words = Rc::clone(&entry.1);
+            let words = Rc::clone(&entry.words);
             cache.insert(0, entry);
             return words;
         }
@@ -158,7 +186,7 @@ pub(super) fn with<R>(packed: &Arc<PackedWords>, f: impl FnOnce(&[u64]) -> R) ->
         if cache.len() == CACHED {
             cache.pop();
         }
-        cache.insert(0, (Arc::clone(packed), Rc::clone(&words)));
+        cache.insert(0, Cached::new(Arc::clone(packed), Rc::clone(&words)));
         words
     });
     f(&words)
@@ -169,8 +197,8 @@ pub(super) fn with<R>(packed: &Arc<PackedWords>, f: impl FnOnce(&[u64]) -> R) ->
 pub(super) fn word(packed: &Arc<PackedWords>, at: usize) -> u64 {
     let found = CACHE.with(|cache| {
         let cache = cache.borrow();
-        let (first, words) = cache.first()?;
-        Arc::ptr_eq(first, packed).then(|| words[at])
+        let first = cache.first()?;
+        Arc::ptr_eq(&first.packed, packed).then(|| first.words[at])
     });
     if let Some(w) = found {
         hit();
@@ -185,8 +213,10 @@ fn take_cached(packed: &PackedWords) -> Option<Rc<[u64]>> {
         let mut cache = cache.borrow_mut();
         let at = cache
             .iter()
-            .position(|(p, _)| std::ptr::eq(Arc::as_ptr(p), packed))?;
-        Some(cache.remove(at).1)
+            .position(|e| std::ptr::eq(Arc::as_ptr(&e.packed), packed))?;
+        // The entry itself drops (and uncounts its cache reference) as this returns.
+        let entry = cache.remove(at);
+        Some(Rc::clone(&entry.words))
     })
 }
 

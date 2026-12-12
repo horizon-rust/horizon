@@ -140,6 +140,9 @@ pub(super) struct Parked {
     block_ticks: Ticks,
     tick_chunks: TickChunkMembership,
     tickets: ChunkTickets,
+    /// The warm tier's sweep over this level's columns (`Game::tier_terrain`): its queue, cold
+    /// ages and packed set are this level's coordinates, so they park with it.
+    terrain_tiers: horizon_client::terrain_tiers::TerrainTiers,
     random_tick_sections: RandomTickSections,
     level_events: Vec<LevelEvent>,
     /// Entity portal processes and cooldowns belong to this level's entities.
@@ -836,6 +839,7 @@ impl Game<'_> {
             block_ticks: self.levels.new_ticks(seed as i32),
             tick_chunks: Default::default(),
             tickets,
+            terrain_tiers: Default::default(),
             random_tick_sections: Default::default(),
             level_events: Vec::new(),
             portal_states: HashMap::new(),
@@ -1003,6 +1007,7 @@ impl Game<'_> {
         swap(&mut self.block_ticks, &mut p.block_ticks);
         swap(&mut self.tick_chunks, &mut p.tick_chunks);
         swap(&mut self.tickets, &mut p.tickets);
+        swap(&mut self.terrain_tiers, &mut p.terrain_tiers);
         swap(&mut self.random_tick_sections, &mut p.random_tick_sections);
         swap(&mut self.level_events, &mut p.level_events);
         swap(&mut self.portals.entities, &mut p.portal_states);

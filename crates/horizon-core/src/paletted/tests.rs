@@ -1227,6 +1227,35 @@ fn packed_words_read_back_every_value_through_every_reader() {
 }
 
 #[test]
+fn warm_cache_reads_do_not_shrink_a_containers_packed_share() {
+    let mut warm = None;
+    for seed in 1..40u64 {
+        for (plain, _) in warm_cases(seed) {
+            let mut container = plain.clone();
+            if container.compress_words() {
+                warm = Some(container);
+                break;
+            }
+        }
+        if warm.is_some() {
+            break;
+        }
+    }
+    let warm = warm.expect("some warm case packs");
+    let clone = warm.clone();
+    let before = (warm.heap_bytes(), clone.heap_bytes());
+    // A read decodes the packed words into this thread's warm cache, whose `Arc` clone
+    // holds the same allocation without being a container that holds it.
+    clone.get(0);
+    assert_eq!(
+        (warm.heap_bytes(), clone.heap_bytes()),
+        before,
+        "a cache reference must not count as a container owner of the packed bytes"
+    );
+    assert_eq!(warm.heap_bytes(), clone.heap_bytes());
+}
+
+#[test]
 fn packed_words_read_the_same_from_many_threads() {
     let cases: Vec<_> = (1..6u64).flat_map(warm_cases).collect();
     let shared: Arc<Vec<(PalettedContainer, Vec<u32>)>> = Arc::new(

@@ -65,7 +65,7 @@ def chunks(path):
 
 
 def nibbles(arr):
-    out = bytearray(4096)
+    out = bytearray(2 * len(arr))
     for j, b in enumerate(arr):
         out[2 * j] = b & 15; out[2 * j + 1] = b >> 4
     return out
@@ -196,9 +196,12 @@ def analyze(path):
 
 if __name__ == '__main__':
     files = sorted(f for f in os.listdir(REGION) if f.endswith('.mca') and os.path.getsize(os.path.join(REGION, f)) > 2 << 20)
+    if not files:
+        print(f'error: no qualifying region files in {REGION}', file=sys.stderr)
+        sys.exit(1)
     random.seed(7)
-    pick = random.sample(files, N)
-    with Pool(min(16, N)) as p:
+    pick = random.sample(files, min(N, len(files)))
+    with Pool(min(16, len(pick))) as p:
         res = p.map(analyze, [os.path.join(REGION, f) for f in pick])
     tot = {}
     for r in res:

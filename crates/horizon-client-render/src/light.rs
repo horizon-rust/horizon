@@ -1519,18 +1519,13 @@ fn classes_differing_light(old: &Light, new: &[u8; 4096]) -> u32 {
     let mut classes = 0u32;
     let rows_new = new.as_chunks::<16>().0;
     match old {
-        Light::Full(a) => {
-            for (row, (ra, rb)) in a.as_chunks::<16>().0.iter().zip(rows_new).enumerate() {
-                classes |= row_diff_classes(row, ra, rb);
-            }
-        }
         Light::Uniform(v) => {
             let uniform = [*v; 16];
             for (row, rb) in rows_new.iter().enumerate() {
                 classes |= row_diff_classes(row, &uniform, rb);
             }
         }
-        Light::Sky(..) | Light::Block(..) => {
+        Light::Sky(..) | Light::Block(..) | Light::Full(..) => {
             let mut old_row = [0u8; 16];
             for (row, rb) in rows_new.iter().enumerate() {
                 old.copy_run(row << 4, &mut old_row);
@@ -1707,10 +1702,10 @@ fn relight_region(
                                     sky_seeds.push((x, y, z));
                                 }
                             }
-                            Light::Sky(layer, _) => {
+                            Light::Sky(rows, _) => {
                                 for y in y_lo..=y_hi {
                                     let i = (((y & 15) as usize) << 8) | col_i;
-                                    if nibble(&layer[..], i) != 15 {
+                                    if rows.get(i) != 15 {
                                         sky_seeds.push((x, y, z));
                                     }
                                 }
@@ -1718,7 +1713,7 @@ fn relight_region(
                             Light::Full(a) => {
                                 for y in y_lo..=y_hi {
                                     let i = (((y & 15) as usize) << 8) | col_i;
-                                    if (a[i] >> 4) != 15 {
+                                    if a.sky.get(i) != 15 {
                                         sky_seeds.push((x, y, z));
                                     }
                                 }
@@ -1740,11 +1735,11 @@ fn relight_region(
                                     y -= 1;
                                 }
                             }
-                            Light::Sky(layer, _) => {
+                            Light::Sky(rows, _) => {
                                 let mut stopped = false;
                                 while y >= sec_y {
                                     let i = (((y & 15) as usize) << 8) | col_i;
-                                    if nibble(&layer[..], i) == 15 {
+                                    if rows.get(i) == 15 {
                                         sky_seeds.push((x, y, z));
                                         y -= 1;
                                     } else {
@@ -1760,7 +1755,7 @@ fn relight_region(
                                 let mut stopped = false;
                                 while y >= sec_y {
                                     let i = (((y & 15) as usize) << 8) | col_i;
-                                    if (a[i] >> 4) == 15 {
+                                    if a.sky.get(i) == 15 {
                                         sky_seeds.push((x, y, z));
                                         y -= 1;
                                     } else {
