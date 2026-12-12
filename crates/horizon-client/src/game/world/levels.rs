@@ -677,6 +677,14 @@ impl Levels {
         self.parked.values().map(|level| &level.streaming)
     }
 
+    /// Abort every parked level's generation, as a crash stop does for the
+    /// level in place (`Streaming::abort_generation_for_a_crash`).
+    pub(super) fn abort_parked_generation_for_a_crash(&mut self) {
+        for level in self.parked.values_mut() {
+            level.streaming.abort_generation_for_a_crash();
+        }
+    }
+
     /// The level not in place, in `dim`; a change through it cancels a queued close
     /// (`close_idle_levels`).
     pub(super) fn parked_mut(&mut self, dim: Dim) -> Option<&mut Parked> {
@@ -810,6 +818,7 @@ impl Game<'_> {
             Some(&self.save),
         )?;
         save.install_profession_snapshot(self.stations().professions.clone());
+        self.share_emergency(&streaming);
         if let Some(terrain) = &locator {
             terrain.set_mob_maps(self.mob_map_snapshot());
         }
@@ -947,6 +956,10 @@ impl Game<'_> {
             }
         }
         loop {
+            if self.stopped_by_a_crash() {
+                log::warn!("Horizon: a worker panicked while the world was loading");
+                return;
+            }
             self.update_chunk_tickets();
             let levels = self.tickets.levels();
             let streaming = &self.streaming;
@@ -1303,7 +1316,7 @@ impl Game<'_> {
         } else {
             None
         };
-        let server = self.serving.is_some() || self.options.dedicated.is_some();
+        let server = self.is_logical_server();
         if server {
             self.run_requested_saves();
         }
@@ -1320,8 +1333,7 @@ impl Game<'_> {
             let _span = horizon_client::spans::guard("mods_server_tick_start");
             self.native_lifecycle_server_tick_start(running);
         }
-        let observe_level =
-            running.is_some() && (self.serving.is_some() || self.options.dedicated.is_some());
+        let observe_level = running.is_some() && server;
         let dims = self.levels_to_tick();
         let order = dims.clone();
         let n = dims.len();
@@ -1366,22 +1378,19 @@ impl Game<'_> {
                 break;
             }
             let tick_span = horizon_client::spans::guard("level_tick");
-            result = horizon_client::block_contact::in_level(
-                (self.serving.is_some() || self.options.dedicated.is_some()).then_some(dim.id()),
-                || {
-                    if paused {
-                        self.tick_lan(true);
-                        Ok(())
-                    } else if k == 0 {
-                        self.tick()
-                    } else {
-                        let running = running.unwrap_or_else(|| self.clock.world_runs());
-                        // ClientLevel.tick: the sky flash fades in a frozen level too.
-                        self.tick_weather_effects();
-                        self.tick_world(running)
-                    }
-                },
-            );
+            result = horizon_client::block_contact::in_level(server.then_some(dim.id()), || {
+                if paused {
+                    self.tick_lan(true);
+                    Ok(())
+                } else if k == 0 {
+                    self.tick()
+                } else {
+                    let running = running.unwrap_or_else(|| self.clock.world_runs());
+                    // ClientLevel.tick: the sky flash fades in a frozen level too.
+                    self.tick_weather_effects();
+                    self.tick_world(running)
+                }
+            });
             drop(tick_span);
             self.drain_entity_inside();
             if result.is_err() {
@@ -1690,7 +1699,7 @@ impl Game<'_> {
                 finished.push(*dim);
             }
         }
-        if finished.is_empty() || (self.serving.is_none() && self.options.dedicated.is_none()) {
+        if finished.is_empty() || !self.is_logical_server() {
             return Ok(());
         }
         let back = self.dim;
@@ -2397,6 +2406,7 @@ mod tests {
             fire_ticks: 0,
             health: 0,
             fall_distance: 0,
+            gravity: 0,
             support: stand.support,
             flags: [false; 7],
             blocks: game.world.region_stamp([0; 3], [1; 3]).unwrap(),
