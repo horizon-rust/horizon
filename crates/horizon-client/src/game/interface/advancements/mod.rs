@@ -31,7 +31,10 @@ mod location_memo;
 mod progress_tests;
 
 /// Capture the owning progress without changing its dates or requirement semantics.
-fn progress_snapshot(a: &adv::Advancement, progress: &Progress) -> mod_api::AdvancementProgress {
+pub(super) fn progress_snapshot(
+    a: &adv::Advancement,
+    progress: &Progress,
+) -> mod_api::AdvancementProgress {
     let obtained = progress.criteria.get(&a.id);
     mod_api::AdvancementProgress::new(
         a.criteria
@@ -1473,8 +1476,7 @@ impl Game<'_> {
                     // restrict it to the rewarded player.
                     let target = self.acting_player_uuid();
                     if let Some(id) = self.drop_stack_from_eyes(rest, false)
-                        && let Some(item) =
-                            self.dropped.iter_mut().rev().find(|d| d.id == id)
+                        && let Some(item) = self.dropped.iter_mut().rev().find(|d| d.id == id)
                     {
                         item.pickup_delay = 0;
                         item.target = Some(target);
@@ -3116,8 +3118,7 @@ mod tests {
     fn reward_loot_remainder_drops_targeted_at_the_eyes_with_view_motion() {
         super::super::native_entity_refs::tests::with_game(|game| {
             let at = Vec3::new(8.5, 64.0, 8.5);
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
+            game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
             game.yaw = 90.0;
             game.pitch = 0.0;
             for slot in &mut game.inventory {
@@ -3127,12 +3128,8 @@ mod tests {
             let uuid = game.acting_player_uuid();
             let eye = game.eye_position().unwrap();
             let mut random = game.player.as_ref().unwrap().random.clone();
-            let velocity = horizon_client::entities::drop_motion(
-                &mut random,
-                game.yaw,
-                game.pitch,
-                false,
-            );
+            let velocity =
+                horizon_client::entities::drop_motion(&mut random, game.yaw, game.pitch, false);
             let before = game.dropped.len();
             let advancement = adv::Advancement {
                 id: "test:reward_loot".to_owned(),

@@ -790,6 +790,21 @@ pub trait PlayersBackend {
     /// `DataVersion`. None for a stale or unavailable player and on a client.
     #[access(WorldOnly)]
     fn player_advancements(&self, player: PlayerRef) -> Option<String>;
+    /// Side: server.
+    /// The player's live progress on one loaded advancement
+    /// (`PlayerAdvancements.getOrStartProgress`), returning the same
+    /// [`AdvancementProgress`] snapshot captured by `player_advancement_progress` events:
+    /// all criteria in definition order with their stored grant dates (or `None`),
+    /// requirement groups, satisfied group count, and `done`. An untouched loaded
+    /// advancement returns every criterion with `obtained_at: None`,
+    /// `completed_requirements == 0`, and `done == false`. `None` for an unknown
+    /// advancement id, a stale or unavailable player, or on a client.
+    #[access(WorldOnly)]
+    fn player_advancement_progress(
+        &self,
+        player: PlayerRef,
+        id: &Identifier,
+    ) -> Option<AdvancementProgress>;
     /// All of the player's statistics as `ServerStatsCounter.toJson` writes their
     /// `stats/<uuid>.json`: `{"stats":{"minecraft:mined":{"minecraft:stone":3},...},
     /// "DataVersion":n}`, types and keys namespaced, empty types left out. None for a stale
