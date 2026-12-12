@@ -242,8 +242,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     state,
                     kind: "golem",
                 }),
+                // SnifferEggBlock.onPlace; `hatchBoost` tests the block below
+                // against `#sniffer_egg_hatch_boost`, which data packs may change.
                 Class::SnifferEgg => {
-                    let boosted = b.is_block(self.below_state(pos), b.named.moss_block);
+                    let boosted =
+                        b.in_world_tag(self.below_state(pos), "minecraft:sniffer_egg_hatch_boost");
                     if boosted {
                         self.level_event(3009, pos, 0);
                     }
@@ -519,6 +522,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
         }
         // TntBlock.playerWillDestroy: unstable TNT primes unless instabuild.
+        // The block goes below whether or not the prime lit a fuse.
         if !creative && data.is(Class::Tnt) && b.table.bool(state, p.unstable) {
             self.prime_tnt(pos);
         }

@@ -11,6 +11,8 @@ then measures for a while:
 - chunks the bots receive per second (new terrain while the `explore` bots fly outwards), chunks sent again
   while a bot still held them, and the moves the server refused (pull-backs; "moved too quickly" and
   "moved wrongly" lines);
+- the block changes a second the `build` bots made, as the server told them back (they also use chests, chat
+  and send `/msg`: a block log's and chat moderation's load);
 - the start time to `Done`, and every bot that failed to join or was dropped.
 
     python3 tools/server_bench.py --servers horizon,vanilla --bots 1,10,25 --behaviour walk,explore
@@ -36,6 +38,10 @@ Two more Java servers, both dev-only downloads into .local/server-bench/jars (ne
   tools/benchmark-deps/mods.lock.json (and Fabric API only if Lithium asks for it), checked against the lock's SHA-512.
 Both run with the same heap as vanilla (`--heap`).
 
+Three more load shapes for the chunk senders (`--churn`, `--slow`, `--hop`, below) run beside the main bots; with
+`HORIZON_CHUNK_STATS=10` Horizon logs how its chunk caches did (`chunk_cache` in each run), and
+`HORIZON_CHUNK_CACHE=...` changes their policy (src/lan/chunk_cache.rs).
+
 `--profile[=ARGS]` has Horizon record its measure window with `horizon-report ARGS` and attaches the run's record with `horizon-perf attach` (docs/hosting.md).
 
 `--spread N` measures a server whose players are spread out (#11755): once the bots are in, the console teleports
@@ -46,8 +52,8 @@ warm-up. The points come from `--seed`, so every run and every server gets the s
 `--pumpkin`: a black box, nothing of it is read or shipped. A first start in a scratch folder (on 127.0.0.1
 only, without telemetry) writes its default configuration; every run gets that file with the same settings
 as the others (seed, view and simulation distance 10, creative, offline, no encryption, 127.0.0.1) and
-Pumpkin's Bedrock and LAN listeners, query, plugins and telemetry off. docs/performance/server-vs-pumpkin.md
-has the comparison and its commands.
+Pumpkin's Bedrock and LAN listeners, query, plugins and telemetry off. docs/performance/server-benchmarks.md
+has the five-way comparison and its commands.
 """
 
 import argparse
@@ -526,6 +532,18 @@ def spread(server, bot_lines, bots, size, seed, wait, height=0):
     return online
 
 
+def block_changes(window, summary):
+    """A run with `build` bots: the block changes a second over the measured window, as the server told the bots
+    of them, and over the whole run the chests they opened and the chat lines and /msg they sent."""
+    if not summary.get('block_changes'):
+        return {}
+    out = {k: summary.get(k) for k in ('block_changes', 'chests_opened', 'chat_lines', 'msgs')}
+    if len(window) > 1:
+        out['block_changes_per_second'] = round(
+            (window[-1]['block_changes'] - window[0]['block_changes']) / (len(window) - 1), 2)
+    return out
+
+
 def populate(server, spec, seed):
     """Fills the level around the players with `spec` = "items,carts,mobs" (counts), as a busy server has it: the
     entity tracker and the entity states cost by what is in the level, not only by how many players walk in it.
@@ -544,6 +562,65 @@ def populate(server, spec, seed):
         for _ in range(count):
             dx, dz = rng.randint(-120, 120), rng.randint(-120, 120)
             server.console(f'execute at @r run summon {kind} ~{dx} ~3 ~{dz} {data}'.rstrip())
+
+
+CHUNK_CACHE = re.compile(r'\[chunk-cache\] (\{.*\})')
+
+
+def chunk_cache_stats(lines):
+    """The last `[chunk-cache]` statistics line in `lines` (`HORIZON_CHUNK_STATS`), or None."""
+    for line in reversed(lines):
+        if match := CHUNK_CACHE.search(line):
+            return json.loads(match.group(1))
+    return None
+
+
+def start_sidecars(server, args, port, bot_lines, stop):
+    """`--churn`, `--slow` and `--hop` beside the main bots, until `stop` is set. Returns the threads and
+    processes to wait for and end."""
+    procs, threads = [], []
+
+    def spawn(name, count, behaviour, seconds, *extra):
+        proc = subprocess.Popen(
+            [*bots_command(args), '--server', f'{args.connect}:{port}', '--bots', str(count), '--behaviour', behaviour,
+             '--join-every', '0.5', '--seconds', str(max(int(seconds), 5)), '--seed', str(args.seed), '--name', name,
+             *extra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(proc)
+        return proc
+
+    if args.churn:
+        count, period = (int(n) for n in args.churn.split(','))
+
+        def churn():
+            # Players who leave and come back: each round is new names, so a new join and a new view.
+            round_ = 0
+            while not stop.is_set():
+                proc = spawn(f'Churn{round_}x', count, 'walk', period)
+                round_ += 1
+                while proc.poll() is None and not stop.is_set():
+                    time.sleep(0.5)
+        threads.append(threading.Thread(target=churn, daemon=True))
+    if args.slow:
+        # Clients that connect and never read: what is sent to them queues up on the server.
+        spawn('Slow', args.slow, 'walk', 10 ** 6, '--no-read')
+    if args.hop:
+        def hop():
+            # Every few seconds half the bots go to the End and back: levels changing under the senders.
+            while not stop.wait(args.hop):
+                spawn_at, _, _ = bots_status(list(bot_lines))
+                if spawn_at is None:
+                    continue
+                x, y, z = spawn_at
+                for i in range(0, args.bots_hopping, 2):
+                    server.console(f'execute in minecraft:the_end run tp Bot{i} {100 * i} 100 {100 * i}')
+                if stop.wait(args.hop):
+                    return
+                for i in range(0, args.bots_hopping, 2):
+                    server.console(f'execute in minecraft:overworld run tp Bot{i} {x + 40 * i} {y + BOT_HEIGHT} {z}')
+        threads.append(threading.Thread(target=hop, daemon=True))
+    for thread in threads:
+        thread.start()
+    return threads, procs
 
 
 def run_once(kind, bots, behaviour, args, out):
@@ -606,7 +683,12 @@ def run_once(kind, bots, behaviour, args, out):
             time.sleep(max(0.0, warm_until - time.time()))
         else:
             time.sleep(bots * args.join_every + args.warmup)
+        stop_sidecars = threading.Event()
+        args.bots_hopping = bots
+        sidecars = start_sidecars(server, args, port, bot_lines, stop_sidecars) if kind == 'horizon' else ([], [])
         profiling = start_profile(server, kind, args)
+        # Horizon's chunk caches' counters as the measured window starts (the server logs them every few seconds).
+        cache_before = chunk_cache_stats(server.since(0)) if kind == 'horizon' else None
         measure_start = time.time()
         rss, cpu, ticks = [], [], []
         _, last_cpu = tree_usage(server.process.pid)
@@ -623,6 +705,9 @@ def run_once(kind, bots, behaviour, args, out):
                 if (t := tick_query(server)) is not None:
                     ticks.append(t)
                 next_query = now + 5
+        stop_sidecars.set()
+        for proc in sidecars[1]:
+            proc.terminate()
         bot_process.wait(timeout=total + 120)
         time.sleep(0.5)
         errors_read.join(timeout=5)
@@ -665,6 +750,7 @@ def run_once(kind, bots, behaviour, args, out):
             **({k + '_per_second': round((window[-1][k] - window[0][k]) / max(len(window) - 1, 1), 2)
                 for k in ('unique', 'forgotten', 'waited_ticks', 'pulled_back')} if len(window) > 1 else {}),
             'chunks_total': summary.get('chunks'),
+            **block_changes(window, summary),
             # Per bot over the whole run: every chunk received, the different ones, and those sent again
             # while the bot still held them.
             'chunks_per_bot': {k: mean([b['chunks'] for b in v]) for k, v in by_behaviour.items()},
@@ -675,6 +761,11 @@ def run_once(kind, bots, behaviour, args, out):
             'anticheat_flags': flag_count(directory),
             'moved_wrongly': sum('moved wrongly!' in l for l in server.since(0)),
             'bots_joined': summary.get('joined'),
+            # Wire bytes the bots received over the whole run (after compression), and sent.
+            'bots_bytes_in': summary.get('bytes_in'),
+            'bots_bytes_out': summary.get('bytes_out'),
+            'chunk_cache_before': cache_before,
+            'chunk_cache': chunk_cache_stats(server.since(0)) if kind == 'horizon' else None,
             # From the bot's first packet to its spawn position, in ms.
             'join_ms': summary.get('join_time'),
             'bots_failed': [b for b in summary.get('per_bot', []) if b.get('error')],
@@ -749,6 +840,12 @@ def parse_args(argv=None):
                              "no locator bar yet)")
     parser.add_argument('--entities', default='', metavar='ITEMS,CARTS,MOBS',
                         help='fill the level with this many dropped items, minecarts and chickens once the bots are in')
+    parser.add_argument('--churn', default='', metavar='N,SECONDS',
+                        help='horizon only: N more bots that leave and rejoin (as new players) every SECONDS')
+    parser.add_argument('--slow', type=int, default=0, metavar='N',
+                        help='horizon only: N more bots that connect and never read what they are sent')
+    parser.add_argument('--hop', type=int, default=0, metavar='SECONDS',
+                        help='horizon only: every SECONDS half the bots go to the End and back')
     parser.add_argument('--spread', type=int, default=0, metavar='N',
                         help='once the bots are in, teleport them to random points (from --seed) in an N × N square '
                              'centred on the spawn: a server whose players are spread out')
@@ -822,6 +919,12 @@ def main():
               f'{r["mspt"]["p95"]!s:>6} {r["mspt"]["p99"]!s:>6} {r["rss_mb"]["mean"]!s:>7} {r["cpu_percent"]!s:>6} '
               f'{r["chunks_per_second"]!s:>8} {per_bot!s:>6} {r["resent"]!s:>6} {r["pulled_back"]!s:>6} '
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')
+    built = [r for r in runs if 'block_changes' in r]
+    if built:
+        print('\nBlock changes a second (as the server told the bots; chests opened, chat lines, /msg in the run):')
+        for r in built:
+            print(f'{r["server"]:8} {r["behaviour"]:8} {r["bots"]:>4}  {r.get("block_changes_per_second")}  '
+                  f'({r["chests_opened"]}, {r["chat_lines"]}, {r["msgs"]})')
     if report['work']:
         print(f'\nWork, against the busiest server (chunks a second sent, new; ticks a second bots waited):')
         for row in report['work']:

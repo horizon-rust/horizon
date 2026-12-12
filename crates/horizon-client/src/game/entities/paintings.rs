@@ -300,6 +300,8 @@ impl Game<'_> {
         if self.hanging_place_cancelled("minecraft:painting", pos) {
             return true;
         }
+        // The item's `entity_data` is a compound `Entity.load` reads, `Tags` included.
+        Self::normalize_loaded_tags(&mut raw);
         self.persist.raw.insert(candidate.id, raw);
         let (lo, hi) = candidate.bounds();
         let at = [
@@ -316,7 +318,7 @@ impl Game<'_> {
         self.paintings.push(candidate);
         self.world.modified.insert((pos[0] >> 4, pos[2] >> 4));
         if !self.creative {
-            self.consume_held();
+            self.consume_held_for_transfer();
         }
         self.award_stat("used", &stack.item, 1);
         // HangingEntityItem.useOn returns SUCCESS: the hand swings.
@@ -329,6 +331,11 @@ impl Game<'_> {
         let reach: f64 = self.entity_reach;
         let mut best: Option<(usize, f64)> = None;
         for (i, p) in self.paintings.iter().enumerate() {
+            let mut canceled = false;
+            self.native_client_targeting("painting", p.id as i32, &mut canceled);
+            if canceled {
+                continue;
+            }
             let (lo, hi) = p.bounds();
             let (mut t0, mut t1) = (0.0f64, reach);
             let mut hit = true;
@@ -403,7 +410,8 @@ impl Game<'_> {
         Some((p, at))
     }
     /// `Painting.dropItem`: the break sound, then the item unless drops are off
-    /// or the player who broke it has infinite materials.
+    /// or the player who broke it has infinite materials. The item carries the
+    /// painting's `getCustomName` as `DataComponents.CUSTOM_NAME`.
     fn drop_painting(&mut self, p: Painting, at: [f64; 3], by_player: bool) {
         if !self
             .ui
@@ -417,12 +425,17 @@ impl Game<'_> {
         if by_player && self.creative {
             return;
         }
-        let stack = ItemStack {
-            item: Arc::from("minecraft:painting"),
-            count: 1,
-            damage: 0,
-            extra: None,
-        };
+        let mut stack = ItemStack::new("minecraft:painting", 1);
+        // `getCustomName`: the painting's saved `CustomName` (the placing
+        // stack's name, or one `/data` gave it), still kept by its id.
+        if let Some(name) = self
+            .persist
+            .raw
+            .get(&p.id)
+            .and_then(|raw| raw.get("CustomName"))
+        {
+            stack.data_mut().custom_name = Some(name.clone());
+        }
         self.spawn_item(
             stack,
             super::frames::hanging_drop_position(at, p.step()),
@@ -675,6 +688,10 @@ mod tests {
         assert!(!painting_use_on_swings([0, 0, 1], false));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/painting_drop_tests.rs"]
+mod painting_drop_tests;
 
 #[cfg(test)]
 mod face_tests {
