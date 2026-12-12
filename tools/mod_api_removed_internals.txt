@@ -195,3 +195,5 @@ horizon_client_lib::lan::far::Brake  #21227
 horizon_client_lib::lod_net::server::Pool  #21227
 horizon_client_lib::crafting::Facts  #21894
 horizon_world::item_defaults::Prototypes  #21894
+horizon_client::game::server_travel::HEIGHT  #21928
+horizon_client::game::server_travel::WIDTH  #21928
