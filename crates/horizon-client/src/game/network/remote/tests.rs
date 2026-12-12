@@ -5665,7 +5665,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
                 break;
             }
         }
-        assert!(got_click, "expected ContainerClick with inventory state_id 42");
+        assert!(
+            got_click,
+            "expected ContainerClick with inventory state_id 42"
+        );
     });
 }
 

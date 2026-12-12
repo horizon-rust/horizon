@@ -50,8 +50,12 @@ pub mod tests {
     #[test]
     pub(crate) fn categories_are_owned_and_unknown_or_empty_ones_are_refused() {
         let mut registrar = super::PartRegistrar::new("first");
-        registrar.register_setting(SettingSpec::toggle("on", "first.on", true)).unwrap();
-        registrar.register_setting(SettingSpec::toggle("off", "first.off", false)).unwrap();
+        registrar
+            .register_setting(SettingSpec::toggle("on", "first.on", true))
+            .unwrap();
+        registrar
+            .register_setting(SettingSpec::toggle("off", "first.off", false))
+            .unwrap();
         assert_eq!(registrar.categorize_setting("on", "first.group"), Ok(()));
         assert_eq!(
             registrar.categorize_setting("on", ""),
@@ -99,16 +103,22 @@ impl SettingsRegistrar for PartRegistrar {
         if category.is_empty() {
             return Err(crate::CategorizeSettingError::EmptyCategory);
         }
-        if !self.parts.settings.iter().any(|(owner, spec)| {
-            *owner == self.mod_id && spec.key.as_str() == key
-        }) {
+        if !self
+            .parts
+            .settings
+            .iter()
+            .any(|(owner, spec)| *owner == self.mod_id && spec.key.as_str() == key)
+        {
             return Err(crate::CategorizeSettingError::UnknownSetting(
                 key.to_owned(),
             ));
         }
-        if let Some(entry) = self.parts.setting_categories.iter_mut().find(|(owner, k, _)| {
-            *owner == self.mod_id && k.as_str() == key
-        }) {
+        if let Some(entry) = self
+            .parts
+            .setting_categories
+            .iter_mut()
+            .find(|(owner, k, _)| *owner == self.mod_id && k.as_str() == key)
+        {
             entry.2 = category.to_owned();
         } else {
             self.parts

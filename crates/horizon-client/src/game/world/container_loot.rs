@@ -462,11 +462,7 @@ impl super::GameLevel<'_> {
         // The null-player access still rolls with vanilla's ORIGIN (the
         // block's centre); only the entity and luck are absent.
         let place = horizon_world::loot::LootPlace {
-            origin: Some([
-                key.0 as f64 + 0.5,
-                key.1 as f64 + 0.5,
-                key.2 as f64 + 0.5,
-            ]),
+            origin: Some([key.0 as f64 + 0.5, key.1 as f64 + 0.5, key.2 as f64 + 0.5]),
             biome: biome.clone(),
             ..Default::default()
         };

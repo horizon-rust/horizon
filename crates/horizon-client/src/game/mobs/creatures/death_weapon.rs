@@ -395,7 +395,8 @@ impl Game<'_> {
                     // on the enderman's own random, as vanilla enchants it.
                     use horizon_client::mobs::enderman;
                     let at_pos = [m.position.x, m.position.y, m.position.z];
-                    let mut tool = horizon_client::items::ItemStack::new("minecraft:diamond_axe", 1);
+                    let mut tool =
+                        horizon_client::items::ItemStack::new("minecraft:diamond_axe", 1);
                     let special = self.local_difficulty(at_pos).special();
                     let picked = world_stations!(self).enchantments.enchant_from_provider(
                         world_items!(self),

@@ -117,7 +117,10 @@ impl Game<'_> {
                 }
             }
         }
-        let state = self.remote.as_ref().map_or(0, |r| r.state_id_for(container));
+        let state = self
+            .remote
+            .as_ref()
+            .map_or(0, |r| r.state_id_for(container));
         let hashed = |g: &Self, s: &Option<ItemStack>| g.hashed_stack(s);
         for (slot, button, input, changed, carried) in clicks {
             let changed = changed.iter().map(|(i, s)| (*i, hashed(self, s))).collect();
@@ -166,7 +169,10 @@ impl Game<'_> {
             self.swing_arm();
         }
         let carried = self.hashed_stack(&self.carried);
-        let state = self.remote.as_ref().map_or(0, |r| r.state_id_for(container));
+        let state = self
+            .remote
+            .as_ref()
+            .map_or(0, |r| r.state_id_for(container));
         self.send(S::ContainerClick(play::ContainerClick {
             container,
             state,
