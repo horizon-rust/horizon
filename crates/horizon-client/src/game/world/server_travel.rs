@@ -239,10 +239,6 @@ pub(super) struct TeleportNote {
     pub dimension: String,
 }
 
-/// A player's box: Player's standing dimensions.
-const WIDTH: f64 = 0.6;
-const HEIGHT: f64 = 1.8;
-
 impl Game<'_> {
     /// Where the guest `conn` stands now, else `fallback`.
     fn guest_position_or(&self, conn: u32, fallback: [f64; 3]) -> [f64; 3] {
@@ -423,9 +419,16 @@ impl Game<'_> {
                 .then(|| host.hub.guest(conn))
                 .flatten()
                 .filter(|g| g.previous_position == g.position)
-                .map(|g| Vec3::new(g.position[0], g.position[1], g.position[2]));
-            if let Some(at) = standing
-                && !self.portal_blocks_near(at)
+                .map(|g| {
+                    let dims = g.dimensions();
+                    (
+                        Vec3::new(g.position[0], g.position[1], g.position[2]),
+                        dims.width,
+                        dims.height,
+                    )
+                });
+            if let Some((at, width, height)) = standing
+                && !self.portal_blocks_near(at, f64::from(width), f64::from(height))
             {
                 continue;
             }
@@ -460,6 +463,10 @@ impl Game<'_> {
             return false;
         };
         let at = Vec3::new(g.position[0], g.position[1], g.position[2]);
+        // `NetherPortalBlock.getPortalDestination` plans with
+        // `Entity.getDimensions(Entity.getPose())`: the spectator's box in
+        // its current pose (crouching, swimming, ...), not standing's.
+        let dims = g.dimensions();
         let seen_credits = g.seen_credits;
         // EndGatewayBlock.getPortalDestination: none without its block entity,
         // and outside the End only the exit the block entity saved (its
@@ -490,8 +497,8 @@ impl Game<'_> {
                 let plan = self.portal_plan(
                     BlockPos::new(pos[0], pos[1], pos[2]),
                     at,
-                    WIDTH as f32,
-                    HEIGHT as f32,
+                    dims.width,
+                    dims.height,
                     true,
                 );
                 // Entity.teleportToPortalDestination: isAllowedToEnterPortal.
@@ -688,6 +695,10 @@ impl Game<'_> {
         let Some(g) = host.hub.guest(conn) else {
             return;
         };
+        // `Entity.getDimensions(Entity.getPose())`: the box the portal
+        // blocks are checked against and the plan is made with, in the
+        // pose the player is in now (1.5 high crouching, 0.6 swimming).
+        let dims = g.dimensions();
         let (at, previous, first_good, invulnerable, sleeping, riding) = (
             Vec3::new(g.position[0], g.position[1], g.position[2]),
             g.previous_position,
@@ -701,7 +712,8 @@ impl Game<'_> {
         // goes through and carries it (`carry_riders_through_portals`) — and
         // not asleep.
         // The block lookup comes first: it is the cheaper of the two (no health read) and both are pure.
-        if let Some(pos) = self.nether_portal_inside(at)
+        if let Some(pos) =
+            self.nether_portal_inside(at, f64::from(dims.width), f64::from(dims.height))
             && g.motion
                 .as_deref()
                 .is_some_and(|p| self.can_use_portal_of(p, riding, sleeping))
@@ -764,10 +776,13 @@ impl Game<'_> {
         } else {
             Vec3::new(first_good[0], first_good[1], first_good[2])
         };
-        let (end_portal, gateway) =
-            horizon_client::end_gateway::end_portals_inside(from, at, WIDTH, HEIGHT, |p| {
-                self.block_name_ref([p.x, p.y, p.z])
-            });
+        let (end_portal, gateway) = horizon_client::end_gateway::end_portals_inside(
+            from,
+            at,
+            f64::from(dims.width),
+            f64::from(dims.height),
+            |p| self.block_name_ref([p.x, p.y, p.z]),
+        );
         let gateway = gateway.map(|p| [p.x, p.y, p.z]);
         if end_portal && !riding {
             // EndPortalBlock.entityInside: the first exit from the End shows the credits.
@@ -853,7 +868,7 @@ impl Game<'_> {
         else {
             return;
         };
-        let plan = self.portal_plan(entry, at, WIDTH as f32, HEIGHT as f32, true);
+        let plan = self.portal_plan(entry, at, dims.width, dims.height, true);
         if !self.may_enter(plan.dim) {
             return;
         }
@@ -927,11 +942,11 @@ impl Game<'_> {
         }
     }
 
-    /// A Nether portal block a player's box is in.
-    fn nether_portal_inside(&self, at: Vec3) -> Option<BlockPos> {
-        let w = WIDTH / 2.0 - 1.0e-5;
+    /// A Nether portal block the `width` by `height` box at `at` is in.
+    fn nether_portal_inside(&self, at: Vec3, width: f64, height: f64) -> Option<BlockPos> {
+        let w = width / 2.0 - 1.0e-5;
         let lo = [at.x - w, at.y + 1.0e-5, at.z - w];
-        let hi = [at.x + w, at.y + HEIGHT - 1.0e-5, at.z + w];
+        let hi = [at.x + w, at.y + height - 1.0e-5, at.z + w];
         for x in lo[0].floor() as i32..=hi[0].floor() as i32 {
             for y in lo[1].floor() as i32..=hi[1].floor() as i32 {
                 for z in lo[2].floor() as i32..=hi[2].floor() as i32 {
@@ -944,14 +959,14 @@ impl Game<'_> {
         None
     }
 
-    /// Whether a Nether portal, End portal or End gateway block is among the blocks the box of a player at `at`
-    /// reaches. The range is the one `end_portals_inside` scans, and it holds the ones `nether_portal_inside` scans
-    /// (a narrower box) and, for a box that did not move, the blocks `swept_gateway` visits (the deflated box):
-    /// with none of the three there, those three find nothing.
-    fn portal_blocks_near(&self, at: Vec3) -> bool {
-        let w = WIDTH / 2.0;
+    /// Whether a Nether portal, End portal or End gateway block is among the blocks the `width` by `height` box
+    /// of a player at `at` reaches. The range is the one `end_portals_inside` scans, and it holds the ones
+    /// `nether_portal_inside` scans (a narrower box) and, for a box that did not move, the blocks `swept_gateway`
+    /// visits (the deflated box): with none of the three there, those three find nothing.
+    fn portal_blocks_near(&self, at: Vec3, width: f64, height: f64) -> bool {
+        let w = width / 2.0;
         let lo = [at.x - w, at.y, at.z - w];
-        let hi = [at.x + w, at.y + HEIGHT, at.z + w];
+        let hi = [at.x + w, at.y + height, at.z + w];
         for x in lo[0].floor() as i32..=hi[0].floor() as i32 {
             for y in lo[1].floor() as i32..=hi[1].floor() as i32 {
                 for z in lo[2].floor() as i32..=hi[2].floor() as i32 {
@@ -2808,3 +2823,7 @@ mod idle_tests;
 #[cfg(test)]
 #[path = "server_travel/changed_dimension_tests.rs"]
 mod changed_dimension_tests;
+
+#[cfg(test)]
+#[path = "server_travel/pose_tests.rs"]
+mod pose_tests;
