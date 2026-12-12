@@ -187,7 +187,10 @@ impl ServerVersion {
             ..v26_2_ids::IDS
         };
         static V26_1: ids::Ids = ids::Ids {
-            quirks: BEFORE_26_3,
+            quirks: ids::Quirks {
+                attribute_ids_renumbered: true,
+                ..BEFORE_26_3
+            },
             ..v26_1_2_ids::IDS
         };
         static V1_21_11: ids::Ids = ids::Ids {
