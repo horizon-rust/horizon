@@ -152,15 +152,19 @@ impl Bucket {
         }
         Ok(Self { file, index, end })
     }
-    fn forget(&mut self, key: Key) {
-        self.index.remove(&key);
+    /// Forgets `key` only while the index still points at the record that was read:
+    /// a fresher sample may have replaced it since, and that one must stay.
+    fn forget_if(&mut self, key: Key, offset: u64, length: u32) {
+        if self.index.get(&key) == Some(&(offset, length)) {
+            self.index.remove(&key);
+        }
     }
-    fn read(&mut self, key: Key) -> Option<Vec<u8>> {
+    fn read(&mut self, key: Key) -> Option<(u64, u32, Vec<u8>)> {
         let &(offset, length) = self.index.get(&key)?;
         let mut body = vec![0; length as usize];
         self.file.seek(SeekFrom::Start(offset)).ok()?;
         self.file.read_exact(&mut body).ok()?;
-        Some(body)
+        Some((offset, length, body))
     }
     fn append(&mut self, key: Key, body: &[u8]) -> std::io::Result<()> {
         let length = (KEY_BYTES + body.len()) as u32;
@@ -192,14 +196,19 @@ pub struct LodBake {
     buckets: Mutex<FxHashMap<String, Option<Bucket>>>,
     /// Bytes of bucket files in the folder, and what it is held to.
     size: AtomicU64,
-    limit: u64,
+    limit: AtomicU64,
+    /// The fingerprint the folder was emptied to at open; a second open whose
+    /// arguments make a different one must not be served this instance's records.
+    fingerprint: String,
 }
 impl LodBake {
     /// Opens `dimension/horizon_lod`, emptying it when its fingerprint is not
     /// this build's, world's (`world` makes what the generator takes from the world's
     /// settings, as its seed), level's and registries'. The folder is held to `limit` bytes.
-    /// `None` (no baking) on an error, or when `limit` is 0. A folder open already is the instance
-    /// that is returned, whatever the arguments.
+    /// `None` (no baking) on an error, or when `limit` is 0. A folder open already is returned
+    /// only when its fingerprint is this call's too (its limit becomes this call's); while the
+    /// old holders live, a changed fingerprint gets `None` — the folder cannot be emptied
+    /// under them, and their records are not this call's to serve.
     pub fn open(
         dimension: &Path,
         shape: LevelShape,
@@ -211,17 +220,25 @@ impl LodBake {
         if limit == 0 {
             return None;
         }
+        let fingerprint = fingerprint(dimension, shape, block_states, biomes, &world());
+        // The same folder spelled two ways (a symlink, a `./`) is one folder.
+        let key_dir = fs::canonicalize(dimension).unwrap_or_else(|_| dimension.to_path_buf());
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         open.retain(|(_, bake)| bake.strong_count() > 0);
         if let Some(bake) = open
             .iter()
-            .find(|(dir, _)| dir.as_path() == dimension)
+            .find(|(dir, _)| dir.as_path() == key_dir.as_path())
             .and_then(|(_, b)| b.upgrade())
         {
+            if bake.fingerprint != fingerprint {
+                return None;
+            }
+            bake.limit.store(limit, Ordering::Relaxed);
+            drop(open);
+            bake.sweep();
             return Some(bake);
         }
         let dir = dimension.join(FOLDER);
-        let fingerprint = fingerprint(dimension, shape, block_states, biomes, &world());
         let current = fs::read_to_string(dir.join(FINGERPRINT)).ok();
         if current.as_deref() != Some(fingerprint.as_str()) {
             if current.is_some() {
@@ -247,9 +264,10 @@ impl LodBake {
             dir,
             buckets: Mutex::new(FxHashMap::default()),
             size: AtomicU64::new(size),
-            limit,
+            limit: AtomicU64::new(limit),
+            fingerprint,
         });
-        open.push((dimension.to_owned(), Arc::downgrade(&bake)));
+        open.push((key_dir, Arc::downgrade(&bake)));
         drop(open);
         bake.sweep();
         Some(bake)
@@ -257,14 +275,15 @@ impl LodBake {
     /// Past the limit, drops the bucket files written longest ago (never the newest one) until
     /// the folder is under [`SWEEP_TO`] percent of it.
     fn sweep(&self) {
-        if self.size.load(Ordering::Relaxed) <= self.limit {
+        let limit = self.limit.load(Ordering::Relaxed);
+        if self.size.load(Ordering::Relaxed) <= limit {
             return;
         }
         let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let mut files = bucket_files(&self.dir);
         files.sort_by_key(|(modified, ..)| *modified);
         let mut size: u64 = files.iter().map(|(_, _, len)| len).sum();
-        let target = self.limit / 100 * SWEEP_TO;
+        let target = limit / 100 * SWEEP_TO;
         for (_, name, len) in files.iter().take(files.len().saturating_sub(1)) {
             if size <= target {
                 break;
@@ -294,7 +313,7 @@ impl LodBake {
         f(bucket)
     }
     fn get(&self, key: Key, count: usize) -> Option<Vec<Column>> {
-        let body = self.with_bucket(key, |bucket| bucket.read(key))?;
+        let (offset, length, body) = self.with_bucket(key, |bucket| bucket.read(key))?;
         let mut raw = Vec::new();
         let columns = ZlibDecoder::new(&body[..])
             .read_to_end(&mut raw)
@@ -302,9 +321,10 @@ impl LodBake {
             .and_then(|_| decode(&raw, count));
         if columns.is_none() {
             // Damaged (the deflate stream's own checksum is what tells): sampled again, and the new
-            // sample is kept in its place.
+            // sample is kept in its place. Only the record that was read is forgotten, so a
+            // fresher sample kept meanwhile stays.
             self.with_bucket(key, |bucket| {
-                bucket.forget(key);
+                bucket.forget_if(key, offset, length);
                 Some(())
             });
         }
@@ -329,7 +349,7 @@ impl LodBake {
             }
             Some(())
         });
-        if self.size.load(Ordering::Relaxed) > self.limit {
+        if self.size.load(Ordering::Relaxed) > self.limit.load(Ordering::Relaxed) {
             self.sweep();
         }
     }
@@ -839,6 +859,58 @@ mod tests {
             .unwrap();
             assert_eq!(bake.grid(false, [0, 0], 4, 16).as_deref(), Some(&grid[..]));
         }
+        let bake = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 2".into(),
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
+        assert_eq!(bake.grid(false, [0, 0], 4, 16), None);
+        drop(bake);
+        fs::remove_dir_all(&world).unwrap();
+    }
+
+    #[test]
+    fn a_live_folder_is_not_served_to_a_changed_fingerprint() {
+        let (world, dimension) = world("overlap");
+        let shape = LevelShape::OVERWORLD;
+        let grid: Vec<Column> = (0..256).map(sample).collect();
+        let bake = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 1".into(),
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
+        bake.put_grid(false, [0, 0], 4, 16, &grid);
+        // While the first holders live, a changed seed gets no bake of the old one's
+        // records instead of the shared instance (and the folder is not emptied under them).
+        let changed = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 2".into(),
+            DEFAULT_LIMIT,
+        );
+        assert!(changed.is_none());
+        let again = LodBake::open(
+            &dimension,
+            shape,
+            100,
+            10,
+            || "seed 1".into(),
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(&bake, &again));
+        drop((bake, again));
+        // Once no holder is left, the new fingerprint empties the folder as usual.
         let bake = LodBake::open(
             &dimension,
             shape,
