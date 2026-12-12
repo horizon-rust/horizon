@@ -204,7 +204,11 @@ impl Launcher {
                 44,
             ),
             cert_focused: false,
-            cert_error: None,
+            cert_error: settings.custom_cert_path.as_ref().and_then(|path| {
+                horizon_launcher::proxy::validate_cert_file(path)
+                    .err()
+                    .map(|err| tr(&err).to_string())
+            }),
             cert_focus: cx.focus_handle(),
             settings,
             settings_save_error: migration_error,

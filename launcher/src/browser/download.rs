@@ -55,10 +55,7 @@ pub(super) fn agent(url: &str) -> ureq::Agent {
             ))
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout_read(std::time::Duration::from_secs(60));
-        match proxy {
-            Some(proxy) => builder.proxy(proxy).build(),
-            None => builder.build(),
-        }
+        horizon_port_pack::net::configure_builder(builder, proxy).build()
     })
 }
 

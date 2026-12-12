@@ -666,8 +666,7 @@ impl Launcher {
             ));
         let network = section(5)
             .child(self.proxy_row(n, cx))
-            .child(self.cert_row(n + 1, cx))
-            .child(self.disable_cert_row(n + 2, cx));
+            .child(self.cert_row(n + 1, cx));
         let game = section(4)
             .child(self.game_architecture_row(n, cx))
             .child(self.game_args_row(n + 1, cx))

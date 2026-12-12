@@ -1737,7 +1737,6 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                     horizon_launcher::proxy::announce(
                         settings.proxy.clone(),
                         settings.custom_cert_path.clone(),
-                        settings.disable_cert_check,
                     );
                 }
             }

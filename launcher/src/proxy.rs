@@ -16,54 +16,18 @@
 //! own — the setting in `settings.json`, kept in memory so a request doesn't read the file — and
 //! hands the address to the parts that build their agents.
 use crate::backend::Settings;
-use rustls::{
-    client::danger::{ServerCertVerified, ServerCertVerifier},
-    pki_types::{CertificateDer, ServerName, UnixTime},
-    RootCertStore,
-};
+use rustls::pki_types::CertificateDer;
+use rustls::RootCertStore;
 use std::io::BufReader;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub type ProxyState = Option<(Option<String>, Option<String>, bool)>;
+pub type ProxyState = Option<(Option<String>, Option<String>)>;
 
 /// The launcher's setting, as `announce` last read it, or None before it has: a request shouldn't
 /// read `settings.json` every time, and an import fetches hundreds of jars.
 static SET: Mutex<ProxyState> = Mutex::new(None);
 
-#[derive(Debug)]
-struct NoVerifier(Arc<rustls::crypto::CryptoProvider>);
-
-impl ServerCertVerifier for NoVerifier {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
+static SHARED_TLS_CONFIG: Mutex<Option<Arc<rustls::ClientConfig>>> = Mutex::new(None);
 
 /// The proxy address to reach `url` through: the launcher's setting, else the environment's, unless
 /// `url` is a local address or `NO_PROXY` names its host.
@@ -80,47 +44,68 @@ pub fn for_url(url: &str) -> Option<ureq::Proxy> {
     spec_for(url).and_then(|spec| horizon_port_pack::net::parse(&spec))
 }
 
-pub fn tls_config(builder: ureq::AgentBuilder) -> ureq::AgentBuilder {
-    let (cert_path, disable_check) = cert_config();
-
-    if disable_check {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoVerifier(provider)))
-            .with_no_client_auth();
-        return builder.tls_config(Arc::new(config));
+/// Validates that the certificate file exists and contains a valid PEM or DER certificate.
+pub fn validate_cert_file(path_str: &str) -> Result<(), String> {
+    let path = std::path::Path::new(path_str);
+    if !path.exists() || !path.is_file() {
+        return Err("Certificate file not found.".to_string());
     }
 
+    let bytes = std::fs::read(path).map_err(|_| "Certificate file cannot be read.".to_string())?;
+
+    // 1. Try parsing as PEM.
+    let mut cursor = std::io::BufReader::new(&bytes[..]);
+    if rustls_pemfile::certs(&mut cursor).flatten().next().is_some() {
+        return Ok(());
+    }
+
+    // 2. Try parsing as DER using a strict X.509 validator (RootCertStore).
+    let mut test_store = RootCertStore::empty();
+    let cert_der = rustls::pki_types::CertificateDer::from(bytes);
+    if test_store.add(cert_der).is_ok() {
+        return Ok(());
+    }
+
+    Err("Invalid certificate file (must be valid PEM or DER).".to_string())
+}
+
+fn update_shared_tls_config(path_str: Option<&str>) {
     let mut root_store = RootCertStore::empty();
 
     if let Ok(native_certs) = rustls_native_certs::load_native_certs() {
-        for cert in native_certs {
-            let _ = root_store.add(cert);
-        }
+        for cert in native_certs { let _ = root_store.add(cert); }
     }
-
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    if let Some(path_str) = cert_path {
-        if let Ok(cert_bytes) = std::fs::read(&path_str) {
+    if let Some(p) = path_str {
+        if let Ok(cert_bytes) = std::fs::read(p) {
+            let mut custom_added = false;
             let mut cursor = BufReader::new(&cert_bytes[..]);
             for cert in rustls_pemfile::certs(&mut cursor).flatten() {
+                if root_store.add(cert).is_ok() { custom_added = true; }
+            }
+            if !custom_added {
+                let cert = CertificateDer::from(cert_bytes);
                 let _ = root_store.add(cert);
             }
-            if root_store.is_empty() {
-                let cert = rustls::pki_types::CertificateDer::from(cert_bytes.clone());
-                let _ = root_store.add(cert);
-            }
+        } else {
+            eprintln!("Warning: Failed to read custom certificate {}. Using default roots.", p);
         }
     }
 
     let config = rustls::ClientConfig::builder()
         .with_root_certificates(root_store)
         .with_no_client_auth();
-    builder.tls_config(Arc::new(config))
+    
+    *SHARED_TLS_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(config));
+}
+
+pub fn tls_config(builder: ureq::AgentBuilder) -> ureq::AgentBuilder {
+    if let Some(config) = SHARED_TLS_CONFIG.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        builder.tls_config(config.clone())
+    } else {
+        builder
+    }
 }
 
 /// `builder`, reaching `url` through the proxy when one is set. For the parts that ask for a few
@@ -171,37 +156,38 @@ pub fn refuse(spec: &str) -> Option<String> {
 ///
 /// The environment's is left to them: they read it per address (`HTTPS_PROXY` for an https jar,
 /// `HTTP_PROXY` for an http one), the way the launcher does for its own.
-pub fn announce(proxy: Option<String>, cert_path: Option<String>, disable_cert: bool) {
+pub fn announce(proxy: Option<String>, cert_path: Option<String>) {
     let spec = proxy.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
-    let mut set = held();
-    *set = Some((spec.clone(), cert_path, disable_cert));
+    
+    let path_for_config = cert_path.clone();
+    
+    {
+        let mut set = held();
+        *set = Some((spec.clone(), cert_path));
+    } 
+    
+    update_shared_tls_config(path_for_config.as_deref());
+
     horizon_port_pack::net::set_proxy(spec);
+    let config = SHARED_TLS_CONFIG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    horizon_port_pack::net::set_tls_config(config);
 }
 
-pub fn cert_config() -> (Option<String>, bool) {
-    let set = held();
-    if let Some((_, cert, disable)) = &*set {
-        (cert.clone(), *disable)
-    } else {
-        (None, false)
-    }
+pub fn cert_config() -> Option<String> {
+    held().as_ref().and_then(|(_, cert)| cert.clone())
 }
 
 /// The launcher's setting: read from `settings.json` the first time it is needed and kept after
 /// that, so a download doesn't read the file once per file.
 fn setting() -> Option<String> {
     let mut set = held();
-    match &*set {
-        Some((proxy, _, _)) => proxy.clone(),
-        None => {
-            let read = written()
-                .map(|p| p.trim().to_owned())
-                .filter(|p| !p.is_empty());
-            *set = Some((read.clone(), None, false));
-            horizon_port_pack::net::set_proxy(read.clone());
-            read
-        }
+    if let Some((proxy, _)) = &*set {
+        return proxy.clone();
     }
+    let read = written().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+    *set = Some((read.clone(), None));
+    horizon_port_pack::net::set_proxy(read.clone());
+    read
 }
 
 /// The launcher's setting as it is written down, or None when there is none.
@@ -221,6 +207,23 @@ fn held() -> MutexGuard<'static, ProxyState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    const TEST_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIICbjCCAfOgAwIBAgIQYvYybOXE42hcG2LdnC6dlTAKBggqhkjOPQQDAzB4MQsw
+CQYDVQQGEwJFUzERMA8GA1UECgwIRk5NVC1SQ00xDjAMBgNVBAsMBUNlcmVzMRgw
+FgYDVQRhDA9WQVRFUy1RMjgyNjAwNEoxLDAqBgNVBAMMI0FDIFJBSVogRk5NVC1S
+Q00gU0VSVklET1JFUyBTRUdVUk9TMB4XDTE4MTIyMDA5MzczM1oXDTQzMTIyMDA5
+MzczM1oweDELMAkGA1UEBhMCRVMxETAPBgNVBAoMCEZOTVQtUkNNMQ4wDAYDVQQL
+DAVDZXJlczEYMBYGA1UEYQwPVkFURVMtUTI4MjYwMDRKMSwwKgYDVQQDDCNBQyBS
+QUlaIEZOTVQtUkNNIFNFUlZJRE9SRVMgU0VHVVJPUzB2MBAGByqGSM49AgEGBSuB
+BAAiA2IABPa6V1PIyqvfNkpSIeSX0oNnnvBlUdBeh8dHsVnyV0ebAAKTRBdp20LH
+sbI6GA60XYyzZl2hNPk2LEnb80b8s0RpRBNm/dfF/a82Tc4DTQdxz69qBdKiQ1oK
+Um8BA06Oi6NCMEAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYD
+VR0OBBYEFAG5L++/EYZg8k/QQW6rcx/n0m5JMAoGCCqGSM49BAMDA2kAMGYCMQCu
+SuMrQMN0EfKVrRYj3k4MGuZdpSRea0R7/DjiT8ucRRcRTBQnJlU5dUoDzBOQn5IC
+MQD6SmxgiHPz7riYYqnOK8LZiqZwMR2vsJRM60/G49HzYqc8/5MuB1xJAWdpEgJy
+v+c=
+-----END CERTIFICATE-----"#;
 
     #[test]
     fn a_local_address_takes_no_proxy() {
@@ -288,5 +291,24 @@ mod tests {
                 "{spec}"
             );
         }
+    }
+    
+    #[test]
+    fn test_validate_cert_file() {
+        let dir = std::env::temp_dir();
+        
+        let missing = dir.join("missing_cert.pem");
+        assert!(validate_cert_file(missing.to_str().unwrap()).is_err());
+
+        let invalid = dir.join("invalid_cert.txt");
+        std::fs::write(&invalid, "not a cert").unwrap();
+        assert!(validate_cert_file(invalid.to_str().unwrap()).is_err());
+
+        let valid_pem = dir.join("valid_cert.pem");
+        std::fs::write(&valid_pem, TEST_PEM).unwrap();
+        assert!(validate_cert_file(valid_pem.to_str().unwrap()).is_ok());
+
+        let _ = std::fs::remove_file(&invalid);
+        let _ = std::fs::remove_file(&valid_pem);
     }
 }

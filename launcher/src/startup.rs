@@ -101,7 +101,6 @@ fn run_launcher() {
     horizon_launcher::proxy::announce(
         settings.proxy.clone(),
         settings.custom_cert_path.clone(),
-        settings.disable_cert_check,
     );
     // The setup wizard and `horizon-launcher.exe uninstall` (what Control Panel runs) are windows,
     // not CLI commands: asked of the CLI parser first, `uninstall` was refused as an unknown

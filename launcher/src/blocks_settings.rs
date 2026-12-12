@@ -261,7 +261,6 @@ impl Launcher {
                     .child(group("Network", "globe"))
                     .child(self.proxy_row(n + 4, cx))
                     .child(self.cert_row(n + 5, cx))
-                    .child(self.disable_cert_row(n + 6, cx))
                     .child(group("Game", "gamepad"))
                     .child(self.game_architecture_row(n + 5, cx))
                     .child(self.game_args_row(n + 6, cx))
@@ -650,7 +649,7 @@ impl Launcher {
                 .into_any_element(),
             _ => div()
                 .child(tr(
-                    "Path to a custom certificate file to trust (e.g. for a local proxy).",
+                    "Path to a custom certificate file to trust (e.g. for a local proxy). Empty means none: SSL_CERT_FILE is used instead when the launcher was started with one.",
                 ))
                 .into_any_element(),
         };
@@ -671,45 +670,6 @@ impl Launcher {
         )
     }
 
-    /// Settings' Disable Certificate row: skip TLS checks (unsafe).
-    pub(crate) fn disable_cert_row(&self, n: usize, cx: &mut Context<Self>) -> Div {
-        let t = self.theme;
-        let toggle = switch("disable-cert", self.settings.disable_cert_check, &t).on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.settings.disable_cert_check = !this.settings.disable_cert_check;
-                this.save_settings();
-                horizon_launcher::proxy::announce(
-                    this.settings.proxy.clone(),
-                    this.settings.custom_cert_path.clone(),
-                    this.settings.disable_cert_check,
-                );
-                cx.notify();
-            }),
-        );
-
-        let detail = div()
-            .child(tr(
-                "Ignore certificate errors (unsafe). Use only if you trust your local network.",
-            ))
-            .into_any_element();
-
-        if glass_ui::flat() {
-            return glass_ui::setting_row_stacked(
-                tr("Disable Certificate Check"),
-                Some(detail),
-                toggle.into_any_element(),
-            );
-        }
-
-        index_row(
-            n,
-            tr("Disable Certificate Check"),
-            Some(detail),
-            Some(toggle.into_any_element()),
-            &t,
-        )
-    }
-
     /// Keeps the Proxy field in `settings.json`, and tells the parts that build their own agents
     /// (`horizon-port-pack`) which proxy to use.
     pub(crate) fn save_proxy(&mut self) {
@@ -719,7 +679,6 @@ impl Launcher {
         horizon_launcher::proxy::announce(
             self.settings.proxy.clone(),
             self.settings.custom_cert_path.clone(),
-            self.settings.disable_cert_check,
         );
     }
 
@@ -729,20 +688,17 @@ impl Launcher {
         self.cert_error = None;
 
         if !value.is_empty() {
-            let path = std::path::Path::new(&value);
-            if !path.exists() || !path.is_file() {
-                self.cert_error = Some(tr("Certificate file not found.").to_string());
+            if let Err(err) = horizon_launcher::proxy::validate_cert_file(&value) {
+                self.cert_error = Some(tr(&err).to_string());
                 return;
             }
         }
 
         self.settings.custom_cert_path = (!value.is_empty()).then_some(value);
         self.save_settings();
-
         horizon_launcher::proxy::announce(
             self.settings.proxy.clone(),
             self.settings.custom_cert_path.clone(),
-            self.settings.disable_cert_check,
         );
     }
 
