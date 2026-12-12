@@ -357,6 +357,7 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
 - **`portal_create(dimension, pos)`**: a Nether portal built for dimension travel or the End arrival platform was completed in `dimension`; `pos` is its lower corner or platform origin.
 - **`raid_spawn_wave(raid, pos, wave, raiders)`**: a raid wave is about to be spawned at `pos`; `raiders` is the count Horizon will spawn.
 - **`raid_state_change(raid, pos, state)`**: a raid at `pos` was triggered or changed to `victory`, `loss`, or `stopped`. Its `RaidRef` identifies the owning level, not necessarily the level currently in place.
+- **`world_save_start(wait)`**: the server is starting a whole-world save cycle, after save admission succeeds and before any level, player, or level-data writing starts; `wait` is true when chunk writes will be flushed before returning. Fires once per whole-world save (autosave, `/save-all`, pause, stop) before every `level_save` and before `world_saved`, and never for a per-level save. On a server stop, connected players are saved before the final world save cycle begins.
 - **`world_saved(wait)`**: the server completed its world save cycle; `wait` is true when chunk writes were flushed before returning.
 - **`entities_load(dimension, chunk, count)`**: saved entity records for `chunk` finished loading into `dimension`.
 - **`entities_unload(dimension, chunk, count)`**: entities in `chunk` left the active world and were queued for saving.
@@ -2644,6 +2645,8 @@ registration path.
 - The server's `/weather` command is about to change its rain and thunder parameters: `weather_change(dimension, raining, thundering, cancel)`. Set `cancel` and the prior weather and timers remain.
 
 - The dedicated server's whitelist changed state: `whitelist_state_update(enabled)` reports its final on/off state, after `/whitelist on` or `/whitelist off` from a player or console.
+
+- The server is starting a whole-world save cycle: `world_save_start(wait)` runs once after save admission succeeds and before any level, player, or level-data writing starts (preceding every `level_save` and `world_saved`, and never firing for a per-level save). `wait` reports whether chunk writes will be flushed before returning. On a server stop, connected players are saved before the final world save cycle begins.
 
 - The server completed a world save cycle: `world_saved(wait)` reports whether chunk writes were flushed before returning.
 
