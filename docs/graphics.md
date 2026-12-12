@@ -21,7 +21,7 @@ texture on their sides. **Pack default** uses Fancy only if an enabled resource 
 `optifine/bettergrass.properties`; otherwise it leaves vanilla block sides unchanged. **Off** disables
 the effect even with a pack. **Fast** uses the top texture without checking neighboring blocks;
 **Fancy** checks neighboring blocks to blend terrain edges. Fast and Fancy use built-in rules if no
-pack supplies the file. The selected mode is saved in `options.txt` and is not changed by graphics presets.
+pack supplies the file. The selected mode is saved in `horizon-extras.txt` and is not changed by graphics presets.
 
 With VSync off, **Present Mode: Mailbox** uses FIFO on surfaces that do not support Mailbox, so
 the explicit tear-free choice never becomes Immediate. **Auto** still follows vanilla's selection.
@@ -56,7 +56,7 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 | General | vanilla's graphics preset, render distance, simulation distance, brightness, GUI scale, fullscreen, exclusive fullscreen and its mode, VSync, max framerate, inactivity framerate, menu background blur, attack indicator, autosave indicator | `options.txt` (vanilla keys) |
 | | preset, LOD distance, far detail | `horizon-graphics.txt` |
 | Quality | clouds, cloud distance, weather radius, particles, smooth lighting, biome blend, entity distance, entity shadows, vignette, chunk fade, mipmap levels, texture filtering, max anisotropy, cutout leaves, improved transparency | `options.txt` |
-| | hide block-break particles, dynamic lights, fullbright ([extras.md](extras.md)) | `horizon-extras.txt` |
+| | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up), resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, frame generation | `horizon-graphics.txt` |
 | Performance | chunk builder | `options.txt` |
 | | chunk updates and upload budget per frame, worker threads, parallel tick, cave culling, GPU culling, entity and particle culling modes, leaf culling, battery mode, and the block-entity caches (shulker boxes, signs, decorated pots, bells, chests, banners, copper golem statues) | `horizon-graphics.txt` |
