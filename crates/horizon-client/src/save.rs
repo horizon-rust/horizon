@@ -4137,10 +4137,19 @@ pub(crate) fn back_up_unreadable_player(path: &Path) {
         && read_dat(path).is_none()
         && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
     {
-        let _ = fs::copy(
-            path,
-            path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp())),
-        );
+        // Vanilla's `Files.copy` has no `REPLACE_EXISTING`: an existing (or
+        // planted symlink) destination refuses the copy instead of being
+        // truncated or followed out of the player-data directory.
+        let destination =
+            path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp()));
+        if let Ok(mut backup) = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            && let Ok(mut source) = fs::File::open(path)
+        {
+            let _ = std::io::copy(&mut source, &mut backup);
+        }
     }
 }
 /// Write a gzip NBT file the way vanilla does (`<name>_new`, keep `_old`).

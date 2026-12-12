@@ -643,6 +643,37 @@ fn a_corrupted_guest_file_is_copied_aside_at_load() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `PlayerDataStorage.backup` copies without `REPLACE_EXISTING`: a file
+/// already standing at the `_corrupted_<time>` destination (the stamp has
+/// one-second resolution) is left alone, not truncated by the backup.
+#[test]
+fn a_planted_corrupted_backup_destination_is_not_clobbered() {
+    let dir = world("corrupted-guest-planted");
+    save(&holding(44, "minecraft:diamond", 5), &dir);
+    let file = path(&dir, 44);
+    std::fs::write(&file, b"cut short").unwrap();
+    let players = file.parent().unwrap();
+    let base = chrono::Local::now();
+    let mut planted = Vec::new();
+    for ahead in 0..=5 {
+        let stamp = (base + chrono::Duration::seconds(ahead)).format("%Y-%m-%d_%H-%M-%S");
+        let destination = players.join(format!("{}_corrupted_{stamp}.dat", uuid_string(44)));
+        std::fs::write(&destination, b"planted").unwrap();
+        planted.push(destination);
+    }
+    let mut g = guest();
+    g.uuid = 44;
+    assert!(!load(&mut g, &dir, &Default::default()));
+    for destination in &planted {
+        assert_eq!(
+            std::fs::read(destination).unwrap(),
+            b"planted",
+            "{destination:?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The owner's save writes their file once: its `.dat_old` is the file from before the save,
 /// not a copy the same save wrote a moment before.
 #[test]
