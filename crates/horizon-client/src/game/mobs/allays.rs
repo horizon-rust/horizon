@@ -168,7 +168,13 @@ impl Game<'_> {
                 // 0.3 below the eyes; the vector to its own position is zero,
                 // which normalizes to zero velocity, with the default delay.
                 let from = [at[0], self.mobs[index].eye_y() - f64::from(0.3f32), at[2]];
-                self.spawn_item(stack, from, [0.0; 3], 10);
+                if let Some(thrown_id) = self.spawn_item(stack, from, [0.0; 3], 10) {
+                    // BehaviorUtils.throwItem: ItemEntity.setThrower(this).
+                    let allay = self.mob_uuid(id);
+                    if let Some(thrown) = self.dropped_item_mut(thrown_id) {
+                        thrown.thrower = Some(allay);
+                    }
+                }
             }
             if let Some(rest) = self.add_stack_to_inventory(ItemStack { count: 1, ..held })
                 && let Some(eye) = self.eye_position()

@@ -334,6 +334,14 @@ fn taking_an_item_back_from_an_allay_throws_it_below_its_eyes() {
         "thrown toward its own position"
     );
     assert_eq!(thrown.pickup_delay, 10, "the default pickup delay");
+    // BehaviorUtils.throwItem sets the thrower: the allay itself, saved.
+    assert_eq!(thrown.thrower, Some([24726, 0, 0, 5]), "the allay threw it");
+    let saved = horizon_client::entity_nbt::item_entity_to_nbt(thrown, [0, 0, 0, 9], None);
+    assert_eq!(
+        saved.get("Thrower"),
+        Some(&Tag::IntArray(vec![24726, 0, 0, 5])),
+        "saved as Thrower"
+    );
 }
 
 /// `AllayAi.getLikedPlayer` accepts only a survival or creative player.
