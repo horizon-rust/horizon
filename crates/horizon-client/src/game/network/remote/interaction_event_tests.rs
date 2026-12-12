@@ -1895,3 +1895,107 @@ fn a_server_client_keeps_a_bundle_use_until_the_server_completes_it() {
         });
     });
 }
+
+/// `BucketItem.use` on powder snow: the actor hears the fill sound from this
+/// client's own copy (`player.playSound(pickupSound)`; the server leaves the
+/// actor out), so the prediction carries `item.bucket.fill_powder_snow`.
+#[test]
+#[ignore = "daily"]
+fn powder_snow_bucket_fill_predicts_the_fill_sound() {
+    with_interaction_game(true, |game| {
+        let snow = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:powder_snow")
+            .unwrap();
+        game.world.set(0, 63, 3, snow).unwrap();
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 65.0, 3.5)).unwrap());
+        game.yaw = 0.0;
+        game.pitch = 90.0;
+        let held = ItemStack::new("minecraft:bucket", 1);
+        let (picked, _, sounds) = game.remote_use_bucket(&held);
+        assert!(picked, "the powder snow was there to pick up");
+        assert!(
+            sounds.iter().any(|(_, sound, volume, pitch)| &**sound
+                == "minecraft:item.bucket.fill_powder_snow"
+                && *volume == 1.0
+                && *pitch == 1.0),
+            "{sounds:?}"
+        );
+    });
+}
+
+/// `BeehiveBlock.useItemOn`'s bottle branch runs on this client too: the
+/// fill sound and the honey reset are predicted through the real consumer
+/// (`predict_use`, the `startPrediction` applier the click path calls), so
+/// a hive the consumer refuses to apply — not a hand-operated block — fails
+/// here even though the dry level produced the change. The shears branch is
+/// server-only in vanilla: SUCCESS, and its consumer applies nothing.
+#[test]
+#[ignore = "daily"]
+fn glass_bottle_on_a_full_hive_predicts_fill_sound_and_emptying() {
+    with_interaction_game(true, |game| {
+        let registry = &game.pack.assets.registry;
+        let mut hive = registry
+            .state(registry.default_state("minecraft:beehive").unwrap())
+            .unwrap()
+            .clone();
+        hive.properties.insert("honey_level".into(), "5".into());
+        let full = registry.id(&hive).unwrap();
+        game.world.set(0, 64, 0, full).unwrap();
+        let honey = |state| {
+            let state = registry.state(state).unwrap();
+            state
+                .properties
+                .get("honey_level")
+                .map(String::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let bottle = ItemStack::new("minecraft:glass_bottle", 1);
+        let (result, dry) = game.remote_block_reacts_hand(Hand::Main, &hit(), Some(&bottle));
+        assert!(matches!(
+            result,
+            horizon_world::level::InteractionResult::Success
+        ));
+        assert_eq!(dry.1.len(), 1, "{:?}", dry.1);
+        assert_eq!(&*dry.1[0].1, "minecraft:item.bottle.fill");
+        assert_eq!(dry.1[0].0, horizon_core::position::BlockPos::new(0, 64, 0));
+        assert_eq!(dry.0.len(), 1, "{:?}", dry.0);
+        assert_eq!(honey(dry.0[0].1), "0");
+        game.audio.heard.clear();
+        game.predict_use(&dry, 1);
+        assert_eq!(
+            honey(game.world.block(0, 64, 0)),
+            "0",
+            "the consumer applied the predicted honey reset"
+        );
+        assert_eq!(
+            game.audio.heard.get("minecraft:item.bottle.fill"),
+            Some(&1),
+            "the consumer played the predicted fill sound"
+        );
+        // Shears: SUCCESS with nothing of vanilla's client branch to apply.
+        game.world.set(0, 64, 0, full).unwrap();
+        let shears = ItemStack::new("minecraft:shears", 1);
+        let (result, dry) = game.remote_block_reacts_hand(Hand::Main, &hit(), Some(&shears));
+        assert!(matches!(
+            result,
+            horizon_world::level::InteractionResult::Success
+        ));
+        assert!(dry.0.is_empty() && dry.1.is_empty(), "{dry:?}");
+        game.audio.heard.clear();
+        game.predict_use(&dry, 2);
+        assert_eq!(
+            honey(game.world.block(0, 64, 0)),
+            "5",
+            "shears stay the server's"
+        );
+        assert!(
+            !game.audio.heard.contains_key("minecraft:item.bottle.fill"),
+            "no fill sound is predicted for shears: {:?}",
+            game.audio.heard
+        );
+    });
+}

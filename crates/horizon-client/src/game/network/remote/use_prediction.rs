@@ -80,6 +80,22 @@ impl Game<'_> {
                 .hive_state(hit.pos)
                 .is_some_and(|(honey, _)| honey == Some(5))
         {
+            // The bottle branch runs on this client too (`level.playSound(
+            // player, BOTTLE_FILL)` and `resetHoneyLevel` are not
+            // server-gated): predict the fill sound and the emptied hive.
+            // The shears branch is server-only, as in vanilla. The
+            // bottle-to-honey-bottle swap is the server's packet to confirm,
+            // as a cauldron fill's is.
+            if held.is_some_and(|s| &*s.item == "minecraft:glass_bottle") {
+                let at = horizon_core::position::BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]);
+                let state = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
+                let changes = self
+                    .with_props(state, &[("honey_level", "0")])
+                    .map(|empty| vec![(at, empty)])
+                    .unwrap_or_default();
+                let sounds = vec![(at, Arc::from("minecraft:item.bottle.fill"), 1.0, 1.0)];
+                return (InteractionResult::Success, (changes, sounds));
+            }
             return (InteractionResult::Success, DryUse::default());
         }
         // ComposterBlock.useItemOn: a compostable item on a composter below
@@ -271,11 +287,23 @@ impl Game<'_> {
             let creative = self.creative;
             return self.with_level(|b, level, ticks| {
                 let mut level = DryLevel::new(level);
-                let picked = b.bucket_pickup(&mut level, ticks, pos, creative).is_some();
+                let picked = b.bucket_pickup(&mut level, ticks, pos, creative);
+                let mut sounds = std::mem::take(&mut level.sounds);
+                // `BucketItem.use`: `player.playSound(getPickupSound)` — the
+                // actor hears this client's copy only (the server leaves the
+                // actor out), powder snow's fill included.
+                if picked == Some("minecraft:powder_snow_bucket") {
+                    sounds.push((
+                        pos,
+                        Arc::from("minecraft:item.bucket.fill_powder_snow"),
+                        1.0,
+                        1.0,
+                    ));
+                }
                 (
-                    picked,
+                    picked.is_some(),
                     Some(level.changed.into_iter().collect()),
-                    std::mem::take(&mut level.sounds),
+                    sounds,
                 )
             });
         }
