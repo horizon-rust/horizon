@@ -290,11 +290,11 @@ fn a_server_arrow_reports_its_weapon_and_block_when_it_sticks() {
         .filter_map(|e| match e {
             ArrowEvent::HitBlock {
                 pos,
-                at,
+                location,
                 weapon,
                 projectile,
                 ..
-            } => Some((*pos, *at, weapon.item.to_string(), *projectile)),
+            } => Some((*pos, *location, weapon.item.to_string(), *projectile)),
             _ => None,
         })
         .collect();
