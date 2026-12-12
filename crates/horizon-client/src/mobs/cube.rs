@@ -647,6 +647,7 @@ mod golem_touch_tests {
                 alive: true,
                 health: 20.0,
                 invulnerable: false,
+                entity_invulnerable: false,
                 creative: false,
                 sneaking: false,
                 swimming: false,

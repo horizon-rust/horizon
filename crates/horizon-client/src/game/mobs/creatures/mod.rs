@@ -494,6 +494,8 @@ impl Game<'_> {
                 p.position.z + w,
             ),
         );
+        let entity_invulnerable =
+            p.health.permanently_invulnerable || p.health.invulnerable_time > 0;
         Some(PlayerView {
             position: p.position,
             bounds,
@@ -504,9 +506,8 @@ impl Game<'_> {
             ],
             alive: !p.health.dead_or_dying(),
             health: p.health.health(),
-            invulnerable: p.invulnerable
-                || p.health.permanently_invulnerable
-                || p.health.invulnerable_time > 0,
+            invulnerable: p.invulnerable || entity_invulnerable,
+            entity_invulnerable,
             creative: self.creative || self.spectator(),
             on_climbable: p.on_climbable,
             sneaking: self.keys.held(Action::Sneak),
@@ -3109,25 +3110,30 @@ impl Game<'_> {
                     // player target is the one the alerting mob saw when it sent this, not
                     // the receiver's nearest, nor whom an earlier alert in the batch rebound
                     // the alerting mob to.
-                    let previous = self
+                    let previous_angry = self
                         .mobs
                         .iter()
                         .find(|m| m.id == mob)
-                        .and_then(|m| m.ai.target);
+                        .and_then(|m| {
+                            (m.extra.anger > 0)
+                                .then_some(m.extra.piglin.angry_at)
+                                .flatten()
+                        });
                     let accepted = self.set_event_ai_target(mob, Some(target), player);
                     // `PiglinAi.setAngerTarget` (broadcast recipients): a
                     // hoglin anger target also starts the recipient's hunt
                     // wait. `setAngerTargetIfCloserThanCurrent` does not
-                    // re-set a target the piglin already holds, and
+                    // re-set the anger target already held, and
                     // `broadcastAngerTarget` skips a hoglin that cannot be
                     // hunted, so the wait starts only when the accepted
-                    // target actually changes to a huntable hoglin.
+                    // target changes the `ANGRY_AT` memory to a huntable
+                    // hoglin.
                     let wait = {
                         let changed_to_hoglin = {
                             let m = self.mobs.iter().find(|m| m.id == mob);
                             m.is_some_and(|m| {
                                 m.ai.target.is_some()
-                                    && m.ai.target != previous
+                                    && m.ai.target != previous_angry
                                     && matches!(m.ai.target, Some(Who::Mob(id)) if self
                                         .mobs
                                         .iter()
@@ -3186,6 +3192,19 @@ impl Game<'_> {
                             species,
                         );
                         self.mobs[at].extra.ints[0] = wait.unwrap_or(hunt_before);
+                        // `PiglinAi.setAngerTarget`: a player anger target
+                        // under the `universal_anger` rule also starts the
+                        // piglin's `UNIVERSAL_ANGER` memory for 600 ticks (a
+                        // brute's brain has no such memory).
+                        if who == Who::Player
+                            && self.mobs[at].species() == Species::Piglin
+                            && self
+                                .ui
+                                .rules
+                                .bool_at(horizon_client::gamerules::vanilla::UNIVERSAL_ANGER)
+                        {
+                            self.mobs[at].extra.piglin.universal_anger = 600;
+                        }
                     }
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
