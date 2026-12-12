@@ -2339,7 +2339,7 @@ mod tests {
         bot.online.store(true, Ordering::SeqCst);
         let watched = bot.clone();
         let handle = thread::spawn(move || {
-            read(reader, Arc::new(Mutex::new(writer)), bot, false, None, None)
+            read(reader, Arc::new(Mutex::new(writer)), bot, false, None, None, None)
         });
         let set_health = |health: f32| {
             play::Clientbound::SetHealth(play::SetHealth {
