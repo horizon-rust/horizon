@@ -25,6 +25,28 @@ fn a_dat_file_past_the_cap_is_refused_unread() {
 }
 
 #[test]
+fn initial_spawn_search_centers_are_signed_and_scoped_to_each_world() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    write_world_gen_settings(&first, 8675309, WorldGen::default()).unwrap();
+    write_world_gen_settings(&second, 8675309, WorldGen::default()).unwrap();
+
+    set_initial_spawn_search_center(&first, Some([2298, -6656])).unwrap();
+    set_initial_spawn_search_center(&second, Some([-91, 347])).unwrap();
+    assert_eq!(initial_spawn_search_center(&first), Some([2298, -6656]));
+    assert_eq!(initial_spawn_search_center(&second), Some([-91, 347]));
+
+    // Old worlds and worlds without the optional key keep the default.
+    let old = root.path().join("old");
+    write_world_gen_settings(&old, -9223372036854775767, WorldGen::default()).unwrap();
+    assert_eq!(initial_spawn_search_center(&old), None);
+    set_initial_spawn_search_center(&first, None).unwrap();
+    assert_eq!(initial_spawn_search_center(&first), None);
+}
+
+#[test]
 fn transient_mod_tickets_hold_chunks_without_reopening_them_on_restart() {
     use super::*;
     let root = tempfile::tempdir().unwrap();

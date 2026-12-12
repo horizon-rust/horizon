@@ -4289,6 +4289,40 @@ pub fn world_gen_settings(world: &Path) -> Option<Tag> {
             .cloned()
     })
 }
+
+/// Horizontal block coordinates at which a new Overworld spawn search begins.
+/// The coordinates are signed `[x, z]` block positions, not chunks or a final
+/// player spawn. `None` preserves the generator's normal origin.
+pub fn initial_spawn_search_center(world: &Path) -> Option<[i32; 2]> {
+    let settings = world_gen_settings(world)?;
+    let Tag::IntArray(center) = settings.get("horizon:initial_spawn_search_center")? else {
+        return None;
+    };
+    (center.len() == 2).then(|| [center[0], center[1]])
+}
+
+/// Set or clear this world's optional initial Overworld spawn search center.
+/// The value is stored with this world's generation settings, independently
+/// of its seed and final saved spawn. Coordinates are signed horizontal block
+/// coordinates `[x, z]`.
+pub fn set_initial_spawn_search_center(world: &Path, center: Option<[i32; 2]>) -> Result<()> {
+    let Some(Tag::Compound(mut settings)) = world_gen_settings(world) else {
+        return Err("world has no world generation settings".into());
+    };
+    match center {
+        Some([x, z]) => {
+            settings.insert(
+                "horizon:initial_spawn_search_center".into(),
+                Tag::IntArray(vec![x, z]),
+            );
+        }
+        None => {
+            settings.remove(&"horizon:initial_spawn_search_center".into());
+        }
+    }
+    write_saved_data(world, "world_gen_settings", Tag::Compound(settings));
+    Ok(())
+}
 include!("save/preset_saved.rs");
 pub use horizon_client_core::uuid::{uuid_from_text, uuid_text};
 /// A random (version 4) UUID as vanilla's four-int form.
