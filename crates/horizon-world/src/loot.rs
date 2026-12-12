@@ -226,8 +226,14 @@ pub struct LootPlace {
     /// `Level.canSeeSky` at [`Self::origin`]: sky light 15 there.
     pub can_see_sky: Option<bool>,
     /// `Level.getFluidState` at [`Self::origin`]: `minecraft:water` or
-    /// `minecraft:lava`; `None` is the empty fluid.
+    /// `minecraft:lava`; `None` (with [`Self::fluid_captured`]) is the
+    /// empty fluid.
     pub fluid: Option<String>,
+    /// Whether the fluid at the origin was read at all: a place captured
+    /// from a level sets it (its `fluid` then reports the empty fluid as
+    /// `None`), while an origin-only place leaves it unset, so a fluid
+    /// predicate fails there instead of matching the empty fluid.
+    pub fluid_captured: bool,
     /// `StructureManager.getStructureAt` / `getStructureWithPieceAt` at
     /// [`Self::origin`]: the structures whose start box reaches the position,
     /// each with whether a piece of it covers the position too. None when the
@@ -1588,6 +1594,11 @@ pub fn evaluate_location_check(
         let Some(place) = origin_only else {
             return false;
         };
+        // No fluid was captured at the origin: the predicate cannot be
+        // answered, and must not match as the empty fluid.
+        if !place.fluid_captured {
+            return false;
+        }
         // A FluidState's properties are not captured, so a `state`
         // matcher cannot be answered.
         if !fluid["state"].is_null() {
@@ -4360,7 +4371,8 @@ mod location_check_fields_tests {
     }
 
     /// `FluidPredicate.fluids` is a HolderSet of the captured fluid; the
-    /// empty fluid is any fluids-free predicate.
+    /// empty fluid is any fluids-free predicate. A place that captured no
+    /// fluid fails every fluid predicate instead of matching as empty.
     #[test]
     fn fluid_reads_the_captured_fluid() {
         let data = table(
@@ -4368,14 +4380,22 @@ mod location_check_fields_tests {
             r#""predicate":{"fluid":{"fluids":"minecraft:water"}}"#,
         );
         let mut p = place();
+        assert!(!drops(&data, p.clone()), "uncaptured fluid must not match");
+        p.fluid_captured = true;
         p.fluid = Some("minecraft:water".to_owned());
         assert!(drops(&data, p.clone()));
         p.fluid = Some("minecraft:lava".to_owned());
         assert!(!drops(&data, p.clone()));
 
         let any = table("fluid_any", r#""predicate":{"fluid":{}}"#);
+        let mut uncaptured = place();
+        uncaptured.fluid = None;
+        assert!(
+            !drops(&any, uncaptured),
+            "uncaptured fluid must not match empty"
+        );
         p.fluid = None;
-        assert!(drops(&any, p.clone()));
+        assert!(drops(&any, p.clone()), "captured empty fluid matches");
 
         let state = table(
             "fluid_state",
@@ -4604,7 +4624,10 @@ mod damage_context_tests {
         let root = std::env::temp_dir().join(format!("loot-damage-context-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let files = [
-            ("items.json", r#"{"minecraft:diamond_sword": {}}"#),
+            (
+                "items.json",
+                r#"{"minecraft:diamond_sword": {}, "minecraft:shield": {}}"#,
+            ),
             (
                 "data/minecraft/loot_table/test.json",
                 r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
@@ -4619,7 +4642,19 @@ mod damage_context_tests {
                          "predicate":{"position":{"y":{"min":60.0}}}}},
                       {"effect":{"type":"minecraft:add","value":0.25},"enchanted":"attacker",
                        "requirements":{"type":"minecraft:random_chance",
-                         "chance":{"type":"minecraft:enchantment_level","amount":1.0}}}
+                         "chance":{"type":"minecraft:enchantment_level",
+                           "amount":{"type":"minecraft:linear","base":0.0,"per_level_above_first":0.5}}}}
+                    ]}}"#,
+            ),
+            (
+                "data/minecraft/enchantment/test_drop_offhand.json",
+                r#"{"supported_items":"minecraft:shield","max_level":3,
+                    "slots":["offhand"],
+                    "effects":{"minecraft:equipment_drops":[
+                      {"effect":{"type":"minecraft:add","value":0.125},"enchanted":"attacker",
+                       "requirements":{"type":"minecraft:random_chance",
+                         "chance":{"type":"minecraft:enchantment_level",
+                           "amount":{"type":"minecraft:linear","base":0.0,"per_level_above_first":0.5}}}}
                     ]}}"#,
             ),
         ];
@@ -4635,10 +4670,19 @@ mod damage_context_tests {
     }
 
     fn chance(data: &LootData, origin: Option<[f64; 3]>) -> f32 {
+        // The sword's enchantment is level 3 (its linear amount is
+        // 0 + 0.5 * 2 = 1.0, always passing); the offhand's is level 1
+        // (amount 0, never passing). A level read of 0 would fail the
+        // sword's effect too, so the totals pin the per-effect level.
         let mut sword = LootStack::new("minecraft:diamond_sword");
-        sword.enchantments = vec![("minecraft:test_drop".to_owned(), 2)];
+        sword.enchantments = vec![("minecraft:test_drop".to_owned(), 3)];
+        let mut shield = LootStack::new("minecraft:shield");
+        shield.enchantments = vec![("minecraft:test_drop_offhand".to_owned(), 1)];
         let mut attacker = LootEntity::new("minecraft:player");
-        attacker.equipment = vec![("mainhand".to_owned(), sword)];
+        attacker.equipment = vec![
+            ("mainhand".to_owned(), sword),
+            ("offhand".to_owned(), shield),
+        ];
         let params = EntityLootParams {
             this: LootEntity::new("minecraft:zombie"),
             damage: Some(LootDamage {

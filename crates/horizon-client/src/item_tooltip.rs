@@ -1612,6 +1612,16 @@ pub fn styled_name(stack: &ItemStack, fallback: impl FnOnce() -> String) -> crat
             ..Default::default()
         });
     }
+    // `ItemStack.getHoverName`: a written book's title beats its item_name,
+    // as in `name_line`.
+    if let Some(title) = stack
+        .data()
+        .and_then(|d| d.written.as_ref())
+        .map(|w| w.title.as_str())
+        .filter(|t| !horizon_core::java_character::is_blank(t))
+    {
+        return crate::text::Text::literal(title);
+    }
     // A potion or tipped arrow is named by its contents, not its `item_name`.
     if crate::brewing::contents_name_key(stack).is_none()
         && let Some(name) = stack.item_name_text()
@@ -2134,6 +2144,17 @@ mod tests {
         assert_eq!(name_line(&book("Log"), &translate), "Log");
         assert_eq!(name_line(&book(" "), &translate), "Written Book");
         assert_eq!(name_line(&book(""), &translate), "Written Book");
+        // The title beats an item_name on both name paths alike.
+        let labelled = crate::item_data::parse_stack(
+            r#"{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Log",author:"A"},"minecraft:item_name":"Label"}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(name_line(&labelled, &translate), "Log");
+        assert_eq!(
+            styled_name(&labelled, || name_line(&labelled, &translate)).plain(),
+            "Log"
+        );
     }
 
     /// The English lines of the components #20672 found missing.

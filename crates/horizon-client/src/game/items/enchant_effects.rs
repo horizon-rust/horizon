@@ -286,6 +286,21 @@ impl Game<'_> {
         self.evaluate_weapon_damage(held, actors, ctx, base)
     }
 
+    /// The position of the entity `id` (a mob here, or the acting player),
+    /// for an effect context's ORIGIN.
+    pub(in crate::game) fn entity_origin(&self, id: u32) -> Option<[f64; 3]> {
+        self.mobs
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| [m.position.x, m.position.y, m.position.z])
+            .or_else(|| {
+                (id == self.own_entity_id() as u32)
+                    .then_some(self.player.as_ref())
+                    .flatten()
+                    .map(|p| [p.position.x, p.position.y, p.position.z])
+            })
+    }
+
     pub(super) fn evaluate_weapon_damage(
         &mut self,
         held: &ItemStack,
@@ -302,17 +317,7 @@ impl Game<'_> {
         if ctx.origin.is_none()
             && let Some((_, victim)) = actors
         {
-            ctx.origin = self
-                .mobs
-                .iter()
-                .find(|m| m.id == victim)
-                .map(|m| [m.position.x, m.position.y, m.position.z])
-                .or_else(|| {
-                    (victim == self.own_entity_id() as u32)
-                        .then_some(self.player.as_ref())
-                        .flatten()
-                        .map(|p| [p.position.x, p.position.y, p.position.z])
-                });
+            ctx.origin = self.entity_origin(victim);
         }
         // Read effective levels once: get_enchantment_level may itself be mod-provided.
         let levels = held.all_enchantments();
@@ -384,6 +389,12 @@ impl Game<'_> {
                     direct_attacker: Some("minecraft:player"),
                     is_direct: true,
                     items: Some(world_items!(self)),
+                    // `Enchantment.entityContext` (modifyKnockback): ORIGIN
+                    // is the acting entity's (the player's) position.
+                    origin: self
+                        .player
+                        .as_ref()
+                        .map(|p| [p.position.x, p.position.y, p.position.z]),
                     ..Default::default()
                 };
                 world_stations!(self).enchantments.modify_value(
@@ -508,7 +519,11 @@ impl Game<'_> {
         for (id, kind_of, data, level) in hook_calls {
             self.native_enchant_effect(&id, &kind_of, &data, level, victim);
         }
-        self.post_attack_bursts(&held, &kind);
+        let origin = self
+            .mobs
+            .get(mob)
+            .map(|m| [m.position.x, m.position.y, m.position.z]);
+        self.post_attack_bursts(&held, &kind, origin);
     }
     /// `EnchantmentHelper.doPostPiercingAttackEffects`: the
     /// `minecraft:post_piercing_attack` effects of the weapon in hand after a
@@ -631,7 +646,12 @@ impl Game<'_> {
     /// `minecraft:post_attack` explode effects on the attacker (wind burst):
     /// a burst at the player's feet that only knocks back and triggers
     /// blocks (`ExplodeEffect` with `block_interaction: trigger`).
-    pub(super) fn post_attack_bursts(&mut self, held: &ItemStack, victim: &str) {
+    pub(super) fn post_attack_bursts(
+        &mut self,
+        held: &ItemStack,
+        victim: &str,
+        origin: Option<[f64; 3]>,
+    ) {
         let Some(p) = self.player.as_ref() else {
             return;
         };
@@ -645,6 +665,8 @@ impl Game<'_> {
             is_direct: true,
             items: Some(world_items!(self)),
             direct_motion: Some(motion),
+            // `Enchantment.damageContext`: ORIGIN is the victim's position.
+            origin,
             ..Default::default()
         };
         let mut bursts = Vec::new();

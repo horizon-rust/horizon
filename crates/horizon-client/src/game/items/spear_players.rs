@@ -200,7 +200,12 @@ impl Game<'_> {
             knockback: (strength, xd, zd),
             disable_blocking,
             item: self.main_hand_custom_name(),
-            ignite: self.weapon_ignite_seconds(),
+            ignite: self.weapon_ignite_seconds(
+                self.lan
+                    .as_ref()
+                    .and_then(|host| host.hub.guest(victim))
+                    .map(|g| g.position),
+            ),
         })
     }
 
@@ -332,7 +337,7 @@ impl Game<'_> {
             if let Some(stack) = self.held().cloned() {
                 self.award_stat("used", &stack.item, 1);
                 if l.hurt {
-                    self.post_attack_bursts(&stack, "minecraft:player");
+                    self.post_attack_bursts(&stack, "minecraft:player", Some(l.feet));
                 }
                 self.weapon_wear(&stack);
             }

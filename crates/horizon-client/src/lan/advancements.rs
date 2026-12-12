@@ -713,7 +713,8 @@ impl ServerAdvancements {
         // patch (`TransmuteResult.resultDisplay` builds an
         // `ItemStackSlotDisplay` from the template, components included).
         let result = &r["result"];
-        let template_stack = crate::crafting::Template::parse(result).map(|t| t.create());
+        let template = crate::crafting::Template::parse(result);
+        let template_stack = template.as_ref().map(|t| t.create());
         if template_stack.is_none()
             && result
                 .get("components")
@@ -776,6 +777,35 @@ impl ServerAdvancements {
                             &|registry: &str, name: &str| sync.id(registry, name),
                             base,
                         );
+                        // An explicitly assigned damage of 0 rides in the
+                        // template's patch (`Template.components`, before
+                        // decoding defaults); the synced stack drops a 0
+                        // damage field, so put the override back.
+                        let zero_damage = template
+                            .as_ref()
+                            .and_then(|t| t.components.as_ref())
+                            .is_some_and(|c| {
+                                matches!(
+                                    c.get("minecraft:damage"),
+                                    Some(
+                                        horizon_core::nbt::Tag::Int(0)
+                                            | horizon_core::nbt::Tag::Long(0)
+                                            | horizon_core::nbt::Tag::Byte(0)
+                                            | horizon_core::nbt::Tag::Short(0)
+                                    )
+                                )
+                            });
+                        if zero_damage
+                            && !net
+                                .added
+                                .iter()
+                                .any(|(k, _)| *k == horizon_protocol::item::component::DAMAGE)
+                        {
+                            net.added.push((
+                                horizon_protocol::item::component::DAMAGE,
+                                horizon_protocol::item::Component::Int(0),
+                            ));
+                        }
                         net.item = id;
                         net.count = count;
                         horizon_protocol::item::Template::write(&net, w);
@@ -1468,17 +1498,26 @@ mod tests {
     }
 
     /// TransmuteRecipe.resultDisplay: the result template's components
-    /// ride in its stack's patch, instead of losing the whole entry.
+    /// ride in its stack's patch, instead of losing the whole entry. An
+    /// explicitly assigned damage of 0 is an override and rides too.
     #[test]
     fn a_transmute_recipe_reaches_the_book_with_its_result_components() {
         let root = resources(
             "transmute_components",
-            &[(
-                "oop",
-                r#"{"type":"minecraft:crafting_transmute","input":"minecraft:raw_copper",
+            &[
+                (
+                    "oop",
+                    r#"{"type":"minecraft:crafting_transmute","input":"minecraft:raw_copper",
                     "material":"minecraft:redstone","material_count":{"min":1,"max":1},
                     "result":{"id":"minecraft:copper_ingot","components":{"minecraft:damage":5}}}"#,
-            )],
+                ),
+                (
+                    "oop_zero",
+                    r#"{"type":"minecraft:crafting_transmute","input":"minecraft:raw_copper",
+                    "material":"minecraft:redstone","material_count":{"min":1,"max":1},
+                    "result":{"id":"minecraft:copper_ingot","components":{"minecraft:damage":0}}}"#,
+                ),
+            ],
         );
         let (sync, e) = entry(&root, "minecraft:oop");
         let item = |n: &str| sync.id("minecraft:item", n).unwrap();
@@ -1495,6 +1534,24 @@ mod tests {
                     SlotDisplay::Tag(HolderSet::Items(vec![item("minecraft:redstone")])),
                 ],
                 result: SlotDisplay::ItemStack(result),
+                station: SlotDisplay::Item(item("minecraft:crafting_table")),
+            }
+        );
+        // An explicit damage of 0 is an override, not an absent component.
+        let (_, zero) = entry(&root, "minecraft:oop_zero");
+        let mut zero_result = Stack::new(item("minecraft:copper_ingot"), 1);
+        zero_result.added = vec![(
+            horizon_protocol::item::component::DAMAGE,
+            horizon_protocol::item::Component::Int(0),
+        )];
+        assert_eq!(
+            zero.display,
+            RecipeDisplay::Shapeless {
+                ingredients: vec![
+                    SlotDisplay::Tag(HolderSet::Items(vec![item("minecraft:raw_copper")])),
+                    SlotDisplay::Tag(HolderSet::Items(vec![item("minecraft:redstone")])),
+                ],
+                result: SlotDisplay::ItemStack(zero_result),
                 station: SlotDisplay::Item(item("minecraft:crafting_table")),
             }
         );

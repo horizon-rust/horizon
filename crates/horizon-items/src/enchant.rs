@@ -2378,7 +2378,7 @@ pub mod tests {
     fn location_check_tests_against_the_context_origin() {
         let e = sample();
         let mut r = LegacyRandom::new(1);
-        let check = |x: f64, offset_x: i64| {
+        let check = |offset_x: i64| {
             json!({"type":"minecraft:location_check","offsetX":offset_x,
                    "predicate":{"position":{"x":{"min":10.0,"max":20.0}}}})
         };
@@ -2386,11 +2386,11 @@ pub mod tests {
             origin,
             ..Default::default()
         };
-        assert!(e.condition(&check(15.0, 0), 1, &at(Some([15.0, 64.0, 0.0])), &mut r));
-        assert!(!e.condition(&check(15.0, 0), 1, &at(Some([25.0, 64.0, 0.0])), &mut r));
+        assert!(e.condition(&check(0), 1, &at(Some([15.0, 64.0, 0.0])), &mut r));
+        assert!(!e.condition(&check(0), 1, &at(Some([25.0, 64.0, 0.0])), &mut r));
         // The offset moves the tested point off the origin.
-        assert!(e.condition(&check(0.0, 15), 1, &at(Some([5.0, 64.0, 0.0])), &mut r));
-        assert!(!e.condition(&check(15.0, 0), 1, &at(None), &mut r));
+        assert!(e.condition(&check(15), 1, &at(Some([5.0, 64.0, 0.0])), &mut r));
+        assert!(!e.condition(&check(0), 1, &at(None), &mut r));
         let dimension = json!({"type":"minecraft:location_check",
             "predicate":{"dimension":"minecraft:overworld"}});
         assert!(!e.condition(&dimension, 1, &at(Some([15.0, 64.0, 0.0])), &mut r));

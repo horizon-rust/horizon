@@ -1295,13 +1295,24 @@ fn written_book_from_tag(b: &Tag) -> WrittenBook {
 /// `with`, and into a `show_text` hover's contents
 /// (`ComponentUtils.resolveStyle` resolves the hover's text too).
 fn resolve_page_tag(tag: &Tag, text: &mut impl FnMut(&Tag) -> Option<String>) -> Tag {
+    // A component list resolves element by element (also inside a hover).
+    if let Tag::List(list) = tag {
+        return Tag::List(list.iter().map(|t| resolve_page_tag(t, text)).collect());
+    }
     let Tag::Compound(c) = tag else {
         return tag.clone();
     };
-    if let Some(resolved) = text(tag) {
-        return Tag::compound([("text", Tag::String(resolved.as_str().into()))]);
-    }
+    // A selector/score this node resolves to its text in place: its other
+    // fields (style, siblings) stay and resolve below, as
+    // `ComponentUtils.resolve` keeps the resolved component's style and
+    // children.
     let mut out = c.clone();
+    if let Some(resolved) = text(tag) {
+        for key in ["selector", "score", "nbt"] {
+            out.remove(&key.into());
+        }
+        out.insert("text".into(), Tag::String(resolved.as_str().into()));
+    }
     for key in ["extra", "with"] {
         if let Some(Tag::List(list)) = out.get(&key.into()) {
             let list = list.iter().map(|t| resolve_page_tag(t, text)).collect();
@@ -4800,7 +4811,8 @@ mod written_book_tests {
     }
 
     /// `ComponentUtils.resolveStyle`: a selector inside a page's `show_text`
-    /// hover resolves to its text, like one in the page itself.
+    /// hover resolves to its text, like one in the page itself, keeping the
+    /// node's other fields and resolving its siblings.
     #[test]
     fn a_written_books_hover_selector_resolves() {
         let page = Tag::compound([
@@ -4811,7 +4823,17 @@ mod written_book_tests {
                     ("action", Tag::String("show_text".into())),
                     (
                         "value",
-                        Tag::compound([("selector", Tag::String("@p".into()))]),
+                        Tag::compound([
+                            ("selector", Tag::String("@p".into())),
+                            ("color", Tag::String("gold".into())),
+                            (
+                                "extra",
+                                Tag::List(vec![Tag::compound([(
+                                    "selector",
+                                    Tag::String("@a".into()),
+                                )])]),
+                            ),
+                        ]),
                     ),
                 ]),
             ),
@@ -4828,7 +4850,14 @@ mod written_book_tests {
         let hover = book.page_tags[0].get("hover_event").unwrap();
         assert_eq!(
             hover.get("value"),
-            Some(&Tag::compound([("text", Tag::String("Steve".into()))]))
+            Some(&Tag::compound([
+                ("text", Tag::String("Steve".into())),
+                ("color", Tag::String("gold".into())),
+                (
+                    "extra",
+                    Tag::List(vec![Tag::compound([("text", Tag::String("Steve".into()))])]),
+                ),
+            ]))
         );
     }
 

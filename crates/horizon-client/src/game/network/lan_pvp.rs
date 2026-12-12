@@ -245,7 +245,15 @@ impl Game<'_> {
             self.held()
                 .map_or(0.0, |stack| self.items().weapon_disable_blocking(stack))
         };
-        let ignite = self.weapon_ignite_seconds();
+        // The victim's position as ORIGIN, where the hub knows the guest.
+        let origin = self.lan.as_ref().and_then(|host| {
+            host.hub
+                .guests
+                .iter()
+                .find(|g| g.entity_id == victim as i32)
+                .map(|g| g.position)
+        });
+        let ignite = self.weapon_ignite_seconds(origin);
         // The attacker's fall as it was when the blow was struck (read before anything resets it).
         let damage_type = {
             let weapon = self.held().map(|held| self.item_combat_stack(held));
@@ -276,7 +284,7 @@ impl Game<'_> {
 
     /// The held weapon's `minecraft:ignite` (Fire Aspect) seconds on a player
     /// victim (`EnchantmentHelper.doPostAttackEffects`).
-    pub(super) fn weapon_ignite_seconds(&mut self) -> f32 {
+    pub(super) fn weapon_ignite_seconds(&mut self, origin: Option<[f64; 3]>) -> f32 {
         let Some(held) = self.held().cloned() else {
             return 0.0;
         };
@@ -286,6 +294,8 @@ impl Game<'_> {
             direct_attacker: Some("minecraft:player"),
             is_direct: true,
             items: Some(world_items!(self)),
+            // `Enchantment.damageContext`: ORIGIN is the victim's position.
+            origin,
             ..Default::default()
         };
         let mut random = self.world.random.clone();
@@ -698,7 +708,9 @@ impl Game<'_> {
             team: self.player_team().cloned(),
             hit_box: Aabb::new(Vec3::ZERO, Vec3::ZERO),
             skip: None,
-            ignite: self.weapon_ignite_seconds(),
+            // One ignite serves every swept player; no single victim's
+            // position names the sweep's ORIGIN.
+            ignite: self.weapon_ignite_seconds(None),
         }
     }
 

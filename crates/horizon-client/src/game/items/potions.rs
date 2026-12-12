@@ -639,6 +639,41 @@ fn slot_group_covers(group: &str, slot: &str) -> bool {
     }
 }
 
+/// Whether any `damage_protection` effect on the equipment reads the
+/// location (a `location_check` anywhere in its requirements): vanilla
+/// recomputes `getDamageProtection` per hit against the live level, so a
+/// cached table would go stale when the player crosses where that check
+/// changes; such equipment bypasses the cache instead.
+pub(super) fn protection_reads_location(
+    equipment: &[Option<ItemStack>],
+    enchantments: &horizon_items::enchant::Enchantments,
+) -> bool {
+    fn reads_location(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Array(a) => a.iter().any(reads_location),
+            serde_json::Value::Object(o) => {
+                o.get("type").and_then(serde_json::Value::as_str)
+                    == Some("minecraft:location_check")
+                    || o.get("condition").and_then(serde_json::Value::as_str)
+                        == Some("minecraft:location_check")
+                    || o.values().any(reads_location)
+            }
+            _ => false,
+        }
+    }
+    equipment.iter().flatten().any(|stack| {
+        stack.all_enchantments().iter().any(|(id, _)| {
+            enchantments.get(id).is_some_and(|def| {
+                def.effects["minecraft:damage_protection"]
+                    .as_array()
+                    .is_some_and(|effects| {
+                        effects.iter().any(|e| reads_location(&e["requirements"]))
+                    })
+            })
+        })
+    })
+}
+
 /// Whether armor protects as the armor its protection was last worked out for: the same
 /// items, counts and components. The damage (wear) is left out: `getDamageProtection`
 /// reads only the enchantments, and every hit wears the armor.
@@ -1719,14 +1754,19 @@ impl Game<'_> {
             self.armor[1].clone(),
             self.armor[0].clone(),
         ];
-        if !self
-            .potions
-            .protection_for
-            .as_ref()
-            .is_some_and(|(generation, cached)| {
-                *generation == self.damage_tag_generation
-                    && same_protection_armor(cached, &equipment)
-            })
+        // A location-gated effect reads where the player stands now, so
+        // its table is never served from the cache (see
+        // `protection_reads_location`).
+        let gated = protection_reads_location(&equipment, &self.stations().enchantments);
+        if gated
+            || !self
+                .potions
+                .protection_for
+                .as_ref()
+                .is_some_and(|(generation, cached)| {
+                    *generation == self.damage_tag_generation
+                        && same_protection_armor(cached, &equipment)
+                })
         {
             // `Enchantment.damageContext`: ORIGIN (and its captured place)
             // is the player's position, so a location-gated protection
