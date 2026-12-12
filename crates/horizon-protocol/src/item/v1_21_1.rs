@@ -149,11 +149,8 @@ fn write_potion(value: &Component, w: &mut Writer) -> Result<()> {
         w.varint(0);
     } else {
         let mut r = Reader::new(rest);
-        let n = r.count(65536)?;
-        w.varint(n as i32);
-        for _ in 0..n {
-            effect(&mut r, w, false)?;
-        }
+        // An effect 1.21.1 lacks (39, breath_of_the_nautilus) is left out; the potion is still written.
+        w.bytes(&down_effect_list(&mut r)?);
         if r.bool()? {
             r.string(32767)?;
         }
@@ -397,10 +394,17 @@ fn write_food(stack: &Stack, value: &Component) -> Result<Vec<u8>> {
                     let n = r.count(65536)?;
                     let mut group = r.vec_for(n)?;
                     for _ in 0..n {
-                        let mut value = Writer::new();
-                        effect(&mut r, &mut value, false)?;
-                        Reader::grow_charged(&mut group, n);
-                        group.push(value.data);
+                        // An effect 1.21.1 lacks (39, breath_of_the_nautilus) is read past and left out.
+                        let id = r.varint()?;
+                        let start = r.position();
+                        skip::effect_details_chain(&mut r)?;
+                        if let Some(id) = down_mob_effect(id) {
+                            let mut value = Writer::new();
+                            value.varint(id);
+                            value.bytes(r.since(start));
+                            Reader::grow_charged(&mut group, n);
+                            group.push(value.data);
+                        }
                     }
                     let probability = r.f32()?;
                     effects.extend(group.into_iter().map(|effect| (effect, probability)));
@@ -480,6 +484,20 @@ mod tests {
             stack.removed.sort_unstable();
         }
         stack
+    }
+    #[test]
+    fn a_potion_effect_1_21_1_lacks_is_left_out_and_the_potion_is_kept() {
+        let _down = ids::renumbering(ServerVersion::V1_21_1.ids().unwrap(), Way::Down);
+        // Speed (1) and breath_of_the_nautilus (39), then the 26.3 name flag (false).
+        let potion = Component::Potion {
+            potion: None,
+            color: None,
+            rest: vec![2, 1, 0, 100, 0, 1, 1, 0, 39, 0, 100, 0, 1, 1, 0, 0],
+        };
+        let mut w = Writer::new();
+        write_potion(&potion, &mut w).unwrap();
+        // No potion, no colour; one effect (speed); no name before 1.21.2.
+        assert_eq!(w.data, [0, 0, 1, 1, 0, 100, 0, 1, 1, 0]);
     }
     #[test]
     fn only_the_fire_tag_downgrades_to_fire_resistance() {

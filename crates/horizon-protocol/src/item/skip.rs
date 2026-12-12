@@ -7,7 +7,7 @@
 use super::{Component, Nested, Template};
 use crate::{
     Error, Result,
-    buf::{Codec, Reader},
+    buf::{Codec, Reader, Writer},
 };
 
 type Read = fn(&mut Reader) -> Result<()>;
@@ -282,7 +282,7 @@ fn mob_effect(r: &mut Reader) -> Result<()> {
 }
 /// MobEffectInstance.Details: amplifier, duration, ambient, showParticles, showIcon, then the
 /// hidden effect's Details, recursively.
-fn effect_details(r: &mut Reader) -> Result<()> {
+pub(super) fn effect_details(r: &mut Reader) -> Result<()> {
     let _nested = Nested::enter()?;
     varint(r)?;
     varint(r)?;
@@ -291,8 +291,22 @@ fn effect_details(r: &mut Reader) -> Result<()> {
     boolean(r)?;
     optional(r, effect_details)
 }
+/// The same Details as [`effect_details`], the hidden effects walked in a loop with no depth limit: for the
+/// downgrade writers, whose readers accept a chain of any length that fits the packet.
+pub(super) fn effect_details_chain(r: &mut Reader) -> Result<()> {
+    loop {
+        varint(r)?;
+        varint(r)?;
+        boolean(r)?;
+        boolean(r)?;
+        boolean(r)?;
+        if !r.bool()? {
+            return Ok(());
+        }
+    }
+}
 /// ConsumeEffect.STREAM_CODEC: the consume_effect_type id, then that type's fields.
-fn consume_effect(r: &mut Reader) -> Result<()> {
+pub(super) fn consume_effect(r: &mut Reader) -> Result<()> {
     match r.varint()? {
         // apply_effects: effects, probability.
         0 => {
@@ -312,6 +326,73 @@ fn consume_effect(r: &mut Reader) -> Result<()> {
         4 => sound(r),
         other => Err(Error::new(format!("unknown consume effect type {other}"))),
     }
+}
+/// A Consumable as a client before 26.3 writes it (a creative slot, a click), read into the 26.3 layout: the same
+/// fields, but a teleport_randomly effect gets the directional_particles flag (true, the default) that 26.3 added.
+/// Reads exactly one consumable from `r`.
+pub(super) fn consumable_from_before_26_3(r: &mut Reader) -> Result<Vec<u8>> {
+    let mut out = Writer::new();
+    // consumeSeconds, animation, sound, hasConsumeParticles, then the count of effects.
+    let head = r.position();
+    f32(r)?;
+    varint(r)?;
+    sound(r)?;
+    boolean(r)?;
+    let n = r.count(r.remaining())?;
+    out.bytes(r.since(head));
+    for _ in 0..n {
+        let start = r.position();
+        let kind = r.varint()?;
+        match kind {
+            // apply_effects: effects, probability.
+            0 => {
+                list(r, mob_effect)?;
+                f32(r)?;
+            }
+            // remove_effects: a mob effect holder set.
+            1 => holder_set(r)?,
+            // clear_all_effects.
+            2 => {}
+            // teleport_randomly: diameter only.
+            3 => f32(r)?,
+            // play_sound.
+            4 => sound(r)?,
+            other => return Err(Error::new(format!("unknown consume effect type {other}"))),
+        }
+        out.bytes(r.since(start));
+        if kind == 3 {
+            out.bool(true);
+        }
+    }
+    Ok(out.data)
+}
+/// A Consumable (26.3 layout) as a client before 26.3 reads it: the same fields, but a teleport_randomly
+/// effect has no directional_particles flag, the last byte of that effect. Everything else is copied.
+pub(super) fn consumable_before_26_3(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut r = Reader::new(bytes);
+    let mut out = Writer::new();
+    // consumeSeconds, animation, sound, hasConsumeParticles, then the count of effects.
+    let head = r.position();
+    f32(&mut r)?;
+    varint(&mut r)?;
+    sound(&mut r)?;
+    boolean(&mut r)?;
+    let n = r.count(r.remaining())?;
+    out.bytes(r.since(head));
+    for _ in 0..n {
+        let start = r.position();
+        consume_effect(&mut r)?;
+        let effect = r.since(start);
+        // TeleportRandomlyConsumeEffect: the type, the diameter, then the flag.
+        if Reader::new(effect).varint()? == 3 {
+            out.bytes(&effect[..effect.len() - 1]);
+        } else {
+            let kept = super::down_consume_effect(effect);
+            out.bytes(kept.as_deref().unwrap_or(effect));
+        }
+    }
+    out.bytes(r.rest());
+    Ok(out.data)
 }
 /// BlockPredicate: blocks, properties, nbt, then DataComponentMatchers (exact, partial).
 fn block_predicate(r: &mut Reader) -> Result<()> {

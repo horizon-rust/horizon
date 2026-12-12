@@ -632,6 +632,13 @@ impl Component {
                     && matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates)
                 {
                     write_legacy_container(bytes).ok()
+                } else if kind == component::CONSUMABLE
+                    && matches!(ids::active(), Some((_, ids::Way::Down)))
+                {
+                    // Every older version lacks teleport_randomly's directional_particles flag (26.3 added it).
+                    // The sound events are renumbered first (v1_21_5::consumable), the 26.3 layout still has the flag.
+                    v1_21_5::consumable(bytes)
+                        .and_then(|renumbered| skip::consumable_before_26_3(&renumbered).ok())
                 } else {
                     v1_21_5::write(kind, bytes)
                 };
@@ -703,11 +710,23 @@ impl Component {
                     w.varint(level);
                 }
             }
-            Self::Enchantments(list) | Self::StewEffects(list) => {
+            Self::Enchantments(list) => {
                 w.varint(list.len() as i32);
                 for (e, level) in list {
                     w.varint(*e);
                     w.varint(*level);
+                }
+            }
+            // A mob effect an older client lacks (39 after 1.21.8) is left out (down_mob_effect).
+            Self::StewEffects(list) => {
+                let list: Vec<(i32, i32)> = list
+                    .iter()
+                    .filter_map(|(e, duration)| down_mob_effect(*e).map(|e| (e, *duration)))
+                    .collect();
+                w.varint(list.len() as i32);
+                for (e, duration) in list {
+                    w.varint(e);
+                    w.varint(duration);
                 }
             }
             Self::AttackRange(values) => values.iter().for_each(|v| w.f32(*v)),
@@ -729,7 +748,7 @@ impl Component {
                     w.varint(0);
                     w.bool(false);
                 } else {
-                    w.bytes(rest);
+                    w.bytes(down_potion_tail(rest).as_deref().unwrap_or(rest.as_slice()));
                 }
             }
             Self::Profile(p) => {
@@ -1809,6 +1828,107 @@ impl crate::retained::OwnedHeap for HashedSlot {
 }
 // End generated retained traversals.
 
+/// A `minecraft:mob_effect` id as an older client written for knows it: `None` when that client lacks the effect.
+fn down_mob_effect(id: i32) -> Option<i32> {
+    match ids::active() {
+        Some((table, ids::Way::Down)) => table.mob_effect.down(id),
+        _ => Some(id),
+    }
+}
+
+/// The custom effects of a potion's raw tail with each id as the older client knows it (the ones it lacks are
+/// left out). `None` when nothing changes, so the tail is written as it came.
+fn down_potion_tail(rest: &[u8]) -> Option<Vec<u8>> {
+    let mut r = Reader::new(rest);
+    let n = r.count(r.remaining()).ok()?;
+    let mut kept = Vec::with_capacity(n);
+    let mut changed = false;
+    for _ in 0..n {
+        let id = r.varint().ok()?;
+        let start = r.position();
+        skip::effect_details(&mut r).ok()?;
+        match down_mob_effect(id) {
+            Some(mapped) => {
+                changed |= mapped != id;
+                kept.push((mapped, r.since(start)));
+            }
+            None => changed = true,
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let mut w = Writer::new();
+    w.varint(kept.len() as i32);
+    for (id, details) in kept {
+        w.varint(id);
+        w.bytes(details);
+    }
+    // The optional custom name follows the effects.
+    w.bytes(r.rest());
+    Some(w.data)
+}
+
+/// A list of mob effects (a count, then each MobEffectInstance) as an older client knows it: an effect it lacks is
+/// read past and left out. Leaves `r` after the list and returns the list as the older client writes it.
+fn down_effect_list(r: &mut Reader) -> Result<Vec<u8>> {
+    let n = r.count(65536)?;
+    let mut kept = Writer::new();
+    let mut count = 0;
+    for _ in 0..n {
+        let id = r.varint()?;
+        let start = r.position();
+        skip::effect_details(r)?;
+        if let Some(id) = down_mob_effect(id) {
+            kept.varint(id);
+            kept.bytes(r.since(start));
+            count += 1;
+        }
+    }
+    let mut w = Writer::new();
+    w.varint(count);
+    w.bytes(&kept.data);
+    Ok(w.data)
+}
+
+/// A consume effect (ConsumeEffect) whose apply_effects or remove_effects hold mob effect ids, with each id as the
+/// older client knows it; an effect it lacks is left out. `None` when nothing changes or the type holds no mob effect.
+fn down_consume_effect(effect: &[u8]) -> Option<Vec<u8>> {
+    let mut r = Reader::new(effect);
+    let kind = r.varint().ok()?;
+    let mut w = Writer::new();
+    w.varint(kind);
+    match kind {
+        // apply_effects: the list as a potion's tail holds it, then the probability, which is copied.
+        0 => w.bytes(&down_effect_list(&mut r).ok()?),
+        // remove_effects: a holder set of mob effects. A tag (0 and its name) is the same on both sides.
+        1 => {
+            let size = r.varint().ok()?;
+            if size == 0 {
+                w.varint(0);
+            } else {
+                let n = usize::try_from(size - 1).ok()?;
+                if n > r.remaining() {
+                    return None;
+                }
+                let mut ids = Vec::with_capacity(n);
+                for _ in 0..n {
+                    if let Some(id) = down_mob_effect(r.varint().ok()?) {
+                        ids.push(id);
+                    }
+                }
+                w.varint(ids.len() as i32 + 1);
+                for id in ids {
+                    w.varint(id);
+                }
+            }
+        }
+        _ => return None,
+    }
+    w.bytes(r.rest());
+    (w.data.as_slice() != effect).then_some(w.data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1857,6 +1977,49 @@ mod tests {
         HashedSlot::write(&hashed, &mut w);
         assert_eq!(w.data, [0]);
     }
+
+    #[test]
+    fn stew_and_potion_effects_an_older_client_lacks_are_left_out() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        // Effect 39 (breath_of_the_nautilus) is past the 39 effects of 1.21.8.
+        let old = ServerVersion::V1_21_8.ids().unwrap();
+        let _down = ids::renumbering(old, Way::Down);
+        let mut w = Writer::new();
+        Component::StewEffects(vec![(1, 100), (39, 160)])
+            .write(component::SUSPICIOUS_STEW_EFFECTS, &mut w);
+        assert_eq!(w.data, [1, 1, 100]);
+        // No potion, no colour; two effects (id, amplifier, duration, three flags, no hidden effect), no name.
+        let rest = vec![2, 1, 0, 100, 0, 1, 1, 0, 39, 0, 100, 0, 1, 1, 0, 0];
+        let mut w = Writer::new();
+        Component::Potion {
+            potion: None,
+            color: None,
+            rest,
+        }
+        .write(component::POTION_CONTENTS, &mut w);
+        assert_eq!(w.data, [0, 0, 1, 1, 0, 100, 0, 1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn consume_effects_leave_out_the_mob_effects_an_older_client_lacks() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        let _down = ids::renumbering(ServerVersion::V1_21_8.ids().unwrap(), Way::Down);
+        // apply_effects: speed (1) and breath_of_the_nautilus (39), then the probability 1.0. Each effect is its
+        // id, amplifier, duration, three flags and no hidden effect.
+        let pinned = [
+            0, 2, 1, 0, 100, 0, 1, 1, 0, 39, 0, 100, 0, 1, 1, 0, 0x3f, 0x80, 0, 0,
+        ];
+        assert_eq!(
+            down_consume_effect(&pinned),
+            Some(vec![0, 1, 1, 0, 100, 0, 1, 1, 0, 0x3f, 0x80, 0, 0])
+        );
+        // remove_effects: a holder set of speed and breath_of_the_nautilus (size 3, then the two ids).
+        assert_eq!(down_consume_effect(&[1, 3, 1, 39]), Some(vec![1, 2, 1]));
+        // A tag is the same on both sides, and clear_all_effects holds no mob effect.
+        assert_eq!(down_consume_effect(&[1, 0, 3, 97, 98, 99]), None);
+        assert_eq!(down_consume_effect(&[2]), None);
+    }
+
     use crate::text::literal;
 
     fn round<T: PartialEq + std::fmt::Debug, C: Codec<T>>(v: T) {
@@ -2459,5 +2622,46 @@ mod tests {
             written(ServerVersion::V26_2, vec![(component::DAMAGE_TYPE, raw(5))]),
             [1, 0x9e, 0x07, 1, 0, 8, 5]
         );
+    }
+    /// Before 26.3 teleport_randomly has no directional_particles flag: a consumable written for an older
+    /// client loses the last byte of that effect (1.21.8 read a float and then a stray bool and kicked).
+    #[test]
+    fn teleport_randomly_has_no_flag_for_older_clients() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        // consumeSeconds 1.0, animation EAT, sound 0, particles, one effect: teleport_randomly 16.0, flag true.
+        let pinned: [u8; 14] = [0x3f, 0x80, 0, 0, 1, 1, 1, 1, 3, 0x41, 0x80, 0, 0, 1];
+        let written = |version: Option<ServerVersion>| {
+            let _down = version.map(|v| ids::renumbering(v.ids().unwrap(), Way::Down));
+            let mut w = Writer::new();
+            Component::Raw(pinned.to_vec()).write(component::CONSUMABLE, &mut w);
+            w.data
+        };
+        assert_eq!(written(None), pinned);
+        let older: [u8; 13] = [0x3f, 0x80, 0, 0, 1, 1, 1, 1, 3, 0x41, 0x80, 0, 0];
+        assert_eq!(written(Some(ServerVersion::V1_21_8)), older);
+        assert_eq!(written(Some(ServerVersion::V26_2)), older);
+        // The eat sound is renumbered too: pinned sound 75 is 74 on 1.21.8, so holder 76 is holder 75 there.
+        let renamed: [u8; 14] = [0x3f, 0x80, 0, 0, 1, 76, 1, 1, 3, 0x41, 0x80, 0, 0, 1];
+        let older_renamed: [u8; 13] = [0x3f, 0x80, 0, 0, 1, 75, 1, 1, 3, 0x41, 0x80, 0, 0];
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_8.ids().unwrap(), Way::Down);
+            Component::Raw(renamed.to_vec()).write(component::CONSUMABLE, &mut w);
+        }
+        assert_eq!(w.data, older_renamed);
+    }
+    /// An older client writes teleport_randomly without the flag: reading its slot adds the flag (true).
+    #[test]
+    fn teleport_randomly_from_an_older_client_gets_the_flag() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        let older: [u8; 13] = [0x3f, 0x80, 0, 0, 1, 1, 1, 1, 3, 0x41, 0x80, 0, 0];
+        let pinned: [u8; 14] = [0x3f, 0x80, 0, 0, 1, 1, 1, 1, 3, 0x41, 0x80, 0, 0, 1];
+        for version in [ServerVersion::V1_21_8, ServerVersion::V26_2] {
+            let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
+            let mut r = Reader::new(&older);
+            let read = Component::read(component::CONSUMABLE, &mut r).unwrap();
+            assert_eq!(r.remaining(), 0);
+            assert!(matches!(read, Component::Raw(b) if b == pinned));
+        }
     }
 }

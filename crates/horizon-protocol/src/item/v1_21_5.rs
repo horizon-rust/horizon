@@ -1,9 +1,15 @@
 //! The two component layouts changed in 1.21.6, from ItemAttributeModifiers.Entry.STREAM_CODEC
 //! and Equippable.STREAM_CODEC. Raw values stored in a Stack always use the pinned layout.
+//! The sound events of a consumable are renumbered on every version (see `consumable`).
 use super::*;
 use crate::Error;
 
 pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
+    if kind == component::CONSUMABLE && matches!(ids::active(), Some((_, ids::Way::Up))) {
+        // Every older client writes a consumable without teleport_randomly's directional_particles flag.
+        let layout = skip::consumable_from_before_26_3(r)?;
+        return Ok(Some(consumable(&layout).unwrap_or(layout)));
+    }
     if ids::quirks().components_before_1_21_6 {
         rewrite(kind, r, true)
     } else {
@@ -12,6 +18,9 @@ pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
 }
 
 pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
+    if kind == component::CONSUMABLE && matches!(ids::active(), Some((_, ids::Way::Down))) {
+        return consumable(bytes);
+    }
     if matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_6) {
         rewrite(kind, &mut Reader::new(bytes), false).ok().flatten()
     } else {
@@ -145,6 +154,62 @@ fn sound(r: &mut Reader, w: &mut Writer) -> Result<()> {
     Ok(())
 }
 
+/// `Consumable` (kind 24): the eat sound and the play_sound effects are sound holders of the pinned
+/// registry, renumbered for the version on this thread (Way::Up when read, Way::Down when written).
+/// `None` when no ids are active on this thread or the bytes do not parse; the caller keeps the bytes as they are.
+pub(super) fn consumable(bytes: &[u8]) -> Option<Vec<u8>> {
+    ids::active()?;
+    let mut r = Reader::new(bytes);
+    let mut w = Writer::new();
+    w.f32(r.f32().ok()?);
+    w.varint(r.varint().ok()?);
+    sound_holder(&mut r, &mut w).ok()?;
+    w.bool(r.bool().ok()?);
+    let effects = r.count(65536).ok()?;
+    w.varint(i32::try_from(effects).ok()?);
+    for _ in 0..effects {
+        let start = r.position();
+        skip::consume_effect(&mut r).ok()?;
+        let effect = r.since(start);
+        let mut fields = Reader::new(effect);
+        // play_sound (type 4) holds a sound; the other types are copied as they are.
+        if fields.varint().ok()? == 4 {
+            w.varint(4);
+            sound_holder(&mut fields, &mut w).ok()?;
+        } else {
+            w.bytes(effect);
+        }
+    }
+    (r.remaining() == 0).then_some(w.data)
+}
+
+/// A SoundEvent holder: a registry id plus one (renumbered), or 0 and the sound itself (copied).
+fn sound_holder(r: &mut Reader, w: &mut Writer) -> Result<()> {
+    let holder = r.varint()?;
+    if holder == 0 {
+        w.varint(0);
+        w.string(&r.string(32767)?);
+        let range = r.bool()?;
+        w.bool(range);
+        if range {
+            w.f32(r.f32()?);
+        }
+    } else {
+        let mapped = match ids::active() {
+            Some((table, ids::Way::Up)) => table.sound_event.up(holder.wrapping_sub(1)),
+            Some((table, ids::Way::Down)) => ids::down_or_substitute(
+                table.sound_event,
+                table.substitutes.sound_event,
+                holder.wrapping_sub(1),
+            ),
+            None => Some(holder.wrapping_sub(1)),
+        }
+        .ok_or_else(|| Error::new("consumable sound absent from target registry"))?;
+        w.varint(mapped + 1);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +233,26 @@ mod tests {
             Reader::new(&out.data).varint().unwrap(),
             ids::sound_event(known) + 1
         );
+    }
+
+    #[test]
+    fn a_consumable_eat_sound_is_numbered_as_the_older_client_has_it() {
+        // Pinned entity.generic.eat is 702, so the holder is 703; 1.21.10 numbers it 645 (holder 646).
+        let mut pinned = Writer::new();
+        pinned.f32(1.6);
+        pinned.varint(1);
+        pinned.varint(703);
+        pinned.bool(true);
+        pinned.varint(0);
+        assert!(consumable(&pinned.data).is_none());
+        let _down = ids::renumbering(ServerVersion::V1_21_10.ids().unwrap(), Way::Down);
+        let mut old = Writer::new();
+        old.f32(1.6);
+        old.varint(1);
+        old.varint(646);
+        old.bool(true);
+        old.varint(0);
+        assert_eq!(consumable(&pinned.data), Some(old.data));
     }
 
     fn bytes(hex: &str) -> Vec<u8> {
