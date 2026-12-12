@@ -902,10 +902,7 @@ fn slices_in(
     let names = sdk
         .index
         .route_assets(route.inputs(), triple, side)
-        .map_err(|r| match r {
-            sdk::Refusal::Missing(_) => Refusal::Host,
-            other => refused(other.to_string()),
-        })?;
+        .map_err(|r| refused(r.to_string()))?;
     let dir = prebuilt.join(unit(sdk.commit(), triple, side));
     let package = Package::at(&dir);
     let folder = |kind: Kind| match kind {

@@ -59,6 +59,10 @@ jobs:
           - name: windows
             os: windows-latest
             target: x86_64-pc-windows-gnu
+          - name: windows-server
+            os: windows-latest
+            target: x86_64-pc-windows-gnu
+            server: true
           - name: macos
             os: macos-15
             target: aarch64-apple-darwin

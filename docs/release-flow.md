@@ -258,7 +258,7 @@ flowchart LR
 The mod SDK of a Nightly is built inside `nightly build`, for the exact main commit `pick` chose:
 
 1. `sdk` builds the commit's prebuilt SDK on hosted runners (`prebuilt-game-build.yml`), next to the game's build.
-   All four legs must pass: Linux client and server, Windows GNU client and macOS ARM64 client. Each builds two
+   All five legs must pass: Linux and Windows GNU clients and servers, and the macOS ARM64 client. Each builds two
    native starter mods against the SDK alone, starts their installed executable, and checks Windows export capacity.
    A live run can reuse an existing SDK only after its complete inventory and signed index are authenticated.
    Each leg logs its runner's cores and memory. On a dry run only (`dry_run`, which sets `HORIZON_SDK_TIMINGS`), it
@@ -280,7 +280,7 @@ The mod SDK of a Nightly is built inside `nightly build`, for the exact main com
    checks `require-sdk` again before rotation and before creating the Nightly.
 
 `prebuilt-game.yml` is the same SDK build/publication route by hand. It defaults to a full dry run; branch runs are
-always dry. Dry runs rebuild all four legs, use a throwaway signing key, and publish no SDK tag or release. Nightly
+always dry. Dry runs rebuild all five legs, use a throwaway signing key, and publish no SDK tag or release. Nightly
 dry runs consume that run's validated index without requiring a published SDK, and run beside a real Nightly in a
 concurrency group of their own ([When it releases](#when-it-releases)).
 
@@ -607,8 +607,8 @@ The [Nightly workflow](../.github/workflows/nightly-build.yml) builds the SDK of
 ([`tools/ci/nightly.py`](../tools/ci/nightly.py)) before rotation and again before publication. A complete SDK means a
 published, non-draft `sdk-<40 lowercase hex SHA>` release holding every asset
 `nightly.py sdk-assets` names: `sdk.json`, `SHA256SUMS` signed for `sdk-<sha>` (`SHA256SUMS.sig`), `surface.json`,
-`api-source.tar.xz`, `build-data.tar.xz` and the `runtime`, `api` and `engine` slices of the four packages (Linux client, Linux server,
-Windows GNU and macOS ARM64); its `sdk.json` must match those sums and name that build and this package format. The
+`api-source.tar.xz`, `build-data.tar.xz` and the `runtime`, `api` and `engine` slices of the five packages (Linux and Windows GNU
+clients and servers, and the macOS ARM64 client); its `sdk.json` must match those sums and name that build and this package format. The
 Nightly carries that `sdk.json` in its own signed sums. The SDK signature's message names `sdk-<sha>`, so it never
 passes for a game release, nor a game release's for an SDK (`horizon-release-sign`: `signed_digest`, `sdk_digest`).
 One publish step ([sdk-publish.yml](../.github/workflows/sdk-publish.yml)), called by the Nightly workflow and by the

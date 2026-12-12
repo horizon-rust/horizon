@@ -749,13 +749,20 @@ class ConcurrencyTests(unittest.TestCase):
 
 
 class SdkPairTests(unittest.TestCase):
+    def test_packing_matrix_matches_the_required_sdk_legs(self):
+        workflow = yaml.safe_load((WORKFLOWS / "prebuilt-game-build.yml").read_text())
+        legs = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
+        self.assertCountEqual([(leg["target"], "-server" if leg.get("server") else "") for leg in legs],
+                              nightly.SDK_LEGS)
+        self.assertEqual(len({leg["name"] for leg in legs}), len(legs))
+
     def test_only_complete_published_exact_pair_is_eligible(self):
         # Written out, not taken from the module: the release a Nightly needs, signed index and sums included.
         assets = [{"name": name} for name in (
             "sdk.json", "SHA256SUMS", "SHA256SUMS.sig", "api-source.tar.xz", "build-data.tar.xz", "surface.json", "calls.json",
             *(f"{kind}-{leg}.tar.xz" for kind in ("runtime", "api", "engine") for leg in (
                 "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu-server", "x86_64-pc-windows-gnu",
-                "aarch64-apple-darwin")))]
+                "x86_64-pc-windows-gnu-server", "aarch64-apple-darwin")))]
         release = {"draft": False, "tag_name": "sdk-" + "a" * 40, "assets": assets}
         for changes, expected in [({}, True), ({"draft": True}, False),
                                   ({"tag_name": "sdk-" + "b" * 40}, False),
@@ -763,6 +770,13 @@ class SdkPairTests(unittest.TestCase):
                                   ({"tag_name": "prebuilt-" + "a" * 40}, False)]:
             with mock.patch.object(nightly.train, "gh_json", return_value=[[], [{**release, **changes}]]):
                 self.assertEqual(nightly.sdk_ready("a" * 40), expected)
+        # Both generations of pre-Windows-server SDKs remain comparison baselines only.
+        for calls in (True, False):
+            old = [a for a in assets if not a["name"].endswith("-x86_64-pc-windows-gnu-server.tar.xz")
+                   and (calls or a["name"] != "calls.json")]
+            with mock.patch.object(nightly.train, "gh_json", return_value=[[{**release, "assets": old}]]):
+                self.assertFalse(nightly.sdk_ready("a" * 40))
+                self.assertIn("a" * 40, nightly.legacy_sdk_shas())
         for index in range(len(assets)):
             with mock.patch.object(nightly.train, "gh_json", return_value=[[{
                     **release, "assets": assets[:index] + assets[index + 1:]}]]):
