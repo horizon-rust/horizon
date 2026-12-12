@@ -260,16 +260,32 @@ impl Game<'_> {
         let Some(shooter) = self.mobs.iter_mut().find(|m| m.id == mob) else {
             return false;
         };
-        let Some(mut crossbow) = shooter.extra.main_hand_stack().cloned() else {
+        // `CrossbowItem.tryLoadProjectiles` sets the component on the held
+        // crossbow stack itself: the weapon hand is the main hand when it
+        // holds the crossbow, otherwise the off hand
+        // (`ProjectileUtil.getWeaponHoldingHand`).
+        let slot = if shooter
+            .extra
+            .main_hand_stack()
+            .is_some_and(|s| &*s.item == CROSSBOW)
+        {
+            horizon_items::equipment::MAINHAND
+        } else {
+            horizon_items::equipment::OFFHAND
+        };
+        let Some(mut crossbow) = shooter.extra.slot_stack(slot).cloned() else {
             return false;
         };
+        if &*crossbow.item != CROSSBOW {
+            return false;
+        }
         let loaded = projectile.is_some();
         crossbow.data_mut().charged = projectile
             .iter()
             .map(|ammo| horizon_client::arrows::drawn_ammo(ammo, false))
             .collect();
         crossbow.tidy();
-        shooter.extra.set_main_hand_stack(Some(crossbow));
+        shooter.extra.set_slot_stack(slot, Some(crossbow));
         loaded
     }
     /// `CrossbowItem.use`: shoot when charged, else start charging.
@@ -644,6 +660,49 @@ mod tests {
             .map(|s| s.position)
             .collect();
         assert_eq!(at, vec![feet]);
+    }
+
+    /// `CrossbowItem.tryLoadProjectiles` on a mob whose crossbow sits in its
+    /// off hand (`CrossbowLoad`): the loaded arrow lands on that crossbow,
+    /// never on the main-hand sword, and an empty main hand still loads.
+    #[test]
+    #[ignore = "daily"]
+    fn mob_crossbow_ammo_loads_the_off_hand_crossbow() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let mut resources = None;
+        let (mut game, _) = game_with_player(&mut resources, &root);
+        let kind = game
+            .res
+            .mob_types()
+            .get("minecraft:pillager")
+            .unwrap()
+            .clone();
+        let mut mob = horizon_client::mobs::Mob::new(9, kind, Vec3::ZERO, 0.0);
+        mob.extra
+            .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
+        mob.extra.set_slot_stack(
+            horizon_items::equipment::OFFHAND,
+            Some(ItemStack::new(CROSSBOW, 1)),
+        );
+        game.mobs.push(mob);
+        let weapon = ItemStack::new(CROSSBOW, 1);
+        assert!(game.mob_crossbow_ammo(9, &weapon), "the load succeeded");
+        let m = game.mobs.iter().find(|m| m.id == 9).unwrap();
+        let off = m
+            .extra
+            .slot_stack(horizon_items::equipment::OFFHAND)
+            .unwrap();
+        assert_eq!(&*off.data().unwrap().charged[0].item, ARROW);
+        let main = m.extra.main_hand_stack().unwrap();
+        assert_eq!(&*main.item, "minecraft:iron_sword");
+        assert!(
+            main.data().is_none_or(|d| d.charged.is_empty()),
+            "the loaded arrow is not stamped onto the sword"
+        );
+        // With the main hand empty the off-hand crossbow still loads.
+        let m = game.mobs.iter_mut().find(|m| m.id == 9).unwrap();
+        m.extra.set_main_hand_stack(None);
+        assert!(game.mob_crossbow_ammo(9, &weapon), "the load succeeded");
     }
 
     /// `CrossbowItem.performShooting` reads the used statistic's item from

@@ -1089,6 +1089,13 @@ pub fn main() -> horizon_client::Result<()> {
                             ItemStack::new(&format!("minecraft:{id}"), count.parse().unwrap());
                         horizon_client::mobs::transport_items::set_held(&mut m, Some(stack));
                     }
+                    x if x.starts_with("offhand=") => {
+                        let (id, count) = x[8..].split_once('*').unwrap();
+                        let stack =
+                            ItemStack::new(&format!("minecraft:{id}"), count.parse().unwrap());
+                        m.extra
+                            .set_slot_stack(horizon_items::equipment::OFFHAND, Some(stack));
+                    }
                     // Set once the brain exists (below).
                     x if x.starts_with("cooldown=") => {}
                     "dead" => m.health = 0.0,

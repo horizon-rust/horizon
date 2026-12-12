@@ -1,5 +1,6 @@
 //! `MobEffectUtil.addEffectToPlayersAround` around an elder guardian's curse:
-//! survival players only, and never a player allied to the elder.
+//! vanilla's `GameType.isSurvival` covers survival and adventure, so only
+//! creative and spectator are spared, and never a player allied to the elder.
 use crate::game::native_entity_refs::tests::bind_local_player;
 use crate::game::native_machines::tests::server_game;
 use horizon_client::{command::args::GameMode, mobs::Mob, motion::PlayerMotion, save::uuid_text};
@@ -33,7 +34,7 @@ fn cursed(game: &mut crate::game::Game<'_>, elder: u32) -> bool {
 
 #[test]
 #[ignore = "daily"]
-fn the_elder_curse_spares_adventure_and_allied_players() {
+fn the_elder_curse_spares_creative_spectator_and_allied_players() {
     let (mut game, elder) = scene();
     // Survival, no teams: cursed (mining fatigue III).
     assert!(cursed(&mut game, elder), "survival enemy is cursed");
@@ -42,10 +43,20 @@ fn the_elder_curse_spares_adventure_and_allied_players() {
         "mining fatigue applied"
     );
 
-    // Adventure: vanilla's survival-only gate spares the player.
+    // Adventure: vanilla's `GameType.isSurvival` covers adventure too, so
+    // the player is cursed; only creative and spectator are spared.
     game.potions.effects.clear();
     game.set_game_mode(GameMode::Adventure);
-    assert!(!cursed(&mut game, elder), "adventure player is not cursed");
+    assert!(cursed(&mut game, elder), "adventure player is cursed");
+    assert!(game.potions.effects.get("mining_fatigue").is_some());
+
+    game.potions.effects.clear();
+    game.set_game_mode(GameMode::Creative);
+    assert!(!cursed(&mut game, elder), "creative player is not cursed");
+    assert!(game.potions.effects.get("mining_fatigue").is_none());
+
+    game.set_game_mode(GameMode::Spectator);
+    assert!(!cursed(&mut game, elder), "spectator player is not cursed");
     assert!(game.potions.effects.get("mining_fatigue").is_none());
 
     // Survival on the elder's team: `!isAlliedTo` spares the player.

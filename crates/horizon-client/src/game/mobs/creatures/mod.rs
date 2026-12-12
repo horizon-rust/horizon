@@ -4365,10 +4365,13 @@ impl Game<'_> {
         }
     }
     /// The curse on the player in place; whether it took.
-    /// `MobEffectUtil.addEffectToPlayersAround` curses survival players only,
-    /// and never one allied to the source (`!source.isAlliedTo(player)`).
+    /// `MobEffectUtil.addEffectToPlayersAround` requires
+    /// `player.gameMode.isSurvival()`, and vanilla's `GameType.isSurvival`
+    /// covers survival and adventure alike: only creative and spectator are
+    /// spared. It also never curses a player allied to the source
+    /// (`!source.isAlliedTo(player)`).
     fn elder_curse_player(&mut self, mob: u32, at: [f64; 3], silent: bool) -> bool {
-        if self.mode != horizon_client::command::args::GameMode::Survival {
+        if self.creative || self.spectator() {
             return false;
         }
         if horizon_client::scoreboard::teams_allied(self.mob_team(mob), self.player_team()) {

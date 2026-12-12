@@ -767,7 +767,9 @@ fn shoot_crossbow(m: &mut Mob, who: Who, cx: &mut Cx) {
         start,
         Some(Who::Mob(m.id)),
     );
-    p.set_bonus(super::gear::arrow_bonus(m));
+    // The crossbow's own enchantments (Piercing above all) come from the
+    // weapon hand, whichever hand holds it.
+    p.set_bonus(super::gear::arrow_bonus_in(m, crossbow_gear_slot(m)));
     if let Some(state) = p.arrow.as_mut() {
         state.fired_from_weapon = m.extra.slot_stack(crossbow_slot(m)).cloned();
         if state.fired_from_weapon.is_some() {
@@ -1300,7 +1302,8 @@ mod tests {
 
     /// A pillager whose crossbow sits in its off hand enters the crossbow
     /// goal and fires from it: the shot's weapon is the off-hand crossbow,
-    /// and firing leaves the arrow with the crossbow, not the main hand.
+    /// its Piercing comes from that hand, and firing leaves the arrow with
+    /// the crossbow, not the main hand.
     #[test]
     #[ignore = "daily"]
     fn an_offhand_crossbow_pillager_enters_the_goal_and_shoots() {
@@ -1316,6 +1319,7 @@ mod tests {
                 horizon_items::equipment::OFFHAND,
                 Some(ItemStack::new("minecraft:crossbow", 1)),
             );
+            crate::mobs::gear::upgrade(&mut m, crate::mobs::gear::OFF, "minecraft:piercing", 2);
             m.ai.target = Some(Who::Player);
             let mut goal = CrossbowAttack::new(1.0, 8.0);
             let mut test_level = crate::health::TestLevel::new(0);
@@ -1332,6 +1336,7 @@ mod tests {
                 "off-hand crossbow starts the goal"
             );
             let mut fired_from = None;
+            let mut pierce = None;
             for _ in 0..300 {
                 m.ai.seen_cache = vec![(Who::Player, true)];
                 events.clear();
@@ -1351,6 +1356,7 @@ mod tests {
                         .arrow
                         .as_ref()
                         .and_then(|a| a.fired_from_weapon.as_ref().map(|s| s.item.clone()));
+                    pierce = Some(arrow.bonus.pierce);
                     break;
                 }
             }
@@ -1359,6 +1365,7 @@ mod tests {
                 Some("minecraft:crossbow"),
                 "the shot came from the off-hand crossbow"
             );
+            assert_eq!(pierce, Some(2), "Piercing reads the off-hand crossbow");
             let off_stack = m
                 .extra
                 .slot_stack(horizon_items::equipment::OFFHAND)
