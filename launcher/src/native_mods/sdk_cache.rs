@@ -208,7 +208,7 @@ fn numbered_release_of(commit: &str) -> Option<String> {
         .find(|tag| fs::read_to_string(kept.join(tag)).is_ok_and(|text| text.trim() == commit))
 }
 
-/// How the mod's pinned build compares to the instance's build, using locally known Nightlies.
+/// How the mod's pinned build compares to the instance's build, using locally known builds.
 pub(super) fn age(made_for: &str, build: &str) -> super::fit::Age {
     let made_for = nightly_of(made_for);
     let build = nightly_of(build);
@@ -222,7 +222,12 @@ fn nightly_age(made_for: Option<&str>, build: Option<&str>) -> super::fit::Age {
     let (Some(made_for), Some(build)) = (made_for, build) else {
         return Age::Unknown;
     };
-    if crate::nightly::date_of(made_for).is_none() || crate::nightly::date_of(build).is_none() {
+    // A numbered release is ordered against Nightlies and releases alike, so it ages a mod
+    // exactly as a Nightly does; anything else has no order here.
+    let known = |tag: &str| {
+        crate::nightly::date_of(tag).is_some() || crate::nightly::is_numbered_release(tag)
+    };
+    if !known(made_for) || !known(build) {
         return Age::Unknown;
     }
     match crate::backend::compare_versions(made_for, build) {

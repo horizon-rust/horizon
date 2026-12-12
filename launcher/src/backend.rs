@@ -769,7 +769,7 @@ pub fn releases() -> Result<Vec<Release>, String> {
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
 /// ([`crate::nightly::version_of`]). Only a numbered release of a line after 0.2 with a build here, or
 /// failing one the newest Nightly with a build here, is an update: both sort first by
-/// [`compare_versions`], and releases are never marked pre-releases.
+/// [`compare_versions`]; a numbered release's pre-release is marked a pre-release, never an update.
 pub(crate) fn game_releases(list: &horizon_release_sign::dist::Releases) -> Vec<Release> {
     let settings = Settings::load();
     let assets = game_assets_for(
@@ -817,6 +817,14 @@ fn game_releases_with(
     let mut current = true;
     for r in out.iter_mut().filter(|r| r.nightly.is_some()) {
         r.prerelease = r.asset.is_none() || !std::mem::take(&mut current);
+    }
+    // A numbered release's pre-release (`v0.3.2-rc.1`) ranks above every Nightly in
+    // `compare_versions`, but is never the update: as the server and both installers require a
+    // release suffix, only a current Nightly or a numbered release is installable.
+    for r in &mut out {
+        if matches!(release_order(&r.tag), ReleaseOrder::Current(_, (false, _))) {
+            r.prerelease = true;
+        }
     }
     out
 }
@@ -7731,6 +7739,7 @@ pub fn {f}("
         let asset = ASSET.unwrap_or("horizon-linux-x86_64.tar.gz");
         let build = |url: &str| serde_json::json!([{"name": asset, "browser_download_url": url, "size": 1}]);
         let list = serde_json::json!([
+            {"tag_name": "v0.3.1-rc.1", "assets": build("rc")},
             {"tag_name": "v0.3.0", "assets": build("r")},
             {"tag_name": "nightly", "name": "Nightly 2026-11-22 · 9b772b2", "prerelease": true,
              "published_at": "2026-11-22T09:58:01Z", "assets": build("n")},
@@ -7738,7 +7747,20 @@ pub fn {f}("
         ]);
         let releases = game_releases(&listed(&list));
         let tags: Vec<_> = releases.iter().map(|r| r.tag.as_str()).collect();
-        assert_eq!(tags, ["v0.3.0", "nightly-2026-11-22-9b772b2", "v0.2.95"]);
+        assert_eq!(
+            tags,
+            [
+                "v0.3.1-rc.1",
+                "v0.3.0",
+                "nightly-2026-11-22-9b772b2",
+                "v0.2.95"
+            ]
+        );
+        // The pre-release ranks first but is listed only, never the update.
+        assert!(releases[0].prerelease);
+        let installable = installable_updates(&releases);
+        assert_eq!(installable[0].tag, "v0.3.0");
+        assert!(installable.iter().all(|r| r.tag != "v0.3.1-rc.1"));
         let offered = |installed: &[&str]| {
             let installed: Vec<String> = installed.iter().map(|t| t.to_string()).collect();
             horizon_update(&releases, &installed).map(|r| r.tag)
