@@ -21,8 +21,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const MAGIC: &[u8; 8] = b"HZIMG001";
-/// 8 magic, 4 width, 4 height, 32 checksum of the packed pixels.
+const MAGIC: &[u8; 8] = b"HZIMG002";
+/// 8 magic, 4 width, 4 height, 32 checksum of the dimensions and packed pixels.
 const HEADER: usize = 48;
 /// PNGs smaller than this inflate faster than a cache file reads.
 const MIN_PNG_BYTES: usize = 16 * 1024;
@@ -63,9 +63,19 @@ fn hex(digest: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The entry checksum covers the dimensions as well as the packed pixels,
+/// so an entry whose header was altered (even to another size with the same
+/// pixel count) does not check out.
+fn checksum(dimensions: &[u8], body: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(dimensions);
+    hasher.update(body);
+    hasher.finalize().into()
+}
+
 fn unpack(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let (header, body) = bytes.split_at_checked(HEADER)?;
-    if &header[..8] != MAGIC || Sha256::digest(body)[..] != header[16..] {
+    if &header[..8] != MAGIC || checksum(&header[8..16], body)[..] != header[16..] {
         return None;
     }
     let width = u32::from_le_bytes(header[8..12].try_into().ok()?);
@@ -84,7 +94,10 @@ fn store(
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&width.to_le_bytes());
     bytes.extend_from_slice(&height.to_le_bytes());
-    bytes.extend_from_slice(&Sha256::digest(&body));
+    bytes.extend_from_slice(&checksum(
+        &[width.to_le_bytes(), height.to_le_bytes()].concat(),
+        &body,
+    ));
     bytes.extend_from_slice(&body);
     fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!(
@@ -153,9 +166,13 @@ mod tests {
         let decoded = decode_bytes(&first).unwrap();
         assert_eq!(decode_in(&dir, &first).unwrap(), decoded);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        // Served from the file: a PNG that no longer decodes still answers by its hash.
+        // A second lookup answers from the entry, not from decoding the PNG
+        // again: replace the entry's pixels and the same key now yields them.
         let key = dir.join(format!("{}.bin", hex(&Sha256::digest(&first))));
-        assert_eq!(unpack(&fs::read(&key).unwrap()).unwrap(), decoded);
+        let other = (128, 128, vec![7u8; 128 * 128 * 4]);
+        store(&dir, &key, &other).unwrap();
+        assert_eq!(decode_in(&dir, &first).unwrap(), other);
+        assert_ne!(decode_in(&dir, &first).unwrap(), decoded);
         // Different bytes are a different entry, with their own pixels.
         let second = png(128, 128, 2);
         assert_ne!(decode_in(&dir, &second).unwrap().2, decoded.2);
@@ -174,6 +191,24 @@ mod tests {
         let last = bytes.len() - 1;
         bytes[last] ^= 0xff;
         fs::write(&key, &bytes).unwrap();
+        assert!(unpack(&bytes).is_none());
+        assert_eq!(decode_in(&dir, &file).unwrap(), decoded);
+        assert_eq!(unpack(&fs::read(&key).unwrap()).unwrap(), decoded);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_whose_dimensions_were_altered_is_decoded_again() {
+        let dir = scratch("dimensions");
+        let file = png(128, 128, 4);
+        let decoded = decode_bytes(&file).unwrap();
+        decode_in(&dir, &file).unwrap();
+        let key = dir.join(format!("{}.bin", hex(&Sha256::digest(&file))));
+        let mut bytes = fs::read(&key).unwrap();
+        // 128x128 becomes 256x64: the pixel count is unchanged, so only the
+        // dimension checksum can tell the entry is not the decoded image.
+        bytes[8..12].copy_from_slice(&256u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&64u32.to_le_bytes());
         assert!(unpack(&bytes).is_none());
         assert_eq!(decode_in(&dir, &file).unwrap(), decoded);
         assert_eq!(unpack(&fs::read(&key).unwrap()).unwrap(), decoded);
