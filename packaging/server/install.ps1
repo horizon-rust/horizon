@@ -1,5 +1,6 @@
-# Installs horizon-server (docs/server.md) on Windows: the newest Horizon Nightly that Horizon's signed releases list
-# offers (docs/security.md, "Signed lists"), downloaded from the hosts the list names and checked against the
+# Installs horizon-server (docs/server.md) on Windows: the newest Horizon build that Horizon's signed releases list
+# offers (docs/security.md, "Signed lists") — the latest numbered release of a line after 0.2 when one is offered,
+# else the newest Nightly — downloaded from the hosts the list names and checked against the
 # SHA-256 it pins. The list must carry a signature by a Horizon release key, checked with OpenSSL 3, which is looked
 # for on the PATH and in Git for Windows (which ships it); without it nothing is installed.
 #
@@ -125,15 +126,31 @@ try {
     $Pick = { param($Entry) foreach ($Name in $Assets) { $Found = @($Entry.files) | Where-Object { $_.name -ceq $Name } | Select-Object -First 1; if ($Found) { return $Found } } }
     $Entry = $null
     if ($Version -eq "latest" -or $Version -eq "nightly") {
-        # The newest Nightly with an archive for this computer (of one day's, the later listed); the moving
-        # `nightly` tag is never listed.
+        # The newest build with an archive for this computer: a numbered release of a line after 0.2 (`v0.3.0` on,
+        # no pre-release suffix) over every Nightly, else the newest Nightly (of one day's, the later listed); the
+        # moving `nightly` tag is never listed. As `horizon-server update` ranks them (`TagOrder` in update.rs).
+        $CurrentEntry = $null; $BestCurrent = $null
         foreach ($Candidate in @($List.tags)) {
-            if ($Candidate.tag -cmatch '^nightly-(\d{4}-\d{2}-\d{2})-[0-9a-f]+$' -and (& $Pick $Candidate)) {
-                $Date = $Matches[1]
-                if (-not $Entry -or $Date -ge $Best) { $Entry = $Candidate; $Best = $Date }
+            if ($Candidate.tag -cmatch '^v(\d+)\.(\d+)\.(\d+)$' -and (& $Pick $Candidate)) {
+                $Major = [int]$Matches[1]; $Minor = [int]$Matches[2]; $Patch = [int]$Matches[3]
+                if ($Major -gt 0 -or ($Major -eq 0 -and $Minor -gt 2)) {
+                    $Key = @($Major, $Minor, $Patch)
+                    if (-not $CurrentEntry -or $Key[0] -gt $BestCurrent[0] -or ($Key[0] -eq $BestCurrent[0] -and ($Key[1] -gt $BestCurrent[1] -or ($Key[1] -eq $BestCurrent[1] -and $Key[2] -gt $BestCurrent[2])))) {
+                        $CurrentEntry = $Candidate; $BestCurrent = $Key
+                    }
+                }
             }
         }
-        if (-not $Entry) { throw "Horizon's releases list offers no Nightly for this computer" }
+        if ($CurrentEntry) { $Entry = $CurrentEntry }
+        else {
+            foreach ($Candidate in @($List.tags)) {
+                if ($Candidate.tag -cmatch '^nightly-(\d{4}-\d{2}-\d{2})-[0-9a-f]+$' -and (& $Pick $Candidate)) {
+                    $Date = $Matches[1]
+                    if (-not $Entry -or $Date -ge $Best) { $Entry = $Candidate; $Best = $Date }
+                }
+            }
+        }
+        if (-not $Entry) { throw "Horizon's releases list offers no build for this computer" }
     } else {
         $Entry = @($List.tags) | Where-Object { $_.tag -ceq $Version } | Select-Object -First 1
     }

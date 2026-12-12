@@ -592,7 +592,7 @@ impl Launcher {
             .child(tile(
                 self.horizon_mark(42.),
                 "Horizon".into(),
-                installed.unwrap_or_else(|| tr("Nightly").to_string()),
+                installed.unwrap_or_else(|| tr("Latest").to_string()),
                 div()
                     .flex()
                     .flex_col()
@@ -718,14 +718,14 @@ impl Launcher {
 
     /// About's version line, with a button that copies it (for a bug report).
     fn version_row(&self, t: &Theme) -> Div {
-        let nightly = tr("Nightly").to_string();
+        let latest = tr("Latest").to_string();
         let line = trf(
             "Launcher {launcher}, game {game}",
             &[
                 ("launcher", backend::VERSION),
                 (
                     "game",
-                    self.selected().map_or(nightly.as_str(), String::as_str),
+                    self.selected().map_or(latest.as_str(), String::as_str),
                 ),
             ],
         )

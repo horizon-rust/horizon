@@ -606,9 +606,12 @@ pub enum ReleaseOrder {
     /// Numbers without trailing zeros, so 1.2 and 1.2.0 are equal.
     Before02(Vec<u64>),
     Semver([u64; 3], Prerelease),
-    /// A Nightly (`nightly-<date>-<commit>`), by its date: newer than every release, since the
-    /// Nightly is the only build Horizon ships.
+    /// A Nightly (`nightly-<date>-<commit>`), by its date: newer than every release of the 0.2
+    /// line and before, which were the last before Nightlies (2026-10-28).
     Nightly(String),
+    /// A release of a line after 0.2 (`v0.3.0` on): newer than every Nightly, since Horizon
+    /// ships numbered releases again and the newest one is the only channel.
+    Current([u64; 3], Prerelease),
 }
 
 /// (is a release, the pre-release's identifiers): a release follows every pre-release of its
@@ -682,8 +685,16 @@ fn semver_order(version: &str) -> Option<ReleaseOrder> {
                 .collect::<Option<_>>()?,
         ),
     };
+    // The 0.2 line ended with the Nightlies; a later line follows them all.
+    if (major, minor) > LAST_NIGHTLY_ERA_LINE {
+        return Some(ReleaseOrder::Current([major, minor, patch], pre));
+    }
     Some(ReleaseOrder::Semver([major, minor, patch], pre))
 }
+
+/// The newest release line (`major`, `minor`) that Nightlies are newer than: 0.2, the line in
+/// use when the game moved to Nightlies. Releases of a later line follow every Nightly.
+const LAST_NIGHTLY_ERA_LINE: (u64, u64) = (0, 2);
 
 /// Compares two tags or versions by [`release_order`].
 pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
@@ -778,15 +789,17 @@ fn is_launcher_tag(tag: &str) -> bool {
     launcher_version(tag).is_some()
 }
 
-/// Horizon builds the releases list offers, newest first: Nightlies, then releases.
-/// The newest Nightly with a build for this platform is current. Launcher, SDK and tool tags
-/// are left out.
+/// Horizon builds the releases list offers, newest first: numbered releases of a line after 0.2,
+/// then Nightlies, then the 0.2 line. The newest of those with a build for this platform is current.
+/// Launcher, SDK and tool tags are left out.
 pub fn releases() -> Result<Vec<Release>, String> {
     Ok(game_releases(release_list()?.releases()?))
 }
 
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
-/// ([`crate::nightly::version_of`]). Only the newest Nightly with a build here is an update.
+/// ([`crate::nightly::version_of`]). Only a numbered release of a line after 0.2 with a build here, or
+/// failing one the newest Nightly with a build here, is an update: both sort first by
+/// [`compare_versions`]; a numbered release's pre-release is marked a pre-release, never an update.
 pub(crate) fn game_releases(list: &horizon_release_sign::dist::Releases) -> Vec<Release> {
     let settings = Settings::load();
     let assets = game_assets_for(
@@ -834,6 +847,14 @@ fn game_releases_with(
     let mut current = true;
     for r in out.iter_mut().filter(|r| r.nightly.is_some()) {
         r.prerelease = r.asset.is_none() || !std::mem::take(&mut current);
+    }
+    // A numbered release's pre-release (`v0.3.2-rc.1`) ranks above every Nightly in
+    // `compare_versions`, but is never the update: as the server and both installers require a
+    // release suffix, only a current Nightly or a numbered release is installable.
+    for r in &mut out {
+        if matches!(release_order(&r.tag), ReleaseOrder::Current(_, (false, _))) {
+            r.prerelease = true;
+        }
     }
     out
 }
@@ -7819,8 +7840,52 @@ pub fn {f}("
         }
     }
 
-    /// The Nightly is the only build Horizon ships (docs/release-flow.md): every launcher takes the
-    /// current one as its update, over every release; the last week's are listed, never offered.
+    /// Numbered releases came back after the Nightlies (docs/release-flow.md): a release of a line
+    /// after 0.2 is the update over every Nightly, and a Nightly never replaces it.
+    #[test]
+    fn a_numbered_release_after_the_nightlies_is_the_update() {
+        let asset = ASSET.unwrap_or("horizon-linux-x86_64.tar.gz");
+        let build = |url: &str| serde_json::json!([{"name": asset, "browser_download_url": url, "size": 1}]);
+        let list = serde_json::json!([
+            {"tag_name": "v0.3.1-rc.1", "assets": build("rc")},
+            {"tag_name": "v0.3.0", "assets": build("r")},
+            {"tag_name": "nightly", "name": "Nightly 2026-11-22 · 9b772b2", "prerelease": true,
+             "published_at": "2026-11-22T09:58:01Z", "assets": build("n")},
+            {"tag_name": "v0.2.95", "assets": build("o")},
+        ]);
+        let releases = game_releases(&listed(&list));
+        let tags: Vec<_> = releases.iter().map(|r| r.tag.as_str()).collect();
+        assert_eq!(
+            tags,
+            [
+                "v0.3.1-rc.1",
+                "v0.3.0",
+                "nightly-2026-11-22-9b772b2",
+                "v0.2.95"
+            ]
+        );
+        // The pre-release ranks first but is listed only, never the update.
+        assert!(releases[0].prerelease);
+        let installable = installable_updates(&releases);
+        assert_eq!(installable[0].tag, "v0.3.0");
+        assert!(installable.iter().all(|r| r.tag != "v0.3.1-rc.1"));
+        let offered = |installed: &[&str]| {
+            let installed: Vec<String> = installed.iter().map(|t| t.to_string()).collect();
+            horizon_update(&releases, &installed).map(|r| r.tag)
+        };
+        assert_eq!(
+            offered(&["nightly-2026-11-22-9b772b2"]).as_deref(),
+            Some("v0.3.0")
+        );
+        assert_eq!(offered(&["v0.2.95"]).as_deref(), Some("v0.3.0"));
+        assert_eq!(offered(&["v0.3.0"]), None);
+        assert!(compare_versions("v0.3.1", "v0.3.0").is_gt());
+        assert!(compare_versions("v0.3.0", "nightly-2026-11-22-9b772b2").is_gt());
+        assert!(compare_versions("nightly-2026-11-22-9b772b2", "v0.2.95").is_gt());
+    }
+
+    /// With no numbered release of a line after 0.2 offered (docs/release-flow.md): every launcher takes the
+    /// current Nightly as its update, over every release of the 0.2 line; the last week's are listed, never offered.
     #[test]
     fn every_launcher_updates_to_the_current_nightly() {
         let asset = ASSET.unwrap_or("horizon-linux-x86_64.tar.gz");

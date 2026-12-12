@@ -22,6 +22,12 @@ fn mod_build_age_requires_two_orderable_nightlies() {
         nightly_age(newer, Some("nightly-2026-11-13-ccccccc")),
         Age::Unknown
     );
+    // Numbered releases order against each other and against Nightlies.
+    assert_eq!(nightly_age(Some("v0.3.1"), Some("v0.3.0")), Age::Newer);
+    assert_eq!(nightly_age(Some("v0.3.0"), Some("v0.3.1")), Age::Older);
+    assert_eq!(nightly_age(Some("v0.3.0"), newer), Age::Newer);
+    assert_eq!(nightly_age(newer, Some("v0.3.0")), Age::Older);
+    assert_eq!(nightly_age(Some("v0.2.95"), newer), Age::Unknown);
 }
 
 fn runtime() -> String {

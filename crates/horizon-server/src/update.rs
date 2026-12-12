@@ -1,9 +1,11 @@
 //! Updates and rollbacks (docs/server.md, section 7) for a `horizon-server` installed by install.sh or
 //! install.ps1: each release in `<dir>/releases/<tag>`, `<dir>/current` pointing at the one in use, and
 //! `<dir>/previous` naming the one before it. An update takes the newest build Horizon's signed releases list
-//! offers for this computer (docs/security.md, "Signed lists"), downloads it from the list's bases, checks it
-//! against the SHA-256 the list pins, unpacks it beside the others as its tag (`nightly-<date>-<commit>`) and
-//! switches `current`; the supervisor then restarts the game on it and switches back by itself if the new game doesn't come
+//! offers for this computer (docs/security.md, "Signed lists") — the latest numbered release of a line after 0.2
+//! when the list offers one, else the newest Nightly (the builds of the Nightly-only period, [`TagOrder`]) —
+//! downloads it from the list's bases, checks it against the SHA-256 the list pins, unpacks it beside the
+//! others under its tag and switches `current`; the supervisor then restarts the game on it and switches back
+//! by itself if the new game doesn't come
 //! up.
 
 use crate::{api::Client, backup, engine, supervisor};
@@ -328,7 +330,8 @@ fn choose(
             .tags
             .iter()
             .filter(|t| {
-                horizon_release_sign::is_build(Channel::Nightly, &t.tag)
+                (horizon_release_sign::is_build(Channel::Nightly, &t.tag)
+                    || is_current_release(&t.tag))
                     && first_file(t, candidates).is_some()
             })
             .reduce(|best, t| if newer(&best.tag, &t.tag) { best } else { t })
@@ -417,13 +420,18 @@ fn by_name(
 /// tagged `vYYYY.MM.DD[.N]` (any `v` and numbers: `Dated`), compared number by number; from 0.2 they are
 /// `vMAJOR.MINOR.PATCH[-PRE]` (`Semver`), and every one of those is newer than every dated one, so
 /// v0.2.0 follows v2026.10.19.15. A pre-release (`v0.3.0-rc.1`) comes before its release, as in semver.
-/// Nightlies (`nightly-<date>-<commit>`, the only builds since 2026-10-28) follow every release, by date.
+/// Nightlies (`nightly-<date>-<commit>`, the builds from 2026-10-28 on) follow every release of the 0.2
+/// line and before, by date; a release of a later line (`v0.3.0` on) follows every Nightly.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum TagOrder {
     Dated(Vec<u64>),
     Semver([u64; 3], Prerelease),
     Nightly(String),
+    Current([u64; 3], Prerelease),
 }
+
+/// The newest release line that Nightlies are newer than: 0.2, the line in use when the game moved to Nightlies.
+const LAST_NIGHTLY_ERA_LINE: (u64, u64) = (0, 2);
 
 /// A pre-release's place: (is a release, its identifiers). A release has none and follows every
 /// pre-release of its version; identifiers compare one by one, numbers before words, and a shorter
@@ -472,6 +480,9 @@ fn tag_order(tag: &str) -> Option<TagOrder> {
                         .collect::<Option<_>>()?,
                 ),
             };
+            if (major, minor) > LAST_NIGHTLY_ERA_LINE {
+                return Some(TagOrder::Current([major, minor, patch], pre));
+            }
             Some(TagOrder::Semver([major, minor, patch], pre))
         }
         (_, None) => Some(TagOrder::Dated(numbers)),
@@ -494,6 +505,12 @@ pub fn newer(tag: &str, than: &str) -> bool {
 /// listed is taken.
 pub fn update_available(tag: &str, current: &str) -> bool {
     tag != current && tag_order(tag).is_some() && !newer(current, tag)
+}
+
+/// Whether `tag` is a numbered release of a line after 0.2 (`v0.3.0` on, with no pre-release suffix):
+/// such a release follows every Nightly in [`TagOrder`], so it is the newest build the list can offer.
+fn is_current_release(tag: &str) -> bool {
+    matches!(tag_order(tag), Some(TagOrder::Current(_, (true, _))))
 }
 
 /// Downloads a release's archive into `<root>/downloads/` from the first of its URLs that serves the
@@ -1134,6 +1151,19 @@ mod tests {
     }
 
     #[test]
+    fn a_release_of_a_line_after_0_2_follows_every_nightly() {
+        let nightly = "nightly-2026-11-22-0c02067";
+        assert!(newer("v0.3.0", nightly));
+        assert!(!newer(nightly, "v0.3.0"));
+        assert!(newer("v0.3.1", "v0.3.0"));
+        assert!(newer("v0.3.0", "v0.3.0-rc.1"));
+        assert!(update_available("v0.3.0", nightly));
+        assert!(!update_available(nightly, "v0.3.0"));
+        // The 0.2 line's last release is still older than a Nightly.
+        assert!(newer(nightly, "v0.2.95"));
+    }
+
+    #[test]
     fn pruning_orders_dated_and_semver_releases() {
         // `prune` sorts with `newer`: semver releases first, then the dated ones.
         let mut tags = vec!["v2026.10.19.15", "v0.2.1", "v2026.10.21", "v0.2.0", "local"];
@@ -1407,6 +1437,21 @@ mod tests {
         );
         let later = choose(&same_day, &[], None, &[SERVER], offline).unwrap();
         assert_eq!(later.tag, "nightly-2026-12-06-bbbbbbb");
+        // A numbered release of a line after 0.2 is newer than every Nightly in the list, in
+        // either order; a pre-release of one and the 0.2 line's last release are not. With only
+        // the 0.2 line and a Nightly offered, the Nightly is still the newest.
+        let numbered = listing(
+            &[
+                ("v0.3.2-rc.1", &[SERVER]),
+                ("nightly-2026-12-06-bbbbbbb", &[SERVER]),
+                ("v0.2.97", &[SERVER]),
+                ("v0.3.1", &[SERVER]),
+                ("v0.3.0", &[SERVER]),
+            ],
+            &key,
+        );
+        let chosen = choose(&numbered, &[], None, &[SERVER], offline).unwrap();
+        assert_eq!(chosen.tag, "v0.3.1");
     }
 
     #[test]
@@ -1437,8 +1482,9 @@ mod tests {
         // Not by name either: `offline` would panic at a fetch.
         let error = choose(&snapshot, &[], Some("v0.2.90"), &[SERVER], offline).unwrap_err();
         assert!(error.contains("damaged"), "{error}");
-        // A list whose only archives for this computer are under a release, an incomplete Nightly
-        // name, SDK or launcher tags offers no build: only a Nightly is ever the newest.
+        // A list whose only archives for this computer are under a 0.2-line release, an incomplete
+        // Nightly name, SDK or launcher tags offers no build: only a Nightly or a numbered release
+        // of a line after 0.2 is ever the newest.
         let others = listing(
             &[
                 ("v0.2.97", &[SERVER]),

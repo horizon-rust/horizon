@@ -326,11 +326,6 @@ pub fn install_stable(
     }
 }
 
-/// The newest installed Stable release, or the newest Nightly while Stable uses weekly builds.
-fn stable_latest(installed: &[String]) -> Option<String> {
-    newest_stable_release(installed).or_else(|| newest(installed, |tag| date_of(tag).is_some()))
-}
-
 fn before_nightlies(tag: &str) -> bool {
     backend::is_game_tag(tag) && backend::compare_versions(tag, LAST_BEFORE_NIGHTLIES).is_le()
 }
@@ -352,21 +347,34 @@ pub(crate) fn legacy_stable_latest(installed: &[String], selected: Option<&str>)
         .or_else(|| newest(installed, |tag| date_of(tag).is_some()))
 }
 
-/// The installed build a Horizon instance on Latest plays for its channel.
+/// Whether `tag` is a numbered release made after the Nightlies (`v0.3.1`): a release (no pre-release suffix) of a
+/// line after 0.2, as [`backend::ReleaseOrder::Current`] ranks it — so a hypothetical `v0.2.98` stays below the
+/// Nightlies here too. Horizon's one channel is these, and the Nightlies before them.
+pub fn is_numbered_release(tag: &str) -> bool {
+    backend::is_game_tag(tag)
+        && !tag.contains('-')
+        && matches!(
+            backend::release_order(tag),
+            backend::ReleaseOrder::Current(..)
+        )
+}
+
+/// The installed build a Horizon instance on Latest plays: the newest numbered release, else the newest Nightly
+/// (numbered releases follow every Nightly). There is one channel; `_channel`, which an older launcher saved, is ignored.
 pub fn latest_for(
-    channel: Channel,
+    _channel: Channel,
     installed: &[String],
     selected: Option<&str>,
 ) -> Option<String> {
-    match channel {
-        Channel::Nightly => newest(installed, |tag| date_of(tag).is_some()).or_else(|| {
-            installed
-                .iter()
-                .find(|tag| Some(tag.as_str()) == selected)
-                .cloned()
-        }),
-        Channel::Stable => stable_latest(installed),
-    }
+    newest(installed, |tag| {
+        date_of(tag).is_some() || is_numbered_release(tag)
+    })
+    .or_else(|| {
+        installed
+            .iter()
+            .find(|tag| Some(tag.as_str()) == selected)
+            .cloned()
+    })
     .or_else(|| installed.first().cloned())
 }
 
@@ -401,6 +409,38 @@ mod tests {
             prerelease: false,
             nightly: nightly.then(|| "nightly".into()),
         }
+    }
+
+    #[test]
+    fn numbered_releases_after_the_nightlies_are_the_current_builds() {
+        for tag in ["v0.3.0", "v0.3.17", "v1.0.0"] {
+            assert!(is_numbered_release(tag), "{tag}");
+        }
+        for tag in [
+            "v0.2.97",
+            "v0.2.98",
+            "v0.2.1",
+            "v2026.10.21",
+            "v0.3.0-rc.1",
+            "nightly-2026-11-03-aaaaaaa",
+            "launcher@0.3.0",
+        ] {
+            assert!(!is_numbered_release(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn latest_is_the_newest_release_over_every_nightly() {
+        let installed = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let list = installed(&["nightly-2026-11-22-aaaaaaa", "v0.3.0", "v0.2.95"]);
+        for channel in [Channel::Stable, Channel::Nightly] {
+            assert_eq!(latest_for(channel, &list, None).as_deref(), Some("v0.3.0"));
+        }
+        let nightlies = installed(&["nightly-2026-11-20-bbbbbbb", "nightly-2026-11-22-aaaaaaa"]);
+        assert_eq!(
+            latest_for(Channel::Nightly, &nightlies, None).as_deref(),
+            Some("nightly-2026-11-22-aaaaaaa")
+        );
     }
 
     #[test]
@@ -565,7 +605,7 @@ mod tests {
             .as_deref(),
             Some("nightly-2026-11-13-aaaaaaa")
         );
-        // Without an eligible Stable or Nightly, fall back to the newest installed build.
+        // Without a numbered release or Nightly, the launcher's own pick plays when it is installed.
         assert_eq!(
             latest_for(
                 Channel::Stable,
@@ -573,7 +613,7 @@ mod tests {
                 Some("v0.2.96")
             )
             .as_deref(),
-            Some("v0.2.97")
+            Some("v0.2.96")
         );
     }
 

@@ -126,10 +126,10 @@ publish() {  # payload-maker args... : signs the list with the good key onto the
 mkdir -p "$W/home" "$W/hosts/one.test/dist"
 
 OLD=nightly-2026-12-05-0123456; NEW=nightly-2026-12-06-89abcde; LATER=nightly-2026-12-06-fedcba9; MAC=nightly-2026-12-07-aaaaaaa
-for t in v0.2.97 $OLD $NEW $LATER; do archive one.test "$t"; done
+for t in v0.2.97 v0.2.98 $OLD $NEW $LATER v0.3.0 v0.3.1 v0.3.2-rc.1; do archive one.test "$t"; done
 # A later-dated tag that isn't a Nightly ("preview-" is as long as "nightly-") is never the newest Nightly.
 archive one.test preview-2099-01-01-0000000
-publish v0.2.97:$SERVER $OLD:$SERVER $NEW:$SERVER $LATER:$SERVER $MAC:horizon-macos-arm64.zip "sdk-0123:$SERVER" \
+publish v0.2.97:$SERVER v0.2.98:$SERVER $OLD:$SERVER $NEW:$SERVER $LATER:$SERVER $MAC:horizon-macos-arm64.zip "sdk-0123:$SERVER" \
   preview-2099-01-01-0000000:$SERVER
 
 # 1. The newest listed Nightly for this computer: of one day's two the later, never a newer one for another
@@ -137,6 +137,14 @@ publish v0.2.97:$SERVER $OLD:$SERVER $NEW:$SERVER $LATER:$SERVER $MAC:horizon-ma
 run newest "$P"; verdict newest "the newest listed Nightly installs" 0 "Release list signature OK"
 [ "$(installed newest)" = "$LATER" ] || { echo "FAIL installed $(installed newest), not $LATER"; fails=$((fails+1)); }
 run nightly "$P" --version nightly; verdict nightly "--version nightly is the newest listed" 0 "Downloading Horizon $LATER "
+
+# 1b. A numbered release of a line after 0.2 offered is newer than every Nightly (a pre-release of one is
+# not, and neither is the 0.2 line's next patch): the newest numbered release installs.
+publish v0.2.98:$SERVER $LATER:$SERVER v0.3.2-rc.1:$SERVER v0.3.0:$SERVER v0.3.1:$SERVER
+run numbered "$P"; verdict numbered "the newest numbered release installs over every Nightly" 0 "Downloading Horizon v0.3.1 "
+[ "$(installed numbered)" = "v0.3.1" ] || { echo "FAIL installed $(installed numbered), not v0.3.1"; fails=$((fails+1)); }
+publish v0.2.97:$SERVER v0.2.98:$SERVER $OLD:$SERVER $NEW:$SERVER $LATER:$SERVER $MAC:horizon-macos-arm64.zip "sdk-0123:$SERVER" \
+  preview-2099-01-01-0000000:$SERVER
 
 # 2. A listed tag by name; an unlisted one is refused.
 run listed "$P" --version $OLD; verdict listed "a listed older Nightly installs by name" 0 "Downloading Horizon $OLD "
@@ -156,7 +164,8 @@ run order "$P"; verdict order "field order doesn't matter" 0 "Downloading Horizo
 [ "$(installed order)" = "$LATER" ] || { echo "FAIL reversed fields installed $(installed order)"; fails=$((fails+1)); }
 
 # 4. A large list (a payload line of hundreds of KB) still decodes and verifies.
-many=; for i in $(seq 1 3000); do many="$many v9.$i.0:$SERVER"; done
+# The filler tags are of the 0.2 line: never the newest, whatever their number.
+many=; for i in $(seq 1 3000); do many="$many v0.2.$i:$SERVER"; done
 # shellcheck disable=SC2086
 publish $many $OLD:$SERVER
 run large "$P"; verdict large "a 3000-tag list installs" 0 "Downloading Horizon $OLD "

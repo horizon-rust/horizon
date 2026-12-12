@@ -51,7 +51,8 @@ class OptionalReleaseAssetsTests(unittest.TestCase):
                 # The steps' own env from nightly-build.yml: SHORT is the commit the title and
                 # SHA256SUMS.v2.sig name (ALSO_FOR, nightly-<date>-<short>).
                 env = dict(os.environ, EPHEMERAL="yes", SHA="0123456789abcdef", SHORT="0123456", DATE="2026-11-04",
-                           ALSO_FOR="nightly-2026-11-04-0123456", SOURCE_TAG="nightly-test",
+                           ALSO_FOR="nightly-2026-11-04-0123456", ALSO_RELEASE="v0.3.1", TAG="v0.3.1", BRIDGE="yes",
+                           SOURCE_TAG="nightly-test", GITHUB_REPOSITORY="horizon-rust/horizon",
                            RELEASE_SIGNING_KEY="", RELEASE_SIGNING_KEY_NEXT="")
                 signed = subprocess.run([BASH, "-e", "-c", run_step("sign_release.sh nightly")],
                                         cwd=root, env=env, text=True, capture_output=True)
@@ -62,18 +63,24 @@ class OptionalReleaseAssetsTests(unittest.TestCase):
                 self.assertEqual(sums, {name: hashlib.sha256(name.encode()).hexdigest() for name in present})
                 self.assertTrue((dist / "SHA256SUMS.sig").stat().st_size)
                 self.assertTrue((dist / "SHA256SUMS.v2.sig").stat().st_size)
+                self.assertTrue((dist / "SHA256SUMS.release.sig").stat().st_size)
                 (dist / "smoke-test.json").write_text("{}")
                 (dist / "nightly-notes.md").write_text("test")
+                (dist / "release-notes.md").write_text("test")
+                (dist / "release-title.txt").write_text("Horizon 0.3.1\n")
                 # Isolate GitHub and tag rotation; validate the exact attachment arguments
                 # produced by the real workflow, including paths with display labels.
                 stubs = '''
 python3() { :; }
 gh() {
+  local tag= prev=
   for arg in "$@"; do
-    case "$arg" in dist/*)
+    if [ "$prev" = create ]; then tag=$arg; fi
+    prev=$arg
+    case "$arg" in dist/*|release-files/*)
       file=${arg%%#*}
       test -f "$file" || return 1
-      printf '%s\\n' "$file" >> published
+      printf '%s %s\\n' "$tag" "$file" >> published
     esac
   done
 }
@@ -81,9 +88,22 @@ gh() {
                 published = subprocess.run([BASH, "-e", "-c", stubs + run_step("gh release create nightly")],
                                            cwd=root, env=env, text=True, capture_output=True)
                 self.assertEqual(published.returncode, 0, published.stderr)
-                files = {Path(name).name for name in (root / "published").read_text().splitlines()}
-                self.assertEqual(files, present | {"SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.v2.sig", "smoke-test.json",
-                                                   "nightly-notes.md"})
+                # Each release carries the archives on its own: the numbered release and the `nightly`
+                # bridge alike, so dropping one from only one of them fails here.
+                by_tag = {}
+                for line in (root / "published").read_text().splitlines():
+                    tag, name = line.split(maxsplit=1)
+                    by_tag.setdefault(tag, set()).add(Path(name).name)
+                common = present | {"SHA256SUMS", "SHA256SUMS.sig", "smoke-test.json"}
+                self.assertEqual(by_tag, {
+                    "v0.3.1": common | {"release-notes.md"},
+                    "nightly": common | {"SHA256SUMS.v2.sig", "nightly-notes.md"},
+                })
+                # The numbered release carries the signature made for its own tag as its SHA256SUMS.sig; the
+                # bridge's SHA256SUMS.sig (for the Nightly channel) stays in dist.
+                self.assertEqual((root / "release-files/SHA256SUMS.sig").read_bytes(),
+                                 (dist / "SHA256SUMS.release.sig").read_bytes())
+                self.assertNotEqual((dist / "SHA256SUMS.sig").read_bytes(), (dist / "SHA256SUMS.release.sig").read_bytes())
                 for name in set(OPTIONAL) - present:
                     self.assertIn(f"::warning::{name} is missing", signed.stdout)
                     self.assertIn(f"::warning::{name} is missing", published.stdout)
@@ -92,7 +112,8 @@ gh() {
         # Verify the signing helper's shared archive/index contract for both
         # immutable exact-build SDK releases and their paired Nightly metadata.
         build = "c" * 40
-        for tag, also_for in ((f"sdk-{build}", ""), ("nightly", "nightly-2026-11-04-0123456")):
+        for tag, also_for, also_release in ((f"sdk-{build}", "", ""),
+                                            ("nightly", "nightly-2026-11-04-0123456", "v0.3.1")):
             with self.subTest(tag=tag), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 assets = {"sdk.json": b'{"build":"' + build.encode() + b'"}\n',
@@ -103,7 +124,7 @@ gh() {
                 result = subprocess.run(
                     [BASH, str(ROOT / "tools/ci/sign_release.sh"), tag,
                      *(str(root / name) for name in assets)],
-                    env={**os.environ, "EPHEMERAL": "yes", "ALSO_FOR": also_for,
+                    env={**os.environ, "EPHEMERAL": "yes", "ALSO_FOR": also_for, "ALSO_RELEASE": also_release,
                          "RELEASE_SIGNING_KEY": "", "RELEASE_SIGNING_KEY_NEXT": ""},
                     capture_output=True, text=True,
                 )
@@ -121,6 +142,8 @@ gh() {
                 signatures = [(tag, "SHA256SUMS.sig")]
                 if also_for:
                     signatures.append((also_for, "SHA256SUMS.v2.sig"))
+                if also_release:
+                    signatures.append((also_release, "SHA256SUMS.release.sig"))
                 for signed_tag, filename in signatures:
                     message, signature = root / "message", root / "signature"
                     message.write_bytes(f"horizon release {signed_tag}\n".encode() + sums)

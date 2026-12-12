@@ -1,6 +1,7 @@
 #!/bin/sh
-# Installs horizon-server (docs/server.md) on Linux or macOS: the newest Horizon Nightly for this computer that
-# Horizon's signed releases list offers (docs/security.md, "Signed lists"), downloaded from the hosts the list names
+# Installs horizon-server (docs/server.md) on Linux or macOS: the newest Horizon build for this computer that
+# Horizon's signed releases list offers (docs/security.md, "Signed lists") — the latest numbered release of a
+# line after 0.2 when one is offered, else the newest Nightly — downloaded from the hosts the list names
 # and checked against the SHA-256 it pins. The list must carry a signature by a Horizon release key, checked with
 # OpenSSL 3; without it nothing is installed. On Linux that is the server build (horizon-server-linux-x86_64.tar.gz),
 # which needs neither ALSA nor udev.
@@ -109,13 +110,17 @@ else
     /^          "size": / { size = $2; sub(/,$/, "", size) }
     /^        }/ { f[++n] = name " " sha " " size }' "$TMP/payload" > "$TMP/files"
   BASES=$(sed -n '/^  "bases": \[/,/^  \]/s/^    "\(https:[^"]*\)",*$/\1/p' "$TMP/payload")
-  # The newest Nightly with an archive for this computer (of one day's, the later listed); the moving `nightly`
-  # tag is never listed.
+  # The newest build with an archive for this computer: a numbered release of a line after 0.2 (`v0.3.0` on,
+  # no pre-release suffix) over every Nightly, else the newest Nightly (of one day's, the later listed); the
+  # moving `nightly` tag is never listed. As `horizon-server update` ranks them (`TagOrder` in update.rs).
   case "$VERSION" in
-    latest|nightly) TAG=$(awk -v assets=" $ASSETS " 'index(assets, " " $2 " ") && $1 ~ /^nightly-[0-9-]+-[0-9a-f]+$/ && substr($1, 9, 10) >= best { best = substr($1, 9, 10); tag = $1 } END { print tag }' "$TMP/files") ;;
+    latest|nightly)
+      TAG=$(awk -v assets=" $ASSETS " 'index(assets, " " $2 " ") && $1 ~ /^nightly-[0-9-]+-[0-9a-f]+$/ && substr($1, 9, 10) >= best { best = substr($1, 9, 10); tag = $1 } END { print tag }' "$TMP/files")
+      CURRENT=$(awk -v assets=" $ASSETS " 'index(assets, " " $2 " ") && $1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { n = split(substr($1, 2), p, "."); if (p[1] + 0 > 0 || (p[1] + 0 == 0 && p[2] + 0 > 2)) printf "%09d %09d %09d %s\n", p[1], p[2], p[3], $1 }' "$TMP/files" | sort -r | head -n 1 | awk '{print $4}')
+      [ -z "$CURRENT" ] || TAG=$CURRENT ;;
     *) TAG=$VERSION ;;
   esac
-  [ -n "$TAG" ] || die "Horizon's releases list offers no Nightly for this computer"
+  [ -n "$TAG" ] || die "Horizon's releases list offers no build for this computer"
   case "$TAG" in ''|.*|*[!A-Za-z0-9._@+-]*) die "the list names a tag that isn't one: $TAG" ;; esac
   EXPECT=
   for ASSET in $ASSETS; do
