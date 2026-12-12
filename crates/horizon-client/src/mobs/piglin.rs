@@ -523,6 +523,11 @@ fn update_activity(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             _ => m.voice(piglin_sound(m, w, now), events),
         }
     }
+    // `PiglinAi.updateActivity` (the brute's and the hoglin's do the same):
+    // `body.setAggressive(brain.hasMemoryValue(ATTACK_TARGET))`, every tick,
+    // whatever activity stands — an admiring piglin holding a target is
+    // aggressive though no fight goal runs.
+    m.ai.aggressive = m.ai.target.is_some();
     // A baby that rides a baby but has no ride target (any more) gets off.
     if m.species() == Species::Piglin && m.extra.piglin.ride.is_none() && is_baby_riding_baby(m, w)
     {
@@ -1045,28 +1050,53 @@ fn same_type(w: &MobWorld, a: Who, b: Who) -> bool {
     }
 }
 /// `PiglinAi.broadcastAngerTarget`: as a hit on a baby, or on an adult that
-/// retaliates, calls it, the adult piglins of its stored
-/// `NEARBY_ADULT_PIGLINS` that have no target (brutes too, unless the
-/// attacker is a hoglin, which they cannot hunt) take the attacker as
-/// theirs. Membership is the sensor list as last sensed, not a live scan;
-/// who is called is read from that list, nearest first. Each recipient is
-/// then rechecked as `PiglinAi.setAngerTarget` rechecks it: a hoglin
-/// attacker asks the recipient piglin `canHunt`, and the target must be
-/// attackable ignoring line of sight from the recipient.
+/// retaliates, calls it, every adult piglin and brute of its stored
+/// `NEARBY_ADULT_PIGLINS` is offered the attacker, hoglin gates aside.
+/// Membership is the sensor list as last sensed, not a live scan; who is
+/// called is read from that list, nearest first. Each recipient is then
+/// tested as vanilla tests it, in vanilla's order: a hoglin attacker is
+/// skipped for a recipient that cannot hunt it (`Piglin.canHunt` is the
+/// saved `CannotHunt` flag inverted, a brute's is always false) or for a
+/// hoglin that cannot be hunted (`Hoglin.canBeHunted`); the attacker is
+/// taken only when it is not further than the recipient's current anger
+/// target (`setAngerTargetIfCloserThanCurrent` over `ANGRY_AT`, ties to
+/// the attacker); and `PiglinAi.setAngerTarget` rechecks that the target
+/// is attackable ignoring line of sight from the recipient. The game
+/// applies the accepted target as that `setAngerTarget`: `ANGRY_AT` for
+/// 600 ticks, the hunt wait for a hoglin, and `UNIVERSAL_ANGER` for a
+/// player under the rule.
 fn broadcast_anger(m: &Mob, w: &MobWorld, by: Who, events: &mut Vec<MobEvent>) {
     let hoglin = species_of(w, by) == Some(Species::Hoglin);
     let huntable = matches!(by, Who::Mob(id) if w.seen(id).is_some_and(|s| s.huntable));
-    if hoglin && !huntable {
+    let Some(by_pos) = w.target_info(by).filter(|t| t.alive).map(|t| t.position) else {
         return;
-    }
+    };
     for &mob in &m.extra.piglin.nearby_adults {
         let Some(s) = w.seen(mob) else { continue };
-        if !s.alive
-            || s.target.is_some()
-            || !(s.species == Species::Piglin || (s.species == Species::PiglinBrute && !hoglin))
-            || (hoglin && s.cannot_hunt)
-            || !recipient_attackable(s, w, by)
-        {
+        if !s.alive || !(s.species == Species::Piglin || s.species == Species::PiglinBrute) {
+            continue;
+        }
+        let can_hunt = s.species == Species::Piglin && !s.cannot_hunt;
+        if hoglin && (!can_hunt || !huntable) {
+            continue;
+        }
+        // `setAngerTargetIfCloserThanCurrent`: the current `ANGRY_AT`
+        // entity, resolved as `getLivingEntityFromUUIDMemory` resolves it
+        // (an unresolved or dead one counts as no current target), stands
+        // unless the attacker is at least as near
+        // (`BehaviorUtils.getTargetNearestMe`: the first only when
+        // strictly nearer).
+        if let Some(current) = s.angry_at {
+            if current == by {
+                continue;
+            }
+            if let Some(cur) = w.target_info(current).filter(|t| t.alive)
+                && s.position.distance_squared(cur.position) < s.position.distance_squared(by_pos)
+            {
+                continue;
+            }
+        }
+        if !recipient_attackable(s, w, by) {
             continue;
         }
         events.push(w.route_player_event(MobEvent::SetTarget {
@@ -3120,6 +3150,34 @@ mod brute_sound_tests {
         );
     }
 
+    /// `PiglinAi.updateActivity`'s
+    /// `setAggressive(brain.hasMemoryValue(ATTACK_TARGET))`, written every
+    /// tick whatever the activity: an admiring piglin (the Admire activity
+    /// stands ahead of Fight) with a target is aggressive and loses it with
+    /// the target, and a hoglin syncs the same way.
+    #[test]
+    #[ignore = "daily"]
+    fn update_activity_syncs_aggressive_from_the_attack_target() {
+        assert!(
+            with_test_world(&[], |w, _| {
+                let mut piglin = mob(Species::Piglin);
+                piglin.extra.piglin.seen_admire = 10;
+                piglin.ai.target = Some(Who::Player);
+                update_activity(&mut piglin, w, &mut Vec::new());
+                assert_eq!(activity(&piglin), Activity::Admire);
+                assert!(piglin.ai.aggressive, "admiring with a target");
+                piglin.ai.target = None;
+                update_activity(&mut piglin, w, &mut Vec::new());
+                assert!(!piglin.ai.aggressive, "admiring without a target");
+                let mut hoglin = mob(Species::Hoglin);
+                hoglin.ai.target = Some(Who::Player);
+                update_activity(&mut hoglin, w, &mut Vec::new());
+                assert!(hoglin.ai.aggressive, "a hoglin with a target");
+            }),
+            "vanilla data is missing"
+        );
+    }
+
     /// `PiglinBruteAi.maybePlayActivitySound`: the level random is drawn on
     /// every tick, fighting or not, and a hit only sounds in a fight.
     #[test]
@@ -3364,6 +3422,161 @@ mod hurt_broadcast_tests {
                 .iter()
                 .any(|e| matches!(e, MobEvent::SetTarget { mob: 2, .. })),
             "a sensed piglin beyond its follow range of the attacker is not angered: {beyond_events:?}"
+        );
+    }
+
+    /// `PiglinAi.broadcastAngerTarget`'s `setAngerTargetIfCloserThanCurrent`:
+    /// a recipient already angry at a farther mob is re-angered at the nearer
+    /// attacker even though it holds a target, one angry at a nearer mob or
+    /// at the attacker itself is left, a tie goes to the attacker
+    /// (`getTargetNearestMe` keeps the first only when strictly nearer), and
+    /// one whose anger has run out is called again.
+    #[test]
+    #[ignore = "daily"]
+    fn an_anger_broadcast_retargets_only_a_closer_attacker() {
+        let mut events = Vec::new();
+        let ran = with_test_world(&[], |w, _| {
+            let mut w = w.clone();
+            let mut victim = mob(1, Species::Piglin, Vec3::new(0.0, 64.0, 0.0));
+            victim.ai.last_hurt_by = Some(Who::Mob(9));
+            victim.ai.last_hurt_by_time = 5;
+            let items = crate::items::Items::empty();
+            let recipient = |id: u32,
+                             species: Species,
+                             at: Vec3,
+                             angry_at: Option<Who>,
+                             anger: i32|
+             -> crate::mobs::Seen {
+                let mut m = mob(id, species, at);
+                m.ai.target = angry_at;
+                m.extra.piglin.angry_at = angry_at;
+                m.extra.anger = anger;
+                m.seen(None, &items)
+            };
+            let far = Some(Who::Mob(10));
+            let others = [
+                recipient(2, Species::Piglin, Vec3::new(4.0, 64.0, 0.0), None, 0),
+                recipient(3, Species::Piglin, Vec3::new(4.0, 64.0, 0.0), far, 600),
+                recipient(
+                    4,
+                    Species::Piglin,
+                    Vec3::new(6.0, 64.0, 0.0),
+                    Some(Who::Mob(11)),
+                    600,
+                ),
+                recipient(
+                    5,
+                    Species::Piglin,
+                    Vec3::new(4.0, 64.0, 0.0),
+                    Some(Who::Mob(9)),
+                    600,
+                ),
+                recipient(6, Species::Piglin, Vec3::new(4.0, 64.0, 0.0), far, 0),
+                recipient(7, Species::PiglinBrute, Vec3::new(4.0, 64.0, 0.0), far, 600),
+                recipient(
+                    8,
+                    Species::Piglin,
+                    Vec3::new(4.0, 64.0, 0.0),
+                    Some(Who::Mob(12)),
+                    600,
+                ),
+                mob(9, Species::Zombie, Vec3::new(3.0, 64.0, 0.0)).seen(None, &items),
+                mob(10, Species::Zombie, Vec3::new(30.0, 64.0, 0.0)).seen(None, &items),
+                mob(11, Species::Zombie, Vec3::new(5.0, 64.0, 0.0)).seen(None, &items),
+                mob(12, Species::Zombie, Vec3::new(5.0, 64.0, 0.0)).seen(None, &items),
+            ];
+            w.others = &others;
+            // The sensor tick that stored `NEARBY_ADULT_PIGLINS`, before the hit.
+            piglin_sense(&mut victim, &w);
+            let mut lr = crate::mobs::world::level_random(1);
+            before_goals(&mut victim, &w, &mut lr, &mut events);
+        });
+        if !ran {
+            return;
+        }
+        let mut called: Vec<u32> = events
+            .iter()
+            .filter_map(|e| match e {
+                MobEvent::SetTarget {
+                    mob,
+                    target: Who::Mob(9),
+                    ..
+                } => Some(*mob),
+                _ => None,
+            })
+            .collect();
+        called.sort_unstable();
+        assert_eq!(
+            called,
+            [2, 3, 6, 7, 8],
+            "only the target-less, the farther-angry, the expired-anger and \
+             the tied recipients are re-angered at the attacker: {events:?}"
+        );
+    }
+
+    /// `PiglinAi.broadcastAngerTarget`'s hoglin rule, per recipient: with a
+    /// hoglin attacker, a piglin that cannot hunt (its saved `CannotHunt`),
+    /// a brute (`canHunt` is always false for one) and every recipient of an
+    /// unhuntable hoglin are skipped; a piglin that can hunt is called.
+    #[test]
+    #[ignore = "daily"]
+    fn an_anger_broadcast_skips_recipients_that_cannot_hunt_the_hoglin() {
+        let mut huntable_events = Vec::new();
+        let mut unhuntable_events = Vec::new();
+        let ran = with_test_world(&[], |w, _| {
+            let mut w = w.clone();
+            let mut victim = mob(1, Species::Piglin, Vec3::new(0.0, 64.0, 0.0));
+            victim.ai.last_hurt_by = Some(Who::Mob(9));
+            victim.ai.last_hurt_by_time = 5;
+            let items = crate::items::Items::empty();
+            let mut cannot_hunt = mob(3, Species::Piglin, Vec3::new(4.0, 64.0, 0.0));
+            cannot_hunt.extra.piglin.cannot_hunt = true;
+            let others = [
+                mob(2, Species::Piglin, Vec3::new(4.0, 64.0, 0.0)).seen(None, &items),
+                cannot_hunt.seen(None, &items),
+                mob(4, Species::PiglinBrute, Vec3::new(4.0, 64.0, 0.0)).seen(None, &items),
+                mob(9, Species::Hoglin, Vec3::new(3.0, 64.0, 0.0)).seen(None, &items),
+            ];
+            w.others = &others;
+            piglin_sense(&mut victim, &w);
+            let mut lr = crate::mobs::world::level_random(1);
+            before_goals(&mut victim, &w, &mut lr, &mut huntable_events);
+
+            // The same hit by a hoglin that cannot be hunted calls no one.
+            let others = [
+                mob(2, Species::Piglin, Vec3::new(4.0, 64.0, 0.0)).seen(None, &items),
+                {
+                    let mut h = mob(9, Species::Hoglin, Vec3::new(3.0, 64.0, 0.0));
+                    h.extra.cannot_be_hunted = true;
+                    h.seen(None, &items)
+                },
+            ];
+            w.others = &others;
+            victim.extra.piglin.hurt_seen = 0;
+            victim.ai.last_hurt_by_time = 6;
+            before_goals(&mut victim, &w, &mut lr, &mut unhuntable_events);
+        });
+        if !ran {
+            return;
+        }
+        let called = |events: &[MobEvent]| {
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    MobEvent::SetTarget { mob, .. } => Some(*mob),
+                    _ => None,
+                })
+                .collect::<Vec<u32>>()
+        };
+        assert_eq!(
+            called(&huntable_events),
+            [2],
+            "only the piglin that can hunt is called to a hoglin attacker: \
+             {huntable_events:?}"
+        );
+        assert!(
+            called(&unhuntable_events).is_empty(),
+            "an unhuntable hoglin calls no recipient: {unhuntable_events:?}"
         );
     }
 

@@ -644,6 +644,12 @@ mod tests {
             alert(game);
             let recipient = game.mobs.iter().find(|m| m.id == 9001).unwrap();
             assert_eq!(recipient.ai.target, Some(Who::Mob(9002)));
+            assert_eq!(
+                recipient.extra.piglin.angry_at,
+                Some(Who::Mob(9002)),
+                "the recipient's ANGRY_AT memory"
+            );
+            assert_eq!(recipient.extra.anger, 600, "the recipient's anger counter");
             assert!(
                 (600..=2400).contains(&recipient.extra.ints[0]),
                 "the recipient waits before hunting again: {}",
@@ -660,6 +666,27 @@ mod tests {
                 game.mobs.iter().find(|m| m.id == 9001).unwrap().extra.ints[0],
                 42,
                 "re-alerting the held hoglin starts no second wait"
+            );
+            // `setAngerTargetIfCloserThanCurrent` keys on the `ANGRY_AT`
+            // memory, not the attack target: a recipient whose attack target
+            // already is the hoglin but whose anger stands elsewhere starts
+            // the wait when the anger target changes to it.
+            {
+                let m = game.mobs.iter_mut().find(|m| m.id == 9001).unwrap();
+                m.extra.ints[0] = 42;
+                m.extra.piglin.angry_at = Some(Who::Mob(9003));
+                m.extra.anger = 600;
+            }
+            alert(game);
+            assert!(
+                (600..=2400).contains(
+                    &game.mobs.iter().find(|m| m.id == 9001).unwrap().extra.ints[0]
+                ),
+                "changing the ANGRY_AT memory to the hoglin starts the wait"
+            );
+            assert_eq!(
+                game.mobs.iter().find(|m| m.id == 9001).unwrap().extra.piglin.angry_at,
+                Some(Who::Mob(9002))
             );
             // A hoglin that cannot be hunted starts no wait in a recipient.
             // (Sentinel: construction already set an initial hunt wait.)
@@ -684,6 +711,63 @@ mod tests {
                 game.mobs.iter().find(|m| m.id == 9003).unwrap().extra.ints[0],
                 42,
                 "an unhuntable hoglin starts no wait"
+            );
+        });
+    }
+
+    /// `PiglinAi.setAngerTarget` for a broadcast recipient: a player anger
+    /// target under the `universal_anger` rule also starts the piglin's
+    /// `UNIVERSAL_ANGER` memory for 600 ticks beside its `ANGRY_AT`; a
+    /// brute's brain has no such memory.
+    #[test]
+    #[ignore = "daily"]
+    fn a_recipient_angered_at_a_player_under_universal_anger_keeps_it() {
+        use crate::game::native_entity_refs::tests::with_game;
+        use horizon_client::mobs::{Mob, MobEvent, Who};
+        use horizon_core::geometry::Vec3;
+
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            assert!(game.ui.rules.set_string("universal_anger", "true"));
+            let piglin_kind = game
+                .res
+                .mob_types()
+                .get("minecraft:piglin")
+                .unwrap()
+                .clone();
+            let brute_kind = game
+                .res
+                .mob_types()
+                .get("minecraft:piglin_brute")
+                .unwrap()
+                .clone();
+            game.mobs
+                .push(Mob::new(9001, piglin_kind, Vec3::new(0.0, 64.0, 0.0), 0.0));
+            game.mobs
+                .push(Mob::new(9002, brute_kind, Vec3::new(3.0, 64.0, 0.0), 0.0));
+            game.handle_mob_events(vec![
+                MobEvent::SetTarget {
+                    mob: 9001,
+                    target: Who::Player,
+                    player: None,
+                },
+                MobEvent::SetTarget {
+                    mob: 9002,
+                    target: Who::Player,
+                    player: None,
+                },
+            ])
+            .unwrap();
+            let piglin = game.mobs.iter().find(|m| m.id == 9001).unwrap();
+            assert_eq!(piglin.ai.target, Some(Who::Player));
+            assert_eq!(piglin.extra.piglin.angry_at, Some(Who::Player));
+            assert_eq!(piglin.extra.anger, 600);
+            assert_eq!(piglin.extra.piglin.universal_anger, 600);
+            let brute = game.mobs.iter().find(|m| m.id == 9002).unwrap();
+            assert_eq!(brute.extra.piglin.angry_at, Some(Who::Player));
+            assert_eq!(
+                brute.extra.piglin.universal_anger, 0,
+                "a brute's brain has no UNIVERSAL_ANGER memory"
             );
         });
     }
