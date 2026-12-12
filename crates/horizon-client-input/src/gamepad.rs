@@ -216,7 +216,9 @@ impl Taps {
     /// The state to act on at this read: `live`, the pad now, after what its events passed
     /// through (`seen`).
     pub fn read(&mut self, seen: &Seen, live: &PadState, threshold: f32) -> PadState {
-        let tapped = std::mem::take(&mut self.tapped);
+        // Another pad's, or from around a disconnect: the last read's tap was no tap of this one,
+        // so it lets go of nothing here.
+        let tapped = std::mem::take(&mut self.tapped) & if seen.broken { 0 } else { u32::MAX };
         let was = self.held;
         let on_off = [threshold, (threshold - 0.1).max(0.05)];
         let bits = |buttons, triggers, was| held_bits(buttons, triggers, was, on_off);
@@ -2816,12 +2818,15 @@ bind_key.hotbar.2:north
         let rest = holding(&[], 0.0);
         let rs = holding(&[Button::RightStick], 0.0);
         let rs_lt = holding(&[Button::RightStick], 0.9);
-        // Tapped, then down at the next poll's end together with another button.
-        let (mut taps, mut edges) = (Taps::default(), Edges::default());
-        taps.read(&Seen::default(), &rest, 0.4);
-        edges.update(&taps.read(&seen(&[rs, rest]), &rest, 0.4), 0.4);
-        edges.update(&taps.read(&seen(&[rs, rs_lt]), &rs_lt, 0.4), 0.4);
-        assert!(edges.is_held(Button::RightStick) && edges.is_held(Button::LeftTrigger));
+        // Tapped, then down at the next poll's end together with another button: the tap
+        // presses, and the stick stays down into the combination, with no second press.
+        assert_eq!(
+            tap_edges(rest, &[&[rs, rest], &[rs, rs_lt]]),
+            [
+                vec![(Button::RightStick, true)],
+                vec![(Button::LeftTrigger, true)],
+            ]
+        );
         // A tapped trigger short of a press is let go whatever else goes down.
         let (lt, a) = (holding(&[], 0.9), holding(&[Button::South], 0.35));
         assert_eq!(
@@ -2831,6 +2836,23 @@ bind_key.hotbar.2:north
                 vec![(Button::South, true), (Button::LeftTrigger, false)],
             ]
         );
+    }
+
+    /// The read after a tap that is another pad's, or from around a disconnect, is that pad as it
+    /// is: the tap's release takes nothing it holds.
+    #[test]
+    fn a_broken_read_after_a_tap_lets_go_of_nothing() {
+        let (rest, rb) = (holding(&[], 0.0), holding(&[Button::RightBumper], 0.0));
+        let (mut taps, mut edges) = (Taps::default(), Edges::default());
+        edges.update(&taps.read(&Seen::default(), &rest, 0.4), 0.4);
+        let tapped = taps.read(&seen(&[rb, rest]), &rest, 0.4);
+        assert_eq!(edges.update(&tapped, 0.4), [(Button::RightBumper, true)]);
+        // Another pad took over holding the same button: it stays held, as on main.
+        let taken = taps.read(&Seen::broken(), &rb, 0.4);
+        assert!(taken.held(Button::RightBumper));
+        assert_eq!(edges.update(&taken, 0.4), []);
+        let let_go = taps.read(&seen(&[rest]), &rest, 0.4);
+        assert_eq!(edges.update(&let_go, 0.4), [(Button::RightBumper, false)]);
     }
 
     #[test]
