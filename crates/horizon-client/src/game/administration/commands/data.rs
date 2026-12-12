@@ -281,7 +281,7 @@ impl Game<'_> {
                 crate::game::persist::with_raw(tag, self.persist.raw.get(&id))
             }
             Target::Dragon(id) => {
-                let d = self.dragon.as_ref().filter(|d| d.id == id)?;
+                let d = self.dragon.get(id)?;
                 let raw = self.persist_anon("minecraft:ender_dragon", d.position);
                 let uuid = self.persist.uuids.get(&id).copied();
                 let tag = d.to_nbt(uuid.unwrap_or_else(random_uuid), raw);
@@ -468,9 +468,9 @@ impl Game<'_> {
                     c.insert("Tags".into(), Tag::List(kept));
                 }
             }
-            let bad_name = c.get(&"CustomName".into()).is_some_and(|t| {
-                !matches!(t, Tag::String(_) | Tag::Compound(_) | Tag::List(_))
-            });
+            let bad_name = c
+                .get(&"CustomName".into())
+                .is_some_and(|t| !matches!(t, Tag::String(_) | Tag::Compound(_) | Tag::List(_)));
             if bad_name {
                 c.remove(&"CustomName".into());
             }
@@ -623,11 +623,18 @@ impl Game<'_> {
                     new.join = slot.join;
                     new.bob_offset = slot.bob_offset;
                     new.random = slot.random.clone();
+                    // The item keeps its place in its section; a `Pos` into another
+                    // section files it there after the items already in it.
+                    let at = new.position;
+                    new.position = slot.position;
+                    new.section_order = slot.section_order;
+                    new.set_position(at);
                     horizon_client::join_seq::store_back(slot, new);
                 }
             }
             Target::Fangs(id) => {
                 let owner = self.loaded_fangs_owner(&tag);
+                let owner_uuid = Self::fangs_owner_uuid(&tag);
                 let at = entity_nbt::position(&tag).ok_or_else(stale)?;
                 if let Some(i) = self.fangs.list.iter().position(|e| e.id == id) {
                     self.fangs.list.update(i, |f| {
@@ -636,6 +643,7 @@ impl Game<'_> {
                         f.warmup =
                             horizon_client::save::number(tag.get("Warmup")).unwrap_or(0) as i32;
                         f.owner = owner;
+                        f.owner_uuid = owner_uuid;
                     });
                 }
             }
@@ -1015,7 +1023,10 @@ impl Game<'_> {
     fn normalize_command_block_components(&self, pos: [i32; 3], tag: &mut Tag) {
         let key = (pos[0], pos[1], pos[2]);
         if tag.get("components").is_some()
-            && !matches!(self.world.block_entities.get(&key), Some(BlockEntity::Mod(_)))
+            && !matches!(
+                self.world.block_entities.get(&key),
+                Some(BlockEntity::Mod(_))
+            )
         {
             save::normalize_block_entity_components(tag, &self.ui.registries);
         }
@@ -1418,6 +1429,19 @@ impl Game<'_> {
     /// What `BlockDataAccessor.setData` tells the world after a load: `setChanged` and
     /// `sendBlockUpdated(3)`, even when the block state stays the same.
     pub(in crate::game) fn block_entity_updated(&mut self, key: (i32, i32, i32)) {
+        use horizon_client::block_entity_types::{WATER_CAULDRON, type_for};
+        if type_for(WATER_CAULDRON).is_some()
+            && self
+                .res
+                .facts()
+                .get(self.world.block(key.0, key.1, key.2))
+                .name
+                .as_ref()
+                == WATER_CAULDRON
+        {
+            self.after_commit(super::super::transactions::After::CauldronData(key));
+            return;
+        }
         self.mark_block_entity_updated(key);
         let state = self.world.block(key.0, key.1, key.2);
         // Redraw what shows the block entity (signs, banners).

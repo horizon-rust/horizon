@@ -2,7 +2,7 @@
 //! bound origin, charging at their target, and wasting away after their
 //! limited life.
 use super::{
-    Damage, DamageKind, Mob, MobEvent, Species, Who,
+    Damage, DamageKind, Mob, Species, Who,
     anim::{Poses, State},
     control::Operation,
     goals::{
@@ -79,12 +79,8 @@ impl Goal for Charge {
             set_wanted(m, [t.position.x, t.eye_y, t.position.z], 1.0);
         }
         m.extra.flag = true;
-        cx.events.push(MobEvent::Sound(
-            "entity.vex.charge",
-            [m.position.x, m.position.y, m.position.z],
-            1.0,
-            1.0,
-        ));
+        cx.events
+            .extend(m.play_sound("entity.vex.charge", 1.0, 1.0));
     }
     fn stop(&mut self, m: &mut Mob, _cx: &mut Cx) {
         m.extra.flag = false;
@@ -251,7 +247,7 @@ pub fn ai_step(m: &mut Mob, w: &super::MobWorld, level: &mut DamageLevel<'_>) {
         m.extra.egg_time -= 1;
         if m.extra.egg_time == 0 {
             m.extra.egg_time = 20;
-            m.damage(level, 1.0, Damage::of(DamageKind::Generic));
+            m.damage(level, 1.0, Damage::of(DamageKind::Starve));
         }
     }
 }
@@ -504,5 +500,27 @@ mod owner_save_tests {
             vec![true, false],
             "an alive target is copied; a dead one is not"
         );
+    }
+
+    /// `Vex.tick`: a spent limited life costs a heart through
+    /// `damageSources().starve()`, every twenty ticks.
+    #[test]
+    #[ignore = "daily"]
+    fn a_vex_pays_for_its_spent_limited_life_with_starve_damage() {
+        let ran = crate::mobs::world::with_test_world(&[], |w, _types| {
+            let mut m = vex();
+            m.extra.egg_time = 1;
+            let before = m.health;
+            let mut level = crate::health::TestLevel::new(0);
+            ai_step(&mut m, w, &mut level.level());
+            assert_eq!(m.health, before - 1.0);
+            assert_eq!(
+                m.last_damage.map(|(d, _)| d.kind),
+                Some(DamageKind::Starve),
+                "the spent life hurts with starve, not generic"
+            );
+            assert_eq!(m.extra.egg_time, 20, "the next heart is twenty ticks out");
+        });
+        assert!(ran, "vanilla data is missing");
     }
 }

@@ -1126,6 +1126,19 @@ impl Game<'_> {
             self.capture(true);
         }
     }
+    /// `ChatScreen.removed` with the INTERRUPTED reason (another screen, or
+    /// none, took the chat's place): the text left in the box stays the draft.
+    pub(super) fn chat_screen_interrupted(&mut self) {
+        let text = self
+            .ui
+            .chat_screen
+            .as_ref()
+            .map_or_else(String::new, |s| s.value().to_owned());
+        self.keep_chat_draft(&text, ChatExit::Interrupted);
+        self.ui.chat_draft_shown = false;
+        self.ui.chat_screen = None;
+        self.ui.chat.reset_scroll();
+    }
     /// `ChatScreen.removed`: the text left in the box becomes the draft unless
     /// `shouldDiscardDraft` (closed on purpose without Save Chat Drafts, or
     /// sent); blank text discards the draft. A draft still shown unchanged
@@ -1161,15 +1174,7 @@ impl Game<'_> {
         // Another screen took over the open chat (death, a container the
         // server opened): `ChatScreen.removed` runs with the INTERRUPTED reason.
         if self.screen != Screen::Chat && self.ui.chat_screen.is_some() {
-            let text = self
-                .ui
-                .chat_screen
-                .as_ref()
-                .map_or_else(String::new, |s| s.value().to_owned());
-            self.keep_chat_draft(&text, ChatExit::Interrupted);
-            self.ui.chat_draft_shown = false;
-            self.ui.chat_screen = None;
-            self.ui.chat.reset_scroll();
+            self.chat_screen_interrupted();
         }
         if self.screen != Screen::Chat {
             self.ui.in_bed_chat = false;
@@ -2055,6 +2060,14 @@ impl Game<'_> {
             self.ui.command_clocks.get(clock).map_or(0, |c| c.0)
         }
     }
+    /// The named clock's total the sky samples a timeline on: a remote
+    /// client's `ClientClockManager` total, else the integrated server's.
+    pub(in crate::game) fn named_clock_time(&self, clock: &str) -> i64 {
+        match &self.remote {
+            Some(remote) => remote.clock_time_by_name(clock),
+            None => self.command_clock_time(clock),
+        }
+    }
     pub(in crate::game) fn set_command_clock_time(&mut self, clock: &str, total: i64) {
         if clock == "minecraft:the_end" {
             self.world.end_clock = total;
@@ -2171,6 +2184,7 @@ impl Game<'_> {
             fire_spread_radius_around_player: r
                 .int_at(horizon_client::gamerules::vanilla::FIRE_SPREAD_RADIUS_AROUND_PLAYER),
             spread_vines: r.bool_at(horizon_client::gamerules::vanilla::SPREAD_VINES),
+            tnt_explodes: r.bool_at(horizon_client::gamerules::vanilla::TNT_EXPLODES),
         }
     }
     /// Apply rules mirrored in other state (natural regeneration, difficulty).
@@ -3246,7 +3260,8 @@ mod enchantment_snapshot_tests {
                 .unwrap()
                 .unwrap(),
         );
-        game.world_tables.as_mut().unwrap().stations.enchantments = synced.clone();
+        let stations = &mut game.world_tables.as_mut().unwrap().stations;
+        std::sync::Arc::make_mut(stations).enchantments = synced.clone();
         std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).enchantments =
             synced;
         assert!(
@@ -3291,7 +3306,8 @@ mod enchantment_snapshot_tests {
             assert_eq!(reg.ids("minecraft:item"), item_ids);
             assert_eq!(reg.effects, effects);
         }
-        game.world_tables.as_mut().unwrap().stations.enchantments = base.clone();
+        let stations = &mut game.world_tables.as_mut().unwrap().stations;
+        std::sync::Arc::make_mut(stations).enchantments = base.clone();
         std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).enchantments =
             base;
         assert!(

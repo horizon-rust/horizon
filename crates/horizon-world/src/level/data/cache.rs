@@ -24,8 +24,8 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"HZBEHAV\0";
-const VERSION: u32 = 3;
-const FILE_NAME: &str = "behaviours-v3.bin";
+const VERSION: u32 = 4;
+const FILE_NAME: &str = "behaviours-v4.bin";
 const REGISTRY_MAGIC: &[u8; 8] = b"HZREGIS\0";
 const REGISTRY_VERSION: u32 = 1;
 const REGISTRY_FILE_NAME: &str = "registry-v1.bin";
@@ -51,6 +51,7 @@ struct Snapshot {
     fluid_definitions: HashMap<String, crate::fluid_definitions::FluidDefinition>,
     blocks: Vec<Block>,
     items: HashMap<String, Item>,
+    item_tags: HashMap<String, Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,7 +72,7 @@ struct Fact {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Shape {
+pub(crate) struct Shape {
     coords: [Vec<f64>; 3],
     occupied: Vec<bool>,
     cube: bool,
@@ -126,6 +127,12 @@ struct Block {
     feature: Option<String>,
     grow_probability: f64,
     growth_direction: u8,
+    #[serde(default)]
+    growing_plant_head: Option<u16>,
+    #[serde(default)]
+    growing_plant_body: Option<u16>,
+    #[serde(default)]
+    growing_plant_kelp: bool,
     schedule_fluid_ticks: bool,
     weather: u8,
     ignite_odds: i32,
@@ -152,10 +159,25 @@ fn hash_build(hasher: &mut Sha256) {
 }
 
 fn fingerprint(registry: &BlockRegistry, root: &Path) -> io::Result<[u8; 32]> {
+    keyed_fingerprint(b"horizon resolved behaviours 2", &[], registry, root)
+}
+
+/// A snapshot key over `label`, this build ([`hash_build`]), `extra_build`
+/// (the code of a crate above this one that resolves its own snapshot), the
+/// block-table sources ([`sources_digest`]) and `registry`.
+fn keyed_fingerprint(
+    label: &[u8],
+    extra_build: &[&str],
+    registry: &BlockRegistry,
+    root: &Path,
+) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
-    hasher.update(b"horizon resolved behaviours 2");
+    hasher.update(label);
     // The build that resolved the tables.
     hash_build(&mut hasher);
+    for extra in extra_build {
+        hash_str(&mut hasher, extra);
+    }
     hasher.update(sources_digest(root)?);
     // The registry argument may be modified independently of facts.json.
     hasher.update((registry.len() as u64).to_le_bytes());
@@ -182,9 +204,13 @@ fn fingerprint(registry: &BlockRegistry, root: &Path) -> io::Result<[u8; 32]> {
     Ok(hasher.finalize().into())
 }
 
-/// The source files the snapshot is resolved from, as their lengths and
-/// modification times, and the hash of their contents.
-type Sources = (Vec<(PathBuf, u64, Option<SystemTime>)>, [u8; 32]);
+/// The source files a snapshot is resolved from, as their paths, lengths and
+/// modification times: cheap to take (metadata only, no hashing), so a caller
+/// that loads its tables from those sources can stamp them first and a
+/// background store can skip its write if they changed while it loaded.
+pub type SourceStamps = Vec<(PathBuf, u64, Option<SystemTime>)>;
+/// Source stamps and the hash of their contents.
+type Sources = (SourceStamps, [u8; 32]);
 /// Source hashes already computed by this process: the client's tables and
 /// the world generator's are loaded from the same folder, and hashing its
 /// 70 MB again took a third of a second on a 4-thread laptop. A file whose
@@ -192,6 +218,12 @@ type Sources = (Vec<(PathBuf, u64, Option<SystemTime>)>, [u8; 32]);
 static SOURCES: Mutex<Vec<Sources>> = Mutex::new(Vec::new());
 
 fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
+    paths_digest(root, &source_paths(root)?)
+}
+
+/// The files [`sources_digest`] hashes: the block-table sources under `root`
+/// and every fluid tag beside them.
+fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths: Vec<PathBuf> = [
         "facts.json",
         "block-behaviours.json",
@@ -207,7 +239,38 @@ fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
         .collect::<io::Result<_>>()?;
     fluids.sort();
     paths.extend(fluids);
-    paths_digest(root, &paths)
+    // The item tags the loader resolves (nested tag files included), like
+    // the fluid ones. A root without them resolves none, so a missing
+    // folder contributes no files instead of failing the digest.
+    let item_dir = root.join("data/minecraft/tags/item");
+    if item_dir.is_dir() {
+        let mut items = Vec::new();
+        let mut pending = vec![item_dir];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    items.push(path);
+                }
+            }
+        }
+        items.sort();
+        paths.extend(items);
+    }
+    Ok(paths)
+}
+
+/// `paths` as their lengths and modification times.
+fn path_stamps(paths: &[PathBuf]) -> io::Result<SourceStamps> {
+    paths
+        .iter()
+        .map(|path| {
+            let meta = fs::metadata(path)?;
+            Ok((path.clone(), meta.len(), meta.modified().ok()))
+        })
+        .collect()
 }
 
 /// `paths` as the hash of their names (relative to `root`), lengths and
@@ -215,13 +278,7 @@ fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
 /// lengths and modification times in [`SOURCES`]: a file that changed is read
 /// again.
 fn paths_digest(root: &Path, paths: &[PathBuf]) -> io::Result<[u8; 32]> {
-    let stamps = paths
-        .iter()
-        .map(|path| {
-            let meta = fs::metadata(path)?;
-            Ok((path.clone(), meta.len(), meta.modified().ok()))
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let stamps = path_stamps(paths)?;
     let known = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, digest)) = known.iter().find(|(s, _)| *s == stamps) {
         return Ok(*digest);
@@ -248,7 +305,14 @@ fn hash_file(hasher: &mut Sha256, root: &Path, path: &Path) -> io::Result<()> {
     let relative = path
         .strip_prefix(root)
         .map_err(|e| invalid(e.to_string()))?;
-    hash_str(hasher, &relative.to_string_lossy());
+    hash_str(
+        hasher,
+        &relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    );
     let bytes = fs::read(path)?;
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(hash_contents(&bytes));
@@ -421,6 +485,66 @@ impl From<SoundsSnapshot> for Sounds {
     }
 }
 
+/// A shape as a snapshot keeps it: its grid, bounds and singleton identity.
+pub(crate) fn shape_wire(shape: &VoxelShape) -> Shape {
+    let sizes = shape.sizes();
+    let mut occupied = Vec::with_capacity(sizes.iter().product());
+    for x in 0..sizes[0] {
+        for y in 0..sizes[1] {
+            for z in 0..sizes[2] {
+                occupied.push(shape.is_full(x as i32, y as i32, z as i32));
+            }
+        }
+    }
+    let (min, max) = shape.discrete_bounds();
+    Shape {
+        coords: std::array::from_fn(|axis| {
+            shape
+                .coordinates(
+                    [
+                        horizon_core::geometry::Axis::X,
+                        horizon_core::geometry::Axis::Y,
+                        horizon_core::geometry::Axis::Z,
+                    ][axis],
+                )
+                .to_vec()
+        }),
+        occupied,
+        cube: shape.is_cube(),
+        coordinate_cubes: shape.cube_coordinate_axes(),
+        min,
+        max,
+        singleton: if shape.same_identity(&VoxelShape::block()) {
+            1
+        } else if shape.same_identity(&VoxelShape::empty()) {
+            2
+        } else {
+            0
+        },
+    }
+}
+
+/// The shape [`shape_wire`] kept.
+pub(crate) fn shape_from_wire(wire: Shape) -> io::Result<VoxelShape> {
+    let shape = match wire.singleton {
+        1 => VoxelShape::block(),
+        2 => VoxelShape::empty(),
+        0 => {
+            if wire.cube {
+                let sizes = std::array::from_fn(|axis| wire.coords[axis].len().saturating_sub(1));
+                VoxelShape::from_cube(sizes, &wire.occupied).map_err(|e| invalid(e.to_string()))?
+            } else {
+                VoxelShape::from_mixed_grid(wire.coords, &wire.occupied, wire.coordinate_cubes)
+                    .map_err(|e| invalid(e.to_string()))?
+            }
+        }
+        _ => return Err(invalid("invalid cached shape identity")),
+    };
+    shape
+        .with_discrete_bounds(wire.min, wire.max)
+        .map_err(|e| invalid(e.to_string()))
+}
+
 impl Snapshot {
     fn capture(behaviours: &Behaviours) -> Self {
         let tags = behaviours
@@ -448,47 +572,7 @@ impl Snapshot {
                 shape: fact.shape,
             })
             .collect();
-        let shapes = behaviours
-            .shapes
-            .iter()
-            .map(|shape| {
-                let sizes = shape.sizes();
-                let mut occupied = Vec::with_capacity(sizes.iter().product());
-                for x in 0..sizes[0] {
-                    for y in 0..sizes[1] {
-                        for z in 0..sizes[2] {
-                            occupied.push(shape.is_full(x as i32, y as i32, z as i32));
-                        }
-                    }
-                }
-                let (min, max) = shape.discrete_bounds();
-                Shape {
-                    coords: std::array::from_fn(|axis| {
-                        shape
-                            .coordinates(
-                                [
-                                    horizon_core::geometry::Axis::X,
-                                    horizon_core::geometry::Axis::Y,
-                                    horizon_core::geometry::Axis::Z,
-                                ][axis],
-                            )
-                            .to_vec()
-                    }),
-                    occupied,
-                    cube: shape.is_cube(),
-                    coordinate_cubes: shape.cube_coordinate_axes(),
-                    min,
-                    max,
-                    singleton: if shape.same_identity(&VoxelShape::block()) {
-                        1
-                    } else if shape.same_identity(&VoxelShape::empty()) {
-                        2
-                    } else {
-                        0
-                    },
-                }
-            })
-            .collect();
+        let shapes = behaviours.shapes.iter().map(shape_wire).collect();
         let shape_info = behaviours
             .shape_info
             .iter()
@@ -526,6 +610,9 @@ impl Snapshot {
                 feature: block.feature.as_ref().map(|v| v.to_string()),
                 grow_probability: block.grow_probability,
                 growth_direction: direction_index(block.growth_direction),
+                growing_plant_head: block.growing_plant_head.map(|v| v.0),
+                growing_plant_body: block.growing_plant_body.map(|v| v.0),
+                growing_plant_kelp: block.growing_plant_kelp,
                 schedule_fluid_ticks: block.schedule_fluid_ticks,
                 weather: block.weather,
                 ignite_odds: block.ignite_odds,
@@ -551,6 +638,16 @@ impl Snapshot {
                 )
             })
             .collect();
+        let item_tags = behaviours
+            .item_tags
+            .iter()
+            .map(|(name, members)| {
+                (
+                    name.clone(),
+                    members.iter().cloned().collect::<Vec<String>>(),
+                )
+            })
+            .collect();
         Self {
             tags,
             facts,
@@ -560,6 +657,7 @@ impl Snapshot {
             fluid_definitions: behaviours.fluid_definitions.clone(),
             blocks,
             items,
+            item_tags,
         }
     }
 
@@ -583,32 +681,7 @@ impl Snapshot {
         let shapes = self
             .shapes
             .into_iter()
-            .map(|wire| {
-                let shape = match wire.singleton {
-                    1 => VoxelShape::block(),
-                    2 => VoxelShape::empty(),
-                    0 => {
-                        if wire.cube {
-                            let sizes = std::array::from_fn(|axis| {
-                                wire.coords[axis].len().saturating_sub(1)
-                            });
-                            VoxelShape::from_cube(sizes, &wire.occupied)
-                                .map_err(|e| invalid(e.to_string()))?
-                        } else {
-                            VoxelShape::from_mixed_grid(
-                                wire.coords,
-                                &wire.occupied,
-                                wire.coordinate_cubes,
-                            )
-                            .map_err(|e| invalid(e.to_string()))?
-                        }
-                    }
-                    _ => return Err(invalid("invalid cached shape identity")),
-                };
-                shape
-                    .with_discrete_bounds(wire.min, wire.max)
-                    .map_err(|e| invalid(e.to_string()))
-            })
+            .map(shape_from_wire)
             .collect::<io::Result<Vec<_>>>()?;
         let shape_info = self
             .shape_info
@@ -702,6 +775,9 @@ impl Snapshot {
                     feature: wire.feature.map(Arc::from),
                     grow_probability: wire.grow_probability,
                     growth_direction: direction(wire.growth_direction)?,
+                    growing_plant_head: wire.growing_plant_head.map(BlockId),
+                    growing_plant_body: wire.growing_plant_body.map(BlockId),
+                    growing_plant_kelp: wire.growing_plant_kelp,
                     schedule_fluid_ticks: wire.schedule_fluid_ticks,
                     weather: wire.weather,
                     ignite_odds: wire.ignite_odds,
@@ -762,6 +838,11 @@ impl Snapshot {
             fluid_definitions: self.fluid_definitions,
             blocks,
             items,
+            item_tags: self
+                .item_tags
+                .into_iter()
+                .map(|(name, members)| (name, members.into_iter().collect()))
+                .collect(),
             potted_by_content,
             liquid_blocks,
             dynamic,
@@ -840,6 +921,73 @@ fn write_snapshot(
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// Snapshots of other tables this crate resolves from the prepared resources
+/// (the world generator's block tables, `worldgen::generator_blocks`): the
+/// same folder ([`set_dir`]), format, checks and build hash as the behaviour
+/// snapshot. Every miss or error is `None` or a skipped write.
+pub(crate) mod keyed {
+    use super::*;
+    pub(crate) use super::{Shape, shape_from_wire, shape_wire};
+
+    /// What tells two shapes' grids apart (coordinates, cells, bounds), not
+    /// their identity.
+    pub(crate) fn grid_key(shape: &VoxelShape) -> Vec<u8> {
+        let wire = Shape {
+            singleton: 0,
+            ..shape_wire(shape)
+        };
+        postcard::to_allocvec(&wire).unwrap_or_default()
+    }
+
+    /// The cache folder, if the game set one.
+    pub(crate) fn dir() -> Option<&'static Path> {
+        DIR.get().map(PathBuf::as_path)
+    }
+
+    /// The key of a snapshot resolved from `registry` and the `files` under
+    /// `root` (the resource root): `label` (the table and its layout), this
+    /// build and the behaviour key ([`fingerprint`]: the block sources and
+    /// every registry state), and the files' contents.
+    pub(crate) fn key(
+        label: &str,
+        registry: &BlockRegistry,
+        root: &Path,
+        files: &[PathBuf],
+    ) -> io::Result<[u8; 32]> {
+        let mut hasher = Sha256::new();
+        hash_str(&mut hasher, label);
+        hasher.update(fingerprint(registry, root)?);
+        hasher.update(paths_digest(root, files)?);
+        Ok(hasher.finalize().into())
+    }
+
+    /// The payload of `dir/file_name` when it is a `magic`/`version`
+    /// snapshot made for the key `key` returns, computed only when the file
+    /// exists.
+    pub(crate) fn read(
+        dir: &Path,
+        file_name: &str,
+        magic: &[u8; 8],
+        version: u32,
+        key: impl FnOnce() -> io::Result<[u8; 32]>,
+    ) -> Option<Vec<u8>> {
+        let bytes = fs::read(dir.join(file_name)).ok()?;
+        decode_snapshot(&bytes, magic, version, &key().ok()?)
+    }
+
+    /// Replace `dir/file_name`, atomically, with a snapshot of `serialized`.
+    pub(crate) fn write(
+        dir: &Path,
+        file_name: &str,
+        magic: &[u8; 8],
+        version: u32,
+        key: &[u8; 32],
+        serialized: &[u8],
+    ) -> io::Result<()> {
+        write_snapshot(dir, file_name, magic, version, key, serialized)
+    }
 }
 
 pub(super) fn load(registry: &BlockRegistry, root: &Path) -> Option<Behaviours> {
@@ -924,6 +1072,70 @@ fn write_registry(
     )
 }
 
+/// Snapshots that crates above this one keep of their own tables resolved
+/// from the same block sources (`horizon-items`' block facts), in the same
+/// folder, with the same format, key and checks as the behaviour snapshot.
+/// Every miss, mismatch or error is `None` (or a skipped write): the caller
+/// then uses its source loader.
+pub mod shared {
+    pub use super::SourceStamps;
+    use super::*;
+
+    /// The cache folder ([`super::set_dir`]), if one was set. Without it the
+    /// caller uses its source loader and stores nothing.
+    pub fn dir() -> Option<&'static Path> {
+        DIR.get().map(PathBuf::as_path)
+    }
+
+    /// The key of a snapshot resolved from `registry` and the block sources
+    /// under `root` by code hashed as `build` (the caller's own build hash; this
+    /// crate's is always included). `label` names the table and its layout.
+    pub fn fingerprint(
+        label: &str,
+        build: &[&str],
+        registry: &BlockRegistry,
+        root: &Path,
+    ) -> io::Result<[u8; 32]> {
+        keyed_fingerprint(label.as_bytes(), build, registry, root)
+    }
+
+    /// The block sources under `root` as their paths, lengths and
+    /// modification times ([`SourceStamps`]): the same files
+    /// [`fingerprint`] hashes, without hashing them. Take them before
+    /// loading tables from `root`; a store that recomputes them (cheaply,
+    /// on its own thread) and finds them changed must not write, or its
+    /// key would describe sources other than the ones its facts came from.
+    pub fn source_stamps(root: &Path) -> io::Result<SourceStamps> {
+        path_stamps(&source_paths(root)?)
+    }
+
+    /// The decompressed payload of `dir/file_name` when it is a
+    /// `magic`/`version` snapshot made for the key `fingerprint` returns.
+    /// The key is only computed when the file exists.
+    pub fn read(
+        dir: &Path,
+        file_name: &str,
+        magic: &[u8; 8],
+        version: u32,
+        fingerprint: impl FnOnce() -> io::Result<[u8; 32]>,
+    ) -> Option<Vec<u8>> {
+        let bytes = fs::read(dir.join(file_name)).ok()?;
+        decode_snapshot(&bytes, magic, version, &fingerprint().ok()?)
+    }
+
+    /// Replace `dir/file_name`, atomically, with a snapshot of `serialized`.
+    pub fn write(
+        dir: &Path,
+        file_name: &str,
+        magic: &[u8; 8],
+        version: u32,
+        fingerprint: &[u8; 32],
+        serialized: &[u8],
+    ) -> io::Result<()> {
+        write_snapshot(dir, file_name, magic, version, fingerprint, serialized)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -974,7 +1186,27 @@ mod tests {
                 .unwrap();
             }
         }
+        copy_tree(
+            &source.join("data/minecraft/tags/item"),
+            &dir.join("data/minecraft/tags/item"),
+        );
         Some(FixtureDir(dir))
+    }
+
+    /// Copy a tag folder tree (nested tag files included) into the fixture.
+    fn copy_tree(source: &Path, dest: &Path) {
+        if !source.is_dir() {
+            return;
+        }
+        fs::create_dir_all(dest).unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &dest.join(entry.file_name()));
+            } else {
+                fs::copy(entry.path(), dest.join(entry.file_name())).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -1084,6 +1316,22 @@ mod tests {
         fs::write(&tags, bytes).unwrap();
         assert_ne!(sources_digest(&root.0).unwrap(), first);
         assert_eq!(entries(), 2);
+    }
+
+    /// An item tag file is a resolved source: changing one (here at the same
+    /// length) changes the digest, so a tag-only bundle update cannot serve
+    /// a stale snapshot.
+    #[test]
+    fn an_item_tag_change_changes_the_sources_digest() {
+        let Some(root) = fixture() else {
+            return;
+        };
+        let axes = root.0.join("data/minecraft/tags/item/axes.json");
+        let first = sources_digest(&root.0).unwrap();
+        let mut bytes = fs::read(&axes).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&axes, &bytes).unwrap();
+        assert_ne!(sources_digest(&root.0).unwrap(), first);
     }
 
     #[test]
