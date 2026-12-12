@@ -97,7 +97,7 @@ impl Game<'_> {
                 .unwrap_or_else(|| {
                     horizon_world::level::removal::break_experience(
                         &mut level.world.random,
-                        &level.facts.get(state).name,
+                        level.facts.experience(&level.facts.get(state).name),
                     )
                     .unwrap_or(0)
                 });

@@ -807,7 +807,7 @@ impl GameLevel<'_> {
         let experience = exp_to_drop
             .or_else(|| self.part_break_experience(pos, state, breaker, tool))
             .unwrap_or_else(|| {
-                removal::break_experience(&mut self.world.random, &name)
+                removal::break_experience(&mut self.world.random, self.facts.experience(&name))
                     .filter(|_| !silk || &*name == "minecraft:spawner")
                     .unwrap_or(0)
             });
