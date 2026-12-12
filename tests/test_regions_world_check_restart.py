@@ -1,16 +1,14 @@
 """The restart parts of tools/regions_world_check.py and the UUID conservation of tools/world_entities.py, on small
-hand-made inputs (no server): python3 -I tools/test_regions_world_check_restart.py"""
+hand-made inputs (no server): python3 -m unittest tests.test_regions_world_check_restart"""
 
 import struct
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import regions_world_check as rwc
-import world_entities as we
-import world_players as wp
+from tools import regions_world_check as rwc
+from tools import world_entities as we
+from tools import world_players as wp
 
 OW, END = 'minecraft:overworld', 'minecraft:the_end'
 

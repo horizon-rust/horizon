@@ -200,6 +200,8 @@ def assign(world, count, prefix='Bot', extras=()):
             try:
                 root = read_nbt((world / 'players' / 'data' / f'{source}.dat').read_bytes())[1]
                 xyz, dim = describe(root)
+                if not dim or not xyz or len(xyz) != 3:
+                    raise ValueError('no saved location')
             except (OSError, ValueError, EOFError, IndexError, struct.error) as e:
                 used.add(source)
                 print(f'skip a damaged player file: {type(e).__name__}', file=sys.stderr)

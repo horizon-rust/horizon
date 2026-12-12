@@ -72,6 +72,13 @@ class WorldPlayersTests(unittest.TestCase):
         again = wp.assign(self.world, 2)
         self.assertEqual({e['source'] for e in again.values()}, {self.players[4], self.players[3]})
 
+    def test_a_profile_without_a_saved_position_is_not_used_as_a_spawn(self):
+        newest = self.world / 'players' / 'data' / f'{self.players[4]}.dat'
+        name, root = wp.read_nbt(newest.read_bytes())
+        root[1][:] = [field for field in root[1] if field[1] != b'Pos']
+        newest.write_bytes(wp.write_nbt(name, root))
+        self.assertEqual(wp.assign(self.world, 1)['Bot0']['source'], self.players[3])
+
     def test_a_damaged_file_is_skipped(self):
         newest = self.world / 'players' / 'data' / f'{self.players[4]}.dat'
         newest.write_bytes(b'not gzip')

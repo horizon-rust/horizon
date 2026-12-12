@@ -44,9 +44,10 @@ class RegionsWorldCheckTests(unittest.TestCase):
             path.write_bytes(player_file((10, 64, 10), rw.OVERWORLD, 'a'))
             first = rw.player_snapshot(world, ['Bot0', 'Bot1'])
             self.assertEqual(list(first), ['Bot0'])
-            self.assertEqual(first['Bot0'][:2], (rw.OVERWORLD, (10, 64, 10)))
+            self.assertEqual((first['Bot0']['dimension'], first['Bot0']['position']), (rw.OVERWORLD, (10, 64, 10)))
             path.write_bytes(player_file((12, 64, 10), rw.END, 'a'))
-            self.assertEqual(rw.player_snapshot(world, ['Bot0'])['Bot0'][:2], (rw.END, (12, 64, 10)))
+            second = rw.player_snapshot(world, ['Bot0'])['Bot0']
+            self.assertEqual((second['dimension'], second['position']), (rw.END, (12, 64, 10)))
 
 
 if __name__ == '__main__':
