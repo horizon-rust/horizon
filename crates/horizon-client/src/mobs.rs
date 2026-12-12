@@ -979,23 +979,19 @@ impl Damage {
     }
     /// `DamageSource.getDirectEntity() != null`, as the vanilla factories
     /// leave it: a projectile, rocket, potion or spit is the direct entity
-    /// even with no owner, a falling block, anvil or stalactite is its own
-    /// falling entity, and a melee factory passes its living attacker as both
-    /// direct and causing entity. An explosion with no causing entity has
-    /// the exploding entity itself as its direct entity; the blast sets
-    /// [`Damage::direct`] for it, since `kind` and `attacker` alone cannot
-    /// tell it from a blast with neither (a bed).
+    /// even with no owner, and a melee factory passes its living attacker as
+    /// both direct and causing entity. A falling block, anvil or stalactite
+    /// is its own falling entity, and an explosion with no causing entity
+    /// has the exploding entity itself as its direct entity; kind and
+    /// `attacker` alone cannot tell either from the same kind with neither,
+    /// so those read [`Damage::direct`] alone (set by the falling-block
+    /// walk and the blast, and left false by `/damage` with no `by`/`cause`).
     pub fn has_direct_entity(&self) -> bool {
         if self.direct || self.is_projectile() {
             return true;
         }
         match self.kind {
-            DamageKind::FallingBlock
-            | DamageKind::FallingAnvil
-            | DamageKind::FallingStalactite
-            | DamageKind::Fireworks
-            | DamageKind::IndirectMagic
-            | DamageKind::Spit => true,
+            DamageKind::Fireworks | DamageKind::IndirectMagic | DamageKind::Spit => true,
             DamageKind::PlayerAttack
             | DamageKind::MaceSmash
             | DamageKind::Spear

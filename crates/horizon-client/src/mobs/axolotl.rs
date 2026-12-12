@@ -186,8 +186,9 @@ mod axolotl_parity_tests {
     }
     /// `Axolotl.hurtServer` reads `getEntity() != null || getDirectEntity()
     /// != null`: a falling block or anvil is its own direct entity, so it
-    /// counts even with no living attacker, while environmental damage and
-    /// fall damage have neither.
+    /// counts even with no living attacker once the falling walk records it
+    /// (`direct`), while the bare kind — `/damage` with no `by`/`cause` —
+    /// and environmental and fall damage have neither.
     #[test]
     fn direct_entity_covers_falling_sources_without_an_attacker() {
         use crate::mobs::{Damage, DamageKind};
@@ -196,7 +197,15 @@ mod axolotl_parity_tests {
             DamageKind::FallingAnvil,
             DamageKind::FallingStalactite,
         ] {
-            assert!(Damage::of(kind).has_direct_entity(), "{kind:?}");
+            assert!(!Damage::of(kind).has_direct_entity(), "{kind:?}");
+            assert!(
+                Damage {
+                    direct: true,
+                    ..Damage::of(kind)
+                }
+                .has_direct_entity(),
+                "{kind:?}"
+            );
         }
         for kind in [
             DamageKind::Fall,
@@ -264,8 +273,7 @@ mod axolotl_parity_tests {
             },
         );
         assert!(
-            crate::mobs::animal_brain::mem_ref(&m)
-                .is_none_or(|mem| !mem.play_dead_ticks.present()),
+            crate::mobs::animal_brain::mem_ref(&m).is_none_or(|mem| !mem.play_dead_ticks.present()),
             "a blast with neither entity does not play dead"
         );
     }
