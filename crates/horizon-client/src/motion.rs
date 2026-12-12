@@ -1806,7 +1806,10 @@ impl MotionWorld<'_, '_, '_> {
         // (arismoko/horizon#2414): whichever travel branch runs, `move_self` arms the gate it
         // receives here.
         let mut gate = MoveGate::new();
-        if self.player.swimming {
+        // `Player.travel`: a passenger takes the living travel only — no
+        // swim steering and no flying keep below.
+        let passenger = self.player.is_passenger;
+        if !passenger && self.player.swimming {
             let look_y =
                 horizon_world::view_direction::view_vector(self.player.pitch, self.player.yaw).y;
             let near_surface = BlockPos::containing(Vec3::new(
@@ -1822,7 +1825,7 @@ impl MotionWorld<'_, '_, '_> {
                 self.player.velocity.y += (look_y - self.player.velocity.y) * blend;
             }
         }
-        let flying_y = self.player.flying.then_some(self.player.velocity.y);
+        let flying_y = (!passenger && self.player.flying).then_some(self.player.velocity.y);
         if !self.player.flying
             && (self.player.fluids.was_touching_water || self.player.is_in_lava())
         {

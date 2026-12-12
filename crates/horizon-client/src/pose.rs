@@ -264,6 +264,11 @@ impl MotionWorld<'_, '_, '_> {
         } else {
             Pose::Standing
         };
+        // `Player.updatePlayerPose`: a passenger takes the desired pose
+        // without the fit checks below (a spectator's second branch does).
+        if self.player.is_passenger {
+            return self.player.set_pose(desired);
+        }
         if !self.player.spectator {
             let d_dim = self.player.dimensions_for_pose(desired)?;
             let swim_dim = self.player.dimensions_for_pose(Pose::Swimming)?;
@@ -319,13 +324,15 @@ impl MotionWorld<'_, '_, '_> {
         self.player.swimming = false;
         self.player.fall_flying = false;
         self.player.fall_fly_ticks = 0;
-        self.update_player_pose()?;
-        // A cushion's seat puts the feet in the support block, so neither
-        // standing nor crawling fits and `updatePlayerPose` keeps the old
-        // pose. A prior swim would stick (#4509); sit up like a boat rider.
-        if self.player.pose == Pose::Swimming && !self.player.sleeping {
-            self.player.set_pose(Pose::Standing)?;
-        }
+        // This tick is a passenger's even where the body does not carry the
+        // flag (the window's own rider), so `updatePlayerPose` takes the
+        // passenger branch: the desired pose however it fits, which sits a
+        // cushion rider up where neither standing nor crawling fits (#4509).
+        let was_passenger = self.player.is_passenger;
+        self.player.is_passenger = true;
+        let posed = self.update_player_pose();
+        self.player.is_passenger = was_passenger;
+        posed?;
         Ok(())
     }
 }

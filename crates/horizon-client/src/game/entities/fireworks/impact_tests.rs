@@ -117,3 +117,73 @@ fn rockets_skip_misses_deflections_and_a_closed_gate_but_keep_lifetime_expiry() 
         });
     }
 }
+
+/// `FireworkRocketEntity.tick`: the accelerated movement is restored
+/// (`setDeltaMovement(movement2)`) even when the move hit a wall, so a
+/// plain rocket scraped along one keeps its 1.15 horizontal factor.
+#[test]
+#[ignore = "daily"]
+fn a_rocket_keeps_its_accelerated_motion_after_hitting_a_wall() {
+    with_probe(Action::Allow, true, |game, _observed| {
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        game.world.set(2, 64, 0, stone).unwrap();
+        let mut r = Rocket::remote(71, Vec3::new(0.5, 64.5, 0.5), Vec3::new(2.0, 0.0, 0.0));
+        r.owner = Some(Who::Player);
+        r.left_owner = true;
+        game.rockets.push(r);
+        game.tick_rockets();
+        assert_eq!(
+            game.rockets.len(),
+            1,
+            "a plain rocket flies on past the wall"
+        );
+        let v = game.rockets[0].velocity;
+        assert!((v.x - 2.3).abs() < 1e-9, "{v:?}");
+        assert!((v.y - 0.04).abs() < 1e-12, "{v:?}");
+        assert_eq!(v.z, 0.0);
+    });
+}
+
+/// `Projectile.lastDeflectedBy`: a breeze turns a rocket back once. Thrown
+/// at the same breeze again the rocket passes through — no second reverse,
+/// no further draw from its random, no `onHit`.
+#[test]
+#[ignore = "daily"]
+fn a_rocket_is_not_deflected_twice_by_the_same_breeze() {
+    with_probe(Action::Allow, true, |game, observed| {
+        let kind = game
+            .res
+            .mob_types()
+            .get("minecraft:breeze")
+            .unwrap()
+            .clone();
+        game.mobs
+            .push(Mob::new(72, kind, Vec3::new(3.0, 64.0, 0.5), 0.0));
+        launch(game, 100);
+        game.tick_rockets();
+        assert_eq!(game.rockets.len(), 1);
+        assert_eq!(game.rockets[0].velocity.x, -2.0, "turned back once");
+        let after_first = game.rockets[0].random.clone().next_float();
+
+        // The same rocket, thrown at the same breeze again.
+        game.rockets[0].position = Vec3::new(0.5, 64.5, 0.5);
+        game.rockets[0].velocity = Vec3::new(4.0, 0.0, 0.0);
+        game.tick_rockets();
+        assert_eq!(game.rockets.len(), 1, "no onHit discard");
+        assert_eq!(
+            game.rockets[0].velocity.x, 4.0,
+            "not deflected a second time"
+        );
+        assert_eq!(
+            game.rockets[0].random.clone().next_float(),
+            after_first,
+            "no second draw from the rocket's random"
+        );
+        assert_eq!(observed.hits.lock().unwrap().len(), 0);
+    });
+}

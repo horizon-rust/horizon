@@ -348,4 +348,35 @@ mod player_bed_leave_tests {
             })
         });
     }
+
+    /// The host's own `tick_sleep`: a sleeper whose bed still stands but
+    /// whose bed rule stopped allowing sleep gets up (the fade preserved,
+    /// sleep counter at 100), as a guest's `guest_sleep_tick` already did.
+    #[test]
+    #[ignore = "daily"]
+    fn host_sleeper_wakes_when_the_bed_rule_stops_allowing_sleep() {
+        with_guests(|game| {
+            let bed = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:red_bed")
+                .unwrap();
+            game.world.set(5, 64, 5, bed).unwrap();
+            game.world.day_time = 6000;
+            assert!(!game.bed_can_sleep_now());
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::new(5.5, 64.0, 5.5),
+                )
+                .unwrap(),
+            );
+            game.sleeping = Some([5, 64, 5]);
+            game.sleep_timer = 10;
+            game.tick_sleep();
+            assert_eq!(game.sleeping, None);
+            assert_eq!(game.sleep_timer, 100);
+        });
+    }
 }

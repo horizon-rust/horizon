@@ -192,6 +192,7 @@ impl Game<'_> {
             stuck: Vec3::ZERO,
             was_touching_water: false,
             first_tick: true,
+            last_deflected_by: None,
         }
     }
     /// `FireworkRocketItem.useOn`: launch from the clicked point.
@@ -375,7 +376,7 @@ impl Game<'_> {
             let mut r = self.rockets.extract(join).unwrap();
             r.previous = r.position;
             // Entity.baseTick's setOldRot: where updateRotation eases from.
-            let old_rotation = r.rotation;
+            let mut old_rotation = r.rotation;
             // Projectile.tick: the first tick posts the shot, with its owner.
             if !r.has_been_shot {
                 let at = [r.position.x, r.position.y, r.position.z];
@@ -462,10 +463,34 @@ impl Game<'_> {
             // (ProjectileDeflection.REVERSE), anything else sets it off.
             // onHitBlock: only a rocket with explosions (hasExplosion) goes
             // off on a block; a plain one flies on to its lifetime.
-            let deflected = matches!(hit, ProjectileHit::Entity { who: Who::Mob(id), .. }
-                if self.mobs.iter().any(|m| m.id == id && m.species() == Species::Breeze));
-            if deflected {
-                r.velocity = r.velocity.scale(-0.5);
+            let deflector = match hit {
+                ProjectileHit::Entity {
+                    who: Who::Mob(id), ..
+                } if self
+                    .mobs
+                    .iter()
+                    .any(|m| m.id == id && m.species() == Species::Breeze) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            };
+            if let Some(id) = deflector {
+                // `hitTargetOrDeflectSelf`: `REVERSE` (one draw from the
+                // rocket's random, the yaw turning with it) turns this
+                // rocket back once per deflector — `lastDeflectedBy` — and
+                // a repeat hit on the same breeze neither deflects again
+                // nor runs `onHit`; the rocket passes through.
+                if r.last_deflected_by != Some(id) {
+                    if let Some((velocity, rotation)) = horizon_client::projectiles::Turn::Reverse
+                        .apply(r.velocity, [1.0; 3], &mut r.random)
+                    {
+                        r.velocity = velocity;
+                        r.rotation[0] += rotation;
+                        old_rotation[0] += rotation;
+                    }
+                    r.last_deflected_by = Some(id);
+                }
             } else {
                 let Some((rocket, canceled)) = self.rocket_impact(i, r, hit, hears_impacts) else {
                     continue;
