@@ -1972,6 +1972,7 @@ pub struct Renderer {
     celestial_after_solid_globals: wgpu::Buffer,
     celestial_after_solid_group: wgpu::BindGroup,
     celestial_buffer: wgpu::Buffer,
+    celestial_scratch: Vec<Vertex>,
     mod_celestial: Option<mod_celestial::Layer>,
     end_sky: end_sky::EndSky,
     stars: stars::Stars,
@@ -5396,6 +5397,7 @@ impl Renderer {
             celestial_after_solid_globals,
             celestial_after_solid_group,
             celestial_buffer,
+            celestial_scratch: Vec::new(),
             mod_celestial,
             end_sky: end_sky::EndSky::default(),
             stars,
@@ -11589,12 +11591,14 @@ impl Renderer {
             self.end_sky.prepare(&self.device, frame.end_sky_sprite);
         }
         if celestial_vertices > 0 {
-            self.uploads.buffer(
-                &mut encoder,
-                &self.celestial_buffer,
-                0,
-                &native_pack::celestial_bytes(pack_tilt, frame, celestial_vertices),
+            let bytes = native_pack::celestial_bytes(
+                pack_tilt,
+                frame,
+                celestial_vertices,
+                &mut self.celestial_scratch,
             );
+            self.uploads
+                .buffer(&mut encoder, &self.celestial_buffer, 0, bytes);
         }
         if defer_sky && (celestial_vertices > 0 || frame.end_sky) {
             let sky_celestial_globals = Globals {
