@@ -1756,8 +1756,10 @@ impl Game<'_> {
                     this: horizon_world::loot::LootEntity {
                         on_fire: stand.fire_ticks > 0,
                         baby: false,
+                        position: Some([stand.position.x, stand.position.y, stand.position.z]),
                         ..horizon_world::loot::LootEntity::new("minecraft:armor_stand")
                     },
+                    origin: Some([stand.position.x, stand.position.y, stand.position.z]),
                     ..Default::default()
                 };
                 match loot.random_sequence(table) {
@@ -1987,6 +1989,12 @@ impl Game<'_> {
             this: Some("minecraft:armor_stand"),
             attacker: attacker.as_deref(),
             direct_attacker: attacker.as_deref(),
+            // `Enchantment.damageContext`: ORIGIN is the stand's position.
+            origin: Some([
+                self.armor_stands[i].position.x,
+                self.armor_stands[i].position.y,
+                self.armor_stands[i].position.z,
+            ]),
             ..Default::default()
         };
         let ench = &self.res.stations().enchantments;

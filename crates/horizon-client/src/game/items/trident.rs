@@ -815,6 +815,13 @@ impl Game<'_> {
                             is_direct: true,
                             damage_type: Some("minecraft:trident"),
                             items: None,
+                            // `Enchantment.damageContext`: ORIGIN is the
+                            // victim's position, where it is a mob here.
+                            origin: self
+                                .mobs
+                                .iter()
+                                .find(|m| m.id == id)
+                                .map(|m| [m.position.x, m.position.y, m.position.z]),
                             ..Default::default()
                         };
                         let attacker = self

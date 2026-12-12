@@ -450,6 +450,10 @@ pub struct LootEntity {
     pub chicken_variant: Option<String>,
     /// A charged creeper (`Creeper.isPowered`).
     pub powered: bool,
+    /// `Entity.position()`: the origin `Enchantment.entityContext` and
+    /// `damageContext` carry for this entity, when the roll's caller knows
+    /// where it stands.
+    pub position: Option<[f64; 3]>,
     /// Worn and held items by `EquipmentSlot` name (mainhand, offhand,
     /// feet, legs, chest, head, body, saddle).
     pub equipment: Vec<(String, LootStack)>,
@@ -488,6 +492,11 @@ pub struct EntityLootParams {
     pub player: Option<LootEntity>,
     /// The killing player's luck.
     pub luck: f32,
+    /// `LootContextParams.ORIGIN` of the roll: for an entity's death, the
+    /// dead entity's position (`LivingEntity.dropFromLootTable` sets it);
+    /// `Enchantment.damageContext` sets it to the victim's position for the
+    /// equipment-drop effects. None where the caller did not name one.
+    pub origin: Option<[f64; 3]>,
 }
 /// The most a table's read of an enchantment level counts as. A mod can answer
 /// any level, and what it answers drives loops: a stack of that size splits one
@@ -1122,12 +1131,17 @@ impl LootData {
     /// `EnchantmentHelper.processEquipmentDropChance`: the victim's and the
     /// attacker's `equipment_drops` effects (Looting) applied to `chance`.
     pub fn equipment_drop_chance(&self, params: &EntityLootParams, chance: f32) -> f32 {
-        // Enchantment.damageContext: no luck and no killing player.
+        // Enchantment.damageContext: the victim's position as ORIGIN, no
+        // luck and no killing player. Each effect's own level is carried
+        // as ENCHANTMENT_LEVEL while its requirements are evaluated (in
+        // `equipment_drops`).
+        let origin = params.origin.or(params.this.position);
         let damage_params = EntityLootParams {
             this: params.this.clone(),
             damage: params.damage.clone(),
             player: None,
             luck: 0.0,
+            origin,
         };
         let mut c = Context {
             query: query::current_query(),
@@ -1139,6 +1153,8 @@ impl LootData {
             open_water: None,
             entity: Some(&damage_params),
             enchanted_level: None,
+            origin,
+            enchant_level: 0,
         };
         let mut chance = chance;
         c.equipment_drops(&params.this, "victim", &mut chance);
@@ -1236,6 +1252,8 @@ impl LootData {
             open_water: None,
             entity: Some(params),
             enchanted_level,
+            origin: params.origin,
+            enchant_level: 0,
         };
         let mut items = Vec::new();
         c.table_raw(table, json, &mut |c, stack| c.data.split(stack, &mut items));
@@ -1451,6 +1469,14 @@ struct Context<'a, R> {
     entity: Option<&'a EntityLootParams>,
     /// Asked for a death's enchantment levels; None for every other roll.
     enchanted_level: Option<&'a mut EnchantedLevel<'a, R>>,
+    /// `LootContextParams.ORIGIN` of the roll when the parameters named
+    /// one: the fallback `location_check` tests when no place was captured
+    /// around the roll.
+    origin: Option<[f64; 3]>,
+    /// `LootContextParams.ENCHANTMENT_LEVEL`: the level of the enchantment
+    /// whose effect this roll is evaluating (0 outside one), read by the
+    /// `enchantment_level` number provider.
+    enchant_level: i32,
 }
 type Sink<'s, R> = dyn FnMut(&mut Context<'_, R>, LootStack) + 's;
 
@@ -1746,6 +1772,8 @@ impl<R: RandomSource> Context<'_, R> {
                     {
                         continue;
                     }
+                    // The effect's own level is ENCHANTMENT_LEVEL here.
+                    self.enchant_level = *level;
                     if !effect["requirements"].is_null() && !self.condition(&effect["requirements"])
                     {
                         continue;
@@ -1770,7 +1798,18 @@ impl<R: RandomSource> Context<'_, R> {
     /// `ORIGIN + offset`. A field whose data the roll did not capture fails;
     /// it is never taken as unconstrained.
     fn location_matches(&self, c: &Value) -> bool {
-        let place = current_native_loot_place();
+        // The captured place, else the parameters' ORIGIN alone: a death's
+        // `damageContext` carries the victim's position even where no place
+        // was captured around the roll, so a position predicate still tests
+        // there (fields only a place can answer fail).
+        let place = current_native_loot_place().or_else(|| {
+            self.origin.map(|origin| {
+                Arc::new(LootPlace {
+                    origin: Some(origin),
+                    ..Default::default()
+                })
+            })
+        });
         evaluate_location_check(c, place.as_deref(), self.biome, &|registry, value| {
             self.data.holder_set(registry, value)
         })
@@ -1811,6 +1850,9 @@ impl<R: RandomSource> Context<'_, R> {
                         self.random.next_float() * (max - min) + min
                     }
                 }
+                // `EnchantmentLevelProvider`: its amount at the level the
+                // evaluated enchantment carries as ENCHANTMENT_LEVEL.
+                "minecraft:enchantment_level" => level_value(&v["amount"], self.enchant_level),
                 _ => 0.,
             },
             _ => 0.,
@@ -4547,6 +4589,78 @@ mod enchanted_level_tests {
             expected.iter().map(|s| s.count).collect::<Vec<_>>()
         );
         assert_eq!(asked.next_long(), plain.next_long());
+    }
+}
+
+/// `Enchantment.damageContext` for `equipment_drop_chance`: the victim's
+/// position is ORIGIN and each effect's own level is ENCHANTMENT_LEVEL, so
+/// a `location_check` requirement tests the victim's position and an
+/// `enchantment_level` chance provider is nonzero at the effect's level.
+#[cfg(test)]
+mod damage_context_tests {
+    use super::*;
+
+    fn data() -> LootData {
+        let root = std::env::temp_dir().join(format!("loot-damage-context-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = [
+            ("items.json", r#"{"minecraft:diamond_sword": {}}"#),
+            (
+                "data/minecraft/loot_table/test.json",
+                r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+            ),
+            (
+                "data/minecraft/enchantment/test_drop.json",
+                r#"{"supported_items":"minecraft:diamond_sword","max_level":3,
+                    "slots":["mainhand"],
+                    "effects":{"minecraft:equipment_drops":[
+                      {"effect":{"type":"minecraft:add","value":0.5},"enchanted":"attacker",
+                       "requirements":{"type":"minecraft:location_check",
+                         "predicate":{"position":{"y":{"min":60.0}}}}},
+                      {"effect":{"type":"minecraft:add","value":0.25},"enchanted":"attacker",
+                       "requirements":{"type":"minecraft:random_chance",
+                         "chance":{"type":"minecraft:enchantment_level","amount":1.0}}}
+                    ]}}"#,
+            ),
+        ];
+        for (name, text) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let defaults = crate::item_defaults::read(&root).unwrap();
+        let data = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        data
+    }
+
+    fn chance(data: &LootData, origin: Option<[f64; 3]>) -> f32 {
+        let mut sword = LootStack::new("minecraft:diamond_sword");
+        sword.enchantments = vec![("minecraft:test_drop".to_owned(), 2)];
+        let mut attacker = LootEntity::new("minecraft:player");
+        attacker.equipment = vec![("mainhand".to_owned(), sword)];
+        let params = EntityLootParams {
+            this: LootEntity::new("minecraft:zombie"),
+            damage: Some(LootDamage {
+                kind: "minecraft:player_attack".to_owned(),
+                source: Some(attacker),
+                direct: None,
+            }),
+            origin,
+            ..Default::default()
+        };
+        data.equipment_drop_chance(&params, 0.0)
+    }
+
+    /// At a high origin the location-gated add lands and the
+    /// `enchantment_level` chance (amount 1.0 at any level) always passes;
+    /// low or absent, only the chance add lands.
+    #[test]
+    fn equipment_drops_read_origin_and_the_effects_level() {
+        let data = data();
+        assert_eq!(chance(&data, Some([0.5, 64.0, 0.5])), 0.75);
+        assert_eq!(chance(&data, Some([0.5, 0.0, 0.5])), 0.25);
+        assert_eq!(chance(&data, None), 0.25);
     }
 }
 

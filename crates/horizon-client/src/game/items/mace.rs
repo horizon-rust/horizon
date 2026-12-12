@@ -335,6 +335,12 @@ impl Game<'_> {
                 _ => "minecraft:player_attack",
             }),
             items: Some(world_items!(self)),
+            // `Enchantment.damageContext`: ORIGIN is the victim's position.
+            origin: Some([
+                self.mobs[index].position.x,
+                self.mobs[index].position.y,
+                self.mobs[index].position.z,
+            ]),
             ..Default::default()
         };
         let enchantments = &world_stations!(self).enchantments;

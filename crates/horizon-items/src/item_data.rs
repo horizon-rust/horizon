@@ -1292,7 +1292,8 @@ fn written_book_from_tag(b: &Tag) -> WrittenBook {
 
 /// `WrittenBookContent.resolvePage`: the page's component with its selectors
 /// and scores replaced by the text they name, recursing into `extra` and
-/// `with`.
+/// `with`, and into a `show_text` hover's contents
+/// (`ComponentUtils.resolveStyle` resolves the hover's text too).
 fn resolve_page_tag(tag: &Tag, text: &mut impl FnMut(&Tag) -> Option<String>) -> Tag {
     let Tag::Compound(c) = tag else {
         return tag.clone();
@@ -1306,6 +1307,19 @@ fn resolve_page_tag(tag: &Tag, text: &mut impl FnMut(&Tag) -> Option<String>) ->
             let list = list.iter().map(|t| resolve_page_tag(t, text)).collect();
             out.insert(key.into(), Tag::List(list));
         }
+    }
+    if let Some(hover) = out.get(&"hover_event".into()).cloned()
+        && let Tag::Compound(mut hover) = hover
+        && hover
+            .get(&"action".into())
+            .is_some_and(|a| a == &Tag::String("show_text".into()))
+    {
+        for key in ["value", "contents"] {
+            if let Some(value) = hover.get(&key.into()).cloned() {
+                hover.insert(key.into(), resolve_page_tag(&value, text));
+            }
+        }
+        out.insert("hover_event".into(), Tag::Compound(hover));
     }
     Tag::Compound(out)
 }
@@ -4783,6 +4797,39 @@ mod written_book_tests {
         // A resolved book is never resolved again.
         assert!(!book.resolve(|_| Some("other".into())));
         assert_eq!(book.pages, ["Steve", "7", "plain"]);
+    }
+
+    /// `ComponentUtils.resolveStyle`: a selector inside a page's `show_text`
+    /// hover resolves to its text, like one in the page itself.
+    #[test]
+    fn a_written_books_hover_selector_resolves() {
+        let page = Tag::compound([
+            ("text", Tag::String("Hi".into())),
+            (
+                "hover_event",
+                Tag::compound([
+                    ("action", Tag::String("show_text".into())),
+                    (
+                        "value",
+                        Tag::compound([("selector", Tag::String("@p".into()))]),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut book = WrittenBook {
+            title: "t".into(),
+            author: "a".into(),
+            pages: vec!["Hi".into()],
+            page_tags: vec![page],
+            resolved: false,
+            ..Default::default()
+        };
+        assert!(book.resolve(|tag| { tag.get("selector").is_some().then(|| "Steve".to_owned()) }));
+        let hover = book.page_tags[0].get("hover_event").unwrap();
+        assert_eq!(
+            hover.get("value"),
+            Some(&Tag::compound([("text", Tag::String("Steve".into()))]))
+        );
     }
 
     /// `WrittenBookContent.resolvePage`: a page whose resolved text passes

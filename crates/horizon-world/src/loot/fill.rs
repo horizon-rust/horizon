@@ -57,6 +57,7 @@ impl LootData {
         let json = self.tables.get(table)?;
         let entity = context.entity.map(|this| EntityLootParams {
             this: this.clone(),
+            origin: this.position,
             ..Default::default()
         });
         let mut c = Context {
@@ -69,6 +70,8 @@ impl LootData {
             open_water: None,
             entity: entity.as_ref(),
             enchanted_level: None,
+            origin: entity.as_ref().and_then(|e| e.origin),
+            enchant_level: 0,
         };
         let mut items = Vec::new();
         c.table_raw(table, json, &mut |c, stack| c.data.split(stack, &mut items));

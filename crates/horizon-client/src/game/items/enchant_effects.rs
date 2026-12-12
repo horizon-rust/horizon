@@ -293,10 +293,27 @@ impl Game<'_> {
         ctx: EffectContext<'_>,
         base: f32,
     ) -> f32 {
-        let ctx = EffectContext {
+        let mut ctx = EffectContext {
             items: Some(world_items!(self)),
             ..ctx
         };
+        // `Enchantment.damageContext`: ORIGIN is the victim's position,
+        // where the caller's actors name it.
+        if ctx.origin.is_none()
+            && let Some((_, victim)) = actors
+        {
+            ctx.origin = self
+                .mobs
+                .iter()
+                .find(|m| m.id == victim)
+                .map(|m| [m.position.x, m.position.y, m.position.z])
+                .or_else(|| {
+                    (victim == self.own_entity_id() as u32)
+                        .then_some(self.player.as_ref())
+                        .flatten()
+                        .map(|p| [p.position.x, p.position.y, p.position.z])
+                });
+        }
         // Read effective levels once: get_enchantment_level may itself be mod-provided.
         let levels = held.all_enchantments();
         let custom = self.remote.is_none()
@@ -420,6 +437,8 @@ impl Game<'_> {
             direct_attacker: Some("minecraft:player"),
             is_direct: true,
             items: Some(world_items!(self)),
+            // `Enchantment.damageContext`: ORIGIN is the victim's position.
+            origin: Some([m.position.x, m.position.y, m.position.z]),
             ..Default::default()
         };
         // minecraft:post_attack effects of the attacker's weapon on the victim:
@@ -738,6 +757,12 @@ impl Game<'_> {
     /// max) and each `change_item_damage` worn off the piece, in the effect's
     /// order. The attacker being dead stops neither the rolls nor the wear.
     fn player_thorns(&mut self, mut hit: impl FnMut(&mut Self, f32, f32)) {
+        // `Enchantment.damageContext`: ORIGIN is the victim's (the player's)
+        // position for every piece's requirements.
+        let origin = self
+            .player
+            .as_ref()
+            .map(|p| [p.position.x, p.position.y, p.position.z]);
         for slot in PLAYER_SLOTS {
             let Some(stack) = self.player_slot(slot).clone() else {
                 continue;
@@ -771,6 +796,7 @@ impl Game<'_> {
                 let ctx = EffectContext {
                     this: Some("minecraft:player"),
                     items: Some(world_items!(self)),
+                    origin,
                     ..Default::default()
                 };
                 let ok = effect.get("requirements").is_none_or(|r| {
@@ -854,6 +880,8 @@ impl Game<'_> {
             return;
         };
         let (id, kind) = (m.id, m.kind.id.clone());
+        // `Enchantment.damageContext`: ORIGIN is the victim's position.
+        let origin = Some([m.position.x, m.position.y, m.position.z]);
         // EquipmentSlot.VALUES: the hands, then the feet up to the head (the
         // body and the saddle keep no enchantments here).
         for slot in [f::MAINHAND, f::OFFHAND, f::FEET, f::LEGS, f::CHEST, f::HEAD] {
@@ -897,6 +925,7 @@ impl Game<'_> {
                     is_direct: direct.is_some() && direct == attacker_kind.as_deref(),
                     damage_type,
                     items: Some(world_items!(self)),
+                    origin,
                     ..Default::default()
                 };
                 let ok = effect.get("requirements").is_none_or(|r| {

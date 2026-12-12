@@ -709,11 +709,15 @@ impl ServerAdvancements {
             return None;
         }
         // TransmuteResult: an item (or none: the input's own items), a count
-        // (1) and components, which this does not write.
+        // (1) and components, carried by the result display as its stack's
+        // patch (`TransmuteResult.resultDisplay` builds an
+        // `ItemStackSlotDisplay` from the template, components included).
         let result = &r["result"];
-        if result
-            .get("components")
-            .is_some_and(|c| !c.as_object().is_some_and(|o| o.is_empty()))
+        let template_stack = crate::crafting::Template::parse(result).map(|t| t.create());
+        if template_stack.is_none()
+            && result
+                .get("components")
+                .is_some_and(|c| !c.as_object().is_some_and(|o| o.is_empty()))
         {
             return None;
         }
@@ -763,10 +767,26 @@ impl ServerAdvancements {
             let count = if add { n as i32 + base } else { base };
             let stack = |w: &mut Writer, id: i32| {
                 w.varint(empty_stack);
-                w.varint(id);
-                w.varint(count);
-                w.varint(0);
-                w.varint(0);
+                match &template_stack {
+                    // The template's components ride in the patch, as an
+                    // advancement icon's do (`write_advancement`).
+                    Some(base) => {
+                        let mut net = super::guest::network_stack(
+                            &|name: &str| sync.id("minecraft:item", name).unwrap_or(0),
+                            &|registry: &str, name: &str| sync.id(registry, name),
+                            base,
+                        );
+                        net.item = id;
+                        net.count = count;
+                        horizon_protocol::item::Template::write(&net, w);
+                    }
+                    None => {
+                        w.varint(id);
+                        w.varint(count);
+                        w.varint(0);
+                        w.varint(0);
+                    }
+                }
             };
             match result["id"].as_str() {
                 Some(_) => stack(&mut w, result_items[0]),
@@ -1443,6 +1463,40 @@ mod tests {
                 HolderSet::Items(vec![leather]),
                 HolderSet::Tag("minecraft:dyes".into()),
             ])
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// TransmuteRecipe.resultDisplay: the result template's components
+    /// ride in its stack's patch, instead of losing the whole entry.
+    #[test]
+    fn a_transmute_recipe_reaches_the_book_with_its_result_components() {
+        let root = resources(
+            "transmute_components",
+            &[(
+                "oop",
+                r#"{"type":"minecraft:crafting_transmute","input":"minecraft:raw_copper",
+                    "material":"minecraft:redstone","material_count":{"min":1,"max":1},
+                    "result":{"id":"minecraft:copper_ingot","components":{"minecraft:damage":5}}}"#,
+            )],
+        );
+        let (sync, e) = entry(&root, "minecraft:oop");
+        let item = |n: &str| sync.id("minecraft:item", n).unwrap();
+        let mut result = Stack::new(item("minecraft:copper_ingot"), 1);
+        result.added = vec![(
+            horizon_protocol::item::component::DAMAGE,
+            horizon_protocol::item::Component::Int(5),
+        )];
+        assert_eq!(
+            e.display,
+            RecipeDisplay::Shapeless {
+                ingredients: vec![
+                    SlotDisplay::Tag(HolderSet::Items(vec![item("minecraft:raw_copper")])),
+                    SlotDisplay::Tag(HolderSet::Items(vec![item("minecraft:redstone")])),
+                ],
+                result: SlotDisplay::ItemStack(result),
+                station: SlotDisplay::Item(item("minecraft:crafting_table")),
+            }
         );
         let _ = std::fs::remove_dir_all(&root);
     }

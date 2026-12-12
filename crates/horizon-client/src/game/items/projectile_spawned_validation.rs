@@ -14,6 +14,9 @@ pub(super) fn requirements_supported(value: &Value) -> bool {
                 })
         }
         Some("minecraft:random_chance") => true,
+        // Tested against the projectile's ORIGIN (its position); fields a
+        // position alone cannot answer fail in the check itself.
+        Some("minecraft:location_check") => true,
         Some("minecraft:all_of" | "minecraft:any_of") => value["terms"]
             .as_array()
             .is_some_and(|terms| terms.iter().all(requirements_supported)),
