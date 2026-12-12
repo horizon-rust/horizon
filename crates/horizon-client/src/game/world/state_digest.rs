@@ -1085,6 +1085,112 @@ fn dump_ticks(
         .collect()
 }
 
+fn num(value: f64) -> serde_json::Value {
+    serde_json::Number::from_f64(value).map_or(serde_json::Value::Null, serde_json::Value::Number)
+}
+
+/// A legacy random's state, as vanilla's LegacyRandomSource exposes it: the scrambled seed and the pending gaussian's bits.
+fn random_json(random: &LegacyRandom) -> serde_json::Value {
+    serde_json::json!({
+        "cached_gaussian_bits": random.cached_gaussian().map(f64::to_bits),
+        "state": random.state(),
+    })
+}
+
+/// A saved UUID's four ints (`UUIDUtil.uuidFromIntArray`) as a UUID string.
+fn uuid_string(words: [i32; 4]) -> String {
+    let uuid = words
+        .iter()
+        .fold(0u128, |uuid, w| (uuid << 32) | u128::from(*w as u32));
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        (uuid >> 96) as u32,
+        (uuid >> 80) as u16,
+        (uuid >> 64) as u16,
+        (uuid >> 48) as u16,
+        uuid & 0xffff_ffff_ffff
+    )
+}
+
+/// A block entity's saved payload without the `id`/`x`/`y`/`z` bookkeeping (vanilla's `saveWithoutMetadata`):
+/// the type, and the payload as shared-dump JSON. `keepPacked` is Horizon's chunk-save bookkeeping, not state.
+fn be_bookkeeping(tag: &horizon_core::nbt::Tag) -> (String, serde_json::Value) {
+    use horizon_core::nbt::Tag;
+    let id = match tag.get("id") {
+        Some(Tag::String(id)) => id.to_string_lossy(),
+        _ => String::new(),
+    };
+    let data = match tag {
+        Tag::Compound(map) => {
+            let kept: horizon_core::nbt::Compound = map
+                .iter()
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.to_string_lossy().as_str(),
+                        "id" | "x" | "y" | "z" | "keepPacked"
+                    )
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            tag_json(&Tag::Compound(kept))
+        }
+        other => tag_json(other),
+    };
+    (id, data)
+}
+
+/// A saved tag as shared-dump JSON (docs/shared-state-dump.md): the numeric type survives as a `$`-key.
+fn tag_json(tag: &horizon_core::nbt::Tag) -> serde_json::Value {
+    use horizon_core::nbt::Tag;
+    match tag {
+        Tag::End => serde_json::json!({"$end": null}),
+        Tag::Byte(value) => serde_json::json!({"$b": value}),
+        Tag::Short(value) => serde_json::json!({"$s": value}),
+        Tag::Int(value) => serde_json::json!({"$i": value}),
+        Tag::Long(value) => serde_json::json!({"$l": value}),
+        Tag::Float(bits) => serde_json::json!({"$f": num(f64::from(f32::from_bits(*bits)))}),
+        Tag::Double(bits) => serde_json::json!({"$d": num(f64::from_bits(*bits))}),
+        Tag::String(value) => serde_json::json!({"$str": value.to_string_lossy()}),
+        Tag::List(values) => {
+            serde_json::json!({"$list": values.iter().map(tag_json).collect::<Vec<_>>()})
+        }
+        Tag::Compound(map) => serde_json::json!({
+            "$c": map.iter().map(|(key, value)| (key.to_string_lossy(), tag_json(value))).collect::<serde_json::Map<String, serde_json::Value>>()
+        }),
+        // The bytes are signed on the wire (vanilla's byte[]); the tag holds their bits.
+        Tag::ByteArray(values) => {
+            serde_json::json!({"$ba": values.iter().map(|v| *v as i8).collect::<Vec<_>>()})
+        }
+        Tag::IntArray(values) => serde_json::json!({"$ia": values}),
+        Tag::LongArray(values) => serde_json::json!({"$la": values}),
+    }
+}
+
+/// Queued ticks as dump JSON, sorted by `(trigger_tick, type, pos, priority, sub_tick_order)`: the order the
+/// vanilla agent writes, so the lists compare element by element.
+fn dump_ticks(
+    rows: &[(i64, u32, [i32; 3], i8, i64)],
+    name: impl Fn(u32) -> String,
+) -> Vec<serde_json::Value> {
+    let mut named: Vec<(i64, String, [i32; 3], i8, i64)> = rows
+        .iter()
+        .map(|&(trigger, kind, pos, priority, sub)| (trigger, name(kind), pos, priority, sub))
+        .collect();
+    named.sort();
+    named
+        .iter()
+        .map(|(trigger, kind, pos, priority, sub)| {
+            serde_json::json!({
+                "pos": pos,
+                "priority": priority,
+                "sub_tick_order": sub,
+                "trigger_tick": trigger,
+                "type": kind,
+            })
+        })
+        .collect()
+}
+
 /// Every queued tick of `ticks`, in a fixed order.
 fn sorted_ticks(ticks: &horizon_core::ticks::LevelTicks) -> Vec<(i64, u32, [i32; 3], i8, i64)> {
     let mut all: Vec<_> = ticks
