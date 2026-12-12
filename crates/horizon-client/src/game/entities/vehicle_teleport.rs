@@ -144,7 +144,10 @@ impl Game<'_> {
         ];
         let [bx, by, bz] =
             [cart.position.x, cart.position.y, cart.position.z].map(|v| v.floor() as i32);
-        let half = f64::from(rider.width().min(1.0) / 2.0);
+        // The search returns the standing pose, so a candidate must fit the
+        // standing box, not the rider's current-pose box.
+        let (stand_width, stand_height, _) = rider.dims_in_pose(mod_api::Pose::Standing);
+        let half = stand_width.min(1.0) / 2.0;
         for dy in [0, 1, -1] {
             for (dx, dz) in offsets {
                 let p = [bx + dx, by + dy, bz + dz];
@@ -159,7 +162,7 @@ impl Game<'_> {
                     );
                     let bounds = Aabb::new(
                         Vec3::new(at.x - half, at.y, at.z - half),
-                        Vec3::new(at.x + half, at.y + f64::from(rider.height()), at.z + half),
+                        Vec3::new(at.x + half, at.y + stand_height, at.z + half),
                     );
                     if self.can_dismount_to(bounds) {
                         return Some((at, Some(crate::pose::Pose::Standing)));
