@@ -131,6 +131,7 @@ mod trident_probe;
 mod vehicle_container_fixture;
 mod weather_fixture;
 mod world_border_render_fixture;
+mod world_creation_lifecycle_fixture;
 mod world_options_fixture;
 mod zombie_cure_sound_probe;
 
@@ -253,5 +254,6 @@ probes! {
     vehicle_container_fixture,
     weather_fixture,
     world_border_render_fixture,
+    world_creation_lifecycle_fixture,
     world_options_fixture,
 }

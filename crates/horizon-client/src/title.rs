@@ -696,7 +696,7 @@ fn experimental_features(data: &horizon_core::nbt::Tag) -> bool {
 }
 /// A flag `FeatureFlags.isExperimental` counts: one registered in `FeatureFlags.REGISTRY`
 /// other than `minecraft:vanilla` (`VANILLA_SET`). Unknown names are no flag at all.
-fn experimental_flag(name: &str) -> bool {
+pub fn experimental_flag(name: &str) -> bool {
     const EXPERIMENTAL: [&str; 3] = [
         "minecraft:trade_rebalance",
         "minecraft:redstone_experiments",
