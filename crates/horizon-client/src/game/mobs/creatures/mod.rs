@@ -2882,11 +2882,15 @@ impl Game<'_> {
                 } => {
                     self.combat.hit_landed = self.mob_attacks_mob(target, amount, source);
                 }
-                MobEvent::StabPostAttack { attacker, target } => {
+                MobEvent::StabPostAttack {
+                    attacker,
+                    target,
+                    damage_type,
+                } => {
                     // `LivingEntity.stabAttack`: doPostAttackEffects only
                     // when the stab dealt its damage.
                     if self.combat.hit_landed {
-                        self.stab_post_attack(attacker, target);
+                        self.stab_post_attack(attacker, target, damage_type);
                     }
                 }
                 MobEvent::DamageMob {

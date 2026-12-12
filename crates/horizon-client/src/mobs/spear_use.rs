@@ -364,6 +364,7 @@ fn stab_attack(
                 events.push(MobEvent::StabPostAttack {
                     attacker: m.id,
                     target: id,
+                    damage_type: kind_name,
                 });
             }
         }
@@ -382,8 +383,15 @@ fn stab_attack(
     }
     if affected {
         // `LivingEntity.stabAttack` ends with `playAttackSound` once the
-        // stab affected its target.
-        play_attack_sound(m, events);
+        // stab affected its target. A damaging stab of a mob leaves the
+        // axolotl's sound to `mob_hits_mob`, which plays it when the hit
+        // lands hurt, so it is not played twice; a knockback-only stab
+        // and a stab of the player still play it here.
+        play_attack_sound(
+            m,
+            events,
+            deals_damage && matches!(target, Who::Mob(_)),
+        );
     }
     affected
 }
@@ -422,8 +430,10 @@ fn spear_damage_kind(m: &Mob) -> (DamageKind, &'static str) {
 
 /// `LivingEntity.playAttackSound` of the stabbing mob, as the melee path in
 /// `combat::do_hurt_target` plays it: the species overrides (Creaking,
-/// Rabbit, Panda, Axolotl, Dolphin) and nothing for the rest.
-fn play_attack_sound(m: &mut Mob, events: &mut Vec<MobEvent>) {
+/// Rabbit, Panda, Axolotl, Dolphin) and nothing for the rest. With
+/// `damaging_mob`, the axolotl's sound is skipped: `mob_hits_mob` plays it
+/// for the damaging hit on a mob, and this stab must not play it again.
+fn play_attack_sound(m: &mut Mob, events: &mut Vec<MobEvent>, damaging_mob: bool) {
     if super::creaking::is_creaking(m) {
         m.voice("entity.creaking.attack", events);
     }
@@ -433,7 +443,7 @@ fn play_attack_sound(m: &mut Mob, events: &mut Vec<MobEvent>) {
     let at = [m.position.x, m.position.y, m.position.z];
     let sound = match m.species() {
         Species::Panda => Some("entity.panda.bite"),
-        Species::Axolotl => Some("entity.axolotl.attack"),
+        Species::Axolotl if !damaging_mob => Some("entity.axolotl.attack"),
         Species::Dolphin => Some("entity.dolphin.attack"),
         _ => None,
     };
@@ -1206,8 +1216,12 @@ mod tests {
                         DamageKind::Named(named) => out.push(named.name.to_owned()),
                         other => out.push(format!("{other:?}")),
                     },
-                    MobEvent::StabPostAttack { attacker, target } => {
-                        out.push(format!("post {attacker}->{target}"));
+                    MobEvent::StabPostAttack {
+                        attacker,
+                        target,
+                        damage_type,
+                    } => {
+                        out.push(format!("post {attacker}->{target} {damage_type}"));
                     }
                     _ => {}
                 }
@@ -1232,13 +1246,20 @@ mod tests {
         }
         assert_eq!(
             out,
-            vec!["minecraft:generic", "post 1->2", "minecraft:generic"]
+            vec![
+                "minecraft:generic",
+                "post 1->2 minecraft:generic",
+                "minecraft:generic",
+            ]
         );
     }
 
     /// `LivingEntity.stabAttack` ends with `playAttackSound` when the stab
     /// affected its target: an axolotl's stab sounds its attack, a silent
-    /// one's does not, and a zombie's has no override to play.
+    /// one's does not, and a zombie's has no override to play. A damaging
+    /// stab of a mob leaves the axolotl sound to `mob_hits_mob` (which
+    /// plays it when the hit lands), so the stab does not play it twice;
+    /// a damaging stab of the player still plays it once here.
     #[test]
     #[ignore = "daily"]
     fn a_stab_plays_the_attackers_attack_sound() {
@@ -1248,10 +1269,12 @@ mod tests {
         use std::sync::Arc;
         let mut heard: Vec<Vec<&'static str>> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
-            for (kind, silent) in [
-                ("minecraft:axolotl", false),
-                ("minecraft:axolotl", true),
-                ("minecraft:zombie", false),
+            for (kind, silent, who, deals_damage) in [
+                ("minecraft:axolotl", false, Who::Mob(2), false),
+                ("minecraft:axolotl", true, Who::Mob(2), false),
+                ("minecraft:zombie", false, Who::Mob(2), false),
+                ("minecraft:axolotl", false, Who::Mob(2), true),
+                ("minecraft:axolotl", false, Who::Player, true),
             ] {
                 let mut m = Mob::new(
                     1,
@@ -1268,9 +1291,9 @@ mod tests {
                 let mut events = Vec::new();
                 assert!(stab_attack(
                     &mut m,
-                    Who::Mob(2),
+                    who,
                     5.0,
-                    (false, true, false),
+                    (deals_damage, true, false),
                     w,
                     &mut events
                 ));
@@ -1298,6 +1321,8 @@ mod tests {
                 vec!["entity.axolotl.attack"],
                 Vec::<&'static str>::new(),
                 Vec::<&'static str>::new(),
+                Vec::<&'static str>::new(),
+                vec!["entity.axolotl.attack"],
             ]
         );
     }

@@ -874,7 +874,12 @@ impl Game<'_> {
     /// (ignite, apply_mob_effect), as [`Self::post_attack`] runs them for
     /// the player. The victim's own equipment (Thorns) already ran inside
     /// `mob_attacks_mob`, before this event.
-    pub(super) fn stab_post_attack(&mut self, attacker: u32, target: u32) {
+    pub(super) fn stab_post_attack(
+        &mut self,
+        attacker: u32,
+        target: u32,
+        damage_type: &'static str,
+    ) {
         use horizon_client::mobs::finalize as f;
         let Some(victim_index) = self.mobs.iter().position(|m| m.id == target) else {
             return;
@@ -892,6 +897,7 @@ impl Game<'_> {
             this: Some(&kind),
             attacker: Some(&attacker_kind),
             direct_attacker: Some(&attacker_kind),
+            damage_type: Some(damage_type),
             is_direct: true,
             items: Some(world_items!(self)),
             ..Default::default()
@@ -2066,6 +2072,7 @@ mod tests {
                     MobEvent::StabPostAttack {
                         attacker: 901,
                         target,
+                        damage_type: "minecraft:spear",
                     },
                 ]
             };

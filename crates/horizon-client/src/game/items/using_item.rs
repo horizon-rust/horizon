@@ -338,6 +338,11 @@ impl Game<'_> {
                 // before `stopUsingItem`, so a charge crossing a sound or
                 // the loading point on this tick still plays and loads.
                 self.tick_crossbow(slot, ticks, stack);
+                // The re-tick set the use active again; the use is over
+                // before the release hooks run (as `release_using_item`'s
+                // `using.take()` leaves it), so a hook that releases again
+                // finds nothing instead of recursing on the revived use.
+                self.using = None;
             }
             "minecraft:trident" if release => self.release_trident(self.ticks_held(stack, ticks)),
             "minecraft:spyglass" if spyglass => self.stop_spyglass(),
