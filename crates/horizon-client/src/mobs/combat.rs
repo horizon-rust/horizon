@@ -197,7 +197,9 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     // a smash), and only when the blow landed and the target is living.
     // The fall stop itself runs here, at blow time and before this tick's
     // travel, as vanilla's does; the game confirms the blow landed (the
-    // event below) and takes the impulse context back if it did not.
+    // event below) and, if it did not, puts back the fall speed and the
+    // impulse context the tick found (`hurtEnemy` never ran in vanilla).
+    // The pre-blow state rides the event for that rollback.
     if super::gear::can_smash_attack(m) {
         // `MaceItem.calculateImpactPosition`: an earlier impact at or below
         // the attacker stays, else the attacker's own position.
@@ -205,6 +207,9 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
             Some(at) if m.is_ignoring_fall_damage() && at.y <= m.position.y => at,
             _ => m.position,
         };
+        let prev_impulse = m.impulse_impact.map(|at| [at.x, at.y, at.z]);
+        let prev_grace = m.impulse_grace_time;
+        let fall_velocity_y = m.velocity.y;
         m.velocity =
             horizon_core::geometry::Vec3::new(m.velocity.x, f64::from(0.01f32), m.velocity.z);
         m.set_ignore_fall_damage(true, Some(impact));
@@ -214,6 +219,9 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
                 target: who,
                 fall: m.fall_distance,
                 impact: [impact.x, impact.y, impact.z],
+                fall_velocity_y,
+                prev_impulse,
+                prev_grace,
             }));
     }
     let burn = super::gear::fire_aspect(m);

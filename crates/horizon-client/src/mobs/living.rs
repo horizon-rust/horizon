@@ -1067,10 +1067,13 @@ impl Mob {
     }
     /// Take back an impulse context recorded for a blow that turned out not
     /// to land (`MaceItem.hurtEnemy` runs only inside `wasHurt`, which the
-    /// tick cannot know): clears it only if it is still the recorded one.
-    pub fn cancel_impulse(&mut self, impact: Vec3) {
-        if self.impulse_impact == Some(impact) {
-            self.reset_impulse();
+    /// tick cannot know), restoring the context that stood before the blow:
+    /// only if the recorded one still stands, so a landing that already
+    /// ended it keeps it ended.
+    pub fn restore_impulse(&mut self, recorded: Vec3, prev: Option<Vec3>, prev_grace: i32) {
+        if self.impulse_impact == Some(recorded) {
+            self.impulse_impact = prev;
+            self.impulse_grace_time = prev_grace;
         }
     }
     /// LivingEntity.checkFallDamage: the fluid state refreshed out of water

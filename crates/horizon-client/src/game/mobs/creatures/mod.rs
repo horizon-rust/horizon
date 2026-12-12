@@ -3781,13 +3781,29 @@ impl Game<'_> {
                     self.mob_mace_hurt_enemy(attacker, target, fall);
                 }
                 MobEvent::MaceHurtEnemyIfHit {
-                    attacker, impact, ..
+                    attacker,
+                    impact,
+                    fall_velocity_y,
+                    prev_impulse,
+                    prev_grace,
+                    ..
                 } => {
                     // The blow did not land: `hurtEnemy` never ran in
-                    // vanilla, so the waiver the tick recorded for it comes
-                    // back (the fall stop itself already travelled).
+                    // vanilla, so the fall stop the tick applied at blow
+                    // time comes back — the impulse context found before
+                    // the blow (an earlier one this blow reused survives),
+                    // and the fall-speed delta the stop removed, while the
+                    // mob is still airborne (a landing this tick already
+                    // ended the fall; its context is not resurrected).
                     if let Some(m) = self.mobs.iter_mut().find(|m| m.id == attacker) {
-                        m.cancel_impulse(Vec3::new(impact[0], impact[1], impact[2]));
+                        m.restore_impulse(
+                            Vec3::new(impact[0], impact[1], impact[2]),
+                            prev_impulse.map(|at| Vec3::new(at[0], at[1], at[2])),
+                            prev_grace,
+                        );
+                        if !m.on_ground {
+                            m.velocity.y += fall_velocity_y - f64::from(0.01f32);
+                        }
                     }
                 }
                 // `LivingEntity.postPiercingAttack` at the end of

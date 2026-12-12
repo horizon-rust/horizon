@@ -2182,6 +2182,15 @@ pub enum MobEvent {
         /// (`calculateImpactPosition`): a blow that did not land takes its
         /// impulse context back.
         impact: [f64; 3],
+        /// The attacker's vertical velocity before the tick stopped its
+        /// fall for this blow: a blow that did not land puts the removed
+        /// fall-speed delta back (its fall was never stopped in vanilla).
+        fall_velocity_y: f64,
+        /// The impulse context (`impulse_impact`, `impulse_grace_time`)
+        /// before the tick recorded this blow's: a blow that did not land
+        /// restores it, so an earlier context the blow reused survives.
+        prev_impulse: Option<[f64; 3]>,
+        prev_grace: i32,
     },
     /// `LivingEntity.postPiercingAttack` at the end of `Mob.doHurtTarget`,
     /// unconditional on the blow landing: the held weapon's

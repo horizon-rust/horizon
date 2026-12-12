@@ -153,6 +153,78 @@ fn a_falling_mobs_mace_smash_carries_density_and_stops_its_fall() {
     );
 }
 
+/// One falling zombie's mace blow at a player inside the hurt cooldown,
+/// where `hurtServer` refuses it; `prev` is the impulse context standing
+/// before the blow. Returns the zombie afterwards.
+fn rejected_mace_blow(prev: Option<(Vec3, i32)>) -> Mob {
+    let mut resources = None;
+    let mut g = crate::game::game_tests::tests::server_game(&mut resources);
+    g.options.dedicated = Some(Vec::new());
+    g.world = World::new(g.res.facts().air, 1);
+    g.player = Some(PlayerMotion::new(g.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+    let p = g.player.as_mut().unwrap();
+    p.entity_id = 77;
+    p.health.hurt.cooldown = 20;
+    p.health.hurt.last_hurt = 100.0;
+    let type_ = g.res.mob_types().get("minecraft:zombie").unwrap().clone();
+    let mut m = Mob::new(41, type_, Vec3::new(2.5, 64.0, 0.5), 0.0);
+    m.extra
+        .set_main_hand(Some(Arc::from("minecraft:mace")));
+    m.fall_distance = 2.0;
+    m.velocity = Vec3::new(0.0, -0.5, 0.0);
+    if let Some((impact, grace)) = prev {
+        m.impulse_impact = Some(impact);
+        m.impulse_grace_time = grace;
+    }
+    g.mobs.push(m);
+    let mut mobs = std::mem::take(&mut g.mobs);
+    let mut test_level = horizon_client::health::TestLevel::new(0);
+    let mut level = test_level.level();
+    let mut events = Vec::new();
+    {
+        let w = g.mob_world_base(&[]);
+        let mut cx = Cx {
+            w: &w,
+            level: &mut level,
+            events: &mut events,
+        };
+        do_hurt_target(&mut mobs[0], Who::Player, &mut cx);
+    }
+    g.mobs = mobs;
+    g.handle_mob_events(events).unwrap();
+    g.mobs[0].clone()
+}
+
+/// A mace blow the hurt cooldown refused never ran `MaceItem.hurtEnemy`:
+/// the fall stop the tick applied at blow time comes back (the -0.5 fall
+/// speed is restored), and an impulse context the blow reused — here one
+/// struck below the attacker, which `calculateImpactPosition` keeps, with
+/// 7 grace ticks left — stands exactly as it stood, not cleared and not
+/// refreshed to 40. With no earlier context, none stands afterwards.
+#[test]
+#[ignore = "daily"]
+fn a_rejected_mace_blow_restores_the_fall_and_the_earlier_impulse_context() {
+    let earlier = Vec3::new(2.5, 60.0, 0.5);
+    let attacker = rejected_mace_blow(Some((earlier, 7)));
+    assert_eq!(
+        attacker.velocity.y, -0.5,
+        "a refused blow does not stop the fall"
+    );
+    assert_eq!(
+        attacker.impulse_impact,
+        Some(earlier),
+        "the earlier impulse context survives the refused blow"
+    );
+    assert_eq!(attacker.impulse_grace_time, 7, "and keeps its own grace");
+    let attacker = rejected_mace_blow(None);
+    assert_eq!(attacker.velocity.y, -0.5);
+    assert_eq!(
+        attacker.impulse_impact, None,
+        "a refused blow leaves no waiver behind"
+    );
+    assert_eq!(attacker.impulse_grace_time, 0);
+}
+
 /// The generic damage runner, not a hard-coded three: Smite II on the
 /// zombie's sword adds its 2.5 a level against an undead victim and
 /// nothing against a cow, both read from the enchantment definition's
