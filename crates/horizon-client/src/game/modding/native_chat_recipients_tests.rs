@@ -198,3 +198,50 @@ fn say_and_me_are_asked_per_receiver_and_a_whisper_is_not() {
         });
     });
 }
+
+/// `/say` and `/me` from a non-player source (console, command block) ask `chat_recipient` with
+/// sender `0` and skip any guest the hook hides while still delivering to the rest.
+#[test]
+#[ignore = "daily"]
+fn non_player_say_and_me_ask_recipient_hook_with_nil_sender() {
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "ignorer",
+        Box::new(Ignorer(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (first, second) = two_guests(game);
+            lines(&first);
+            lines(&second);
+            let outer = game.command_source.replace(game.server_source());
+            assert!(game.run_command("say a secret"));
+            assert_eq!(lines(&first), 1, "unhidden guest still receives /say");
+            assert_eq!(lines(&second), 0, "hidden guest receives nothing");
+            assert_eq!(
+                std::mem::take(&mut *asked.lock().unwrap()),
+                [
+                    (0, "Server".to_owned(), "a secret".to_owned(), 12),
+                    (0, "Server".to_owned(), "a secret".to_owned(), 13),
+                ],
+                "non-player /say asks with nil sender 0"
+            );
+            assert!(game.run_command("me a secret"));
+            assert_eq!(lines(&first), 1, "unhidden guest still receives /me");
+            assert_eq!(lines(&second), 0, "hidden guest receives nothing");
+            assert_eq!(
+                std::mem::take(&mut *asked.lock().unwrap()),
+                [
+                    (0, "Server".to_owned(), "a secret".to_owned(), 12),
+                    (0, "Server".to_owned(), "a secret".to_owned(), 13),
+                ],
+                "non-player /me asks with nil sender 0"
+            );
+            assert!(game.run_command("say hello"));
+            assert_eq!(lines(&first), 1);
+            assert_eq!(lines(&second), 1, "unhidden line reaches both guests");
+            game.command_source = outer;
+        });
+    });
+}
