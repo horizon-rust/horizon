@@ -1005,6 +1005,7 @@
   "The launcher goes down when the game starts, and comes back when it closes.": "游戏启动时启动器最小化，游戏关闭后恢复。",
   "The launcher hides when the game starts, and comes back when it closes.": "游戏启动时启动器隐藏，游戏关闭后恢复。",
   "The launcher stays open while you play.": "游戏时启动器保持打开。",
+  "The newest release, kept up to date.": "最新的发布版本，会自动保持更新。",
   "The prebuilt game couldn't be downloaded ({why}). Try again.": "无法下载预构建游戏（{why}）。请重试。",
   "The prebuilt game for {revision} was made for another build ({commit}, {target}, {side}, {rustc}).": "{revision} 的预构建游戏为另一个构建制作（{commit}、{target}、{side}、{rustc}）。",
   "The prebuilt game has no {crate}.": "预构建游戏没有 {crate}。",
