@@ -64,8 +64,8 @@ selected resource packs and tries again, as vanilla does with any failed reload.
 pipeline that cannot be built is logged once with its id and resolves to `Invalid`, and the other
 pipelines draw. Pipeline quads share the view's 4,096 quads with `WorldDrawContext::quads`, and in each
 stage they draw after that stage's plain quads and lines, in the order submitted. Under a shader
-pack they follow the plain quads: a stage the pack draws itself is drawn with the next stage the
-game reaches."#]
+pack they follow the plain quads over the pack's finished picture, depth tested against the
+pack's depth."#]
     #[hook(
         side = "client",
         contract = "collect",

@@ -4717,6 +4717,11 @@ impl PackPost {
         self.uniforms.shadow.sun_path_rotation
     }
 
+    /// `depthtex0` as the last frame left it: GL's rows and depth (`pack_primitives`).
+    pub fn depth_texture(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.depth_texture)
+    }
+
     /// Whether the pack draws the first-person hand itself.
     pub fn has_hand(&self) -> bool {
         self.hand.is_some()

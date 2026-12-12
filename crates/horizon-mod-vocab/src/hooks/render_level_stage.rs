@@ -22,9 +22,11 @@ just before `AfterLevel`. All take the same `WorldRenderView` and `WorldDrawCont
 are part of the world's model pass, so they draw with entities whatever the stage.
 
 A route that does not draw a stage's part of the world in the world pass draws that stage's
-geometry at the next stage it reaches instead, depth tested as usual: a shader pack that draws
-the sky, terrain, water or weather itself, and improved transparency for the translucent and
-weather stages. Nothing is dropped, and the order between stages is kept."#]
+geometry at the next stage it reaches instead, depth tested as usual: improved transparency for
+the translucent and weather stages. A shader pack rebuilds the picture from its own buffers, so
+under one every stage's geometry draws over the pack's finished picture, before the hand, depth
+tested against the pack's depth and not lit or fogged by the pack. Nothing is dropped, and the
+order between stages is kept."#]
     #[hook(
         side = "client",
         contract = "listen",
