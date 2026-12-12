@@ -21,7 +21,7 @@ fn world_folder_path(saves: &Path, folder: &str) -> crate::Result<PathBuf> {
     Ok(saves.join(folder))
 }
 
-fn world_path(saves: &Path, folder: &str) -> crate::Result<PathBuf> {
+pub(super) fn world_path(saves: &Path, folder: &str) -> crate::Result<PathBuf> {
     let path = world_folder_path(saves, folder)?;
     if !fs::symlink_metadata(&path)?.is_dir() {
         return Err("World folder is not a directory".into());

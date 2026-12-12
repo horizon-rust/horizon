@@ -15,6 +15,7 @@ use crate::{NativeBackend, STORE_DIR, factory};
 use horizon_chunk_codec::{is_native_record, read_tag};
 use horizon_chunk_store::{
     KIND_CHUNK, KIND_ENTITIES, KIND_POI, RecordStore,
+    sector::{SectorOptions, SectorStore},
     vfs::{RealVfs, SyncMode},
 };
 use horizon_client_lib::{
@@ -268,11 +269,11 @@ pub(super) fn stage_dimension(
         ..Report::default()
     };
     let upgrader = RecordUpgrader::new(world, dimension_id);
+    let source = Source::open(root, into.other(), context.shape)?;
     let stage = tempfile::Builder::new()
         .prefix(".chunk-convert-staging-")
         .tempdir_in(root)?;
     let stage = preserve_failed_stage(stage, options.keep_staging, |stage| {
-        let source = Source::open(root, into.other(), context.shape)?;
         let inventory = source.inventory()?;
         let total = inventory.values().map(Vec::len).sum();
         let mut done = 0;
@@ -574,7 +575,23 @@ fn open_native(root: &Path, shape: LevelShape) -> io::Result<Box<NativeBackend>>
 impl Source<'_> {
     fn open(root: &Path, format: Format, shape: LevelShape) -> io::Result<Source<'_>> {
         Ok(match format {
-            Format::Native => Source::Native(open_native(root, shape)?),
+            Format::Native => {
+                let path = root.join(STORE_DIR);
+                let store = SectorStore::open(
+                    Arc::new(RealVfs::new(SyncMode::Full)),
+                    &path,
+                    SectorOptions {
+                        read_only: true,
+                        ..SectorOptions::default()
+                    },
+                )?;
+                Source::Native(Box::new(NativeBackend::from_store(
+                    store,
+                    &path,
+                    shape,
+                    Arc::default(),
+                )))
+            }
             Format::Anvil => Source::Anvil(root),
         })
     }
