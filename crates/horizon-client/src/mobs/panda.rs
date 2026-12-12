@@ -395,16 +395,16 @@ fn handle_eating(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
                 .is_some_and(|tag| tag.contains(item))
         });
         if count > 100 && eats_from_ground {
-            // `Panda.handleEating`: `gameEvent(GameEvent.EAT)` at its own
-            // position, itself the source (`Entity.gameEvent`), then the
-            // ground food clears.
+            // `Panda.handleEating`: the ground food clears, then
+            // `gameEvent(GameEvent.EAT)` at its own position, itself the
+            // source (`Entity.gameEvent`).
+            super::drops::clear_slot(m, "mainhand");
             events.push(MobEvent::GameEvent {
                 event: "minecraft:eat",
                 at: [m.position.x, m.position.y, m.position.z],
                 source: m.id,
                 state: horizon_world::registry::BlockStateId(0),
             });
-            super::drops::clear_slot(m, "mainhand");
             sit(m, false);
         }
         eat(m, false);
