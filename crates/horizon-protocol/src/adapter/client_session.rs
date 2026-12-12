@@ -1123,13 +1123,11 @@ fn layout_then_ids(
 
 impl ClientSession {
     /// The client's own core pack offered, the registries its release lacks left out, its registries without
-    /// the entries it lacks, and the ids into those renumbered (synced.rs, #15138). `None`: the pinned payload
-    /// goes on as it is; empty: nothing is sent.
+    /// the entries it lacks, and the ids into those renumbered (synced.rs, #15138). Environment attributes
+    /// are translated even for releases without a core pack. `None`: the pinned payload goes on as it is;
+    /// empty: nothing is sent.
     fn synced_down(&self, state: State, id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
         use packet_ids::{configuration::clientbound as cfg, play::clientbound as cb};
-        if !synced::own_core_pack(self.version) {
-            return Ok(None);
-        }
         let maps = || {
             self.synced
                 .lock()
@@ -1147,7 +1145,9 @@ impl ClientSession {
                 }
                 return Ok(Some(Vec::new()));
             }
-            (State::Configuration, cfg::SELECT_KNOWN_PACKS) => {
+            (State::Configuration, cfg::SELECT_KNOWN_PACKS)
+                if synced::own_core_pack(self.version) =>
+            {
                 Some(synced::core_pack_down(self.version, payload)?)
             }
             (State::Configuration, cfg::REGISTRY_DATA) => {
@@ -2135,6 +2135,113 @@ mod tests {
                 .map(|e| e.id.as_str())
                 .collect::<Vec<_>>(),
             ["minecraft:badlands", "minecraft:the_void"]
+        );
+    }
+
+    #[test]
+    fn clients_without_a_core_pack_get_legacy_dimension_fields() {
+        use packet_ids::configuration::clientbound as cfg_cb;
+
+        let mut w = Writer::new();
+        configuration::RegistryData::write(
+            &configuration::RegistryData {
+                registry: "minecraft:dimension_type".into(),
+                entries: vec![configuration::RegistryEntry {
+                    id: "minecraft:custom_nether".into(),
+                    data: Some(horizon_core::nbt::Tag::compound([
+                        (
+                            "attributes",
+                            horizon_core::nbt::Tag::compound([(
+                                "minecraft:gameplay/water_evaporates",
+                                horizon_core::nbt::Tag::Byte(1),
+                            )]),
+                        ),
+                        ("skybox", horizon_core::nbt::Tag::String("none".into())),
+                    ])),
+                }],
+            },
+            &mut w,
+        );
+        for version in [ServerVersion::V1_20_2, ServerVersion::V1_20_3] {
+            let s = ClientSession::new(version);
+            s.writing
+                .store(to_u8(State::Configuration), Ordering::Release);
+            let sent = s
+                .clientbound(&body(cfg_cb::REGISTRY_DATA, &w.data))
+                .unwrap()
+                .unwrap();
+            let mut r = Reader::new(&sent);
+            assert_eq!(
+                r.varint().unwrap(),
+                version
+                    .clientbound_id_down(State::Configuration, cfg_cb::REGISTRY_DATA)
+                    .unwrap()
+            );
+            let registry = configuration::RegistryData::read(&mut r).unwrap();
+            let data = registry.entries[0].data.as_ref().unwrap();
+            assert_eq!(
+                data.get("ultrawarm"),
+                Some(&horizon_core::nbt::Tag::Byte(1))
+            );
+            assert_eq!(data.get("natural"), Some(&horizon_core::nbt::Tag::Byte(0)));
+            assert_eq!(
+                data.get("piglin_safe"),
+                Some(&horizon_core::nbt::Tag::Byte(0))
+            );
+            assert_eq!(
+                data.get("has_raids"),
+                Some(&horizon_core::nbt::Tag::Byte(1))
+            );
+            assert_eq!(
+                data.get("bed_works"),
+                Some(&horizon_core::nbt::Tag::Byte(1))
+            );
+            assert_eq!(
+                data.get("respawn_anchor_works"),
+                Some(&horizon_core::nbt::Tag::Byte(0))
+            );
+            assert_eq!(
+                data.get("effects"),
+                Some(&horizon_core::nbt::Tag::String(
+                    "minecraft:the_nether".into()
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn the_current_client_keeps_its_core_pack() {
+        use packet_ids::configuration::clientbound as cfg_cb;
+
+        let mut w = Writer::new();
+        configuration::SelectKnownPacks::write(
+            &configuration::SelectKnownPacks {
+                packs: vec![configuration::KnownPack {
+                    namespace: "minecraft".into(),
+                    id: "core".into(),
+                    version: crate::GAME_VERSION.into(),
+                }],
+            },
+            &mut w,
+        );
+        let s = ClientSession::new(ServerVersion::Current);
+        s.writing
+            .store(to_u8(State::Configuration), Ordering::Release);
+        let sent = s
+            .clientbound(&body(cfg_cb::SELECT_KNOWN_PACKS, &w.data))
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&sent);
+        assert_eq!(r.varint().unwrap(), cfg_cb::SELECT_KNOWN_PACKS);
+        assert_eq!(
+            configuration::SelectKnownPacks::read(&mut r).unwrap(),
+            configuration::SelectKnownPacks {
+                packs: vec![configuration::KnownPack {
+                    namespace: "minecraft".into(),
+                    id: "core".into(),
+                    version: crate::GAME_VERSION.into(),
+                }],
+            }
         );
     }
 
