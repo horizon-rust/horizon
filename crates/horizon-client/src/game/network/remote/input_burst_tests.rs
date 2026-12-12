@@ -301,3 +301,143 @@ fn sprint_hit_on_boat_cart_crystal_or_shulker_bullet_slows_attacker() {
         }
     });
 }
+
+/// `ItemsClientHost::give_stack` preserves components, respects the stack's own
+/// `minecraft:max_stack_size`, returns any remainder, refuses outside creative mode or without a
+/// player without sending packets, and immediately emits `SetCreativeModeSlot` (including while a
+/// server menu is open) without duplicating on the next tick's sync.
+#[test]
+#[ignore = "daily"]
+fn creative_give_stack_preserves_components_respects_stack_limit_and_syncs_immediately() {
+    use crate::game::api_values::TryIntoApi;
+    use mod_api::prelude::{ItemsClientHost, ItemsHost};
+    use mod_api::{CreativeGiveError, Identifier, StackWriteError};
+
+    with_pressing_game(|game, packets, _| {
+        let snbt = r#"{id:"minecraft:stone",count:3,components:{"minecraft:max_stack_size":4,"minecraft:custom_name":"Marked","minecraft:custom_data":{tag:7b}}}"#;
+        let stack = ItemsHost::item_from_snbt(game, snbt).expect("valid SNBT stack");
+
+        // Survival mode is refused and sends nothing.
+        game.set_mode_id(0);
+        game.creative = false;
+        assert_eq!(
+            ItemsClientHost::give_stack(game, &stack),
+            Err(CreativeGiveError::NotCreative)
+        );
+        assert!(sent(packets).is_empty());
+        assert!(game.inventory.iter().all(Option::is_none));
+
+        // Creative mode: give 3 of the max-4 component-carrying stack into empty selected slot.
+        game.set_mode_id(1);
+        game.creative = true;
+        game.selected = 0;
+        game.remote_synced();
+        assert_eq!(ItemsClientHost::give_stack(game, &stack), Ok(None));
+
+        // Immediate sync sent SetCreativeModeSlot without waiting for remote_send_state.
+        let immediate = sent(packets);
+        assert_eq!(
+            immediate
+                .iter()
+                .filter(|p| p.as_str() == "minecraft:set_creative_mode_slot")
+                .count(),
+            1,
+            "expected immediate SetCreativeModeSlot: {immediate:?}"
+        );
+        // Next tick's sync must not send a duplicate.
+        game.remote_send_state(0);
+        let after_tick = sent(packets);
+        assert!(
+            !after_tick
+                .iter()
+                .any(|p| p == "minecraft:set_creative_mode_slot"),
+            "unexpected duplicate SetCreativeModeSlot on tick: {after_tick:?}"
+        );
+
+        // Components survived in slot 0.
+        let slot0 = game.inventory[0].as_ref().expect("slot 0 filled");
+        assert_eq!(slot0.count, 3);
+        assert_eq!(slot0.max_stack_size(game.items()), 4);
+        assert_eq!(slot0.try_into_api().unwrap(), stack);
+
+        // Fill slots 1..36 with dirt so only 1 space remains in slot 0 (limit 4, NOT 64).
+        for slot in &mut game.inventory[1..36] {
+            *slot = Some(ItemStack::new("minecraft:dirt", 64));
+        }
+        game.remote_synced();
+
+        // Simulate an open server menu; give_stack must still sync immediately.
+        game.remote
+            .as_mut()
+            .unwrap()
+            .menu
+            .set(Some((1, "minecraft:generic_9x3".into())));
+
+        let remainder = ItemsClientHost::give_stack(game, &stack)
+            .expect("partial fit should succeed")
+            .expect("2 items should remain");
+        assert_eq!(game.inventory[0].as_ref().map(|s| s.count), Some(4));
+        assert_eq!(remainder.count(), 2);
+        let expected_rem = ItemsHost::item_from_snbt(
+            game,
+            r#"{id:"minecraft:stone",count:2,components:{"minecraft:max_stack_size":4,"minecraft:custom_name":"Marked","minecraft:custom_data":{tag:7b}}}"#,
+        )
+        .unwrap();
+        assert_eq!(remainder, expected_rem);
+
+        let while_menu_open = sent(packets);
+        assert_eq!(
+            while_menu_open
+                .iter()
+                .filter(|p| p.as_str() == "minecraft:set_creative_mode_slot")
+                .count(),
+            1,
+            "give_stack must sync immediately even while a server menu is open: {while_menu_open:?}"
+        );
+
+        // Now completely full: returns full remainder and sends nothing.
+        let full_remainder = ItemsClientHost::give_stack(game, &stack)
+            .expect("full inventory returns remainder")
+            .expect("all 3 items should remain");
+        assert_eq!(full_remainder, stack);
+        assert!(
+            sent(packets).is_empty(),
+            "full inventory must not send SetCreativeModeSlot"
+        );
+
+        // Count exceeding the stack's own max_stack_size is refused at the write boundary.
+        let over_limit = ItemsHost::item_from_snbt(
+            game,
+            r#"{id:"minecraft:stone",count:5,components:{"minecraft:max_stack_size":4}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ItemsClientHost::give_stack(game, &over_limit),
+            Err(CreativeGiveError::Stack(StackWriteError::CountExceeded {
+                maximum: 4
+            }))
+        );
+        assert!(sent(packets).is_empty());
+
+        // Legacy give wrapper still works and syncs immediately.
+        game.inventory[1] = None;
+        game.remote_synced();
+        let stone_key = ItemsHost::item_key(game, &Identifier::parse("minecraft:stone").unwrap())
+            .expect("stone key");
+        assert_eq!(ItemsClientHost::give(game, stone_key, 2), Ok(()));
+        assert_eq!(game.inventory[1].as_ref().map(|s| s.count), Some(2));
+        assert!(
+            sent(packets)
+                .iter()
+                .any(|p| p == "minecraft:set_creative_mode_slot")
+        );
+
+        // Missing player is refused as Unavailable without sending anything.
+        game.player = None;
+        assert_eq!(
+            ItemsClientHost::give_stack(game, &stack),
+            Err(CreativeGiveError::Unavailable)
+        );
+        assert!(sent(packets).is_empty());
+    });
+}

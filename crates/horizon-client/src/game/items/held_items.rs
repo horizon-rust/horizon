@@ -107,12 +107,7 @@ impl Game<'_> {
     }
 
     /// Inventory.add: returns the stack that did not fit.
-    pub(super) fn add_stack_to_inventory(&mut self, mut stack: ItemStack) -> Option<ItemStack> {
-        let tutorial_item = matches!(
-            self.tutorial.step,
-            tutorial::Step::FindTree | tutorial::Step::PunchTree | tutorial::Step::CraftPlanks
-        )
-        .then(|| stack.clone());
+    pub(super) fn add_stack_to_inventory(&mut self, stack: ItemStack) -> Option<ItemStack> {
         let max = if stack.has_provenance() {
             stack.max_stack_size(self.res.items())
         } else {
@@ -121,6 +116,20 @@ impl Game<'_> {
                 .get(&stack.item)
                 .map_or(64, |item| item.max_stack)
         };
+        self.add_stack_to_inventory_with_max(stack, max)
+    }
+
+    /// Inventory.add with an explicit stack maximum: returns the stack that did not fit.
+    pub(super) fn add_stack_to_inventory_with_max(
+        &mut self,
+        mut stack: ItemStack,
+        max: u32,
+    ) -> Option<ItemStack> {
+        let tutorial_item = matches!(
+            self.tutorial.step,
+            tutorial::Step::FindTree | tutorial::Step::PunchTree | tutorial::Step::CraftPlanks
+        )
+        .then(|| stack.clone());
         let before = stack.count;
         let left = inventory_add(
             &mut self.inventory,
