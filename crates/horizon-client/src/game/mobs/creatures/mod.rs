@@ -5133,7 +5133,7 @@ impl Game<'_> {
         );
         section_steps::finish(self, section_steps);
         for (p, hit) in hits {
-            let Some((p, hit)) = self.broken_vehicle_retick(p, hit, &mut vehicle_winds) else {
+            let Some((mut p, hit)) = self.broken_vehicle_retick(p, hit, &mut vehicle_winds) else {
                 continue;
             };
             // A player's arrow on another player lands as the victim's hurt.
@@ -5151,6 +5151,10 @@ impl Game<'_> {
                     ..
                 }
             );
+            // A pearl that loaded before its thrower joined this game is theirs now: it takes them.
+            if !hits_host && let Some(conn) = self.pearl_thrower_here(&p) {
+                (p.owner, p.guest) = (Some(Who::Player), Some(conn));
+            }
             // A pearl with no connection to go by whose thrower another region holds takes them too.
             let far_owner = (p.guest.is_none()
                 && !hits_host

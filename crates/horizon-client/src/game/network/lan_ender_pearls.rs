@@ -13,6 +13,8 @@ use horizon_client::{
 };
 use horizon_core::nbt::Tag;
 use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 /// `ServerPlayer.saveEnderPearls`' list in the player's file.
 const PEARLS: &str = "ender_pearls";
@@ -38,6 +40,23 @@ impl WaitingPearl {
         }
         tag
     }
+}
+
+/// Which players' files the games of one process are writing pearls into, and which are in the world.
+/// A player is `online` from the pearl load of their join to the leave that asks the other games for their
+/// pearls; a game does not file the pearls of an online player, they are in the world as they are. `filed` holds
+/// the players whose file got pearls from another game since they left, which their join then reads again, as
+/// it read the file before those pearls were in it. One lock for both: games take turns, each reading the file
+/// the one before wrote. Keyed by the world's folder, as several worlds can open in one process.
+#[derive(Default)]
+struct PearlFiles {
+    online: HashSet<(PathBuf, u128)>,
+    filed: HashSet<(PathBuf, u128)>,
+}
+
+fn pearl_files() -> MutexGuard<'static, PearlFiles> {
+    static FILES: LazyLock<Mutex<PearlFiles>> = LazyLock::new(Mutex::default);
+    FILES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The ender pearls `owner` threw (`ThrownEnderpearl.registerToCurrentOwner`
@@ -107,10 +126,14 @@ impl Game<'_> {
         saved
     }
 
-    /// With regions out, the pearls a leaving player threw may be held by any game of the server: each of the
+    /// With regions on, the pearls a leaving player threw may be held by any game of the server: each of the
     /// others is asked, once the player's file is written, to put the ones it holds into it
-    /// ([`Self::file_pearls_of`]) and take them out of its level.
+    /// ([`Self::file_pearls_of`]) and take them out of its level. The player is no longer in the world from here,
+    /// so a game that runs this after they joined again leaves their pearls where they are.
     pub(super) fn ask_other_games_for_pearls(&self, uuid: u128) {
+        pearl_files()
+            .online
+            .remove(&(self.world_root.clone(), uuid));
         let tasks = std::sync::Arc::clone(&self.regions.tasks);
         let me = self.regions.link.as_ref().map_or(SERVER, |l| l.id);
         let mut games = tasks.live();
@@ -124,8 +147,7 @@ impl Game<'_> {
 
     /// The pearls of the player `uuid`, who has left, that this game holds go into the end of the `ender_pearls`
     /// of their file and out of the world. A file that does not read keeps them in it.
-    fn file_pearls_of(&mut self, uuid: u128) {
-        static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) fn file_pearls_of(&mut self, uuid: u128) {
         let owner = playerdata::uuid_ints(uuid);
         let held = self
             .lan
@@ -136,9 +158,12 @@ impl Game<'_> {
             return;
         }
         // Games take turns: each reads the file the one before wrote.
-        let _turn = FILES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut files = pearl_files();
+        let key = (self.world_root.clone(), uuid);
+        // They joined again before this ran: their pearls are theirs in the world, not in a file they have read.
+        if files.online.contains(&key) {
+            return;
+        }
         let file = playerdata::path(&self.world_root, uuid);
         let Some(mut tag) = horizon_client::save::read_dat(&file) else {
             log::warn!(
@@ -148,6 +173,9 @@ impl Game<'_> {
             return;
         };
         let mut saved = self.take_pearls_of(owner);
+        if saved.is_empty() {
+            return;
+        }
         if let Tag::Compound(map) = &mut tag {
             match map.get_mut(&PEARLS.into()) {
                 Some(Tag::List(list)) => list.append(&mut saved),
@@ -156,8 +184,11 @@ impl Game<'_> {
                 }
             }
         }
-        if let Err(e) = horizon_client::save::write_dat(&file, tag) {
-            log::warn!("Horizon: {} is not saved: {e}", file.display());
+        match horizon_client::save::write_dat(&file, tag) {
+            Ok(()) => {
+                files.filed.insert(key);
+            }
+            Err(e) => log::warn!("Horizon: {} is not saved: {e}", file.display()),
         }
     }
 
@@ -203,20 +234,35 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
-        let Some(Some((owner, pearls))) = host.hub.update_guest(conn, |g| {
+        let Some(Some((uuid, pearls))) = host.hub.update_guest(conn, |g| {
             if !g.placed {
                 return None;
             }
-            let Some(Tag::Compound(file)) = &mut g.saved else {
-                return None;
+            let pearls = match &mut g.saved {
+                Some(Tag::Compound(file)) => file.remove(&PEARLS.into()),
+                _ => None,
             };
-            let pearls = file.remove(&PEARLS.into())?;
-            Some((playerdata::uuid_ints(g.uuid), pearls))
+            Some((g.uuid, pearls))
         }) else {
             return;
         };
+        let owner = playerdata::uuid_ints(uuid);
+        // From here the player is in the world: a game that has not yet filed the pearls they left in it does
+        // not, and the ones it filed after their file was read are in the file now, which is read again.
+        let pearls = {
+            let mut files = pearl_files();
+            let key = (self.world_root.clone(), uuid);
+            files.online.insert(key.clone());
+            if files.filed.remove(&key) {
+                horizon_client::save::read_dat(&playerdata::path(&self.world_root, uuid))
+                    .and_then(|file| file.get(PEARLS).cloned())
+                    .or(pearls)
+            } else {
+                pearls
+            }
+        };
         // `childrenListOrEmpty`: anything but a list holds no pearls.
-        let Tag::List(pearls) = pearls else {
+        let Some(Tag::List(pearls)) = pearls else {
             return;
         };
         for pearl in pearls {
@@ -304,6 +350,23 @@ impl Game<'_> {
         {
             log::error!("could not reopen {}: {e}", back.id());
         }
+    }
+
+    /// The connection of the player in this game who threw the pearl `p`, when the pearl has no link to them: it
+    /// joined from a chunk or a file before they joined this game (a login after the chunk loaded, a hand-off
+    /// into this region), and the link `claim_owner` makes at load found no one.
+    pub(in crate::game) fn pearl_thrower_here(&self, p: &Projectile) -> Option<u32> {
+        if p.guest.is_some() || !matches!(p.kind, ProjectileKind::EnderPearl) {
+            return None;
+        }
+        let owner = p.owner_uuid?;
+        self.lan
+            .as_ref()?
+            .hub
+            .guests
+            .iter()
+            .find(|g| g.placed && playerdata::uuid_ints(g.uuid) == owner)
+            .map(|g| g.conn)
     }
 
     /// The waiting pearls of the level in place whose chunk has loaded join it,
