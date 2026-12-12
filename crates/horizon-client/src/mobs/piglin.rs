@@ -1158,7 +1158,12 @@ fn piglin_hurt(
             broadcast_anger(m, w, by, events);
         }
         m.ai.last_hurt_by = None;
-    } else if species == Some(Species::Hoglin) && hoglins_outnumber_piglins(m) {
+    // `PiglinBruteAi.wasHurtBy` is `maybeRetaliate` alone: a brute never
+    // retreats from hoglins, so the outnumbered retreat is a piglin's.
+    } else if species == Some(Species::Hoglin)
+        && m.species() == Species::Piglin
+        && hoglins_outnumber_piglins(m)
+    {
         set_avoid_target_and_dont_hunt(m, w, lr, by, at);
         broadcast_retreat(m, w, by, at, events);
         m.ai.last_hurt_by = None;
@@ -1183,9 +1188,11 @@ fn piglin_hurt(
         m.ai.last_hurt_by = None;
     }
 }
-/// What a piglin or hoglin handles before its goals run: the retreats other
-/// mobs broadcast to it, the hit `wasHurtBy` reacts to and, for a piglin,
-/// its celebration.
+/// What a piglin, a brute or a hoglin handles before its goals run: the
+/// retreats other mobs broadcast to it, the hit `wasHurtBy` reacts to and,
+/// for a piglin, its celebration. `PiglinBruteAi.wasHurtBy` is
+/// `PiglinAi.maybeRetaliate` too, so a brute's hit broadcasts its anger
+/// from the tick that stores `NEARBY_ADULT_PIGLINS`.
 pub fn before_goals(m: &mut Mob, w: &MobWorld, lr: &mut LevelRandom, events: &mut Vec<MobEvent>) {
     for (from, at) in std::mem::take(&mut m.extra.piglin.retreats) {
         retreat_from_nearest(m, w, lr, from, at);
@@ -2034,7 +2041,11 @@ pub fn register_brute(m: &mut Mob) {
     g.add(5, BruteStrollHome { next_ok: 0 });
     g.add(5, Stroll::avoiding_water(0.6));
     g.add(6, LookAtPlayer::new(8.0));
-    let mut hurt = HurtByTarget::new().alert();
+    // No `alert()`: `PiglinBruteAi.wasHurtBy` (`maybeRetaliate`, in
+    // `before_goals`) calls the piglins and brutes of `NEARBY_ADULT_PIGLINS`
+    // itself; a species-only alert here would duplicate that for brutes
+    // and miss the piglins. The goal still takes the attacker as target.
+    let mut hurt = HurtByTarget::new();
     hurt.ignore = vec![Species::Piglin, Species::PiglinBrute];
     m.ai.targets.add(1, hurt);
     // `PiglinBruteAi.findNearestValidAttackTarget`, in its order: the

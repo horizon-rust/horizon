@@ -2618,7 +2618,11 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
         || (m.species() == Species::Ravager && super::ravager::immobile(m))
         || super::equine::immobile(m)
         || m.species() == Species::Mannequin;
-    if matches!(m.species(), Species::Piglin | Species::Hoglin) && m.alive() {
+    if matches!(
+        m.species(),
+        Species::Piglin | Species::PiglinBrute | Species::Hoglin
+    ) && m.alive()
+    {
         super::piglin::before_goals(m, w, level.random(), events);
     }
     // `LivingEntity.applyInput` runs before the `isImmobile` zeroing, and a
