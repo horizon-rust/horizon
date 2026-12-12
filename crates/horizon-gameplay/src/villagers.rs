@@ -5,7 +5,7 @@ use crate::{item_areas::ItemAreas, mob_level::MobLevel, villager_level::Villager
 use horizon_client::{
     gossip::{self, GossipType},
     items::{ItemStack, Items},
-    mobs::{Mob, Species, spawning, villager, villager_brain},
+    mobs::{Mob, Species, Who, spawning, villager, villager_brain},
 };
 use horizon_core::{geometry::Vec3, position::BlockPos};
 
@@ -404,37 +404,44 @@ pub fn villager_pickups<L: VillagerLevel + ?Sized>(l: &mut L) {
     }
 }
 
-/// `Villager.setLastHurtByMob` and `ServerLevel.onReputationEvent`: a hit
-/// from a player counts against that player with the villager that was hit.
-pub fn villager_reputation_tick<L: VillagerLevel + ?Sized>(l: &mut L) {
-    let mut angry = Vec::new();
-    for i in 0..l.mobs().len() {
-        let m = &l.mobs()[i];
-        if m.species() != Species::Villager
-            || m.ai.last_hurt_by != Some(horizon_client::mobs::Who::Player)
-        {
-            continue;
-        }
-        let time = m.ai.last_hurt_by_time;
-        let alive = m.alive();
-        let at = m.id;
-        if villager::ext(m).is_some_and(|e| e.hurt_seen == time) {
-            continue;
-        }
-        let Some(uuid) = l.hurt_by_player_uuid(at) else {
-            continue;
-        };
-        let p = l.parts();
-        let e = villager::ext_mut(&mut p.mobs[i]);
-        e.hurt_seen = time;
+fn apply_hurt_gossip(villager_mob: &mut Mob, hits: &[(Who, [i32; 4])]) -> usize {
+    let alive = villager_mob.alive();
+    let e = villager::ext_mut(villager_mob);
+    let mut angry = 0;
+    for &(attacker, uuid) in hits {
         e.gossips.add(
             uuid,
             GossipType::MinorNegative,
             gossip::REPUTATION_CHANGE_PER_EVENT,
         );
-        if alive {
-            angry.push(at);
+        if alive && attacker == Who::Player {
+            angry += 1;
         }
+    }
+    angry
+}
+
+/// `Villager.setLastHurtByMob` and `ServerLevel.onReputationEvent`: each
+/// accepted hit counts against that hit's attacker with the villager that was
+/// hit, and player hits on a living villager emit the angry-villager event.
+pub fn villager_reputation_tick<L: VillagerLevel + ?Sized>(l: &mut L) {
+    let mut angry = Vec::new();
+    for i in 0..l.mobs().len() {
+        let m = &l.mobs()[i];
+        if m.species() != Species::Villager
+            || !villager::ext(m).is_some_and(|e| !e.pending_hurt_by.is_empty())
+        {
+            continue;
+        }
+        let at = m.id;
+        let pending =
+            std::mem::take(&mut villager::ext_mut(&mut l.parts().mobs[i]).pending_hurt_by);
+        let resolved: Vec<(Who, [i32; 4])> = pending
+            .into_iter()
+            .filter_map(|attacker| l.hurt_by_uuid(at, attacker).map(|uuid| (attacker, uuid)))
+            .collect();
+        let count = apply_hurt_gossip(&mut l.parts().mobs[i], &resolved);
+        angry.extend(std::iter::repeat_n(at, count));
     }
     // Villager.setLastHurtByMob: entity event 13.
     for id in angry {
@@ -531,15 +538,17 @@ fn init_bred_child(child: &mut Mob, variant: u8, bed: [i32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_client::mobs::{Anim, Brain, MobType, Part};
+    use horizon_client::{
+        health::TestLevel,
+        mobs::{Anim, Brain, Damage, DamageKind, MobType, Part},
+    };
     use std::sync::Arc;
 
-    #[test]
-    fn bred_villager_child_is_finalized() {
-        let kind = MobType {
+    fn test_mob_type(id: &str, species: Species) -> Arc<MobType> {
+        Arc::new(MobType {
             shadow: None,
-            id: "minecraft:villager".into(),
-            species: Species::Villager,
+            id: id.into(),
+            species,
             width: 0.6,
             height: 1.95,
             eye_height: 1.62,
@@ -585,12 +594,110 @@ mod tests {
             food: Arc::default(),
             tempt: Arc::default(),
             passenger_attachments: Vec::new(),
-        };
-        let mut child = Mob::new(1, Arc::new(kind), Vec3::ZERO, 0.0);
+        })
+    }
+
+    #[test]
+    fn bred_villager_child_is_finalized() {
+        let mut child = Mob::new(
+            1,
+            test_mob_type("minecraft:villager", Species::Villager),
+            Vec3::ZERO,
+            0.0,
+        );
         init_bred_child(&mut child, 2, [4, 64, 8]);
         assert_eq!(child.extra.variant, 2);
         assert_eq!(child.extra.age, -24000);
         assert_eq!(child.extra.bed, Some([4, 64, 8]));
         assert!(villager::ext(&child).is_some_and(|e| e.data_finalized));
+    }
+
+    #[test]
+    fn villager_same_tick_player_and_mob_hits_both_add_gossip_and_only_player_angers() {
+        let mut villager_mob = Mob::new(
+            1,
+            test_mob_type("minecraft:villager", Species::Villager),
+            Vec3::new(0.5, 64.0, 0.5),
+            0.0,
+        );
+        villager_mob.age = 50;
+        let zombie = Mob::new(
+            2,
+            test_mob_type("minecraft:zombie", Species::Zombie),
+            Vec3::new(1.5, 64.0, 0.5),
+            0.0,
+        );
+        let player_uuid = [1, 2, 3, 4];
+        let zombie_uuid = [5, 6, 7, 8];
+
+        let mut test_level = TestLevel::new(0);
+        // Player hit (1.0) followed by a stronger mob hit (3.0) in the same tick,
+        // plus a no-anger hit (4.0) which must not queue gossip.
+        assert!(villager_mob.damage(
+            &mut test_level.level(),
+            1.0,
+            Damage {
+                kind: DamageKind::PlayerAttack,
+                attacker: Some(Who::Player),
+                from: Some([1.5, 64.0, 0.5]),
+                attacker_species: None,
+                direct: true,
+            },
+        ));
+        assert!(villager_mob.damage(
+            &mut test_level.level(),
+            3.0,
+            Damage {
+                kind: DamageKind::MobAttack,
+                attacker: Some(Who::Mob(zombie.id)),
+                from: Some([1.5, 64.0, 0.5]),
+                attacker_species: Some(Species::Zombie),
+                direct: true,
+            },
+        ));
+        assert!(villager_mob.damage(
+            &mut test_level.level(),
+            4.0,
+            Damage {
+                kind: DamageKind::MobAttackNoAggro,
+                attacker: Some(Who::Mob(zombie.id)),
+                from: Some([1.5, 64.0, 0.5]),
+                attacker_species: Some(Species::Goat),
+                direct: true,
+            },
+        ));
+
+        let pending = std::mem::take(&mut villager::ext_mut(&mut villager_mob).pending_hurt_by);
+        assert_eq!(pending, vec![Who::Player, Who::Mob(zombie.id)]);
+
+        let resolved: Vec<(Who, [i32; 4])> = pending
+            .into_iter()
+            .filter_map(|attacker| {
+                let uuid = match attacker {
+                    Who::Player => Some(player_uuid),
+                    Who::Mob(id) if id == zombie.id => Some(zombie_uuid),
+                    Who::Mob(_) => None,
+                }?;
+                Some((attacker, uuid))
+            })
+            .collect();
+        let angry_events = apply_hurt_gossip(&mut villager_mob, &resolved);
+
+        assert_eq!(angry_events, 1, "only the player hit emits angry particles");
+        let ext = villager::ext(&villager_mob).expect("villager ext present");
+        assert!(ext.pending_hurt_by.is_empty(), "drained queue stays empty");
+        assert_eq!(
+            ext.gossips.get(player_uuid, GossipType::MinorNegative),
+            gossip::REPUTATION_CHANGE_PER_EVENT
+        );
+        assert_eq!(
+            ext.gossips.get(zombie_uuid, GossipType::MinorNegative),
+            gossip::REPUTATION_CHANGE_PER_EVENT
+        );
+
+        // Draining again must not replay either hit.
+        let second = std::mem::take(&mut villager::ext_mut(&mut villager_mob).pending_hurt_by);
+        assert!(second.is_empty());
+        assert_eq!(apply_hurt_gossip(&mut villager_mob, &[]), 0);
     }
 }

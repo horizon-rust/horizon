@@ -366,8 +366,9 @@ pub struct Ext {
     pub sleeping_pos: Option<[i32; 3]>,
     /// `GOLEM_DETECTED_RECENTLY` expires at this game time.
     pub golem_until: i64,
-    /// The `last_hurt_by_time` of the player's hit already counted.
-    pub hurt_seen: i32,
+    /// Pending attackers from accepted hits (`Villager.setLastHurtByMob`),
+    /// drained in order by `villager_reputation_tick`.
+    pub pending_hurt_by: Vec<super::Who>,
     /// A zombie villager's cure under way.
     pub cure: Option<super::zombie_villager::Cure>,
     /// `CanContinueSleepingEvent.mayContinueSleeping`, set by the game before the tick
