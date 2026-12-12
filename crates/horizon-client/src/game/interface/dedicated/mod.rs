@@ -284,7 +284,9 @@ fn watchdog_type_counts(counts: &[(String, u32)]) -> String {
 /// One level's watchdog stats line (`ServerLevel.getWatchdogStats`), on
 /// Horizon's counters: vanilla's first entity field and its chunk-source
 /// `E:` are the entity manager's internal counts, which Horizon does not
-/// keep, so the entity total stands in for them.
+/// keep, so the entity total stands in for them. Vanilla counts a level's
+/// players inside that same entity total and type list, so the placed
+/// player count joins the registry counts as `minecraft:player`.
 fn watchdog_level_line(
     dimension: &str,
     players: usize,
@@ -294,13 +296,17 @@ fn watchdog_level_line(
     fluid_ticks: usize,
     chunks: u32,
 ) -> String {
-    let entities_total: u32 = entities.iter().map(|(_, n)| *n).sum();
+    let mut all_entities: Vec<(String, u32)> = entities.to_vec();
+    if players > 0 {
+        all_entities.push(("minecraft:player".to_owned(), players as u32));
+    }
+    let entities_total: u32 = all_entities.iter().map(|(_, n)| *n).sum();
     let block_entities_total: u32 = block_entities.iter().map(|(_, n)| *n).sum();
     format!(
         "{dimension}: players: {players}, entities: {entities_total} [{}], \
          block_entities: {block_entities_total} [{}], block_ticks: {block_ticks}, \
          fluid_ticks: {fluid_ticks}, chunk_source: Chunks[S] W: {chunks} E: {entities_total}",
-        watchdog_type_counts(entities),
+        watchdog_type_counts(&all_entities),
         watchdog_type_counts(block_entities),
     )
 }
@@ -387,12 +393,14 @@ mod watchdog_stats_tests {
             4,
             9,
         );
+        // The 2 players join the entity total (29 + 2) as vanilla counts
+        // them inside it, but fall below the five commonest types.
         assert_eq!(
             line,
-            "minecraft:overworld: players: 2, entities: 29 \
+            "minecraft:overworld: players: 2, entities: 31 \
              [minecraft:slime:9,minecraft:cow:5,minecraft:sheep:5,minecraft:bat:4,minecraft:chicken:3], \
              block_entities: 7 [minecraft:chest:7], block_ticks: 3, \
-             fluid_ticks: 4, chunk_source: Chunks[S] W: 9 E: 29"
+             fluid_ticks: 4, chunk_source: Chunks[S] W: 9 E: 31"
         );
     }
 }
