@@ -25,6 +25,7 @@ mod profiles;
 /// A dedicated server with two operators online, for the console's tests.
 #[cfg(test)]
 pub(in crate::game) use profiles::save_all_command_tests::{server_with_two_operators, world};
+pub(in crate::game) mod provenance;
 mod raid;
 mod selector_bounds;
 mod summon;
@@ -750,6 +751,15 @@ impl Game<'_> {
         origin: [f64; 3],
     ) -> Vec<(Target, f64)> {
         let level = self.experience.level;
+        // A selector asks a candidate's type repeatedly; fill the mob id cache once for this
+        // selection so `target_type` does not scan every mob for every candidate.
+        if candidates.len() >= 4
+            && candidates
+                .iter()
+                .any(|t| matches!(t, Target::Mob(_)))
+        {
+            self.mob_index.rebuild(&self.mobs);
+        }
         // EntitySelector tests the type before any predicate. With no scores=
         // or team= (whose holders may be made as they are read), the rest of
         // the extra filter is a pure test of each candidate, so the ones of
@@ -763,7 +773,16 @@ impl Game<'_> {
         } else {
             candidates
         };
-        let passing = self.selector_extra_filter(&candidates, s);
+        // Scores, teams, tags, NBT, predicates and advancements are the only options that
+        // need the extra filter. A type/distance selector skips its set: every candidate
+        // already passes.
+        let needs_extra = !s.scores.is_empty()
+            || !s.teams.is_empty()
+            || !s.tags.is_empty()
+            || !s.nbt.is_empty()
+            || !s.predicates.is_empty()
+            || !s.advancements.is_empty();
+        let passing = needs_extra.then(|| self.selector_extra_filter(&candidates, s));
         candidates
             .into_iter()
             .filter_map(|t| {
@@ -786,7 +805,9 @@ impl Game<'_> {
                         return None;
                     }
                 }
-                if !passing.contains(&t) {
+                if let Some(passing) = &passing
+                    && !passing.contains(&t)
+                {
                     return None;
                 }
                 let player = match t {
@@ -1011,7 +1032,7 @@ impl Game<'_> {
             _ => return None,
         };
         let guest = self.command_guest(conn).filter(|g| !g.body_present())?;
-        let dim = Dim::from_id(&guest.dimension);
+        let dim = Dim::from_name(guest.dimension);
         if dim == self.dim {
             return Some(f(self));
         }
@@ -1137,6 +1158,7 @@ impl Game<'_> {
             "fetchprofile" => self.cmd_fetchprofile(ctx),
             "publish" => self.cmd_publish(ctx),
             "unpublish" => self.cmd_unpublish(),
+            id if id.starts_with("antidupe.") => self.cmd_provenance(id, ctx),
             id if id.starts_with("modprofile.") => self.cmd_modprofile(id),
             "debug" => self.cmd_debug(ctx),
             "jfr" => self.cmd_jfr(ctx),
@@ -1198,6 +1220,7 @@ impl Game<'_> {
                 let level = Self::int(ctx, "warning_level");
                 self.cmd_warden_spawn_tracker(level)
             }
+            "serverpack.push" | "serverpack.pop" => self.cmd_serverpack(id, ctx),
             "say" | "me" | "msg" => self.cmd_say(id, ctx),
             "list" => self.cmd_list(ctx),
             _ => Err(err("command.failed", &[])),
@@ -1291,6 +1314,7 @@ impl Game<'_> {
     /// ItemStack.getDisplayName of one `item` with no components.
     pub(super) fn item_display_name(&self, item: &str) -> Text {
         self.stack_display_name(&ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: item.into(),
             count: 1,
             damage: 0,
@@ -1337,13 +1361,20 @@ impl Game<'_> {
         } else if let Some(head) = horizon_client::item_tooltip::player_head_name(s) {
             head.text()
         } else {
-            // Item.getDescriptionId: a block item's is the block's.
+            // Item.getDescriptionId: a block item's is the block's. With neither key
+            // translated (a content mod item without a lang entry), the item is a block
+            // item when a block shares its id; vanilla then shows the untranslated key.
             let (namespace, path) = item.split_once(':').unwrap_or(("minecraft", item));
-            let key = format!("item.{namespace}.{path}");
-            let key = if self.pack.names.get(&key).is_some() {
-                key
+            let item_key = format!("item.{namespace}.{path}");
+            let block_key = format!("block.{namespace}.{path}");
+            let key = if self.pack.names.get(&item_key).is_some() {
+                item_key
+            } else if self.pack.names.get(&block_key).is_some()
+                || self.pack.assets.registry.default_state(item).is_some()
+            {
+                block_key
             } else {
-                format!("block.{namespace}.{path}")
+                item_key
             };
             Text::translate(&key, &[])
         };
@@ -1403,6 +1434,7 @@ impl Game<'_> {
         }
         // An air stack is empty: nothing is given (but the message still is).
         let empty = id == "minecraft:air";
+        let issuer = self.provenance_on().then(|| self.command_mint_actor());
         for &t in targets.iter().filter(|_| !empty) {
             // The player's UUID, which an item they could not hold is set to.
             let conn = match t {
@@ -1415,30 +1447,35 @@ impl Game<'_> {
                     .map(|g| horizon_client::lan::playerdata::uuid_ints(g.uuid)),
                 None => Some(self.level.ensure_player_uuid()),
             };
-            self.for_player(t, |g| {
-                let mut remaining = count;
-                while remaining > 0 {
-                    let size = remaining.min(max_stack);
-                    remaining -= size;
-                    g.give_acting_stack(
-                        ItemStack {
-                            item: id.as_str().into(),
-                            count: size as u32,
-                            damage,
-                            extra: extra.clone(),
-                        },
-                        uuid,
-                    );
-                }
-                // containerMenu.broadcastChanges: InventoryChangeTrigger
-                // (and its announcement) comes before the command's message.
-                if g.player.is_some() {
-                    g.check_inventory_trigger();
-                }
+            self.observe_give(conn, |game| {
+                game.for_player(t, |g| {
+                    let mut remaining = count;
+                    while remaining > 0 {
+                        let size = remaining.min(max_stack);
+                        remaining -= size;
+                        g.give_acting_stack(
+                            ItemStack {
+                                stack_id: horizon_core::provenance::StackId::NONE,
+                                item: id.as_str().into(),
+                                count: size as u32,
+                                damage,
+                                extra: extra.clone(),
+                            },
+                            uuid,
+                            issuer,
+                        );
+                    }
+                    // containerMenu.broadcastChanges: InventoryChangeTrigger
+                    // (and its announcement) comes before the command's message.
+                    if g.player.is_some() {
+                        g.check_inventory_trigger();
+                    }
+                })
             });
         }
         // The prototype stack: one item.
         let name = self.stack_display_name(&ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: id.as_str().into(),
             count: 1,
             damage,
@@ -2616,6 +2653,7 @@ impl Game<'_> {
                 super::block_change_cause::stash_cleared(key, data);
             }
             self.world.block_entities.remove(&key);
+            self.world.clear_block_stack_id(key);
         }
         let written = self.place_state_written(pos, state, strict, command);
         // A write that didn't happen leaves nothing for the next one.
@@ -2709,6 +2747,9 @@ impl Game<'_> {
                 Some(nbt) => self.load_block_entity_nbt(pos, nbt),
                 None => false,
             };
+            if loaded {
+                self.provenance_replaced_command_block(pos);
+            }
             if !placed && !loaded {
                 return Err(err("commands.setblock.failed", &[]));
             }
@@ -2859,10 +2900,13 @@ impl Game<'_> {
         let area = (0..3)
             .map(|i| i64::from(max[i] - min[i] + 1))
             .product::<i64>();
-        let limit = self
+        let vanilla_limit = self
             .ui
             .rules
             .int_at(horizon_client::gamerules::vanilla::MAX_BLOCK_MODIFICATIONS);
+        let mut limit_override = None;
+        self.native_command_block_modification_limit(vanilla_limit, &mut limit_override);
+        let limit = limit_override.unwrap_or(vanilla_limit).max(1);
         if area > i64::from(limit) {
             return Err(err("commands.fill.toobig", &[&limit, &area]));
         }
@@ -2962,6 +3006,9 @@ impl Game<'_> {
                             .nbt
                             .as_deref()
                             .is_some_and(|nbt| self.load_block_entity_nbt([x, y, z], nbt));
+                    if loaded {
+                        self.provenance_replaced_command_block([x, y, z]);
+                    }
                     if placed || loaded {
                         count += 1;
                         if !strict {
@@ -3103,10 +3150,13 @@ impl Game<'_> {
             return Err(err("commands.clone.overlap", &[]));
         }
         let area = (0..3).map(|i| i64::from(size[i] + 1)).product::<i64>();
-        let limit = self
+        let vanilla_limit = self
             .ui
             .rules
             .int_at(horizon_client::gamerules::vanilla::MAX_BLOCK_MODIFICATIONS);
+        let mut limit_override = None;
+        self.native_command_block_modification_limit(vanilla_limit, &mut limit_override);
+        let limit = limit_override.unwrap_or(vanilla_limit).max(1);
         if area > i64::from(limit) {
             return Err(err("commands.clone.toobig", &[&limit, &area]));
         }
@@ -3143,7 +3193,7 @@ impl Game<'_> {
                             dest[2] + z - min[2],
                         ],
                         s,
-                        self.clone_block_payload((x, y, z)),
+                        self.clone_block_payload((x, y, z), moving),
                     ));
                 }
             }
@@ -3166,7 +3216,7 @@ impl Game<'_> {
             if self.clone_writable(to) && Some(s) != barrier {
                 count += 1;
             }
-            self.apply_clone_payload(to, payload);
+            self.apply_clone_payload(to, payload, moving);
         }
         // LevelTicks.copyAreaFrom: the block ticks pending anywhere in the
         // source box go to the same offset in the destination, before the
@@ -3656,13 +3706,18 @@ impl Game<'_> {
             .iter()
             .map(|s| s.as_ref().is_some_and(|s| self.stack_matches(predicate, s)))
             .collect();
+        let provenance = !counting && self.provenance_player_destruction_on();
+        let mut cleared = Vec::new();
+        let inventory_len = self.inventory.len();
+        let armor_len = self.armor.len();
+        let grid_len = self.craft_grid.len();
         let mut slots: Vec<&mut Option<ItemStack>> = Vec::new();
         slots.extend(self.inventory.iter_mut());
         slots.extend(self.armor.iter_mut().rev());
         slots.push(&mut self.offhand);
         slots.extend(self.craft_grid.iter_mut());
         slots.push(&mut self.carried);
-        for (slot, matches) in slots.into_iter().zip(matching) {
+        for (index, (slot, matches)) in slots.into_iter().zip(matching).enumerate() {
             if !matches {
                 continue;
             }
@@ -3675,6 +3730,24 @@ impl Game<'_> {
             removed += take;
             if !counting {
                 budget -= take;
+                if provenance && stack.count == take as u32 {
+                    let saved_slot = if index < inventory_len {
+                        index as u16
+                    } else {
+                        let equipment = index - inventory_len;
+                        if equipment < armor_len {
+                            100 + equipment as u16
+                        } else if equipment == armor_len {
+                            150
+                        } else if equipment == armor_len + 1 + grid_len {
+                            horizon_client::lan::provenance::CURSOR_SLOT
+                        } else {
+                            horizon_client::lan::provenance::CURSOR_SLOT
+                                + (equipment - armor_len) as u16
+                        }
+                    };
+                    cleared.push((saved_slot, stack.clone()));
+                }
                 stack.count -= take as u32;
                 if stack.count == 0 {
                     *slot = None;
@@ -3683,6 +3756,9 @@ impl Game<'_> {
                     break;
                 }
             }
+        }
+        for (slot, stack) in cleared {
+            self.provenance_record_gone(slot, stack, horizon_core::provenance::Destroy::Command);
         }
         removed
     }
@@ -4255,6 +4331,8 @@ fn difficulty_names(from: u8, to: u8) -> (&'static str, &'static str) {
 
 #[cfg(test)]
 mod clone_writes_tests;
+#[cfg(test)]
+mod untranslated_item_name_tests;
 
 #[cfg(test)]
 mod air_filter_tests;

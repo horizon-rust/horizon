@@ -64,6 +64,7 @@ mod death_loot_tests {
                 player: None,
                 source: None,
                 recently_hit: false,
+                mint: None,
             };
             let mut called = false;
             let (dying, stacks) = armor_stand_dying_drops(&stand, mob_drops, dying, |table| {
@@ -708,7 +709,7 @@ impl Game<'_> {
         self.world.modified.insert((pos[0] >> 4, pos[2] >> 4));
         self.armor_stands.push(stand);
         if !self.creative {
-            self.consume_held();
+            self.consume_held_for_transfer();
         }
         // ItemStack.useOn counts the use.
         self.award_stat("used", &stack.item, 1);
@@ -793,7 +794,7 @@ impl Game<'_> {
             let name = stand.custom_name.as_ref().map(|name| name.plain());
             if alive {
                 // `Player.interactOn` gives a creative player the count back.
-                self.consume_held();
+                self.consume_held_for_transfer();
                 if let (Some(player), Some(player_name), Some(name)) =
                     (self.lan_acting_uuid, self.lan_acting_name.clone(), name)
                 {
@@ -858,6 +859,10 @@ impl Game<'_> {
         if held.is_none() && current.is_none() {
             return false;
         }
+        // Quarantine keeps a held stack on the stand, as it refuses a click on its slot.
+        if (current.as_ref()).is_some_and(|stack| self.quarantine_holds(stack)) {
+            return true;
+        }
         // A server's mods hear the swap before it happens, and may stop it.
         // A stack of several on an occupied slot goes nowhere (below).
         let moves = held
@@ -910,16 +915,17 @@ impl Game<'_> {
             // A player with infinite materials puts a copy of one on an empty
             // slot and keeps the stack.
             Some(h) if self.creative && current.is_none() => {
-                self.armor_stands[i].equipment[slot] = Some(ItemStack { count: 1, ..h });
+                self.armor_stands[i].equipment[slot] = Some(ItemStack {
+                    count: 1,
+                    stack_id: horizon_core::provenance::StackId::NONE,
+                    ..h
+                });
             }
             Some(h) if h.count > 1 => {
                 if current.is_some() {
                     return true;
                 }
-                self.armor_stands[i].equipment[slot] = Some(ItemStack {
-                    count: 1,
-                    ..h.clone()
-                });
+                self.armor_stands[i].equipment[slot] = Some(Self::one_of(&h));
                 *self.held_mut() = Some(ItemStack {
                     count: h.count - 1,
                     ..h
@@ -963,6 +969,11 @@ impl Game<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        // Quarantine keeps a held stack on the stand, which a second punch would break.
+        let mut worn = self.armor_stands[i].equipment.iter().flatten();
+        if worn.any(|stack| self.quarantine_holds(stack)) {
+            return true;
+        }
         // ArmorStand.skipAttackInteraction: `mayInteract` at its block refuses
         // the hit before any damage is worked out (so before its RNG draws).
         let at = self.armor_stands[i].position;
@@ -981,7 +992,12 @@ impl Game<'_> {
         let sweep = self.sweep_before_hit("minecraft:armor_stand", crit);
         let hurt = self.hit_armor_stand(i, |g, area, id| {
             let knockback = if admitted {
-                g.extra_knockback("minecraft:armor_stand", scale).0
+                g.extra_knockback(
+                    "minecraft:armor_stand",
+                    Some([at.x, at.y, at.z]),
+                    scale,
+                )
+                .0
             } else {
                 0.0
             };
@@ -1204,6 +1220,10 @@ impl Game<'_> {
         self.entity_event_by(event, at, by);
     }
     pub(super) fn tick_armor_stands(&mut self) -> Result<()> {
+        // `LivingEntity.getDefaultGravity` reads the gravity attribute: a
+        // stand whose saved gravity no map holds yet builds its map before
+        // any stand falls, so its first tick already reads it.
+        self.build_stand_gravity_maps();
         let mut dead = Vec::new();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
@@ -1722,6 +1742,7 @@ impl Game<'_> {
             player: None,
             source,
             recently_hit: false,
+            mint: None,
         };
         let (dying, stacks) = armor_stand_dying_drops(
             stand,
@@ -1744,8 +1765,10 @@ impl Game<'_> {
                     this: horizon_world::loot::LootEntity {
                         on_fire: stand.fire_ticks > 0,
                         baby: false,
+                        position: Some([stand.position.x, stand.position.y, stand.position.z]),
                         ..horizon_world::loot::LootEntity::new("minecraft:armor_stand")
                     },
+                    origin: Some([stand.position.x, stand.position.y, stand.position.z]),
                     ..Default::default()
                 };
                 match loot.random_sequence(table) {
@@ -1975,6 +1998,12 @@ impl Game<'_> {
             this: Some("minecraft:armor_stand"),
             attacker: attacker.as_deref(),
             direct_attacker: attacker.as_deref(),
+            // `Enchantment.damageContext`: ORIGIN is the stand's position.
+            origin: Some([
+                self.armor_stands[i].position.x,
+                self.armor_stands[i].position.y,
+                self.armor_stands[i].position.z,
+            ]),
             ..Default::default()
         };
         let ench = &self.res.stations().enchantments;

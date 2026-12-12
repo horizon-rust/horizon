@@ -483,10 +483,7 @@ impl Game<'_> {
         facing: Direction,
         mut stack: ItemStack,
     ) -> Option<ItemStack> {
-        let one = ItemStack {
-            count: 1,
-            ..stack.clone()
-        };
+        let one = Self::one_of(&stack);
         stack.count -= 1;
         self.spawn_dispensed(pos, facing, one, 6);
         (stack.count > 0).then_some(stack)
@@ -603,6 +600,22 @@ impl Game<'_> {
 
     // ---- the registry ----
 
+    /// `ItemStack.isItemEnabled(level.enabledFeatures())`: the item's
+    /// required features (vanilla's default set when it declares none) are
+    /// a subset of the level's enabled features, whose own empty list is
+    /// that same default set.
+    fn item_enabled(&self, stack: &ItemStack) -> bool {
+        let enabled = mod_api::FeatureFlags::new(self.enabled_feature_ids().clone());
+        let required: &[String] = match self.items().items.get(&stack.item) {
+            Some(info) => &info.required_features,
+            None => &[],
+        };
+        if required.is_empty() {
+            return enabled.contains("minecraft:vanilla");
+        }
+        required.iter().all(|feature| enabled.contains(feature))
+    }
+
     /// `DispenserBlock.getDispenseMethod(..).dispense(source, stack)`: what the
     /// slot holds afterwards.
     pub(super) fn dispense_item(
@@ -610,6 +623,16 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
+    ) -> Result<Option<ItemStack>> {
+        self.dispense_item_from(pos, facing, stack, None)
+    }
+
+    pub(super) fn dispense_item_from(
+        &mut self,
+        pos: Pos,
+        facing: Direction,
+        stack: ItemStack,
+        slot: Option<u16>,
     ) -> Result<Option<ItemStack>> {
         let mut answer = None;
         if self.serving.is_some() || self.options.dedicated.is_some() {
@@ -657,6 +680,15 @@ impl Game<'_> {
                 self.dispenser_event(event, pos, 0);
                 self.dispenser_event(2000, pos, data_value(facing));
             }
+            return Ok(left);
+        }
+        // `DispenserBlock.getDispenseMethod`: an item the level does not
+        // enable dispenses with `DEFAULT_BEHAVIOR` — a plain drop — never
+        // its registered behaviour.
+        if !self.item_enabled(&stack) {
+            let left = self.default_execute(pos, facing, stack);
+            self.dispenser_event(CLICK, pos, 0);
+            self.dispenser_event(2000, pos, data_value(facing));
             return Ok(left);
         }
         let item = stack.item.to_string();
@@ -715,7 +747,7 @@ impl Game<'_> {
                         )
                     }) =>
             {
-                self.dispense_shulker_box(pos, facing, stack)?
+                self.dispense_shulker_box(pos, facing, stack, slot)?
             }
             _ if self.dispenses_as_filled_bucket(&item) => {
                 self.dispense_filled_bucket(pos, facing, stack)?
@@ -1867,6 +1899,7 @@ impl Game<'_> {
         pos: Pos,
         facing: Direction,
         stack: ItemStack,
+        slot: Option<u16>,
     ) -> Result<Dispensed> {
         let front = offset(pos, facing);
         let below_empty = self
@@ -1927,6 +1960,25 @@ impl Game<'_> {
         self.apply_placed_item([target.0, target.1, target.2], &stack, false);
         self.block_item_placed(&stack, None, placed, &ctx);
         self.process_level_events()?;
+        if stack.count == 1
+            && let Some(slot) = slot
+            && self
+                .lan
+                .as_ref()
+                .is_some_and(|host| host.hub.provenance_on())
+        {
+            use horizon_core::provenance::{Actor, Location};
+            self.provenance_place_shulker(
+                [target.0, target.1, target.2],
+                Location::Block {
+                    dim: horizon_client::lan::provenance::dimension_id(self.dim.id()),
+                    pos: [pos.0, pos.1, pos.2],
+                    slot,
+                },
+                stack.clone(),
+                Actor::Server,
+            );
+        }
         Ok((shrink(stack), CLICK))
     }
 
@@ -2722,6 +2774,55 @@ mod tests {
                     "minecraft:block.dispenser.dispense"
                 );
             });
+        });
+    }
+
+    /// `DispenserBlock.getDispenseMethod`: a snowball whose required feature
+    /// (`minecraft:redstone_experiments`) the level has not enabled drops as
+    /// `DEFAULT_BEHAVIOR` drops it, instead of launching; enabling the
+    /// feature restores its registered projectile behaviour.
+    #[test]
+    #[ignore = "daily"]
+    fn a_feature_the_level_does_not_enable_drops_instead_of_launching() {
+        use horizon_client::chunk::Chunk;
+        use std::sync::Arc;
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let mut items = game.items().clone();
+            Arc::make_mut(&mut items.items)
+                .get_mut("minecraft:snowball")
+                .unwrap()
+                .required_features = vec!["minecraft:redstone_experiments".into()];
+            game.server_items = Some(Arc::new(items));
+
+            let dispense = |game: &mut Game<'_>| {
+                game.dispense_item(
+                    (5, 64, 5),
+                    Direction::East,
+                    ItemStack::new("minecraft:snowball", 1),
+                )
+                .unwrap()
+            };
+            assert_eq!(dispense(game), None);
+            assert!(game.creatures.projectiles.is_empty(), "nothing launches");
+            assert_eq!(game.dropped.len(), 1);
+            assert_eq!(
+                game.dropped[0].stack,
+                ItemStack::new("minecraft:snowball", 1)
+            );
+
+            game.level.enabled_features = [
+                "minecraft:vanilla".to_string(),
+                "minecraft:redstone_experiments".to_string(),
+            ]
+            .into();
+            assert_eq!(dispense(game), None);
+            assert_eq!(game.creatures.projectiles.len(), 1, "the snowball launches");
+            assert_eq!(game.dropped.len(), 1, "nothing more drops");
         });
     }
 

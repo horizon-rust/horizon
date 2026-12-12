@@ -952,14 +952,14 @@ pub(crate) fn plain(path: PathBuf) -> PathBuf {
 
 /// `path` spelled only in ASCII: what Windows' MinGW-w64 tools can open (they read paths
 /// through ANSI APIs, so a Cyrillic user name in %APPDATA% breaks them, #5189).
-fn ascii(path: &Path) -> bool {
+pub(crate) fn ascii(path: &Path) -> bool {
     path.as_os_str().to_str().is_some_and(str::is_ascii)
 }
 
 /// `path` as Windows' MinGW-w64 tools can take it: [`ascii`], and on Windows without a space.
 /// `windres` hands its include folders to the preprocessor unquoted, so a user name with a space
 /// in %APPDATA% splits there ("cc1.exe: fatal error: v\: No such file or directory").
-fn tool_safe(path: &Path) -> bool {
+pub(crate) fn tool_safe(path: &Path) -> bool {
     ascii(path) && !(cfg!(windows) && path.as_os_str().to_str().is_some_and(|p| p.contains(' ')))
 }
 
@@ -988,8 +988,9 @@ pub fn build_dir() -> PathBuf {
     real
 }
 
-/// [`build_dir`] when `real` isn't [`tool_safe`]: [`ascii_build_dir`], a real folder of
-/// ProgramData's. Only when it can't be created, the data folder's short (8.3) name.
+/// [`build_dir`] when `real` isn't [`tool_safe`]: [`crate::private_build_dir`], a real folder of
+/// ProgramData's made for this account alone. Only when it can't be made, the data folder's short
+/// (8.3) name, or the data folder itself.
 ///
 /// The short name came first until #6009, and wasn't enough: it is only another spelling of the
 /// same folder, and rustc canonicalizes its own path to find its sysroot, which spells the long,
@@ -998,25 +999,14 @@ pub fn build_dir() -> PathBuf {
 /// tool resolves it.
 #[cfg(windows)]
 fn windows_build_dir(real: &Path) -> PathBuf {
-    let dir = ascii_build_dir(real, std::env::var_os("ProgramData").map(PathBuf::from));
-    if fs::create_dir_all(&dir).is_ok() {
+    use crate::private_build_dir::{lock_to_this_account, private_build_dir, program_data};
+    let public = program_data(std::env::var_os("ProgramData").map(PathBuf::from));
+    if let Some(dir) = private_build_dir(real, &public, lock_to_this_account) {
         return dir;
     }
-    short_path(real).filter(|p| tool_safe(p)).unwrap_or(dir)
-}
-
-/// The build folder for a data folder `real` whose path isn't [`ascii`]: in `program_data`
-/// (`%ProgramData%`, `C:\ProgramData` when unset, relative or not ASCII), which every user may
-/// create folders in, named for `real` so each user's is their own.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn ascii_build_dir(real: &Path, program_data: Option<PathBuf>) -> PathBuf {
-    use sha2::{Digest, Sha256};
-    let public = program_data
-        .filter(|p| p.is_absolute() && tool_safe(p))
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    let key = Sha256::digest(real.as_os_str().as_encoded_bytes());
-    let key: String = key[..4].iter().map(|b| format!("{b:02x}")).collect();
-    public.join(format!("horizon-launcher-{key}"))
+    short_path(real)
+        .filter(|p| tool_safe(p))
+        .unwrap_or_else(|| real.to_path_buf())
 }
 
 /// `GetShortPathNameW`: `path`'s short (8.3) name, or None on error. A folder with no short
@@ -2245,7 +2235,7 @@ pub fn java_game(
     }
     let version =
         crate::java_launch::resolve(crate::java_launch::read(&file(&start)?)?, &minecraft)?;
-    let jvm_args: Vec<String> = game.jvm_args.split_whitespace().map(String::from).collect();
+    let jvm_args = split_args(&game.jvm_args);
     fs::create_dir_all(&instance.home).map_err(|e| format!("{}: {e}", instance.home.display()))?;
     crate::java_launch::command(
         &version,
@@ -3239,36 +3229,24 @@ pub fn split_args(line: &str) -> Vec<String> {
     let mut word = String::new();
     let mut started = false;
     let mut quote: Option<char> = None;
-    let mut chars = line.chars();
+    let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match quote {
             Some(q) => {
                 if c == q {
                     quote = None;
-                } else if c == '\\' && q == '"' {
-                    // Inside double quotes only `"` and `\` are escaped, as a shell does.
-                    match chars.next() {
-                        Some(n @ ('"' | '\\')) => word.push(n),
-                        Some(n) => {
-                            word.push('\\');
-                            word.push(n);
-                        }
-                        None => word.push('\\'),
-                    }
+                } else if c == '\\' && q == '"' && chars.peek() == Some(&'"') {
+                    // Inside double quotes only `\"` escapes a quote so Windows and UNC paths stay intact.
+                    chars.next();
+                    word.push('"');
                 } else {
                     word.push(c);
                 }
             }
             None => match c {
-                '\'' | '"' => {
+                '\'' | '"' if !started || matches!(word.chars().last(), Some('=' | ':')) => {
                     quote = Some(c);
                     started = true;
-                }
-                '\\' => {
-                    if let Some(n) = chars.next() {
-                        word.push(n);
-                        started = true;
-                    }
                 }
                 c if c.is_whitespace() => {
                     if started {
@@ -3359,17 +3337,29 @@ pub(crate) fn client_program(tag: &str) -> PathBuf {
     dir.join(CLIENT)
 }
 
-pub fn server_command(tag: &str, folder: &Path) -> Command {
+pub fn server_command(tag: &str, folder: &Path) -> Result<Command, String> {
     let mut cmd = Command::new(version_dir(tag).join(CLIENT));
     if crate::developer_install::uses_developer(tag) {
         cmd.env("HORIZON_TELEMETRY_URL", "off");
     }
     crate::run_leases::mark(&mut cmd, &version_dir(tag));
-    cmd.current_dir(folder)
-        .arg("--resources")
+    // A relative home would resolve again against the child's own working directory
+    // (`<folder>/<folder>`), so refuse rather than fall back to the folder as given.
+    let home = std::path::absolute(folder)
+        .map_err(|e| format!("{}: {e}", plain(folder.to_path_buf()).display()))?;
+    cmd.current_dir(folder);
+    // The server's home is its folder, unless the launcher's own `HORIZON_HOME`
+    // already relocates the game data: the child then inherits that instead.
+    if std::env::var_os("HORIZON_HOME")
+        .filter(|home| !home.is_empty())
+        .is_none()
+    {
+        cmd.env("HORIZON_HOME", &home);
+    }
+    cmd.arg("--resources")
         .arg(resources(tag))
         .args(["--dedicated", "--nogui"]);
-    cmd
+    Ok(cmd)
 }
 
 pub fn eula_agreed(folder: &Path) -> bool {
@@ -3663,8 +3653,11 @@ pub fn server(tag: &str, folder: &Path, accept_eula: bool) -> Result<Command, St
     if !eula_agreed(folder) {
         return Err("Running a server needs your agreement to the Minecraft EULA (https://aka.ms/MinecraftEULA). Accept it to continue.".into());
     }
-    fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    Ok(server_command(tag, folder))
+    fs::create_dir_all(folder)
+        .map_err(|e| format!("{}: {e}", plain(folder.to_path_buf()).display()))?;
+    let folder = std::path::absolute(folder)
+        .map_err(|e| format!("{}: {e}", plain(folder.to_path_buf()).display()))?;
+    server_command(tag, &folder)
 }
 
 mod release_selection;
@@ -5619,33 +5612,6 @@ mod tests {
         }
     }
 
-    /// [#6009](https://github.com/horizon-rust/horizon/issues/6009): with a Cyrillic user name the
-    /// build folder is a real ASCII folder of ProgramData's (not a short name of the data folder,
-    /// which rustc resolves back to the Cyrillic one), its own for each data folder.
-    #[test]
-    fn a_cyrillic_data_folder_builds_in_an_ascii_folder_of_its_own() {
-        let pavlo = Path::new(r"C:\Users\Кириченко Павло\AppData\Roaming\horizon-launcher");
-        let other = Path::new(r"C:\Users\Олена\AppData\Roaming\horizon-launcher");
-        let public = PathBuf::from(if cfg!(windows) { r"D:\Data" } else { "/data" });
-        let dir = ascii_build_dir(pavlo, Some(public.clone()));
-        assert!(ascii(&dir), "{}", dir.display());
-        assert_eq!(dir.parent(), Some(public.as_path()));
-        let name = dir.file_name().unwrap().to_str().unwrap();
-        assert!(
-            name.starts_with("horizon-launcher-") && name.len() == 25,
-            "{name}"
-        );
-        assert_eq!(dir, ascii_build_dir(pavlo, Some(public.clone())), "stable");
-        assert_ne!(dir, ascii_build_dir(other, Some(public)), "one per user");
-        // %ProgramData% unset, relative or itself not ASCII: C:\ProgramData.
-        let default = PathBuf::from(r"C:\ProgramData");
-        for pd in [None, Some("ProgramData".into()), Some(r"C:\Дані".into())] {
-            let dir = ascii_build_dir(pavlo, pd);
-            assert_eq!(dir.parent(), Some(default.as_path()));
-            assert!(ascii(&dir));
-        }
-    }
-
     /// The launcher downloads Mojang's game files (client jar, libraries, assets) only for an
     /// account the services said owns the game: never without one, and never past the gate by
     /// the developer option (`Settings::dev_offline`), whose pass has no owner.
@@ -6717,11 +6683,27 @@ pub fn {f}("
             split_args("--name 'Two Words' --world \"My World\""),
             ["--name", "Two Words", "--world", "My World"]
         );
+        assert_eq!(
+            split_args("-javaagent:\"C:\\Program Files\\Agent\\agent.jar\" -Dfoo=\"bar baz\""),
+            [
+                "-javaagent:C:\\Program Files\\Agent\\agent.jar",
+                "-Dfoo=bar baz"
+            ]
+        );
+        assert_eq!(
+            split_args(
+                "-javaagent:C:\\Games\\agent.jar -Duser.name=O'Brien -Xmx2G -Dunc=\"\\\\server\\share\""
+            ),
+            [
+                "-javaagent:C:\\Games\\agent.jar",
+                "-Duser.name=O'Brien",
+                "-Xmx2G",
+                "-Dunc=\\\\server\\share",
+            ]
+        );
         // An empty quoted word is still a word.
         assert_eq!(split_args("--name \"\""), ["--name", ""]);
-        // A backslash escapes a space outside quotes, and " and \ inside double quotes.
-        assert_eq!(split_args("--name My\\ World"), ["--name", "My World"]);
-        assert_eq!(split_args("a\\tb c"), ["atb", "c"]);
+        // Unquoted backslashes stay literal; `\"` escapes inside double quotes.
         assert_eq!(split_args("\"a\\\"b\" 'c\\d'"), ["a\"b", "c\\d"]);
     }
 

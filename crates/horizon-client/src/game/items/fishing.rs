@@ -243,15 +243,18 @@ impl Hook {
     fn cast(
         id: u32,
         eye: Vec3,
+        feet: Vec3,
         rotation: (f32, f32),
         enchantments: &horizon_items::enchant::Enchantments,
         rod: &ItemStack,
         level_random: &mut LevelRandom,
         entity_random: &mut EntityRandom,
     ) -> Self {
-        // FishingRodItem.use: the angler is THIS_ENTITY in both effects.
+        // FishingRodItem.use: the angler is THIS_ENTITY in both effects,
+        // with ORIGIN the angler's position (`entityContext`).
         let ctx = horizon_items::enchant::EffectContext {
             this: Some("minecraft:player"),
+            origin: Some([feet.x, feet.y, feet.z]),
             ..Default::default()
         };
         let lure = (enchantments
@@ -419,6 +422,7 @@ impl Game<'_> {
     /// Exercise the actual rod-use path with a table without a named sequence.
     pub(super) fn fishing_fallback_reference(&mut self) -> Vec<serde_json::Value> {
         let rod = ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: Arc::from("minecraft:fishing_rod"),
             count: 1,
             damage: 0,
@@ -483,6 +487,7 @@ impl Game<'_> {
         let z = f64::from(block[2]) + 0.5;
         self.player.as_mut().unwrap().position = Vec3::new(x, 300.0, z - 2.0);
         let old_offhand = self.offhand.replace(ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: Arc::from("minecraft:fishing_rod"),
             count: 1,
             damage: 0,
@@ -617,6 +622,7 @@ impl Game<'_> {
             let hook = Hook::cast(
                 self.next_entity,
                 eye,
+                p.position,
                 (self.yaw, self.pitch),
                 &world_stations!(self).enchantments,
                 stack,
@@ -733,6 +739,7 @@ impl Game<'_> {
                 .into_iter()
                 .map(|stack| {
                     let mut item = ItemStack {
+                        stack_id: horizon_core::provenance::StackId::NONE,
                         item: Arc::from(stack.item.as_str()),
                         count: stack.count.max(1) as u32,
                         damage: stack.damage.max(0) as u32,
@@ -787,6 +794,16 @@ impl Game<'_> {
                 ..Default::default()
             };
             self.trigger_fishing_rod_hooked(rod, &bobber, None, &caught);
+            if self.provenance_on() {
+                let actor = self.provenance_player_actor(self.lan_acting_uuid);
+                let at = bobber.position.map(|v| v.floor() as i32);
+                self.provenance_minted(
+                    &mut caught,
+                    horizon_core::provenance::MintSource::Fishing,
+                    actor,
+                    at,
+                );
+            }
             for item in caught.iter().cloned() {
                 let fish = self
                     .res
@@ -1032,6 +1049,7 @@ impl Game<'_> {
             speed: [speed; 3],
             count: count as i32,
             randomization: 0,
+            force: false,
         });
     }
     /// `FishingHook.tick`.
@@ -2452,6 +2470,7 @@ mod tests {
 
         let hook = Hook::cast(
             1,
+            Vec3::ZERO,
             Vec3::ZERO,
             (0.0, 0.0),
             &enchantments,

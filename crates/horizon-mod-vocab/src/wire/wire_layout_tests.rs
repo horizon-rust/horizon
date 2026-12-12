@@ -67,7 +67,19 @@ fn checked_records_have_declared_field_bytes() {
     let key = ItemKey::from_slot(0).unwrap();
     let mut stack = ItemStack::new(key, 7).unwrap();
     stack.set_damage(11);
-    fields(stack.clone(), (key, 7u32, Some(11u32), None::<Components>));
+    let mut tracked = stack.clone();
+    crate::__private::set_item_stack_origin(
+        &mut tracked,
+        horizon_core::provenance::StackId::new(1, 7),
+    );
+    fields(
+        tracked.clone(),
+        (key, 7u32, Some(11u32), None::<Components>),
+    );
+    let mut encoded = Writer::new();
+    encoded.put(&tracked);
+    let decoded: ItemStack = Reader::decode(encoded.bytes()).unwrap();
+    assert!(!crate::__private::item_stack_origin(&decoded).is_tracked());
     fields(
         ItemResource::of(&stack),
         (ItemStack::new(key, 1)
@@ -1313,6 +1325,27 @@ fn the_derive_compiles_where_prelude_names_are_shadowed_and_means_the_same() {
         Reader::decode::<plain::Choice>(out.bytes()).unwrap_err(),
         Reader::decode::<shadowed::Choice>(out.bytes()).unwrap_err()
     );
+}
+
+/// A general entity type's category travels as its variant's tag: `Misc` first, as it was
+/// alone, then the spawning categories in their order. A reorder would read a mod's monster
+/// as another category.
+#[test]
+fn general_entity_category_tags_are_pinned() {
+    for (category, tag) in [
+        (GeneralEntityCategory::Misc, 0u32),
+        (GeneralEntityCategory::Monster, 1),
+        (GeneralEntityCategory::Creature, 2),
+        (GeneralEntityCategory::WaterCreature, 3),
+    ] {
+        let mut encoded = Writer::new();
+        encoded.put(&category);
+        let mut expected = Writer::new();
+        expected.put(&tag);
+        assert_eq!(encoded.bytes(), expected.bytes(), "{category:?}");
+        let mut reader = Reader::new(encoded.bytes());
+        assert_eq!(reader.take::<GeneralEntityCategory>().unwrap(), category);
+    }
 }
 
 #[test]

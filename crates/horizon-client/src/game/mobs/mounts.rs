@@ -247,7 +247,7 @@ impl Game<'_> {
     }
     /// `Pig` / `Strider.mobInteract`: saddle an adult, or ride a saddled one.
     fn interact_steerable(&mut self, index: usize, item: &str) -> bool {
-        let held = self.inventory[self.selected].clone();
+        let held = self.held().cloned();
         let m = &mut self.mobs[index];
         if m.is_baby() || !m.alive() || Some(m.id) == self.riding {
             return false;
@@ -265,7 +265,7 @@ impl Game<'_> {
                 "minecraft:entity.pig.saddle"
             };
             self.audio.play(sound, Some(at), 1.0, 1.0);
-            self.consume_held();
+            self.consume_held_for_transfer();
             let id = self.mobs[index].id;
             let pos = self.mobs[index].position;
             self.mob_equip_event(id, [pos.x, pos.y, pos.z], true);
@@ -308,20 +308,25 @@ impl Game<'_> {
         if self.mobs[i].species() != species || !equine::boost(&mut self.mobs[i]) {
             return false;
         }
-        if let Some(stack) = self.inventory[self.selected].clone() {
+        if let Some(stack) = self.held().cloned() {
             let (updated, broken) = self.damage_stack(&stack, wear, true);
-            if self.inventory[self.selected].as_ref() == Some(&stack) {
-                self.inventory[self.selected] = updated;
+            if self.held() == Some(&stack) {
+                *self.held_mut() = updated;
                 if let Some(broken) = broken {
-                    self.player_equipment_broke(
-                        horizon_core::equipment_slot::EquipmentSlot::MainHand,
-                        &broken,
-                    );
+                    let slot = match self.hand {
+                        crate::game::Hand::Main => {
+                            horizon_core::equipment_slot::EquipmentSlot::MainHand
+                        }
+                        crate::game::Hand::Off => {
+                            horizon_core::equipment_slot::EquipmentSlot::OffHand
+                        }
+                    };
+                    self.player_equipment_broke(slot, &broken);
                     self.award_stat("broken", &broken.item, 1);
                     // hurtAndConvertOnBreak keeps the broken stick's components.
                     let mut rod = stack.transmute("minecraft:fishing_rod", 1);
                     rod.damage = 0;
-                    self.inventory[self.selected] = Some(rod);
+                    *self.held_mut() = Some(rod);
                 }
             }
         }
@@ -508,7 +513,7 @@ impl Game<'_> {
                     None => self.audio.play(sound, Some(feet), 1.0, pitch),
                 }
             }
-            self.consume_held();
+            self.consume_held_for_transfer();
             if !chest {
                 let id = self.mobs[index].id;
                 let pos = self.mobs[index].position;
@@ -876,27 +881,38 @@ impl Game<'_> {
     /// `AbstractBoat.getDismountLocationForPassenger` for a mob rider: standing only
     /// (`LivingEntity.getDismountPoses`), in its own box.
     pub(super) fn boat_mob_dismount(&self, boat: &super::boats::Boat, m: &Mob) -> Vec3 {
-        let (width, height) = (m.width(), m.height());
-        let rider = Rider {
-            yaw: m.yaw,
-            width,
-            poses: vec![(
-                Pose::Standing,
-                Dimensions {
-                    width,
-                    height,
-                    eye_height: height * 0.85,
-                },
-            )],
-            main_arm_left: false,
-        };
+        self.boat_mob_dismount_full(boat, m).0
+    }
+
+    /// The same, with the pose (`setPose`) a mob rider takes there.
+    pub(super) fn boat_mob_dismount_full(
+        &self,
+        boat: &super::boats::Boat,
+        m: &Mob,
+    ) -> (Vec3, Option<Pose>) {
+        let rider = mob_rider(m);
         boat_dismount_location(
             boat.position,
             boat.bounds(),
             &rider,
             &GameDismountWorld(self),
         )
-        .0
+    }
+
+    /// `getDismountLocationForPassenger` for a mob rider off a mob vehicle:
+    /// the vehicle's own search (a strider's lava-avoiding one, a horse's
+    /// sides, an animal's ring of blocks), standing only
+    /// (`LivingEntity.getDismountPoses`), and the pose it sets there. A
+    /// happy ghast lets the rider out on top of its box.
+    pub(super) fn mount_mob_dismount(&self, mount: &Mob, rider: &Mob) -> (Vec3, Option<Pose>) {
+        if mount.species() == Species::HappyGhast {
+            return (on_top(mount), None);
+        }
+        dismount_location(
+            &Mount::of(mount),
+            &mob_rider(rider),
+            &GameDismountWorld(self),
+        )
     }
 
     /// The same player search when the mount is lent out during a mob tick.
@@ -1216,6 +1232,25 @@ struct Rider {
 }
 /// `Player.getDismountPoses`: standing, crouching, then crawling.
 const DISMOUNT_POSES: [Pose; 3] = [Pose::Standing, Pose::Crouching, Pose::Swimming];
+/// A mob rider getting off: its yaw and width, and its one dismount pose,
+/// standing (`LivingEntity.getDismountPoses`), in its own box
+/// (`getLocalBoundsForPose`).
+fn mob_rider(m: &Mob) -> Rider {
+    let (width, height, eye_height) = m.dims_in_pose(mod_api::Pose::Standing);
+    Rider {
+        yaw: m.yaw,
+        width: m.width(),
+        poses: vec![(
+            Pose::Standing,
+            Dimensions {
+                width: width as f32,
+                height: height as f32,
+                eye_height: eye_height as f32,
+            },
+        )],
+        main_arm_left: m.main_arm_left(),
+    }
+}
 /// The rider's box in each dismount pose, at their `minecraft:scale`.
 pub(super) fn rider_poses(p: &PlayerMotion) -> Vec<(Pose, Dimensions)> {
     // EntityDimensions.scale: every player pose scales alike, so the

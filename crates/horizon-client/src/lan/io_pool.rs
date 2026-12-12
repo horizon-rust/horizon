@@ -704,6 +704,7 @@ impl Conn {
                     &body.body,
                     &mut self.out,
                     &mut tally,
+                    matches!(body.body, super::Body::Shared(_)),
                 )
             };
             if let Err(e) = result {

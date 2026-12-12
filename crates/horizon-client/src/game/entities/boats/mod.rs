@@ -1284,7 +1284,7 @@ impl Game<'_> {
             self.post_game_event("minecraft:entity_place", at, ctx);
         }
         if !self.creative {
-            self.consume_held();
+            self.consume_held_for_transfer();
         }
         self.award_stat("used", &stack.item, 1);
         self.swing_arm();
@@ -1469,6 +1469,7 @@ impl Game<'_> {
         }
         let sweep = self.sweep_before_hit(&kind, false);
         let chest = self.boats[i].chest;
+        let victim = self.boats[i].position;
         let attacker = self.own_entity_id();
         let source = horizon_client::health::HurtSource {
             damage_type: "minecraft:player_attack",
@@ -1510,7 +1511,11 @@ impl Game<'_> {
         if damage > 0.0
             && let Some(destroyed) = hurt
         {
-            let (knockback, _) = self.extra_knockback(&kind, scale);
+            let (knockback, _) = self.extra_knockback(
+                &kind,
+                Some([victim.x, victim.y, victim.z]),
+                scale,
+            );
             if knockback > 0.0 {
                 // Player.causeExtraKnockback uses Entity.push for a boat,
                 // not LivingEntity.knockback (no resistance or velocity halving).
