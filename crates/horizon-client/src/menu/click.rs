@@ -254,6 +254,104 @@ impl Menu {
         Ok(())
     }
 
+    /// `AbstractContainerMenu.clicked`'s "Container click" crash category:
+    /// the menu type and class, the slot count, and this click's slot,
+    /// button and type. The caller sets them as crash details before the
+    /// click runs, so a click that throws lands in a report naming them,
+    /// as vanilla's `ReportedException` does.
+    pub fn crash_details(
+        &self,
+        slot: i32,
+        button: i32,
+        input: Input,
+    ) -> Vec<(&'static str, String)> {
+        vec![
+            ("Menu Type", self.menu_type_name()),
+            ("Menu Class", self.menu_class_name()),
+            ("Slot Count", self.slot_count().to_string()),
+            ("Slot", slot.to_string()),
+            ("Button", button.to_string()),
+            ("Type", input.name().to_owned()),
+        ]
+    }
+
+    /// The `Menu Type` crash detail: the registered menu type's id, or
+    /// `null` for a menu with none (the inventory, the creative picker and
+    /// a mount menu pass no `MenuType` in vanilla).
+    fn menu_type_name(&self) -> String {
+        match self.state.kind {
+            Kind::Inventory | Kind::ItemPicker | Kind::Mount(_) => return "null".to_owned(),
+            Kind::Mod(t) => {
+                return self
+                    .registry_id()
+                    .map_or_else(|| t.id.to_owned(), str::to_owned);
+            }
+            _ => {}
+        }
+        if let Some(id) = self.registry_id() {
+            return id.to_owned();
+        }
+        match self.state.kind {
+            Kind::Crafting => "minecraft:crafting".to_owned(),
+            Kind::Chest(rows) => format!("minecraft:generic_9x{rows}"),
+            Kind::Hopper => "minecraft:hopper".to_owned(),
+            Kind::Dispenser => "minecraft:generic_3x3".to_owned(),
+            Kind::Shulker => "minecraft:shulker_box".to_owned(),
+            Kind::Furnace(kind) => match kind {
+                "blasting" => "minecraft:blast_furnace".to_owned(),
+                "smoking" => "minecraft:smoker".to_owned(),
+                _ => "minecraft:furnace".to_owned(),
+            },
+            Kind::Brewing => "minecraft:brewing_stand".to_owned(),
+            Kind::Crafter | Kind::CrafterBlock => "minecraft:crafter_3x3".to_owned(),
+            Kind::Loom => "minecraft:loom".to_owned(),
+            Kind::Stonecutter => "minecraft:stonecutter".to_owned(),
+            Kind::Grindstone => "minecraft:grindstone".to_owned(),
+            Kind::Anvil => "minecraft:anvil".to_owned(),
+            Kind::Smithing => "minecraft:smithing".to_owned(),
+            Kind::Enchanting => "minecraft:enchantment".to_owned(),
+            Kind::Beacon => "minecraft:beacon".to_owned(),
+            Kind::Cartography => "minecraft:cartography_table".to_owned(),
+            Kind::Lectern => "minecraft:lectern".to_owned(),
+            Kind::Merchant => "minecraft:merchant".to_owned(),
+            Kind::Inventory | Kind::ItemPicker | Kind::Mount(_) => "null".to_owned(),
+            Kind::Mod(t) => t.id.to_owned(),
+        }
+    }
+
+    /// The `Menu Class` crash detail: the vanilla menu class's name.
+    fn menu_class_name(&self) -> String {
+        let simple = match self.state.kind {
+            Kind::Inventory => "InventoryMenu",
+            Kind::Crafting => "CraftingMenu",
+            Kind::Chest(_) => "ChestMenu",
+            Kind::Hopper => "HopperMenu",
+            Kind::Dispenser => "DispenserMenu",
+            Kind::Shulker => "ShulkerBoxMenu",
+            Kind::Furnace(_) => "FurnaceMenu",
+            Kind::Brewing => "BrewingStandMenu",
+            Kind::Crafter | Kind::CrafterBlock => "CrafterMenu",
+            Kind::Loom => "LoomMenu",
+            Kind::Stonecutter => "StonecutterMenu",
+            Kind::Grindstone => "GrindstoneMenu",
+            Kind::Anvil => "AnvilMenu",
+            Kind::Smithing => "SmithingMenu",
+            Kind::Enchanting => "EnchantmentMenu",
+            Kind::Beacon => "BeaconMenu",
+            Kind::Cartography => "CartographyTableMenu",
+            Kind::Lectern => "LecternMenu",
+            Kind::Merchant => "MerchantMenu",
+            Kind::Mount(_) => "HorseInventoryMenu",
+            Kind::ItemPicker => {
+                return "net.minecraft.client.gui.screens.inventory.\
+                        CreativeModeInventoryScreen$ItemPickerMenu"
+                    .to_owned();
+            }
+            Kind::Mod(t) => return t.id.to_owned(),
+        };
+        format!("net.minecraft.world.inventory.{simple}")
+    }
+
     /// The PICKUP branch of `doClick`: a bundle's override, else the
     /// plain click, ending with `slot.setChanged()`.
     pub(super) fn pickup(&mut self, env: &Env, s: usize, primary: bool) {
@@ -593,6 +691,56 @@ impl Menu {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::menu::{Input, Kind, Menu};
+
+    /// `AbstractContainerMenu.clicked`'s crash category for a click that
+    /// throws: the menu type and class, the slot count, and the click's
+    /// slot, button and type.
+    #[test]
+    fn a_container_clicks_crash_details_name_the_menu_and_the_click() {
+        let chest = Menu::new(Kind::Chest(3));
+        assert_eq!(
+            chest.crash_details(70, 1, Input::QuickMove),
+            [
+                ("Menu Type", "minecraft:generic_9x3".to_owned()),
+                (
+                    "Menu Class",
+                    "net.minecraft.world.inventory.ChestMenu".to_owned()
+                ),
+                ("Slot Count", "63".to_owned()),
+                ("Slot", "70".to_owned()),
+                ("Button", "1".to_owned()),
+                ("Type", "QUICK_MOVE".to_owned()),
+            ]
+        );
+        // The inventory menu has no registered menu type in vanilla.
+        let inventory = Menu::new(Kind::Inventory);
+        let details = inventory.crash_details(-999, 0, Input::Pickup);
+        assert_eq!(details[0], ("Menu Type", "null".to_owned()));
+        assert_eq!(
+            details[1],
+            (
+                "Menu Class",
+                "net.minecraft.world.inventory.InventoryMenu".to_owned()
+            )
+        );
+        assert_eq!(details[2], ("Slot Count", "46".to_owned()));
+        for input in [
+            Input::Pickup,
+            Input::QuickMove,
+            Input::Swap,
+            Input::Clone,
+            Input::Throw,
+            Input::QuickCraft,
+            Input::PickupAll,
+        ] {
+            assert_eq!(Input::parse(input.name()), Some(input));
         }
     }
 }

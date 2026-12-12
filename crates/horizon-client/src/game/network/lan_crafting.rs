@@ -1782,17 +1782,20 @@ impl Game<'_> {
         items.extend((9..36).chain(0..9).map(|i| g.inventory[i].clone()));
         let carried = g.carried.clone();
         let items = items.iter().map(|s| host.hub.stack(s)).collect();
-        let carried = host.hub.stack(&carried);
+        let carried_net = host.hub.stack(&carried);
         host.hub.send_to(
             conn,
             &C::ContainerSetContent(play::ContainerSetContent {
                 container: window,
                 state,
                 items,
-                carried,
+                carried: carried_net,
             }),
         );
-        host.hub.guests.update(gi, |g| g.inventory_told());
+        host.hub.guests.update(gi, |g| {
+            g.inventory_told();
+            g.sent_carried = Some(carried.clone());
+        });
     }
 
     /// The open crafting table's own slots (result and grid) before the

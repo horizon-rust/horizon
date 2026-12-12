@@ -463,6 +463,7 @@ impl Game<'_> {
                 carried: host.hub.stack(&carried),
             });
             host.hub.send_to(conn, &content);
+            host.hub.note_carried_sent(conn, &carried);
             if all || page_changed {
                 host.hub.send_to(
                     conn,
@@ -1088,7 +1089,10 @@ impl Game<'_> {
             }));
         }
         host.hub.send_to(conn, &packet);
-        host.hub.guests.update(gi, |g| g.inventory_told());
+        host.hub.guests.update(gi, |g| {
+            g.inventory_told();
+            g.sent_carried = Some(carried.clone());
+        });
         for packet in data {
             host.hub.send_to(conn, &packet);
         }
