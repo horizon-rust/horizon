@@ -469,14 +469,17 @@ impl Game<'_> {
         Some((uuid, id))
     }
     /// A sulfur cube's attribute map (`LivingEntity.attributes`), from its
-    /// type's defaults, before its first tick adopts the body's archetype
+    /// type's defaults and the saved bases and permanent modifiers its load
+    /// restored, before its first tick adopts the body's archetype
     /// modifiers. A map already there (commands, armor) is kept.
     fn init_sulfur_attribute_maps(&mut self) {
         for m in &mut self.mobs {
             if m.species() == horizon_client::mobs::Species::SulfurCube
                 && m.extra.armor_attributes.is_none()
+                && let Some(mut map) = self.motion.attributes.create(&m.kind.id)
             {
-                m.extra.armor_attributes = self.motion.attributes.create(&m.kind.id).map(Box::new);
+                horizon_client::mobs::sulfur_cube::seed_saved_attributes(&mut map, m);
+                m.extra.armor_attributes = Some(Box::new(map));
             }
         }
     }
@@ -529,6 +532,9 @@ impl Game<'_> {
             sprinting: p.sprinting,
             riding: self.riding.is_some(),
             hero: self.potions.effects.get("hero_of_the_village").is_some(),
+            knockback_resistance: p
+                .attribute_value("minecraft:knockback_resistance")
+                .unwrap_or(0.0),
             effects: self.potions.effects.list.iter().map(|e| e.id).collect(),
             uuid: self.acting_uuid(),
             allies: std::sync::Arc::new(self.player_allies()),
@@ -1518,6 +1524,15 @@ impl Game<'_> {
             self.mob_died(&m);
         }
         for mut m in corpses {
+            // `SulfurCube.tickFuse` drops the lead before the discard; a
+            // normal corpse's lead goes through `tick_leash` instead.
+            if m.extra.fuse_discarded
+                && let Some(holder) = m.extra.leash
+            {
+                let at = [m.position.x, m.position.y, m.position.z];
+                let kind = super::native_hooks::mob_kind(&m);
+                self.drop_fuse_discarded_leash(m.id, holder, at, &kind);
+            }
             let names: Vec<&'static str> = m
                 .extra
                 .effects
