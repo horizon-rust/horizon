@@ -706,7 +706,9 @@ impl Inner {
     /// now that this slot is free, if work is still queued under the target.
     fn free_slot(self: &Arc<Self>, worker: usize) {
         lock(&self.sched).live[worker] = false;
-        if self.running.load(Ordering::SeqCst) < self.target.load(Ordering::SeqCst) && any_queued(self) {
+        if self.running.load(Ordering::SeqCst) < self.target.load(Ordering::SeqCst)
+            && any_queued(self)
+        {
             self.wake_one();
         }
     }
