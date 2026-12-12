@@ -36,8 +36,10 @@ const UTC_IDS: [&str; 8] = [
 pub fn is_utc() -> bool {
     #[cfg(unix)]
     if let Some(tz) = std::env::var("TZ").ok().filter(|tz| !tz.is_empty()) {
-        // POSIX `TZ=:Etc/UTC` names the same zone as `TZ=Etc/UTC`.
-        return UTC_IDS.contains(&tz.trim_start_matches(':'));
+        // POSIX `TZ=:Etc/UTC` names the same zone as `TZ=Etc/UTC`, and OpenJDK strips a leading
+        // `posix/` on Linux (`TZ=posix/Etc/UTC`) before the zone-id lookup.
+        let tz = tz.trim_start_matches(':');
+        return UTC_IDS.contains(&tz.strip_prefix("posix/").unwrap_or(tz));
     }
     iana_time_zone::get_timezone().is_ok_and(|id| UTC_IDS.contains(&id.as_str()))
 }
