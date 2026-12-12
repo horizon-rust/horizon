@@ -65,7 +65,11 @@ mod tests {
                     .any(|(pos, _)| *pos == [2, 64, 1]),
                 "drawn past 400 ticks until the sweep"
             );
-            game.tick().unwrap();
+            // A Client-role game's `tick()` runs no level since the
+            // window/server tick split: land the tick the way
+            // `ClientLevel.tick` does, `tickTime` then the sweep.
+            game.world.game_time += 1;
+            game.expire_client_cracks();
             assert_eq!(
                 game.world.game_time, sweep,
                 "the tick lands on the sweep multiple"
