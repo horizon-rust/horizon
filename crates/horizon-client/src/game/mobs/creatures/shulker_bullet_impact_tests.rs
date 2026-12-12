@@ -227,3 +227,72 @@ fn a_loaded_bullet_whose_target_is_here_keeps_homing_on_it() {
         );
     });
 }
+
+/// A guest is no mob, so `who_by_uuid` cannot name it (and an admitted
+/// guest's UUID never enters `persist.uuids`): a bullet whose retained
+/// `Target` UUID is a present guest's resolves to that guest by UUID and
+/// keeps homing and saving its `Target`; once the guest disconnects the
+/// same lookup answers nothing and latches like any other miss.
+#[test]
+#[ignore = "daily"]
+fn a_bullet_targeting_a_guest_keeps_homing_on_them_until_they_leave() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        // Guest 12 (uuid 12, entity 12), placed at (3, 64, 5) by the fixture.
+        let guest_uuid = horizon_client::lan::playerdata::uuid_ints(12);
+        let mut b = bullet(Vec3::new(3.5, 66.5, 5.5));
+        b.target_uuid = Some(guest_uuid);
+        game.spawn_mob_projectile(b);
+
+        game.tick_projectiles_now().unwrap();
+        assert!(
+            matches!(
+                &game.creatures.projectiles[0].kind,
+                ProjectileKind::ShulkerBullet {
+                    target: Some(Who::Mob(12)),
+                    ..
+                }
+            ),
+            "the guest resolves by UUID on the first tick"
+        );
+        assert_eq!(
+            game.creatures.projectiles[0].target_uuid,
+            Some(guest_uuid),
+            "and the UUID is kept"
+        );
+        let saved = horizon_client::entity_nbt::spit_or_bullet_to_nbt(
+            &game.creatures.projectiles[0],
+            [1; 4],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            horizon_client::entity_nbt::bullet_target(&saved),
+            Some(guest_uuid),
+            "and the save persists the guest Target"
+        );
+
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .retain(|g| g.conn != 12);
+        game.tick_projectiles_now().unwrap();
+        assert!(
+            matches!(
+                &game.creatures.projectiles[0].kind,
+                ProjectileKind::ShulkerBullet { target: None, .. }
+            ),
+            "the disconnected guest answers nothing"
+        );
+        assert_eq!(
+            game.creatures.projectiles[0].target_uuid, None,
+            "and the reference latches away"
+        );
+    });
+}
