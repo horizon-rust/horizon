@@ -3082,6 +3082,7 @@ dependencies = [
 name = "horizon-core"
 version = "0.1.0"
 dependencies = [
+ "horizon-simd",
  "libm",
  "lz4_flex",
  "serde",
@@ -3473,6 +3474,10 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "zip",
 ]
+
+[[package]]
+name = "horizon-simd"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-system"

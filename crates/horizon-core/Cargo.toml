@@ -11,6 +11,7 @@ description = "Horizon simulation foundations for the pinned vanilla Java Editio
 rng-trace = []
 
 [dependencies]
+horizon-simd = { path = "../horizon-simd" }
 libm = "=0.2.16"
 # Warm terrain sections' block words (paletted.rs `compress_words`); already in the tree for region files.
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }

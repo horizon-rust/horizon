@@ -1652,12 +1652,13 @@ fn saved_block_entity(
         .filter(|tag| crate::block_entity_nbt::id(tag) == crate::block_entity_nbt::id(&current));
     let merged = match source {
         Some(original) => {
-            let loaded = decode_block_entity(original).map_or_else(
+            let decoded = decode_block_entity(original);
+            let loaded = decoded.as_ref().map_or_else(
                 || current.clone(),
-                |(q, e)| {
-                    let mut loaded = block_entity_encode::encode(q, &e, block);
+                |(q, loaded_entity)| {
+                    let mut loaded = block_entity_encode::encode(*q, loaded_entity, block);
                     if !matches!(
-                        e,
+                        loaded_entity,
                         crate::containers::BlockEntity::Banner(_)
                             | crate::containers::BlockEntity::Sign(_)
                             | crate::containers::BlockEntity::Mod(_)
@@ -1674,6 +1675,31 @@ fn saved_block_entity(
                     loaded
                 },
             );
+            // `LevelChunk.getBlockEntityNbtForSaving`: an entity its chunk
+            // kept packed (`keepPacked`, never unpacked) saves a copy of its
+            // saved tag with `keepPacked` true, load-only and unmodelled
+            // fields included. An entity the game changed since loading
+            // saves decoded instead. The change test compares the models,
+            // not only their encodings: the encode never writes every model
+            // field (a brushable's `hit_direction`, which brushing sets), so
+            // an encoded-tag match alone would resave a brushed entity's
+            // stale packed tag. `BlockEntity` has no `PartialEq`; the Debug
+            // forms are compared, and a mismatch (e.g. a map's iteration
+            // order) only falls back to the decoded save. The provenance
+            // (disk-codec) save re-encodes items from the models, so it
+            // keeps the decoded form.
+            if current == loaded
+                && !horizon_core::provenance::in_disk_codec()
+                && crate::entity_nbt::flag(original, "keepPacked")
+                && decoded.as_ref().is_some_and(|(_, loaded_entity)| {
+                    format!("{loaded_entity:?}") == format!("{e:?}")
+                })
+                && let Tag::Compound(map) = original
+            {
+                let mut packed = map.clone();
+                packed.insert("keepPacked".into(), Tag::Byte(1));
+                return Tag::Compound(packed);
+            }
             merge_block_entity(original, &loaded, &current)
         }
         None => current,
@@ -4029,13 +4055,31 @@ pub enum DatIssue {
     /// It exists but does not read as a level: why.
     Unreadable(String),
 }
+/// `LevelVersion.parse` + `LevelStorageSource.makeLevelSummary`'s gate: the
+/// `Data` compound's `version` (`asInt(0)` when absent or not a number —
+/// 19132 for the Region format, 19133 for Anvil), anything else throws
+/// `Unknown data version: <hex>` there.
+fn level_data_version(data: &Tag) -> Option<i32> {
+    match number(data.get("version")).unwrap_or(0) as i32 {
+        version @ (19132 | 19133) => Some(version),
+        _ => None,
+    }
+}
 /// `LevelStorageAccess.collectIssues`: why level.dat (level.dat_old with
 /// `old`) can't be read as the world's level data, `None` when it can.
+/// `collectIssues` calls `makeLevelSummary` and throws away the summary; its
+/// only effect here is that gate on `Data.version`.
 pub fn level_dat_issue(dir: &Path, old: bool) -> Option<DatIssue> {
     let file = if old { "level.dat_old" } else { "level.dat" };
     match try_read_dat(&dir.join(file)) {
-        Ok(root) if matches!(root.get("Data"), Some(Tag::Compound(_))) => None,
-        Ok(_) => Some(DatIssue::Unreadable("Invalid root tag".into())),
+        Ok(root) => match root.get("Data") {
+            Some(data @ Tag::Compound(_)) if level_data_version(data).is_some() => None,
+            Some(data @ Tag::Compound(_)) => Some(DatIssue::Unreadable(format!(
+                "Unknown data version: {:x}",
+                number(data.get("version")).unwrap_or(0) as i32 as u32
+            ))),
+            _ => Some(DatIssue::Unreadable("Invalid root tag".into())),
+        },
         Err(issue) => Some(issue),
     }
 }
@@ -4111,10 +4155,18 @@ pub(crate) fn back_up_unreadable_player(path: &Path) {
         && read_dat(path).is_none()
         && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
     {
-        let _ = fs::copy(
-            path,
-            path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp())),
-        );
+        // Vanilla's `Files.copy` has no `REPLACE_EXISTING`: an existing (or
+        // planted symlink) destination refuses the copy instead of being
+        // truncated or followed out of the player-data directory.
+        let destination = path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp()));
+        if let Ok(mut backup) = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            && let Ok(mut source) = fs::File::open(path)
+        {
+            let _ = std::io::copy(&mut source, &mut backup);
+        }
     }
 }
 /// Write a gzip NBT file the way vanilla does (`<name>_new`, keep `_old`).
@@ -4627,6 +4679,10 @@ pub struct Level {
     /// `LivingEntity.addAdditionalSaveData`'s `FallFlying`: the player was
     /// gliding (shared flag 7), so the glide goes on after the load.
     pub fall_flying: bool,
+    /// `LivingEntity`'s `sleeping_pos`: the head of the bed the player
+    /// sleeps in while asleep, so a sleeper saved in bed loads asleep
+    /// (and wakes on the first tick if the bed is gone).
+    pub sleeping_pos: Option<[i32; 3]>,
     /// Current body's save projection: its impulse context (the grace time and the
     /// wind charge's impact point). None before a live body supplies it; retained raw
     /// data stays intact until then.
@@ -4758,8 +4814,14 @@ impl Level {
         Self::read_root(dir, read_level_dat(dir)?, registry)
     }
     /// `read` from level.dat alone, without the level.dat_old fallback: what the world list reads.
+    /// `readLevelSummary`: a `Data.version` `makeLevelSummary` rejects makes the
+    /// world a corrupted summary, which read+Data alone would miss.
     pub fn read_summary(dir: &Path) -> Option<Self> {
         let root = read_dat(&dir.join("level.dat"))?;
+        if !matches!(root.get("Data"), Some(data @ Tag::Compound(_)) if level_data_version(data).is_some())
+        {
+            return None;
+        }
         Self::read_root(
             dir,
             horizon_world::datafix::summary(root),
@@ -4945,6 +5007,12 @@ impl Level {
         // LivingEntity.readAdditionalSaveData: `getBooleanOr("FallFlying",
         // false)` sets shared flag 7; any numeric tag counts, as a byte.
         self.fall_flying = n("FallFlying").unwrap_or(0) != 0;
+        // LivingEntity.readAdditionalSaveData: `sleeping_pos` sets the
+        // sleeping pose again; anything but a 3-int array leaves it awake.
+        self.sleeping_pos = match p.get("sleeping_pos") {
+            Some(Tag::IntArray(a)) if a.len() == 3 => Some([a[0], a[1], a[2]]),
+            _ => None,
+        };
         self.seen_credits = n("seenCredits").unwrap_or(0) != 0;
         self.post_effects = match p.get("post_effects") {
             Some(Tag::List(list)) => list
@@ -5073,6 +5141,7 @@ impl Level {
                 "recipeBook",
                 "LastDeathLocation",
                 "previousPlayerGameType",
+                "sleeping_pos",
             ] {
                 map.remove(&JavaString::from(key));
             }
@@ -5273,6 +5342,11 @@ impl Level {
         }
         if let Some(pos) = self.position {
             entries.push(("Pos", doubles(&pos)));
+        }
+        // LivingEntity.addAdditionalSaveData stores `sleeping_pos` only
+        // while the player sleeps; awake, a stale loaded key goes.
+        if let Some(pos) = self.sleeping_pos {
+            entries.push(("sleeping_pos", Tag::IntArray(pos.to_vec())));
         }
         entries.push(("seenCredits", Tag::Byte(i8::from(self.seen_credits))));
         // `output.store` writes the list even when it is empty.
