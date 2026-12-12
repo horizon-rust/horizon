@@ -254,9 +254,16 @@ impl Dimensions {
         }
         validate_native_guard(world)?;
         let canonical_world = fs::canonicalize(world)?;
-        let root = native_dimension_path(world, &canonical_world, root)?;
-        let store = root.join(STORE_DIR);
         let mut open = self.open.lock().unwrap();
+        let root = native_dimension_path(world, &canonical_world, root)?;
+        // A concurrent first open may have created the directory under another
+        // spelling. Resolve it while holding the same lock as insertion.
+        let root = match fs::canonicalize(&root) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => root,
+            Err(error) => return Err(error.into()),
+        };
+        let store = root.join(STORE_DIR);
         loop {
             if open.dimensions.values().any(
                 |entry| matches!(entry, Entry::Converting { world } if world == &canonical_world),
@@ -313,6 +320,7 @@ impl Dimensions {
             shape,
             health.clone(),
         )?;
+        let root = fs::canonicalize(root)?;
         open.worlds
             .insert(canonical_world.clone(), Arc::downgrade(&health));
         backend.lease = Some(Lease {

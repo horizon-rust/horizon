@@ -21,7 +21,7 @@ use horizon_core::{nbt::NamedTag, provenance};
 use horizon_threads::sizing::{self, Pool};
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -65,7 +65,7 @@ struct NativeBackend {
     decoder: Arc<ChunkCodec>,
     tracker: Mutex<DeltaCodec>,
     positions: gate::Positions,
-    writer: Mutex<BTreeSet<Key>>,
+    writer: Mutex<()>,
     health: Arc<WorldHealth>,
     lease: Option<factory::Lease>,
 }
@@ -124,7 +124,15 @@ impl NativeBackend {
     ) -> io::Result<Self> {
         let tracker = DeltaCodec::new(Codec::default());
         Ok(Self {
-            store: SectorStore::open(vfs, root, SectorOptions::default())?,
+            store: SectorStore::open(
+                vfs,
+                root,
+                SectorOptions {
+                    commit_each_flush: true,
+                    recover_whole_regions: true,
+                    ..SectorOptions::default()
+                },
+            )?,
             root: root.into(),
             shape,
             decoder: tracker.codec(),
@@ -225,40 +233,17 @@ impl NativeBackend {
         }
     }
 
-    fn publish(
-        &self,
-        pending_cleanup: &mut BTreeSet<Key>,
-        mut writes: Vec<Write<'_>>,
-    ) -> io::Result<()> {
-        let mut cleanup_after_sync = BTreeSet::new();
-        let mut cleanup_before_ack = Vec::new();
-        for (key, bytes) in &writes {
+    fn publish(&self, mut writes: Vec<Write<'_>>) -> io::Result<()> {
+        // A base and the removal of its old delta must share one region root.
+        // Whole-region recovery keeps the old pair together if the new base tears.
+        for i in 0..writes.len() {
+            let key = writes[i].0;
             if key.kind == KIND_CHUNK {
-                let part = Key::new(KIND_PART, key.x, key.z);
-                if pending_cleanup.remove(&part) || self.store.contains_key(part)? {
-                    if bytes.is_some_and(is_native_record) {
-                        cleanup_before_ack.push((part, None));
-                    } else {
-                        cleanup_after_sync.insert(part);
-                    }
-                }
-            } else if key.kind == KIND_PART {
-                pending_cleanup.remove(key);
+                writes.push((Key::new(KIND_PART, key.x, key.z), None));
             }
         }
-        writes.extend(
-            std::mem::take(pending_cleanup)
-                .into_iter()
-                .map(|key| (key, None)),
-        );
         self.store.write(&writes)?;
-        self.store.sync()?;
-        if !cleanup_before_ack.is_empty() {
-            self.store.write(&cleanup_before_ack)?;
-            self.store.sync()?;
-        }
-        *pending_cleanup = cleanup_after_sync;
-        Ok(())
+        self.store.sync()
     }
 }
 
@@ -337,7 +322,7 @@ impl Backend for NativeBackend {
 
     fn write(&self, folder: &str, records: &[RecordAt<'_>]) -> Result<()> {
         let kind = kind(folder)?;
-        let mut pending_cleanup = self.writer.lock().unwrap();
+        let _writer = self.writer.lock().unwrap();
         self.check_failure()?;
         if records.is_empty() {
             return Ok(());
@@ -383,7 +368,7 @@ impl Backend for NativeBackend {
             .collect();
         let _publishing = self.health.publishing.lock().unwrap();
         self.check_failure()?;
-        if let Err(err) = self.publish(&mut pending_cleanup, writes) {
+        if let Err(err) = self.publish(writes) {
             self.latch_failure(&format!("write {folder}"), &err);
             return Err(err.into());
         }

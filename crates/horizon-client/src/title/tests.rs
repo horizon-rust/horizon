@@ -2475,6 +2475,25 @@ fn optimizing_without_a_backup_upgrades_chunks_and_returns_to_the_list() {
 }
 
 #[test]
+fn optimize_refuses_a_world_locked_after_selection() {
+    for action in ["Create Backup and Optimize", "I Know What I'm Doing!"] {
+        let mut f = Fixture::new();
+        f.world("World", "World");
+        let file = old_entity_chunk(&f, "World");
+        let before = fs::read(&file).unwrap();
+        f.select();
+        f.click("Edit");
+        f.click("Optimize World");
+        let _lock = crate::save::SessionLock::acquire(&f.title.saves.join("World")).unwrap();
+        f.click(action);
+        assert!(matches!(f.title.mode, Mode::Error { .. }));
+        assert!(f.title.backup.is_none());
+        assert!(f.title.optimize.is_none());
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+}
+
+#[test]
 fn optimizing_after_a_backup_starts_when_the_backup_is_done() {
     let mut f = Fixture::new();
     f.world("World", "World");
@@ -2484,10 +2503,14 @@ fn optimizing_after_a_backup_starts_when_the_backup_is_done() {
     f.click("Optimize World");
     f.click("Create Backup and Optimize");
     assert!(matches!(f.title.mode, Mode::Backup { .. }));
+    let dir = f.title.saves.join("World");
+    assert!(crate::save::SessionLock::is_locked(&dir));
     f.finish_backup();
     assert!(matches!(f.title.mode, Mode::Optimize { .. }));
+    assert!(crate::save::SessionLock::is_locked(&dir));
     assert!(f.title.pending_toast.is_some());
     wait_while_optimizing(&mut f);
+    assert!(!crate::save::SessionLock::is_locked(&dir));
     assert_eq!(chunk_version(&file), horizon_world::DATA_VERSION);
 }
 
@@ -2504,6 +2527,9 @@ fn cancel_stops_the_optimization() {
     f.click("Cancel");
     assert!(matches!(f.title.mode, Mode::Select { .. }));
     assert!(f.title.optimize.is_none());
+    assert!(!crate::save::SessionLock::is_locked(
+        &f.title.saves.join("World")
+    ));
 }
 
 #[test]

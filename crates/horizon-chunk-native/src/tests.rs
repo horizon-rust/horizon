@@ -257,6 +257,21 @@ fn canonical_paths_share_one_backend_and_reopen_after_drop() {
 }
 
 #[test]
+fn factory_matches_case_aliases_only_when_the_filesystem_does() {
+    let directory = tempfile::tempdir().unwrap();
+    let world = directory.path();
+    save::Level::default().write_new_native(world).unwrap();
+    let native = factory();
+    let first = native(world, &world.join("Dimension"), SHAPE)
+        .unwrap()
+        .unwrap();
+    let alias = world.join("dimension");
+    let same_directory = alias.exists();
+    let second = native(world, &alias, SHAPE).unwrap().unwrap();
+    assert_eq!(Arc::ptr_eq(&first, &second), same_directory);
+}
+
+#[test]
 fn second_open_refuses_a_failed_backend() {
     let directory = tempfile::tempdir().unwrap();
     let world = directory.path();
@@ -443,7 +458,7 @@ fn replacements_remove_delta_and_route_native_deleted_and_proto_reads() {
     backend
         .write("region", &[(TARGET, BackendRecord::Delete)])
         .unwrap();
-    assert!(backend.store.contains_key(part(TARGET)).unwrap());
+    assert!(!backend.store.contains_key(part(TARGET)).unwrap());
     assert_eq!(read(&backend, TARGET), Export::Missing);
     assert_eq!(read_tag_at(&backend, TARGET), None);
 
@@ -452,7 +467,7 @@ fn replacements_remove_delta_and_route_native_deleted_and_proto_reads() {
     backend
         .write("region", &[(TARGET, BackendRecord::Tag(&tag))])
         .unwrap();
-    assert!(backend.store.contains_key(part(TARGET)).unwrap());
+    assert!(!backend.store.contains_key(part(TARGET)).unwrap());
     assert_eq!(read(&backend, TARGET), Export::Tag(bytes(&tag)));
     assert_eq!(read_tag_at(&backend, TARGET), Some(bytes(&tag)));
     backend
@@ -1357,6 +1372,79 @@ fn block_entity_cache_does_not_reuse_a_tag_from_another_level_store() {
 }
 
 #[test]
+fn damaged_last_flush_after_power_loss_stops_saves_instead_of_rolling_back() {
+    let vfs = Arc::new(SimVfs::new());
+    let backend = open(vfs.clone());
+    pair_with_delta(&backend, TARGET, 1);
+    let delta = backend.store.read(part(TARGET)).unwrap().unwrap();
+    vfs.lose_power_after(0);
+    drop(backend);
+    let image = Arc::new(vfs.crash(Crash::LoseAll, &mut Rng::new(0)));
+    corrupt_payload(&image, &delta);
+
+    let reopened = open(image);
+    assert!(reopened.load_chunk(TARGET.0, TARGET.1, &context()).is_err());
+    assert!(reopened.storage_failure().unwrap().contains("checksum"));
+    assert!(write_chunk(&reopened, &chunk(ANCHOR, 3)).is_err());
+}
+
+fn corrupt_payload(vfs: &SimVfs, payload: &[u8]) {
+    let (rx, rz) = part(TARGET).region();
+    let path = root().join(format!("r.{rx}.{rz}.sr"));
+    let file = vfs.open(&path, false).unwrap();
+    let mut bytes = vec![0; file.len().unwrap() as usize];
+    read_exact_at(&*file, &mut bytes, 0).unwrap();
+    let offset = bytes
+        .windows(payload.len())
+        .position(|w| w == payload)
+        .unwrap();
+    assert!(vfs.corrupt_bit(&path, offset as u64 * 8));
+}
+
+#[test]
+fn torn_replacement_restores_the_previous_base_and_delta_together() {
+    let vfs = Arc::new(SimVfs::new());
+    let backend = open(vfs.clone());
+    let prior = pair_with_delta(&backend, TARGET, 1);
+    let base = Key::chunk(TARGET.0, TARGET.1);
+    let replacement = b"uncommitted replacement payload";
+    backend
+        .store
+        .write(&[(base, Some(replacement)), (part(TARGET), None)])
+        .unwrap();
+    vfs.lose_power_after(0);
+    drop(backend);
+    let image = Arc::new(vfs.crash(Crash::KeepAll, &mut Rng::new(0)));
+    corrupt_payload(&image, replacement);
+    let reopened = open(image);
+    assert_eq!(
+        read(&reopened, TARGET),
+        Export::Native(bytes(&export(&prior)))
+    );
+}
+
+#[test]
+fn interrupted_full_replacement_never_reads_an_obsolete_damaged_delta() {
+    let probe = Arc::new(Probe::default());
+    let backend = open(probe.clone());
+    pair_with_delta(&backend, TARGET, 1);
+    let delta = backend.store.read(part(TARGET)).unwrap().unwrap();
+    corrupt_payload(&probe.sim, &delta);
+    let replacement = chunk(TARGET, 3);
+    let power = probe.sim.clone();
+    probe.on_next_sync(move || power.lose_power_after(0));
+    let _ = write_chunk(&backend, &replacement);
+    drop(backend);
+
+    let reopened = open(Arc::new(probe.sim.crash(Crash::LoseAll, &mut Rng::new(0))));
+    assert_eq!(
+        read(&reopened, TARGET),
+        Export::Native(bytes(&export(&replacement)))
+    );
+    assert!(!reopened.store.contains_key(part(TARGET)).unwrap());
+}
+
+#[test]
 fn acknowledged_replacement_does_not_depend_on_an_obsolete_part_after_power_loss() {
     for variant in 0..3 {
         let vfs = Arc::new(SimVfs::new());
@@ -1387,10 +1475,7 @@ fn acknowledged_replacement_does_not_depend_on_an_obsolete_part_after_power_loss
         vfs.lose_power_after(0);
         drop(backend);
         let recovered = open(Arc::new(vfs.crash(Crash::LoseAll, &mut Rng::new(variant))));
-        assert_eq!(
-            recovered.store.contains_key(part(TARGET)).unwrap(),
-            variant != 0
-        );
+        assert!(!recovered.store.contains_key(part(TARGET)).unwrap());
         assert_eq!(read(&recovered, TARGET), expected);
         assert_eq!(read_tag_at(&recovered, TARGET), rest);
         write_chunk(&recovered, &replacement).unwrap();
@@ -1492,7 +1577,7 @@ fn seeded_power_cuts_preserve_acknowledged_records_and_never_mix_versions() {
             "seed {seed}"
         );
         assert!(
-            backend.store.contains_key(part(CLEANUP)).unwrap(),
+            !backend.store.contains_key(part(CLEANUP)).unwrap(),
             "seed {seed}"
         );
         vfs.lose_power_after(offset);
