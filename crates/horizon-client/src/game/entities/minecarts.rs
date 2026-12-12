@@ -1458,10 +1458,10 @@ impl Game<'_> {
                 .bounds()
                 .inflate(Vec3::new(f64::from(0.2f32), 0.0, f64::from(0.2f32)));
             let (teams, own) = (self.mob_teams(), self.team_with_owner(c.id, || None));
-            let candidate = self
+            let candidates: Vec<u32> = self
                 .mobs
                 .iter()
-                .find(|m| {
+                .filter(|m| {
                     !m.removed
                         && m.extra.mount != Some(c.id)
                         && hitbox.intersects(m.bounds())
@@ -1471,11 +1471,17 @@ impl Game<'_> {
                         && &*m.kind.id != "minecraft:player"
                         && can_ride_cart(m.species(), m.extra.boarding_cooldown)
                 })
-                .map(|m| m.id);
-            if let Some(mob) = candidate
-                && self.native_mob_may_ride(mob, c.id, true)
-                && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
-            {
+                .map(|m| m.id)
+                .collect();
+            // Vanilla `pickupEntities` tries each candidate in turn and
+            // stops at the first successful `startRiding`.
+            for mob in candidates {
+                if !self.native_mob_may_ride(mob, c.id, true) {
+                    continue;
+                }
+                let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob) else {
+                    continue;
+                };
                 horizon_client::mobs::shulker::on_start_riding(m);
                 m.extra.mount = Some(c.id);
                 m.extra.passenger = true;
@@ -1486,6 +1492,7 @@ impl Game<'_> {
                 self.break_leash(mob, true, false);
                 self.note_started_riding(c.id);
                 self.vehicle_picked_up();
+                break;
             }
         }
         if !horizontal_collision && !vertical_collision {
@@ -1504,6 +1511,7 @@ impl Game<'_> {
                 .filter(|m| {
                     !m.removed
                         && hitbox.intersects(m.bounds())
+                        && offered_pickup(m.pushable(), m.species(), m.alive())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
                 .map(|m| m.id)
@@ -1537,6 +1545,11 @@ impl Game<'_> {
                 if own_passenger {
                     continue;
                 }
+                // `Shulker.push(Entity)` is empty: a shulker counts as
+                // pushed but neither side is impulsed.
+                if !takes_push_from_cart(species) {
+                    continue;
+                }
                 // `entity.push(cart)`: `Entity.push(Entity)` both ways.
                 let other = self.mobs[j].position;
                 let Some(v) = super::boat_passengers::push_impulse(c.position, other) else {
@@ -1554,13 +1567,28 @@ impl Game<'_> {
         }
         // Another cart in the box: `AbstractMinecart.push` on it, whose
         // `pushOtherMinecart` has no facing gate under the experiment.
-        let others: Vec<usize> = self
-            .carts
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.id != c.id && hitbox.intersects(o.bounds()))
-            .map(|(j, _)| j)
-            .collect();
+        // A rideable cart's targets go through `pushableBy(cart)` like
+        // its mobs; the non-rideable branch has no team filter.
+        let others: Vec<usize> = if c.kind == CartKind::Rideable {
+            let own = self.team_with_owner(c.id, || None);
+            self.carts
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| {
+                    o.id != c.id
+                        && hitbox.intersects(o.bounds())
+                        && pushable_by(own, self.team_with_owner(o.id, || None), true)
+                })
+                .map(|(j, _)| j)
+                .collect()
+        } else {
+            self.carts
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.id != c.id && hitbox.intersects(o.bounds()))
+                .map(|(j, _)| j)
+                .collect()
+        };
         for j in others {
             pushed = true;
             let (this, other_pos, other_vel, other_furnace) = (

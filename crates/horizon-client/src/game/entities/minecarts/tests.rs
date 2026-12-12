@@ -725,6 +725,34 @@ fn a_new_cart_picks_up_then_continues_only_after_a_collision() {
             "a never-collision golem is not pushed"
         );
         assert_eq!(cart.velocity, Vec3::new(0.0, 0.0, 0.2));
+
+        // `EntitySelector.pushableBy(cart)` also carries the pushable
+        // half: a bat riding something else in the box is never a push
+        // target, and a shulker counts as pushed (`pushed` above) but
+        // `Shulker.push` is empty, so neither impulses the cart.
+        if let Some(golem) = game.mobs.iter_mut().find(|m| m.id == 3) {
+            golem.position = Vec3::new(20.5, 64.0, 20.5);
+        }
+        for (id, kind) in [(4u32, "minecraft:bat"), (5u32, "minecraft:shulker")] {
+            let mob_kind = game.res.mob_types().get(kind).unwrap().clone();
+            game.mobs
+                .push(Mob::new(id, mob_kind, Vec3::new(0.5, 64.0, 4.7), 0.0));
+            let mob = game.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            mob.extra.mount = Some(999);
+            mob.extra.passenger = true;
+            mob.velocity = Vec3::ZERO;
+            cart.velocity = Vec3::new(0.0, 0.0, 0.2);
+            assert!(!game.new_cart_push_and_pickup(&mut cart, true, false));
+            let mob = game.mobs.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(mob.velocity, Vec3::ZERO, "{kind} takes no cart push");
+            assert_eq!(
+                cart.velocity,
+                Vec3::new(0.0, 0.0, 0.2),
+                "nor does {kind} push the cart"
+            );
+            game.mobs.iter_mut().find(|m| m.id == id).unwrap().position =
+                Vec3::new(20.5, 64.0, 20.5);
+        }
     });
 }
 
