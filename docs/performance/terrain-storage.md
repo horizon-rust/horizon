@@ -8,10 +8,17 @@ both were measured, the encodings compared, what shipped and what it saves on a 
 11,778 fully generated chunks of a long-running survival world (16 random region files of the
 overworld), every array checked to read back byte for byte (`tools/terrain_storage_analysis.py`, offline, below):
 
-| Array | Raw | Zstd 1 | Zlib 1 | LZ4 | Rows (direct read) | 4³ bricks | Layers (16×16) |
+| Array | Raw | Zstd 1 | Zlib 1 | LZ4 | Rows (direct read) | 4³ bricks | Layers (16×16) † |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Light that varies (67,201 layers) | 131.3 MiB | 10.7 (−91.8 %) | 11.3 (−91.4 %) | 15.3 (−88.3 %) | **29.7 (−77.4 %)** | 37.2 (−71.6 %) | 73.2 (−44.2 %) |
+| Light that varies (67,201 layers) | 131.3 MiB | 10.7 (−91.8 %) | 11.3 (−91.4 %) | 15.3 (−88.3 %) | **29.7 (−77.4 %)** | 37.2 (−71.6 %) | 73.2 (−44.2 %) † |
 | Block indices (109,265 sections) | 225.5 MiB | 48.5 (−78.5 %) | 51.7 (−77.1 %) | **78.2 (−65.3 %)** | 111.7 (−50.5 %) | | |
+
+† The Layers (16×16) figure predates the `nibbles` buffer-size fix in
+`tools/terrain_storage_analysis.py` (the old helper padded each 128-byte layer slice with 3,840
+zero nibbles, inflating non-zero uniform layers) and has not been recomputed on the original
+world data, so treat it as unverified. It was a rejected option either way — the shipped choices
+(rows for light, LZ4 for block words) do not depend on it — and every other column was measured
+on whole-section inputs the helper path did not affect.
 
 - Light changes slowly in space: a light layer has 33 distinct 16-block rows on average out of 256.
   Keeping each distinct row once with an index per row (a palette of rows, as a
