@@ -470,6 +470,13 @@ fn stem_id(tag: Option<&Tag>) -> Option<String> {
         format!("minecraft:{id}")
     })
 }
+/// `WorldDimensions.bake`'s `checkStability` over data-pack dimension stems (id, JSON): one
+/// that is not vanilla-like makes the baked dimensions experimental.
+pub fn pack_stems_unstable(stems: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+    stems
+        .iter()
+        .any(|(key, json)| !dimension_is_vanilla_like(key, &json_tag(json)))
+}
 /// `WorldDimensions.isVanillaLike`: whether a saved dimension is the stable Overworld, Nether or
 /// End (`isStableOverworld`, `isStableNether`, `isStableEnd`); any other key never is.
 fn dimension_is_vanilla_like(key: &str, dimension: &Tag) -> bool {
