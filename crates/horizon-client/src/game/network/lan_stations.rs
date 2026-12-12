@@ -238,12 +238,28 @@ impl Game<'_> {
         window: Option<i32>,
         op: impl FnOnce(&mut Menu, &horizon_client::menu::Env),
     ) -> bool {
-        self.with_station_busy(conn, |game| game.lan_station_op_busy(conn, window, op))
+        self.lan_station_op_as(conn, conn, window, op)
+    }
+
+    /// `lan_station_op` on the station of `conn` with `actor`'s inventory, cursor, levels and
+    /// hooks: the player a view lets work at another player's station (`lan_view_extra_click`).
+    /// The client of `conn` is sent what changed; the actor's is the caller's.
+    pub(super) fn lan_station_op_as(
+        &mut self,
+        conn: u32,
+        actor: u32,
+        window: Option<i32>,
+        op: impl FnOnce(&mut Menu, &horizon_client::menu::Env),
+    ) -> bool {
+        self.with_station_busy(conn, |game| {
+            game.lan_station_op_busy(conn, actor, window, op)
+        })
     }
 
     fn lan_station_op_busy(
         &mut self,
         conn: u32,
+        actor: u32,
         window: Option<i32>,
         op: impl FnOnce(&mut Menu, &horizon_client::menu::Env),
     ) -> bool {
@@ -262,13 +278,18 @@ impl Game<'_> {
         let guest = self
             .lan
             .as_ref()
-            .and_then(|host| host.hub.guests.iter().position(|g| g.conn == conn))
+            .and_then(|host| host.hub.guests.iter().position(|g| g.conn == actor))
             .filter(|&gi| {
                 !self
                     .lan
                     .as_ref()
                     .is_some_and(|h| h.hub.guests[gi].spectator())
             });
+        // Whose station it is: the offers an enchanting table makes are for them.
+        let owner = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guests.iter().position(|g| g.conn == conn));
         if let Some(gi) = guest {
             // createResult runs when the inputs change (or a rename): a click
             // elsewhere must not hand the hooks their own result again.
@@ -364,12 +385,12 @@ impl Game<'_> {
                     self.native_player_item_smithed(uuid, entity_id, inputs, result);
                 }
             }
-            self.lan_station_combined(conn, &mut gs, anvil_craft.as_ref());
+            self.lan_station_combined(conn, actor, &mut gs, anvil_craft.as_ref());
             if let Some(button) = gs.menu.enchant_button.take() {
-                self.lan_enchant(gi, &mut gs, button);
+                self.lan_enchant(gi, owner.unwrap_or(gi), &mut gs, button);
             }
             if std::mem::take(&mut gs.menu.enchant_changed) {
-                self.lan_enchant_offers(gi, &mut gs);
+                self.lan_enchant_offers(owner.unwrap_or(gi), &mut gs);
             }
         }
         if let Some(host) = self.lan.as_mut() {
@@ -566,12 +587,13 @@ impl Game<'_> {
     fn lan_station_combined(
         &mut self,
         conn: u32,
+        actor: u32,
         gs: &mut GuestStation,
         craft: Option<&AnvilCraft>,
     ) {
         let change = std::mem::take(&mut gs.menu.level_change);
         if change != 0 {
-            self.as_guest(conn, |g| g.give_levels(change));
+            self.as_guest(actor, |g| g.give_levels(change));
         }
         if !std::mem::take(&mut gs.menu.combined) {
             return;
@@ -589,7 +611,7 @@ impl Game<'_> {
                 && let Some((uuid, name)) = self
                     .lan
                     .as_ref()
-                    .and_then(|host| host.hub.guests.iter().find(|g| g.conn == conn))
+                    .and_then(|host| host.hub.guests.iter().find(|g| g.conn == actor))
                     .map(|guest| (guest.uuid, guest.name.clone()))
             {
                 self.api_anvil_craft_post(uuid, &name, gs.pos, craft);
@@ -699,14 +721,16 @@ impl Game<'_> {
     /// `EnchantmentMenu.clickMenuButton`'s `access.execute`: the item gets
     /// the offer's enchantments, the guest pays its levels and lapis and
     /// gets a new seed, the table sounds, and the offers are made again.
-    fn lan_enchant(&mut self, gi: usize, gs: &mut GuestStation, button: usize) {
+    /// `gi` is the player who clicks and pays; `seed_gi` owns the table's offers, so their seed
+    /// is the one the offers were made with (the same player, unless a view lets another click).
+    fn lan_enchant(&mut self, gi: usize, seed_gi: usize, gs: &mut GuestStation, button: usize) {
         let Some(item) = gs.menu.slot(0).cloned() else {
             return;
         };
         let Some((seed, creative, conn, uuid, entity_id, name)) = self.lan.as_ref().map(|host| {
             let g = &host.hub.guests[gi];
             (
-                g.xp_seed,
+                host.hub.guests[seed_gi].xp_seed,
                 g.creative(),
                 g.conn,
                 g.uuid,
@@ -746,7 +770,9 @@ impl Game<'_> {
         if let Some(host) = self.lan.as_mut() {
             {
                 let value = new_seed;
-                host.hub.guests.update(gi, |guest| guest.xp_seed = value);
+                host.hub
+                    .guests
+                    .update(seed_gi, |guest| guest.xp_seed = value);
             }
         }
         let env = self.menu_env();
@@ -759,7 +785,7 @@ impl Game<'_> {
             gs.menu.set_slot(&env, 1, lapis.filter(|l| l.count > 0));
         }
         gs.menu.enchant_changed = false;
-        self.lan_enchant_offers(gi, gs);
+        self.lan_enchant_offers(seed_gi, gs);
         let pitch = self.world.random.next_float() * 0.1 + 0.9;
         let at = gs.pos.map(|v| f64::from(v) + 0.5);
         self.audio.play(

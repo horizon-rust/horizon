@@ -823,7 +823,17 @@ impl Hub {
         }
         // A native mod's menu: the click is the mod's to answer, and the
         // whole menu and the cursor go back as they were.
-        if in_menu && self.guests[i].menu.as_ref().map(|m| m.slots) == Some(Slots::Native) {
+        self.refresh_player_views();
+        // A player view runs the vanilla click on its mirror of the target's storage.
+        if in_menu
+            && self.guests[i].menu.as_ref().map(|m| m.slots) == Some(Slots::Native)
+            && self.view_of(i).is_none()
+        {
+            self.guests.update(i, |g| {
+                if let Some(m) = g.menu.as_mut() {
+                    track_native_drag(m, p);
+                }
+            });
             self.native_menu_events.push(NativeMenuEvent::Click {
                 uuid: self.guests[i].uuid,
                 window: p.container,
@@ -889,6 +899,35 @@ impl Hub {
             container_limits,
             sounds: Vec::new(),
         })
+    }
+
+    /// The drag the guest has open in window `window` (0: their inventory menu), as its type
+    /// (0 split evenly, 1 one each, 2 clone) and the window slots collected so far. `None` when
+    /// there is no window or no drag.
+    pub fn open_drag(&self, conn: u32, window: i32) -> Option<(u8, Vec<usize>)> {
+        let g = self.guest(conn)?;
+        if window == 0 {
+            g.drag.clone()
+        } else {
+            g.menu
+                .as_ref()
+                .filter(|m| m.window == window)
+                .and_then(|m| m.drag.clone())
+        }
+    }
+
+    /// End the guest's open drag in `window` without applying it (a mod canceled it).
+    pub fn cancel_drag(&mut self, conn: u32, window: i32) {
+        let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
+            return;
+        };
+        self.guests.update(i, |g| {
+            if window == 0 {
+                g.drag = None;
+            } else if let Some(m) = g.menu.as_mut().filter(|m| m.window == window) {
+                m.drag = None;
+            }
+        });
     }
 
     /// The second step: the click itself, on the guest and the container's slots the first step
@@ -1058,9 +1097,14 @@ impl Hub {
             sounds,
             ..
         } = prepared;
+        let viewing = self.view_of(i).is_some();
         self.guests.update(i, |guest| {
             if let (Some(source), Some(items)) = (source, items) {
-                source.write(world, guest, items);
+                if viewing {
+                    guest.native_menu = items;
+                } else {
+                    source.write(world, guest, items);
+                }
             }
             if in_menu {
                 if let Some(m) = guest.menu.as_mut() {
@@ -1070,6 +1114,9 @@ impl Hub {
                 guest.drag = drag;
             }
         });
+        if viewing {
+            self.write_player_view(i);
+        }
         // BundleItem's sounds are `Player.playSound`: at the player, in the
         // players' source, for everyone near but the clicker, whose client
         // played its own prediction. Sent during the click, before its answer.
@@ -1347,6 +1394,7 @@ impl Hub {
 
     /// Slot changes of open containers (AbstractContainerMenu.broadcastChanges).
     pub fn sync_containers(&mut self, world: &World) {
+        self.refresh_player_views();
         for i in 0..self.guests.len() {
             let Some(menu) = self.guests[i]
                 .menu
@@ -1442,6 +1490,29 @@ fn global_level_event_position(pos: [i32; 3], player: [f64; 3], same_level: bool
     };
     let block = BlockPos::containing(at);
     [block.x, block.y, block.z]
+}
+
+/// A native mod's menu applies no click itself, so it keeps the drag the client reports (start,
+/// slots added, end) only to tell `inventory_drag` which slots it covered. Mirrors the start,
+/// add and end steps of `QUICK_CRAFT` without the rules a mod menu does not have.
+fn track_native_drag(menu: &mut Menu, p: &play::ContainerClick) {
+    if p.input != 5 {
+        menu.drag = None;
+        return;
+    }
+    let (stage, kind) = (p.button & 3, ((p.button >> 2) & 3) as u8);
+    match stage {
+        0 => menu.drag = (kind <= 2).then_some((kind, Vec::new())),
+        1 => {
+            if let (Some((_, slots)), Ok(i)) = (menu.drag.as_mut(), usize::try_from(p.slot))
+                && i < menu.size + 36
+                && !slots.contains(&i)
+            {
+                slots.push(i);
+            }
+        }
+        _ => menu.drag = None,
+    }
 }
 
 #[cfg(test)]

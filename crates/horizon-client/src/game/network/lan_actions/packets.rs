@@ -821,7 +821,10 @@ impl Game<'_> {
             }
             S::ContainerClick(p) => {
                 // The mods' veto precedes every implementation of the click.
-                if self.lan_container_click_vetoed(conn, &p) {
+                if self.lan_container_click_vetoed(conn, &p)
+                    || self.lan_menu_click_vetoed(conn, &p)
+                    || self.lan_inventory_drag_vetoed(conn, &p)
+                {
                     return;
                 }
                 if self.quarantine_click(conn, gi, &p) {
@@ -829,6 +832,7 @@ impl Game<'_> {
                 }
                 if self.lan_mod_quick_move(conn, &p)
                     || self.lan_merchant_click(conn, &p)
+                    || self.lan_view_extra_click(conn, &p)
                     || self.lan_inventory_click(conn, &p)
                     || self.lan_crafting_click(conn, &p)
                     || self.lan_machine_click(conn, &p)
@@ -848,6 +852,30 @@ impl Game<'_> {
                     .map(|m| m.slots);
                 let before = slots.and_then(|s| s.read(&self.world, &host.hub.guests[gi]));
                 let (drops, observed) = self.lan_hub_click(conn, &p);
+                // A click through a player view may have changed the target's crafting grid: the
+                // result is made again from it.
+                let viewed = self.lan.as_ref().and_then(|host| {
+                    let uuid = host.hub.guest(conn)?.uuid;
+                    let view = host.hub.view_of_player(uuid)?;
+                    let target = view.target;
+                    if !matches!(
+                        view.kind,
+                        horizon_client::lan::player_view::ViewKind::InventoryExtras {
+                            crafting: true,
+                            ..
+                        }
+                    ) {
+                        return None;
+                    }
+                    host.hub
+                        .guests
+                        .iter()
+                        .find(|g| g.placed && g.uuid == target)
+                        .map(|g| g.conn)
+                });
+                if let Some(target) = viewed {
+                    self.guest_craft_result(target);
+                }
                 // A click that changed the container's slots: BlockEntity.setChanged,
                 // so comparators read it again (a double chest's other half follows).
                 let Some(host) = self.lan.as_ref() else {

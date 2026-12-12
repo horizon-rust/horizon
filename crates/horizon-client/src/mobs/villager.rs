@@ -270,12 +270,16 @@ pub fn sleep_pose(m: &Mob) -> Option<(f32, [f32; 2])> {
         _ => return None,
     })
 }
-/// `Villager.tick` after `super.tick()`, with or without AI: the unhappy
-/// counter counts down and the gossip decays once a day.
-pub fn tick(m: &mut Mob, now: i64) {
+/// The unhappy head shake counts down by one tick (a villager's and a wandering trader's).
+pub fn count_down_unhappy(m: &mut Mob) {
     if m.extra.ints[0] > 0 {
         m.extra.ints[0] -= 1;
     }
+}
+/// `Villager.tick` after `super.tick()`, with or without AI: the unhappy
+/// counter counts down and the gossip decays once a day.
+pub fn tick(m: &mut Mob, now: i64) {
+    count_down_unhappy(m);
     ext_mut(m).maybe_decay(now);
 }
 /// A hurt sleeper wakes up (`LivingEntity.hurtServer`; the `checkBedExists`
@@ -293,6 +297,10 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             super::villager_brain::woken(m, w.game_time);
         }
     }
+}
+/// `AbstractVillager.setUnhappyCounter` for a mod: the ticks the head shake has left.
+pub fn set_unhappy_ticks(m: &mut Mob, ticks: i32) {
+    m.extra.ints[0] = ticks;
 }
 /// `Villager.setUnhappy`: shake the head for two seconds and say no.
 pub fn set_unhappy(m: &mut Mob, events: &mut Vec<MobEvent>) {

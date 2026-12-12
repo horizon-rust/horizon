@@ -1211,6 +1211,23 @@ pub trait PlayersBackendMut {
         replace: MenuReplace,
     ) -> Result<Option<i32>, OpenMenuError>;
     /// Side: server.
+    /// Opens a trading screen for a connected player with no villager behind it
+    /// (`Player.openMenu` of a `SimpleMenuProvider` over a stand-in `Merchant`, Paper's
+    /// `HumanEntity.openMerchant(Merchant, true)`): the screen is titled `title`, lists `offers`
+    /// in order and takes the vanilla trade rules (payments, uses, the result slot, shift
+    /// clicks). It replaces the menu they had open. No experience, restock or reputation
+    /// applies. The player's selection is told as `trade_select` (no villager) and
+    /// `merchant_trade_selected` (with the window); a trade taken is not told to
+    /// `trade_with_villager`, which names a trader. The window id, or Ok(None) when a mod
+    /// cancelled the open. A refused open leaves the old menu as it was.
+    #[access(WorldOnly)]
+    fn player_open_merchant(
+        &mut self,
+        player: PlayerRef,
+        title: Text,
+        offers: Vec<MerchantOffer>,
+    ) -> Result<Option<i32>, OpenMerchantError>;
+    /// Side: server.
     /// Opens vanilla workstation menu `menu` for a connected player with no block, as a Java
     /// item does with a `ContainerLevelAccess` at the player: `minecraft:crafting`, `loom`,
     /// `grindstone`, `cartography_table`, `stonecutter`, `smithing` or `anvil`. The station

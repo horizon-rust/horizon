@@ -508,6 +508,10 @@ pub struct Guest {
     /// (`InventoryMenu.craftSlots`, `resultSlots`), which the game computes.
     pub craft_grid: [Option<ItemStack>; 4],
     pub craft_result: Option<ItemStack>,
+    /// The own slots (inputs, result) of the workstation or furnace menu the guest has open, as
+    /// the game last copied them for a player view (`PlayerViewExtras::Workstation`); empty
+    /// with none open.
+    pub station_view: Vec<Option<ItemStack>>,
     /// The ender chest inventory (`PlayerEnderChestContainer`, 27 slots).
     pub ender_items: Vec<Option<ItemStack>>,
     /// What a native mod's menu shows (`Slots::Native`), while one is open.
@@ -988,6 +992,7 @@ impl Guest {
             provenance_observation: None,
             craft_grid: Default::default(),
             craft_result: None,
+            station_view: Vec::new(),
             ender_items: vec![None; 27],
             native_menu: Vec::new(),
             health: 20.0,
