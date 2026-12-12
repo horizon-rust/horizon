@@ -1238,7 +1238,12 @@ impl Game<'_> {
             .get("minecraft:powder_snow_walkable_mobs")
             .is_some_and(|members| members.contains("minecraft:armor_stand"));
         for i in 0..self.armor_stands.len() {
-            self.armor_stands[i].powder_snow_walkable = powder_snow_walkable;
+            // Written only if it changes: a `&mut` is a touch (sync_dirty), and
+            // assigning before the skip paths below would rebuild every resting
+            // stand's network state each tick.
+            if self.armor_stands[i].powder_snow_walkable != powder_snow_walkable {
+                self.armor_stands[i].powder_snow_walkable = powder_snow_walkable;
+            }
             let at = self.armor_stands[i].position;
             if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
                 // Written only if it changes: a `&mut` is a touch, and a stand out of range that
@@ -3873,6 +3878,13 @@ mod stand_stuck_tests {
         // `ClientLevel.addParticle` drops flakes past 32 blocks of the camera.
         game.particles.camera = [4.5, 193.0, 4.5];
         // Spawned particles queue in the engine until its next tick.
+        tick_particles(&mut game);
+        // One tick to establish the stuck state before the baseline: a new
+        // stand starts unstuck, so its first move keeps its horizontal
+        // velocity and a velocity-gated snowflake could satisfy the count
+        // below even if every stuck tick emitted nothing.
+        game.armor_stands[0].velocity.x = 0.3;
+        game.tick_armor_stands().unwrap();
         tick_particles(&mut game);
         let before = game.particles.len();
         for _ in 0..40 {

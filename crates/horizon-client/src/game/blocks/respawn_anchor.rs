@@ -145,15 +145,22 @@ impl Game<'_> {
             .and_then(|r| r.level_environment.as_ref())
         {
             Some(own) => own,
-            None => match self.dim {
-                Dim::Overworld => self.res.environment(),
-                Dim::Extra(_) => horizon_client::environment::Environment::for_level(
-                    self.dim.id(),
-                    self.res.environment(),
-                ),
-                Dim::Nether => self.res.nether_environment(),
-                Dim::End => self.res.end_environment(),
-            },
+            None => {
+                // The level's own environment over its dimension type's attributes and
+                // timelines (`Environment::for_level`: the table `set_level_types`
+                // publishes for every level a pack changed, the built-in three
+                // included). Sampling the base table directly would miss a pack
+                // that permits anchors in the Overworld through its type's
+                // `gameplay/respawn_anchor_works`, because the base overworld
+                // environment answers false and the dimension-flag fallback in
+                // `anchor_works_at` never runs for a boolean answer.
+                let base = match self.dim {
+                    Dim::Overworld | Dim::Extra(_) => self.res.environment(),
+                    Dim::Nether => self.res.nether_environment(),
+                    Dim::End => self.res.end_environment(),
+                };
+                horizon_client::environment::Environment::for_level(self.dim.id(), base)
+            }
         };
         let weather = if self.world.shape.sky_light
             && !self.world.shape.has_ceiling
@@ -1031,6 +1038,19 @@ mod pitch_preservation_controls {
             !game.anchor_works_at([10, 100, 10]),
             "the same place in the overworld: anchors explode there"
         );
+        // A data pack that permits anchors in the Overworld publishes its
+        // dimension type through the level table (`set_level_types`): sampling
+        // the environment through `for_level` picks its
+        // `gameplay/respawn_anchor_works` over the base overworld false.
+        horizon_client::environment::Environment::set_level_attributes(vec![(
+            "minecraft:overworld".to_owned(),
+            serde_json::json!({"attributes": {"minecraft:gameplay/respawn_anchor_works": true}}),
+        )]);
+        assert!(
+            game.anchor_works_at([10, 100, 10]),
+            "the pack's overworld type permits anchors there"
+        );
+        horizon_client::environment::Environment::set_level_attributes(Vec::new());
         game.dim = Dim::Nether;
         let c = RespawnConfig {
             dim: Dim::Nether,
