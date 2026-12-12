@@ -92,8 +92,15 @@ impl MobLevel for Game<'_> {
         at: [f64; 3],
         velocity: [f64; 3],
         pickup_delay: u32,
+        thrower: Option<[i32; 4]>,
     ) -> Option<u32> {
-        Game::spawn_item(self, stack, at, velocity, pickup_delay)
+        let id = Game::spawn_item(self, stack, at, velocity, pickup_delay)?;
+        if thrower.is_some()
+            && let Some(item) = self.dropped_item_mut(id)
+        {
+            item.thrower = thrower;
+        }
+        Some(id)
     }
     fn item_entity_mut(&mut self, id: u32) -> Option<&mut ItemEntity> {
         Game::dropped_item_mut(self, id)

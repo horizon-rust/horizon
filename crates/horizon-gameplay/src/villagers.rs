@@ -119,7 +119,7 @@ pub fn villager_throw<L: VillagerLevel + ?Sized>(
     let k = f64::from(0.3_f32);
     let at = [from.x, eye - k, from.z];
     let d = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
-    l.spawn_item(stack, at, [d.x * k, d.y * k, d.z * k], 10);
+    l.spawn_item(stack, at, [d.x * k, d.y * k, d.z * k], 10, None);
 }
 
 /// `TradeWithVillager.tick` for one pair: gossip (at most once in 1200

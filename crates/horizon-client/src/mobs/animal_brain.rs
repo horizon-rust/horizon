@@ -1630,8 +1630,7 @@ impl B {
                     && can_mate_with(m, cx.w, partner)
                     && visible_contains(m, cx.w, partner)
                     && now <= *spawn_at
-                    && !is_panicking(m)
-                    && !partner_panicking(cx.w, partner);
+                    && !is_panicking(m);
                 if !ok {
                     self.do_stop(m, cx);
                     return;
@@ -2045,11 +2044,11 @@ fn can_mate_with(m: &Mob, w: &MobWorld, partner: Who) -> bool {
     s.species == m.species()
         && s.in_love
         && m.extra.in_love > 0
+        // `AnimalMakeLove.findValidBreedPartner` and `canStillUse`:
+        // `!partner.isPanicking()`.
+        && !s.panicking
         && (m.species() != Species::Sniffer
             || sniffer::can_mate_state(sniffer::state(m)) && sniffer::can_mate_state(s.variant))
-}
-fn partner_panicking(_w: &MobWorld, _partner: Who) -> bool {
-    false
 }
 /// `AnimalMakeLove.findValidBreedPartner`.
 fn breed_partner(m: &mut Mob, w: &MobWorld) -> Option<Who> {
@@ -3152,6 +3151,39 @@ mod breeding_duration_tests {
             })
             .unwrap();
         assert_eq!((timed.min, timed.max), (110, 110));
+    }
+    /// `AnimalMakeLove.findValidBreedPartner` (and `canStillUse`, which
+    /// retests the remembered partner the same way) refuses a panicking
+    /// partner: `!partner.isPanicking()`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_panicking_partner_cannot_mate() {
+        use std::sync::Arc;
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let k = Arc::make_mut(&mut kind);
+        k.id = "minecraft:cow".into();
+        k.species = Species::Cow;
+        let mut partner = Mob::new(2, kind.clone(), Vec3::new(2.5, 64.0, 0.5), 0.0);
+        partner.extra.in_love = 600;
+        let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+        m.extra.in_love = 600;
+        let calm = [partner.seen(None, &crate::items::Items::empty())];
+        let ran = crate::mobs::world::with_test_world(&calm, |w, _| {
+            assert!(
+                can_mate_with(&m, w, Who::Mob(2)),
+                "a calm in-love partner can mate"
+            );
+        });
+        assert!(ran, "vanilla data is missing");
+        partner.ai.panicking = true;
+        let panicking = [partner.seen(None, &crate::items::Items::empty())];
+        let ran = crate::mobs::world::with_test_world(&panicking, |w, _| {
+            assert!(
+                !can_mate_with(&m, w, Who::Mob(2)),
+                "a panicking partner cannot mate"
+            );
+        });
+        assert!(ran, "vanilla data is missing");
     }
 }
 
