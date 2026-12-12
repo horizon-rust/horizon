@@ -335,7 +335,7 @@ FNR_SIDE=client FNR_TARGET=aarch64-apple-darwin FNR_MIXINS_FROM_SOURCE=1 \
   tools/ci/fn_replace_check.sh "$LAUNCHER" "$SDK_BASE" "$SCRATCH/macos-client"
 ```
 
-The SDK producer's four hosted legs must also complete `prebuilt_game.py build`, `smoke`, `start`, `exports`
+Each hosted SDK leg must complete `prebuilt_game.py build`, `smoke`, `start`, `exports`
 and `pack` on their real hosts. A local source check does not substitute for these platform results.
 
 ### Tests outside the checks

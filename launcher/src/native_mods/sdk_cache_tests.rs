@@ -385,12 +385,14 @@ fn missing_windows_server_slices_name_the_build_and_archives() {
         &|| Ok(()),
     )
     .unwrap_err();
-    let Refusal::Refused { build, why } = refusal else {
-        panic!("expected a build-specific SDK refusal");
-    };
-    assert_eq!(build, sdk.shown());
+    assert!(matches!(refusal, Refusal::Refused { .. }));
+    let message = refusal.to_string();
+    assert!(message.contains(sdk.commit()), "{message}");
     for kind in ["runtime", "api", "engine"] {
-        assert!(why.contains(&format!("{kind}-x86_64-pc-windows-gnu-server.tar.xz")));
+        assert!(
+            message.contains(&format!("{kind}-x86_64-pc-windows-gnu-server.tar.xz")),
+            "{message}"
+        );
     }
 }
 

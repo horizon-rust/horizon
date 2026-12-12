@@ -55,7 +55,7 @@ pub enum Refusal {
     OlderRust { build: String, rust: String },
     /// A file of the SDK was refused: why, by name.
     Refused { build: String, why: String },
-    /// No SDK is published for this computer.
+    /// No managed compiler is available for this computer.
     Host,
     /// Reading or writing the launcher's copy failed.
     Cache(String),
@@ -902,7 +902,13 @@ fn slices_in(
     let names = sdk
         .index
         .route_assets(route.inputs(), triple, side)
-        .map_err(|r| refused(r.to_string()))?;
+        .map_err(|reason| match reason {
+            sdk::Refusal::Missing(_) => Refusal::Refused {
+                build: sdk.commit().to_owned(),
+                why: reason.to_string(),
+            },
+            other => refused(other.to_string()),
+        })?;
     let dir = prebuilt.join(unit(sdk.commit(), triple, side));
     let package = Package::at(&dir);
     let folder = |kind: Kind| match kind {
