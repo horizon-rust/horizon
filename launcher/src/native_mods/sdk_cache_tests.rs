@@ -376,6 +376,7 @@ fn missing_windows_server_slices_name_the_build_and_archives() {
     let mut sdk = fixture.sdk(&[]).unwrap();
     for (nightly, expected_build) in [
         (Some("nightly-2026-11-13"), "the Nov 13 update"),
+        (Some("your Horizon version"), "your Horizon version"),
         (None, "your Horizon version"),
     ] {
         sdk.index.build.nightly = nightly.map(str::to_owned);
