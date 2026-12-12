@@ -1518,7 +1518,7 @@ impl Game<'_> {
     fn remote_handle_input(&mut self) {
         self.remote_handle_input_body()
     }
-    fn remote_send_carried(&self) {
+    pub(super) fn remote_send_carried(&self) {
         self.remote_send_carried_body()
     }
     fn remote_sweep_event(&mut self, target: &str, living: bool) {
