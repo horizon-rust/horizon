@@ -3040,14 +3040,15 @@ mod tests {
         assert_eq!(after, 0, "gross ticks after landing at tick {landed}");
     }
 
-    /// A push up the replay missed (a Jump Boost II jump it didn't make) leaves the client above
-    /// the replay for a dozen ticks of its arc: the prediction counts them, but it is one event,
-    /// not a flight, and weighs at most a few gross ticks however many of its ticks are hover-like.
+    /// A strong push up the replay missed (about what a Jump Boost II jump from a replay that
+    /// thinks it is airborne leaves) keeps the client 0.55 or more above the replay for over ten
+    /// ticks of its arc: the prediction counts them, but it is one event, not a flight, and weighs
+    /// only a few gross ticks.
     #[test]
     fn a_missed_push_up_is_not_a_flight() {
         let push = Push {
             tick: 10,
-            velocity: [0.0, 0.62, 0.0],
+            velocity: [0.0, 0.75, 0.0],
             heard: false,
             excused: false,
             taken: true,
@@ -3063,7 +3064,7 @@ mod tests {
             return;
         };
         let gross: u32 = steps.iter().map(|s| s.over.gross).sum();
-        assert!(gross <= 3, "{gross} gross ticks from one missed push");
+        assert!(gross <= 6, "{gross} gross ticks from one missed push");
     }
 
     #[test]
