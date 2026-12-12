@@ -95,6 +95,12 @@ Unknown mods' saved entries survive load and save without being decoded. Level
 attachments use the dimension's `data/horizon/attachments.dat` SavedData
 file, not `level.dat`.
 
+A chunk's saved attachments load when its chunk arrives and go back to disk when it
+leaves, so a mod reads and writes chunk attachments in `chunk_load` (each arriving
+chunk, `new` when just generated) and `level_load` (its dimension's level opening,
+before any of its chunks), addressing the holder as `Holder::Chunk([x, z])` or
+`Holder::Level`. A level's saved attachments load with its level.
+
 ## Synchronization
 
 You cannot supply a holder-aware default, custom copy handler, conditional serialization,
