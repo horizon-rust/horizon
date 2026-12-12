@@ -335,6 +335,14 @@ def pumpkin_config(text, port, args):
     return head + rest
 
 
+def save_stats(lines):
+    """The last `save-palette-stats` line the server printed (HORIZON_SAVE_STATS=1), as numbers."""
+    found = [l for l in lines if 'save-palette-stats' in l]
+    if not found:
+        return {}
+    return {'save_palette': {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', found[-1])}}
+
+
 def tick_query(server):
     """Asks `tick query` and reads the average and percentiles it prints (both servers print the same)."""
     start = server.count()
@@ -626,6 +634,8 @@ def run_once(kind, bots, behaviour, args, out):
         _, last_cpu = tree_usage(server.process.pid)
         last_time = time.time()
         next_query = time.time()
+        next_save = time.time() + (args.save_every or 0)
+        saves = []
         while time.time() - measure_start < args.seconds:
             time.sleep(1)
             now = time.time()
@@ -633,6 +643,15 @@ def run_once(kind, bots, behaviour, args, out):
             rss.append(r)
             cpu.append((c - last_cpu) / (now - last_time) * 100)
             last_cpu, last_time = c, now
+            if args.save_every and now >= next_save:
+                # `save-all flush` returns after every queued chunk write is on disk.
+                begin = server.count()
+                server.console('save-all flush')
+                deadline = time.time() + 60
+                while time.time() < deadline and not any('Saved the game' in l for l in server.since(begin)):
+                    time.sleep(0.02)
+                saves.append(round(time.time() - now, 3) if time.time() < deadline else None)
+                next_save = time.time() + args.save_every
             if now >= next_query:
                 if (t := tick_query(server)) is not None:
                     ticks.append(t)
@@ -694,6 +713,8 @@ def run_once(kind, bots, behaviour, args, out):
             'join_ms': summary.get('join_time'),
             'bots_failed': [b for b in summary.get('per_bot', []) if b.get('error')],
             'tick_queries': len(ticks),
+            **({'save_all_seconds': saves} if args.save_every else {}),
+            **save_stats(server.since(0)),
         })
         if profiling:
             finish_profile(server, directory, result)
@@ -754,6 +775,8 @@ def parse_args(argv=None):
     parser.add_argument('--join-every', type=float, default=1.0)
     parser.add_argument('--capture', type=Path, help='capture first bot play packets for protocol replay (overwritten each run)')
     parser.add_argument('--warmup', type=int, default=60)
+    parser.add_argument('--save-every', type=int, default=0,
+                        help='run `save-all flush` every N seconds of the measure window and report how long each takes')
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--seed', type=int, default=12345)
     parser.add_argument('--explore-speed', type=float, default=0,
