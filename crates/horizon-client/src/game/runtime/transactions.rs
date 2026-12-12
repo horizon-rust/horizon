@@ -142,9 +142,8 @@ pub(super) struct Level {
     /// admission gate (`passes_settled`) refuses a save while a map may hold tentative
     /// values, which only the root commit makes saveable.
     save_gate: Option<horizon_client::join_seq::visibility::PassLease>,
-    /// Each chunk's unsaved mark and save queue entry before this transaction first reached an
-    /// attachment map in it: an abort puts them back, so a chunk only a tentative write marked
-    /// is clean again.
+    /// Each chunk's unsaved mark and save queue entry before this transaction first marked it:
+    /// an abort puts them back, so a chunk only a tentative write marked is clean again.
     chunk_marks: HashMap<(i32, i32), horizon_client::world::ChunkMark>,
     /// What the root commit does, in order.
     after: Vec<After>,
@@ -792,6 +791,21 @@ impl Game<'_> {
                 .and_then(|entity| entity.slots().get(slot).cloned().flatten()),
             generation: self.world.block_entities.generation(&pos),
         });
+    }
+    /// Records `chunk`'s prior unsaved mark in the open transaction and marks it unsaved, so
+    /// root commit keeps it dirty (through nested commits too) and abort restores the prior mark.
+    pub(super) fn journal_chunk_mark(&mut self, chunk: (i32, i32)) {
+        if let Some(level) = self.transactions.last_mut() {
+            level
+                .save_gate
+                .get_or_insert_with(horizon_client::join_seq::visibility::PassLease::enter);
+            let modified = &self.world.modified;
+            level
+                .chunk_marks
+                .entry(chunk)
+                .or_insert_with(|| modified.mark(chunk));
+        }
+        self.world.modified.insert(chunk);
     }
     /// Keeps `holder`'s attachment map as it is, if a transaction is open and hasn't yet: a
     /// block entity's with the rest of it, any other's alone.
