@@ -183,6 +183,7 @@ horizon_client::game::prediction::player_near  #21543
 horizon_client::game::load_conditions::Game<'_>::condition_root_needs_reload  #19801
 horizon_client::game::mods::Game<'_>::stage_enabled_inventory  #19801
 horizon_client_lib::save::SessionLock  #19801
+horizon_client_render::gfx::Renderer::mesh_visible_scratch  kind=field  #11045
 horizon_client_lib::mobs::villager_brain::B::UseBonemeal::repick  kind=field  #21952
 horizon_client::game::win::Win::frame  kind=field  #21821
 horizon_client::game::resource_load::GameplayTables::behaviour_json  kind=field  #21237
@@ -208,7 +209,6 @@ horizon_client::game::vehicle_teleport::Game<'_>::cart_dismount_point  #22050
 horizon_client::game::vehicle_teleport::Game<'_>::horse_dismount_mobs  #22050
 horizon_client::game::vehicle_teleport::Game<'_>::horse_dismount_point  #22050
 horizon_client::game::names::Game<'_>::styled_name_tag_quads  kind=method  #22037
-horizon_client_render::gfx::Renderer::mesh_visible_scratch  kind=field  #11045
 horizon_client_render::gfx::surface_setup::mesh_shader::PreparedChunk  kind=struct  #11045
 horizon_client_render::gfx::surface_setup::mesh_shader::PreparedChunks  kind=enum  #11045
 horizon_client_render::gfx::surface_setup::mesh_shader::PreparedPass  kind=struct  #11045
