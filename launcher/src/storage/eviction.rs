@@ -14,13 +14,16 @@ fn announce(report: &Report) {
 }
 
 impl Storage {
-    /// Run inside the existing build lease, never briefly releasing its exclusion.
+    /// Run inside the existing build lease, never briefly releasing its exclusion. The build has
+    /// let go of the moved Cargo home by now (`native_mods::logged_then`), so the trim can free
+    /// that home unless a build of another build folder holds it.
     pub(crate) fn after_build(cache: &Cache) -> Result<Report, Error> {
         let root = backend::build_dir().canonicalize()?;
         let storage = Self {
             directory: Dir::open_ambient_dir(&root, cap_std::ambient_authority())?,
             root,
             lease: cache.share()?,
+            moved_cargo: crate::rust_toolchain::moved_cargo_home(),
         };
         storage.stamp_build()?;
         storage.evict()
