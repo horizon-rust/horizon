@@ -889,6 +889,99 @@ fn rollback_never_overwrites_a_file_added_during_an_interruption() {
 }
 
 #[test]
+fn rollback_restored_before_detach_is_recognised_on_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (fake, pack, old) = upgrade(home, true);
+    transaction::FAULT.set(Some("crash"));
+    assert!(std::panic::catch_unwind(|| install(&fake, &pack, false, home, NONE)).is_err());
+    // A first rollback that restored the backup and died before detaching
+    // the journal: the replacement was moved away and old-0 put back, but
+    // pending (journal + unpublished manifest) is still there.
+    let target = home.join(&old.file);
+    fs::remove_file(&target).unwrap();
+    let pending = home.join(transaction::PENDING);
+    fs::rename(pending.join("old-0"), &target).unwrap();
+    assert_eq!(Installed::load(home).unwrap().entries, [old]);
+    assert_eq!(fs::read(&target).unwrap(), b"working");
+    assert!(!pending.exists());
+}
+
+#[test]
+fn moves_never_replace_what_arrived_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("from");
+    let to = dir.path().join("to");
+    fs::write(&from, b"new").unwrap();
+    fs::write(&to, b"mine").unwrap();
+    let e = transaction::move_new(&from, &to).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"mine");
+    assert_eq!(fs::read(&from).unwrap(), b"new");
+    fs::remove_file(&to).unwrap();
+    transaction::move_new(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"new");
+    assert!(!from.exists());
+    // Directories claim the same way.
+    let from_dir = dir.path().join("from-dir");
+    let to_dir = dir.path().join("to-dir");
+    fs::create_dir_all(from_dir.join("sub")).unwrap();
+    fs::write(from_dir.join("sub/file"), b"payload").unwrap();
+    fs::create_dir_all(&to_dir).unwrap();
+    fs::write(to_dir.join("mine"), b"mine").unwrap();
+    assert!(transaction::move_new(&from_dir, &to_dir).is_err());
+    assert_eq!(fs::read(to_dir.join("mine")).unwrap(), b"mine");
+    assert!(from_dir.join("sub/file").is_file());
+    fs::remove_dir_all(&to_dir).unwrap();
+    transaction::move_new(&from_dir, &to_dir).unwrap();
+    assert_eq!(fs::read(to_dir.join("sub/file")).unwrap(), b"payload");
+}
+
+#[test]
+fn recovery_reclaims_abandoned_staging_and_detached_journals() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let dead = home.join("mod-browser/downloads/.tmp-dead");
+    fs::create_dir_all(&dead).unwrap();
+    fs::write(dead.join("payload"), b"abandoned").unwrap();
+    let discarded = home.join("mod-browser/discarded/old-0");
+    fs::create_dir_all(&discarded).unwrap();
+    fs::write(discarded.join("backup"), b"abandoned").unwrap();
+    let stage = staging(home).unwrap();
+    fs::write(stage.path().join("payload"), b"live").unwrap();
+    assert!(Installed::load(home).unwrap().entries.is_empty());
+    assert!(!dead.exists());
+    assert!(!home.join("mod-browser/discarded").exists());
+    assert_eq!(fs::read(stage.path().join("payload")).unwrap(), b"live");
+}
+
+#[cfg(unix)]
+#[test]
+fn committed_cleanup_failure_does_not_block_loading() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (_, _, old) = upgrade(home, false);
+    let browser = home.join("mod-browser");
+    let pending = browser.join("pending");
+    fs::create_dir_all(&pending).unwrap();
+    fs::write(
+        pending.join("moves.json"),
+        r#"[{"old":null,"new":null,"digest":null}]"#,
+    )
+    .unwrap();
+    // No manifest in pending: the install committed, only cleanup remains.
+    // Make the detach rename fail.
+    fs::set_permissions(&browser, fs::Permissions::from_mode(0o555)).unwrap();
+    let loaded = Installed::load(home);
+    fs::set_permissions(&browser, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(loaded.unwrap().entries, [old]);
+    assert!(pending.exists(), "the detach is retried, not lost");
+    assert!(Installed::load(home).is_ok());
+    assert!(!pending.exists());
+}
+
+#[test]
 fn failed_removal_keeps_the_entry_and_never_deletes_a_directory_in_place_of_a_file() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

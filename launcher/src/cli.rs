@@ -2357,10 +2357,14 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         .map(|i| horizon_launcher::game_shader_api::for_home(&i.home));
     let entry_json = |e: &installed::Entry| serde_json::to_value(e).unwrap_or_default();
     let line = |label: &str, f: f32| progress(label.to_string())(f);
-    let from_registry = installed::Installed::load(&home)?
-        .entries
-        .iter()
-        .any(|e| e.source == SourceId::Horizon);
+    // Search is read-only and looks at the default home: a malformed
+    // registry there must not stop it. The strict preflight (and the
+    // revocation it feeds) belongs to the commands that act on installs.
+    let from_registry = !matches!(action, ModsCmd::Search { .. })
+        && installed::Installed::load(&home)?
+            .entries
+            .iter()
+            .any(|e| e.source == SourceId::Horizon);
     if from_registry {
         if let Ok(index) = horizon::index() {
             for said in horizon::turn_off_revoked(&index, &home) {

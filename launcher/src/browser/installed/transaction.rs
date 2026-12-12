@@ -18,6 +18,10 @@ struct Change {
     new: Option<String>,
     // Recovery must not take away a different file put there since the interruption.
     digest: Option<String>,
+    // What the old file was, so a rollback interrupted after restoring it
+    // is recognised as done on the next try instead of conflicting with it.
+    #[serde(default)]
+    old_digest: Option<String>,
 }
 
 fn digest(path: &Path) -> io::Result<String> {
@@ -57,6 +61,98 @@ fn vacant(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Moves `from` to `to` without replacing anything already there: if a file
+/// appears at `to` after the last check, it stays intact and the move fails
+/// instead of overwriting it. `from` is left in place on failure.
+pub(super) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = move_new_linux(from, to) {
+        return result;
+    }
+    #[cfg(windows)]
+    return move_new_windows(from, to);
+    #[cfg(not(windows))]
+    claim_move(from, to)
+}
+
+#[cfg(target_os = "linux")]
+fn move_new_linux(from: &Path, to: &Path) -> Option<io::Result<()>> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+    let (Ok(from), Ok(to)) = (c(from), c(to)) else {
+        return Some(Err(ErrorKind::InvalidInput.into()));
+    };
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        return Some(Ok(()));
+    }
+    let e = io::Error::last_os_error();
+    // renameat2 unavailable (very old kernel): the caller claims the name.
+    (e.raw_os_error() != Some(libc::ENOSYS)).then_some(Err(e))
+}
+
+#[cfg(windows)]
+fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH,
+    };
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let ok = unsafe {
+        MoveFileExW(
+            wide(from).as_ptr(),
+            wide(to).as_ptr(),
+            MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH,
+        ) != 0
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Claims `to` first (a hard link for a file, the directory itself for a
+/// folder), so a late arrival there is never overwritten. The fallback
+/// where no atomic no-replace rename is used.
+#[allow(dead_code)]
+fn claim_move(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = from.symlink_metadata()?;
+    if meta.is_dir() {
+        fs::create_dir(to)?;
+        fs::set_permissions(to, meta.permissions())?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            claim_move(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        fs::remove_dir(from)
+    } else if meta.is_file() {
+        fs::hard_link(from, to)?;
+        fs::remove_file(from)
+    } else {
+        Err(ErrorKind::InvalidData.into())
+    }
+}
+
+/// Removes a detached transaction directory.
+fn discard(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => fs::remove_file(path),
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn checked(home: &Path, file: &str) -> io::Result<PathBuf> {
     let path = home.join(file);
     if file != LIST {
@@ -86,7 +182,48 @@ fn error(home: &Path, e: io::Error) -> String {
     )
 }
 
+/// The fixed name a finished journal is detached to before it is deleted:
+/// an interruption in between leaves it discoverable for the next recovery.
+const DISCARDED: &str = "mod-browser/discarded";
+
+/// Detaches the pending journal so the slot is reusable, then deletes it.
+/// Deletion failure is retried by the next recovery.
+fn detach(home: &Path, pending: &Path) -> io::Result<()> {
+    let discarded = home.join(DISCARDED);
+    discard(&discarded)?;
+    fs::rename(pending, &discarded)?;
+    if let Err(e) = discard(&discarded) {
+        eprintln!("{}: {e}", discarded.display());
+    }
+    Ok(())
+}
+
+/// Reclaims what an interrupted process left in the browser's own scratch
+/// folders: detached journals and staging downloads no live operation on
+/// this thread owns (every staging caller holds the home lock, so no other
+/// thread or process can own one while recovery runs under it either).
+fn reclaim(home: &Path) {
+    let browser = home.join("mod-browser");
+    if let Err(e) = discard(&browser.join("discarded")) {
+        eprintln!("{e}");
+    }
+    let downloads = browser.join("downloads");
+    let Ok(entries) = fs::read_dir(&downloads) else {
+        return;
+    };
+    let active = ACTIVE_STAGING.with(|active| active.borrow().clone());
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !active.contains(&path) {
+            if let Err(e) = discard(&path) {
+                eprintln!("{}: {e}", path.display());
+            }
+        }
+    }
+}
+
 fn recover(home: &Path) -> io::Result<()> {
+    reclaim(home);
     let dir = home.join(PENDING);
     if !exists(&dir)? {
         return Ok(());
@@ -109,36 +246,74 @@ fn recover(home: &Path) -> io::Result<()> {
             if let Some(file) = &change.new {
                 let target = checked(home, file)?;
                 if !exists(&staged)? && exists(&target)? {
-                    if change.digest.as_ref() != Some(&digest(&target)?) {
+                    let found = digest(&target)?;
+                    if change.digest.as_ref() == Some(&found) {
+                        move_new(&target, &staged)?;
+                    } else if change.old_digest.as_ref() != Some(&found) {
+                        // Neither the unpublished replacement nor the old
+                        // file an earlier rollback already restored: a
+                        // different file now sits there; leave it alone.
                         return Err(io::Error::new(
                             ErrorKind::AlreadyExists,
                             target.display().to_string(),
                         ));
                     }
-                    fs::rename(target, staged)?;
                 }
             }
             if let Some(file) = &change.old {
                 if exists(&backup)? {
                     let original = checked(home, file)?;
-                    vacant(&original)?;
-                    fs::rename(backup, original)?;
+                    move_new(&backup, &original)?;
                 }
             }
         }
     }
-    // Detach atomically before recursive cleanup. Even a locked backup is inert.
-    let trash = tempfile::tempdir_in(home.join("mod-browser"))?;
-    fs::rename(dir, trash.path().join("done"))
+    // The manifest's absence means it was already published: the install
+    // committed and only this cleanup remains. Never let cleanup failure
+    // block reading or launching the committed state; the next recovery
+    // (and publish, before reusing the slot) retries the detach.
+    if let Err(e) = detach(home, &dir) {
+        eprintln!("{e}");
+    }
+    Ok(())
 }
 
 pub(super) fn finish(home: &Path) -> Result<(), String> {
     recover(home).map_err(|e| error(home, e))
 }
 
-pub(in crate::browser) fn staging(home: &Path) -> Result<tempfile::TempDir, String> {
+thread_local! {
+    /// Staging folders this thread is still using; recovery must not
+    /// reclaim them (a caller's download sits in its stage while publish
+    /// recovers a previous transaction).
+    static ACTIVE_STAGING: std::cell::RefCell<std::collections::HashSet<PathBuf>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// A staging folder under `mod-browser/downloads`, registered as active
+/// until it drops.
+pub(in crate::browser) struct StagingDir(tempfile::TempDir);
+
+impl std::ops::Deref for StagingDir {
+    type Target = tempfile::TempDir;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        let path = self.0.path().to_path_buf();
+        ACTIVE_STAGING.with(|active| {
+            active.borrow_mut().remove(&path);
+        });
+    }
+}
+
+pub(in crate::browser) fn staging(home: &Path) -> Result<StagingDir, String> {
     let root = home.join("mod-browser");
-    fs::create_dir_all(&root)
+    let dir = fs::create_dir_all(&root)
         .and_then(|()| {
             if !root.symlink_metadata()?.is_dir() {
                 return Err(ErrorKind::InvalidData.into());
@@ -150,7 +325,11 @@ pub(in crate::browser) fn staging(home: &Path) -> Result<tempfile::TempDir, Stri
             }
             tempfile::tempdir_in(downloads)
         })
-        .map_err(|e| error(home, e))
+        .map_err(|e| error(home, e))?;
+    ACTIVE_STAGING.with(|active| {
+        active.borrow_mut().insert(dir.path().to_path_buf());
+    });
+    Ok(StagingDir(dir))
 }
 
 impl Installed {
@@ -171,6 +350,7 @@ impl Installed {
             let mut changes = Vec::new();
             let mut prepare =
                 |old: Option<&str>, new: Option<(&str, &Path)>, folder: bool| -> io::Result<()> {
+                    let mut old_digest = None;
                     if let Some(file) = old {
                         let path = checked(home, file)?;
                         if exists(&path)? {
@@ -181,12 +361,14 @@ impl Installed {
                                     path.display().to_string(),
                                 ));
                             }
+                            old_digest = Some(digest(&path)?);
                         }
                     }
                     let mut change = Change {
                         old: old.map(str::to_owned),
                         new: None,
                         digest: None,
+                        old_digest,
                     };
                     if let Some((file, source)) = new {
                         let path = checked(home, file)?;
@@ -209,24 +391,28 @@ impl Installed {
             }
             fs::write(dir.join("moves.json"), serde_json::to_vec(&changes)?)?;
             fs::write(dir.join(MANIFEST), serde_json::to_vec_pretty(self)?)?;
+            // A leftover slot (committed cleanup or a rolled-back journal
+            // detach that failed) is retried here, before the slot is reused.
+            if exists(&pending)? {
+                detach(home, &pending)?;
+            }
             vacant(&pending)?;
             fs::rename(&dir, &pending)?;
             for (i, change) in changes.iter().enumerate() {
                 if let Some(file) = &change.old {
                     let path = home.join(file);
                     if exists(&path)? {
-                        fs::rename(path, pending.join(format!("old-{i}")))?;
+                        move_new(&path, &pending.join(format!("old-{i}")))?;
                     }
                 }
                 if let Some(file) = &change.new {
                     let path = home.join(file);
-                    vacant(&path)?;
                     #[cfg(test)]
                     if FAULT.get() == Some("replace") {
                         FAULT.take();
                         return Err(ErrorKind::PermissionDenied.into());
                     }
-                    fs::rename(pending.join(format!("new-{i}")), path)?;
+                    move_new(&pending.join(format!("new-{i}")), &path)?;
                 }
             }
             #[cfg(test)]

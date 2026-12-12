@@ -160,6 +160,18 @@ pub fn set_enabled(home: &Path, id: &str, on: bool) -> Result<(), String> {
 pub fn set_all_enabled(home: &Path, ids: &[&str], on: bool) -> Result<(), String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     let path = home.join(MODS_LIST);
+    // Rewriting through a rename would replace a linked list with a plain
+    // file and strand the linked one, as the transaction path refuses to
+    // move a linked list either. Refuse here too, before writing.
+    if path
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(crate::i18n::trf(
+            "{path} is a link to another file: replace it with a regular file to change mod switches here.",
+            &[("path", &path.display().to_string())],
+        ));
+    }
     super::installed::Installed::load(home)?;
     let mut out = settings(home, ids, None)?;
     if on {
@@ -415,6 +427,27 @@ mod tests {
             fs::read_to_string(home.join(MODS_LIST)).unwrap(),
             "mod.coords_hud:true\n"
         );
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_on_list_is_not_replaced_by_a_plain_file() {
+        let home = std::env::temp_dir().join(format!("horizon-java-linked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let target = home.join("shared.txt");
+        fs::write(&target, "mod.ruby:true\n").unwrap();
+        std::os::unix::fs::symlink(&target, home.join(MODS_LIST)).unwrap();
+        let e = set_enabled(&home, "ruby", false).unwrap_err();
+        assert!(e.contains("is a link"), "{e}");
+        assert!(home
+            .join(MODS_LIST)
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "mod.ruby:true\n");
         fs::remove_dir_all(&home).unwrap();
     }
 
