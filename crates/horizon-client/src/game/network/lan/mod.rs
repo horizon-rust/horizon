@@ -154,6 +154,7 @@ impl LanHost {
             deferred_commands: Vec::new(),
             quiet: Default::default(),
             far: None,
+            braked: std::time::Instant::now(),
             native_commands_sent: self.native_commands_sent,
             sleep_ignored: Default::default(),
             states: Default::default(),
