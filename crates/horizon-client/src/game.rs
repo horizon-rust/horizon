@@ -2415,11 +2415,22 @@ fn rolled_camera(rotation: glam::Quat, roll: f32) -> glam::Quat {
     }
 }
 impl Game<'_> {
-    /// `Level.canHaveWeather`, from the level's dimension type (sky light, no
-    /// ceiling) and the End, which vanilla names by id. Every rain, thunder
-    /// and lightning rule asks this, never the dimension's id.
+    /// The level in place, by the identifier it is actually named: a remote
+    /// client's level as its server named it, else this game's dimension
+    /// (`Dim::id` already names a custom dimension). `MobWorld.level` asks
+    /// this, so a `GlobalPos` a mob records here keeps a custom level
+    /// distinct from the overworld instead of aliasing it.
     fn level_key(&self) -> horizon_core::LevelKey {
-        horizon_core::LevelKey::builtin_or_overworld(self.dim.id())
+        let level = self
+            .remote
+            .as_ref()
+            .map(|r| r.level.as_str())
+            .filter(|level| !level.is_empty())
+            .unwrap_or_else(|| self.dim.id());
+        horizon_core::LevelKey::parse(level)
+            .ok()
+            .filter(|key| !key.path().is_empty())
+            .unwrap_or(horizon_core::LevelKey::OVERWORLD)
     }
     /// The level's dimension type: a mod's or a data pack's own when it has one, else the
     /// built-in level's.

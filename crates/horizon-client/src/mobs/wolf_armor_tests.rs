@@ -285,6 +285,24 @@ fn freeze_and_dry_out_bypass_the_armour_but_generic_does_not() {
     );
 }
 
+/// A `generic` hit past the `i32` cap is absorbed now that it bypasses
+/// nothing, so its `ceil` saturates at `i32::MAX`: already-worn armour must
+/// break on it, not overflow `before + amount` (a debug panic).
+#[test]
+fn a_huge_absorbed_hit_breaks_the_armour_instead_of_overflowing() {
+    let mut test_level = crate::health::TestLevel::new(0);
+    let level = &mut test_level.level();
+    let mut m = wolf();
+    m.health = 20.0;
+    m.extra.set_body_damage(1);
+    assert!(
+        m.damage(level, 2147483648.0, Damage::of(DamageKind::Generic)),
+        "the hit landed"
+    );
+    assert_eq!(m.extra.body_id(), None, "the piece breaks");
+    assert_eq!(m.health, 20.0, "the armour took the hit whole");
+}
+
 /// `Wolf.getHurtSound` is `WOLF_ARMOR_DAMAGE` while the armour takes the hit,
 /// and `makeSound` plays it on the wolf's own `getSoundSource()`: NEUTRAL,
 /// though the `item.` name alone would put it on PLAYERS.

@@ -56,7 +56,10 @@ fn wear(m: &mut Mob, amount: i32, cracks: bool) {
         [0.95_f32, 0.69, 0.32].iter().filter(|t| left < **t).count()
     };
     let before = m.extra.body_damage();
-    let after = before + amount;
+    // Saturating: an absorbed hit of `i32::MAX` after `ceil` (a `/damage`
+    // amount past the cap, now absorbed since `generic` bypasses nothing)
+    // must break the piece, not overflow `before + amount`.
+    let after = before.saturating_add(amount);
     let broken = after >= WOLF_ARMOR_DURABILITY;
     // `Wolf.actuallyHurt` reads the crackiness again off the slot after
     // `hurtAndBreak`: a piece this hit broke is gone, and an empty slot reads

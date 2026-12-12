@@ -768,8 +768,11 @@ impl DamageKind {
         matches!(self, DamageKind::OutOfWorld | DamageKind::GenericKill)
     }
     /// DamageTypeTags.BYPASSES_WOLF_ARMOR: a wolf's armour does not take these
-    /// hits (`Wolf.canArmorAbsorb`). `out_of_world` and `generic_kill` are not
-    /// in the tag; they reach the wolf through `#bypasses_invulnerability`.
+    /// hits (`Wolf.canArmorAbsorb`). The builtin kinds below are the tag's
+    /// direct members; `out_of_world` and `generic_kill` belong to it only
+    /// transitively through `#bypasses_invulnerability`, which the builtin
+    /// kinds answer separately (their caller combines both checks), while a
+    /// named type resolves the nested tag and so carries this flag already.
     pub fn bypasses_wolf_armor(self) -> bool {
         if let Self::Named(named) = self {
             return named.has(NamedDamage::BYPASSES_WOLF_ARMOR);

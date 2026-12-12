@@ -247,11 +247,19 @@ mod tests {
                 dimension: "minecraft:overworld",
                 pos: [1, 2, 3],
             },
+            // A custom (datapack/mod) level: loading must not collapse it to
+            // the overworld, or the next save rewrites it wrongly.
+            allay::GlobalPos {
+                dimension: "example:custom",
+                pos: [7, 8, 9],
+            },
         ];
         assert!(is_explored(&m, "minecraft:the_nether", [10, 64, -3]));
         assert!(!is_explored(&m, "minecraft:overworld", [10, 64, -3]));
         assert!(is_explored(&m, "minecraft:overworld", [1, 2, 3]));
         assert!(!is_explored(&m, "minecraft:the_nether", [1, 2, 3]));
+        assert!(is_explored(&m, "example:custom", [7, 8, 9]));
+        assert!(!is_explored(&m, "minecraft:overworld", [7, 8, 9]));
 
         let mut map = horizon_core::nbt::Compound::new();
         to_nbt(&m, &mut map);
