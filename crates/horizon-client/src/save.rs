@@ -4140,8 +4140,7 @@ pub(crate) fn back_up_unreadable_player(path: &Path) {
         // Vanilla's `Files.copy` has no `REPLACE_EXISTING`: an existing (or
         // planted symlink) destination refuses the copy instead of being
         // truncated or followed out of the player-data directory.
-        let destination =
-            path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp()));
+        let destination = path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp()));
         if let Ok(mut backup) = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
