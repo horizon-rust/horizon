@@ -204,10 +204,7 @@ fn a_guest_by_an_awake_heart_wakes_its_creaking() {
         let mut spawned = false;
         for _ in 0..300 {
             game.tick_creaking_heart((0, 202, 0)).unwrap();
-            spawned = game
-                .mobs
-                .iter()
-                .any(|m| m.species() == Species::Creaking);
+            spawned = game.mobs.iter().any(|m| m.species() == Species::Creaking);
             if spawned {
                 break;
             }

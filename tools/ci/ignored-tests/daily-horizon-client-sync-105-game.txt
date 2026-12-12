@@ -17,6 +17,7 @@ horizon-client game::commands::execute::score_condition_tests::an_unknown_source
 horizon-client game::commands::world_cmds::attribute_missing_tests::modifier_add_on_an_attribute_the_player_lacks_is_the_no_attribute_error lib daily resources
 horizon-client game::commands::world_cmds::attribute_missing_tests::modifier_remove_on_an_attribute_the_player_lacks_is_the_no_attribute_error lib daily resources
 horizon-client game::commands::world_cmds::attribute_modifier_command_tests::a_command_modifier_is_saved_with_the_player lib daily resources
+horizon-client game::creaking::creaking_heart_events_tests::a_guest_by_an_awake_heart_wakes_its_creaking lib daily resources
 horizon-client game::creaking::creaking_heart_events_tests::a_heart_spawn_posts_entity_place_and_the_poof lib daily resources
 horizon-client game::creaking::creaking_heart_events_tests::each_resin_clump_posts_block_place lib daily resources
 horizon-client game::creaking::creaking_heart_events_tests::shearing_a_copper_golem_posts_shear_at_the_golem lib daily resources
