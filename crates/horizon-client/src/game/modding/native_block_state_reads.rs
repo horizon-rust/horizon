@@ -5,7 +5,7 @@ use super::Game;
 use super::native_server::PlayerRead;
 use horizon_client::items::ItemStack;
 use horizon_world::registry::BlockStateId;
-use mod_api::PlayerRef;
+use mod_api::{Identifier, PlayerRef};
 
 impl Game<'_> {
     /// `BlockState.getLightEmission()`. None for an unknown state.
@@ -54,6 +54,13 @@ impl Game<'_> {
         self.pack.assets.registry.state(state)?;
         let name = &self.res.facts().get(state).name;
         Some(self.items().correct_for_drops(Some(stack), name))
+    }
+    /// `PoiTypes.forState(state)`: the POI type identifier `state` belongs to,
+    /// including states mods added via `extend_poi_types`. None for an unclassified
+    /// or unknown state.
+    pub(super) fn block_state_poi_type(&self, state: BlockStateId) -> Option<Identifier> {
+        self.poi_type(state)
+            .and_then(|id| Identifier::parse(id).ok())
     }
     /// `Player.hasCorrectToolForDrops(state)` for the stack in the player's selected slot,
     /// without the mods' harvest hooks. None for an unknown state or an unavailable player.
@@ -213,6 +220,67 @@ mod tests {
             assert_eq!(level.is_redstone_conductor(game, [6, 64, 5]), Some(false));
             // A chunk the level doesn't hold has no block to read.
             assert_eq!(level.is_redstone_conductor(game, [500, 64, 5]), None);
+        });
+    }
+
+    /// `BlockStates::poi_type` answers vanilla POI types (bed head -> home, bell -> meeting,
+    /// lectern -> librarian), `None` for unclassified or unknown states, and includes states
+    /// mods add to a POI type, without loading any chunk.
+    #[test]
+    #[ignore = "daily"]
+    fn block_state_poi_type_reads_vanilla_and_mod_extensions() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            use horizon_world::poi::{PoiExtension, with_extensions};
+            use mod_api::{BlockStateRecord, Identifier};
+
+            let id = |s: &str| Identifier::parse(s).unwrap();
+            let parse =
+                |s: &str| -> BlockState { game.block_state_id(s).unwrap().try_into_api().unwrap() };
+            let facts = game.block_states();
+
+            let bed_head = parse("minecraft:red_bed[part=head]");
+            let bed_foot = parse("minecraft:red_bed[part=foot]");
+            let bell = parse("minecraft:bell");
+            let lectern = parse("minecraft:lectern");
+            let stone = parse("minecraft:stone");
+            let unknown: BlockState = BlockStateRecord::new(stone.block(), u16::MAX).into();
+
+            assert!(game.world.chunks.is_empty());
+            assert_eq!(facts.poi_type(bed_head), Some(id("minecraft:home")));
+            assert_eq!(facts.poi_type(bed_foot), None);
+            assert_eq!(facts.poi_type(bell), Some(id("minecraft:meeting")));
+            assert_eq!(facts.poi_type(lectern), Some(id("minecraft:librarian")));
+            assert_eq!(facts.poi_type(stone), None);
+            assert_eq!(facts.poi_type(unknown), None);
+
+            let stone_world_state = game
+                .pack
+                .assets
+                .registry
+                .state(
+                    game.pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:stone")
+                        .unwrap(),
+                )
+                .unwrap()
+                .clone();
+            with_extensions(
+                vec![PoiExtension {
+                    state: stone_world_state,
+                    poi: "minecraft:armorer".into(),
+                }],
+                |refusals| {
+                    assert!(refusals.is_empty());
+                    assert_eq!(
+                        game.block_states().poi_type(stone),
+                        Some(id("minecraft:armorer"))
+                    );
+                },
+            );
+            assert_eq!(game.block_states().poi_type(stone), None);
+            assert!(game.world.chunks.is_empty());
         });
     }
 }

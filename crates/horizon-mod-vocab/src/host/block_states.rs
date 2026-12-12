@@ -244,4 +244,11 @@ pub trait BlockStatesBackend {
         state: BlockState,
         stack: &ItemStack,
     ) -> Option<bool>;
+    /// Side: both.
+    /// `PoiTypes.forState(state)`: the point-of-interest type identifier `state` belongs to
+    /// (`minecraft:home` for a bed head, `minecraft:meeting` for a bell, `minecraft:librarian`
+    /// for a lectern), including states mods added via `extend_poi_types`. None for a state
+    /// in no POI type and for an unknown state.
+    #[access(Metadata)]
+    fn block_state_poi_type(&self, state: BlockState) -> Option<Identifier>;
 }

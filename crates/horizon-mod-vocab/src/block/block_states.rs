@@ -221,6 +221,13 @@ impl BlockStates<'_> {
         self.backend?
             .block_state_correct_tool_for_drops(state, stack)
     }
+    /// `PoiTypes.forState(state)`: the point-of-interest type identifier `state` belongs to
+    /// (`minecraft:home` for a bed head, `minecraft:meeting` for a bell, `minecraft:librarian`
+    /// for a lectern), including states mods added via `extend_poi_types`. None for a state
+    /// in no POI type, for an unknown state, or on a host without a game.
+    pub fn poi_type(&self, state: BlockState) -> Option<crate::Identifier> {
+        self.backend?.block_state_poi_type(state)
+    }
 }
 
 #[cfg(test)]
@@ -251,5 +258,6 @@ mod tests {
         assert_eq!(facts.requires_correct_tool(state), None);
         let stack = crate::ItemStack::of(crate::ItemKey(0));
         assert_eq!(facts.is_correct_tool_for_drops(state, &stack), None);
+        assert_eq!(facts.poi_type(state), None);
     }
 }
