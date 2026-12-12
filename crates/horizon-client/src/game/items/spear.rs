@@ -316,7 +316,21 @@ impl Game<'_> {
         }
         let who = actor.map_or(OWN, |conn| conn as i32);
         self.kinetic_hit_feedback(who, kinetic, [feet.x, feet.y, feet.z]);
-        let stabbed = self.stabbed.keys().filter(|(who, _)| *who == actor).count();
+        // `SPEAR_MOBS_TRIGGER` counts only living entities
+        // (`stabbedEntities(e -> e instanceof LivingEntity)`): a stabbed
+        // projectile's key stays for the contact cooldown but never counts.
+        let stabbed = self
+            .stabbed
+            .keys()
+            .filter(|(who, entity)| {
+                *who == actor
+                    && !self
+                        .creatures
+                        .projectiles
+                        .iter()
+                        .any(|p| p.id == **entity)
+            })
+            .count();
         self.trigger_spear_mobs(stabbed);
     }
 
@@ -366,6 +380,7 @@ impl Game<'_> {
                 let push = Vec3::new(-xd * f64::from(amount), 0.1, -zd * f64::from(amount));
                 self.creatures.projectiles.update(index, |p| {
                     p.velocity = p.velocity.add_vector(push);
+                    p.needs_sync = true;
                 });
                 self.special_attack_slowdown(amount);
             }
