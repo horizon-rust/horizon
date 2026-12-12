@@ -13,6 +13,7 @@ mod glide_landing_tests;
 mod glide_motion_tests;
 mod gravity_floating_tests;
 mod ground_claim_tests;
+mod heard_packet_tests;
 mod impulse_grace_tests;
 mod lag_credit_tests;
 mod latency_tick_tests;
@@ -3028,6 +3029,24 @@ fn a_player_list_is_split_into_packets_that_fit_the_frame() {
         info_batches(Hub::INFO_ACTIONS, Vec::new()),
         vec![Vec::<play::PlayerInfo>::new()]
     );
+}
+
+#[test]
+fn removing_a_batch_keeps_unsent_chunks_in_priority_order() {
+    let keys = [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1), (1, 1)];
+    for (selected, remaining) in [
+        (&[][..], &[0usize, 1, 2, 3, 4, 5][..]),
+        (&[1, 2, 3], &[0, 4, 5]),
+        (&[0, 2, 5], &[1, 3, 4]),
+        (&[0, 1, 2, 3, 4, 5], &[]),
+    ] {
+        let mut queue = keys.to_vec();
+        remove_batch(&mut queue, selected);
+        assert_eq!(
+            queue,
+            remaining.iter().map(|&i| keys[i]).collect::<Vec<_>>()
+        );
+    }
 }
 
 /// `requeue` as it was, scanning the queue for each chunk of the view.
