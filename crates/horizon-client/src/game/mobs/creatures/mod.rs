@@ -35,6 +35,7 @@ mod spawn_egg_tests;
 #[cfg(test)]
 #[path = "../../creatures/spectator_view_tests.rs"]
 mod spectator_view_tests;
+mod template_tick;
 mod world_view;
 use super::api_values::TryIntoApi;
 use super::level_sounds::LevelSound;
@@ -2123,6 +2124,7 @@ impl Game<'_> {
         let stacks = match (loot, this) {
             (Some(loot), Some(this)) if loot.has_table(table) => {
                 let params = EntityLootParams {
+                    origin: this.position,
                     this,
                     ..EntityLootParams::default()
                 };
@@ -3103,10 +3105,36 @@ impl Game<'_> {
                             None
                         }
                     };
-                    if let Some(wait) = wait
-                        && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
+                    // `PiglinAi.broadcastAngerTarget` (and a brute's): a piglin or
+                    // brute handed a target is angry at it, which outranks its
+                    // player and nemesis branches while it stands. The hunt
+                    // wait in this handler is the guarded `wait` above:
+                    // `set_anger_target`'s own hoglin roll is kept only where
+                    // that guard passes.
+                    if accepted
+                        && let Some(at) = self.mobs.iter().position(|m| {
+                            m.id == mob
+                                && matches!(m.species(), Species::Piglin | Species::PiglinBrute)
+                        })
+                        && let Some(who) = self.mobs[at].ai.target
                     {
-                        m.extra.ints[0] = wait;
+                        // The resulting target's species, for `setAngerTarget`'s
+                        // hoglin hunt wait.
+                        let species = match who {
+                            Who::Mob(id) => self
+                                .mobs
+                                .iter()
+                                .find(|m| m.id == id)
+                                .map(|m| m.species()),
+                            Who::Player => None,
+                        };
+                        let hunt_before = self.mobs[at].extra.ints[0];
+                        horizon_client::mobs::piglin::set_anger_target(
+                            &mut self.mobs[at],
+                            who,
+                            species,
+                        );
+                        self.mobs[at].extra.ints[0] = wait.unwrap_or(hunt_before);
                     }
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
@@ -3132,7 +3160,30 @@ impl Game<'_> {
                             .as_ref()
                             .and_then(|host| host.mob_players.get(&mob).copied())
                             .or(self.lan_acting);
-                        self.set_event_ai_target(mob, Some(Who::Mob(target)), player);
+                        if self.set_event_ai_target(mob, Some(Who::Mob(target)), player)
+                            && let Some(at) = self.mobs.iter().position(|m| m.id == mob)
+                            && let Some(who) = self.mobs[at].ai.target
+                        {
+                            // `StartHuntingHoglin`'s `broadcastAngerTarget`:
+                            // the joined piglin is angry at the hoglin too.
+                            // A listener may have redirected the hunt target
+                            // (or cleared it, handled by the `who` above), so
+                            // the anger follows the accepted target, as in
+                            // the `SetTarget` arm.
+                            let species = match who {
+                                Who::Mob(id) => self
+                                    .mobs
+                                    .iter()
+                                    .find(|m| m.id == id)
+                                    .map(|m| m.species()),
+                                Who::Player => None,
+                            };
+                            horizon_client::mobs::piglin::set_anger_target(
+                                &mut self.mobs[at],
+                                who,
+                                species,
+                            );
+                        }
                     }
                 }
                 MobEvent::Projectile(p) => self.launch_mob_projectile(p),
@@ -4893,7 +4944,14 @@ impl Game<'_> {
                         && !wind
                         && breezes.contains(&id)
                     {
-                        super::wind::reverse(p);
+                        // `Projectile.hitTargetOrDeflectSelf`: the same
+                        // deflector again neither deflects (no draw, no
+                        // sound) nor runs `onHit`; it only turns back once.
+                        let first = p.last_deflected_by != Some(id);
+                        if first {
+                            super::wind::reverse(p);
+                            p.last_deflected_by = Some(id);
+                        }
                         if p.arrow.is_some() {
                             horizon_client::arrows::finish_entity_hit(
                                 p,
@@ -4908,7 +4966,9 @@ impl Game<'_> {
                                 (p.position, e)
                             }));
                         }
-                        deflections.push((id, [at.x, at.y, at.z]));
+                        if first {
+                            deflections.push((id, [at.x, at.y, at.z]));
+                        }
                         return;
                     }
                     // AbstractWindCharge.tick: out of the world's top it bursts.
@@ -5988,8 +6048,21 @@ impl Game<'_> {
                     } else {
                         "minecraft:arrow"
                     };
+                    // `Enchantment.damageContext`: ORIGIN is the victim's position.
+                    let origin = match who {
+                        Who::Player => self
+                            .player
+                            .as_ref()
+                            .map(|p| [p.position.x, p.position.y, p.position.z]),
+                        Who::Mob(id) => self
+                            .mobs
+                            .iter()
+                            .find(|m| m.id == id)
+                            .map(|m| [m.position.x, m.position.y, m.position.z]),
+                    };
                     let ctx = horizon_client::enchant::EffectContext {
                         this: victim,
+                        origin,
                         attacker: owner,
                         direct_attacker: Some(arrow_type),
                         damage_type: Some("minecraft:arrow"),
@@ -10090,6 +10163,41 @@ mod breeze_random_tests {
             game.tick_projectiles().unwrap();
             assert!(game.creatures.projectiles[0].velocity.x < 0.0);
             assert_eq!(game.world.random.state(), before);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_second_hit_on_the_same_breeze_neither_deflects_nor_hits() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let breeze = game
+                .res
+                .mob_types()
+                .get("minecraft:breeze")
+                .unwrap()
+                .clone();
+            game.mobs
+                .push(Mob::new(1, breeze, Vec3::new(0.0, 64.0, 0.0), 0.0));
+            let mut projectile =
+                Projectile::new(ProjectileKind::Snowball, Vec3::new(-2.0, 64.5, 0.0), None);
+            projectile.velocity = Vec3::new(3.0, 0.0, 0.0);
+            game.creatures.projectiles.push(projectile);
+            game.tick_projectiles().unwrap();
+            assert!(game.creatures.projectiles[0].velocity.x < 0.0);
+            let health = game.mobs[0].health;
+            // `Projectile.lastDeflectedBy` is that breeze: thrown at it
+            // again, the snowball keeps its motion and does not break on it.
+            game.creatures.projectiles.update(0, |p| {
+                p.position = Vec3::new(-2.0, 64.5, 0.0);
+                p.velocity = Vec3::new(3.0, 0.0, 0.0);
+            });
+            game.tick_projectiles().unwrap();
+            assert_eq!(game.creatures.projectiles.len(), 1, "no onHit discard");
+            assert!(
+                game.creatures.projectiles[0].velocity.x > 0.0,
+                "not deflected a second time"
+            );
+            assert_eq!(game.mobs[0].health, health);
         });
     }
 }
