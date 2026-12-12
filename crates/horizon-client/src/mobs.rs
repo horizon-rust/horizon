@@ -1577,11 +1577,12 @@ pub struct Mob {
     pub max_swell: i32,
     pub ambient_timer: i32,
     pub fall_distance: f64,
-    /// `LivingEntity.setIgnoreFallDamageFromCurrentImpulse` after a mace
-    /// smash (`MaceItem.hurtEnemy`): the landing that ends this fall deals
-    /// no fall damage, and clears the flag. Not saved, like the rest of the
-    /// transient impulse context a mob carries.
-    pub ignore_fall_damage: bool,
+    /// `LivingEntity.currentImpulseImpactPos`: where the impulse that waives
+    /// fall damage (`setIgnoreFallDamageFromCurrentImpulse`, a mace smash's
+    /// `MaceItem.hurtEnemy`) was struck. A fall is credited only the part
+    /// below this point while `impulse_grace_time` runs; a landing at or
+    /// below it resets the context. Not saved (the grace time beside it is).
+    pub impulse_impact: Option<Vec3>,
     /// `Entity.stuckSpeedMultiplier`: the next move is scaled by it.
     pub stuck_multiplier: Vec3,
     /// `Entity.pistonDeltas` and `pistonDeltasGameTime`: how far a moving
@@ -2167,12 +2168,19 @@ pub enum MobEvent {
         attacker: u32,
         target: Who,
         fall: f64,
+        /// The impact position the tick recorded with the blow
+        /// (`calculateImpactPosition`): a blow that did not land takes its
+        /// impulse context back.
+        impact: [f64; 3],
     },
     /// `LivingEntity.postPiercingAttack` at the end of `Mob.doHurtTarget`,
     /// unconditional on the blow landing: the held weapon's
     /// `post_piercing_attack` effects (Lunge's dash) on the attacker.
+    /// `player_target` routes it with a guest's blow, so the dash's wear
+    /// cannot break the weapon before that blow reads it.
     PostPiercingAttack {
         attacker: u32,
+        player_target: bool,
     },
     /// `AbstractCubeMob.dealDamage` on the player (`playerTouch`): the hit,
     /// then, only when `hurtServer` let it land, the cube's
@@ -2765,6 +2773,7 @@ impl MobEvent {
             | Self::MaceHurtEnemyIfHit { target, .. }
             | Self::IronGolemHit { target, .. }
             | Self::SetTarget { target, .. } => *target == Who::Player,
+            Self::PostPiercingAttack { player_target, .. } => *player_target,
             Self::Projectile(projectile) => matches!(
                 &projectile.kind,
                 crate::projectiles::ProjectileKind::ShulkerBullet {
@@ -3906,7 +3915,7 @@ impl Mob {
             // Mob.ambientSoundTime starts at 0.
             ambient_timer: 0,
             fall_distance: 0.0,
-            ignore_fall_damage: false,
+            impulse_impact: None,
             stuck_multiplier: Vec3::ZERO,
             piston: Default::default(),
             persistent: false,

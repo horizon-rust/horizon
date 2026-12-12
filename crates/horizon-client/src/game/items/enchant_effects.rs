@@ -1134,13 +1134,14 @@ impl Game<'_> {
             return;
         }
         let damage = stack.damage + loss;
-        let max = world_items!(self)
-            .get(&stack.item)
-            .map_or(0, |i| i.max_damage);
+        // The stack's own `max_damage` component when it carries one, else
+        // its item's (`ItemStack.getMaxDamage`), as the breakage check
+        // elsewhere in the game reads it.
+        let max = horizon_client::stations::max_damage(world_items!(self), &stack);
         let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) else {
             return;
         };
-        if damage < max {
+        if max > 0 && damage < max as u32 {
             f::set_slot_damage(m, slot, damage);
             return;
         }

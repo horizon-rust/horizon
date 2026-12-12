@@ -195,12 +195,25 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     // `weaponItem.hurtEnemy(target, this)` between the knockback and the
     // post-attack effects: only `MaceItem.hurtEnemy` acts (the fall stop of
     // a smash), and only when the blow landed and the target is living.
+    // The fall stop itself runs here, at blow time and before this tick's
+    // travel, as vanilla's does; the game confirms the blow landed (the
+    // event below) and takes the impulse context back if it did not.
     if super::gear::can_smash_attack(m) {
+        // `MaceItem.calculateImpactPosition`: an earlier impact at or below
+        // the attacker stays, else the attacker's own position.
+        let impact = match m.impulse_impact {
+            Some(at) if m.is_ignoring_fall_damage() && at.y <= m.position.y => at,
+            _ => m.position,
+        };
+        m.velocity =
+            horizon_core::geometry::Vec3::new(m.velocity.x, f64::from(0.01f32), m.velocity.z);
+        m.set_ignore_fall_damage(true, Some(impact));
         cx.events
             .push(cx.w.route_player_event(MobEvent::MaceHurtEnemyIfHit {
                 attacker: m.id,
                 target: who,
                 fall: m.fall_distance,
+                impact: [impact.x, impact.y, impact.z],
             }));
     }
     let burn = super::gear::fire_aspect(m);
@@ -254,7 +267,10 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     // at all, as vanilla's helper finds none to run on a plain weapon.
     if super::gear::main_hand_enchanted(m) {
         cx.events
-            .push(MobEvent::PostPiercingAttack { attacker: m.id });
+            .push(cx.w.route_player_event(MobEvent::PostPiercingAttack {
+                attacker: m.id,
+                player_target: who == Who::Player,
+            }));
     }
     let _ = Fluid::None;
 }

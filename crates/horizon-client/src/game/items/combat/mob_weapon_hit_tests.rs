@@ -142,9 +142,14 @@ fn a_falling_mobs_mace_smash_carries_density_and_stops_its_fall() {
     });
     assert_eq!(health, 100.0 - base - 8.0 - 2.0, "smash tiers plus Density");
     assert_eq!(attacker.velocity.y, f64::from(0.01f32), "the fall stops");
-    assert!(
-        attacker.ignore_fall_damage,
-        "the landing owes no fall damage"
+    assert_eq!(
+        attacker.impulse_impact,
+        Some(Vec3::new(2.5, 64.0, 0.5)),
+        "the waiver is recorded at the blow, impact at the attacker"
+    );
+    assert_eq!(
+        attacker.impulse_grace_time, 40,
+        "with vanilla's 40-tick grace"
     );
 }
 
@@ -184,4 +189,59 @@ fn a_mobs_lunge_spear_dashes_after_its_blow() {
         attacker.velocity.z
     );
     assert!(attacker.velocity.x.abs() < 1e-9);
+}
+
+/// `MaceItem.knockback`'s predicate spares a tamable owned by the target
+/// (`isOwnedBy(target)`), not one owned by the attacker: the victim's own
+/// wolf stands, the attacker's wolf is pushed with the rest.
+#[test]
+#[ignore = "daily"]
+fn a_smash_spares_the_targets_own_tamed_wolf_but_not_the_attackers() {
+    let mut resources = None;
+    let mut g = crate::game::game_tests::tests::server_game(&mut resources);
+    g.options.dedicated = Some(Vec::new());
+    g.world = World::new(g.res.facts().air, 1);
+    let zombie = g.res.mob_types().get("minecraft:zombie").unwrap().clone();
+    let mut attacker = Mob::new(41, zombie, Vec3::new(2.5, 64.0, 0.5), 0.0);
+    attacker
+        .extra
+        .set_main_hand(Some(Arc::from("minecraft:mace")));
+    attacker.extra.owner = Some([9, 9, 9, 9]);
+    attacker.fall_distance = 2.0;
+    let cow = g.res.mob_types().get("minecraft:cow").unwrap().clone();
+    let mut victim = Mob::new(42, cow, Vec3::new(2.5, 64.0, 1.5), 0.0);
+    victim.health = 100.0;
+    victim.extra.owner = Some([1, 2, 3, 4]);
+    let wolf = g.res.mob_types().get("minecraft:wolf").unwrap().clone();
+    let mut targets_wolf = Mob::new(43, wolf.clone(), Vec3::new(3.5, 64.0, 1.5), 0.0);
+    targets_wolf.extra.tame = true;
+    targets_wolf.extra.owner = Some([1, 2, 3, 4]);
+    let mut attackers_wolf = Mob::new(44, wolf, Vec3::new(3.5, 64.0, 1.5), 0.0);
+    attackers_wolf.extra.tame = true;
+    attackers_wolf.extra.owner = Some([9, 9, 9, 9]);
+    g.mobs.push(attacker);
+    g.mobs.push(victim);
+    g.mobs.push(targets_wolf);
+    g.mobs.push(attackers_wolf);
+    let mut mobs = std::mem::take(&mut g.mobs);
+    let mut test_level = horizon_client::health::TestLevel::new(0);
+    let mut level = test_level.level();
+    let mut events = Vec::new();
+    {
+        let w = g.mob_world_base(&[]);
+        let mut cx = Cx {
+            w: &w,
+            level: &mut level,
+            events: &mut events,
+        };
+        do_hurt_target(&mut mobs[0], Who::Mob(42), &mut cx);
+    }
+    g.mobs = mobs;
+    g.handle_mob_events(events).unwrap();
+    assert_eq!(g.mobs[2].velocity.y, 0.0, "the target's own wolf is spared");
+    assert!(
+        (g.mobs[3].velocity.y - 0.7).abs() < 1e-6,
+        "the attacker's wolf is pushed up 0.7, got {}",
+        g.mobs[3].velocity.y
+    );
 }

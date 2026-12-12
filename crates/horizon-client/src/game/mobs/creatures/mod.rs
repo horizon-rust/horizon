@@ -3674,13 +3674,23 @@ impl Game<'_> {
                     attacker,
                     target,
                     fall,
+                    ..
                 } if self.combat.hit_landed => {
                     self.mob_mace_hurt_enemy(attacker, target, fall);
                 }
-                MobEvent::MaceHurtEnemyIfHit { .. } => {}
+                MobEvent::MaceHurtEnemyIfHit {
+                    attacker, impact, ..
+                } => {
+                    // The blow did not land: `hurtEnemy` never ran in
+                    // vanilla, so the waiver the tick recorded for it comes
+                    // back (the fall stop itself already travelled).
+                    if let Some(m) = self.mobs.iter_mut().find(|m| m.id == attacker) {
+                        m.cancel_impulse(Vec3::new(impact[0], impact[1], impact[2]));
+                    }
+                }
                 // `LivingEntity.postPiercingAttack` at the end of
                 // `Mob.doHurtTarget`, whether the blow landed or not.
-                MobEvent::PostPiercingAttack { attacker } => {
+                MobEvent::PostPiercingAttack { attacker, .. } => {
                     self.mob_post_piercing_attack(attacker)
                 }
                 MobEvent::Breed {

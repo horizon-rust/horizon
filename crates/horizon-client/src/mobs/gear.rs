@@ -186,8 +186,13 @@ pub fn can_smash_attack(m: &Mob) -> bool {
 }
 /// Whether the mob's main hand carries enchantments the tick cannot read
 /// (a `post_piercing_attack` effect's): the game runs those after the blow.
+/// Both stores count: the gear side table and the kept stack's own
+/// enchantments, which a whole stored stack can carry without the table.
 pub fn main_hand_enchanted(m: &Mob) -> bool {
     gear(m).is_some_and(|g| !g.slots[MAIN].is_empty())
+        || m.extra
+            .slot_stack(horizon_items::equipment::MAINHAND)
+            .is_some_and(|s| !s.all_enchantments().is_empty())
 }
 /// Seconds of fire a melee hit sets (`Fire Aspect`: 4 per level).
 pub fn fire_aspect(m: &Mob) -> i32 {

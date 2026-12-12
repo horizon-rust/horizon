@@ -484,27 +484,35 @@ impl Game<'_> {
         }
     }
     /// `MaceItem.hurtEnemy` for a mob's smash (`Mob.doHurtTarget`'s
-    /// `if (wasHurt)`, target living): the attacker's fall stops and its
-    /// fall damage is waived from here, the ground or air smash sounds at
-    /// its feet, and the knockback around the target spares the attacker,
-    /// the target and whatever is allied to the attacker. `fall` is the
-    /// fall distance the blow was struck at. A mob is no `ServerPlayer`:
+    /// `if (wasHurt)`, target living): the ground or air smash sounds at
+    /// the attacker's feet, and the knockback around the target spares the
+    /// attacker, the target, whatever is allied to the attacker and a
+    /// tamable owned by the target. The fall stop and waiver themselves ran
+    /// in the tick at blow time (see `do_hurt_target`), before this tick's
+    /// travel; a blow that did not land takes the waiver back there.
+    /// `fall` is the fall distance the blow was struck at. A mob is no
+    /// `ServerPlayer`:
     /// no motion packet and no spawn-extra-particles flag follow it, and
     /// `Mob.doHurtTarget` never calls `postHurtEnemy`, so the fall distance
     /// itself is not reset here.
     pub(in crate::game) fn mob_mace_hurt_enemy(&mut self, attacker: u32, target: Who, fall: f64) {
-        let (target_pos, target_on_ground, spared) = match target {
+        let (target_pos, target_on_ground, spared, target_owner) = match target {
             Who::Mob(id) => {
                 let Some(m) = self.mobs.iter().find(|m| m.id == id) else {
                     return;
                 };
-                (m.position, m.on_ground, Spared::Mob(id))
+                (m.position, m.on_ground, Spared::Mob(id), m.extra.owner)
             }
             Who::Player => {
                 let Some(p) = self.player.as_ref() else {
                     return;
                 };
-                (p.position, p.ground.on_ground, Spared::Player(p.entity_id))
+                (
+                    p.position,
+                    p.ground.on_ground,
+                    Spared::Player(p.entity_id),
+                    Some(self.acting_uuid()),
+                )
             }
         };
         let Some(m) = self.mobs.iter().find(|m| m.id == attacker) else {
@@ -515,11 +523,7 @@ impl Game<'_> {
             return;
         }
         let feet = [m.position.x, m.position.y, m.position.z];
-        let owner = m.extra.owner;
         let team = self.mob_team(attacker).cloned();
-        let m = self.mobs.iter_mut().find(|m| m.id == attacker).unwrap();
-        m.velocity = Vec3::new(m.velocity.x, f64::from(0.01f32), m.velocity.z);
-        m.ignore_fall_damage = true;
         let sound = if target_on_ground {
             if fall > HEAVY_THRESHOLD {
                 "minecraft:item.mace.smash_ground_heavy"
@@ -540,11 +544,13 @@ impl Game<'_> {
         ];
         self.level_event_at(2013, on_pos, 750);
         let heavy = if fall > HEAVY_THRESHOLD { 2.0 } else { 1.0 };
+        // `knockbackPredicate`: spared are the attacker and the target, what
+        // is allied to the attacker, and a tamable owned by the target.
         let allied: Vec<u32> = self
             .mobs
             .iter()
             .filter(|m| {
-                tamed_by(m, owner)
+                tamed_by(m, target_owner)
                     || horizon_client::scoreboard::teams_allied(team.as_ref(), self.mob_team(m.id))
             })
             .map(|m| m.id)
