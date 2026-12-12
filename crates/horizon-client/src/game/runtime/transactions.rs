@@ -1450,7 +1450,20 @@ impl Game<'_> {
         }
         level.actions.rollback_in(self);
         for (uuid, kept) in level.players {
-            self.native_as_player(uuid, |g| {
+            // A dead keep-inventory guest is restored too (`player_take_inventory` writes to
+            // one), which `native_as_player` refuses.
+            let target = if uuid == self.native_acting_id() {
+                Some(super::commands::Target::Player)
+            } else {
+                self.lan
+                    .as_ref()
+                    .and_then(|host| host.hub.holder_guest(uuid, self.dim.id()))
+                    .map(|guest| super::commands::Target::Guest(guest.conn))
+            };
+            let Some(target) = target else {
+                continue;
+            };
+            self.for_player(target, |g| {
                 g.ender_items = kept.ender_items;
                 g.level.player_extra = kept.player_extra;
                 g.inventory = kept.inventory;
