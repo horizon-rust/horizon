@@ -420,7 +420,8 @@ impl Split<'_> {
                         Ok(()) if joining => {
                             self.enter(i, name).inspect_err(|why| self.join_failed(why))
                         }
-                        Ok(()) => self.switch(i, name),
+                        // Out of the world as its old profile, the switcher is joining again.
+                        Ok(()) => self.switch(i, name).inspect_err(|why| self.join_failed(why)),
                     };
                     match picked {
                         Ok(()) => changed = true,

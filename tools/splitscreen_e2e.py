@@ -290,6 +290,38 @@ def scenario_refused_by_server():
             g.quit()
 
 
+def scenario_refused_switch():
+    print("refused_switch: a player whose profile switch fails is announced on P1's view, and picks again")
+    g = Game(2, args=('--offscreen',))
+    try:
+        g.wait(lambda: g.ctl(2, 'state').get('player') is not None, 'P2 playing', seconds=60)
+        # A forgotten profile spelled another way: entering as "Alex" asks for its spelling.
+        forgotten = g.home / 'splitscreen' / 'profiles' / 'alex'
+        forgotten.mkdir(parents=True)
+        (forgotten / '.hidden').write_text('')
+        g.ctl(2, 'key', 'esc', 'tap')
+        g.wait(lambda: any(w['label'] == 'Splitscreen Settings'
+                           for w in g.ctl(2, 'ui')['widgets']), 'pause settings row')
+        g.ctl(2, 'click-button', 'Splitscreen Settings')
+        menu = lambda: (g.ctl(2, 'state').get('menu') or {}).get('mode')
+        g.wait(lambda: menu() == 'splitscreen-profiles', 'profile settings')
+        g.ctl(2, 'click-button', 'New Profile...')
+        g.ctl(2, 'type', 'Alex')
+        g.ctl(2, 'click-button', 'Create')
+        shown = {}
+        try:
+            g.wait(lambda: shown.update(g.ctl(1, 'pad', 'status').get('notice') or {}) or shown,
+                   "a notice on P1's view", seconds=20)
+        except RuntimeError:
+            pass
+        check('P1 is told a player could not join', shown.get('title'), "A player couldn't join")
+        check('with the reason', shown.get('body'), "Their game couldn't start: Use the existing spelling: alex")
+        check('P2 picks again', (g.alive(2), menu()), (True, 'splitscreen-profiles'))
+        check('P1 plays on', g.ctl(1, 'state').get('player') is not None, True)
+    finally:
+        g.quit()
+
+
 def scenario_four():
     print('four: quarters, and P4 disconnects')
     g = Game(4)
@@ -1505,6 +1537,7 @@ SCENARIOS = {
     'join': scenario_join,
     'refused': scenario_refused,
     'refused_by_server': scenario_refused_by_server,
+    'refused_switch': scenario_refused_switch,
     'controller_profiles': scenario_controller_profiles,
     'custom_skin': scenario_custom_skin,
     'four': scenario_four,
