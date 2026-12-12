@@ -31,25 +31,38 @@ mod tests {
     use crate::game::native_worldgen_parts;
     use horizon_world::native_load_context::{DataLoadOrigin, LoadContext, LoadInputs};
     use horizon_world::registry::BlockRegistry;
-    use mod_api::{BlockPart, BlockState, Hooks, MirrorEvent, ModEntry, Mods, WorldgenHost};
+    use horizon_world::worldgen::structure::Rotation;
+    use mod_api::{
+        BlockPart, BlockState, Hooks, MirrorEvent, ModEntry, Mods, RotateEvent, WorldgenHost,
+    };
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex, PoisonError};
 
     /// What the furnace's part was asked with.
     static ASKED: Mutex<Vec<(BlockState, [i32; 3], StructureMirror)>> = Mutex::new(Vec::new());
 
-    /// A furnace that faces east once mirrored.
+    /// The states the furnace's part was asked to rotate.
+    static TURNED: Mutex<Vec<BlockState>> = Mutex::new(Vec::new());
+
+    /// A furnace that faces east once mirrored, and notes what it is then asked to rotate.
     struct East;
     #[mod_api::horizon_part]
     impl BlockPart for East {
         fn mirror(&self, context: &dyn WorldgenHost, event: &mut MirrorEvent<'_>) {
-            ASKED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((event.state, event.pos, event.mirror));
+            ASKED.lock().unwrap_or_else(PoisonError::into_inner).push((
+                event.state,
+                event.pos,
+                event.mirror,
+            ));
             *event.mirrored = context
                 .state_with_property(event.state, "facing", "east")
                 .unwrap();
+        }
+        fn rotate(&self, _: &dyn WorldgenHost, event: &mut RotateEvent<'_>) {
+            TURNED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(event.state);
         }
     }
     /// The state of another block the smoker's part answers.
@@ -120,20 +133,43 @@ mod tests {
                 horizon_world::native_worldgen_hooks::publish_context(Arc::new(
                     load.worldgen_context([]),
                 ));
-                // `/place template … none left_right`: LEFT_RIGHT turns north to south.
+                let _ = horizon_world::native_worldgen_hooks::install(
+                    horizon_world::native_worldgen_hooks::NativeWorldgenHooks {
+                        alter_ground: crate::game::api_values::alter_ground,
+                        on_tree_grow: crate::game::native_tree_grow::on_tree_grow,
+                        mirror,
+                        rotate: native_rotate::rotate,
+                        can_survive: crate::game::native_survival::can_survive_v2,
+                        may_place_on: crate::game::native_survival::may_place_on_v2,
+                        can_sustain_plant: crate::game::native_survival::can_sustain_plant_v2,
+                        feature: native_worldgen_parts::feature,
+                    },
+                );
+                // `/place template … clockwise_90 left_right`, as a template places a state:
+                // LEFT_RIGHT turns north to south, then CLOCKWISE_90 turns south to west.
                 let place = |name: &str| {
                     let state = facing(registry, name, "north");
-                    let table = transforms.mirror(state, Mirror::LeftRight);
-                    mirror(state, [4, 64, 2], Mirror::LeftRight, table)
+                    let pos = [4, 64, 2];
+                    let mirrored = transforms.mirror_at(state, pos, Mirror::LeftRight);
+                    transforms.rotate_at(mirrored, pos, Rotation::Clockwise90)
                 };
-                // No part answers for the blast furnace: the game's own mirror.
+                // No part answers for the blast furnace: the game's own mirror and rotation.
                 assert_eq!(
                     place("minecraft:blast_furnace"),
-                    facing(registry, "minecraft:blast_furnace", "south")
+                    facing(registry, "minecraft:blast_furnace", "west")
                 );
+                // The part's east, then the game's rotation of it.
                 assert_eq!(
                     place("minecraft:furnace"),
-                    facing(registry, "minecraft:furnace", "east")
+                    facing(registry, "minecraft:furnace", "south")
+                );
+                // `rotate` is asked with the state `mirror` answered.
+                let east = index
+                    .to_api(facing(registry, "minecraft:furnace", "east"))
+                    .unwrap();
+                assert_eq!(
+                    *TURNED.lock().unwrap_or_else(PoisonError::into_inner),
+                    [east]
                 );
                 let asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let north = index
@@ -142,7 +178,7 @@ mod tests {
                 assert_eq!(asked, [(north, [4, 64, 2], StructureMirror::LeftRight)]);
                 // A state of another block, and a panicking part, keep the game's state.
                 for name in ["minecraft:smoker", "minecraft:lectern"] {
-                    assert_eq!(place(name), facing(registry, name, "south"));
+                    assert_eq!(place(name), facing(registry, name, "west"));
                 }
             });
         });
