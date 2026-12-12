@@ -430,7 +430,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let block_changed = self.block_of(old) != new_block;
         if block_changed && self.b.instance_of(old, super::classes::Class::Comparator) {
             // LevelChunk removes the old ComparatorBlockEntity with its output.
-            self.ticks.comparator_outputs.remove(&pos);
+            let key = self.ticks.stored(pos);
+            self.ticks.comparator_outputs.remove(&key);
         }
         if block_changed && self.block_of(old) == self.b.named.moving_piston {
             // PistonMovingBlockEntity.preRemoveSideEffects -> finalTick; the
