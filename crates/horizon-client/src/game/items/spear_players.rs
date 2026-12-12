@@ -95,9 +95,9 @@ const SPEAR_SOURCE: HurtSource<'static> = HurtSource {
 
 impl Game<'_> {
     /// The players the guest `actor` could stab now: in their level, placed,
-    /// alive and no spectators (`canBeHitByProjectile`), allowed by
-    /// `canHarmPlayer` (the `pvp` game rule and the victim's team), and not
-    /// on the attacker's vehicle.
+    /// alive and no spectators (`canBeHitByProjectile`), not invulnerable to
+    /// a piercing weapon, allowed by `canHarmPlayer` (the `pvp` game rule and
+    /// the victim's team), and not on the attacker's vehicle.
     pub(super) fn stab_players_for(&self, actor: u32) -> Vec<StabPlayer> {
         let Some(host) = self.lan.as_ref() else {
             return Vec::new();
@@ -122,6 +122,9 @@ impl Game<'_> {
                     && g.loaded
                     && !g.dead
                     && !g.spectator()
+                    && g.motion.as_ref().is_none_or(|m| {
+                        !m.health.permanently_invulnerable && m.health.invulnerable_time <= 0
+                    })
                     && (own_vehicle.is_none() || g.vehicle != own_vehicle)
                     && horizon_client::scoreboard::teams_allow_damage(
                         board.players_team(&g.name),

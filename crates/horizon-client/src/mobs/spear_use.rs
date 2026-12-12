@@ -142,10 +142,15 @@ struct Candidate {
 
 /// The entities a stab may hit (`PiercingWeapon.canHitEntity`): the player
 /// the mob sees and the other living mobs near it, but not the mount it sits
-/// on or the rider it carries.
+/// on or the rider it carries, and not one `isInvulnerableToPiercingWeapon`
+/// (the `Invulnerable` flag or its window): vanilla excludes those entirely,
+/// with no knockback and no stabbed memory.
 fn candidates(m: &Mob, w: &MobWorld) -> Vec<Candidate> {
     let mut out = Vec::new();
-    if let Some(p) = w.selected_player().filter(|p| p.alive && !p.spectator) {
+    if let Some(p) = w
+        .selected_player()
+        .filter(|p| p.alive && !p.spectator && !p.invulnerable_to_piercing_weapon)
+    {
         out.push(Candidate {
             who: Who::Player,
             bounds: p.bounds,
@@ -155,7 +160,12 @@ fn candidates(m: &Mob, w: &MobWorld) -> Vec<Candidate> {
     let r = 6.0;
     let area = m.bounds().inflate(Vec3::new(r, r, r));
     for s in w.others_near(area) {
-        if s.id == m.id || !s.alive || m.extra.mount == Some(s.id) || m.extra.rider == Some(s.id) {
+        if s.id == m.id
+            || !s.alive
+            || s.invulnerable
+            || m.extra.mount == Some(s.id)
+            || m.extra.rider == Some(s.id)
+        {
             continue;
         }
         out.push(Candidate {
@@ -964,7 +974,8 @@ impl<G: Goal + Clone + 'static> Goal for NoMeleeWithSpear<G> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Mob, count_use_tick, is_using_item, seconds_to_disable_blocking, start_using_item,
+        Mob, Who, candidates, count_use_tick, is_using_item, seconds_to_disable_blocking,
+        start_using_item,
     };
     use horizon_core::geometry::Vec3;
 
@@ -1028,5 +1039,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `PiercingWeapon.canHitEntity`: a mob's stab candidates exclude a mob
+    /// invulnerable to a piercing weapon and a player it covers, entirely.
+    #[test]
+    fn stab_candidates_skip_invulnerable_targets() {
+        let items = crate::items::Items::empty();
+        let kind = crate::mobs::sensor_scan_tests::kind;
+        let mut invulnerable = Mob::new(2, kind(), Vec3::new(1.0, 0.0, 0.0), 0.0);
+        invulnerable.invulnerable_flag = true;
+        let bystander = Mob::new(3, kind(), Vec3::new(-1.0, 0.0, 0.0), 0.0);
+        let others = vec![
+            invulnerable.seen(None, &items),
+            bystander.seen(None, &items),
+        ];
+        let attacker = spear_zombie();
+        let whos = |w: &crate::mobs::MobWorld<'_>| {
+            candidates(&attacker, w)
+                .into_iter()
+                .map(|c| c.who)
+                .collect::<Vec<Who>>()
+        };
+        assert!(crate::mobs::world::with_test_world(&others, |w, _types| {
+            assert_eq!(whos(w), [Who::Mob(3)], "the flagged mob is no candidate");
+            let mut player = crate::mobs::world::test_player(Vec3::ZERO);
+            player.invulnerable_to_piercing_weapon = true;
+            let mut covered = w.clone();
+            covered.player = Some(player);
+            assert_eq!(
+                whos(&covered),
+                [Who::Mob(3)],
+                "a covered player is no candidate"
+            );
+            let mut covered = w.clone();
+            covered.player = Some(crate::mobs::world::test_player(Vec3::ZERO));
+            assert_eq!(
+                whos(&covered),
+                [Who::Player, Who::Mob(3)],
+                "an uncovered player is a candidate"
+            );
+        }));
     }
 }
