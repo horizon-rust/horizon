@@ -52,14 +52,19 @@ impl MobLevel for Game<'_> {
         self.level.player_uuid
     }
     fn player_by_uuid(&self, uuid: [i32; 4]) -> Option<(Vec3, [f64; 3])> {
+        // AllayAi.getLikedPlayer: a survival or creative player only.
         let host = self
             .player_view()
-            .filter(|p| !p.spectator && self.level.player_uuid.unwrap_or([0, 0, 0, 1]) == uuid)
+            .filter(|p| {
+                !p.spectator
+                    && self.mode != horizon_core::game_mode::GameMode::Adventure
+                    && self.level.player_uuid.unwrap_or([0, 0, 0, 1]) == uuid
+            })
             .map(|p| (p.position, p.eye));
         host.or_else(|| {
             self.lan_present()
                 .into_iter()
-                .find(|p| p.uuid == uuid && !p.spectator)
+                .find(|p| p.uuid == uuid && !p.spectator && !p.adventure)
                 .map(|p| {
                     let [x, y, z] = p.position;
                     (Vec3::new(x, y, z), p.eye)

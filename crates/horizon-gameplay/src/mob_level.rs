@@ -45,7 +45,8 @@ pub trait MobLevel {
     fn dimension(&self) -> &'static str;
     /// The UUID of the level's own player, when it has one (a window's world).
     fn host_uuid(&self) -> Option<[i32; 4]>;
-    /// `ServerLevel.getPlayerByUUID`, spectators skipped: the player's feet and eyes.
+    /// `AllayAi.getLikedPlayer`'s player by UUID (survival or creative only):
+    /// the player's feet and eyes.
     fn player_by_uuid(&self, uuid: [i32; 4]) -> Option<(Vec3, [f64; 3])>;
     /// `ServerLevel.getGameRules().get(rule)` for a boolean rule.
     fn rule(&self, name: &str) -> bool;

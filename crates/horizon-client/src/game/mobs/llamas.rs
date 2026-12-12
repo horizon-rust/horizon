@@ -29,12 +29,15 @@ impl Game<'_> {
         let Some((index, loved)) = self.animal_love_decision(index, eligible) else {
             return true;
         };
+        let cause = self.acting_player_uuid();
         let m = &mut self.mobs[index];
         let loved = loved && m.extra.tame;
         let mut used = eligible;
         if loved {
             m.extra.in_love = 600;
             m.extra.love_player = true;
+            // Animal.setInLove: the feeder, saved as LoveCause.
+            m.extra.love_cause = Some(cause);
         }
         if m.health < m.attrs.max_health {
             m.heal(&self.loop_context, heal);

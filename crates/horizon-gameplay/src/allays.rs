@@ -152,8 +152,8 @@ pub fn liked_uuid<L: MobLevel + ?Sized>(l: &L, i: usize) -> [i32; 4] {
 }
 
 /// `AllayAi.getLikedPlayer`: the player the allay was given an item by,
-/// found by UUID among the players of the level, when they are not a
-/// spectator and within 64 blocks.
+/// found by UUID among the players of the level, in survival or creative
+/// and within 64 blocks.
 pub fn liked_player<L: AllayLevel + ?Sized>(l: &L, i: usize) -> Option<Vec3> {
     let m = &l.mobs()[i];
     if !m.extra.tame {
