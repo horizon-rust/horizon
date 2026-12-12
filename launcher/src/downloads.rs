@@ -219,7 +219,7 @@ impl Downloader {
         config.segments = config.segments.clamp(1, 16);
         config.minimum_segment = config.minimum_segment.max(1);
         config.buffer = config.buffer.clamp(64 << 10, 256 << 10);
-        let direct = build_client(&config, None).map_err(|e| e.message)?;
+        let direct = build_client(&config, None, None).map_err(|e| e.message)?;
         Ok(Self {
             network: Arc::new(Semaphore::new(config.connections)),
             files: Arc::new(Semaphore::new(config.files)),
@@ -263,27 +263,28 @@ impl Downloader {
     }
     /// A pool is tied to its route. Changing Settings must never reuse an old proxy tunnel.
     fn client_for_proxy(&self, proxy: Option<String>) -> Result<Client, Failure> {
+        let cert_path = crate::proxy::cert_config();
+
+        if proxy.is_none() && cert_path.is_none() {
+            return Ok(self.clients.lock().unwrap().direct.clone());
+        }
+
+        let key = format!("{:?}|{:?}", proxy, cert_path);
+
         {
             let clients = self.clients.lock().unwrap();
-            match &proxy {
-                None => return Ok(clients.direct.clone()),
-                Some(spec) => {
-                    if let Some((kept, client)) = &clients.proxy {
-                        if spec == kept {
-                            return Ok(client.clone());
-                        }
-                    }
+            if let Some((kept_key, client)) = &clients.proxy {
+                if kept_key == &key {
+                    return Ok(client.clone());
                 }
             }
         }
-        let client = build_client(&self.config, proxy.as_deref())?;
+
+        let client = build_client(&self.config, proxy.as_deref(), cert_path.as_deref())?;
+
         let mut clients = self.clients.lock().unwrap();
-        if let Some((spec, kept)) = &clients.proxy {
-            if Some(spec) == proxy.as_ref() {
-                return Ok(kept.clone());
-            }
-        }
-        clients.proxy = proxy.map(|spec| (spec, client.clone()));
+        clients.proxy = Some((key, client.clone()));
+
         Ok(client)
     }
     async fn request(
@@ -933,7 +934,11 @@ struct Clients {
     direct: Client,
     proxy: Option<(String, Client)>,
 }
-fn build_client(config: &Config, proxy: Option<&str>) -> Result<Client, Failure> {
+fn build_client(
+    config: &Config,
+    proxy: Option<&str>,
+    cert_path: Option<&str>,
+) -> Result<Client, Failure> {
     let mut builder = Client::builder()
         .user_agent(concat!("horizon-launcher/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(config.connect_timeout)
@@ -941,6 +946,33 @@ fn build_client(config: &Config, proxy: Option<&str>) -> Result<Client, Failure>
         .pool_max_idle_per_host(config.per_host)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
+
+    if let Some(path_str) = cert_path {
+        let cert_bytes = std::fs::read(path_str)
+            .map_err(|e| Failure::permanent(format!("Failed to read custom cert: {e}")))?;
+
+        let mut parsed = false;
+        if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&cert_bytes) {
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
+            parsed = true;
+        }
+
+        if !parsed {
+            if let Ok(cert) = reqwest::Certificate::from_der(&cert_bytes) {
+                builder = builder.add_root_certificate(cert);
+                parsed = true;
+            }
+        }
+
+        if !parsed {
+            return Err(Failure::permanent(
+                "Failed to parse custom certificate as PEM or DER",
+            ));
+        }
+    }
+
     if let Some(proxy) = proxy {
         let url = Url::parse(proxy).map_err(Failure::permanent)?;
         if !matches!(
