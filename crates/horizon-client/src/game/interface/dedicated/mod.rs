@@ -336,7 +336,7 @@ impl Game<'_> {
                 // (`Guest::placed_in`, `ServerLevel.players`): a mod's fake
                 // player or an unplaced guest is not counted.
                 if guest.placed_in(&guest.dimension) {
-                    *players.entry(guest.dimension.clone()).or_default() += 1;
+                    *players.entry(guest.dimension.to_string()).or_default() += 1;
                 }
             }
         }
