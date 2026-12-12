@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools import state_sessions
 
@@ -69,6 +70,8 @@ class SessionDefinitionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             state_sessions.resolve_sessions(['nope'], [])
         with self.assertRaises(ValueError):
+            state_sessions.resolve_sessions(['scene', 'scene'], [])
+        with self.assertRaises(ValueError):
             state_sessions.resolve_sessions([], [file_session, copy.deepcopy(file_session)])
         shadow = state_sessions.validate_session(session(name='scene'))
         with self.assertRaises(ValueError):
@@ -105,6 +108,30 @@ class MatrixVerdictTest(unittest.TestCase):
         verdict = state_sessions.session_verdict('mine', code, report)
         self.assertIn('tick=1', verdict)  # relative to the bases: the second stepped tick
         self.assertIn('entities[minecraft:pig/00000000-0000-0000-0000-000000000001].health', verdict)
+
+    def test_capture_failure_does_not_abort_the_matrix(self):
+        # a launch OSError and a malformed dump (ValueError from json) are per-session
+        # capture failures: both sessions are attempted and reported NO CAPTURE
+        attempted = []
+        failures = [OSError('no java'), ValueError('bad dump line')]
+
+        def fake_vanilla(session, base_dir, agents, sync):
+            attempted.append(session['name'])
+            raise failures[len(attempted) - 1]
+
+        sessions = state_sessions.BUILTIN_SESSIONS_VALIDATED[:2]
+        with mock.patch.object(state_sessions.base, 'verify_artifacts',
+                               return_value=({'minecraft': {'java_major': 25}}, {}, [])), \
+                mock.patch.object(state_sessions.seed_agent, 'java_option', return_value='-javaagent:x'), \
+                mock.patch.object(state_sessions.state_dump, 'dump_agent_jar', return_value=Path('dump.jar')), \
+                mock.patch.object(state_sessions, 'run_session_on_vanilla', side_effect=fake_vanilla):
+            code, report = state_sessions.run_matrix(
+                sessions, Path('binary'), Path('resources'), Path(tempfile.mkdtemp()) / 'out')
+        self.assertEqual(code, 2)
+        self.assertEqual(attempted, [s['name'] for s in sessions])
+        self.assertEqual(report.count(': NO CAPTURE'), 2)
+        self.assertIn('OSError: no java', report)
+        self.assertIn('ValueError: bad dump line', report)
 
     def test_no_capture_verdict(self):
         code, report = state_sessions.diff_report(self.write([]), self.write([]), 0, 0)

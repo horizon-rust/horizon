@@ -166,6 +166,9 @@ def resolve_sessions(requested, file_sessions):
         seen[session['name']] = session
     if not requested:
         return pool
+    duplicates = sorted({name for name in requested if requested.count(name) > 1})
+    if duplicates:
+        raise ValueError(f'session(s) requested twice {duplicates}')
     unknown = [name for name in requested if name not in seen]
     if unknown:
         raise ValueError(f'unknown session(s) {unknown}; known: {sorted(seen)}')
@@ -280,6 +283,10 @@ def run_matrix(sessions, binary, resources, out, strict=False):
             code, report = diff_report(vanilla_dump, horizon_dump, vanilla_base, horizon_base, strict)
         except SystemExit as failure:
             code, report = 2, str(failure.code)
+        except (OSError, ValueError, KeyError, TypeError) as failure:
+            # a launch failure (missing java/binary) or a malformed dump is this session's
+            # capture failure, not the matrix's: report it and run the remaining sessions
+            code, report = 2, f'{type(failure).__name__}: {failure}'
         lines.append(f'== {session["name"]} ({total_ticks(session)} ticks) ==')
         lines.append(report)
         lines.append(session_verdict(session['name'], code, report))
