@@ -257,6 +257,8 @@ mod tests {
             "javascript:alert(1)",
             "example.com/no-scheme",
             "https://exa mple.com",
+            "https://example.com/\u{1}",
+            "//example.com/path",
             "://example.com",
             "",
         ] {

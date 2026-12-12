@@ -46,9 +46,11 @@ impl Game<'_> {
         // off, a non-operator guest gets the unknown-command answer instead of every name
         // and UUID. Operators (the integrated owner included) keep it, as they keep the
         // native commands below.
-        // `split_whitespace`, not `split(' ')`: brigadier skips runs of any
-        // whitespace, so `list  uuids` and `list<TAB>uuids` reach the
-        // dispatcher as `list`; the gate must recognise them too.
+        // `split_whitespace`, not `split(' ')`: the gate must also recognise
+        // `list  uuids` and `list<TAB>uuids`, so those spellings cannot slip
+        // past it to the queued dispatcher when guest access is off. (With
+        // access on, this shortcut answers them, where the queued dispatcher
+        // would syntax-error on the extra separator.)
         let words: Vec<&str> = command.split_whitespace().collect();
         let Some(host) = self.lan.as_ref() else {
             return;
