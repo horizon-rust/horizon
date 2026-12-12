@@ -613,9 +613,7 @@ fn wants_to_attack(m: &Mob, w: &MobWorld, who: Who) -> bool {
     match s.species {
         Species::Creeper | Species::Ghast => false,
         Species::Wolf => !s.tame || s.owner != m.extra.owner,
-        Species::Cat | Species::Parrot | Species::Nautilus | Species::ZombieNautilus => {
-            !s.tame
-        }
+        Species::Cat | Species::Parrot | Species::Nautilus | Species::ZombieNautilus => !s.tame,
         Species::Horse
         | Species::Donkey
         | Species::Mule
