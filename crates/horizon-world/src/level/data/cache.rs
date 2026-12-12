@@ -275,7 +275,14 @@ fn hash_file(hasher: &mut Sha256, root: &Path, path: &Path) -> io::Result<()> {
     let relative = path
         .strip_prefix(root)
         .map_err(|e| invalid(e.to_string()))?;
-    hash_str(hasher, &relative.to_string_lossy());
+    hash_str(
+        hasher,
+        &relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    );
     let bytes = fs::read(path)?;
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(hash_contents(&bytes));

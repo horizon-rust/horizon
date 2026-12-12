@@ -863,7 +863,14 @@ fn build_with_gameplay<G: GameplayStateSource>(
                 };
                 let mut id = relative.clone();
                 id.push(stem);
-                let name = id.to_string_lossy();
+                // Join with `/`: identifiers reject the platform separator
+                // (`\` on Windows) that `to_string_lossy` would produce for
+                // nested tags like `enchantable/weapon`.
+                let name = id
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
                 item_definitions
                     .apply_json(
                         &format!("minecraft:{name}"),
