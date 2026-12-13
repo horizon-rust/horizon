@@ -288,6 +288,7 @@ impl Game<'_> {
         self.streaming
             .extra
             .extend(waiting.into_iter().map(|chunk| (chunk, 0)));
+        self.streaming.hold_unknown_tickets();
         self.streaming.upload_backlog = self.pending_uploads.len();
         let plan = horizon_client::spans::time("streaming_plan", || {
             let mut step = self.streaming.begin_plan_update(&mut self.world);
@@ -316,6 +317,81 @@ impl Game<'_> {
         }
         self.streaming.extra.truncate(areas);
         (uploads, unloaded)
+    }
+    /// Synchronously load or generate `key` to `FULL` status (resident and lit) in any open
+    /// server level (`dimension`), in place or parked, without switching the acting level.
+    /// Pumps generation and light jobs until ready, asks `dynamic_light` cells, and fires
+    /// `chunk_load` for any newly loaded columns while they are resident and before returning.
+    pub(in crate::game) fn load_full_chunk(&mut self, dimension: &str, key: (i32, i32)) -> bool {
+        use horizon_client::streaming::{FullColumnStart, PumpColumn};
+        if dimension == self.dim.id() {
+            match self.streaming.begin_full_column(&mut self.world, key) {
+                FullColumnStart::Ready => return true,
+                FullColumnStart::Unavailable => return false,
+                FullColumnStart::Loading => {}
+            }
+            loop {
+                let step = self.streaming.pump_column(&mut self.world, key);
+                if !self.world.loaded_chunks.is_empty() {
+                    self.finish_loaded_chunks();
+                    self.ask_loaded_light_emission();
+                    self.native_chunks_loaded();
+                }
+                match step {
+                    PumpColumn::Ready => {
+                        self.streaming.end_full_column(key, true);
+                        return true;
+                    }
+                    PumpColumn::Failed => {
+                        self.streaming.end_full_column(key, false);
+                        return false;
+                    }
+                    PumpColumn::Progress => {}
+                }
+            }
+        }
+        let start = {
+            let Some(parked) = self.levels.parked_mut_of(dimension) else {
+                return false;
+            };
+            parked.streaming.begin_full_column(&mut parked.world, key)
+        };
+        match start {
+            FullColumnStart::Ready => return true,
+            FullColumnStart::Unavailable => return false,
+            FullColumnStart::Loading => {}
+        }
+        loop {
+            let (step, newly_loaded) = {
+                let Some(parked) = self.levels.parked_mut_of(dimension) else {
+                    return false;
+                };
+                let step = parked.streaming.pump_column(&mut parked.world, key);
+                let newly_loaded = std::mem::take(&mut parked.world.loaded_chunks);
+                (step, newly_loaded)
+            };
+            for &(x, z, _) in &newly_loaded {
+                self.ask_parked_chunk_light_emission(dimension, (x, z));
+            }
+            for (x, z, new) in newly_loaded {
+                self.native_chunk_load(dimension, [x, z], new);
+            }
+            match step {
+                PumpColumn::Ready => {
+                    if let Some(parked) = self.levels.parked_mut_of(dimension) {
+                        parked.streaming.end_full_column(key, true);
+                    }
+                    return true;
+                }
+                PumpColumn::Failed => {
+                    if let Some(parked) = self.levels.parked_mut_of(dimension) {
+                        parked.streaming.end_full_column(key, false);
+                    }
+                    return false;
+                }
+                PumpColumn::Progress => {}
+            }
+        }
     }
     /// The fixups a just-loaded chunk needs the game for, before anything
     /// reads it: its saved stacks cleaned against this world's item
