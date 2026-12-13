@@ -1317,7 +1317,7 @@ mod tests {
             game.player = Some(player_motion);
 
             // Tracked mob on client.
-            game.spawn_entity(15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
             let mob_entry = game.mobs.iter_mut().find(|m| m.id == 15).unwrap();
             mob_entry.invulnerable_time = 9;
             mob_entry.invulnerable = 18;
@@ -1330,7 +1330,7 @@ mod tests {
             game.mobs.push(untracked_mob);
 
             // Tracked unsupported entity (armor stand): client keeps no invulnerable_time for it.
-            game.spawn_entity(17, "minecraft:armor_stand", [3.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(17, 17, "minecraft:armor_stand", [3.0, 0.0, 0.0], [0.0; 3]);
 
             let player = game.entity(7).unwrap();
             let mob = game.entity(15).unwrap();
