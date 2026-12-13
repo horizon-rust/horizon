@@ -1700,8 +1700,8 @@ pub(crate) mod client_layout_v1_21_5 {
 /// Entity data (`remap_entity_data`) moves the indexes of the classes the 1.21.4 wiki lists (its index numbers
 /// counted by hierarchy).
 ///
-/// Not translated (see the TODOs): the cooldown, whose item id 1.21.5 sends as an identifier (the item's name is
-/// needed: `ids.item` and the registry).
+/// The cooldown is translated by the production steps (`translate::v1_21_4` up, the session's
+/// 1.21.4 step down), not by this mirror.
 pub(crate) mod client_layout_v1_21_4 {
     use super::*;
     use crate::adapter::pinned_ids::entity_type as entity;

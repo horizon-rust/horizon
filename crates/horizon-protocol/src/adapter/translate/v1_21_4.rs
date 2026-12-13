@@ -83,8 +83,43 @@ pub(super) fn clientbound(
             Some(w.data)
         }
         cb::SET_PLAYER_TEAM => Some(team(payload)?),
+        cb::COOLDOWN if !session.version.at_most(ServerVersion::V1_21_1) => {
+            Some(cooldown_group(session, payload)?)
+        }
         _ => None,
     })
+}
+
+/// A 1.21.2-1.21.4 cooldown (the group as the sender's item id) in 1.21.5's (the group as an
+/// identifier): the sender id is renumbered to the pinned one, whose name the 1.21.1 item table
+/// gives through the pinned id. An item 1.21.1 lacks has no name here and refuses the packet,
+/// as the <=1.21.1 conversion in `v1_21_1` refuses an unknown item. (A <=1.21.1 sender never
+/// reaches this: `v1_21_1`'s step already rewrote its group to the identifier.)
+fn cooldown_group(session: &Session, payload: &[u8]) -> Result<Vec<u8>> {
+    let mut r = Reader::new(payload);
+    let sender = r.varint()?;
+    let unknown = || crate::Error::new("unknown cooldown item");
+    let pinned = session
+        .version
+        .ids()
+        .and_then(|ids| ids.item.up(sender))
+        .ok_or_else(unknown)?;
+    let old = ServerVersion::V1_21_1
+        .ids()
+        .and_then(|ids| ids.item.down(pinned))
+        .ok_or_else(unknown)?;
+    let name = usize::try_from(old)
+        .ok()
+        .and_then(|i| crate::adapter::v1_21_1_ids::ITEM_NAMES.get(i).copied())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(unknown)?;
+    let mut w = Writer::new();
+    w.string(name);
+    w.varint(r.varint()?);
+    if r.remaining() != 0 {
+        return Err(crate::Error::new("trailing cooldown bytes"));
+    }
+    Ok(w.data)
 }
 
 fn chunk(payload: &[u8]) -> Result<Vec<u8>> {
@@ -287,6 +322,33 @@ mod tests {
     use super::*;
     use crate::entity_data::{Value, serializer};
     use horizon_core::nbt::Tag;
+
+    /// 1.21.2-1.21.4 send the cooldown group as the sender's item id, 1.21.5 as an identifier:
+    /// ender pearl is item 1033 in 1.21.3 and 1042 in 1.21.4.
+    #[test]
+    fn a_cooldown_group_takes_the_senders_item_id() {
+        for (version, old) in [
+            (ServerVersion::V1_21_3, [0x89, 0x08, 20]),
+            (ServerVersion::V1_21_4, [0x92, 0x08, 20]),
+        ] {
+            let session = Session::new(version);
+            let (id, body) = super::super::clientbound(
+                &session,
+                State::Play,
+                packet_ids::play::clientbound::COOLDOWN,
+                &old,
+            )
+            .unwrap()
+            .unwrap();
+            let p = play::Cooldown::read(&mut Reader::new(&body.unwrap())).unwrap();
+            assert_eq!(
+                (p.group.as_str(), p.duration),
+                ("minecraft:ender_pearl", 20),
+                "{version:?}"
+            );
+            assert_eq!(id, packet_ids::play::clientbound::COOLDOWN);
+        }
+    }
 
     #[test]
     fn chat_keeps_the_message_and_ack_bits_without_the_new_checksum() {

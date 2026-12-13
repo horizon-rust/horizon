@@ -84,11 +84,43 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
         cb::SET_PLAYER_TEAM => team_down(payload)?,
         // The show flag is the last field; 1.21.4 has none.
         cb::UPDATE_ADVANCEMENTS => payload[..payload.len().saturating_sub(1)].to_vec(),
+        cb::COOLDOWN => match cooldown_down(payload)? {
+            Some(down) => down,
+            None => return Ok(None),
+        },
         cb::LEVEL_CHUNK_WITH_LIGHT => chunk_down(payload)?,
         cb::BLOCK_ENTITY_DATA => block_entity_data_down(payload)?,
         cb::CHUNKS_BIOMES => chunks_biomes_down(payload)?,
         _ => return Ok(None),
     }))
+}
+
+/// 26.3's cooldown (the group as an identifier) in 1.21.3/1.21.4's (the group as an item id):
+/// the name's id in the 1.21.1 item table, renumbered from the pinned id into the client's own
+/// numbering. `None` for a <=1.21.1 client, whose own step converts it instead. A group the
+/// 1.21.1 table has no name for goes as item 0 (air) rather than as a pinned identifier the
+/// client would misread as a VarInt.
+fn cooldown_down(payload: &[u8]) -> Result<Option<Vec<u8>>> {
+    use crate::adapter::ServerVersion;
+    let Some(ids) = super::CLIENT_IDS.get() else {
+        return Ok(None);
+    };
+    if !std::ptr::eq(ids, ServerVersion::V1_21_3.ids().unwrap())
+        && !std::ptr::eq(ids, ServerVersion::V1_21_4.ids().unwrap())
+    {
+        return Ok(None);
+    }
+    let p = play::Cooldown::read(&mut Reader::new(payload))?;
+    let item = crate::adapter::v1_21_1_ids::ITEM_NAMES
+        .iter()
+        .position(|name| *name == p.group)
+        .and_then(|old| ServerVersion::V1_21_1.ids().unwrap().item.up(old as i32))
+        .and_then(|pinned| ids.item.down(pinned))
+        .unwrap_or(0);
+    let mut w = Writer::new();
+    w.varint(item);
+    w.varint(p.duration);
+    Ok(Some(w.data))
 }
 
 /// A packet that carries text components, with their click and hover events in 1.21.4's form: `None` for any
@@ -530,6 +562,39 @@ mod tests {
 
     /// The knockback of an explosion is three doubles (Vec3.STREAM_CODEC, as the centre is) in every release from
     /// 1.21.2 on (checked in the 1.21.2, 1.21.4, 1.21.5 and 1.21.8 client jars): nothing changes at 1.21.5.
+    /// 26.3's cooldown group is an identifier; 1.21.3/1.21.4 read the item id in their own
+    /// numbering (ender pearl: 1033 in 1.21.3, 1042 in 1.21.4).
+    #[test]
+    fn a_cooldown_group_takes_the_clients_item_id() {
+        let id = packet_ids::play::clientbound::COOLDOWN;
+        let mut pinned = Writer::new();
+        play::Cooldown::write(
+            &play::Cooldown {
+                group: "minecraft:ender_pearl".into(),
+                duration: 20,
+            },
+            &mut pinned,
+        );
+        for (version, item) in [
+            (ServerVersion::V1_21_3, 1033),
+            (ServerVersion::V1_21_4, 1042),
+        ] {
+            let _ids = super::super::ClientIds(super::super::CLIENT_IDS.replace(version.ids()));
+            let mut expected = Writer::new();
+            expected.varint(item);
+            expected.varint(20);
+            assert_eq!(
+                clientbound(State::Play, id, &pinned.data).unwrap(),
+                Some(expected.data),
+                "{version:?}"
+            );
+        }
+        // A <=1.21.1 client converts in its own step, not here.
+        let _ids =
+            super::super::ClientIds(super::super::CLIENT_IDS.replace(ServerVersion::V1_21_1.ids()));
+        assert_eq!(clientbound(State::Play, id, &pinned.data).unwrap(), None);
+    }
+
     #[test]
     fn an_explosion_passes_unchanged_to_1_21_4() {
         let mut w = Writer::new();
