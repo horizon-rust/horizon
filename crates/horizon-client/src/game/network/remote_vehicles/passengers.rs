@@ -1,0 +1,276 @@
+//! `ClientPacketListener.handleSetEntityPassengersPacket`: passenger-list
+//! rebuilds, equine mount view snaps (`AbstractHorse.addPassenger`), and boat
+//! boarding yaw adoption.
+
+use super::{Game, snapped_rotation};
+use horizon_client::{keybinds, mobs::equine, text::Text};
+use horizon_core::geometry::Vec3;
+
+/// `Entity.absSnapRotationTo` through `Entity.setYRot`/`setXRot`: each axis
+/// discards a non-finite value independently, then copies the resulting angle
+/// into its previous-tick counterpart (`yRotO`/`xRotO`).
+pub(super) fn snap_entity_rotation(
+    yaw: &mut f32,
+    previous_yaw: &mut f32,
+    pitch: &mut f32,
+    previous_pitch: &mut f32,
+    target_yaw: f32,
+    target_pitch: f32,
+) {
+    let (y, x) = snapped_rotation(target_yaw, target_pitch);
+    if y.is_finite() {
+        *yaw = y;
+    }
+    *previous_yaw = *yaw;
+    if x.is_finite() {
+        *pitch = x;
+    }
+    *previous_pitch = *pitch;
+}
+
+impl Game<'_> {
+    /// `ClientPacketListener.handleSetEntityPassengersPacket`: who rides
+    /// `vehicle` now. The local player gets in or out; mobs and other
+    /// players sit where the server keeps them.
+    pub(in crate::game) fn remote_set_passengers(&mut self, vehicle: i32, passengers: &[i32]) {
+        let Some(me) = self.remote.as_ref().map(|r| r.entity_id) else {
+            return;
+        };
+        let vehicle_id = vehicle as u32;
+        // `Entity.hasIndirectPassenger(player)` checked before ejecting
+        // passengers: walks the player's current vehicle chain up to `vehicle`.
+        let was_player_mounted = {
+            let mut cur = self.riding;
+            let mut steps = 0usize;
+            let mut mounted = false;
+            while let Some(v) = cur {
+                if v == vehicle_id {
+                    mounted = true;
+                    break;
+                }
+                steps += 1;
+                if steps > 64 {
+                    break;
+                }
+                cur = self
+                    .remote
+                    .as_ref()
+                    .and_then(|r| r.passenger_vehicles.get(&v).copied());
+            }
+            mounted
+        };
+        // `AbstractHorse.addPassenger` snaps every passenger to
+        // `(getViewYRot(0.0F), getViewXRot(0.0F))` = `(yHeadRotO, xRotO)` on
+        // every passenger-list rebuild (`ejectPassengers` then `startRiding`).
+        let equine_view = self
+            .mobs
+            .iter()
+            .find(|m| m.id == vehicle_id && equine::is_equine(m.species()))
+            .map(|m| (m.previous_head_yaw, m.previous_head_pitch));
+        if let Some(r) = self.remote.as_mut() {
+            r.passenger_vehicles
+                .retain(|_, parent| *parent != vehicle_id);
+            for &passenger in passengers {
+                r.passenger_vehicles.insert(passenger as u32, vehicle_id);
+            }
+        }
+        self.remote_seat_passengers(vehicle_id, passengers);
+        // One set for the loops over every mob, display, armor stand and
+        // interaction below: the server's list can hold many ids.
+        let riders = super::super::remote::passenger_set(passengers);
+        let player_controls = passengers.first().is_some_and(|&id| {
+            self.remote
+                .as_ref()
+                .is_some_and(|r| r.level_player(id).is_some())
+        });
+        // `handleSetEntityPassengersPacket` seats only the entities this
+        // client has: the window's player and the tracked ones.
+        let listed: Vec<u32> = passengers
+            .iter()
+            .filter(|&&p| p == me || self.remote.as_ref().is_some_and(|r| r.tracked(p).is_some()))
+            .map(|&p| p as u32)
+            .collect();
+        if let Some(i) = self.boats.iter().position(|b| b.id == vehicle_id) {
+            self.boats.update(i, |boat| {
+                boat.paddle_controller = player_controls;
+                // AbstractBoat.positionRider seats each by its place in this list.
+                boat.listed_passengers = listed;
+            });
+        }
+
+        for m in &mut self.mobs {
+            // `Entity.isVehicle` (the saddle reins of a ridden horse): the
+            // server sends no rider on the mob itself, only this list.
+            if m.id == vehicle_id {
+                m.extra.rider = passengers.first().map(|&p| p as u32);
+            }
+            if m.extra.mount == Some(vehicle_id) && !riders.contains(&(m.id as i32)) {
+                m.extra.mount = None;
+                m.extra.passenger = false;
+            } else if riders.contains(&(m.id as i32)) {
+                m.extra.mount = Some(vehicle_id);
+                m.extra.passenger = true;
+                if m.id != me as u32
+                    && let Some((mount_yaw, mount_pitch)) = equine_view
+                {
+                    snap_entity_rotation(
+                        &mut m.yaw,
+                        &mut m.previous_yaw,
+                        &mut m.head_pitch,
+                        &mut m.previous_head_pitch,
+                        mount_yaw,
+                        mount_pitch,
+                    );
+                }
+            }
+        }
+        for (id, display) in &mut self.text_displays {
+            if riders.contains(id) {
+                display.vehicle = Some(vehicle_id);
+            } else if display.vehicle == Some(vehicle_id) {
+                display.vehicle = None;
+            }
+        }
+        for a in &mut self.armor_stands {
+            if riders.contains(&(a.id as i32)) {
+                a.vehicle = Some(vehicle_id);
+            } else if a.vehicle == Some(vehicle_id) {
+                a.vehicle = None;
+            }
+        }
+        for (&id, i) in &mut self.interactions {
+            if riders.contains(&id) {
+                i.vehicle = Some(vehicle_id);
+            } else if i.vehicle == Some(vehicle_id) {
+                i.vehicle = None;
+            }
+        }
+        let aboard = riders.contains(&me);
+        if aboard && let Some(r) = self.remote.as_mut() {
+            r.first_passenger = passengers.first() == Some(&me);
+            r.passenger_index = passengers.iter().position(|&p| p == me).unwrap_or(0);
+        }
+        if aboard {
+            self.riding = Some(vehicle_id);
+            if let Some((mount_yaw, mount_pitch)) = equine_view {
+                snap_entity_rotation(
+                    &mut self.yaw,
+                    &mut self.rope_rot_old.0,
+                    &mut self.pitch,
+                    &mut self.rope_rot_old.1,
+                    mount_yaw,
+                    mount_pitch,
+                );
+                if let Some(m) = self.player_model.as_mut() {
+                    m.yaw = self.yaw;
+                    m.previous_yaw = self.yaw;
+                }
+                self.snap_player_model_pitch();
+            }
+            if !was_player_mounted {
+                // ClientPacketListener.handleSetEntityPassengersPacket: getting
+                // into a boat (any wood, chest boat or raft) turns the view to
+                // its heading: `yRotO`, `yRot` and `yHeadRot` take its yaw.
+                if let Some(boat) = self.boats.iter().find(|b| b.id == vehicle_id) {
+                    let yaw = boat.yaw;
+                    if yaw.is_finite() {
+                        self.yaw = yaw;
+                    }
+                    self.rope_rot_old.0 = yaw;
+                    if let Some(m) = self.player_model.as_mut() {
+                        m.previous_yaw = yaw;
+                        m.yaw = self.yaw;
+                        m.head_yaw = yaw;
+                    }
+                }
+                // ClientPacketListener.handleSetEntityPassengersPacket: boarding says how to get off,
+                // on the overlay and to the narrator.
+                let key = if self.cushions.iter().any(|c| c.id == vehicle_id) {
+                    "mount.sit"
+                } else {
+                    "mount.onboard"
+                };
+                let message = Text::translate(
+                    key,
+                    &[keybinds::display_name(self.settings.keys.get("key.sneak"))],
+                );
+                self.say_system_now(&message);
+                self.titles.set_overlay(message, false);
+                if let Some(i) = self.carts.iter().position(|c| c.id == vehicle_id) {
+                    self.carts.update(i, |c| c.passenger_yaw_delta = 0.0);
+                }
+                if let Some(p) = self.player.as_mut() {
+                    p.velocity = Vec3::ZERO;
+                    p.fall_distance = 0.0;
+                }
+            }
+        } else if self.riding == Some(vehicle_id) {
+            // The server takes the player out, then teleports it.
+            self.riding = None;
+            if let Some(m) = self.mob_index.get_mut(&mut self.mobs, vehicle_id) {
+                m.rider = None;
+            }
+            // HappyGhast.removePassenger: a still timeout of 10 (the server's
+            // STAYS_STILL confirms it), and the rider lands on top of the ghast
+            // (`place_ghast_under`).
+            if let Some(m) = self.mobs.iter_mut().find(|m| {
+                m.id == vehicle_id && m.species() == horizon_client::mobs::Species::HappyGhast
+            }) {
+                m.extra.counter = 10;
+                if let Some(r) = self.remote.as_mut() {
+                    r.ghast_dismount = Some(vehicle_id);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snap_entity_rotation;
+
+    #[test]
+    fn snap_entity_rotation_wraps_clamps_and_discards_non_finite_per_axis() {
+        let (mut yaw, mut prev_yaw, mut pitch, mut prev_pitch) = (10.0, 5.0, 25.0, 20.0);
+        snap_entity_rotation(
+            &mut yaw,
+            &mut prev_yaw,
+            &mut pitch,
+            &mut prev_pitch,
+            530.5,
+            100.0,
+        );
+        assert_eq!(
+            (yaw, prev_yaw, pitch, prev_pitch),
+            (170.5, 170.5, 90.0, 90.0)
+        );
+
+        // Non-finite pitch leaves pitch untouched while still snapping yaw.
+        snap_entity_rotation(
+            &mut yaw,
+            &mut prev_yaw,
+            &mut pitch,
+            &mut prev_pitch,
+            -45.0,
+            f32::NAN,
+        );
+        assert_eq!(
+            (yaw, prev_yaw, pitch, prev_pitch),
+            (-45.0, -45.0, 90.0, 90.0)
+        );
+
+        // Non-finite yaw leaves yaw untouched while still snapping pitch.
+        snap_entity_rotation(
+            &mut yaw,
+            &mut prev_yaw,
+            &mut pitch,
+            &mut prev_pitch,
+            f32::INFINITY,
+            -120.0,
+        );
+        assert_eq!(
+            (yaw, prev_yaw, pitch, prev_pitch),
+            (-45.0, -45.0, -90.0, -90.0)
+        );
+    }
+}

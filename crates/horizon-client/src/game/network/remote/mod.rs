@@ -404,13 +404,15 @@ impl CartLerp {
     }
 }
 
-/// `SteppedInterpolationHandler.doInterpolate`'s `setPos` and `setRot` on a
-/// mob: its yaw kept continuous (the same turn as vanilla's, without the
-/// wrap that would spin it in the frame between ticks), its pitch clamped.
+/// `SteppedInterpolationHandler.doInterpolate`: `setPos` and finite `setRot`.
 fn place_interpolated(m: &mut Mob, at: PosRot) {
     m.position = Vec3::new(at.position[0], at.position[1], at.position[2]);
-    m.yaw += wrap_degrees(at.yaw - m.yaw);
-    m.head_pitch = (at.pitch % 360.0).clamp(-90.0, 90.0);
+    let (y, p) = (
+        m.yaw + wrap_degrees(at.yaw - m.yaw),
+        (at.pitch % 360.0).clamp(-90.0, 90.0),
+    );
+    m.yaw = if y.is_finite() { y } else { m.yaw };
+    m.head_pitch = if p.is_finite() { p } else { m.head_pitch };
 }
 
 /// The packet a living entity's move came in.
@@ -2410,9 +2412,7 @@ impl Remote {
         if !self.enforces_secure_chat {
             return Some(false);
         }
-        can_validate_profile_keys(
-            &self.services_keys.lock().unwrap_or_else(|e| e.into_inner()),
-        )
+        can_validate_profile_keys(&self.services_keys.lock().unwrap_or_else(|e| e.into_inner()))
     }
     /// `PlayerInfo.getMessageValidator().updateAndValidate(message)` for `message.sender`.
     fn validate_chat(
@@ -2453,8 +2453,7 @@ impl Remote {
             ServicesKeys::Ready(sets) => sets.player_certificate.is_empty(),
             ServicesKeys::Pending => false,
         };
-        if missing_certificate_keys
-            && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
+        if missing_certificate_keys && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
         {
             log::warn!(
                 "Ignoring chat session from {sender:032x} due to missing Services public key"

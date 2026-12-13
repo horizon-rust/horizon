@@ -16,9 +16,11 @@
 use super::{Game, Keys, ray_box};
 use crate::Result;
 use horizon_client::mobs::{Mob, MobEvent, equine, happy_ghast};
-use horizon_client::{keybinds, text::Text};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_protocol::packets::play::{self, Serverbound as S};
+
+#[path = "remote_vehicles/passengers.rs"]
+mod passengers;
 
 /// An object under the crosshair: its entity id, how far along the view it
 /// was hit, and where (`EntityHitResult.getLocation` minus the entity's
@@ -303,142 +305,6 @@ impl Game<'_> {
                 point[2] - origin[2],
             ],
         })
-    }
-
-    /// `ClientPacketListener.handleSetEntityPassengersPacket`: who rides
-    /// `vehicle` now. The local player gets in or out; mobs and other
-    /// players sit where the server keeps them.
-    pub(super) fn remote_set_passengers(&mut self, vehicle: i32, passengers: &[i32]) {
-        let Some(me) = self.remote.as_ref().map(|r| r.entity_id) else {
-            return;
-        };
-        let vehicle_id = vehicle as u32;
-        if let Some(r) = self.remote.as_mut() {
-            r.passenger_vehicles
-                .retain(|_, parent| *parent != vehicle_id);
-            for &passenger in passengers {
-                r.passenger_vehicles.insert(passenger as u32, vehicle_id);
-            }
-        }
-        self.remote_seat_passengers(vehicle_id, passengers);
-        // One set for the loops over every mob, display, armor stand and
-        // interaction below: the server's list can hold many ids.
-        let riders = super::remote::passenger_set(passengers);
-        let player_controls = passengers.first().is_some_and(|&id| {
-            self.remote
-                .as_ref()
-                .is_some_and(|r| r.level_player(id).is_some())
-        });
-        // `handleSetEntityPassengersPacket` seats only the entities this
-        // client has: the window's player and the tracked ones.
-        let listed: Vec<u32> = passengers
-            .iter()
-            .filter(|&&p| p == me || self.remote.as_ref().is_some_and(|r| r.tracked(p).is_some()))
-            .map(|&p| p as u32)
-            .collect();
-        if let Some(i) = self.boats.iter().position(|b| b.id == vehicle_id) {
-            self.boats.update(i, |boat| {
-                boat.paddle_controller = player_controls;
-                // AbstractBoat.positionRider seats each by its place in this list.
-                boat.listed_passengers = listed;
-            });
-        }
-
-        for m in &mut self.mobs {
-            // `Entity.isVehicle` (the saddle reins of a ridden horse): the
-            // server sends no rider on the mob itself, only this list.
-            if m.id == vehicle_id {
-                m.extra.rider = passengers.first().map(|&p| p as u32);
-            }
-            if m.extra.mount == Some(vehicle_id) && !riders.contains(&(m.id as i32)) {
-                m.extra.mount = None;
-                m.extra.passenger = false;
-            } else if riders.contains(&(m.id as i32)) {
-                m.extra.mount = Some(vehicle_id);
-                m.extra.passenger = true;
-            }
-        }
-        for (id, display) in &mut self.text_displays {
-            if riders.contains(id) {
-                display.vehicle = Some(vehicle_id);
-            } else if display.vehicle == Some(vehicle_id) {
-                display.vehicle = None;
-            }
-        }
-        for a in &mut self.armor_stands {
-            if riders.contains(&(a.id as i32)) {
-                a.vehicle = Some(vehicle_id);
-            } else if a.vehicle == Some(vehicle_id) {
-                a.vehicle = None;
-            }
-        }
-        for (&id, i) in &mut self.interactions {
-            if riders.contains(&id) {
-                i.vehicle = Some(vehicle_id);
-            } else if i.vehicle == Some(vehicle_id) {
-                i.vehicle = None;
-            }
-        }
-        let aboard = riders.contains(&me);
-        if aboard && let Some(r) = self.remote.as_mut() {
-            r.first_passenger = passengers.first() == Some(&me);
-            r.passenger_index = passengers.iter().position(|&p| p == me).unwrap_or(0);
-        }
-        if aboard {
-            if self.riding != Some(vehicle_id) {
-                self.riding = Some(vehicle_id);
-                // ClientPacketListener.handleSetEntityPassengersPacket: getting
-                // into a boat (any wood, chest boat or raft) turns the view to
-                // its heading: `yRotO`, `yRot` and `yHeadRot` take its yaw.
-                if let Some(boat) = self.boats.iter().find(|b| b.id == vehicle_id) {
-                    let yaw = boat.yaw;
-                    self.yaw = yaw;
-                    self.rope_rot_old.0 = yaw;
-                    if let Some(m) = self.player_model.as_mut() {
-                        m.previous_yaw = yaw;
-                        m.yaw = yaw;
-                        m.head_yaw = yaw;
-                    }
-                }
-                // ClientPacketListener.handleSetEntityPassengersPacket: boarding says how to get off,
-                // on the overlay and to the narrator.
-                let key = if self.cushions.iter().any(|c| c.id == vehicle_id) {
-                    "mount.sit"
-                } else {
-                    "mount.onboard"
-                };
-                let message = Text::translate(
-                    key,
-                    &[keybinds::display_name(self.settings.keys.get("key.sneak"))],
-                );
-                self.say_system_now(&message);
-                self.titles.set_overlay(message, false);
-                if let Some(i) = self.carts.iter().position(|c| c.id == vehicle_id) {
-                    self.carts.update(i, |c| c.passenger_yaw_delta = 0.0);
-                }
-                if let Some(p) = self.player.as_mut() {
-                    p.velocity = Vec3::ZERO;
-                    p.fall_distance = 0.0;
-                }
-            }
-        } else if self.riding == Some(vehicle_id) {
-            // The server takes the player out, then teleports it.
-            self.riding = None;
-            if let Some(m) = self.mob_index.get_mut(&mut self.mobs, vehicle_id) {
-                m.rider = None;
-            }
-            // HappyGhast.removePassenger: a still timeout of 10 (the server's
-            // STAYS_STILL confirms it), and the rider lands on top of the ghast
-            // (`place_ghast_under`).
-            if let Some(m) = self.mobs.iter_mut().find(|m| {
-                m.id == vehicle_id && m.species() == horizon_client::mobs::Species::HappyGhast
-            }) {
-                m.extra.counter = 10;
-                if let Some(r) = self.remote.as_mut() {
-                    r.ghast_dismount = Some(vehicle_id);
-                }
-            }
-        }
     }
 
     /// Camera.alignWithEntity's NewMinecartBehavior branch: sample the
