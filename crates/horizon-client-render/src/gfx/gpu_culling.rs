@@ -2129,7 +2129,7 @@ mod tests {
         if !super::super::cull::compute_hiz_supported(&adapter, &device)
             || device.limits().max_storage_buffers_per_shader_stage < 8
         {
-            eprintln!("skipped: adapter lacks compute Hi-Z or 8 compute storage buffers");
+            super::super::test_gpu::skip_or_fail("lacks compute Hi-Z or 8 compute storage buffers");
             return;
         }
         let mut cull = super::super::cull::Cull::try_new(
@@ -3212,7 +3212,7 @@ mod tests {
             }
         }
         if !tested {
-            eprintln!("no GPU with indirect count draws: skipped");
+            crate::gfx::test_gpu::skip_or_fail("no GPU with indirect count draws");
         }
     }
 

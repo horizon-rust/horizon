@@ -429,8 +429,7 @@ fn terrain_source_ownership_gpu() {
 #[test]
 fn packed_and_fallback_sources_reach_shader_gpu() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         eprintln!("no GPU adapter: skipped");
         return;
     };
@@ -633,8 +632,7 @@ fn packed_and_fallback_sources_reach_shader_gpu() {
 #[test]
 fn far_packed_sources_reach_shader_gpu() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         eprintln!("no GPU adapter: skipped");
         return;
     };

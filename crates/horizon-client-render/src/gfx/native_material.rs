@@ -1600,8 +1600,7 @@ mod tests {
     #[test]
     fn an_identity_material_is_vanilla_s_within_an_8_bit_step() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
@@ -1956,8 +1955,7 @@ mod tests {
     fn a_pack_reads_the_light_sources_the_engine_s_look_reads() {
         use crate::mesher::{WHOLE, as_fluid, emitting, giving_off, hdr_tier};
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         // The terrain's fragments sample more textures than the default limit allows.

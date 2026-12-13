@@ -1084,8 +1084,7 @@ file = \"material.wgsl\"
     #[test]
     fn a_pack_the_backend_refuses_is_an_error_not_a_panic() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let mut limits = adapter.limits();
@@ -1119,8 +1118,7 @@ file = \"material.wgsl\"
     fn sixteen_post_outputs_are_refused_by_a_device_with_sixteen_textures_a_stage() {
         use horizon_shader_api::{MANIFEST, Pack, check};
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let mut manifest =
@@ -1176,7 +1174,7 @@ file = \"material.wgsl\"
         // test threads at once deadlocked NVIDIA's driver (#5238). The lock keeps this one alone.
         // CI's `WGPU_BACKEND=dx12` keeps GPU tests off Mesa's software drivers (ci.yml); honour it.
         if wgpu::Backends::from_env().is_some_and(|b| !b.contains(wgpu::Backends::GL)) {
-            eprintln!("skipped: WGPU_BACKEND leaves out OpenGL");
+            crate::gfx::test_gpu::skip_or_fail("WGPU_BACKEND leaves out OpenGL");
             return;
         }
         let _gpu = crate::gfx::test_gpu::lock();
@@ -1184,7 +1182,7 @@ file = \"material.wgsl\"
         desc.backends = wgpu::Backends::GL;
         let instance = wgpu::Instance::new(desc);
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            eprintln!("skipped: no OpenGL adapter");
+            crate::gfx::test_gpu::skip_or_fail("no OpenGL adapter");
             return;
         };
         let Ok((device, queue)) =
@@ -1193,7 +1191,7 @@ file = \"material.wgsl\"
                 ..Default::default()
             }))
         else {
-            eprintln!("skipped: no OpenGL device");
+            crate::gfx::test_gpu::skip_or_fail("no OpenGL device");
             return;
         };
         eprintln!("OpenGL: {}", adapter.get_info().name);
@@ -1241,8 +1239,7 @@ file = \"material.wgsl\"
     #[test]
     fn a_pack_tells_the_renderer_what_it_draws_in_its_place() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -1338,8 +1335,7 @@ file = \"material.wgsl\"
     fn a_pack_sky_without_minecraft_s_moon_leaves_it_out_of_the_celestial_pass() {
         use crate::mesher::{LOW, VERY_BRIGHT, Vertex};
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {

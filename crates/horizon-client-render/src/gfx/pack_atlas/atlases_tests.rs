@@ -37,8 +37,7 @@ struct Fixture {
 impl Fixture {
     /// `None` without an adapter (a CI runner without a GPU), as the atlas's other tests.
     fn new() -> Option<Self> {
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let adapter = crate::gfx::test_gpu::adapter()?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         let arrays = [array(&device, &queue, 4)];

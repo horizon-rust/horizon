@@ -27,8 +27,7 @@ const MATERIAL: &str =
 
 /// A device with its adapter's limits, as the game opens one.
 pub(super) fn device() -> Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let (instance, adapter) = crate::gfx::test_gpu::instance_and_adapter()?;
     let desc = wgpu::DeviceDescriptor {
         required_limits: adapter.limits(),
         ..Default::default()
@@ -458,8 +457,7 @@ fn a_material_reads_eight_resources_within_the_device_s_limits() {
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
     }
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();

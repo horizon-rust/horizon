@@ -6383,8 +6383,7 @@ mod tests {
     #[test]
     fn a_composite_program_blends_onto_its_buffer() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         // A pass's pipeline layout has six bind group slots.

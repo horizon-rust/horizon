@@ -1088,8 +1088,7 @@ void main() {{
     #[test]
     fn layers_land_in_their_cells() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let (device, queue) =
@@ -1214,8 +1213,7 @@ void main() {{
     #[test]
     fn stitched_sprites_keep_their_own_size_and_padding() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let (device, queue) =
@@ -1282,9 +1280,8 @@ void main() {{
     }
 
     fn material_fixture(animated: bool) {
-        let instance = crate::gfx::test_gpu::instance();
         // No adapter (a CI runner without a GPU): skip, as the module's other readback tests do.
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let (device, queue) =
@@ -1424,8 +1421,7 @@ void main() {{
     #[test]
     fn terrain_inputs_respects_separate_ao() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let (device, _) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();

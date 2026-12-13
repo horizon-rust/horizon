@@ -597,9 +597,7 @@ mod tests {
     fn the_gpu_bends_as_the_cpu_does() {
         use wgpu::util::DeviceExt;
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Some(adapter) = pollster::block_on(instance.request_adapter(&Default::default())).ok()
-        else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))

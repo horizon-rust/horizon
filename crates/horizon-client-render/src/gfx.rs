@@ -18062,11 +18062,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
                 eprintln!("{backend}: no indirect draws, skipped");
                 continue;
             }
-            let Ok((device, queue)) =
-                pollster::block_on(adapter.request_device(&Default::default()))
-            else {
-                continue;
-            };
+            let (device, queue) = test_gpu::device(&adapter);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: None,
                 source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
@@ -18223,6 +18219,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
             }
             tested.push(backend);
         }
+        test_gpu::require_any_tested(!tested.is_empty(), "no adapter with INDIRECT_EXECUTION");
         eprintln!("the pack shadow's indirect draws ran on {tested:?}");
     }
 

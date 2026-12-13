@@ -237,8 +237,7 @@ mod tests {
     const F: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let adapter = crate::gfx::test_gpu::adapter()?;
         pollster::block_on(adapter.request_device(&Default::default())).ok()
     }
 
@@ -404,8 +403,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_float_frame_reaches_an_8_bit_swapchain() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))

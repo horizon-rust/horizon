@@ -16,8 +16,7 @@ const SKIES: [[f32; 3]; 3] = [
 const RINGS: [[u8; 3]; 3] = [[255, 213, 74], [255, 255, 170], [255, 255, 217]];
 
 fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let adapter = crate::gfx::test_gpu::adapter()?;
     pollster::block_on(adapter.request_device(&Default::default())).ok()
 }
 

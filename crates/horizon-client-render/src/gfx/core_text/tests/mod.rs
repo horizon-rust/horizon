@@ -1,8 +1,7 @@
 use super::*;
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let adapter = crate::gfx::test_gpu::adapter()?;
     pollster::block_on(adapter.request_device(&Default::default())).ok()
 }
 

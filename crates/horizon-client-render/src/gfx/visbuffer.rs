@@ -836,8 +836,7 @@ mod tests {
         use crate::mesher::{OPAQUE_LAYER, TerrainVertex, UV_STEPS};
 
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             eprintln!("no GPU adapter: skipped");
             return;
         };

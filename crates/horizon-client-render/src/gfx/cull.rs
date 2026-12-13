@@ -1931,7 +1931,7 @@ mod tests {
         )
         .is_none()
         {
-            eprintln!("skipped: the adapter does not make the pass with its own limits");
+            super::super::test_gpu::skip_or_fail("adapter does not make the pass with own limits");
             return;
         }
         drop(device);
@@ -2030,7 +2030,7 @@ struct Rect {
         }
         let (device, queue) = crate::gfx::test_gpu::device(&adapter);
         if !compute_hiz_supported(&adapter, &device) {
-            eprintln!("skipped: adapter lacks compute Hi-Z support");
+            crate::gfx::test_gpu::skip_or_fail("adapter lacks compute Hi-Z support");
             return;
         }
         let mut cull = Cull::try_new(&device, wgpu::TextureFormat::Rgba8Unorm, DepthTest::Compute)
@@ -2400,7 +2400,7 @@ struct Rect {
         let features = (adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE)
             | Cull::features(&adapter);
         if !features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
-            eprintln!("skipped: adapter lacks INDIRECT_FIRST_INSTANCE");
+            crate::gfx::test_gpu::skip_or_fail("adapter lacks INDIRECT_FIRST_INSTANCE");
             return;
         }
         let (device, _queue) =
@@ -2410,11 +2410,11 @@ struct Rect {
             }))
             .expect("GPU test device creation failed");
         if !compute_hiz_supported(&adapter, &device) {
-            eprintln!("skipped: adapter lacks compute Hi-Z support");
+            crate::gfx::test_gpu::skip_or_fail("adapter lacks compute Hi-Z support");
             return;
         }
         let Some(raster) = Cull::supported_raster(&adapter, &device) else {
-            eprintln!("skipped: adapter lacks raster occlusion fallback");
+            crate::gfx::test_gpu::skip_or_fail("adapter lacks raster occlusion fallback");
             return;
         };
 
@@ -2528,7 +2528,7 @@ struct Rect {
         let features = (adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE)
             | Cull::features(&adapter);
         if !features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
-            eprintln!("skipped: adapter lacks INDIRECT_FIRST_INSTANCE");
+            crate::gfx::test_gpu::skip_or_fail("adapter lacks INDIRECT_FIRST_INSTANCE");
             return;
         }
         let (device, _queue) =

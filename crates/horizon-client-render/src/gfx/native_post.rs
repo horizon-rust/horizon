@@ -3467,7 +3467,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut world_post = crate::gfx::world_post::Post::new(&device, format);
         if !world_post.supports_taa() {
-            eprintln!("TAA under a pack GPU skipped: TAA unsupported");
+            crate::gfx::test_gpu::skip_or_fail("TAA unsupported");
             return;
         }
         world_post.taa = true;
@@ -3662,7 +3662,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
         };
         let format = wgpu::TextureFormat::Rgba8Unorm;
         if !crate::gfx::world_post::Post::new(&device, format).supports_taa() {
-            eprintln!("TAA upscaling under a pack GPU skipped: TAA unsupported");
+            crate::gfx::test_gpu::skip_or_fail("TAA unsupported");
             return;
         }
         // A 4×4 staircase edge from 64 below the diagonal to 192 on and above it.
@@ -3723,7 +3723,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut world_post = crate::gfx::world_post::Post::new(&device, format);
         if !world_post.supports_taa() {
-            eprintln!("TAA upscale hold under a pack GPU skipped: TAA unsupported");
+            crate::gfx::test_gpu::skip_or_fail("TAA unsupported");
             return;
         }
         world_post.taa = true;

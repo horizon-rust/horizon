@@ -1235,14 +1235,12 @@ pub fn compose_search_source_cpu(
 
 #[cfg(test)]
 fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = crate::gfx::test_gpu::adapter_with(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: None,
         force_fallback_adapter: false,
         ..Default::default()
-    }))
-    .ok()?;
+    })?;
     let limits = adapter.limits();
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("tfr-test"),

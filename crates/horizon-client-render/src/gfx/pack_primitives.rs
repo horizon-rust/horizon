@@ -269,8 +269,7 @@ mod tests {
     #[test]
     fn the_packs_depth_becomes_the_worlds_with_the_rows_turned() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         // Reading the depth back copies a depth texture, which GL adapters may not do.

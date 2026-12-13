@@ -19,12 +19,11 @@ pub(super) fn ray_device() -> Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)
 fn ray_device_with_storage_limit(
     storage_buffers: u32,
 ) -> Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let (instance, adapter) = crate::gfx::test_gpu::instance_and_adapter()?;
     let features = adapter.features() & wgpu::Features::EXPERIMENTAL_RAY_QUERY;
     let backend = adapter.get_info().backend;
     if features.is_empty() {
-        eprintln!("no ray queries on {backend:?}: nothing traced");
+        crate::gfx::test_gpu::skip_or_fail(format_args!("no ray queries on {backend:?}"));
         return None;
     }
     let mut limits = adapter.limits();

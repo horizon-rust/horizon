@@ -150,8 +150,7 @@ fn the_entries_around_a_stage_horizon_fogs_are_unchanged() {
 #[test]
 fn a_pack_reads_the_light_source_tier_the_engine_s_look_reads() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         return;
     };
     let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
@@ -806,8 +805,7 @@ fn an_entity_s_surface_is_present_where_its_depth_is() {
 #[test]
 fn engine_coverage_discards_before_the_entity_stage_runs() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         return;
     };
     let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))

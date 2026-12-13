@@ -1466,8 +1466,7 @@ mod gpu_span_tests {
     #[test]
     fn end_portal_faces_reach_the_shadow_pass_with_their_block_entity() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
@@ -1521,8 +1520,7 @@ mod gpu_span_tests {
     #[test]
     fn a_boats_water_patch_draws_depth_only() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
@@ -1595,8 +1593,7 @@ mod gpu_span_tests {
     #[test]
     fn a_beams_glow_is_a_draw_of_its_own() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
@@ -1651,8 +1648,7 @@ mod gpu_span_tests {
     #[test]
     fn banner_patterns_blend_after_the_flag() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
@@ -1722,8 +1718,7 @@ mod gpu_span_tests {
     #[test]
     fn posed_and_cpu_draws_keep_offsets_uniforms_and_special_fallbacks() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))

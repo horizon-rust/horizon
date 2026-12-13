@@ -1985,8 +1985,7 @@ mod tests {
     #[test]
     fn without_ray_queries_there_is_no_scene() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let Ok((device, _)) = pollster::block_on(adapter.request_device(&Default::default()))
@@ -2005,8 +2004,7 @@ mod tests {
     #[test]
     fn the_scene_follows_a_pack_that_traces() {
         use super::super::query::{Switch, experimental, pick, wanted};
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         let features = pick(true, adapter.features());

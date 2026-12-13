@@ -139,8 +139,7 @@ fn ray_only_quads_lie_past_every_draw_and_before_the_shadow_only_ones() {
 
 /// A device with ray queries, if this machine has one.
 pub(in crate::gfx) fn ray_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let adapter = crate::gfx::test_gpu::adapter()?;
     ray_device_of(&adapter)
 }
 
