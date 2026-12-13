@@ -58,6 +58,8 @@ pub trait EntityRenderStateModifiers {
 
 /// The game's [`EntityRenderStateModifiers`]: registrations by entity type.
 #[derive(Default)]
+// exhaustive: its field is private; the game builds it
+// no wire: process-local modifier storage; modifiers run through host dispatch, not serialized.
 pub struct EntityRenderStateModifierRegistry {
     modifiers: BTreeMap<String, Vec<Arc<dyn EntityRenderStateModifier>>>,
 }
