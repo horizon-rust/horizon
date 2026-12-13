@@ -26,7 +26,11 @@ pub(crate) fn track_hover(el: Stateful<Div>, id: SharedString) -> Stateful<Div> 
 
 /// Whether `id` is the element [`hover_fade`] shows hovered now.
 pub(crate) fn hover_is(id: &SharedString) -> bool {
-    HOVER
+    hover_is_in(&HOVER, id)
+}
+
+fn hover_is_in(hover: &Mutex<HoverState>, id: &SharedString) -> bool {
+    hover
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .on
@@ -1063,16 +1067,16 @@ mod tests {
 
     #[test]
     fn a_poisoned_hover_state_recovers() {
-        let kept = {
-            let state = HOVER.lock().unwrap();
-            (state.on.clone(), state.off.clone())
-        };
-        poison_lock(&HOVER);
         let id: SharedString = "poisoned-hover-probe".into();
-        assert!(!hover_is(&id));
-        let mut state = HOVER.lock().unwrap_or_else(|e| e.into_inner());
-        state.on = kept.0;
-        state.off = kept.1;
+        let other: SharedString = "not-hovered".into();
+        let hover = std::sync::Mutex::new(HoverState {
+            on: Some((id.clone(), Instant::now())),
+            off: None,
+        });
+        assert!(hover_is_in(&hover, &id));
+        poison_lock(&hover);
+        assert!(hover_is_in(&hover, &id));
+        assert!(!hover_is_in(&hover, &other));
     }
 
     #[test]

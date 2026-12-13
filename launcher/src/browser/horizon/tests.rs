@@ -2031,8 +2031,18 @@ fn a_poisoned_index_slot_recovers_for_the_next_operation() {
     let slot = Mutex::new(None);
     let text = String::from("{\"schema\": 1, \"projects\": []}");
     let first = from_list(&slot, Ok(verified_list(1, &text)), |_| Ok(text.clone())).unwrap();
+    assert!(Arc::ptr_eq(
+        &first.index,
+        &known_index_in(&slot).expect("the index just loaded")
+    ));
+    assert!(!listed_image_in(&slot, "https://example.invalid/icon.png"));
     poison_lock(&slot);
-    // Still pinned by the same list: the kept index is read back through the recovered lock.
+    // Still pinned by the same list: the kept index is read back through the recovered lock,
+    // by the readers that never ask the network as well as by the next operation.
+    assert!(Arc::ptr_eq(
+        &first.index,
+        &known_index_in(&slot).expect("the kept index survives the poison")
+    ));
     let again = from_list(&slot, Ok(verified_list(1, &text)), |_| {
         panic!("must not refetch")
     })
@@ -2044,12 +2054,6 @@ fn a_poisoned_index_slot_recovers_for_the_next_operation() {
     // And a failed operation empties it instead of crashing.
     assert!(from_list(&slot, Err("no list".into()), |_| unreachable!()).is_err());
     assert!(slot.lock().unwrap_or_else(|e| e.into_inner()).is_none());
-    // The process-wide slot recovers the same way.
-    let kept = LOADED.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    poison_lock(&LOADED);
-    let _ = known_index();
-    assert!(!listed_image("https://example.invalid/icon.png"));
-    *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = kept;
 }
 
 /// `before_play`'s copy: every game folder the launcher starts gets the verified pin and index, from the launcher's

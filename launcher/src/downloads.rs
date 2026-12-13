@@ -964,7 +964,11 @@ fn build_client(config: &Config, proxy: Option<&str>) -> Result<Client, Failure>
 }
 
 pub fn current_progress() -> Option<Progress> {
-    let metrics = VISIBLE
+    current_progress_in(&VISIBLE)
+}
+
+fn current_progress_in(visible: &Mutex<Option<Weak<Metrics>>>) -> Option<Progress> {
+    let metrics = visible
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()?

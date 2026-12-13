@@ -872,9 +872,24 @@ fn a_poisoned_client_cache_recovers_for_the_next_request() {
     let proxied = "http://127.0.0.1:9".to_owned();
     assert!(engine.client_for_proxy(Some(proxied.clone())).is_ok());
     assert!(engine.client_for_proxy(Some(proxied)).is_ok());
-    // The visible-metrics slot recovers the same way.
-    let kept = VISIBLE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    poison_lock(&VISIBLE);
-    let _ = current_progress();
-    *VISIBLE.lock().unwrap_or_else(|e| e.into_inner()) = kept;
+    // The visible-metrics slot recovers the same way, on a slot of its own.
+    let metrics = Arc::new(Metrics {
+        counters: Counters::default(),
+        started: Instant::now(),
+    });
+    metrics.counters.active.fetch_add(1, Relaxed);
+    let visible = Mutex::new(Some(Arc::downgrade(&metrics)));
+    assert_eq!(
+        current_progress_in(&visible).map(|p| p.active),
+        Some(1),
+        "shown before the poison"
+    );
+    poison_lock(&visible);
+    assert_eq!(
+        current_progress_in(&visible).map(|p| p.active),
+        Some(1),
+        "still shown through the recovered lock"
+    );
+    *visible.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    assert!(current_progress_in(&visible).is_none());
 }

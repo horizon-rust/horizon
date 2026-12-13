@@ -75,8 +75,11 @@ static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
 
 /// The index read last in this run, without asking the network: for what must not wait.
 pub fn known_index() -> Option<Arc<Index>> {
-    LOADED
-        .lock()
+    known_index_in(&LOADED)
+}
+
+fn known_index_in(slot: &Mutex<Option<Loaded>>) -> Option<Arc<Index>> {
+    slot.lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .map(|l| l.index.clone())
@@ -85,8 +88,11 @@ pub fn known_index() -> Option<Arc<Index>> {
 /// Whether `url` is an icon or screenshot the index read last names under a base of the registry list it was
 /// verified by: such an image may come from that base.
 pub fn listed_image(url: &str) -> bool {
-    LOADED
-        .lock()
+    listed_image_in(&LOADED, url)
+}
+
+fn listed_image_in(slot: &Mutex<Option<Loaded>>, url: &str) -> bool {
+    slot.lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(|l| names_image(l, url))
