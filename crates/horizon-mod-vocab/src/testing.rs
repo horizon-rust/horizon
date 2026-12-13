@@ -290,6 +290,7 @@ impl FakeHost {
                 source: crate::SoundSource::Blocks,
                 volume: 1.0,
                 pitch: 1.0,
+                except: None,
             });
         }
         self.game_events.push(FakeGameEvent {
@@ -918,8 +919,14 @@ impl crate::prelude::LevelsBackendMut for FakeHost {
         source: crate::SoundSource,
         volume: f32,
         pitch: f32,
+        except: Option<PlayerRef>,
     ) -> bool {
         if level != self.level.level() {
+            return false;
+        }
+        if let Some(player) = except
+            && crate::host::players::PlayersHost::player(self, player.uuid()) != Some(player)
+        {
             return false;
         }
         self.sounds.push(FakeSound {
@@ -928,6 +935,7 @@ impl crate::prelude::LevelsBackendMut for FakeHost {
             source,
             volume,
             pitch,
+            except,
         });
         true
     }

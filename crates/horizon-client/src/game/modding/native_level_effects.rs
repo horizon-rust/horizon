@@ -4,10 +4,11 @@
 //! `sendParticles` send them. They return false on a client, for a handle of
 //! an earlier open, or for arguments the network can't carry.
 use super::native_hooks::{mod_particles_ok, mod_sound_ok};
+use super::native_server::PlayerRead;
 use super::{Game, creatures::NativeSound, lan_particles::QueuedParticle};
 use horizon_client::particles::ParticleOptions;
 use horizon_world::registry::BlockStateId;
-use mod_api::{LevelRef, SoundSource};
+use mod_api::{LevelRef, PlayerRef, SoundSource};
 use std::sync::Arc;
 
 /// The most positions one `level_send_particles_at` call takes.
@@ -21,10 +22,12 @@ impl Game<'_> {
     }
     /// Plays sound event `sound` at `at` for the players in this level
     /// within range (16 blocks, times the volume above 1), as
-    /// `ServerLevel.playSound(null, ...)` does, under `source`'s volume
-    /// slider. A `minecraft:` event must be registered; a mod's goes by name
-    /// and is heard where its resources define it. True means queued, not
-    /// heard.
+    /// `ServerLevel.playSound(except, ...)` does, under `source`'s volume
+    /// slider. `except`, when given, leaves that player's client out: a fake
+    /// player has no client and leaves no one out; a stale handle queues
+    /// nothing and returns `false`. A `minecraft:` event must be registered;
+    /// a mod's goes by name and is heard where its resources define it. True
+    /// means queued, not heard.
     pub(super) fn level_play_sound(
         &mut self,
         level: LevelRef,
@@ -33,8 +36,19 @@ impl Game<'_> {
         source: SoundSource,
         volume: f32,
         pitch: f32,
+        except: Option<PlayerRef>,
     ) -> bool {
-        self.native_queue_sound(level, sound, at, source, volume, pitch, None)
+        let except = match except {
+            None => None,
+            Some(player) => match self.player_handle_read(player) {
+                None => return false,
+                Some(PlayerRead::Acting { .. }) => {
+                    (!self.lan_acting_fake).then_some(self.lan_acting).flatten()
+                }
+                Some(PlayerRead::Guest(guest)) => (!guest.is_fake()).then_some(guest.conn),
+            },
+        };
+        self.native_queue_sound(level, sound, at, source, volume, pitch, except)
             .is_some()
     }
     /// `level_play_sound`, leaving out the player on connection
@@ -226,5 +240,68 @@ mod tests {
             game.creatures.lan_particles.len(),
             3 + MAX_PARTICLE_POSITIONS
         );
+    }
+
+    /// `level_play_sound` passes the excluded player's connection, leaves no one out for a fake
+    /// player, and refuses a stale player handle without queuing a sound.
+    #[test]
+    #[ignore = "daily"]
+    fn level_play_sound_excludes_a_player() {
+        use mod_api::{EntityRef, WorldEpoch};
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            let level = game.level("minecraft:overworld").expect("a level");
+            let at = [3.0, 64.0, 5.0];
+            let guest = game.player(12).expect("guest 12");
+            assert!(game.level_play_sound(
+                level,
+                "minecraft:block.bell.use",
+                at,
+                SoundSource::Blocks,
+                1.0,
+                1.0,
+                None,
+            ));
+            assert_eq!(game.creatures.lan_sounds[0].except, None);
+
+            assert!(game.level_play_sound(
+                level,
+                "minecraft:block.bell.use",
+                at,
+                SoundSource::Blocks,
+                1.0,
+                1.0,
+                Some(guest),
+            ));
+            assert_eq!(game.creatures.lan_sounds[1].except, Some(12));
+
+            let fake = game
+                .fake_player(level, 1234, "machine")
+                .expect("fake player");
+            assert!(game.level_play_sound(
+                level,
+                "minecraft:block.bell.use",
+                at,
+                SoundSource::Blocks,
+                1.0,
+                1.0,
+                Some(fake),
+            ));
+            assert_eq!(game.creatures.lan_sounds[2].except, None);
+
+            let stale = mod_api::__private::game::player_ref(
+                EntityRef::new(WorldEpoch::new(guest.entity().epoch().get() + 1), 12),
+                12,
+            );
+            assert!(!game.level_play_sound(
+                level,
+                "minecraft:block.bell.use",
+                at,
+                SoundSource::Blocks,
+                1.0,
+                1.0,
+                Some(stale),
+            ));
+            assert_eq!(game.creatures.lan_sounds.len(), 3);
+        });
     }
 }

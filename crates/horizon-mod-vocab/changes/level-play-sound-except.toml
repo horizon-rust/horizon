@@ -1,0 +1,3 @@
+ids = ["handle:LevelRef::play_sound", "call:BackendMut::level_play_sound"]
+why = "LevelRef::play_sound adds a trailing except: Option<PlayerRef> parameter to match vanilla's Level.playSound(except, ...)."
+migrate = "Pass None as the final argument to keep broadcasting to all nearby players, or Some(player) to exclude that player's client. Rebuild native and wasm mods against the updated SDK."
