@@ -235,3 +235,5 @@ horizon_client::game::native_server::usage_nodes  #22872
 horizon_command::args::CustomArgument  #22872
 horizon_command::args::CustomArgumentKind  #22872
 horizon_command::args::CustomSuggestion  #22872
+horizon_client::game::recipe_book::CHECK_REFRESHES  #22539
+horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
