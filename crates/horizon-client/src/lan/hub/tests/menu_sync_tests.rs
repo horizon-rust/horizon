@@ -350,6 +350,7 @@ fn an_explicit_mod_type_settles_a_colliding_menu_kind() {
         results: Vec::new(),
         crafting: None,
         links: None,
+        player_equipment: false,
     }));
     world.block_entities.insert(
         pos,
