@@ -824,8 +824,7 @@ pub(super) fn level_shapes(
         .map(|l| l.enabled_features)
         .unwrap_or_default();
     let saved = horizon_client::save::data_pack_selection(world_root);
-    let enabled =
-        horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, &enabled_features);
+    let enabled = horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, &enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -1102,7 +1101,7 @@ fn mod_terrain(
         generators,
         mod_biome_sources(),
         terrain_resources.registry,
-        |biome| biomes.contains(biome).then(|| biomes.id(biome)),
+        biomes.index.clone(),
         shape,
         seed,
     )

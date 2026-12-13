@@ -315,6 +315,48 @@ fn generated_block_entity(block: &str, nbt: &Compound) -> Option<BlockEntity> {
         .or(fallback)
 }
 
+/// Promote pending block-entity NBT (from structure pieces, features, or a mod chunk generator)
+/// onto a full client chunk (`LevelChunk.promotePendingBlockEntity`).
+///
+/// Returns `(modelled, pending_loot, unmodelled)`:
+/// - modelled block entities go into `Chunk::block_entities`,
+/// - container loot tables and seeds wait in `pending_loot`,
+/// - unmodelled block entities whose block has a block-entity type stay as loaded NBT,
+/// - pending data for a block with no block entity is dropped.
+pub fn promote<'a>(
+    pending: &[([i32; 3], Compound)],
+    block_name: impl Fn(i32, i32, i32) -> &'a str,
+) -> (
+    Vec<((i32, i32, i32), BlockEntity)>,
+    crate::fast_hash::FxHashMap<(i32, i32, i32), crate::save::PendingContainerLoot>,
+    Vec<Tag>,
+) {
+    let mut out = Vec::new();
+    let mut pending_loot = crate::fast_hash::FxHashMap::default();
+    let mut unmodelled = Vec::new();
+    for (pos, nbt) in pending {
+        let [x, y, z] = *pos;
+        let block = block_name(x, y, z);
+        if let Some(entity) = generated_block_entity(block, nbt) {
+            if matches!(entity, BlockEntity::Chest(_))
+                && let Some(loot) =
+                    crate::save::PendingContainerLoot::from_tag(&Tag::Compound(nbt.clone()))
+            {
+                pending_loot.insert((x, y, z), loot);
+            }
+            out.push(((x, y, z), entity));
+        } else if let Some(id) = crate::lan::chunks::block_entity_type(block) {
+            let mut nbt = nbt.clone();
+            nbt.insert("id".into(), Tag::String(id.into()));
+            for (key, v) in ["x", "y", "z"].into_iter().zip(pos) {
+                nbt.insert(key.into(), Tag::Int(*v));
+            }
+            unmodelled.push(Tag::Compound(nbt));
+        }
+    }
+    (out, pending_loot, unmodelled)
+}
+
 /// Client block entities for the generated block entities of a chunk, and the
 /// pending loot metadata of its containers.
 pub fn block_entities(
@@ -323,21 +365,7 @@ pub fn block_entities(
     Vec<((i32, i32, i32), BlockEntity)>,
     crate::fast_hash::FxHashMap<(i32, i32, i32), crate::save::PendingContainerLoot>,
 ) {
-    let mut out = Vec::new();
-    let mut pending = crate::fast_hash::FxHashMap::default();
-    for (pos, nbt) in &chunk.block_entities {
-        let [x, y, z] = *pos;
-        let Some(entity) = generated_block_entity(chunk.block_name(x, y, z), nbt) else {
-            continue;
-        };
-        if matches!(entity, BlockEntity::Chest(_))
-            && let Some(loot) =
-                crate::save::PendingContainerLoot::from_tag(&Tag::Compound(nbt.clone()))
-        {
-            pending.insert((x, y, z), loot);
-        }
-        out.push(((x, y, z), entity));
-    }
+    let (out, pending, _) = promote(&chunk.block_entities, |x, y, z| chunk.block_name(x, y, z));
     (out, pending)
 }
 
