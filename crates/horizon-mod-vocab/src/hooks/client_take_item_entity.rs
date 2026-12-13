@@ -10,7 +10,9 @@ pub trait Hooks {
     /// collecting entity (vanilla falls back to this player for the particle). `amount`
     /// is the packet's count. Does not fire when `collected` is not tracked by this
     /// client. Client-side.
-    #[notes = "`client_take_item_entity` fires in `ClientPacketListener.handleTakeItemEntity` before the client plays the pickup sound, spawns the pickup particle, or removes `collected`, so `host.entity(collected.id())` still resolves it inside the listener. It runs only for a `collected` entity this client tracks; `collector` is `None` when the client does not track the collector."]
+    #[notes = r#"## Client take item entity
+
+`client_take_item_entity` fires in `ClientPacketListener.handleTakeItemEntity` before the client plays the pickup sound, spawns the pickup particle, or removes `collected`, so `host.entity(collected.id())` still resolves it inside the listener. It runs only for a `collected` entity this client tracks; `collector` is `None` when the client does not track the collector."#]
     #[hook(
         side = "client",
         contract = "listen",
