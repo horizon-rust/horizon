@@ -20,7 +20,7 @@ use horizon_client_lib::{
     save::{self, BackendChunk, BackendContext, SaveDir, SessionLock},
 };
 use horizon_core::{
-    nbt::{JavaString, NamedTag, Tag},
+    nbt::{JavaString, Limits, NamedTag, Tag},
     position::BlockPos,
     ticks::{SavedTick, TickPriority, TickTypeId},
     version::DATA_VERSION,
@@ -1266,4 +1266,33 @@ fn anvil_world_converts_with_an_empty_folder_named_like_a_native_store() {
         report.dimensions
     );
     verify_native_records(world, &expected);
+}
+
+#[test]
+fn refuses_oversized_level_metadata_before_converting() {
+    let oversized = Limits::saved().max_stored_bytes() as u64 + 1;
+
+    // Anvil -> native: oversized level.dat is refused before touching the world.
+    let anvil_dir = tempfile::tempdir().unwrap();
+    let anvil_world = anvil_dir.path();
+    fixture_world(anvil_world);
+    fs::File::create(anvil_world.join("level.dat"))
+        .unwrap()
+        .set_len(oversized)
+        .unwrap();
+    fail_world(anvil_world, Format::Native, "file too large");
+    assert!(!anvil_world.join(save::CONVERT_JOURNAL).exists());
+    assert!(!anvil_world.join(save::NATIVE_LEVEL).exists());
+
+    // Native -> Anvil: oversized level.horizon.dat is refused before touching the world.
+    let native_dir = tempfile::tempdir().unwrap();
+    let native_world = native_dir.path();
+    fixture_world(native_world);
+    run_world(native_world, Format::Native);
+    fs::File::create(native_world.join(save::NATIVE_LEVEL))
+        .unwrap()
+        .set_len(oversized)
+        .unwrap();
+    fail_world(native_world, Format::Anvil, "file too large");
+    assert!(!native_world.join(save::CONVERT_JOURNAL).exists());
 }

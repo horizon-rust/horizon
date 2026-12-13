@@ -718,9 +718,12 @@ fn check_root_file_types(world: &Path) -> io::Result<()> {
 }
 
 fn validate_real_metadata(path: &Path) -> Result<Vec<u8>> {
-    let bytes = fs::read(path)?;
-    let root = save::read_dat(path)
-        .ok_or_else(|| format!("{}: unreadable level metadata", path.display()))?;
+    let (bytes, root) = save::try_read_dat_with_bytes(path).map_err(|issue| match issue {
+        save::DatIssue::Missing => format!("{}: missing level metadata", path.display()),
+        save::DatIssue::Unreadable(reason) => {
+            format!("{}: unreadable level metadata ({reason})", path.display())
+        }
+    })?;
     if save::is_native_guard(&root) {
         return Err(format!(
             "{}: expected real world metadata, found native guard placeholder",

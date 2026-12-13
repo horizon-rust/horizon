@@ -14,9 +14,12 @@ use horizon_client::{
     chunk::set_block_states,
     items,
     mobs::trial_spawner,
-    save::{self, ConvertProgress, Level, SaveTables, WorldConvertRequest, WorldStorageFormat},
+    save::{
+        self, ConvertProgress, Level, SaveTables, WorldConvertRequest, WorldConvertTotals,
+        WorldStorageFormat,
+    },
 };
-use std::{path::Path, sync::Arc, time::Instant};
+use std::{fmt::Write as _, path::Path, sync::Arc, time::Instant};
 
 struct ConvertHost;
 impl mod_api::Host for ConvertHost {}
@@ -131,31 +134,66 @@ pub(super) fn run(vanilla_root: &Path, options: &Options, convert: &ConvertOptio
         progress: &mut on_progress,
     };
     let totals = save::convert_world_with_installed(&mut request)?;
+    print!(
+        "{}",
+        format_summary(&totals, convert.into, started.elapsed().as_secs_f64())
+    );
+    Ok(())
+}
 
-    let (chunk_backup, level_backup) = match convert.into {
+fn format_summary(
+    totals: &WorldConvertTotals,
+    into: WorldStorageFormat,
+    elapsed_secs: f64,
+) -> String {
+    let (chunk_backup, level_backup) = match into {
         WorldStorageFormat::Native => ("chunks.anvil.backup", "level.dat.anvil.backup"),
         WorldStorageFormat::Anvil => ("chunks.horizon.backup", "level.horizon.dat.backup"),
     };
-    println!(
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
         "Converted {} dimension(s) to {} ({} recovered, {} already converted)",
         totals.dimensions_converted,
-        convert.into.as_str(),
+        into.as_str(),
         totals.dimensions_recovered,
         totals.dimensions_already_converted
     );
-    println!(
-        "{} native chunks, {} NBT chunks, {} entities, {} POI",
-        totals.native_chunks, totals.nbt_chunks, totals.entities, totals.poi
+    let resumed_dims = totals.dimensions_recovered + totals.dimensions_already_converted;
+    if totals.dimensions_converted > 0 {
+        let _ = writeln!(
+            out,
+            "{} native chunks, {} NBT chunks, {} entities, {} POI",
+            totals.native_chunks, totals.nbt_chunks, totals.entities, totals.poi
+        );
+        let _ = writeln!(
+            out,
+            "{} -> {} bytes in {:.2} s",
+            totals.bytes_before, totals.bytes_after, elapsed_secs
+        );
+        if resumed_dims > 0 {
+            let _ = writeln!(
+                out,
+                "verified {} records, 0 differences (in {} newly converted dimension(s); prior dimensions were verified before publishing)",
+                totals.verified(),
+                totals.dimensions_converted
+            );
+        } else {
+            let _ = writeln!(out, "verified {} records, 0 differences", totals.verified());
+        }
+    } else if resumed_dims > 0 {
+        let _ = writeln!(
+            out,
+            "Resumed prior conversion in {elapsed_secs:.2} s (recovered/already-converted dimensions were verified before publishing)"
+        );
+    } else {
+        let _ = writeln!(out, "No dimensions to convert ({elapsed_secs:.2} s)");
+    }
+    let _ = writeln!(
+        out,
+        "Backups kept in {level_backup} and per-dimension {chunk_backup} folders."
     );
-    println!(
-        "{} -> {} bytes in {:.2} s",
-        totals.bytes_before,
-        totals.bytes_after,
-        started.elapsed().as_secs_f64()
-    );
-    println!("verified {} records, 0 differences", totals.verified());
-    println!("Backups kept in {level_backup} and per-dimension {chunk_backup} folders.");
-    Ok(())
+    out
 }
 
 #[cfg(test)]
@@ -331,6 +369,61 @@ mod tests {
                     "{tags_no_feat:?}"
                 );
             },
+        );
+    }
+
+    #[test]
+    fn summary_distinguishes_fresh_and_resumed_conversions() {
+        let fresh = format_summary(
+            &WorldConvertTotals {
+                dimensions_converted: 3,
+                native_chunks: 6,
+                nbt_chunks: 2,
+                entities: 2,
+                poi: 2,
+                bytes_before: 1000,
+                bytes_after: 700,
+                ..WorldConvertTotals::default()
+            },
+            WorldStorageFormat::Native,
+            1.25,
+        );
+        assert!(
+            fresh.contains("Converted 3 dimension(s) to native (0 recovered, 0 already converted)")
+        );
+        assert!(fresh.contains("verified 12 records, 0 differences\n"));
+
+        let resumed_only = format_summary(
+            &WorldConvertTotals {
+                dimensions_recovered: 1,
+                dimensions_already_converted: 2,
+                ..WorldConvertTotals::default()
+            },
+            WorldStorageFormat::Native,
+            0.05,
+        );
+        assert!(
+            !resumed_only.contains("verified 0 records"),
+            "{resumed_only}"
+        );
+        assert!(
+            resumed_only.contains("Resumed prior conversion"),
+            "{resumed_only}"
+        );
+
+        let mixed = format_summary(
+            &WorldConvertTotals {
+                dimensions_converted: 1,
+                dimensions_already_converted: 2,
+                native_chunks: 4,
+                ..WorldConvertTotals::default()
+            },
+            WorldStorageFormat::Anvil,
+            0.5,
+        );
+        assert!(
+            mixed.contains("verified 4 records, 0 differences (in 1 newly converted dimension(s)"),
+            "{mixed}"
         );
     }
 }
