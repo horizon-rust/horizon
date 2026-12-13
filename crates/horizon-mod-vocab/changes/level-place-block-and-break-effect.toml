@@ -1,0 +1,8 @@
+ids = [
+    "handle:LevelRef::block_break_effect",
+    "handle:LevelRef::place_block",
+    "handle:LevelRef::update_from_neighbour_shapes",
+    "call:BackendMut::level_update_from_neighbour_shapes",
+]
+why = "Adds player-free code-placement and typed block break effects on LevelRef (block_break_effect, place_block) and updates LevelRef::update_from_neighbour_shapes to take the candidate BlockState and return Result<BlockState, LevelWriteError>, matching Block.updateFromNeighbourShapes."
+migrate = "Pass the candidate BlockState to LevelRef::update_from_neighbour_shapes and handle Result<BlockState, LevelWriteError> instead of Option<BlockState>. Rebuild native and wasm mods against the updated SDK."

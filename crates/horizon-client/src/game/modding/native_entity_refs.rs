@@ -594,22 +594,22 @@ impl Game<'_> {
         let _ = self.process_level_events();
         Some(shaped)
     }
-    /// `level_update_from_neighbour_shapes`: the state `Block.updateFromNeighbourShapes` gives the
-    /// block at `pos`. Writes nothing. None as for `level_update_shape`.
+    /// `level_update_from_neighbour_shapes`: the state `Block.updateFromNeighbourShapes` gives
+    /// `state` at `pos`. Writes nothing; ticks neighbour shapes ask for are queued.
     pub(super) fn level_update_from_neighbour_shapes(
         &mut self,
         level: LevelRef,
         pos: [i32; 3],
-    ) -> Option<BlockStateId> {
-        if !self.native_level_write_allowed(level, pos) || self.dim.key() != level.dimension() {
-            return None;
+        state: BlockStateId,
+    ) -> Result<BlockStateId, mod_api::LevelWriteError> {
+        if !self.native_level_write_position(level, pos)? {
+            return Ok(state);
         }
-        let state = self.world.block(pos[0], pos[1], pos[2]);
         let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
         let shaped = self
             .with_level(|b, level, ticks| b.update_from_neighbour_shapes(level, ticks, at, state));
         let _ = self.process_level_events();
-        Some(shaped)
+        Ok(shaped)
     }
     /// Destroy a block in the level in place (`Level.destroyBlock`), optionally dropping
     /// resources with `tool` (None is an empty hand). With `collect`, return the dropped
