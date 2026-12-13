@@ -8,7 +8,10 @@
 //! keep-alive schedule on their own so a long tick never times a client out.
 mod cauldron_wire;
 mod payloads;
-use super::config_payloads::ConfigIo;
+use super::config_payloads::{
+    ConfigIo, LockedConfigSink, negotiation_disconnect, payload_disconnect, receive_configuration,
+    send_payload_control,
+};
 use super::{
     Body, Joined, NetEvent, Out, Shared, chunk_cache,
     data::{CORE_PACK, SyncData},
@@ -873,6 +876,14 @@ impl PlayerSender {
                 for body in &held[start..] {
                     self.packet_counts.add_body(body);
                 }
+            }
+            // A body of a watched id starts staging, as the one-body send does.
+            if super::outgoing_watch::any()
+                && held[start..]
+                    .iter()
+                    .any(|body| super::outgoing_watch::watched_body(body))
+            {
+                self.set_staging(true);
             }
             return;
         }
@@ -2549,82 +2560,6 @@ fn recv_within(c: &mut ConfigIo<'_>, left: &mut Duration) -> Result<(i32, Vec<u8
     Ok(packet)
 }
 
-fn send_payload_control(
-    c: &mut ConfigIo<'_>,
-    control: horizon_protocol::payload_negotiation::Control,
-) -> Result<(), String> {
-    c.send(
-        &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
-            channel: horizon_protocol::payload_negotiation::CHANNEL.into(),
-            data: control.encode().map_err(|e| e.to_string())?,
-        })
-        .encode(),
-    )
-    .map_err(|e| e.to_string())
-}
-fn payload_disconnect(c: &mut ConfigIo<'_>, error: String) -> String {
-    let reason = horizon_core::nbt::Tag::String(error.as_str().into());
-    c.disconnect(reason);
-    error
-}
-/// [`payload_disconnect`] for a failed `horizon:payloads` negotiation: the reason names this
-/// build and the client's when they differ (crate::build_mismatch).
-fn negotiation_disconnect(
-    c: &mut ConfigIo<'_>,
-    error: horizon_protocol::payload_negotiation::Error,
-) -> String {
-    let error = error.to_string();
-    let this = crate::build_mismatch::this_build();
-    match crate::build_mismatch::refusal(Some(&this), c.client_build.as_deref(), &error) {
-        Some(text) => {
-            c.disconnect(super::data::component_nbt(&text.component()));
-            text.plain()
-        }
-        None => payload_disconnect(c, error),
-    }
-}
-
-/// Consume transport metadata in every configuration receive loop. Application
-/// payloads stay ordered for the configuration dispatcher (not implemented here).
-fn receive_configuration(
-    c: &mut ConfigIo<'_>,
-    id: i32,
-    bytes: &[u8],
-    transport: &Transport,
-    negotiation: &mut horizon_protocol::payload_negotiation::Negotiation,
-) -> Result<Option<cfg::Serverbound>, String> {
-    let packet = cfg::Serverbound::decode_with_payload_codecs(id, bytes, &transport.local.codecs)
-        .map_err(|e| payload_disconnect(c, e.to_string()))?;
-    if let cfg::Serverbound::CustomPayload(payload) = &packet
-        && payload.channel == crate::build_mismatch::CHANNEL
-    {
-        c.client_build = crate::build_mismatch::decode(&payload.data);
-        return Ok(None);
-    }
-    if let cfg::Serverbound::CustomPayload(payload) = &packet
-        && payload.channel == horizon_protocol::payload_negotiation::CHANNEL
-    {
-        let result = horizon_protocol::payload_negotiation::Control::decode(&payload.data)
-            .and_then(|control| negotiation.receive(control));
-        let reply = result.map_err(|e| negotiation_disconnect(c, e))?;
-        if let Some(reply) = reply {
-            send_payload_control(c, reply)?;
-        }
-        if let Some(accepted) = negotiation.accepted() {
-            transport
-                .accept(accepted)
-                .map_err(|e| payload_disconnect(c, e))?;
-        }
-        return Ok(None);
-    }
-    match packet {
-        cfg::Serverbound::CustomPayload(payload) => c
-            .application(payload)
-            .map(|payload| payload.map(cfg::Serverbound::CustomPayload)),
-        packet => Ok(Some(packet)),
-    }
-}
-
 /// ServerboundResourcePackPacket.Action.DECLINED.
 const PACK_DECLINED: i32 = 1;
 
@@ -2811,7 +2746,7 @@ fn offer_pack(
 /// keeping the connection alive while the player reads. Finishing the
 /// configuration first is `finishCurrentTask` of the wrong task type, an
 /// error that drops the connection.
-fn accept_code_of_conduct(
+pub(super) fn accept_code_of_conduct(
     c: &mut ConfigIo<'_>,
     text: &str,
     info: &mut ClientInformation,
@@ -2914,11 +2849,18 @@ fn wait_alive_unbounded<T>(
             result
         });
     }
-    // The engine's channels live on ConfigIo, which the wait below borrows as a plain connection.
+    // The engine's channels and client build live on ConfigIo, which the wait below borrows as a
+    // plain connection.
     let mut channels = std::mem::take(&mut c.channels);
+    let mut client_build = c.client_build.take();
     let result = {
         let connection = &mut **c;
         let writer = Mutex::new(&mut connection.writer);
+        let mut sink = LockedConfigSink {
+            writer: &writer,
+            channels: &mut channels,
+            client_build: &mut client_build,
+        };
         std::thread::scope(|scope| {
             let (stop, stopped) = channel::<()>();
             let keep_writer = &writer;
@@ -2938,56 +2880,16 @@ fn wait_alive_unbounded<T>(
                 }
             });
             let result = loop {
-                let packet = match connection.reader.recv() {
-                    Ok((id, payload)) => cfg::Serverbound::decode_with_payload_codecs(
-                        id,
-                        &payload,
-                        &transport.local.codecs,
-                    )
-                    .map_err(|e| e.to_string()),
+                let (id, payload) = match connection.reader.recv() {
+                    Ok(packet) => packet,
                     Err(err) => break Err(err.to_string()),
                 };
-                if let Ok(cfg::Serverbound::CustomPayload(payload)) = &packet
-                    && payload.channel == horizon_protocol::payload_negotiation::CHANNEL
-                {
-                    let result = (|| {
-                        let control =
-                            horizon_protocol::payload_negotiation::Control::decode(&payload.data)
-                                .map_err(|e| e.to_string())?;
-                        if let Some(reply) =
-                            negotiation.receive(control).map_err(|e| e.to_string())?
-                        {
-                            let body = cfg::Clientbound::CustomPayload(
-                                horizon_protocol::packets::custom_payload::CustomPayload {
-                                    channel: horizon_protocol::payload_negotiation::CHANNEL.into(),
-                                    data: reply.encode().map_err(|e| e.to_string())?,
-                                },
-                            )
-                            .encode();
-                            writer
-                                .lock()
-                                .unwrap()
-                                .send(&body)
-                                .map_err(|e| e.to_string())?;
-                        }
-                        if let Some(accepted) = negotiation.accepted() {
-                            transport.accept(accepted)?;
-                        }
-                        Ok::<(), String>(())
-                    })();
-                    if let Err(error) = result {
-                        break Err(error);
-                    }
-                    continue;
-                }
-                // As receive_configuration does: the engine's channels are read here too.
-                if let Ok(cfg::Serverbound::CustomPayload(payload)) = &packet {
-                    match channels.receive(payload) {
-                        Ok(true) => continue,
-                        Ok(false) => {}
-                        Err(error) => break Err(error),
-                    }
-                }
+                let packet =
+                    match receive_configuration(&mut sink, id, &payload, transport, negotiation) {
+                        Ok(Some(packet)) => Ok(packet),
+                        Ok(None) => continue,
+                        Err(e) => Err(e),
+                    };
                 if let Some(result) = answer(known_packs_answered(packet)) {
                     break result;
                 }
@@ -2997,7 +2899,8 @@ fn wait_alive_unbounded<T>(
         })
     };
     c.channels = channels;
-    result.map_err(|error| payload_disconnect(c, error))
+    c.client_build = client_build;
+    result
 }
 
 fn play(
@@ -3110,6 +3013,9 @@ fn play(
         session.closed();
         return;
     }
+    // From here a duplicate login may kick this session (see `Shared::playing`): marking it
+    // only after the `Joined` above queued puts any such kick behind it in the hub's events.
+    shared.mark_playing(parts.uuid);
     let report = before_play
         .as_ref()
         .and_then(|before_play| shared.reached_play(before_play));
@@ -3400,10 +3306,17 @@ impl io_pool::Session for PlayConn {
         if let Some(NetEvent::Packet(_, _, bytes)) = self.deferred.take() {
             self.undrained.taken(bytes);
         }
-        let _ = self
+        if self
             .shared
             .events
-            .send_over_budget(NetEvent::Left(self.conn, reason));
+            .send_over_budget(NetEvent::Left(self.conn, reason))
+            .is_err()
+        {
+            log::warn!(
+                "Horizon: conn {}'s leave was dropped; the hub keeps its guest until a duplicate login replaces it",
+                self.conn
+            );
+        }
         self.shared.closing.fetch_add(1, Ordering::AcqRel);
     }
     fn closed(&mut self) {
@@ -6309,6 +6222,28 @@ mod outgoing_budget_tests {
         assert_eq!(s.held_bodies(), [vec![0u8], vec![1]]);
         assert_eq!(s.pending.load(Ordering::Relaxed), io_pool::MAX_PENDING - 1);
         assert!(!outbox(&s).alive(), "past the budget the connection closes");
+    }
+
+    /// A held `send_many` with a body of a watched id starts staging, as one body at a time does; one
+    /// without does not.
+    #[test]
+    fn a_held_send_many_of_a_watched_id_stages_in_bulk() {
+        let _watch = crate::lan::outgoing_watch::test_lock();
+        let run = |bodies: &[Vec<u8>]| {
+            let s = sender(Framing::Network(None));
+            let _hold = Holding::start();
+            s.send_many(bodies.iter().cloned());
+            (s.staging(), s.held_bodies())
+        };
+        let watched = [vec![1u8], vec![119, 5], vec![3]];
+        let plain = [vec![1u8], vec![118, 5], vec![3]];
+        crate::lan::outgoing_watch::watch_for("send-many-test", &[119], true);
+        let (staged, held) = run(&watched);
+        let (unstaged, _) = run(&plain);
+        crate::lan::outgoing_watch::watch_for("send-many-test", &[119], false);
+        assert!(staged, "a watched body stages");
+        assert!(!unstaged, "nothing watched, nothing staged");
+        assert_eq!(held, watched);
     }
 }
 

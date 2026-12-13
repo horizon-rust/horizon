@@ -2530,6 +2530,8 @@ mod tests {
             attacker: None,
             from: Some([3.0, 0.0, 0.0]),
             attacker_species: None,
+            direct: false,
+            direct_on_fire: false,
         };
         // Canceled: no damage, cooldown, sound or knockback.
         let mut kept = mob(9001);

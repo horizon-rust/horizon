@@ -1089,6 +1089,11 @@ impl ClientSession {
                 step_1_21_6::Out::Dropped => return Ok(None),
             }
         }
+        // 1.21.4 added move_vehicle's on_ground byte last; through 1.21.3 the client sends the position and the two
+        // angles only. The pinned layout wants the byte, set as the boats' own moves are sent (on the ground).
+        if v.at_most(ServerVersion::V1_21_3) && (state, pinned) == (State::Play, sb::MOVE_VEHICLE) {
+            payload.push(1);
+        }
         if v.at_most(ServerVersion::V1_21_11) && (state, pinned) == (State::Play, sb::INTERACT) {
             let mut r = Reader::new(&payload);
             let _entity = r.varint()?;
@@ -2375,6 +2380,32 @@ mod tests {
         assert_eq!(s.clientbound(&removed).unwrap(), None);
     }
 
+    /// A 1.21.3 client's move_vehicle is three doubles and two floats (vanilla's ServerboundMoveVehiclePacket,
+    /// read by hand): no on_ground byte, which 26.3's layout ends with.
+    #[test]
+    fn a_1_21_3_clients_move_vehicle_gets_the_on_ground_byte() {
+        let s = ClientSession::new(ServerVersion::V1_21_3);
+        s.reading.store(to_u8(State::Play), Ordering::Release);
+        let old_id = ServerVersion::V1_21_3
+            .serverbound_id(State::Play, packet_ids::play::serverbound::MOVE_VEHICLE)
+            .unwrap();
+        let mut w = Writer::new();
+        for x in [1.5, -3.0, 4.5] {
+            w.f64(x);
+        }
+        w.f32(90.0);
+        w.f32(-10.0);
+        let (id, payload) = s.serverbound(old_id, w.data).unwrap().unwrap();
+        assert_eq!(id, packet_ids::play::serverbound::MOVE_VEHICLE);
+        match play::Serverbound::decode(id, &payload).unwrap() {
+            play::Serverbound::MoveVehicle(p) => {
+                assert_eq!(p.position, [1.5, -3.0, 4.5]);
+                assert_eq!((p.yaw, p.pitch, p.on_ground), (90.0, -10.0, true));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_1_21_3_pick_item_swaps_the_slot_into_the_held_hotbar_slot() {
         let s = ClientSession::new(ServerVersion::V1_21_3);
@@ -3647,10 +3678,11 @@ mod tests {
             s.writing.store(to_u8(State::Play), Ordering::Release);
             s.clientbound(&login.encode()).unwrap();
             s.clientbound(&add.encode()).unwrap();
-            // main hand 18 (byte), skin parts 17 (byte), absorption 15 (float 4.0), score 16 (VarInt); the
-            // shoulders (19, 20) are dropped.
+            // main hand 18 (byte), skin parts 17 (byte), absorption 15 (float 4.0), score 16 (VarInt); then the
+            // shoulders (19, 20), which carry no parrot: serializer 16 and an empty compound (0x0a, its end 0).
             let tail = [
-                18, 0, 1, 17, 0, 0x7f, 15, 3, 0x40, 0x80, 0, 0, 16, 1, 5, 0xff,
+                18, 0, 1, 17, 0, 0x7f, 15, 3, 0x40, 0x80, 0, 0, 16, 1, 5, 19, 16, 0x0a, 0, 20, 16,
+                0x0a, 0, 0xff,
             ];
             for id in [7u8, 9] {
                 let sent = s
