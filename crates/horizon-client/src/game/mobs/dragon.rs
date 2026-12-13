@@ -539,7 +539,7 @@ pub(in crate::game) struct Dragon {
     /// client copy's, which keeps its flaps and growls quiet. The server's
     /// dragon reads its saved `Silent` instead (`Game::dragon_silent`).
     pub(super) silent: bool,
-    random: LegacyRandom,
+    pub(super) random: LegacyRandom,
     /// The client copy's own random (`EnderDragon` on a client is a second
     /// entity with its own stream): the integrated dragon's client-only
     /// draws (the dying puff's offsets) come from here, so they never shift
@@ -651,8 +651,8 @@ fn shrugs(direct: Option<&ProjectileKind>) -> bool {
         direct,
         Some(
             ProjectileKind::Arrow { .. }
-            | ProjectileKind::Trident { .. }
-            | ProjectileKind::WindCharge,
+                | ProjectileKind::Trident { .. }
+                | ProjectileKind::WindCharge,
         )
     )
 }
