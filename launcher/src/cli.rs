@@ -869,6 +869,12 @@ enum Cmd {
         /// build stops and names the worlds, leaving the instance as it is
         #[arg(long, conflicts_with = "server_output")]
         back_up_worlds: bool,
+        /// Write Cargo's HTML build timing report and print its retained path (registry builds)
+        #[arg(long, conflicts_with_all = ["sync_internals", "catalog"])]
+        timings: bool,
+        /// Stream filtered compiler and Cargo diagnostics live to stderr
+        #[arg(short = 'v', long, conflicts_with_all = ["sync_internals", "catalog"])]
+        verbose: bool,
     },
     /// Show a release's patch notes (default: the newest)
     Notes { tag: Option<String> },
@@ -1163,6 +1169,27 @@ fn set_setting(s: &mut backend::Settings, key: &str, value: &str) -> Result<(), 
     Ok(())
 }
 
+fn reject_native_build_json_diagnostics(
+    as_json: bool,
+    timings: bool,
+    verbose: bool,
+) -> Result<(), String> {
+    if as_json && (timings || verbose) {
+        return Err(tr("--timings and --verbose cannot be used with --json.").into());
+    }
+    Ok(())
+}
+
+fn validate_cli(cli: &Cli) -> Result<(), String> {
+    if let Some(Cmd::NativeBuild {
+        timings, verbose, ..
+    }) = &cli.command
+    {
+        reject_native_build_json_diagnostics(cli.json, *timings, *verbose)?;
+    }
+    Ok(())
+}
+
 /// Runs a subcommand and returns the exit code, or None when the window should open.
 pub fn run() -> Option<i32> {
     use clap::FromArgMatches;
@@ -1175,6 +1202,10 @@ pub fn run() -> Option<i32> {
         }
     }
     let cli = Cli::from_arg_matches(&definition.get_matches()).unwrap_or_else(|e| e.exit());
+    if let Err(e) = validate_cli(&cli) {
+        eprintln!("error: {e}");
+        return Some(1);
+    }
     let command = cli.command?;
     // The one-time native-consent migration, before any command can install or build a
     // native mod: mods turned on now are grandfathered, later arrivals are not.
@@ -1340,7 +1371,10 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             profile,
             mixins_from_source,
             back_up_worlds,
+            timings,
+            verbose,
         } => {
+            reject_native_build_json_diagnostics(as_json, timings, verbose)?;
             native_permission(trust_native_code)?;
             native_mods::mixins_from_source(mixins_from_source);
             // One refreshed snapshot of the lists for the whole command, as the app's builds.
@@ -1361,6 +1395,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 );
                 return Ok(0);
             }
+            let diagnostics = native_mods::Diagnostics { timings, verbose };
             let progress = native_progress(std::io::stderr().is_terminal());
             let steps = |step| {
                 if let Some(label) = progress(step) {
@@ -1383,7 +1418,10 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                     &folder,
                     &output,
                     profile,
-                    allow_jar_downloads,
+                    native_mods::ServerExport {
+                        allow_jar_downloads,
+                        diagnostics,
+                    },
                     steps,
                     registry_consent,
                 )?;
@@ -1425,6 +1463,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             let asked = native_mods::Asked {
                 caller: native_mods::Caller::CommandLine,
                 back_up: back_up_worlds,
+                diagnostics,
             };
             // The installed mods are staged once this build has its turn: never before a wait.
             let built = match folder {
@@ -4329,6 +4368,103 @@ mod tests {
             );
         }
         assert_eq!(native_mods::base_for(None, &[], false), None);
+    }
+
+    #[test]
+    fn native_build_timings_and_verbose_parse_and_refuse_json_modes() {
+        let parse = |args: &[&str]| -> Result<Cli, String> {
+            let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
+            validate_cli(&cli)?;
+            Ok(cli)
+        };
+        assert!(matches!(
+            parse(&["horizon-launcher", "native-build", "--timings", "--verbose"])
+                .unwrap()
+                .command,
+            Some(Cmd::NativeBuild {
+                timings: true,
+                verbose: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&[
+                "horizon-launcher",
+                "native-build",
+                "mods",
+                "--server-output",
+                "engine-out",
+                "--timings",
+                "-v",
+            ])
+            .unwrap()
+            .command,
+            Some(Cmd::NativeBuild {
+                timings: true,
+                verbose: true,
+                server_output: Some(_),
+                ..
+            })
+        ));
+        for conflicting in [
+            &["horizon-launcher", "--json", "native-build", "--timings"][..],
+            &["horizon-launcher", "native-build", "--json", "--timings"][..],
+            &["horizon-launcher", "--json", "native-build", "--verbose"][..],
+            &["horizon-launcher", "native-build", "--json", "-v"][..],
+            &[
+                "horizon-launcher",
+                "native-build",
+                "--sync-internals",
+                "mod",
+                "--timings",
+            ][..],
+            &[
+                "horizon-launcher",
+                "native-build",
+                "--sync-internals",
+                "mod",
+                "--verbose",
+            ][..],
+            &[
+                "horizon-launcher",
+                "native-build",
+                "--sync-internals",
+                "mod",
+                "-v",
+            ][..],
+            &[
+                "horizon-launcher",
+                "native-build",
+                "--catalog",
+                "--catalog-output",
+                "out",
+                "mod",
+                "--timings",
+            ][..],
+            &[
+                "horizon-launcher",
+                "native-build",
+                "--catalog",
+                "--catalog-output",
+                "out",
+                "mod",
+                "--verbose",
+            ][..],
+            &[
+                "horizon-launcher",
+                "native-build",
+                "--catalog",
+                "--catalog-output",
+                "out",
+                "mod",
+                "-v",
+            ][..],
+        ] {
+            assert!(
+                parse(conflicting).is_err(),
+                "expected conflict for {conflicting:?}"
+            );
+        }
     }
 }
 
