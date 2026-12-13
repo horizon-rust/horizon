@@ -467,10 +467,18 @@ impl Containers<'_> {
             let Some(BlockEntity::Mod(entity)) = self.world.block_entities.get(&pos) else {
                 return true;
             };
+            if !mod_api::__private::block_entity_part_hooked(
+                mod_api::HookId::CanPlaceItem,
+                "can_place_item",
+                entity.id(),
+            ) {
+                return true;
+            }
             let mut allowed = None;
             if let Ok(api) = crate::game::api_values::TryIntoApi::try_into_api(entity.as_ref()) {
                 Game::native_can_place_item(
-                    [pos.0, pos.1, pos.2],
+                    BlockPos::new(pos.0, pos.1, pos.2),
+                    self.world.block(pos.0, pos.1, pos.2),
                     &api,
                     index as u32,
                     stack,
@@ -3021,19 +3029,14 @@ mod furnace_fuel_transfer_tests {
                 (fuel_bucket, true),
                 (ItemStack::new("minecraft:bucket", 1), false),
             ] {
-                game.world.block_entities.insert(
-                    hopper_pos,
-                    BlockEntity::Chest(vec![Some(stack.clone()); 5]),
-                );
+                game.world
+                    .block_entities
+                    .insert(hopper_pos, BlockEntity::Chest(vec![Some(stack.clone()); 5]));
                 game.world.block_entities.insert(
                     furnace_pos,
                     BlockEntity::Furnace(crate::containers::Furnace {
                         kind: crate::containers::FurnaceKind::Furnace,
-                        items: [
-                            None,
-                            Some(ItemStack::new("minecraft:bucket", 1)),
-                            None,
-                        ],
+                        items: [None, Some(ItemStack::new("minecraft:bucket", 1)), None],
                         lit_remaining: 0,
                         lit_total: 0,
                         cooking_timer: 0,
@@ -4839,6 +4842,179 @@ mod stack_size_tests {
                 assert_eq!(
                     game.containers().get(&view, 0).map(|s| (&*s.item, s.count)),
                     Some(("minecraft:iron_ore", 2))
+                );
+            });
+        });
+    }
+
+    /// A shared `BlockEntityPart::can_place_item` receives the receiving `BlockPos` and
+    /// current `BlockState` without a `Host`, so it can vary admission by block and state.
+    #[test]
+    fn can_place_item_receives_block_pos_and_state() {
+        if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
+            return;
+        }
+        use crate::game::api_values::{TryIntoApi, install_parts};
+        use horizon_client::containers::{ModBlockEntity, ModContainer};
+        use mod_api::{
+            BlockEntityPart, BlockKey, BlockPart, BlockPos as ApiBlockPos, CanPlaceItemEvent,
+            Hooks, ItemKey, ModEntry, Mods, Registrar, RegistrationContext,
+        };
+        use std::sync::{Arc, Mutex};
+
+        struct StateAwareFilter {
+            stone_block: BlockKey,
+            furnace_block: BlockKey,
+            ore: ItemKey,
+            coal: ItemKey,
+            seen: Arc<Mutex<Vec<(ApiBlockPos, BlockKey, u16)>>>,
+        }
+        #[mod_api::horizon_part]
+        impl BlockPart for StateAwareFilter {}
+        #[mod_api::horizon_part]
+        impl BlockEntityPart for StateAwareFilter {
+            fn can_place_item(&self, event: &mut CanPlaceItemEvent<'_>) -> Option<bool> {
+                self.seen.lock().unwrap().push((
+                    event.pos,
+                    event.state.block(),
+                    event.state.ordinal(),
+                ));
+                if event.pos == ApiBlockPos::new(4, 4, 3) {
+                    return Some(false);
+                }
+                if event.state.block() == self.stone_block {
+                    Some(event.stack.item() == self.ore)
+                } else if event.state.block() == self.furnace_block {
+                    Some(event.stack.item() == self.coal)
+                } else {
+                    Some(false)
+                }
+            }
+        }
+
+        struct TestMod {
+            seen: Arc<Mutex<Vec<(ApiBlockPos, BlockKey, u16)>>>,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for TestMod {
+            fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+                let stone_block = r.block_key("minecraft:stone");
+                let furnace_block = r.block_key("minecraft:furnace");
+                let ore = r.item_key("minecraft:iron_ore");
+                let coal = r.item_key("minecraft:coal");
+                let kind = r.block_entity_type("shared_machine").blocks(&[]).build();
+                r.block_entity_part(
+                    &kind,
+                    StateAwareFilter {
+                        stone_block,
+                        furnace_block,
+                        ore,
+                        coal,
+                        seen: Arc::clone(&self.seen),
+                    },
+                )
+                .unwrap();
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mods: Mods = vec![ModEntry::new(
+            "testmod",
+            Box::new(TestMod {
+                seen: Arc::clone(&seen),
+            }),
+        )]
+        .into();
+        mod_api::testing::with_parts_scope(|| {
+            mod_platform::testing::with_mods(mods.clone(), || {
+                install_parts(&mods).unwrap();
+                let mut resources = None;
+                let mut game = server_game(&mut resources);
+                let registry = game.pack.assets.registry;
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                let unlit_furnace = registry.default_state("minecraft:furnace").unwrap();
+                let lit_furnace = {
+                    let mut info = registry.state(unlit_furnace).unwrap().clone();
+                    info.properties.insert("lit".into(), "true".into());
+                    registry.id(&info).unwrap()
+                };
+
+                let pos_stone = (2, 4, 3);
+                let pos_furnace = (3, 4, 3);
+                let pos_blocked = (4, 4, 3);
+                game.world
+                    .set(pos_stone.0, pos_stone.1, pos_stone.2, stone)
+                    .unwrap();
+                game.world
+                    .set(pos_furnace.0, pos_furnace.1, pos_furnace.2, unlit_furnace)
+                    .unwrap();
+                game.world
+                    .set(pos_blocked.0, pos_blocked.1, pos_blocked.2, stone)
+                    .unwrap();
+
+                let container = Arc::new(ModContainer {
+                    slots: 1,
+                    inputs: vec![0],
+                    ..Default::default()
+                });
+                game.world.block_entities.set_mod_containers(
+                    [
+                        (stone.0, Arc::clone(&container)),
+                        (unlit_furnace.0, Arc::clone(&container)),
+                        (lit_furnace.0, container),
+                    ]
+                    .into_iter()
+                    .collect(),
+                );
+                for pos in [pos_stone, pos_furnace, pos_blocked] {
+                    game.world.block_entities.insert(
+                        pos,
+                        BlockEntity::Mod(Box::new(ModBlockEntity::new(
+                            "testmod:shared_machine".into(),
+                            Default::default(),
+                        ))),
+                    );
+                }
+
+                let ore = ItemStack::new("minecraft:iron_ore", 1);
+                let coal = ItemStack::new("minecraft:coal", 1);
+
+                assert!(game.block_can_place([pos_stone.0, pos_stone.1, pos_stone.2], 0, &ore));
+                assert!(!game.block_can_place([pos_stone.0, pos_stone.1, pos_stone.2], 0, &coal));
+                assert!(game.block_can_place(
+                    [pos_furnace.0, pos_furnace.1, pos_furnace.2],
+                    0,
+                    &coal
+                ));
+                assert!(!game.block_can_place(
+                    [pos_furnace.0, pos_furnace.1, pos_furnace.2],
+                    0,
+                    &ore
+                ));
+                assert!(!game.block_can_place(
+                    [pos_blocked.0, pos_blocked.1, pos_blocked.2],
+                    0,
+                    &ore
+                ));
+
+                // Changing the block state at `pos_furnace` updates the state passed to the hook.
+                seen.lock().unwrap().clear();
+                game.world
+                    .set(pos_furnace.0, pos_furnace.1, pos_furnace.2, lit_furnace)
+                    .unwrap();
+                assert!(game.block_can_place(
+                    [pos_furnace.0, pos_furnace.1, pos_furnace.2],
+                    0,
+                    &coal
+                ));
+                let expected_lit = lit_furnace.try_into_api().unwrap();
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    vec![(
+                        ApiBlockPos::new(pos_furnace.0, pos_furnace.1, pos_furnace.2),
+                        expected_lit.block(),
+                        expected_lit.ordinal(),
+                    )]
                 );
             });
         });

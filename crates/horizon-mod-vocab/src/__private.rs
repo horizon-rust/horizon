@@ -126,6 +126,15 @@ pub fn entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool 
         .is_some_and(|table| !table.entity(|| Some(kind)).is_empty())
 }
 
+/// Whether any part subscribed to the scoped block entity hook `hook` is attached to
+/// block entity type `kind`.
+pub fn block_entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool {
+    crate::parts::has_part_hook(hook)
+        && crate::parts::parts(hook, name)
+            .for_hook(hook)
+            .is_some_and(|table| !table.block_entity_kind(|| Some(kind)).is_empty())
+}
+
 /// Whether a block entity type has opted into the scene-only ticker.
 pub fn scene_block_entity_ticker(kind: &str) -> Option<BlockEntityTypeKey> {
     let hook = HookId::BlockEntitySceneTick;
