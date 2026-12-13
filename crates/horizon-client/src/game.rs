@@ -1742,8 +1742,9 @@ struct Game<'a> {
     contents_changing: Vec<(mod_api::LevelRef, BlockPos)>,
     /// The screen of a mod block's menu open on this client (`native_screen`).
     mod_screen: Option<native_hooks::OpenNativeScreen>,
-    /// The players with each mod container open, by level (`tick_mod_container_viewers`).
-    mod_container_viewers: HashMap<(&'static str, (i32, i32, i32)), u32>,
+    /// Open mod containers and their scheduled `ContainerOpenersCounter.recheckOpeners`
+    /// tick, by level (`mod_container_opener_changed`, `tick_mod_container_viewers`).
+    mod_container_viewers: HashMap<(&'static str, (i32, i32, i32)), (u32, i64)>,
     /// Where item entities are, while the block entities tick (hoppers).
     item_columns: Option<machines::ItemColumns>,
     /// The item columns for one pass of the players' pickups
@@ -4403,6 +4404,13 @@ impl Game<'_> {
         } else if self.open_mod_menu(key) {
             // A mod block's container (`native_block_entity_container`).
             self.container = Some(key);
+            if self.lan_acting.is_none() && !self.spectator() {
+                self.mod_container_opener_changed(
+                    key,
+                    true,
+                    Some(horizon_client::mobs::Who::Player),
+                );
+            }
         } else if self.open_station(pos, &name) {
             // Workstation menus: game/blocks/stations.rs.
         } else {
@@ -5829,6 +5837,12 @@ impl Game<'_> {
                     None,
                 );
                 self.container_edge_sound(key, false);
+            } else if self.lan_acting.is_none() && !self.spectator() {
+                self.mod_container_opener_changed(
+                    key,
+                    false,
+                    Some(horizon_client::mobs::Who::Player),
+                );
             }
             self.world.modified.insert((key.0 >> 4, key.2 >> 4));
         }
