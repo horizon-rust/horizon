@@ -9,7 +9,8 @@
 //! does: limited to 0.51 blocks per tick per axis (`Entity.limitPistonMovement`),
 //! then run through the block collision scan, so a pushed entity stops at a
 //! wall instead of passing through it.
-//!
+#[path = "piston_push/displace.rs"]
+mod displace;
 use super::{
     Game,
     entity::{Entity, EntityHandle, with_entity, with_entity_mut},
@@ -33,7 +34,6 @@ use horizon_world::{
 /// What one piston asks for this tick: where it is, its state, and the progress
 /// `moveCollidedEntities` runs at (before the tick stores it).
 pub(super) type Push = (BlockPos, MovingPiston, f32);
-
 /// What one shulker box asks for this tick (`moveCollidedEntities`): where it
 /// is, its facing as a 3D data value, and the lid box it swept
 /// (`Shulker.getProgressDeltaAabb`).

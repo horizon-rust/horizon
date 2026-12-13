@@ -250,3 +250,51 @@ fn hanging_break_names_the_nether_it_happens_in() {
         });
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn level_entities_in_lists_item_frames_and_paintings_by_box() {
+    with_hanging(|game| {
+        let level = game.level(game.dim.id()).expect("active level");
+        let ids = |min, max| -> Vec<u32> {
+            game.level_entities_in(level, min, max)
+                .expect("area query")
+                .into_iter()
+                .map(|e| e.id())
+                .collect()
+        };
+        let frame_only = ids([3.0, 69.0, 3.0], [5.0, 71.0, 5.0]);
+        assert!(frame_only.contains(&FRAME));
+        assert!(!frame_only.contains(&PAINTING));
+
+        let painting_only = ids([3.0, 69.0, 5.5], [5.0, 71.0, 7.0]);
+        assert!(!painting_only.contains(&FRAME));
+        assert!(painting_only.contains(&PAINTING));
+
+        let both = game
+            .level_entities_in(level, [3.0, 69.0, 3.0], [5.0, 71.0, 7.0])
+            .expect("area query");
+        let frame_ref = both
+            .iter()
+            .copied()
+            .find(|e| e.id() == FRAME)
+            .expect("frame handle");
+        let painting_ref = both
+            .iter()
+            .copied()
+            .find(|e| e.id() == PAINTING)
+            .expect("painting handle");
+        assert_eq!(
+            game.entity_hanging_direction(frame_ref),
+            Some(Direction::South)
+        );
+        assert_eq!(
+            game.entity_hanging_direction(painting_ref),
+            Some(Direction::South)
+        );
+
+        let empty = ids([20.0, 70.0, 20.0], [22.0, 72.0, 22.0]);
+        assert!(!empty.contains(&FRAME));
+        assert!(!empty.contains(&PAINTING));
+    });
+}

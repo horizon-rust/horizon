@@ -917,6 +917,31 @@ pub trait EntitiesBackendMut {
     #[access(WorldOnly)]
     fn entity_move_by(&mut self, entity: EntityRef, offset: [i32; 3]) -> bool;
     /// Side: server.
+    /// Moves the entity by `delta` with collision (`Entity.move(cause, delta)`): runs the
+    /// `entity_move` gate once with `cause` (a cancelled move returns `Some([0.0; 3])`), then
+    /// moves a `noPhysics` body (such as a marker or `NoGravity` armor stand, a spectator
+    /// player, or one marked by a mod) the whole delta through walls, applies the piston
+    /// per-tick axis limit (0.51 blocks per axis on the first non-zero axis, carrying across
+    /// calls in a tick for mobs and players) when `cause` is [`MoveCause::Piston`], and
+    /// otherwise resolves against blocks, the world border and solid entities (with step-up
+    /// and ground flag update). Leaves the entity's velocity unchanged. For a connected player
+    /// (not riding or sleeping), applies the collided displacement on the server and sends a
+    /// relative teleport (`ClientboundPlayerPositionPacket` with all relative flags) so the
+    /// client keeps its rotation, velocity and concurrent input. Distinct from
+    /// `entity_move_by`, which relocates an entity by whole blocks with its passengers,
+    /// remembered blocks and leash knots. Returns how far the entity moved, or `None` for a
+    /// stale handle, on a client, for a riding/sleeping/fake player, for an entity outside
+    /// the simulated entity walk (displays, paintings, item frames, end crystals, dragon
+    /// parts), for an unknown cause, for a destination outside the world's bounds, or for a
+    /// delta that is not finite or exceeds 64 blocks on any axis.
+    #[access(WorldOnly)]
+    fn entity_displace(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+        cause: MoveCause,
+    ) -> Option<[f64; 3]>;
+    /// Side: server.
     /// Sends the entity to `pos` in the level `dimension` (`minecraft:the_nether`,
     /// or a level a mod registered), as `Entity.teleport` does with a portal's
     /// transition: `pos` is in that level's own coordinates (nothing scales it

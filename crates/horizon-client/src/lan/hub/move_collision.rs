@@ -114,6 +114,45 @@ impl Hub {
             },
         )
     }
+
+    /// A relative teleport by `delta` to `to`, keeping the player's rotation and motion
+    /// (`Relative.ALL`: X, Y, Z, Y_ROT, X_ROT, DELTA_X, DELTA_Y, DELTA_Z, ROTATE_DELTA).
+    /// Used by `EntityRef::displace` so the client adds `delta` to its own position without
+    /// snapping back over recent client-side movement or losing its look or velocity.
+    pub fn displace_guest(&mut self, i: usize, to: [f64; 3], delta: [f64; 3]) {
+        use horizon_protocol::packets::play::{
+            self, Clientbound as C,
+            relative::{DELTA_X, DELTA_Y, DELTA_Z, ROTATE_DELTA, X, X_ROT, Y, Y_ROT, Z},
+        };
+        self.reset_flying_ticks(i);
+        let relatives = X | Y | Z | Y_ROT | X_ROT | DELTA_X | DELTA_Y | DELTA_Z | ROTATE_DELTA;
+        let ticks = self.ticks;
+        self.guests.update(i, |g| {
+            g.teleport_tick = ticks;
+            g.held_ticket_chunk = Some(g.ticket_chunk());
+            g.pending_move = None;
+            g.movement_boundary = None;
+            g.position = to;
+            (g.previous_position, g.first_good) = (to, to);
+            g.last_reported = (to, [g.yaw, g.pitch]);
+            g.riptide_launch = None;
+            if let Some(m) = g.motion.as_deref_mut() {
+                m.position = Vec3::new(to[0], to[1], to[2]);
+            }
+            g.teleport_counter = (g.teleport_counter + 1) & 0x7FFF_FFFF;
+            let id = g.teleport_counter;
+            g.awaiting_teleport = Some((id, to));
+            g.awaiting_keeps_motion = true;
+            g.send(&C::PlayerPosition(play::PlayerPosition {
+                teleport: id,
+                position: delta,
+                delta: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+                relatives,
+            }));
+        });
+    }
 }
 
 /// [`Hub::supported`] against `world`'s blocks.
