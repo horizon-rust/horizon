@@ -344,9 +344,8 @@ fn an_arrow_beside_honey_slides_down_it_before_its_drag_and_gravity() {
     let honey: Vec<_> = (15..=18).map(|y| ([0, y, 0], HONEY)).collect();
     let fall = |x: f64| {
         let rules = Rules {
-            mob_griefing: true,
-            owners: &(),
             server: true,
+            ..CLIENT
         };
         let steps = run_in(&honey, 1, false, rules, |p| {
             p.position = Vec3::new(x, 18.0, 0.5);
