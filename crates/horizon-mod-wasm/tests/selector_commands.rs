@@ -92,11 +92,19 @@ fn real_wasm_command_listener_receives_ordered_selector_handles() {
                     [0.0; 3],
                 );
                 let mut ran = false;
-                mod_api::dispatch_run_mod_command(&mut world, &source, &invocation, &mut ran);
+                let mut failure = None;
+                mod_api::dispatch_run_mod_command(
+                    &mut world,
+                    &source,
+                    &invocation,
+                    &mut failure,
+                    &mut ran,
+                );
                 assert!(
                     ran,
                     "{name}: guest assertions must finish and cancellation must return over the wire"
                 );
+                assert!(failure.is_none());
             }
             for (command, no_world) in [("wasmbulkfiles", false), ("wasmbulkfilesnoworld", true)] {
                 world
@@ -104,6 +112,7 @@ fn real_wasm_command_listener_receives_ordered_selector_handles() {
                     .no_world
                     .store(no_world, std::sync::atomic::Ordering::Relaxed);
                 let mut ran = false;
+                let mut failure = None;
                 mod_api::dispatch_run_mod_command(
                     &mut world,
                     &source,
@@ -113,14 +122,17 @@ fn real_wasm_command_listener_receives_ordered_selector_handles() {
                         mod_api::DimensionKey::OVERWORLD,
                         [0.0; 3],
                     ),
+                    &mut failure,
                     &mut ran,
                 );
                 assert!(
                     ran,
                     "{command}: file capability assertions must finish inside wasm"
                 );
+                assert!(failure.is_none());
             }
             let mut ran = false;
+            let mut failure = None;
             mod_api::dispatch_run_mod_command(
                 &mut world,
                 &source,
@@ -130,8 +142,10 @@ fn real_wasm_command_listener_receives_ordered_selector_handles() {
                     mod_api::DimensionKey::OVERWORLD,
                     [0.0; 3],
                 ),
+                &mut failure,
                 &mut ran,
             );
+            assert!(failure.is_none());
             assert!(
                 !ran,
                 "an unhandled guest command must not become handled on the wire"

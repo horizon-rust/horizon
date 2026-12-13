@@ -1,0 +1,3 @@
+ids = ["method:Hooks::run_mod_command"]
+why = "The run_mod_command hook now passes a mutable `failure: &mut Option<Text>` output so mod command handlers can return a custom failure message that follows normal command failure formatting, silent-source suppression, and `execute store result`/`success` reporting."
+migrate = "Wasm mods must rebuild against this SDK because the `run_mod_command` hook call signature changed. Native mods that destructure `RunModCommandEvent` exhaustively without `..` must account for the new `failure` field."

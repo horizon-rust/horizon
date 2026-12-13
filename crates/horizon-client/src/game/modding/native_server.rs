@@ -2426,6 +2426,7 @@ impl Game<'_> {
             .map(str::to_owned);
         let origin = self.native_command_origin(self.ui.registries.permission)?;
         let mut ran = false;
+        let mut failure = None;
         let outer = std::mem::replace(&mut self.exec.native_command_raw, raw);
         // A vanilla root a mod took over runs in that mod only.
         let owner = command
@@ -2434,12 +2435,14 @@ impl Game<'_> {
             .and_then(|root| self.native_commands.taken(root));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             mod_api::__private::with_run_owner(owner, || {
-                self.native_run_mod_command(&origin, &command, &mut ran)
+                self.native_run_mod_command(&origin, &command, &mut ran, &mut failure)
             })
         }));
         self.exec.native_command_raw = outer;
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        if ran {
+        if let Some(message) = failure {
+            Err(horizon_client::command::CommandError::new(message))
+        } else if ran {
             Ok(1)
         } else {
             Err(err("command.unknown.command", &[]))
@@ -4783,6 +4786,132 @@ mod tests {
                             "execute if data storage test:result {value:1} run origin"
                         )
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn native_mod_command_failure_message_reports_error_and_zero_store_result() {
+        struct Commands;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Commands {
+            fn register_commands(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::RegisterCommandsEvent<'_>,
+            ) {
+                event.commands.extend([
+                    mod_api::Command::new("failcmd"),
+                    mod_api::Command::new("okcmd"),
+                    mod_api::Command::new("unhandledcmd"),
+                ]);
+            }
+
+            fn run_mod_command(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::RunModCommandEvent<'_>,
+            ) -> mod_api::Flow {
+                match event.command.literals.first().map(String::as_str) {
+                    Some("failcmd") => {
+                        *event.failure = Some(mod_api::Text::literal("Custom failure reason"));
+                        mod_api::Flow::Cancel
+                    }
+                    Some("okcmd") => mod_api::Flow::Cancel,
+                    _ => mod_api::Flow::Continue,
+                }
+            }
+        }
+
+        struct SecondListener(Arc<std::sync::atomic::AtomicUsize>);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for SecondListener {
+            fn run_mod_command(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                _: &mut mod_api::RunModCommandEvent<'_>,
+            ) -> mod_api::Flow {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                mod_api::Flow::Continue
+            }
+        }
+
+        let second_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        mod_platform::testing::with_mods(
+            vec![
+                mod_api::ModEntry::new("cmd_fail", Box::new(Commands)),
+                mod_api::ModEntry::new(
+                    "cmd_second",
+                    Box::new(SecondListener(second_calls.clone())),
+                ),
+            ]
+            .into(),
+            || {
+                super::super::native_guest_turn_tests::with_guests(|game| {
+                    game.build_registries();
+                    game.register_native_commands();
+                    game.ui.registries.permission = 4;
+
+                    // Loud failure: red failure feedback, no second listener dispatch.
+                    game.chat_capture = Some(Vec::new());
+                    assert!(!game.run_command("failcmd"));
+                    let loud = game.chat_capture.take().unwrap();
+                    assert_eq!(
+                        loud,
+                        vec![
+                            Text::empty()
+                                .append(Text::literal("Custom failure reason"))
+                                .with_color(horizon_client::text::RED)
+                        ]
+                    );
+                    assert_eq!(second_calls.load(Ordering::Relaxed), 0);
+
+                    // Silent failure: output suppressed, still fails.
+                    game.chat_capture = Some(Vec::new());
+                    assert!(!game.run_command_quietly("failcmd"));
+                    assert!(game.chat_capture.take().unwrap().is_empty());
+
+                    // `execute store result` and `execute store success` both write 0 on failure.
+                    assert!(game.run_command("data modify storage test:fail res set value 7"));
+                    assert!(game.run_command("data modify storage test:fail suc set value 7"));
+                    assert!(!game.run_command(
+                        "execute store result storage test:fail res int 1 run failcmd"
+                    ));
+                    assert!(
+                        game.run_command("execute if data storage test:fail {res:0} run okcmd")
+                    );
+                    assert!(!game.run_command(
+                        "execute store success storage test:fail suc int 1 run failcmd"
+                    ));
+                    assert!(
+                        game.run_command("execute if data storage test:fail {suc:0} run okcmd")
+                    );
+
+                    // Handled command without failure stays Ok(1).
+                    game.chat_capture = Some(Vec::new());
+                    assert!(
+                        game.run_command(
+                            "execute store result storage test:ok res int 1 run okcmd"
+                        )
+                    );
+                    assert!(game.chat_capture.take().unwrap().is_empty());
+                    assert!(game.run_command("execute if data storage test:ok {res:1} run okcmd"));
+
+                    // Unhandled command without failure keeps unknown-command error and result 0.
+                    game.chat_capture = Some(Vec::new());
+                    assert!(!game.run_command("unhandledcmd"));
+                    let unknown = game.chat_capture.take().unwrap();
+                    assert_eq!(
+                        unknown,
+                        vec![
+                            Text::empty()
+                                .append(Text::tr("command.unknown.command", &[]))
+                                .with_color(horizon_client::text::RED)
+                        ]
+                    );
+                    assert_eq!(second_calls.load(Ordering::Relaxed), 1);
                 });
             },
         );

@@ -55,7 +55,9 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
   is `CommandArgumentValue::Id`, an id that registry holds. A custom argument is `CommandArgumentValue::Custom
   { kind, value }`: its registered type's id and what its parser returned. Missing optional arguments are absent.
   Parsing, permission and resolution failures produce feedback without calling listeners. The console resolves from the Overworld spawn's
-  block corner with zero rotation and no source entity (`@s` fails). Return `Flow::Cancel` when handled.
+  block corner with zero rotation and no source entity (`@s` fails). Set `*event.failure = Some(...)` to fail with a custom
+  message through normal failure output and `execute store result`/`success` of `0` (and return `Flow::Cancel` so later listeners
+  do not run); otherwise return `Flow::Cancel` when handled.
 - **`armor_stand_manipulate(player, name, stand_id, slot, cancel)`**: a player takes an item from an armor stand or
   puts one on it, heard after the stand's disabled-slot checks and before anything moves. `slot` is `mainhand`,
   `offhand`, `feet`, `legs`, `chest` or `head`. Set `cancel` and nothing changes (the click is spent). The player's
@@ -145,8 +147,9 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
   (a quiet batch drops them). The player's state is not swapped in, and `PlayerRef::tell` and the other helpers that take a
   UUID reach nobody inside this hook: answer through `replies`. Commands may carry secrets (`/msg`, a login plugin's
   password), so don't log them carelessly.
-- **`run_mod_command(source, command, ran)`**: executes a registered command with typed origin and
-  permission. Feedback honours silence and track-output; set `ran` when handled, otherwise execution fails.
+- **`run_mod_command(source, command, ran, failure)`**: executes a registered command with typed origin and
+  permission. Feedback honours silence and track-output; set `failure` to fail with a custom message (and `ran` so later
+  listeners stop), set `ran` alone when handled, otherwise execution fails as an unknown command.
 - **`player_respawned(player, name)`**: a dead player came back, once per respawn, on a server: after
   `PlayerList.respawn` reset their health, food and experience and placed them at their bed, anchor or the world spawn
   (NeoForge's `PlayerRespawnEvent`). The player's state is swapped in for the call, as for their other actions, so
@@ -1903,7 +1906,7 @@ still go on each event or registrar.
 - Giving a whole stack (damage, name, enchantments kept) to any player from a server hook: `insert_any` into
   the player's [`ENTITY_ITEMS`](../concepts/capabilities/entity-items.md) handler places it as `Inventory.add` does, and answers how many went.
 
-- Registered mod commands from every source use `run_mod_command(source, command, ran)`. Players retain their swapped-in state; the console has no acting player. Functions are silent, and block/cart feedback follows track-output. Unhandled invocations fail as unknown commands.
+- Registered mod commands from every source use `run_mod_command(source, command, ran, failure)`. Players retain their swapped-in state; the console has no acting player. Functions are silent, and block/cart feedback follows track-output. Setting `failure` fails with that message and result `0`; unhandled invocations fail as unknown commands.
 
 - Player-use drops to `loot_drops`: shears on a sheep, a mooshroom, a snow golem or a bogged, a brush on an
   armadillo or a suspicious block, carving a pumpkin, picking sweet berries or cave vines, and a player taking an item frame or

@@ -1530,8 +1530,9 @@ impl Game<'_> {
         source: &CommandSource,
         command: &CommandInvocation,
         ran: &mut bool,
+        failure: &mut Option<Text>,
     ) {
-        self.fire_run_mod_command(source, command, ran);
+        self.fire_run_mod_command(source, command, ran, failure);
     }
     /// A player takes an item from an armor stand or puts one on it
     /// (`ArmorStand.interact`, after the stand's disabled-slot checks and
