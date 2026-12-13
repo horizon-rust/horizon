@@ -78,6 +78,11 @@ impl Game<'_> {
             if kind == "minecraft:item" {
                 r.pending_items.insert(id, (position, Vec3::ZERO));
             }
+            // Replacing an entity id drops any prior riding links on it.
+            let id_u32 = id as u32;
+            r.passenger_vehicles.remove(&id_u32);
+            r.passenger_vehicles
+                .retain(|_, seat| seat.vehicle != id_u32);
             r.entities.insert(
                 id,
                 Tracked {

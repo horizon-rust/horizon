@@ -174,7 +174,11 @@ impl Game<'_> {
                 // rides nothing: the server pairs a vehicle again with its
                 // passengers. A dimension change keeps the vehicle it travels in.
                 if p.keep & 2 == 0 {
-                    self.riding = None;
+                    if let Some((old_id, _)) = old_player {
+                        self.detach_remote_local_player_riding(old_id);
+                    } else {
+                        self.riding = None;
+                    }
                     // KEEP_ENTITY_DATA copies the old player's synched data
                     // (its shared flags, its score) to the new one; without it they reset.
                     self.experience.score = 0;
@@ -1938,16 +1942,13 @@ impl Game<'_> {
                                         Signature::Unsigned,
                                         skins::texture_uris(),
                                     );
-                                    r.skin_textures
-                                        .entry(e.uuid)
-                                        .or_insert(super::StoredTextures {
+                                    r.skin_textures.entry(e.uuid).or_insert(
+                                        super::StoredTextures {
                                             textures,
-                                            property: Some((
-                                                t.value.clone(),
-                                                t.signature.clone(),
-                                            )),
+                                            property: Some((t.value.clone(), t.signature.clone())),
                                             verified: false,
-                                        });
+                                        },
+                                    );
                                 }
                             }
                         }

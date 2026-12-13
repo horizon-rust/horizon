@@ -25,6 +25,7 @@ impl Game<'_> {
         self.connect_local(client, "BoatSeatFixture")?;
         self.remote.as_mut().unwrap().entity_id = 1;
         self.player = Some(PlayerMotion::new(self.motion, Vec3::new(0.0, 100.0, 0.0))?);
+        self.spawn_entity(2, "minecraft:armor_stand", [0.0, 100.0, 0.0], [0.0; 3]);
 
         let mut output = Vec::new();
         for case in cases {
