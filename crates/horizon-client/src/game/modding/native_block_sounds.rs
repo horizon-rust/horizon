@@ -2,18 +2,17 @@
 //! The `sound_type` Part method (`IBlockExtension.getSoundType`). The client library asks through
 //! `native_client_hooks`; only a state whose block has a subscribing part is converted, and only
 //! then is its own sound type kept to fall back on.
-use super::api_values::{TryIntoApi, block_state};
+use super::api_values::block_state;
 use super::{Game, GameLevel};
+use horizon_client::block_sounds::SoundLevel;
 use horizon_core::{identifier::Identifier, position::BlockPos};
-use horizon_world::{
-    level::data::Sounds, native_load_context::LoopContext, registry::BlockStateId,
-};
+use horizon_world::{level::data::Sounds, registry::BlockStateId};
 use mod_api::{BlockSoundCause, BlockSoundType};
 use std::sync::Arc;
 
 /// The game's side of `horizon_client::block_sounds::native_sound_type`.
 pub(crate) fn sound_type(
-    context: &LoopContext,
+    level: &SoundLevel<'_>,
     pos: BlockPos,
     state: BlockStateId,
     entity: Option<(u32, &str)>,
@@ -23,18 +22,8 @@ pub(crate) fn sound_type(
     if !block_state::block_listens(mod_api::HookId::SoundType, state) {
         return;
     }
-    let Ok(api_state) = state.try_into_api() else {
-        return;
-    };
     let own = sound.clone();
-    mod_api::dispatch_sound_type(
-        &horizon_client_render::api_context::LoopReader(context).context(),
-        pos,
-        api_state,
-        entity,
-        cause,
-        sound,
-    );
+    super::native_hooks::SoundView(level).native_sound_type(pos, state, entity, cause, sound);
     if !playable(sound) {
         *sound = own;
     }
@@ -59,6 +48,26 @@ fn playable(sound: &BlockSoundType) -> bool {
 }
 
 impl Game<'_> {
+    /// Read-only view of this side's level for `BlockPart::sound_type`.
+    fn sound_level(&self) -> SoundLevel<'_> {
+        let (rain, _) = self.weather_levels(1.0);
+        SoundLevel {
+            loop_context: &self.loop_context,
+            world: &self.world,
+            registry: self.pack.assets.registry,
+            facts: Some(self.res.facts()),
+            fluid_tables: Some(&self.motion.fluids),
+            behaviours: Some(self.res.behaviours()),
+            biomes: Some(world_biomes!(self)),
+            items: self.native_tag_items(),
+            block_registries: Some(&self.pack.block_registries),
+            enabled_features: Some(self.enabled_feature_ids()),
+            api_level: self.level(self.dim.id()),
+            dimension: self.dim.level(),
+            raining: self.can_have_weather() && rain > 0.2,
+            client_side: !self.is_logical_server(),
+        }
+    }
     /// The sound type of `state` at `pos` for `cause` (`IBlockExtension.getSoundType`), as the
     /// block's parts answer on this side; `entity` is the id and type of the entity stepping,
     /// landing, placing or digging, and None for a break or a placement by no entity.
@@ -69,8 +78,9 @@ impl Game<'_> {
         entity: Option<(u32, &str)>,
         cause: BlockSoundCause,
     ) -> BlockSoundType {
+        let level = self.sound_level();
         horizon_client::block_sounds::sound_type(
-            &self.loop_context,
+            &level,
             self.res.facts(),
             BlockPos::new(x, y, z),
             state,
@@ -124,8 +134,24 @@ impl GameLevel<'_> {
             .map(|id| (id as u32, "minecraft:player"));
         let own = horizon_client::block_sounds::own(&self.facts.get(state).sounds);
         let mut answer = own.clone();
+        let level = SoundLevel {
+            loop_context: self.loop_context,
+            world: self.world,
+            registry: self.registry,
+            facts: Some(self.facts),
+            fluid_tables: None,
+            behaviours: Some(self.behaviours),
+            biomes: Some(self.biomes),
+            items: self.native_authoritative.then_some(self.items),
+            block_registries: Some(self.block_registries),
+            enabled_features: Some(self.enabled_features),
+            api_level: self.api_level,
+            dimension: self.dimension,
+            raining: self.raining,
+            client_side: self.client_side,
+        };
         horizon_client::block_sounds::native_sound_type(
-            self.loop_context,
+            &level,
             pos,
             state,
             entity,
@@ -333,6 +359,57 @@ mod tests {
                         if *volume == 2.0 * 0.15 && *pitch == 1.5
                 ),
                 "{events:?}"
+            );
+            // A torch part inspects the block directly beneath it in the level: stone beneath it
+            // answers stone's sound type, while air beneath it keeps its own wood sound.
+            let torch = registry.default_state("minecraft:torch").unwrap();
+            let torch_step = |game: &crate::game::Game<'_>, pos: [i32; 3]| {
+                let s = game.block_sound_type(pos, torch, player, Step);
+                (s.step.to_string(), s.volume, s.pitch)
+            };
+            // At [5, 65, 5], [5, 64, 5] is stone.
+            assert_eq!(
+                torch_step(game, [5, 65, 5]),
+                ("minecraft:block.stone.step".to_owned(), 1.0, 1.0)
+            );
+            // At [6, 65, 5], [6, 64, 5] is air.
+            assert_eq!(
+                torch_step(game, [6, 65, 5]),
+                ("minecraft:block.wood.step".to_owned(), 1.0, 1.0)
+            );
+            // MobWorld's step path reads the same neighbouring block from its level view.
+            let mob_torch_on_stone = horizon_client::mobs::entity_sounds::step(
+                &creeper,
+                &game.mob_world_base(&[]),
+                [5, 65, 5],
+                torch,
+            )
+            .unwrap();
+            assert_eq!(mob_torch_on_stone.0, "minecraft:block.stone.step");
+            let mob_torch_on_air = horizon_client::mobs::entity_sounds::step(
+                &creeper,
+                &game.mob_world_base(&[]),
+                [6, 65, 5],
+                torch,
+            )
+            .unwrap();
+            assert_eq!(mob_torch_on_air.0, "minecraft:block.wood.step");
+            // GameLevel's placement path reads the same neighbouring block.
+            let torch_placed = game.with_level(|behaviours, level, _| {
+                let own = Arc::clone(&behaviours.data(torch).sounds);
+                let place_at = |x| {
+                    let sounds =
+                        level.place_sound_type(BlockPos::new(x, 65, 5), torch, Arc::clone(&own));
+                    sounds.place.to_string()
+                };
+                [place_at(5), place_at(6)]
+            });
+            assert_eq!(
+                torch_placed,
+                [
+                    "minecraft:block.stone.place".to_owned(),
+                    "minecraft:block.wood.place".to_owned(),
+                ]
             );
         });
     }
