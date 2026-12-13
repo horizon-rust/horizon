@@ -1147,10 +1147,10 @@ pub enum SpawnSource {
     Block(BlockPos),
 }
 
-/// The spawner block that asked for a spawn check (`MobSpawnEvent.PositionCheck.getSpawner`):
-/// what `mob_spawn_placement_check` and `mob_spawn_position_check` get when a block spawns the
-/// mob. Natural spawning, chunk generation, patrols, sieges, reinforcements and a spawner
-/// minecart have none.
+/// The spawner that asked for a spawn check (`MobSpawnEvent.PositionCheck.getSpawner`) or
+/// activity check (`spawner_active`): `Block` for a monster spawner block, `Trial` for a trial
+/// spawner block, and `Minecart` for a spawner minecart. Natural spawning, chunk generation,
+/// patrols, sieges, reinforcements and a spawner minecart pass `None` to the spawn checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -1164,6 +1164,11 @@ pub enum Spawner {
     Trial {
         /// Where the block is.
         pos: BlockPos,
+    },
+    /// A spawner minecart (`MinecartSpawner`).
+    Minecart {
+        /// The minecart entity.
+        entity: EntityRef,
     },
 }
 
