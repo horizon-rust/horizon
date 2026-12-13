@@ -487,6 +487,23 @@ pub trait BlockEntityDrawContext {
     ) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_item")
     }
+    /// Draws `stack` as [`item`](Self::item) does, multiplying every vertex colour by
+    /// straight-alpha `argb` (`0xAARRGGBB`), tinted layers included.
+    ///
+    /// When the alpha byte is below `255`, plain and foil item quads move to the translucent
+    /// item sheet so they draw alpha-blended and sorted far to near; quads already on the
+    /// translucent sheet or using special overlays keep their material and take only the colour.
+    /// `0xFFFFFFFF` draws identically to `item`. A zero alpha draws nothing and returns `false`.
+    fn item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        display: ItemDisplayContext,
+        owner_yaw: Option<f32>,
+        seed: i32,
+        argb: u32,
+    ) -> bool {
+        unimplemented!("BlockEntityDrawContext::draw_item_tinted")
+    }
     /// What is drawn next turns by itself: `degrees_per_tick` degrees each tick of the
     /// animation clock (`animation_time`; a shaft at `rpm` turns `rpm * 0.3`), about `axis`
     /// through `pivot`, both in blocks from the block's corner whatever the pose,
