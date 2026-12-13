@@ -3209,11 +3209,9 @@ impl Game<'_> {
                         // The resulting target's species, for `setAngerTarget`'s
                         // hoglin hunt wait.
                         let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
+                            Who::Mob(id) => {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                            }
                             Who::Player => None,
                         };
                         let hunt_before = self.mobs[at].extra.ints[0];
@@ -3259,11 +3257,9 @@ impl Game<'_> {
                             // the anger follows the accepted target, as in
                             // the `SetTarget` arm.
                             let species = match who {
-                                Who::Mob(id) => self
-                                    .mobs
-                                    .iter()
-                                    .find(|m| m.id == id)
-                                    .map(|m| m.species()),
+                                Who::Mob(id) => {
+                                    self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                                }
                                 Who::Player => None,
                             };
                             horizon_client::mobs::piglin::set_anger_target(
@@ -6890,12 +6886,7 @@ impl Game<'_> {
                 .filter(|&i| {
                     let m = &self.mobs[i];
                     !m.removed
-                        && named_mob_pickable(
-                            m.alive(),
-                            m.id,
-                            self.riding,
-                            self.remote_camera_id(),
-                        )
+                        && named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -8684,6 +8675,7 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            let _model_posed = self.mod_model_posed_scope(false);
             // A mod's renderer for the type (`register_entity_renderers`) draws in place of its
             // model and vanilla layers; the mods' layers and post hooks still follow.
             let modded = self.mod_living_renderer_geometry(mob, alpha as f32, camera, packed, out);
@@ -8836,9 +8828,7 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible
-                    && let Some(name) = self.remote_player_name(mob.id)
-                {
+                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
