@@ -458,7 +458,7 @@ fn surface_with_records<'a>(
         for (module, via, function) in &members {
             let name = function.sig.ident.to_string();
             let subscription = SUBSCRIBED.iter().any(|(o, n)| o == owner && *n == name);
-            if hidden(&function.attrs) && !subscription {
+            if (hidden(&function.attrs) && !subscription) || computed_in_mod(owner, &name) {
                 continue;
             }
             let native_only = not_on_wasm(&function.attrs);
@@ -662,6 +662,12 @@ fn method(
         params,
         ret,
     })
+}
+
+/// Methods the guest proxy computes locally from its own trait impls (no wire call of their own;
+/// their returned handle's methods cross through the backend imports).
+fn computed_in_mod(owner: &str, name: &str) -> bool {
+    matches!((owner, name), ("LevelHost", "block_states"))
 }
 
 fn hidden(attrs: &[syn::Attribute]) -> bool {

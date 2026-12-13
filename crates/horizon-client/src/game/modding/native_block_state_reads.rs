@@ -10,40 +10,29 @@ use mod_api::PlayerRef;
 impl Game<'_> {
     /// `BlockState.getLightEmission()`. None for an unknown state.
     pub(super) fn block_state_light_emission(&self, state: BlockStateId) -> Option<u8> {
-        self.pack.assets.registry.state(state)?;
-        Some(self.res.facts().get(state).emission)
+        self.block_tables().block_state_light_emission(state)
     }
     /// `Block.getFriction()`. None for an unknown state.
     pub(super) fn block_state_friction(&self, state: BlockStateId) -> Option<f32> {
-        self.pack.assets.registry.state(state)?;
-        Some(self.res.facts().get(state).friction)
+        self.block_tables().block_state_friction(state)
     }
     /// `BlockState.isSolidRender()`. None for an unknown state.
     pub(super) fn block_state_solid_render(&self, state: BlockStateId) -> Option<bool> {
-        self.pack.assets.registry.state(state)?;
-        Some(self.res.facts().get(state).solid_render)
+        self.block_tables().block_state_solid_render(state)
     }
     /// `BlockTags.FIRE` (`minecraft:fire`, `minecraft:soul_fire`): the state's block is in the tag.
     /// None for an unknown state.
     pub(super) fn block_state_is_fire(&self, state: BlockStateId) -> Option<bool> {
-        self.pack.assets.registry.state(state)?;
-        let name = &self.res.facts().get(state).name;
-        Some(self.items().block_in_tag("minecraft:fire", name))
+        self.block_tables().block_state_is_fire(state)
     }
     /// `BlockState.isRedstoneConductor` for the state alone (without a level). None for an unknown
     /// state.
     pub(super) fn block_state_is_redstone_conductor(&self, state: BlockStateId) -> Option<bool> {
-        self.pack.assets.registry.state(state)?;
-        Some(
-            self.res.behaviours().facts(state).flags
-                & horizon_world::level::data::state_flags::CONDUCTOR
-                != 0,
-        )
+        self.block_tables().block_state_is_redstone_conductor(state)
     }
     /// `BlockState.requiresCorrectToolForDrops()`. None for an unknown state.
     pub(super) fn block_state_requires_correct_tool(&self, state: BlockStateId) -> Option<bool> {
-        self.pack.assets.registry.state(state)?;
-        Some(self.res.facts().get(state).requires_tool)
+        self.block_tables().block_state_requires_correct_tool(state)
     }
     /// `ItemStack.isCorrectToolForDrops(state)`. None for an unknown state.
     pub(super) fn block_state_correct_tool_for_drops(
@@ -51,9 +40,8 @@ impl Game<'_> {
         state: BlockStateId,
         stack: &ItemStack,
     ) -> Option<bool> {
-        self.pack.assets.registry.state(state)?;
-        let name = &self.res.facts().get(state).name;
-        Some(self.items().correct_for_drops(Some(stack), name))
+        self.block_tables()
+            .block_state_correct_tool_for_drops(state, stack)
     }
     /// `Player.hasCorrectToolForDrops(state)` for the stack in the player's selected slot,
     /// without the mods' harvest hooks. None for an unknown state or an unavailable player.
@@ -213,6 +201,73 @@ mod tests {
             assert_eq!(level.is_redstone_conductor(game, [6, 64, 5]), Some(false));
             // A chunk the level doesn't hold has no block to read.
             assert_eq!(level.is_redstone_conductor(game, [500, 64, 5]), None);
+        });
+    }
+
+    /// `LevelHost::block_states()` and `LevelHost::tags()` on `GameLevel` and `ReadLevel` agree
+    /// with `Host::block_states()` and `Host::tags()` on `Game`.
+    #[test]
+    #[ignore = "daily"]
+    fn level_host_block_states_and_tags_agree_with_game_host() {
+        use mod_api::prelude::TagsHost;
+        use mod_api::{BlockMetadata, LevelHost};
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let registry = game.pack.assets.registry;
+            let state = |name: &str| -> BlockState {
+                registry
+                    .default_state(name)
+                    .unwrap()
+                    .try_into_api()
+                    .unwrap()
+            };
+            let stone = state("minecraft:stone");
+            let glowstone = state("minecraft:glowstone");
+            let fire = state("minecraft:fire");
+            let stone_key = mod_api::__private::block_key("minecraft:stone").unwrap();
+            let fire_tag_id = mod_api::Identifier::parse("minecraft:fire").unwrap();
+
+            let host_speed = game.block_states().destroy_speed(stone);
+            let host_light = game.block_states().light_emission(glowstone);
+            let host_fire = game.block_states().is_fire(fire);
+            let host_name = game.block_states().name(stone_key).map(str::to_owned);
+            let host_tag_key = game.tags().key(&fire_tag_id);
+            let host_tag_blocks = host_tag_key.and_then(|key| game.tags().blocks(key));
+
+            let read_level = crate::game::native_level_signals::ReadLevel {
+                game,
+                level: game.level(game.dim.id()).unwrap(),
+            };
+            assert_eq!(read_level.block_states().destroy_speed(stone), host_speed);
+            assert_eq!(
+                read_level.block_states().light_emission(glowstone),
+                host_light
+            );
+            assert_eq!(read_level.block_states().is_fire(fire), host_fire);
+            assert_eq!(
+                read_level.block_states().name(stone_key).map(str::to_owned),
+                host_name
+            );
+            assert_eq!(read_level.tags().key(&fire_tag_id), host_tag_key);
+            assert_eq!(
+                host_tag_key.and_then(|key| read_level.tags().blocks(key)),
+                host_tag_blocks
+            );
+
+            game.with_level(|_b, level, _ticks| {
+                assert_eq!(level.block_states().destroy_speed(stone), host_speed);
+                assert_eq!(level.block_states().light_emission(glowstone), host_light);
+                assert_eq!(level.block_states().is_fire(fire), host_fire);
+                assert_eq!(
+                    level.block_states().name(stone_key).map(str::to_owned),
+                    host_name
+                );
+                assert_eq!(level.tags().key(&fire_tag_id), host_tag_key);
+                assert_eq!(
+                    host_tag_key.and_then(|key| level.tags().blocks(key)),
+                    host_tag_blocks
+                );
+            });
         });
     }
 }

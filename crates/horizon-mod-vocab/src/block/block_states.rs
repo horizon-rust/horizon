@@ -2,8 +2,9 @@
 //! Queries consume owned API block states, never world numeric IDs. Both sides read the
 //! game's published tables; definitions are copied out and property values are borrowed.
 use crate::{
-    Backend, BackendRef, BlockKey, BlockMetadata, BlockSoundType, BlockState, BlockStateError,
-    BlockStateRange, BlockStateRecord, Host,
+    BackendRef, BlockKey, BlockMetadata, BlockSoundType, BlockState, BlockStateError,
+    BlockStateRange, BlockStateRecord, FluidDefinition, FluidKey, FluidState, FluidStateError,
+    FluidTypeProperties, Host,
 };
 
 /// One property and its legal values in a state definition.
@@ -56,11 +57,145 @@ pub enum StateMatchError {
     InvalidValue(u32),
 }
 
+/// Fallback backend for hosts and level views without game tables: every read answers
+/// `None`, `BlockStateError::Unavailable`, or `FluidStateError::NoWorldState` without panicking.
+struct NoBlockTables;
+
+impl crate::prelude::BlockStatesBackend for NoBlockTables {
+    fn block_metadata_name(&self, _block: BlockKey) -> Result<&str, BlockStateError> {
+        Err(BlockStateError::Unavailable)
+    }
+    fn block_metadata_property(
+        &self,
+        _state: BlockStateRecord,
+        _name: &str,
+    ) -> Result<Option<&str>, BlockStateError> {
+        Err(BlockStateError::Unavailable)
+    }
+    fn block_metadata_with(
+        &self,
+        _state: BlockStateRecord,
+        _name: &str,
+        _value: &str,
+    ) -> Result<BlockStateRecord, BlockStateError> {
+        Err(BlockStateError::Unavailable)
+    }
+    fn block_metadata_of(
+        &self,
+        _block: BlockKey,
+        _properties: &[StateConstraint],
+    ) -> Result<BlockStateRecord, BlockStateError> {
+        Err(BlockStateError::Unavailable)
+    }
+    fn block_state_replaceable(&self, _state: BlockState) -> Option<bool> {
+        None
+    }
+    fn block_state_destroy_speed(&self, _state: BlockState) -> Option<f32> {
+        None
+    }
+    fn block_state_explosion_resistance(&self, _state: BlockState) -> Option<f32> {
+        None
+    }
+    fn block_state_sound(&self, _state: BlockState) -> Option<BlockSoundType> {
+        None
+    }
+    fn block_state_has_block_entity(&self, _state: BlockState) -> Option<bool> {
+        None
+    }
+    fn block_state_block_entity_type(&self, _state: BlockState) -> Option<String> {
+        None
+    }
+    fn block_state_map_color(&self, _state: BlockState) -> Option<u8> {
+        None
+    }
+    fn block_states_of(&self, _block: BlockKey) -> Option<BlockStateRange> {
+        None
+    }
+    fn block_state_definition(&self, _block: BlockKey) -> Option<Vec<StateProperty>> {
+        None
+    }
+    fn block_state_matches(
+        &self,
+        _state: BlockState,
+        _block: BlockKey,
+        _constraints: &[StateConstraint],
+    ) -> Option<Result<bool, StateMatchError>> {
+        None
+    }
+    fn fluid_state_definition(&self, _fluid: FluidKey) -> Option<FluidDefinition> {
+        None
+    }
+    fn fluid_type_properties(&self, _fluid: FluidKey) -> Option<FluidTypeProperties> {
+        None
+    }
+    fn fluid_legacy_block(&self, _state: FluidState) -> Option<crate::BlockStateId> {
+        None
+    }
+    fn fluid_state_validate(
+        &self,
+        _fluid: FluidKey,
+        _constraints: &[StateConstraint],
+    ) -> Result<(), FluidStateError> {
+        Err(FluidStateError::NoWorldState)
+    }
+    fn block_state_light_emission(&self, _state: BlockState) -> Option<u8> {
+        None
+    }
+    fn block_state_friction(&self, _state: BlockState) -> Option<f32> {
+        None
+    }
+    fn block_state_solid_render(&self, _state: BlockState) -> Option<bool> {
+        None
+    }
+    fn block_state_is_fire(&self, _state: BlockState) -> Option<bool> {
+        None
+    }
+    fn block_state_is_redstone_conductor(&self, _state: BlockState) -> Option<bool> {
+        None
+    }
+    fn block_state_requires_correct_tool(&self, _state: BlockState) -> Option<bool> {
+        None
+    }
+    fn block_state_correct_tool_for_drops(
+        &self,
+        _state: BlockState,
+        _stack: &crate::ItemStack,
+    ) -> Option<bool> {
+        None
+    }
+}
+
 // no wire: borrowed host or registrar backend; access stays scoped to the owning call.
-/// The block-state facts service: `host.block_states()`.
-// exhaustive: its field is private; only `host.block_states()` builds one
+/// The block-state facts service: `host.block_states()` or `level.block_states()`.
+// exhaustive: its field is private; only `host.block_states()` and `level.block_states()` build one
 pub struct BlockStates<'a> {
-    backend: Option<&'a dyn Backend>,
+    backend: &'a dyn crate::prelude::BlockStatesBackend,
+}
+
+impl<'a> BlockStates<'a> {
+    /// Construct a `BlockStates` service over `backend`.
+    // hidden: game-side and wire constructor; mods get a `BlockStates` from a host or level view
+    #[doc(hidden)]
+    pub fn of(backend: &'a dyn crate::prelude::BlockStatesBackend) -> Self {
+        Self { backend }
+    }
+
+    /// A `BlockStates` service with no tables behind it: every read answers `None` or
+    /// `BlockStateError::Unavailable`.
+    // hidden: default for hosts and level views without game tables
+    #[doc(hidden)]
+    pub fn unavailable() -> Self {
+        Self {
+            backend: &NoBlockTables,
+        }
+    }
+
+    /// The backend behind this service, for wire frame lending.
+    // hidden: wire host dispatch reads through this
+    #[doc(hidden)]
+    pub fn backend(self) -> &'a dyn crate::prelude::BlockStatesBackend {
+        self.backend
+    }
 }
 
 /// Reaches [`BlockStates`] from any host.
@@ -71,26 +206,23 @@ pub trait HostBlockStates {
 
 impl<H: Host + ?Sized> HostBlockStates for H {
     fn block_states(&self) -> BlockStates<'_> {
-        BlockStates {
-            backend: self.backend().map(BackendRef::open),
+        match self.backend() {
+            Some(backend) => BlockStates::of(BackendRef::open(backend)),
+            None => BlockStates::unavailable(),
         }
     }
 }
 
 impl BlockMetadata for BlockStates<'_> {
     fn name(&self, block: BlockKey) -> Result<&str, BlockStateError> {
-        self.backend
-            .ok_or(BlockStateError::Unavailable)?
-            .block_metadata_name(block)
+        self.backend.block_metadata_name(block)
     }
     fn property(
         &self,
         state: BlockStateRecord,
         name: &str,
     ) -> Result<Option<&str>, BlockStateError> {
-        self.backend
-            .ok_or(BlockStateError::Unavailable)?
-            .block_metadata_property(state, name)
+        self.backend.block_metadata_property(state, name)
     }
     fn with(
         &self,
@@ -98,18 +230,14 @@ impl BlockMetadata for BlockStates<'_> {
         name: &str,
         value: &str,
     ) -> Result<BlockStateRecord, BlockStateError> {
-        self.backend
-            .ok_or(BlockStateError::Unavailable)?
-            .block_metadata_with(state, name, value)
+        self.backend.block_metadata_with(state, name, value)
     }
     fn of(
         &self,
         block: BlockKey,
         properties: &[StateConstraint],
     ) -> Result<BlockStateRecord, BlockStateError> {
-        self.backend
-            .ok_or(BlockStateError::Unavailable)?
-            .block_metadata_of(block, properties)
+        self.backend.block_metadata_of(block, properties)
     }
 }
 
@@ -117,42 +245,42 @@ impl BlockStates<'_> {
     /// `BlockState.canBeReplaced()`: whether placing a block where `state` stands replaces it
     /// (air, grass, water, snow layers). None for an unknown state, or a host without a game.
     pub fn replaceable(&self, state: BlockState) -> Option<bool> {
-        self.backend?.block_state_replaceable(state)
+        self.backend.block_state_replaceable(state)
     }
     /// How hard `state` is to break (`BlockBehaviour.Properties.destroyTime`, as
     /// `BlockState.getDestroySpeed` reads it): stone 1.5, obsidian 50, -1 for a block that
     /// can't be broken. None as for `replaceable`.
     pub fn destroy_speed(&self, state: BlockState) -> Option<f32> {
-        self.backend?.block_state_destroy_speed(state)
+        self.backend.block_state_destroy_speed(state)
     }
     /// The explosion resistance `state`'s block declares (`Block.getExplosionResistance`): stone
     /// 6, obsidian 1200, bedrock 3,600,000. What a blast meets at a position, parts and fluids
     /// included, is [`LevelRef::explosion_resistance`](crate::LevelRef::explosion_resistance).
     /// None as for `replaceable`.
     pub fn explosion_resistance(&self, state: BlockState) -> Option<f32> {
-        self.backend?.block_state_explosion_resistance(state)
+        self.backend.block_state_explosion_resistance(state)
     }
     /// `state`'s sounds (`BlockState.getSoundType()`). None as for `replaceable`.
     pub fn sound(&self, state: BlockState) -> Option<BlockSoundType> {
-        self.backend?.block_state_sound(state)
+        self.backend.block_state_sound(state)
     }
     /// `BlockState.hasBlockEntity()`. None as for `replaceable`.
     pub fn has_block_entity(&self, state: BlockState) -> Option<bool> {
-        self.backend?.block_state_has_block_entity(state)
+        self.backend.block_state_has_block_entity(state)
     }
     /// The block entity type id a block of this state carries (`minecraft:chest`). None for an
     /// unknown state and for a state with no block entity, as for `has_block_entity`.
     pub fn block_entity_type(&self, state: BlockState) -> Option<String> {
-        self.backend?.block_state_block_entity_type(state)
+        self.backend.block_state_block_entity_type(state)
     }
     /// `BlockState.getMapColor`: the state's `MapColor.id`, 0 for none (`MapColor.NONE`).
     /// None as for `replaceable`.
     pub fn map_color(&self, state: BlockState) -> Option<u8> {
-        self.backend?.block_state_map_color(state)
+        self.backend.block_state_map_color(state)
     }
     /// The block's property names and legal serialized values. None without resolved tables.
     pub fn definition(&self, block: crate::BlockKey) -> Option<Vec<StateProperty>> {
-        self.backend?.block_state_definition(block)
+        self.backend.block_state_definition(block)
     }
 
     /// Match a state against a block and partial property constraints. Unknown properties and
@@ -164,48 +292,48 @@ impl BlockStates<'_> {
         block: crate::BlockKey,
         constraints: &[StateConstraint],
     ) -> Option<Result<bool, StateMatchError>> {
-        self.backend?.block_state_matches(state, block, constraints)
+        self.backend.block_state_matches(state, block, constraints)
     }
 
     /// The states of `block` (`minecraft:oak_stairs`), `StateDefinition.getPossibleStates`.
     /// Local ordinals retain their meaning if world numeric IDs reorder on reload.
     /// None before metadata is published, for an unknown block or for a host without a game.
     pub fn states_of(&self, block: crate::BlockKey) -> Option<BlockStateRange> {
-        self.backend?.block_states_of(block)
+        self.backend.block_states_of(block)
     }
 
     /// `BlockState.getLightEmission()`: the light `state` gives off, 0 to 15 (glowstone 15).
     /// A block declaring `dynamic_light` may emit another level at a position through its
     /// parts' `light_emission`; this is the state's own. None as for `replaceable`.
     pub fn light_emission(&self, state: BlockState) -> Option<u8> {
-        self.backend?.block_state_light_emission(state)
+        self.backend.block_state_light_emission(state)
     }
     /// `Block.getFriction()`: how slippery `state`'s block is, 0.6 for most, ice 0.98.
     /// None as for `replaceable`.
     pub fn friction(&self, state: BlockState) -> Option<f32> {
-        self.backend?.block_state_friction(state)
+        self.backend.block_state_friction(state)
     }
     /// `BlockState.isSolidRender()`: an opaque full cube that hides the faces beside it (stone
     /// yes, glass no). None as for `replaceable`.
     pub fn is_solid_render(&self, state: BlockState) -> Option<bool> {
-        self.backend?.block_state_solid_render(state)
+        self.backend.block_state_solid_render(state)
     }
     /// `BlockTags.FIRE`: `state`'s block is `minecraft:fire` or `minecraft:soul_fire`. None as for
     /// `replaceable`.
     pub fn is_fire(&self, state: BlockState) -> Option<bool> {
-        self.backend?.block_state_is_fire(state)
+        self.backend.block_state_is_fire(state)
     }
     /// `BlockState.isRedstoneConductor` for `state` alone (without a level position): stone yes,
     /// glass and air no. Positional overrides (such as an open shulker box) need
     /// [`LevelRef::is_redstone_conductor`](crate::LevelRef::is_redstone_conductor). None as for
     /// `replaceable`.
     pub fn is_redstone_conductor(&self, state: BlockState) -> Option<bool> {
-        self.backend?.block_state_is_redstone_conductor(state)
+        self.backend.block_state_is_redstone_conductor(state)
     }
     /// `BlockState.requiresCorrectToolForDrops()`: `state` drops its loot only when mined with a
     /// correct tool (obsidian yes, dirt no). None as for `replaceable`.
     pub fn requires_correct_tool(&self, state: BlockState) -> Option<bool> {
-        self.backend?.block_state_requires_correct_tool(state)
+        self.backend.block_state_requires_correct_tool(state)
     }
     /// `ItemStack.isCorrectToolForDrops(state)`: whether `stack` is a correct tool for `state`'s
     /// drops (a wooden pickaxe for stone, not for obsidian); false for an empty stack or an
@@ -218,7 +346,7 @@ impl BlockStates<'_> {
         state: BlockState,
         stack: &crate::ItemStack,
     ) -> Option<bool> {
-        self.backend?
+        self.backend
             .block_state_correct_tool_for_drops(state, stack)
     }
 }
@@ -251,5 +379,25 @@ mod tests {
         assert_eq!(facts.requires_correct_tool(state), None);
         let stack = crate::ItemStack::of(crate::ItemKey(0));
         assert_eq!(facts.is_correct_tool_for_drops(state, &stack), None);
+    }
+
+    #[test]
+    fn a_level_host_without_tables_answers_unavailable_without_panicking() {
+        use crate::LevelHost;
+
+        struct BareLevel;
+        impl LevelHost for BareLevel {}
+
+        let level = BareLevel;
+        let state: BlockState = BlockStateRecord::new(crate::BlockKey(0), 0).into();
+        let facts = level.block_states();
+        assert_eq!(facts.destroy_speed(state), None);
+        assert_eq!(facts.is_fire(state), None);
+        assert_eq!(
+            facts.name(crate::BlockKey(0)),
+            Err(BlockStateError::Unavailable)
+        );
+        let tag_id = crate::Identifier::parse("minecraft:logs").unwrap();
+        assert_eq!(level.tags().key(&tag_id), None);
     }
 }

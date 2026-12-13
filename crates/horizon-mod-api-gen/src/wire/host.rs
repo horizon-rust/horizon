@@ -138,15 +138,27 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
                 {
                     continue;
                 }
-                let source = snake(method.owner);
                 let source_mut = method.receiver == Some(true);
                 let filter = if source_mut { ".filter(|(_,m)|*m)" } else { "" };
                 let s = if source_mut { "mut " } else { "" };
                 let m = if mutable { "mut " } else { "" };
-                if fallible {
-                    choices.push(format!("self.{source}{filter}.and_then(|(p,_)| unsafe {{ (&{s}*p).{}().ok().map(|host| host as &{m}dyn {path}) }})", method.name));
-                } else {
-                    choices.push(format!("self.{source}{filter}.map(|(p,_)| unsafe {{ (&{s}*p).{}() as &{m}dyn {path} }})", method.name));
+                for sub in super::imports() {
+                    if super::REACHED.iter().any(|(o, ..)| o == sub) {
+                        continue;
+                    }
+                    if !serves(
+                        &supers,
+                        sub.rsplit("::").next().unwrap(),
+                        method.owner.rsplit("::").next().unwrap(),
+                    ) {
+                        continue;
+                    }
+                    let source = snake(sub);
+                    if fallible {
+                        choices.push(format!("self.{source}{filter}.and_then(|(p,_)| unsafe {{ (&{s}*p).{}().ok().map(|host| host as &{m}dyn {path}) }})", method.name));
+                    } else {
+                        choices.push(format!("self.{source}{filter}.map(|(p,_)| unsafe {{ (&{s}*p).{}() as &{m}dyn {path} }})", method.name));
+                    }
                 }
             }
             // Lent by some calls only: any other call reaches it through its host.
@@ -161,6 +173,11 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
             writeln!(methods, "pub unsafe fn {name}{suffix}(&self) -> Result<&'static {m}dyn {path}, ServeError> {{ {expr}.ok_or(ServeError::Missing(\"{name}\")) }}", suffix=if mutable {"_mut"} else {""}, m=if mutable {"mut "} else {""}).unwrap();
         }
     }
+    writeln!(
+        methods,
+        "pub unsafe fn block_states_backend(&self) -> Result<&'static dyn mod_api::prelude::BlockStatesBackend, ServeError> {{ unsafe {{ self.backend() }}.map(|b| b as &'static dyn mod_api::prelude::BlockStatesBackend).or_else(|_| unsafe {{ self.level_host() }}.map(|l| l.block_states().backend())) }}"
+    )
+    .unwrap();
     Ok(format!(
         "#[derive(Default)] pub struct Frame {{ {fields} }}\n// SAFETY: pointers are used only by unsafe serve during the synchronous call that lent them.\nunsafe impl Send for Frame {{}}\nimpl Frame {{ {methods} }}"
     ))
@@ -666,6 +683,8 @@ impl Cx {
             )
         } else if m.owner == "ConfigFiles" {
             "unsafe { (&*cx).frame()?.config_files(file_root)? }".to_string()
+        } else if m.via.as_deref() == Some("host::block_states::BlockStatesBackend") {
+            "unsafe { (&*cx).frame()?.block_states_backend()? }".to_string()
         } else {
             format!(
                 "unsafe {{ (&*cx).frame()?.{}{}()? }}",
