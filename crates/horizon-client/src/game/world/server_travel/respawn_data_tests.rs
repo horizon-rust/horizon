@@ -21,8 +21,10 @@ fn light(game: &mut Game<'_>, around: i32) {
 }
 
 /// A server with one dead guest in the Overworld, without a point of its own.
-fn server() -> (Game<'static>, mpsc::Receiver<Out>) {
-    let mut game = crate::game::native_machines::tests::server_game();
+fn server<'a>(
+    resources: &'a mut Option<Arc<crate::game::Resources>>,
+) -> (Game<'a>, mpsc::Receiver<Out>) {
+    let mut game = crate::game::native_machines::tests::server_game(resources);
     // The world spawn's level is opened for a respawn into it.
     let scratch = std::env::temp_dir().join(format!("horizon-respawn-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
@@ -91,7 +93,8 @@ fn guest<'a, 'b>(game: &'a Game<'b>) -> &'a Guest {
 #[test]
 #[ignore = "daily"]
 fn a_respawn_at_the_world_spawn_faces_the_saved_angle() {
-    let (mut game, _rx) = server();
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
     game.level.world_spawn = Some([0, 64, 0]);
     game.level.world_spawn_angle = [180.0, 20.0];
     light(&mut game, 0);
@@ -113,7 +116,8 @@ fn a_respawn_at_the_world_spawn_faces_the_saved_angle() {
 #[test]
 #[ignore = "daily"]
 fn a_world_spawn_set_in_the_nether_respawns_the_guest_there() {
-    let (mut game, _rx) = server();
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
     game.level.world_spawn = None;
     game.as_console(|game| {
         assert!(game.run_command("execute in minecraft:the_nether run setworldspawn 0 64 0"));
@@ -133,7 +137,8 @@ fn a_world_spawn_set_in_the_nether_respawns_the_guest_there() {
 #[test]
 #[ignore = "daily"]
 fn a_world_spawn_outside_the_border_respawns_inside_it() {
-    let (mut game, _rx) = server();
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
     game.level.world_spawn = Some([0, 64, 0]);
     game.border.set_center([500.0, 500.0]);
     game.border.set_size(10.0);
@@ -148,7 +153,8 @@ fn a_world_spawn_outside_the_border_respawns_inside_it() {
 #[test]
 #[ignore = "daily"]
 fn an_overworld_bed_takes_precedence_over_a_nether_world_spawn() {
-    let (mut game, _rx) = server();
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
     game.options.dedicated = None;
     game.level.world_spawn_dimension = Some("minecraft:the_nether".into());
     game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
@@ -162,7 +168,8 @@ fn an_overworld_bed_takes_precedence_over_a_nether_world_spawn() {
 #[test]
 #[ignore = "daily"]
 fn a_stored_point_without_a_block_stays_in_the_overworld() {
-    let (mut game, _rx) = server();
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
     game.level.world_spawn = Some([0, 64, 0]);
     game.level.world_spawn_dimension = Some("minecraft:the_nether".into());
     game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
@@ -179,7 +186,8 @@ fn a_stored_point_without_a_block_stays_in_the_overworld() {
 #[test]
 #[ignore = "daily"]
 fn a_missing_bed_faces_the_world_spawn_angle() {
-    let (mut game, _rx) = server();
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
     game.options.dedicated = None;
     game.level.world_spawn = Some([1000, 64, 1000]);
     game.level.world_spawn_angle = [180.0, 20.0];
@@ -189,13 +197,17 @@ fn a_missing_bed_faces_the_world_spawn_angle() {
     });
     light(&mut game, 0);
     game.guest_respawn(CONN);
+    // The bed's trip resolves on arrival (the missing block's trip to the
+    // world spawn faces its angle), as a dedicated respawn always has.
+    game.tick_server_travel();
     assert_eq!([guest(&game).yaw, guest(&game).pitch], [180.0, 20.0]);
 }
 
 #[test]
 #[ignore = "daily"]
 fn a_nether_spawn_search_starts_below_the_roof() {
-    let (mut game, _rx) = server();
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
     game.enter_level(Dim::Nether).unwrap();
     light(&mut game, 0);
     let registry = game.pack.assets.registry;
@@ -211,7 +223,8 @@ fn a_nether_spawn_search_starts_below_the_roof() {
 #[test]
 #[ignore = "daily"]
 fn a_guest_from_another_level_uses_the_destination_border() {
-    let (mut game, _rx) = server();
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
     game.level.world_spawn = Some([0, 64, 0]);
     game.border.set_center([500.0, 500.0]);
     game.border.set_size(10.0);
