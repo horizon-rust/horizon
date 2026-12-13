@@ -956,6 +956,26 @@ pub fn head_skin(
     crate::tab_list::default_skin(p.info.id).to_owned()
 }
 
+/// `PlayerSkinRenderCache.getOrDefault` for an id-only profile (`ResolvableProfile.createUnresolved(UUID)`):
+/// resolves the profile and downloads its skin without blocking, returning the atlas sprite key
+/// once uploaded or the UUID's default skin until then.
+pub fn face_skin(
+    uuid: u128,
+    resolver: &mut Resolver,
+    downloads: &mut Downloader,
+    atlas: impl Fn(&str) -> bool,
+) -> String {
+    let profile = serde_json::json!({
+        "id": [
+            (uuid >> 96) as u32 as i32,
+            (uuid >> 64) as u32 as i32,
+            (uuid >> 32) as u32 as i32,
+            uuid as u32 as i32,
+        ]
+    });
+    head_skin(&profile, resolver, downloads, atlas)
+}
+
 /// `PlayerSkin.Patch.apply` for a head: the sprite of a profile's `texture`
 /// override (`ClientAsset.ResourceTexture`, a resource pack's
 /// `<namespace>:textures/<path>.png`), which replaces the downloaded or
@@ -2718,6 +2738,68 @@ mod tests {
             super::head_skin(&profile, &mut resolver, &mut downloads, |_| true),
             crate::tab_list::default_skin(0)
         );
+    }
+
+    #[test]
+    fn face_skin_returns_default_until_uploaded_to_atlas() {
+        let uuid: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+        let default = crate::tab_list::default_skin(uuid);
+        let textures_b64 = "eyJ0ZXh0dXJlcyI6IHsiU0tJTiI6IHsidXJsIjogImh0dHBzOi8vdGV4dHVyZXMubWluZWNyYWZ0Lm5ldC90ZXh0dXJlL2FiYzEyMyJ9fX0=";
+        let location = super::skin_location("abc123");
+
+        let mut resolver = super::Resolver::new();
+        let mut downloads =
+            super::Downloader::new(std::env::temp_dir().join("horizon-test-face-skin"));
+
+        // 1. Profile lookup pending -> default skin.
+        resolver.entries.insert(
+            super::NameOrId::Id(uuid),
+            super::Entry {
+                touched: std::time::Instant::now(),
+                resolved: None,
+            },
+        );
+        assert_eq!(
+            super::face_skin(uuid, &mut resolver, &mut downloads, |_| true),
+            default
+        );
+
+        // 2. Profile resolved, skin download pending -> default skin.
+        resolver.entries.insert(
+            super::NameOrId::Id(uuid),
+            super::Entry {
+                touched: std::time::Instant::now(),
+                resolved: Some(Some(super::ResolvedProfile {
+                    id: uuid,
+                    name: "Tester".into(),
+                    properties: vec![("textures".into(), textures_b64.into(), None)],
+                })),
+            },
+        );
+        downloads.states.insert(
+            (super::Kind::Skin, "abc123".into()),
+            super::Download::Pending,
+        );
+        assert_eq!(
+            super::face_skin(uuid, &mut resolver, &mut downloads, |_| true),
+            default
+        );
+
+        // 3. Skin downloaded, not yet in atlas -> default skin.
+        downloads
+            .states
+            .insert((super::Kind::Skin, "abc123".into()), super::Download::Ready);
+        assert_eq!(
+            super::face_skin(uuid, &mut resolver, &mut downloads, |_| false),
+            default
+        );
+
+        // 4. Skin in atlas -> returns skins/<sha1> and marks it drawn.
+        assert_eq!(
+            super::face_skin(uuid, &mut resolver, &mut downloads, |loc| loc == location),
+            location
+        );
+        assert!(downloads.take_drawn().contains(&location));
     }
 
     #[test]
