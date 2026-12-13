@@ -428,6 +428,9 @@ pub enum Action {
         address: String,
         lan: bool,
         realm: bool,
+        /// The joined saved row's name (`None` for a direct, friend or Realm
+        /// join): the row the server's resource-pack answer is saved to.
+        server_name: Option<String>,
     },
     /// Create World's Data Packs screen on the new world's pack folder.
     DataPacks {
@@ -1150,6 +1153,7 @@ impl Title {
             address,
             lan: false,
             realm: false,
+            server_name: None,
         })
     }
     pub(crate) fn new_world(&self) -> Mode {
@@ -1486,16 +1490,18 @@ impl Title {
             self.scroll.set(scroll);
         }
     }
-    /// The button was released (`onRelease`).
-    pub fn release(&mut self) {
+    /// The button was released (`onRelease`). True when a Realms slider was let
+    /// go, so the caller plays its down sound.
+    pub fn release(&mut self) -> bool {
         if let Some(rules) = self.rules.get_mut() {
             rules.release();
         }
         if let Some(screen) = self.experiments.get_mut().as_mut() {
             screen.release_scroll();
         }
+        let mut slider_released = false;
         if let Mode::Realms(screen) = &mut self.mode {
-            screen.release();
+            slider_released = screen.release();
         }
         if let Mode::Multiplayer(screen) = &mut self.mode {
             screen.release(&self.saves);
@@ -1507,6 +1513,7 @@ impl Title {
             buffet::release(buffet);
         }
         self.scroll.get_mut().release();
+        slider_released
     }
     /// Mouse wheel over the classic world and server lists, or cycle buttons. Returns true if a button was cycled.
     pub fn scroll_worlds(&mut self, delta: f32, cursor: (f32, f32), size: (f32, f32)) -> bool {
@@ -1633,6 +1640,7 @@ impl Title {
             address,
             lan: false,
             realm: true,
+            server_name: None,
         })
     }
     pub fn take_open_request(&mut self) -> Option<String> {
@@ -2730,6 +2738,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                         address,
                         lan: false,
                         realm: true,
+                        server_name: None,
                     },
                     crate::realms::Outcome::OpenUri(uri) => Action::OpenUri(uri),
                     crate::realms::Outcome::Copy(text) => Action::CopyText(text),
@@ -2753,10 +2762,15 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     self.set_mode(Mode::Main);
                     Action::None
                 }
-                crate::multiplayer::Outcome::Connect { address, lan } => Action::Connect {
+                crate::multiplayer::Outcome::Connect {
+                    address,
+                    lan,
+                    server_name,
+                } => Action::Connect {
                     address,
                     lan,
                     realm: false,
+                    server_name,
                 },
                 // ConfirmLinkScreen's callback: the parent screen returns, then the link opens
                 // or is copied.
@@ -3330,6 +3344,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                         address,
                         lan: false,
                         realm: true,
+                        server_name: None,
                     },
                     true,
                 ),
@@ -3356,7 +3371,11 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         }
         match &self.mode {
             Mode::Multiplayer(screen) => match screen.confirm() {
-                crate::multiplayer::Outcome::Connect { address, lan } => {
+                crate::multiplayer::Outcome::Connect {
+                    address,
+                    lan,
+                    server_name,
+                } => {
                     if matches!(screen, crate::multiplayer::Screen::Direct { .. }) {
                         crate::multiplayer::remember_direct_join(&self.saves, &address);
                     }
@@ -3365,6 +3384,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                             address,
                             lan,
                             realm: false,
+                            server_name,
                         },
                         true,
                     )
