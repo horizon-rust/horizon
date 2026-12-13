@@ -1,4 +1,4 @@
-//! Player-free `LevelRef::block_break_effect`, `LevelRef::update_from_neighbour_shapes`,
+//! Player-free `LevelRef::block_break_effect`, `LevelRef::update_from_neighbour_shapes_typed`,
 //! and `LevelRef::place_block` through the public level handle.
 
 use super::native_entity_refs::tests::{with_client_game, with_game};
@@ -80,7 +80,7 @@ fn level_update_from_neighbour_shapes_fits_fence_without_writing() {
         );
 
         let fitted = level
-            .update_from_neighbour_shapes(game, [4, 70, 4], fence)
+            .update_from_neighbour_shapes_typed(game, [4, 70, 4], fence)
             .unwrap();
         assert_eq!(game.world.block(4, 70, 4), empty, "nothing written");
         let states = game.block_states();
@@ -92,7 +92,7 @@ fn level_update_from_neighbour_shapes_fits_fence_without_writing() {
         let stale =
             mod_api::LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
         assert_eq!(
-            stale.update_from_neighbour_shapes(game, [4, 70, 4], fence),
+            stale.update_from_neighbour_shapes_typed(game, [4, 70, 4], fence),
             Err(LevelWriteError::Stale)
         );
     });
@@ -100,7 +100,7 @@ fn level_update_from_neighbour_shapes_fits_fence_without_writing() {
         let level = mod_api::LevelRef::new(WorldEpoch::new(0), game.dim.key());
         let fence = api_state(game, "minecraft:oak_fence");
         assert_eq!(
-            level.update_from_neighbour_shapes(game, [4, 70, 4], fence),
+            level.update_from_neighbour_shapes_typed(game, [4, 70, 4], fence),
             Err(LevelWriteError::Unavailable)
         );
     });

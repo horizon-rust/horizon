@@ -1381,6 +1381,16 @@ pub trait LevelsBackendMut {
         neighbour: BlockState,
     ) -> Option<BlockState>;
     /// Side: server.
+    /// The state the block at `pos` takes when it looks at all six neighbours as they are
+    /// (`Block.updateFromNeighbourShapes`, which a placement runs before it writes). Nothing is
+    /// written. None as for `level_update_shape`.
+    #[access(WorldOnly)]
+    fn level_update_from_neighbour_shapes(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<BlockState>;
+    /// Side: server.
     /// The state `state` takes at `pos` when it looks at all six neighbours as they are
     /// (`Block.updateFromNeighbourShapes`, which a placement runs before it writes: fence
     /// connections, stair corners). Nothing is written; ticks neighbour shapes ask for are
@@ -1388,7 +1398,7 @@ pub trait LevelsBackendMut {
     /// typed errors; an unloaded, out-of-height or locked position returns `state` unchanged
     /// without queuing ticks.
     #[access(WorldOnly)]
-    fn level_update_from_neighbour_shapes(
+    fn level_update_from_neighbour_shapes_typed(
         &mut self,
         level: LevelRef,
         pos: [i32; 3],

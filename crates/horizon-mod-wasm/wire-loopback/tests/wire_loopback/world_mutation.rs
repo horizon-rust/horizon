@@ -99,7 +99,7 @@ impl LevelsBackendMut for World {
             .push((level, pos, state, update_neighbour_shapes));
         Ok(true)
     }
-    fn level_update_from_neighbour_shapes(
+    fn level_update_from_neighbour_shapes_typed(
         &mut self,
         level: LevelRef,
         pos: [i32; 3],
@@ -253,11 +253,11 @@ fn world_mutation_arguments_results_and_refusal_payloads_cross_the_wire() {
         Err(LevelWriteError::Stale)
     );
     assert_eq!(
-        level.update_from_neighbour_shapes(host, [4, 65, -2], state),
+        level.update_from_neighbour_shapes_typed(host, [4, 65, -2], state),
         Ok(state)
     );
     assert_eq!(
-        level.update_from_neighbour_shapes(host, [4, -100, -2], state),
+        level.update_from_neighbour_shapes_typed(host, [4, -100, -2], state),
         Err(LevelWriteError::Unavailable)
     );
     guest::set_transport(None);
