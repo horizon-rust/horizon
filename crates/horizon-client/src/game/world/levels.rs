@@ -1893,6 +1893,11 @@ impl Game<'_> {
             self.entity_attachments.remove(id);
         }
         self.enter_level(back)?;
+        // The level leaves memory after its save: its failed entity reads are
+        // forgotten with it, not carried into a later open of the level.
+        if let Some(parked) = self.levels.parked.get(&dim) {
+            parked.save.clear_failed_entity_reads();
+        }
         self.levels.parked.remove(&dim);
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Unload, &census);
@@ -1969,6 +1974,18 @@ impl Game<'_> {
     pub(super) fn native_levels_closing(&mut self) {
         for dim in Dim::all() {
             self.native_level_closed(dim);
+        }
+    }
+
+    /// Forget every level's failed entity reads. Only once no save can
+    /// follow: a closing that precedes the final save (a failed or crashing
+    /// stop saves afterwards, in `finish_server_save`) must keep its marks
+    /// until that save has skipped the unread records, so this is not part
+    /// of `native_levels_closing`.
+    pub(in crate::game) fn clear_failed_entity_reads(&mut self) {
+        self.save.clear_failed_entity_reads();
+        for parked in self.levels.parked.values() {
+            parked.save.clear_failed_entity_reads();
         }
     }
 
@@ -2468,7 +2485,7 @@ mod tests {
         let mut chunk = Chunk::with_layout(0, 0, game.world.shape.column());
         chunk.set(1, 70, 2, stone.0);
         game.world.chunks.insert((0, 0), Arc::new(chunk));
-        game.world.modified.insert((0, 0));
+        game.world.mark_dirty((0, 0));
         game.enter_level(Dim::Overworld).unwrap();
         // Nobody is in it, and its idle count is one pass short of the limit.
         game.levels.parked_mut(Dim::Nether).unwrap().idle = IDLE_TICKS - 1;
@@ -2545,7 +2562,7 @@ mod tests {
         let mut chunk = Chunk::with_layout(0, 0, game.world.shape.column());
         chunk.set(1, 70, 2, stone.0);
         game.world.chunks.insert((0, 0), Arc::new(chunk));
-        game.world.modified.insert((0, 0));
+        game.world.mark_dirty((0, 0));
         game.enter_level(Dim::Overworld).unwrap();
         game.levels.parked_mut(Dim::Nether).unwrap().idle = IDLE_TICKS - 1;
         game.close_idle_levels().unwrap();
@@ -2562,7 +2579,7 @@ mod tests {
         let mut chunk = Chunk::with_layout(0, 0, layout);
         chunk.set(1, 70, 2, gold.0);
         changed.chunks.insert((0, 0), Arc::new(chunk));
-        changed.modified.insert((0, 0));
+        changed.mark_dirty((0, 0));
         assert!(
             !game.levels.parked.get(&Dim::Nether).unwrap().closing,
             "a write did not cancel the queued close"
@@ -2632,7 +2649,7 @@ mod tests {
         let mut chunk = Chunk::with_layout(0, 0, game.world.shape.column());
         chunk.set(1, 70, 2, stone.0);
         game.world.chunks.insert((0, 0), Arc::new(chunk));
-        game.world.modified.insert((0, 0));
+        game.world.mark_dirty((0, 0));
         game.enter_level(Dim::Overworld).unwrap();
         game.levels.parked_mut(Dim::Nether).unwrap().idle = IDLE_TICKS - 1;
         game.close_idle_levels().unwrap();
@@ -2657,7 +2674,7 @@ mod tests {
         let mut chunk = Chunk::with_layout(0, 0, layout);
         chunk.set(1, 70, 2, gold.0);
         changed.chunks.insert((0, 0), Arc::new(chunk));
-        changed.modified.insert((0, 0));
+        changed.mark_dirty((0, 0));
         assert!(
             !game.levels.parked.get(&Dim::Nether).unwrap().closing,
             "a write did not cancel the queued close"

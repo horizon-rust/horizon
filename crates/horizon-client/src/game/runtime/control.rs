@@ -628,7 +628,7 @@ impl Game<'_> {
                 .chain(super::repro::HELP)
                 .chain(super::studio::HELP)
                 .collect::<Vec<_>>() }))),
-            "setblock" | "fill" | "particle" | "signedit" => self.render_command(&words),
+            "setblock" | "fill" | "particle" | "signedit" => self.render_command(&words, reply),
             "benchmark-fixture"
                 if matches!(
                     self.options.benchmark.as_deref(),
@@ -663,7 +663,7 @@ impl Game<'_> {
                                 .unwrap_or(0)
                         };
                         let before = made(self);
-                        let _ = self.render_command(&words[1..])?;
+                        let _ = self.render_command(&words[1..], reply)?;
                         Ok(Some(json!({ "queued": made(self) - before })))
                     }
                     _ => {
@@ -1639,7 +1639,9 @@ impl Game<'_> {
     fn control_save(&mut self, all: bool) -> Result<()> {
         if all {
             let keys: Vec<_> = self.world.chunks.keys().copied().collect();
-            self.world.modified.extend(keys);
+            for key in keys {
+                self.world.mark_dirty(key);
+            }
         }
         self.save_game()
     }
