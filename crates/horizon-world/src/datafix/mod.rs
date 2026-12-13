@@ -390,6 +390,28 @@ pub fn update_hotbar(tag: &mut Tag) {
     update(Ty::Hotbar, tag, version, CURRENT);
 }
 
+/// `TemplateSource.readStructure`: a structure template (`DataFixTypes.STRUCTURE`,
+/// default `DataVersion` 500 when missing) brought to the current version.
+/// Current-version templates return untouched.
+pub fn update_structure(tag: &mut Tag) {
+    update_structure_to(tag, CURRENT);
+}
+
+/// [`update_structure`] up to a target DataVersion.
+pub fn update_structure_to(tag: &mut Tag, to: i32) {
+    let version = dynamic::as_int(tag.get("DataVersion"), 500);
+    if version >= to {
+        return;
+    }
+    // Data from before 1.13 needs the data fixers' tables of the prepared resources;
+    // without them it stays as it is, as everywhere else.
+    if version < FLATTENING && !tables_available() {
+        return;
+    }
+    update(Ty::Structure, tag, version, to);
+    dynamic::set(tag, "DataVersion", Tag::Int(to));
+}
+
 /// The saved data type of a file below a `data` folder (`namespace/path.dat`).
 pub fn saved_data_type(relative: &str) -> Option<Ty> {
     let name = relative.strip_suffix(".dat").unwrap_or(relative);

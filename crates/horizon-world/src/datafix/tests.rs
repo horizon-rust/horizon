@@ -342,3 +342,61 @@ fn large_data_is_not_refused() {
     assert!(upgraded.get("VillagerData").is_some());
     assert_eq!(dynamic::stream(upgraded.get("Tags")).len(), 200_000);
 }
+
+#[test]
+fn older_structure_template_upgrades_palettes_block_entities_and_entities() {
+    let mut template = snbt(
+        "{DataVersion: 2500, size: [1, 1, 1], \
+          palette: [{Name: \"minecraft:grass\"}], \
+          palettes: [[{Name: \"minecraft:chain\", Properties: {axis: \"y\"}}]], \
+          blocks: [{pos: [0, 0, 0], state: 0, nbt: {id: \"minecraft:chest\", \
+            Items: [{Slot: 0b, id: \"minecraft:grass\", Count: 1b, \
+              tag: {display: {Name: '{\"text\":\"Old\"}'}}}]}}], \
+          entities: [{pos: [0.5d, 0.0d, 0.5d], blockPos: [0, 0, 0], \
+            nbt: {id: \"minecraft:zombie_pigman\"}}]}",
+    );
+    update_structure(&mut template);
+
+    assert_eq!(template.get("DataVersion"), Some(&Tag::Int(CURRENT)));
+    let palette = dynamic::stream(template.get("palette"));
+    assert_eq!(
+        dynamic::as_str(palette[0].get("id")).as_deref(),
+        Some("minecraft:short_grass")
+    );
+    let palettes = dynamic::stream(template.get("palettes"));
+    let alt = dynamic::stream(palettes.first());
+    assert_eq!(
+        dynamic::as_str(alt[0].get("id")).as_deref(),
+        Some("minecraft:iron_chain")
+    );
+    assert!(alt[0].get("properties").is_some());
+
+    let blocks = dynamic::stream(template.get("blocks"));
+    let chest = blocks[0].get("nbt").expect("chest nbt");
+    let item = &dynamic::stream(chest.get("Items"))[0];
+    assert_eq!(
+        dynamic::as_str(item.get("id")).as_deref(),
+        Some("minecraft:short_grass")
+    );
+    assert_eq!(item.get("count"), Some(&Tag::Int(1)));
+    assert_eq!(
+        item.get("components")
+            .and_then(|c| c.get("minecraft:custom_name")),
+        Some(&Tag::compound([("text", dynamic::string("Old"))]))
+    );
+
+    let entities = dynamic::stream(template.get("entities"));
+    let entity = entities[0].get("nbt").expect("entity nbt");
+    assert_eq!(
+        dynamic::as_str(entity.get("id")).as_deref(),
+        Some("minecraft:zombified_piglin")
+    );
+
+    // Current-version template is left untouched.
+    let mut current = snbt(&format!(
+        "{{DataVersion: {CURRENT}, palette: [{{Name: \"minecraft:grass\"}}]}}"
+    ));
+    let before = current.clone();
+    update_structure(&mut current);
+    assert_eq!(current, before);
+}
