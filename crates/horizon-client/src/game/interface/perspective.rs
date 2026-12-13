@@ -910,7 +910,17 @@ impl Game<'_> {
         } else {
             None
         };
-        let want_parts = hooks.any_post_for(true) || layers.is_some();
+        let want_parts = self.mod_parts_wanted(hooks, true, layers.is_some());
+        let mut posed = None;
+        let mut modify_pose = |parts: &mut mod_api::PosedParts| {
+            if let Some(previous) = posed {
+                *parts = previous;
+            } else {
+                self.mod_render_model(m, true, alpha as f32, parts);
+                posed = Some(*parts);
+            }
+        };
+        let use_modifier = hooks.model_modifier();
         let armor = if shows(Layer::Helmet) {
             self.player_armor_layers()
         } else {
@@ -921,7 +931,7 @@ impl Game<'_> {
         // translucent_body marks the body OIT for the ghostly look. Only first
         // person without opt-in and dead players skip the world draw.
         if body || self.spectator() {
-            horizon_client::mobs::render::render_with_hidden(
+            horizon_client::mobs::render::render_with_hidden_and_modifier(
                 m,
                 alpha as f32,
                 camera,
@@ -933,9 +943,12 @@ impl Game<'_> {
                 hidden,
                 want_parts.then_some(&mut parts),
                 out,
+                use_modifier.then_some(
+                    &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                ),
             );
         } else {
-            horizon_client::mobs::render::render_layers(
+            horizon_client::mobs::render::render_layers_with_hidden_and_modifier(
                 m,
                 alpha as f32,
                 camera,
@@ -944,8 +957,12 @@ impl Game<'_> {
                 self.res.mob_data(),
                 &Default::default(),
                 &armor,
+                Default::default(),
                 want_parts.then_some(&mut parts),
                 out,
+                use_modifier.then_some(
+                    &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                ),
             );
         }
         // AvatarRenderer.shouldRenderLayers: a spectator draws no layers.
@@ -1016,7 +1033,7 @@ impl Game<'_> {
             // still draws its outline.
             if !body {
                 let mut silhouette = Vec::new();
-                horizon_client::mobs::render::render_with_hidden(
+                horizon_client::mobs::render::render_with_hidden_and_modifier(
                     m,
                     alpha as f32,
                     camera,
@@ -1028,6 +1045,9 @@ impl Game<'_> {
                     first_person.map_or_else(Default::default, |_| hidden),
                     None,
                     &mut silhouette,
+                    use_modifier.then_some(
+                        &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                    ),
                 );
                 self.mark_outline(&silhouette, color);
             }

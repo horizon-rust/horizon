@@ -1,4 +1,88 @@
 #[test]
+fn a_model_modifier_changes_the_body_layers_and_kept_pose_once() {
+    let (mob, data) = humanoid_zombie();
+    let atlas = |_: &str| Some([0.0, 0.0, 1.0, 1.0]);
+    let mut modifier_calls = 0;
+    let mut modifier = |parts: &mut mod_api::PosedParts| {
+        modifier_calls += 1;
+        let mut head = parts.get(mod_api::HumanoidPart::Head).unwrap().pose;
+        head.x += 4.0;
+        assert!(parts.set_pose(mod_api::HumanoidPart::Head, head));
+        assert!(parts.set_visible(mod_api::HumanoidPart::RightArm, false));
+    };
+    let mut baseline = Vec::new();
+    render_with_hidden(
+        &mob,
+        0.5,
+        glam::DVec3::ZERO,
+        &atlas,
+        0xf0f0,
+        &data,
+        &Default::default(),
+        &[],
+        Default::default(),
+        None,
+        &mut baseline,
+    );
+    let mut parts = None;
+    let mut out = Vec::new();
+    render_with_hidden_and_modifier(
+        &mob,
+        0.5,
+        glam::DVec3::ZERO,
+        &atlas,
+        0xf0f0,
+        &data,
+        &Default::default(),
+        &[],
+        Default::default(),
+        Some(&mut parts),
+        &mut out,
+        Some(&mut modifier),
+    );
+    assert_eq!(modifier_calls, 1);
+    let parts = parts.expect("a humanoid");
+    let head = parts.get(mod_api::HumanoidPart::Head).unwrap();
+    assert_eq!(head.pose.x, 4.0);
+    assert!(!parts.get(mod_api::HumanoidPart::RightArm).unwrap().visible);
+    assert_eq!(out.len(), baseline.len() - 4, "the hidden arm is absent from the body");
+
+    // A layer using the body's model shares the changed pose, while the callback still runs once.
+    let extra = [(
+        &*mob.kind.model,
+        [0.0, 0.0, 1.0, 1.0],
+        0xFFFF_FFFF,
+        0,
+        false,
+    )];
+    let mut layer_calls = 0;
+    let mut modifier = |parts: &mut mod_api::PosedParts| {
+        layer_calls += 1;
+        let mut head = parts.get(mod_api::HumanoidPart::Head).unwrap().pose;
+        head.x += 4.0;
+        parts.set_pose(mod_api::HumanoidPart::Head, head);
+        parts.set_visible(mod_api::HumanoidPart::RightArm, false);
+    };
+    let mut out = Vec::new();
+    render_with_hidden_and_modifier(
+        &mob,
+        0.5,
+        glam::DVec3::ZERO,
+        &atlas,
+        0xf0f0,
+        &data,
+        &Default::default(),
+        &extra,
+        Default::default(),
+        None,
+        &mut out,
+        Some(&mut modifier),
+    );
+    assert_eq!(layer_calls, 1);
+    assert_eq!(out.len(), 2 * (baseline.len() - 4), "the body and layer both omit the arm");
+}
+
+#[test]
 fn posed_parts_are_the_poses_the_draw_made_and_change_nothing() {
     use super::super::anim;
     let (mob, data) = humanoid_zombie();

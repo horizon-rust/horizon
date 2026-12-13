@@ -8564,13 +8564,23 @@ impl Game<'_> {
                     Species::Blaze | Species::MagmaCube | Species::GlowSquid | Species::SulfurCube
                 );
             let (mut skinned, mut parts, added) = (None, None, self.mod_layers(mob));
-            let want_parts = hooks.any_post_for(is_player) || added.is_some();
+            let want_parts = self.mod_parts_wanted(hooks, is_player, added.is_some());
+            let mut posed = None;
+            let mut modify_pose = |parts: &mut mod_api::PosedParts| {
+                if let Some(previous) = posed {
+                    *parts = previous;
+                } else {
+                    self.mod_render_model(mob, false, alpha as f32, parts);
+                    posed = Some(*parts);
+                }
+            };
+            let use_modifier = hooks.model_modifier();
             if posable {
                 let mut models = self.skin_models.borrow_mut();
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                horizon_client::mobs::render::render_skinned_with_packs(
+                horizon_client::mobs::render::render_skinned_with_packs_and_modifier(
                     mob,
                     alpha as f32,
                     camera,
@@ -8583,11 +8593,14 @@ impl Game<'_> {
                     want_parts.then_some(&mut parts),
                     out,
                     &mut skin,
+                    use_modifier.then_some(
+                        &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                    ),
                 );
                 skinned = Some((mark, skin.bounds));
             } else if !modded {
                 if seen_invisible {
-                    horizon_client::mobs::render::render_seen_invisible(
+                    horizon_client::mobs::render::render_seen_invisible_and_modifier(
                         mob,
                         alpha as f32,
                         camera,
@@ -8599,12 +8612,15 @@ impl Game<'_> {
                         hidden,
                         want_parts.then_some(&mut parts),
                         out,
+                        use_modifier.then_some(
+                            &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                        ),
                     );
                 } else if layers_only {
                     // `RenderTypes.outline(texture)`: a glowing body's outline, never its picture.
                     if let Some(rgb) = outline {
                         let mut silhouette = Vec::new();
-                        horizon_client::mobs::render::render_outline_body(
+                        horizon_client::mobs::render::render_outline_body_with_modifier(
                             mob,
                             alpha as f32,
                             camera,
@@ -8613,10 +8629,13 @@ impl Game<'_> {
                             self.res.mob_data(),
                             hidden,
                             &mut silhouette,
+                            use_modifier.then_some(
+                                &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                            ),
                         );
                         self.mark_outline(&silhouette, rgb);
                     }
-                    horizon_client::mobs::render::render_layers_with_hidden(
+                    horizon_client::mobs::render::render_layers_with_hidden_and_modifier(
                         mob,
                         alpha as f32,
                         camera,
@@ -8628,9 +8647,12 @@ impl Game<'_> {
                         hidden,
                         want_parts.then_some(&mut parts),
                         out,
+                        use_modifier.then_some(
+                            &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                        ),
                     );
                 } else {
-                    horizon_client::mobs::render::render_with_hidden(
+                    horizon_client::mobs::render::render_with_hidden_and_modifier(
                         mob,
                         alpha as f32,
                         camera,
@@ -8642,6 +8664,9 @@ impl Game<'_> {
                         hidden,
                         want_parts.then_some(&mut parts),
                         out,
+                        use_modifier.then_some(
+                            &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                        ),
                     );
                 }
             }
