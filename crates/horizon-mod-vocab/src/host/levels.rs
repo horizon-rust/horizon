@@ -559,11 +559,9 @@ pub trait LevelsBackend {
         pos: [i32; 3],
         kind: BlockShapeKind,
     ) -> Option<Vec<[f64; 6]>>;
-    /// Side: both.
-    /// Clip an empty-context ray against collider or outline shapes, without fluids.
-    /// None on failed reads, dynamic shapes, invalid rays or traversal limits, and for a ray
-    /// that enters a column the level doesn't hold. On a client, the level it shows or a
-    /// viewed one (`host.level`), each through its own world.
+    /// Side: both. Clip a ray against collider or outline shapes, without fluids, under `context`.
+    /// Returns `Hit`, `Miss` (out-of-height cells in loaded columns read as air), `Unloaded { at }`
+    /// at the first unloaded column, `StaleLevel`, or `NonFiniteRay`. Works on viewed client levels.
     #[access(WorldOnly)]
     fn level_clip(
         &self,
@@ -572,7 +570,8 @@ pub trait LevelsBackend {
         to: [f64; 3],
         blocks: ClipBlock,
         fluids: ClipFluid,
-    ) -> Option<ClipHit>;
+        context: CollisionContext,
+    ) -> Result<ClipOutcome, ClipError>;
     /// Side: server.
     /// Gameplay's face support in the current or a parked server level, including
     /// live block entities for dynamic shapes. None for stale or closed levels,

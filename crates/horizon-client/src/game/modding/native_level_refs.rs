@@ -18,8 +18,8 @@ use horizon_world::registry::BlockStateId;
 use mod_api::world::mod_chunk_tickets::ModTicket;
 use mod_api::{
     BlockHit, BlockTransformPreview, ChunkDeltaCursor, ChunkDeltas, ChunkRef, ChunkStatus,
-    ChunkTicket, ClipBlock, ClipFluid, DimensionKey, FullChunkStatus, Hand, LevelRef, LightLayer,
-    MapState, PlayerRef, RespawnData, TicketController, Vec3,
+    ChunkTicket, DimensionKey, FullChunkStatus, Hand, LevelRef, LightLayer, MapState, PlayerRef,
+    RespawnData, TicketController, Vec3,
 };
 
 fn block_pos([x, y, z]: [i32; 3]) -> BlockPos {
@@ -1012,17 +1012,6 @@ impl Game<'_> {
         }
         self.after_commit(super::transactions::After::Capabilities((x, y, z)));
         true
-    }
-    /// `LivingEntity.hasLineOfSight`'s clip between two points (collider shapes, no fluids):
-    /// whether it misses. None as for `level_clip`.
-    pub(super) fn level_line_of_sight(
-        &self,
-        level: LevelRef,
-        from: [f64; 3],
-        to: [f64; 3],
-    ) -> Option<bool> {
-        let hit = self.level_clip(level, from, to, ClipBlock::Collider, ClipFluid::None)?;
-        Some(hit.miss)
     }
     /// Whether `level` is a current handle on the server: what the world's own data (its
     /// respawn data and maps, shared by its levels) needs.
@@ -2371,7 +2360,11 @@ mod tests {
             assert!(game.streaming.mod_tickets().holds((51, 51)));
             drop(guard);
             let _other = in_mod("other");
-            assert_eq!(game.chunk_request_ticket_state(held), None, "not the owner's");
+            assert_eq!(
+                game.chunk_request_ticket_state(held),
+                None,
+                "not the owner's"
+            );
             assert!(!game.chunk_request_ticket_release(held));
             drop(_other);
             let _guard = in_mod("machines");
