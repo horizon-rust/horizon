@@ -416,6 +416,9 @@ pub(super) fn with_raw(mut modelled: Tag, raw: Option<&Tag>) -> Tag {
     let on_ground = entity_nbt::flag(&modelled, "OnGround");
     let no_gravity = entity_nbt::flag(&modelled, "NoGravity");
     entity_nbt::write_saved_flags(&mut modelled, on_ground, no_gravity);
+    // The overlay above restores the loaded compound's legacy keys; a 26.3
+    // save carries only the current fields (see `strip_legacy_entity_keys`).
+    entity_nbt::strip_legacy_entity_keys(&mut modelled);
     modelled
 }
 
@@ -1067,6 +1070,8 @@ impl Game<'_> {
             // parts' from the entity counter.
             d.live
                 .retain_supplier(&self.motion.attributes, "minecraft:ender_dragon");
+            // `setHealth` on load clamps to the live max health.
+            d.health = d.health.min(d.max_health(&self.motion.attributes));
             d.id = self.next_entity + 1;
             self.next_entity += 9;
             if let Some(state) = transferred {
@@ -1124,6 +1129,7 @@ impl Game<'_> {
                 self.clean_stack(stack);
             }
             f.set_item(item);
+            self.play_loaded_frame_add_item(&f);
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(f.id, state);
             }
@@ -2578,8 +2584,9 @@ impl Game<'_> {
         let (id, at) = (self.rockets[i].id, self.rockets[i].position);
         keys.contains(&chunk_of(at)).then(|| {
             let uuid = self.uuid_for(id);
-            let tag =
+            let mut tag =
                 self.rockets[i].to_nbt(uuid, self.level.player_uuid, self.persist.raw.get(&id));
+            self.save_portal_cooldown(id, &mut tag);
             (chunk_of(at), tag)
         })
     }
@@ -2591,7 +2598,8 @@ impl Game<'_> {
         let (id, at) = (self.tridents[i].id, self.tridents[i].position);
         keys.contains(&chunk_of(at)).then(|| {
             let (uuid, reg) = (self.uuid_for(id), self.pack.assets.registry);
-            let tag = self.tridents[i].to_nbt(uuid, reg, self.persist.raw.get(&id));
+            let mut tag = self.tridents[i].to_nbt(uuid, reg, self.persist.raw.get(&id));
+            self.save_portal_cooldown(id, &mut tag);
             (chunk_of(at), tag)
         })
     }
