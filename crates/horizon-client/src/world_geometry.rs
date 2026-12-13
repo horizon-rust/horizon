@@ -19,6 +19,8 @@ pub struct ModelCopy {
     pub origin: [f64; 3],
     pub transform: [f32; 12],
     pub tint: u32,
+    pub color: u32,
+    pub hidden_faces: u8,
     pub light: u32,
     pub overlay: u32,
 }
@@ -28,7 +30,6 @@ pub struct ModelCopy {
 pub struct ModelBatch {
     pub slot: u32,
     pub generation: u64,
-    pub translucent: bool,
     pub bounds: [[f32; 3]; 2],
 }
 
@@ -165,9 +166,6 @@ impl WorldGeometry {
         if instances.len() > INSTANCE_CAPACITY as usize {
             return Err(InstanceError::CapacityExceeded);
         }
-        if batch.translucent {
-            return Err(InstanceError::Translucent);
-        }
         let start = self.copies.len();
         let accepted = self.accepted_models;
         for (index, instance) in instances.iter().enumerate() {
@@ -193,6 +191,8 @@ impl WorldGeometry {
                 origin: instance.origin,
                 transform: instance.transform,
                 tint: instance.tint,
+                color: instance.color,
+                hidden_faces: instance.hidden_faces,
                 light: pack_light(instance.light),
                 overlay: pack_overlay(instance.overlay),
             };
@@ -667,7 +667,6 @@ mod tests {
         let batch = ModelBatch {
             slot: 3,
             generation: 9,
-            translucent: false,
             bounds: [[0.0; 3], [1.0; 3]],
         };
         let oversized = vec![ModelInstance::at([f64::NAN; 3], 0); 16_385];
@@ -700,18 +699,6 @@ mod tests {
         assert_eq!(
             draw.submit_model(batch, &[bad], None::<&NearX>, |_| false),
             Err(InstanceError::NonFinite)
-        );
-        assert_eq!(
-            draw.submit_model(
-                ModelBatch {
-                    translucent: true,
-                    ..batch
-                },
-                &[ModelInstance::at([1.0, 0.0, 0.0], 1)],
-                None::<&NearX>,
-                |_| false,
-            ),
-            Err(InstanceError::Translucent)
         );
         assert_eq!(draw.usage(), kept);
         let near = ModelInstance::at([1.0, 2.0, 3.0], 0xFF80_C040);
@@ -757,7 +744,6 @@ mod tests {
         let batch = ModelBatch {
             slot: 7,
             generation: 3,
-            translucent: false,
             bounds: [[0.0; 3], [1.0; 3]],
         };
         let mut draw = WorldGeometry::default();
@@ -809,7 +795,6 @@ mod tests {
         let batch = ModelBatch {
             slot: 7,
             generation: 3,
-            translucent: false,
             bounds: [[0.0; 3], [1.0; 3]],
         };
         let copy = ModelInstance::at([1.0, 2.0, 3.0], u32::MAX);

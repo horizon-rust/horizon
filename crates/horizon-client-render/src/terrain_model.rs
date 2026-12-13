@@ -47,6 +47,12 @@ pub struct NativeModelRenderOptions<'a> {
     pub uv_shrink_ratio: f32,
     /// RGB multiplier on quads with a tint index; other quads keep their baked color.
     pub tint: u32,
+    /// Packed `0xAARRGGBB` multiplier across every quad after baked colour and `tint`, alpha
+    /// included. White (`0xFFFF_FFFF`) skips the multiply; alpha below `0xFF` draws translucent.
+    pub color: u32,
+    /// Bitmask of hidden faces, bits `0..=5` in `Direction` order (down, up, north, south, west,
+    /// east). A face whose `cull` side is set is skipped; a face with no `cull` side is kept.
+    pub hidden_faces: u8,
 }
 impl Default for NativeModelRenderOptions<'_> {
     fn default() -> Self {
@@ -56,24 +62,45 @@ impl Default for NativeModelRenderOptions<'_> {
             uv_shift: None,
             uv_shrink_ratio: 0.0,
             tint: 0xff_ffff,
+            color: u32::MAX,
+            hidden_faces: 0,
         }
     }
 }
 
-fn overlay(face: &BakedFace, policy: NativeModelMaterial) -> Option<u32> {
+fn face_hidden(face: &BakedFace, hidden_faces: u8) -> bool {
+    hidden_faces != 0
+        && face
+            .quad
+            .cull
+            .is_some_and(|dir| (hidden_faces & (1u8 << (dir as u8))) != 0)
+}
+
+fn overlay(face: &BakedFace, policy: NativeModelMaterial, translucent_color: bool) -> Option<u32> {
     use NativeModelMaterial as M;
-    Some(match policy {
+    let base = match policy {
         M::Solid => gfx::TERRAIN_MODEL_SOLID_OVERLAY,
         M::Cutout => gfx::TERRAIN_MODEL_CUTOUT_OVERLAY,
         M::CutoutMipped => gfx::TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY,
-        M::Model => match face.quad.render_type.unwrap_or(RenderType::Solid) {
-            RenderType::Solid if !face.quad.material.force_translucent => {
-                gfx::TERRAIN_MODEL_SOLID_OVERLAY
+        M::Model => match face.quad.render_type {
+            Some(RenderType::Solid) if face.quad.material.force_translucent => {
+                gfx::TERRAIN_MODEL_TRANSLUCENT_OVERLAY
             }
-            RenderType::Cutout => gfx::TERRAIN_MODEL_CUTOUT_OVERLAY,
-            RenderType::CutoutMipped => gfx::TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY,
-            _ => return None,
+            Some(RenderType::Solid) => gfx::TERRAIN_MODEL_SOLID_OVERLAY,
+            Some(RenderType::Cutout) => gfx::TERRAIN_MODEL_CUTOUT_OVERLAY,
+            Some(RenderType::CutoutMipped) => gfx::TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY,
+            Some(RenderType::Translucent) => gfx::TERRAIN_MODEL_TRANSLUCENT_OVERLAY,
+            None if face.translucent || face.quad.material.force_translucent => {
+                gfx::TERRAIN_MODEL_TRANSLUCENT_OVERLAY
+            }
+            None => gfx::TERRAIN_MODEL_SOLID_OVERLAY,
+            Some(RenderType::Unsupported | RenderType::Tripwire) => return None,
         },
+    };
+    Some(if translucent_color {
+        gfx::TERRAIN_MODEL_TRANSLUCENT_OVERLAY
+    } else {
+        base
     })
 }
 
@@ -125,9 +152,10 @@ pub fn draw_model(
         }
         None => None,
     };
+    let translucent_color = (options.color >> 24) < 0xff;
     let vertices = |face: &BakedFace| -> Option<[Vertex; 4]> {
         let quad = &face.quad;
-        let overlay = overlay(face, options.material)?;
+        let overlay = overlay(face, options.material, translucent_color)?;
         let mut layer = sprite(&quad.material.sprite)?;
         if layer > u16::MAX.into() || layer != face.layer {
             return None;
@@ -180,6 +208,17 @@ pub fn draw_model(
                 | (((color >> 8 & 0xff) * (rgb >> 8 & 0xff) / 255) << 8)
                 | (((color >> 16 & 0xff) * (rgb >> 16 & 0xff) / 255) << 16);
         }
+        if options.color != u32::MAX {
+            let c = options.color;
+            let r = (c >> 16) & 0xff;
+            let g = (c >> 8) & 0xff;
+            let b = c & 0xff;
+            let a = (c >> 24) & 0xff;
+            color = ((color & 0xff) * r / 255)
+                | (((color >> 8 & 0xff) * g / 255) << 8)
+                | (((color >> 16 & 0xff) * b / 255) << 16)
+                | (((color >> 24 & 0xff) * a / 255) << 24);
+        }
         let light = (light & 0xff).max(u32::from(quad.light[1]) * 16)
             | ((light >> 8 & 0xff).max(u32::from(quad.light[0].max(quad.light_emission)) * 16)
                 << 8);
@@ -199,10 +238,17 @@ pub fn draw_model(
             glint_uv: [normal.x, normal.y],
         }))
     };
-    if faces.iter().any(|face| vertices(face).is_none()) {
+    if faces
+        .iter()
+        .filter(|face| !face_hidden(face, options.hidden_faces))
+        .any(|face| vertices(face).is_none())
+    {
         return false;
     }
-    for face in faces {
+    for face in faces
+        .iter()
+        .filter(|face| !face_hidden(face, options.hidden_faces))
+    {
         for vertex in vertices(face).expect("validated immutable model") {
             emit(vertex);
         }

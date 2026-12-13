@@ -1,8 +1,8 @@
 //! Instanced copies of one resolved model, for a single world view.
 //!
-//! `ModelInstance::tint` is `0xAARRGGBB`, the same packed colour as [`crate::WorldQuad::color`].
-//! [`LightCoords`] is block and sky light, each `0..=15`. The engine converts tint and light
-//! to the frame format. Mods never assume that format.
+//! `ModelInstance::tint` and `ModelInstance::color` are `0xAARRGGBB`, the same packed colour as
+//! [`crate::WorldQuad::color`]. [`LightCoords`] is block and sky light, each `0..=15`. The engine
+//! converts tint, colour and light to the frame format. Mods never assume that format.
 
 /// Block and sky light, each `0..=15`, in vanilla's convention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,14 @@ pub struct ModelInstance {
     pub light: LightCoords,
     /// Hurt tint and white flash, in vanilla's overlay convention.
     pub overlay: Overlay,
+    /// Packed `0xAARRGGBB` multiplied into every face after baked colour and `tint`, alpha
+    /// included. Default white (`0xFFFF_FFFF`) skips the multiply; an alpha below `0xFF` draws
+    /// the copy translucent.
+    pub color: u32,
+    /// Bitmask of hidden faces, bits `0..=5` in `Direction` order (down, up, north, south, west,
+    /// east). A face whose `cull` side is set is left out; a face with no `cull` side is always
+    /// drawn.
+    pub hidden_faces: u8,
 }
 
 impl ModelInstance {
@@ -86,6 +94,8 @@ impl ModelInstance {
             tint,
             light,
             overlay,
+            color: 0xFFFF_FFFF,
+            hidden_faces: 0,
         }
     }
 
@@ -99,6 +109,22 @@ impl ModelInstance {
             LightCoords::FULL_BRIGHT,
             Overlay::NONE,
         )
+    }
+
+    /// The same copy multiplied by `0xAARRGGBB` `color` across every face (alpha included).
+    #[inline]
+    pub fn with_color(self, color: u32) -> Self {
+        Self { color, ..self }
+    }
+
+    /// The same copy with the `cull` faces in `hidden_faces` (bits `0..=5`: down, up, north,
+    /// south, west, east) left out.
+    #[inline]
+    pub fn with_hidden_faces(self, hidden_faces: u8) -> Self {
+        Self {
+            hidden_faces,
+            ..self
+        }
     }
 }
 
@@ -115,8 +141,6 @@ pub enum InstanceError {
     InvalidLight,
     /// The batch would exceed this view's 16,384 instance budget.
     CapacityExceeded,
-    /// The model has a translucent face and is not drawn as solid.
-    Translucent,
 }
 
 /// Persistent copies of one resolved model, retired on reload, world close, mod disable or destroy.
@@ -196,8 +220,6 @@ pub enum GroupError {
     OutOfRange,
     /// The mod's reserved capacity or the view budget would be exceeded.
     CapacityExceeded,
-    /// Translucent models cannot use this route.
-    Translucent,
 }
 
 impl From<InstanceError> for GroupError {
@@ -207,7 +229,6 @@ impl From<InstanceError> for GroupError {
             InstanceError::NonFinite => Self::NonFinite,
             InstanceError::InvalidLight => Self::InvalidLight,
             InstanceError::CapacityExceeded => Self::CapacityExceeded,
-            InstanceError::Translucent => Self::Translucent,
         }
     }
 }
@@ -230,9 +251,14 @@ mod tests {
     fn light_and_overlay_constructors_reject_a_channel_past_15() {
         assert!(LightCoords::new(16, 0).is_none());
         assert!(Overlay::new(16, false).is_none());
-        assert_eq!(
-            ModelInstance::at([1.0, 2.0, 3.0], 0xFF80_C040).tint,
-            0xFF80_C040
-        );
+        let instance = ModelInstance::at([1.0, 2.0, 3.0], 0xFF80_C040);
+        assert_eq!(instance.tint, 0xFF80_C040);
+        assert_eq!(instance.color, 0xFFFF_FFFF);
+        assert_eq!(instance.hidden_faces, 0);
+        let faded = instance
+            .with_color(0x8040_6080)
+            .with_hidden_faces(0b00_0101);
+        assert_eq!(faded.color, 0x8040_6080);
+        assert_eq!(faded.hidden_faces, 0b00_0101);
     }
 }

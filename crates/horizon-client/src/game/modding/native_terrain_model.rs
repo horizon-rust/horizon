@@ -14,8 +14,8 @@ use mod_api::{
 };
 
 impl Game<'_> {
-    /// Draws the resolved standalone `model` under `draw`'s pose from the block sprite arrays.
-    /// See `BlockEntityDrawContext::terrain_model`.
+    /// Draws the resolved standalone or block-state `model` under `draw`'s pose from the block
+    /// sprite arrays. See `BlockEntityDrawContext::terrain_model`.
     pub(super) fn native_draw_terrain_model(
         &self,
         draw: &mut BlockEntityDraw,
@@ -27,25 +27,30 @@ impl Game<'_> {
         if fields.generation != self.standalone_geometry.generation() {
             return Err(TerrainModelError::Model(ModelError::StaleModel));
         }
+        let light = self.native_draw_light(draw);
+        let layers = &self.pack.render.sprite_layers;
+        let sprite_layer = |name: &str| {
+            layers
+                .get(name)
+                .or_else(|| layers.get(name.strip_prefix("minecraft:")?))
+                .copied()
+        };
+        if let Some(state) = super::native_block_entity_draw::block_state_from_slot(fields.slot) {
+            self.ensure_block_state_model(state)
+                .ok_or(TerrainModelError::Model(ModelError::UnknownModel))?;
+            return self
+                .standalone_geometry
+                .with_block_state_faces(state, |faces| {
+                    draw_terrain_model(draw, faces, light, sprite_layer, options)
+                })
+                .ok_or(TerrainModelError::Model(ModelError::UnknownModel))?;
+        }
         let model = self
             .standalone_geometry
             .instance_slot(fields.slot)
             .and_then(|_| self.pack.render.model_catalog.model_by_slot(fields.slot))
             .ok_or(TerrainModelError::Model(ModelError::UnknownModel))?;
-        let light = self.native_draw_light(draw);
-        let layers = &self.pack.render.sprite_layers;
-        draw_terrain_model(
-            draw,
-            &model.faces,
-            light,
-            |name| {
-                layers
-                    .get(name)
-                    .or_else(|| layers.get(name.strip_prefix("minecraft:")?))
-                    .copied()
-            },
-            options,
-        )
+        draw_terrain_model(draw, &model.faces, light, sprite_layer, options)
     }
 }
 
@@ -73,6 +78,8 @@ fn engine_options(options: TerrainModelOptions<'_>) -> NativeModelRenderOptions<
         }),
         uv_shrink_ratio: options.uv_shrink_ratio,
         tint: options.tint,
+        color: options.color,
+        hidden_faces: 0,
     }
 }
 
@@ -111,7 +118,7 @@ mod tests {
         block_entity_render::diffuse_lights,
         gfx::{
             TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY, TERRAIN_MODEL_CUTOUT_OVERLAY,
-            TERRAIN_MODEL_SOLID_OVERLAY,
+            TERRAIN_MODEL_SOLID_OVERLAY, TERRAIN_MODEL_TRANSLUCENT_OVERLAY,
         },
         mesher::Vertex,
     };
@@ -200,17 +207,33 @@ mod tests {
     }
 
     #[test]
-    fn a_translucent_quad_refuses_the_models_materials_but_not_a_chosen_one() {
+    fn a_translucent_quad_draws_translucent_and_unsupported_still_refuses() {
         let faces = [face(None, -1), face(Some(RenderType::Translucent), -1)];
         let (result, vertices) = drawn(&faces, TerrainModelOptions::default());
-        assert_eq!(result, Err(TerrainModelError::Refused));
-        assert!(vertices.is_empty());
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            materials(&vertices),
+            [
+                TERRAIN_MODEL_SOLID_OVERLAY,
+                TERRAIN_MODEL_TRANSLUCENT_OVERLAY
+            ]
+        );
         let (result, vertices) = drawn(
             &faces,
             TerrainModelOptions::default().with_material(TerrainMaterial::Cutout),
         );
         assert_eq!(result, Ok(()));
         assert_eq!(materials(&vertices), [TERRAIN_MODEL_CUTOUT_OVERLAY; 2]);
+        let (result, vertices) = drawn(
+            &faces,
+            TerrainModelOptions::default().with_color(0x80FF_FFFF),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(materials(&vertices), [TERRAIN_MODEL_TRANSLUCENT_OVERLAY; 2]);
+        let bad = [face(None, -1), face(Some(RenderType::Unsupported), -1)];
+        let (result, vertices) = drawn(&bad, TerrainModelOptions::default());
+        assert_eq!(result, Err(TerrainModelError::Refused));
+        assert!(vertices.is_empty());
     }
 
     #[test]

@@ -1,0 +1,10 @@
+ids = [
+    "method:BlockEntityDrawContext::terrain_model",
+    "type:GroupError",
+    "type:GroupError.Translucent",
+    "type:InstanceError",
+    "type:InstanceError.Translucent",
+    "type:ModelInstance",
+]
+why = "Drawn models now support a whole-model ARGB colour multiplier (`color` / `with_color` on `ModelInstance` and `TerrainModelOptions`), per-face hiding (`hidden_faces` / `with_hidden_faces` on `ModelInstance`), and translucent rendering instead of refusing translucent models (`InstanceError::Translucent` and `GroupError::Translucent` are removed). These additions and removals change the wire layouts of `ModelInstance`, `InstanceError`, `GroupError` and `TerrainModelOptions` (reached by `BlockEntityDrawContext::terrain_model`)."
+migrate = "Rebuild mods against this SDK. Remove any match arms for `InstanceError::Translucent` or `GroupError::Translucent` (translucent models now draw in the sorted translucent moving-block material). `ModelInstance::new` / `at` and `TerrainModelOptions::default()` default to white (`0xFFFF_FFFF`) with no hidden faces."
