@@ -815,6 +815,7 @@ impl Game<'_> {
             Some((generate, seed)) => (Some(generate), seed),
             None => (None, self.level.seed),
         };
+        let biomes = Arc::clone(self.world_biomes.as_ref().unwrap_or(self.res.biomes()));
         let (streaming, save, locator) = super::world_loading::make_streaming(
             &self.res,
             &self.pack,
@@ -825,12 +826,10 @@ impl Game<'_> {
             self.level_shapes.get(dim.id()),
             seed,
             &self.level.enabled_features,
-            self.world_biomes
-                .as_ref()
-                .unwrap_or_else(|| self.res.biomes())
-                .clone(),
+            biomes,
             generate.as_ref(),
             Some(&self.save),
+            self.level.world_gen_settings.as_ref(),
         )?;
         save.install_profession_snapshot(self.stations().professions.clone());
         self.share_emergency(&streaming);

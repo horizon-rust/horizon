@@ -38,6 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod backup_recovery;
 pub(in crate::game) mod ban_screen;
 mod biome_regions;
 mod missing_mods;
@@ -1646,7 +1647,6 @@ impl Drop for Finished {
     }
 }
 
-
 /// `BanIpCommands.banIp`'s `commands.banip.info`: the count of affected players and
 /// `EntitySelector.joinNames` of them (their `Player.getDisplayName`, a gray ", " between
 /// them). None when no one is affected, as vanilla sends no line then.
@@ -1807,16 +1807,15 @@ impl Game<'_> {
         // Main.main's `validateAndCreateAccess`, before anything reads or writes the world: a
         // world holding a symbolic link is refused, so no write goes through one.
         horizon_client::title::world_management::validate_world_folder(&world_dir)?;
-        let new_world = !world_dir.join("level.dat").exists();
-        if new_world {
-            self.write_world_gen(&world_dir, &props, bonus_chest)?;
-        } else {
-            // Before anything writes the world: a refusal leaves it as it was saved.
-            self.check_missing_mods(&world_dir, allow_missing_mods)?;
-            // Main.main: after the world's data loads and before the server is made.
-            if let Some(upgrade) = force_upgrade {
-                force_upgrade_existing_world(&world_dir, upgrade)?;
-            }
+        let new_world = backup_recovery::prepare_dedicated_level_data(
+            self,
+            &world_dir,
+            &level_name,
+            |g| g.write_world_gen(&world_dir, &props, bonus_chest),
+            |g| g.check_missing_mods(&world_dir, allow_missing_mods),
+        )?;
+        if !new_world && let Some(upgrade) = force_upgrade {
+            force_upgrade_existing_world(&world_dir, upgrade)?;
         }
         // Main.main: the warning, then the safe selection the world loads with (`safe_mode`).
         let safe_mode = safe_mode
@@ -2523,10 +2522,11 @@ impl Game<'_> {
                 // world's saved `bonus_chest`. Its chunk loads first (getChunk(FULL)),
                 // and so do the four beside it: a side torch's support can lie there,
                 // and vanilla's level loads that chunk when the torch reads it.
-                if !self.spawn_hook_cancelled
-                    && horizon_client::save::WorldGen::read(&self.world_root)
-                        .is_some_and(|g| g.bonus_chest)
-                {
+                let bonus_chest = self
+                    .level
+                    .world_gen(&self.world_root)
+                    .is_some_and(|g| g.bonus_chest);
+                if !self.spawn_hook_cancelled && bonus_chest {
                     for [dx, dz] in [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]] {
                         let key = ((x >> 4) + dx, (z >> 4) + dz);
                         self.streaming.load_full_chunk(&mut self.world, key);
