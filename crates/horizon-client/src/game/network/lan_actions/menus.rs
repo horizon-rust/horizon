@@ -165,6 +165,35 @@ impl Game<'_> {
         let Some((uuid, name)) = host.hub.guest(conn).map(|g| (g.uuid, g.name.clone())) else {
             return MenuOpen::Refused;
         };
+        let has_pending = |world: &horizon_client::world::World, k: (i32, i32, i32)| {
+            world
+                .chunks
+                .get(&(k.0 >> 4, k.2 >> 4))
+                .and_then(|c| c.saved.as_ref())
+                .is_some_and(|s| s.pending_loot.contains_key(&k))
+        };
+        // RandomizableContainerBlockEntity.canOpen: a spectator is refused while a loot
+        // table is still waiting, with a red action-bar message.
+        if spectator
+            && halves
+                .iter()
+                .flatten()
+                .any(|&k| has_pending(&self.world, k))
+        {
+            let Some(host) = self.lan.as_mut() else {
+                return MenuOpen::Refused;
+            };
+            let message = horizon_client::text::Text::translate("container.spectatorCantOpen", &[])
+                .with_color(horizon_client::text::RED);
+            host.hub.send_to(
+                conn,
+                &C::SystemChat(play::SystemChat {
+                    content: horizon_client::lan::data::component_nbt(&message.component()),
+                    overlay: true,
+                }),
+            );
+            return MenuOpen::Refused;
+        }
         let mut locked = false;
         for key in halves.iter().flatten().copied() {
             let mut check = self.container_locked_for(key, spectator, hand.as_ref());
@@ -218,6 +247,37 @@ impl Game<'_> {
         self.native_inventory_block_start(uuid, &name, [pos.0, pos.1, pos.2], &mut cancel);
         if cancel {
             return MenuOpen::Refused;
+        }
+        // Unpack any waiting loot table now that the open is admitted, inside the guest's
+        // turn so they are THIS_ENTITY, their luck counts, and their advancement fires.
+        let mut items = items;
+        if halves
+            .iter()
+            .flatten()
+            .any(|&k| has_pending(&self.world, k))
+        {
+            let roll = |game: &mut Self| {
+                let player = game.native_acting_player();
+                for key in halves.iter().flatten().copied() {
+                    game.unpack_loot(crate::game::container_loot::LootTarget::Block(key), player);
+                }
+            };
+            if self.lan_acting_uuid == Some(uuid) {
+                roll(self);
+            } else {
+                let _ = self.as_guest(conn, roll);
+            }
+            let Some(host) = self.lan.as_ref() else {
+                return MenuOpen::Refused;
+            };
+            let Some(refreshed) = host
+                .hub
+                .guest(conn)
+                .and_then(|g| slots.read(&self.world, g))
+            else {
+                return MenuOpen::Refused;
+            };
+            items = refreshed;
         }
         // ServerPlayer.openMenu closes the menu that was open.
         let previous_window = self.lan.as_ref().and_then(|host| {

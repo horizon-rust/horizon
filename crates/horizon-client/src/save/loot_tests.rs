@@ -689,3 +689,22 @@ fn stored_lock_resolves_item_tags_and_decodes_subpredicates_on_command_and_reloa
         assert_eq!(queried.get("components"), Some(&expected));
     }
 }
+
+#[test]
+fn randomizable_container_distinguishes_chests_and_slotless_mod_entities() {
+    use crate::containers::{BlockEntity, ModBlockEntity, ModBlockEntityFields};
+    let chest = BlockEntity::Chest(vec![None; 27]);
+    assert!(randomizable_container(&chest, "minecraft:chest"));
+
+    let slotless = BlockEntity::Mod(Box::new(ModBlockEntity::new(
+        "test:machine".to_owned(),
+        ModBlockEntityFields::default(),
+    )));
+    assert!(!randomizable_container(&slotless, "test:machine"));
+
+    let placeholder = BlockEntity::Mod(Box::new(ModBlockEntity::new(
+        String::new(),
+        ModBlockEntityFields::default(),
+    )));
+    assert!(!randomizable_container(&placeholder, "test:machine"));
+}

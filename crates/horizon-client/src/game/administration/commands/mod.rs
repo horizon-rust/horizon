@@ -758,11 +758,7 @@ impl Game<'_> {
         let level = self.experience.level;
         // A selector asks a candidate's type repeatedly; fill the mob id cache once for this
         // selection so `target_type` does not scan every mob for every candidate.
-        if candidates.len() >= 4
-            && candidates
-                .iter()
-                .any(|t| matches!(t, Target::Mob(_)))
-        {
+        if candidates.len() >= 4 && candidates.iter().any(|t| matches!(t, Target::Mob(_))) {
             self.mob_index.rebuild(&self.mobs);
         }
         // EntitySelector tests the type before any predicate. With no scores=
@@ -2883,57 +2879,6 @@ impl Game<'_> {
                 crate::game::container_loot::LootTarget::Block(other),
                 player,
             );
-        }
-    }
-    /// Install a command's table without rolling. Raw NBT reads keep it pending.
-    pub(super) fn take_loot_table(
-        &mut self,
-        key: (i32, i32, i32),
-        tag: &horizon_core::nbt::Tag,
-        entity: &mut horizon_client::containers::BlockEntity,
-    ) -> bool {
-        let pending = matches!(entity, horizon_client::containers::BlockEntity::Chest(_))
-            .then(|| horizon_client::save::PendingContainerLoot::from_tag(tag))
-            .flatten();
-        let mut changed = false;
-        self.world.with_chunk_extras(key, |extras| {
-            changed = extras.pending_loot.get(&key) != pending.as_ref();
-            extras.pending_loot.remove(&key);
-            extras.pending_loot.extend(pending.map(|p| (key, p)));
-        });
-        changed
-    }
-    /// Raw NBT inspection overlays metadata without unpacking the inventory.
-    pub(super) fn write_pending_loot(
-        world: &horizon_client::world::World,
-        key: (i32, i32, i32),
-        tag: &mut horizon_core::nbt::Tag,
-    ) {
-        if !matches!(
-            world.block_entities.get(&key),
-            Some(horizon_client::containers::BlockEntity::Chest(_))
-        ) {
-            return;
-        }
-        if let horizon_core::nbt::Tag::Compound(map) = tag {
-            map.remove(&"LootTable".into());
-            map.remove(&"LootTableSeed".into());
-            if let Some(pending) = world
-                .chunks
-                .get(&(key.0 >> 4, key.2 >> 4))
-                .and_then(|c| c.saved.as_ref())
-                .and_then(|s| s.pending_loot.get(&key))
-            {
-                let items = map.get(&"Items".into()).cloned();
-                pending.write_tags(map);
-                if world
-                    .block_entities
-                    .get(&key)
-                    .is_some_and(|e| e.slots().iter().any(Option::is_some))
-                {
-                    map.extend(items.map(|items| ("Items".into(), items)));
-                }
-            }
         }
     }
     fn cmd_fill(&mut self, ctx: &Context) -> R<i32> {

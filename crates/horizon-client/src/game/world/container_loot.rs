@@ -13,6 +13,84 @@ pub(super) enum LootTarget {
     Boat(u32),
 }
 impl Game<'_> {
+    pub(in crate::game) fn mod_container_slots_at(&self, key: (i32, i32, i32)) -> Option<usize> {
+        let state = self.world.block(key.0, key.1, key.2);
+        if let Some(c) = self.world.block_entities.mod_container(state.0) {
+            return (c.slots > 0).then_some(c.slots);
+        }
+        let name = &self.res.facts().get(state).name;
+        horizon_client::save::mod_container_slots(name)
+    }
+    /// Install a command's table without rolling. Raw NBT reads keep it pending.
+    pub(in crate::game) fn take_loot_table(
+        &mut self,
+        key: (i32, i32, i32),
+        tag: &Tag,
+        entity: &mut BlockEntity,
+    ) -> bool {
+        let randomizable = match entity {
+            BlockEntity::Chest(_) => true,
+            BlockEntity::Mod(m) if !m.id().is_empty() => self.mod_container_slots_at(key).is_some(),
+            _ => false,
+        };
+        let pending = randomizable
+            .then(|| PendingContainerLoot::from_tag(tag))
+            .flatten();
+        if randomizable && let BlockEntity::Mod(m) = entity {
+            m.nbt.remove(&"LootTable".into());
+            m.nbt.remove(&"LootTableSeed".into());
+            if pending.is_some() {
+                m.items.clear();
+                m.nbt.remove(&"Items".into());
+            }
+        }
+        let mut changed = false;
+        self.world.with_chunk_extras(key, |extras| {
+            changed = extras.pending_loot.get(&key) != pending.as_ref();
+            extras.pending_loot.remove(&key);
+            extras.pending_loot.extend(pending.map(|p| (key, p)));
+        });
+        changed
+    }
+    /// Raw NBT inspection overlays metadata without unpacking the inventory.
+    pub(in crate::game) fn write_pending_loot(
+        world: &horizon_client::world::World,
+        key: (i32, i32, i32),
+        block: &str,
+        tag: &mut Tag,
+    ) {
+        let randomizable = world.block_entities.get(&key).is_some_and(|e| {
+            horizon_client::save::randomizable_container(e, block)
+                || (matches!(e, BlockEntity::Mod(m) if !m.id().is_empty())
+                    && world
+                        .block_entities
+                        .mod_container(world.block(key.0, key.1, key.2).0)
+                        .is_some_and(|c| c.slots > 0))
+        });
+        if !randomizable {
+            return;
+        }
+        if let Tag::Compound(map) = tag {
+            map.remove(&"LootTable".into());
+            map.remove(&"LootTableSeed".into());
+            if let Some(pending) = world
+                .chunks
+                .get(&(key.0 >> 4, key.2 >> 4))
+                .and_then(|c| c.saved.as_ref())
+                .and_then(|s| s.pending_loot.get(&key))
+            {
+                let items = map.get(&"Items".into()).cloned();
+                pending.write_tags(map);
+                if world
+                    .block_entities
+                    .get(&key)
+                    .is_some_and(|e| e.slots().iter().any(Option::is_some))
+                {
+                    map.extend(items.map(|items| ("Items".into(), items)));
+                }
+            }
+        }
+    }
     pub(super) fn loot_inventory_item(
         &mut self,
         key: (i32, i32, i32),
@@ -80,17 +158,12 @@ impl Game<'_> {
                 let Some(pending) = take_block_pending(&mut self.world, key) else {
                     return;
                 };
-                (
-                    pending,
-                    key,
-                    self.world
-                        .block_entities
-                        .get(&key)
-                        .unwrap()
-                        .slots()
-                        .iter()
-                        .any(Option::is_some),
-                )
+                let entity = self.world.block_entities.get(&key).unwrap();
+                // Mod containers keep existing stacks and fill empty slots (`LootTable.fill`
+                // via `getAvailableSlots`); vanilla containers keep the existing mixed-state guard.
+                let occupied = !matches!(entity, BlockEntity::Mod(_))
+                    && entity.slots().iter().any(Option::is_some);
+                (pending, key, occupied)
             }
             LootTarget::Cart(id) => {
                 let Some(i) = self.carts.iter().position(|c| c.id == id) else {
@@ -193,11 +266,18 @@ impl Game<'_> {
             place: Some(&place),
         };
         let Some(mut slots) = (match target {
-            LootTarget::Block(key) => self
-                .world
-                .block_entities
-                .get(&key)
-                .map(|e| e.slots().to_vec()),
+            LootTarget::Block(key) => {
+                let mod_slots = self.mod_container_slots_at(key);
+                self.world.block_entities.get(&key).map(|e| {
+                    let mut slots = e.slots().to_vec();
+                    if matches!(e, BlockEntity::Mod(_))
+                        && let Some(n) = mod_slots
+                    {
+                        slots.resize(n, None);
+                    }
+                    slots
+                })
+            }
             LootTarget::Cart(id) => self
                 .carts
                 .iter()
@@ -232,7 +312,10 @@ impl Game<'_> {
         match target {
             LootTarget::Block(key) => {
                 if let Some(e) = self.world.block_entities.get_mut(&key) {
-                    e.slots_mut().clone_from_slice(&slots);
+                    match e {
+                        BlockEntity::Mod(m) => m.items = slots,
+                        other => other.slots_mut().clone_from_slice(&slots),
+                    }
                 }
             }
             LootTarget::Cart(id) => {
@@ -452,21 +535,36 @@ impl super::GameLevel<'_> {
         let Some(entity) = self.world.block_entities.get(&key) else {
             return;
         };
-        if entity.slots().iter().any(Option::is_some) {
+        let is_mod = matches!(entity, BlockEntity::Mod(_));
+        if !is_mod && entity.slots().iter().any(Option::is_some) {
             return;
         }
         let mut slots = entity.slots().to_vec();
+        if is_mod {
+            let state = self.world.block(key.0, key.1, key.2);
+            let mod_slots = self
+                .world
+                .block_entities
+                .mod_container(state.0)
+                .filter(|c| c.slots > 0)
+                .map(|c| c.slots)
+                .or_else(|| {
+                    self.registry
+                        .state(state)
+                        .and_then(|s| horizon_client::save::mod_container_slots(&s.name))
+                });
+            let Some(n) = mod_slots else {
+                return;
+            };
+            slots.resize(n, None);
+        }
         let loot = loot.clone();
         let mut random = self.world.random.clone();
         let mut sequences = std::mem::take(self.rand_sequences);
         // The null-player access still rolls with vanilla's ORIGIN (the
         // block's centre); only the entity and luck are absent.
         let place = horizon_world::loot::LootPlace {
-            origin: Some([
-                key.0 as f64 + 0.5,
-                key.1 as f64 + 0.5,
-                key.2 as f64 + 0.5,
-            ]),
+            origin: Some([key.0 as f64 + 0.5, key.1 as f64 + 0.5, key.2 as f64 + 0.5]),
             biome: biome.clone(),
             ..Default::default()
         };
@@ -496,7 +594,10 @@ impl super::GameLevel<'_> {
         *self.rand_sequences = sequences;
         self.provenance_loot_slots(&mut slots, [key.0, key.1, key.2]);
         if let Some(entity) = self.world.block_entities.get_mut(&key) {
-            entity.slots_mut().clone_from_slice(&slots);
+            match entity {
+                BlockEntity::Mod(m) => m.items = slots,
+                other => other.slots_mut().clone_from_slice(&slots),
+            }
         }
     }
 }

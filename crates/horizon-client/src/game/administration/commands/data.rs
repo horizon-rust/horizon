@@ -1352,7 +1352,7 @@ impl Game<'_> {
             map.entry("CustomName".into())
                 .or_insert_with(|| custom.clone());
         }
-        Self::write_pending_loot(&self.world, key, &mut tag);
+        Self::write_pending_loot(&self.world, key, &name, &mut tag);
         Some(tag)
     }
     pub(in crate::game) fn set_data_of(&mut self, r: &DataRef, mut tag: Tag) -> R<()> {

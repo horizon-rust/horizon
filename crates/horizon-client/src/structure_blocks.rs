@@ -298,9 +298,18 @@ fn generated_block_entity(block: &str, nbt: &Compound) -> Option<BlockEntity> {
     });
     let id = declared.or_else(|| fallback.as_ref().map(BlockEntity::id))?;
     let mut tag = nbt.clone();
+    let mod_container = declared.is_some() && crate::save::mod_container_slots(block).is_some();
     // RandomizableContainer.tryLoadLootTable: with a table the items are not read.
     if declared.is_none() && text(&tag, "LootTable").is_some() {
         tag.remove(&JavaString::from("Items"));
+    } else if mod_container {
+        let valid_table =
+            crate::save::PendingContainerLoot::from_tag(&Tag::Compound(tag.clone())).is_some();
+        tag.remove(&JavaString::from("LootTable"));
+        tag.remove(&JavaString::from("LootTableSeed"));
+        if valid_table {
+            tag.remove(&JavaString::from("Items"));
+        }
     }
     // The declaration owns identity; structures supply its payload, not a factory call.
     if declared.is_some() || !tag.contains_key(&JavaString::from("id")) {
@@ -327,10 +336,11 @@ pub fn block_entities(
     let mut pending = crate::fast_hash::FxHashMap::default();
     for (pos, nbt) in &chunk.block_entities {
         let [x, y, z] = *pos;
-        let Some(entity) = generated_block_entity(chunk.block_name(x, y, z), nbt) else {
+        let block_name = chunk.block_name(x, y, z);
+        let Some(entity) = generated_block_entity(block_name, nbt) else {
             continue;
         };
-        if matches!(entity, BlockEntity::Chest(_))
+        if crate::save::randomizable_container(&entity, block_name)
             && let Some(loot) =
                 crate::save::PendingContainerLoot::from_tag(&Tag::Compound(nbt.clone()))
         {
