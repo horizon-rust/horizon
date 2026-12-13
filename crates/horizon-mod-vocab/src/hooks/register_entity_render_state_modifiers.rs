@@ -14,18 +14,16 @@ The values belong to one extracted render state: a renderer and its layers read 
 values are rebuilt each time the entity is prepared for drawing.
 
 ```rust,ignore
-struct InventoryCount;
-impl EntityRenderStateModifier for InventoryCount {
+struct EntityName;
+impl EntityRenderStateModifier for EntityName {
     fn modify(
         &self,
         host: &dyn ClientHost,
         entity: EntityRef,
         values: &mut EntityRenderStateValues,
     ) -> Result<(), String> {
-        let count = host.entity_nbt(entity)
-            .and_then(|data| data.get("Inventory".into()).cloned())
-            .unwrap_or(Tag::End);
-        values.set("example:inventory", count);
+        let name = entity.name(host).unwrap_or_default();
+        values.set("example:name", Tag::String(name.into()));
         Ok(())
     }
 }
@@ -35,14 +33,14 @@ fn register_entity_render_state_modifiers(
     _context: &RegistrationContext,
     event: &mut RegisterEntityRenderStateModifiersEvent<'_>,
 ) {
-    event.modifiers.register("minecraft:chest_minecart".into(), Arc::new(InventoryCount));
+    event.modifiers.register("minecraft:chest_minecart".into(), Arc::new(EntityName));
 }
 ```
 
 Callbacks run on the client thread and may read only through the host and the entity handle they receive.
 They cannot change the base render-state fields. An error, panic, refused callback or trapped wasm call rolls
 back that callback's values and disables it for the current resource load; other modifiers still run. A
-resource reload asks for registrations again and enables the callbacks again."#]
+resource reload rebuilds the resolved callback table and enables the callbacks again."#]
     #[hook(
         side = "client",
         contract = "listen",

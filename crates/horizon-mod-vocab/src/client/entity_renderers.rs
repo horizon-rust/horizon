@@ -76,9 +76,8 @@ impl EntityRenderStateModifierRegistry {
 }
 
 /// One entity's frame, as `EntityRenderer.extractRenderState` fills an `EntityRenderState`:
-/// what a renderer reads to place and turn its model. Angles are in degrees, interpolated to the
-/// frame's partial tick. Plain numbers, so a frame allocates nothing, and one value for native and
-/// wasm mods alike.
+/// what a renderer reads to place and turn its model. Its base fields are plain numbers, while
+/// extension values use the same owned representation for native and wasm mods alike.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 pub struct EntityRenderState {
@@ -101,7 +100,7 @@ pub struct EntityRenderState {
 /// What a living entity's frame adds to [`EntityRenderState`], as
 /// `LivingEntityRenderer.extractRenderState` fills a `LivingEntityRenderState`: what a model
 /// reads to pose and animate a body. Angles are in degrees, interpolated to the frame's partial
-/// tick. Plain values, so a frame allocates nothing, and one value for native and wasm mods alike.
+/// tick. Plain values shared by native and wasm mods alike.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 pub struct LivingRenderState {

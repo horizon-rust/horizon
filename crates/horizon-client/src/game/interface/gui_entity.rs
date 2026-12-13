@@ -256,6 +256,9 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) {
         let added = self.mod_layers(mob);
+        if super::native_entity_render_state_modifiers::enabled() {
+            Self::clear_entity_render_state_cache();
+        }
         let mut parts = None;
         // A mod's renderer for the type draws in place of the model only: the mods' layers
         // still follow, as in the world.
