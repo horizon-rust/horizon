@@ -81,6 +81,15 @@ pub trait DrawContext {
     fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
         unimplemented!("DrawContext::text")
     }
+    /// [`text`](Self::text) scaled by `scale` about `at`, so a text-size setting
+    /// scales the glyphs (and the shadow) as vanilla's pose scale does: `scale`
+    /// 2.0 draws them twice as wide and tall, with `at` still the line's top
+    /// left. A scale of 1.0 draws exactly as `text` does. A scale that is not
+    /// finite, zero or negative draws nothing. The drawn width is
+    /// `text_width(text) * scale`.
+    fn text_scaled(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool, scale: f32) {
+        unimplemented!("DrawContext::text_scaled")
+    }
     /// Stack drawing does not enforce resident count or damage maxima. Unknown
     /// item identities or unrepresentable component payloads still refuse drawing.
     /// Draw a stack and its slot decorations, except the count, at `at`,
@@ -253,11 +262,10 @@ pub trait DrawContext {
     /// A button as the game's screens draw one (`AbstractButton`): `label` centred on the
     /// `widget/button` sprite (`button_highlighted` when `highlighted`, `button_disabled` and
     /// grey when not `active`), scrolling when it doesn't fit, and recorded for the narrator and
-    /// a controller's focus. `rect` is `[x, y, w, h]` in GUI pixels. When `sprites` is `Some`,
-    /// draws the custom GUI atlas sprite for the button's state (falling back to `normal`, then
-    /// to the vanilla nine-slice sprite if absent or unknown) stretched across `rect`, and shifts
-    /// only the label by `sprites.label_offset` when finite; pass `None` for vanilla art. What
-    /// [`crate::client::widgets::Widgets`] draws its buttons with.
+    /// a controller's focus. `rect` is `[x, y, w, h]` in GUI pixels. What
+    /// [`crate::client::widgets::Widgets`] draws its buttons with when they carry no custom
+    /// sprites ([`widget_button_with_sprites`](Self::widget_button_with_sprites) is that same
+    /// draw with sprites).
     /// Refuses text deeper than 512 component nodes before applying any changes.
     fn widget_button(
         &mut self,
@@ -265,9 +273,24 @@ pub trait DrawContext {
         label: &Text,
         active: bool,
         highlighted: bool,
-        sprites: Option<&ButtonSprites>,
     ) -> Result<(), TextFormError> {
         unimplemented!("DrawContext::widget_button")
+    }
+    /// [`widget_button`](Self::widget_button) with custom per-state GUI atlas sprites: when
+    /// `sprites` is `Some`, draws the sprite for the button's state (falling back to `normal`,
+    /// then to the vanilla nine-slice sprite if absent or unknown) stretched across `rect`, and
+    /// shifts only the label by `sprites.label_offset` when finite; pass `None` for vanilla art.
+    /// What [`crate::client::widgets::Widgets`] draws its buttons with.
+    /// Refuses text deeper than 512 component nodes before applying any changes.
+    fn widget_button_with_sprites(
+        &mut self,
+        rect: [f32; 4],
+        label: &Text,
+        active: bool,
+        highlighted: bool,
+        sprites: Option<&ButtonSprites>,
+    ) -> Result<(), TextFormError> {
+        unimplemented!("DrawContext::widget_button_with_sprites")
     }
     /// A text field as the game's screens draw one (`EditBox`): its text from the first
     /// character `field.scroll` shows, scrolled on to keep the cursor in view, the selection

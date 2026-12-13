@@ -7,7 +7,7 @@
 //! [`Outcome::handled`](crate::client::widgets::Outcome::handled) the input.
 //!
 //! They behave as vanilla's `Button` and `EditBox` do: the game draws them with its own sprites,
-//! label and caret (`DrawContext::widget_button`, `DrawContext::widget_text_field`), so they get
+//! label and caret (`DrawContext::widget_button_with_sprites`, `DrawContext::widget_text_field`), so they get
 //! its narration and controller support, and a text field edits with the same core as the
 //! game's own ([`TextEdit`](crate::TextEdit)). Widget state and editing logic live in the mod.
 //! Only native builds connect the text fields' Copy, Cut and Paste shortcuts to the system clipboard.
@@ -444,7 +444,7 @@ impl Widgets {
             match widget {
                 Widget::Button(button) => {
                     let highlighted = button.active && (focused || over(button.rect, mouse));
-                    draw.widget_button(
+                    draw.widget_button_with_sprites(
                         button.rect,
                         &button.label,
                         button.active,

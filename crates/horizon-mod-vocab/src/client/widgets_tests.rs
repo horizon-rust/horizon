@@ -45,6 +45,15 @@ struct Recorder {
 impl DrawContext for Recorder {
     fn widget_button(
         &mut self,
+        rect: [f32; 4],
+        label: &Text,
+        active: bool,
+        highlighted: bool,
+    ) -> Result<(), crate::text::TextFormError> {
+        self.widget_button_with_sprites(rect, label, active, highlighted, None)
+    }
+    fn widget_button_with_sprites(
+        &mut self,
         _: [f32; 4],
         label: &Text,
         active: bool,
@@ -368,7 +377,7 @@ fn an_ignored_press_starts_no_double_click() {
     assert_eq!((edit.highlight, edit.cursor), (2, 2));
 }
 
-/// Custom button sprites and label offset forward to `DrawContext::widget_button`, while
+/// Custom button sprites and label offset forward to `DrawContext::widget_button_with_sprites`, while
 /// `Button::new` leaves them unset and keyboard/mouse input keep working.
 #[test]
 fn button_custom_sprites_forward_and_keep_input_behaviour() {
