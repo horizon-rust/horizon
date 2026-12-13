@@ -104,7 +104,9 @@ impl EntityPart for Counter {
                 let none = mod_api::ExplosionInteraction::None;
                 let settings = mod_api::ExplosionSettings::default();
                 let blast = [8.5, 64.0, 8.5];
-                level.explode(host, None, blast, 1.0, false, none, settings).unwrap();
+                level
+                    .explode(host, None, blast, 1.0, false, none, settings)
+                    .unwrap();
             }
         }
         self.events
@@ -270,6 +272,7 @@ fn record_at(type_key: &str, uuid: [i32; 4], at: [f64; 3], riders: Vec<Tag>) -> 
             payload_bytes: Vec::new(),
         },
         passengers: Vec::new(),
+        base: Default::default(),
     }
     .to_tag();
     if let (Tag::Compound(map), false) = (&mut tag, riders.is_empty()) {

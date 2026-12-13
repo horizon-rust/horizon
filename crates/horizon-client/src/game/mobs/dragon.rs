@@ -280,6 +280,8 @@ pub(super) struct Crystal {
     pub beam: Option<[i32; 3]>,
     /// `setPermanentlyInvulnerable` (respawned spike crystals).
     pub invulnerable: bool,
+    /// `Entity.remainingFireTicks`, saved as `Fire` (`Tag::Short`).
+    pub fire_ticks: i32,
     /// `onGround` and `fallDistance`: a crystal never moves itself, so they stay
     /// as loaded until `/tp` grounds it or a cobweb or powder snow resets the
     /// fall (`crystal.rs`).
@@ -651,8 +653,8 @@ fn shrugs(direct: Option<&ProjectileKind>) -> bool {
         direct,
         Some(
             ProjectileKind::Arrow { .. }
-            | ProjectileKind::Trident { .. }
-            | ProjectileKind::WindCharge,
+                | ProjectileKind::Trident { .. }
+                | ProjectileKind::WindCharge,
         )
     )
 }
@@ -4531,6 +4533,7 @@ impl Game<'_> {
             time,
             beam: None,
             invulnerable: false,
+            fire_ticks: 0,
             fall: (false, 0.0),
             motion: Vec3::ZERO,
             rotation: [0.0, 0.0],
