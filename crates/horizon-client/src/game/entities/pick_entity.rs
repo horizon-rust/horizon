@@ -1,7 +1,7 @@
 //! Pick Block on an entity (`Minecraft.pickBlockOrEntity`'s entity case and
 //! `ServerGamePacketListenerImpl.handlePickItemFromEntity`): the client aims,
 //! the server answers with `Entity.getPickResult`.
-use super::{Game, lan_actions::guest_within_entity_range};
+use super::{Game, lan_actions::guest_within_entity_range, ray_box};
 use horizon_client::{items::ItemStack, save::uuid_text};
 use mod_api::{BlockPos, CrosshairTarget, EntityRef};
 
@@ -29,6 +29,86 @@ fn nearest_entity(
 }
 
 impl Game<'_> {
+    fn pick_vehicle_parent(&self, id: u32) -> Option<u32> {
+        if let Some(r) = self.remote.as_ref() {
+            if r.entity_id > 0 && r.entity_id as u32 == id {
+                return self
+                    .riding
+                    .or_else(|| r.passenger_vehicles.get(&id).copied());
+            }
+            if let Some(&vehicle) = r.passenger_vehicles.get(&id) {
+                return Some(vehicle);
+            }
+        }
+        if let Some(m) = self.mobs.iter().find(|m| m.id == id) {
+            return m.extra.mount;
+        }
+        if let Some(a) = self.armor_stands.iter().find(|a| a.id == id) {
+            return a.vehicle;
+        }
+        if let Some(i) = self.interactions.get(&(id as i32)) {
+            return i.vehicle;
+        }
+        if let Some(d) = self.text_displays.get(&(id as i32)) {
+            return d.vehicle;
+        }
+        None
+    }
+
+    fn pick_root_vehicle(&self, mut id: u32) -> u32 {
+        let mut steps = 0;
+        while let Some(parent) = self.pick_vehicle_parent(id) {
+            if parent == id || steps >= 64 {
+                break;
+            }
+            id = parent;
+            steps += 1;
+        }
+        id
+    }
+
+    /// Whether `id` is the camera entity or shares its root vehicle chain
+    /// (`Entity.isPassengerOfSameVehicle(cameraEntity)` in `GameRenderer.pick` /
+    /// `ProjectileUtil.getEntityHitResult`).
+    pub(super) fn same_camera_vehicle_chain(&self, id: u32) -> bool {
+        if id == 0 {
+            return false;
+        }
+        let camera_root = if let Some(camera) = self.remote_camera_id() {
+            if id == camera {
+                return true;
+            }
+            Some(self.pick_root_vehicle(camera))
+        } else if let Some(r) = self.remote.as_ref().filter(|r| r.entity_id > 0) {
+            let me = r.entity_id as u32;
+            if id == me {
+                return true;
+            }
+            Some(self.pick_root_vehicle(me))
+        } else {
+            self.riding.map(|v| self.pick_root_vehicle(v))
+        };
+        camera_root.is_some_and(|root| self.pick_root_vehicle(id) == root)
+    }
+
+    /// `LocalPlayer.pick`: a live, tracked falling block is pickable using its 0.98 cube.
+    pub(super) fn falling_block_hit(&self, reach: f64) -> Option<(&super::FallingBlock, f64)> {
+        let (eye, direction) = self.aim()?;
+        self.falling
+            .iter()
+            .filter(|f| f.id != 0 && !self.same_camera_vehicle_chain(f.id))
+            .filter_map(|f| {
+                let distance = ray_box(
+                    eye,
+                    direction,
+                    reach,
+                    horizon_client::falling_block::bounds(f.position),
+                )?;
+                (distance < reach).then_some((f, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     fn crosshair_entity_hit(&self) -> Option<CrosshairEntityHit> {
         if let Some(entity) = self.targeting().entity {
             let (_, distance) = self.targeting_entity_hit(entity)?;

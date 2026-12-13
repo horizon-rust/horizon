@@ -393,9 +393,10 @@ impl Game<'_> {
         let eye = v3(self.eye_position()?);
         let look = v3(super::view_vector(self.yaw, self.pitch));
         let reach = attack_reach(range, self.creative);
-        let camera = self.remote_camera_id();
         let boxes: Vec<(usize, Aabb)> = (self.mobs.iter().enumerate())
-            .filter(|(_, m)| !m.removed && Some(m.id) != self.riding && Some(m.id) != camera)
+            .filter(|(_, m)| {
+                !m.removed && !m.extra.spectator && !self.same_camera_vehicle_chain(m.id)
+            })
             .map(|(i, m)| (i, m.bounds()))
             .collect();
         let clip = |from: Vec3, to: Vec3| {
@@ -670,6 +671,7 @@ impl Game<'_> {
             // The local world's dragon (`dragon_hit`) is not among the server's entities.
             || before(self.dragon_hit().map(|h| h.1))
             || before(self.primed_tnt_hit(far).map(|(_, d)| d))
+            || before(self.falling_block_hit(far).map(|(_, d)| d))
             || before(self.mob_hit_within(far).map(|h| h.1))
     }
     /// `LocalPlayer.isHandsBusy`: paddling a boat this player controls
@@ -835,6 +837,7 @@ impl Game<'_> {
             self.cart_hit().map(|h| h.1),
             self.dragon_hit().map(|h| h.1),
             self.primed_tnt_hit(self.entity_reach).map(|(_, d)| d),
+            self.falling_block_hit(self.entity_reach).map(|(_, d)| d),
         ]);
         let active = self
             .using
@@ -892,9 +895,11 @@ impl Game<'_> {
             self.painting_hit().map(|h| h.1),
             self.frame_hit().map(|h| h.1),
             self.dragon_hit().map(|h| h.1),
-            // A nearer TNT outside the entity reach becomes a miss after
-            // `LocalPlayer.pick` filters it, hiding a block menu behind it too.
+            // A nearer TNT or falling block outside the entity reach becomes a miss
+            // after `LocalPlayer.pick` filters it, hiding a block menu behind it too.
             self.primed_tnt_hit(self.block_reach.max(self.entity_reach))
+                .map(|(_, d)| d),
+            self.falling_block_hit(self.block_reach.max(self.entity_reach))
                 .map(|(_, d)| d),
         ];
         let nearest = cart

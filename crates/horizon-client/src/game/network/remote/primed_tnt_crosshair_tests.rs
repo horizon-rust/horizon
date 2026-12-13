@@ -397,4 +397,255 @@ fn primed_tnt_packets_reach_the_hooks_and_leave_bystanders_untouched() {
             assert!(spy.0.lock().unwrap().is_empty(), "out-of-reach packets");
         });
     });
+    check_falling_blocks_and_camera_vehicle_chain();
+}
+
+fn spawn_test_falling_block(
+    game: &mut Game<'_>,
+    id: u32,
+    state: horizon_world::registry::BlockStateId,
+    at: Vec3,
+) {
+    game.falling.push(crate::game::FallingBlock {
+        on_ground: false,
+        attachment_lifetime: Default::default(),
+        rotation: [0.0; 2],
+        join: Default::default(),
+        id,
+        state,
+        start_pos: BlockPos::new(
+            at.x.floor() as i32,
+            at.y.floor() as i32,
+            at.z.floor() as i32,
+        ),
+        position: at,
+        previous: at,
+        velocity: Vec3::ZERO,
+        age: 0,
+        no_gravity: false,
+        portal: Default::default(),
+        drop_item: false,
+        fall_distance: 0.0,
+        stuck: Vec3::ZERO,
+        damage: Default::default(),
+        saved: None,
+    });
+}
+
+fn check_falling_blocks_and_camera_vehicle_chain() {
+    let spy = ClickSpy::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "falling_pick_spy",
+        Box::new(spy.clone()),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_interaction_game(true, |game| {
+            game.native_lifecycle
+                .begin_open(mod_api::Authority::RemoteClient);
+            game.title = None;
+            if let Some(r) = game.remote.as_mut() {
+                r.logged_in = true;
+                r.entity_id = 7;
+            }
+            game.set_mode_id(0);
+            game.entity_reach = 3.0;
+            game.block_reach = 4.5;
+            game.yaw = 0.0;
+            game.pitch = 0.0;
+
+            let sand = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:sand")
+                .unwrap();
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            let barrel = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:barrel")
+                .unwrap();
+            let air = game.res.facts().air;
+            let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+
+            let falling_id = 801_u32;
+            spawn_test_falling_block(game, falling_id, sand, Vec3::new(0.5, 65.0, 5.5));
+            let falling_ref = game.entity(falling_id).unwrap();
+
+            // Open view: falling block is picked by crosshair, remote object hit, and client targeting.
+            assert_eq!(
+                game.pick_entity_hit_at().and_then(|(_, target)| target),
+                Some(falling_id as i32)
+            );
+            assert_eq!(
+                game.remote_object_hit(true).map(|h| h.id),
+                Some(falling_id as i32)
+            );
+            assert_eq!(
+                game.crosshair_entity(true).map(|p| p.id),
+                Some(falling_id as i32)
+            );
+            assert!(game.entity_targeted());
+            assert!(game.targeting_entity_hit(falling_ref).is_some());
+
+            // Use click on a falling block passes like primed TNT (`Entity.interact`).
+            spy.0.lock().unwrap().clear();
+            game.inventory[game.selected] = Some(ItemStack::new("minecraft:stick", 1));
+            game.offhand = None;
+            game.remote_use(mod_api::InteractionAttempt::Press);
+            assert_eq!(*spy.0.lock().unwrap(), ["interact", "use_item", "interact"]);
+
+            // Occludes a farther cow behind it.
+            game.mobs.push(horizon_client::mobs::Mob::new(
+                802,
+                cow.clone(),
+                Vec3::new(0.5, 65.0, 6.5),
+                0.0,
+            ));
+            assert_eq!(
+                game.pick_entity_hit_at().and_then(|(_, target)| target),
+                Some(falling_id as i32)
+            );
+            assert_eq!(game.crosshair_living(), None);
+            game.mobs.clear();
+
+            // Nearest wins between primed TNT and falling block.
+            game.add_primed_tnt(BlockPos::new(0, 65, 6), 0.0, 80, None, None);
+            let tnt_id = game.tnts[0].id;
+            assert_eq!(
+                game.pick_entity_hit_at().and_then(|(_, target)| target),
+                Some(falling_id as i32),
+                "nearer falling block wins over farther primed TNT"
+            );
+            game.tnts[0].position.z = 4.8;
+            assert_eq!(
+                game.pick_entity_hit_at().and_then(|(_, target)| target),
+                Some(tnt_id as i32),
+                "nearer primed TNT wins over farther falling block"
+            );
+            game.remove_entity(tnt_id as i32);
+
+            // Occluded by a wall in front.
+            game.world.set(0, 65, 4, stone).unwrap();
+            game.tick_hit.set(None);
+            assert_eq!(game.pick_entity_hit_at(), None);
+            assert!(game.crosshair_entity(true).is_none());
+            game.world.set(0, 65, 4, air).unwrap();
+            game.tick_hit.set(None);
+
+            // Spectator crosshair: falling block occludes chest cart and barrel behind it.
+            game.set_mode_id(3);
+            game.carts.push(Minecart::new(
+                803,
+                CartKind::Chest,
+                Vec3::new(0.5, 65.25, 6.5),
+            ));
+            assert!(
+                !game.spectator_crosshair(),
+                "falling block occludes chest cart behind it"
+            );
+            game.carts.clear();
+            game.world.set(0, 65, 7, barrel).unwrap();
+            game.falling.update(0, |f| f.position.z = 7.1);
+            assert!(game.falling_block_hit(game.entity_reach).is_none());
+            assert!(
+                !game.spectator_crosshair(),
+                "out-of-entity-reach falling block still hides barrel behind it"
+            );
+            game.world.set(0, 65, 7, air).unwrap();
+            game.set_mode_id(0);
+
+            // Camera root-vehicle chain exclusion:
+            // root cart 900 <- intermediate cart 901 <- player 7 & falling block 801
+            // root cart 900 <- primed TNT & cow 902
+            // unrelated falling block 804 behind all of them at z = 6.0.
+            game.falling
+                .update(0, |f| f.position = Vec3::new(0.5, 65.0, 5.2));
+            game.carts.push(Minecart::new(
+                900,
+                CartKind::Rideable,
+                Vec3::new(0.5, 65.0, 5.0),
+            ));
+            game.carts.push(Minecart::new(
+                901,
+                CartKind::Rideable,
+                Vec3::new(0.5, 65.0, 5.1),
+            ));
+            game.add_primed_tnt(BlockPos::new(0, 65, 5), 0.0, 80, None, None);
+            let chained_tnt_id = game.tnts[0].id;
+            game.tnts[0].position = Vec3::new(0.5, 65.0, 5.3);
+            game.mobs.push(horizon_client::mobs::Mob::new(
+                902,
+                cow,
+                Vec3::new(0.5, 65.0, 5.4),
+                0.0,
+            ));
+            let outside_falling_id = 804_u32;
+            spawn_test_falling_block(game, outside_falling_id, sand, Vec3::new(0.5, 65.0, 6.0));
+
+            game.riding = Some(901);
+            if let Some(r) = game.remote.as_mut() {
+                r.passenger_vehicles.insert(901, 900);
+                r.passenger_vehicles.insert(7, 901);
+                r.passenger_vehicles.insert(falling_id, 901);
+                r.passenger_vehicles.insert(chained_tnt_id, 900);
+                r.passenger_vehicles.insert(902, 900);
+            }
+
+            assert_eq!(
+                game.remote_object_hit(true).map(|h| h.id),
+                Some(outside_falling_id as i32),
+                "root vehicle, direct vehicle, and co-passenger TNT/falling block are skipped"
+            );
+            assert_eq!(
+                game.pick_entity_hit_at().and_then(|(_, target)| target),
+                Some(outside_falling_id as i32)
+            );
+            assert_eq!(
+                game.crosshair_entity(true).map(|p| p.id),
+                Some(outside_falling_id as i32)
+            );
+            assert!(
+                game.mob_hit().is_none(),
+                "co-passenger mob in the same root vehicle chain is skipped"
+            );
+            assert!(game.targeting_entity_hit(falling_ref).is_none());
+            assert!(
+                game.targeting_entity_hit(game.entity(chained_tnt_id).unwrap())
+                    .is_none()
+            );
+            assert!(
+                game.targeting_entity_hit(game.entity(902).unwrap())
+                    .is_none()
+            );
+            assert!(
+                game.targeting_entity_hit(game.entity(outside_falling_id).unwrap())
+                    .is_some()
+            );
+
+            // Spectated camera entity's root vehicle chain is excluded even when player isn't riding.
+            game.riding = None;
+            if let Some(r) = game.remote.as_mut() {
+                r.passenger_vehicles.remove(&7);
+                r.passenger_vehicles.insert(903, 900);
+                r.camera = Some(903);
+            }
+            assert_eq!(
+                game.remote_object_hit(true).map(|h| h.id),
+                Some(outside_falling_id as i32)
+            );
+            assert!(game.targeting_entity_hit(falling_ref).is_none());
+            assert!(
+                game.targeting_entity_hit(game.entity(outside_falling_id).unwrap())
+                    .is_some()
+            );
+        });
+    });
 }
