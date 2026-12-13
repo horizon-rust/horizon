@@ -167,6 +167,10 @@ impl Game<'_> {
                 villager_slots.push(i as u32);
             }
         }
+        enum TickPause {
+            Breathing(horizon_client::mobs::ai::BreathingPause),
+            Consumption(horizon_client::mobs::fox::Consumption),
+        }
         let mut cursor = 0;
         let mut resuming = false;
         // An invalid removed vehicle is retried once at this rider's own
@@ -175,6 +179,10 @@ impl Game<'_> {
         let mut resume_from = 0;
         let mut resume_credit_expiring = false;
         let mut resume_was_on_fire = false;
+        let mut resume_breathing: Option<(
+            horizon_client::mobs::ai::BreathingPause,
+            Option<horizon_client::breathing::Breath>,
+        )> = None;
         let mut resume_sampled = None;
         let mut resume_guest = None;
         let mut pre_done_for: Option<u32> = None;
@@ -182,7 +190,7 @@ impl Game<'_> {
         // subscribed resolves nothing, and a vanilla type never hears it.
         let mut template_ticks = super::template_tick::TemplateTicks::resolve();
         loop {
-            let mut pause = None;
+            let mut pause: Option<TickPause> = None;
             let mut retry_rider = None;
             let mut tick_pre_each: Option<(u32, Arc<horizon_client::mobs::MobType>)> = None;
             let mut tick_post_each: Option<(u32, Arc<horizon_client::mobs::MobType>)> = None;
@@ -199,11 +207,8 @@ impl Game<'_> {
                 // All but the snapshot is the same for every mob of the tick, so
                 // build it once: the player view and the teams scan every UUID.
                 self.leash_boats.clear();
-                self.leash_boats.extend(
-                    self.boats
-                        .iter()
-                        .map(super::super::boat_leads::boat_state),
-                );
+                self.leash_boats
+                    .extend(self.boats.iter().map(super::super::boat_leads::boat_state));
                 self.stand_targets = self.armor_stand_targets();
                 let mut base = self.mob_world_base(&[]);
                 // Install the shared observer only on the per-mob view below; keeping the
@@ -234,6 +239,7 @@ impl Game<'_> {
                                 // tick view must answer a removed handle with nothing.
                                 snapshot[slot].removed = true;
                                 resuming = false;
+                                resume_breathing = None;
                                 resume_sampled = None;
                                 cursor += 1;
                                 continue;
@@ -246,6 +252,7 @@ impl Game<'_> {
                     if blocked.contains(&m.id) {
                         cursor += 1;
                         resuming = false;
+                        resume_breathing = None;
                         continue;
                     }
                     if m.removed && !resuming {
@@ -610,16 +617,28 @@ impl Game<'_> {
                     let run_tick = || {
                         if resuming {
                             resuming = false;
-                            horizon_client::mobs::ai::TickProgress::Complete(
-                                horizon_client::mobs::riders::resume_after_consumption(
+                            if let Some((breathing, answer)) = resume_breathing.take() {
+                                horizon_client::mobs::riders::resume_after_breathing(
                                     &mut mobs,
                                     i,
                                     &w,
                                     &mut level,
-                                    resume_was_on_fire,
+                                    breathing,
+                                    answer,
                                     &mut events,
-                                ),
-                            )
+                                )
+                            } else {
+                                horizon_client::mobs::ai::TickProgress::Complete(
+                                    horizon_client::mobs::riders::resume_after_consumption(
+                                        &mut mobs,
+                                        i,
+                                        &w,
+                                        &mut level,
+                                        resume_was_on_fire,
+                                        &mut events,
+                                    ),
+                                )
+                            }
                         } else {
                             horizon_client::mobs::riders::tick_until_consumption(
                                 &mut mobs,
@@ -660,6 +679,23 @@ impl Game<'_> {
                         };
                     let kept = match progress {
                         horizon_client::mobs::ai::TickProgress::Complete(kept) => kept,
+                        horizon_client::mobs::ai::TickProgress::Breathing(breathing) => {
+                            // Return every player loan before ending the world borrow.
+                            if seen_guest.is_none() {
+                                base.player = w.player;
+                            } else if let Some(k) = lent
+                                && let Some(player) = w.player
+                            {
+                                guests[k].1 = player;
+                            }
+                            resume_from = from;
+                            resume_credit_expiring = credit_expiring;
+                            resume_sampled = sampled;
+                            resume_guest = seen_guest;
+                            pause = Some(TickPause::Breathing(breathing));
+                            horizon_threads::work::clear_work();
+                            break;
+                        }
                         horizon_client::mobs::ai::TickProgress::Consumption {
                             decision,
                             was_on_fire,
@@ -677,7 +713,7 @@ impl Game<'_> {
                             resume_was_on_fire = was_on_fire;
                             resume_sampled = sampled;
                             resume_guest = seen_guest;
-                            pause = Some(decision);
+                            pause = Some(TickPause::Consumption(decision));
                             horizon_threads::work::clear_work();
                             break;
                         }
@@ -855,8 +891,17 @@ impl Game<'_> {
                 }
                 if let Some(id) = retry_rider {
                     self.dismount_mob(id);
-                } else if let Some(decision) = pause.as_ref() {
-                    self.apply_fox_consumption(decision);
+                } else if let Some(tick_pause) = pause.as_ref() {
+                    match tick_pause {
+                        TickPause::Breathing(breathing) => {
+                            let answer =
+                                self.fire_mob_breathing(breathing.mob, breathing.decision.step);
+                            resume_breathing = Some((*breathing, answer));
+                        }
+                        TickPause::Consumption(decision) => {
+                            self.apply_fox_consumption(decision);
+                        }
+                    }
                 } else if let Some((id, kind)) = tick_pre_each.take() {
                     let mut canceled = false;
                     self.native_entity_tick_pre(self.dim.id(), id, &kind.id, &mut canceled);

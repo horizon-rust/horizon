@@ -5172,9 +5172,11 @@ mod tests {
     #[test]
     fn native_breathing_stays_hookable() {
         let source = include_str!("../../breathing.rs").replace("\r\n", "\n");
-        let hook = source.find("pub fn native_living_breathe(").unwrap();
+        let hook = source.find("pub fn native_living_drown(").unwrap();
         // From its doc comment's first line, so an attribute above it counts.
-        let start = source[..hook].find("/// An entity's breathing").unwrap();
+        let start = source[..hook]
+            .find("/// An entity that can't breathe")
+            .unwrap();
         let body = &source[start..hook + source[hook..].find("\n}\n").unwrap()];
         assert!(body.contains("#[inline(never)]"));
         for line in body.lines() {
