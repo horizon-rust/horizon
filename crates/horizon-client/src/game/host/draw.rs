@@ -545,4 +545,11 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         self.game
             .native_world_draw_model_instances(&mut *self.surface, model, instances)
     }
+    fn set_pack_uniform(&mut self, name: &str, value: PackUniformValue) {
+        self.game
+            .native_world_draw_set_pack_uniform(&mut *self.surface, name, value);
+    }
+    fn pack_override_state(&self, pipeline: RenderPipelineRef) -> PackOverrideState {
+        self.game.native_world_draw_pack_override_state(pipeline)
+    }
 }

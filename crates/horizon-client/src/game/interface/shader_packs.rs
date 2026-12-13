@@ -610,6 +610,9 @@ impl Game<'_> {
                             no_room = refused.is_no_room();
                             refused.reason
                         })?;
+                        let mut inputs = inputs;
+                        inputs.mod_programs =
+                            horizon_client_render::mod_pipelines::pack_program_requests();
                         let mut post = load_post(&pack, &folder, &properties, &macros, &inputs);
                         // Textures that name one of the game's: from the resource packs over
                         // the game's own resources.

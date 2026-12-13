@@ -4,8 +4,8 @@ use crate::gfx::world_primitives::{Batch, DEFAULT_CAPACITY as CAPACITY, STAGES};
 use crate::{gizmos, mesher::Vertex};
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use mod_api::{
-    DrawError, InstanceError, ModelInstance, PipelineDrawError, PipelineQuad, RenderLevelStage,
-    WorldDepth, WorldDrawUsage, WorldLine, WorldQuad,
+    DrawError, InstanceError, ModelInstance, PackUniformValue, PipelineDrawError, PipelineQuad,
+    RenderLevelStage, WorldDepth, WorldDrawUsage, WorldLine, WorldQuad,
 };
 
 /// Copies of resolved models accepted for one view. Reserved once, never grown in a frame.
@@ -43,6 +43,8 @@ pub struct WorldGeometry {
     /// a stage. They count against the quad capacity.
     pipeline_quads: Vec<PipelineVertex>,
     pipeline_runs: Vec<PipelineRun>,
+    /// Per-frame shader-pack uniform values submitted by mods via `set_pack_uniform`.
+    pack_uniforms: Vec<(&'static str, PackUniformValue)>,
     /// `PipelineFrame.time` for this view.
     time: f32,
     copies: Vec<ModelCopy>,
@@ -64,6 +66,7 @@ impl Default for WorldGeometry {
             quads: std::array::from_fn(|_| Vec::with_capacity(CAPACITY as usize * 4)),
             pipeline_quads: Vec::with_capacity(CAPACITY as usize * 4),
             pipeline_runs: Vec::with_capacity(CAPACITY as usize),
+            pack_uniforms: Vec::new(),
             time: 0.0,
             copies: Vec::with_capacity(INSTANCE_CAPACITY as usize),
             groups: std::collections::HashSet::with_capacity(INSTANCE_CAPACITY as usize),
@@ -84,6 +87,7 @@ impl WorldGeometry {
         self.quads.iter_mut().for_each(Vec::clear);
         self.pipeline_quads.clear();
         self.pipeline_runs.clear();
+        self.pack_uniforms.clear();
         self.clear_copies();
         self.model_cut = 0;
         self.groups.clear();
@@ -338,6 +342,19 @@ impl WorldGeometry {
         }
         Ok(())
     }
+    /// Record a validated per-frame shader-pack uniform value. If `name` was already set in this
+    /// view, overwrite its value in place without allocating.
+    pub fn set_pack_uniform(&mut self, name: &'static str, value: PackUniformValue) {
+        if let Some((_, existing)) = self.pack_uniforms.iter_mut().find(|(k, _)| *k == name) {
+            *existing = value;
+        } else {
+            self.pack_uniforms.push((name, value));
+        }
+    }
+    /// Per-frame shader-pack uniform values submitted in this view.
+    pub fn pack_uniforms(&self) -> &[(&'static str, PackUniformValue)] {
+        &self.pack_uniforms
+    }
     /// Borrow the existing renderer's batch, with no copying or frame allocation. The frame's
     /// builder names the pipeline set the queued slots belong to.
     pub fn batch(&self) -> Batch<'_> {
@@ -353,6 +370,7 @@ impl WorldGeometry {
                 runs: &self.pipeline_runs,
                 time: self.time,
             },
+            pack_uniforms: &self.pack_uniforms,
         }
     }
     /// [`Self::batch`] for a frame drawn with the resources that built `pipelines`, the set
