@@ -427,14 +427,72 @@ impl crate::entity_rules::EntityRules for ArmorStand {
     fn is_no_gravity(&self) -> bool {
         self.no_gravity
     }
-    /// `LivingEntity.getDefaultGravity`.
+    /// `LivingEntity.getDefaultGravity`: `getAttributeValue(Attributes.GRAVITY)`,
+    /// the built map's computed gravity (base 0.08 with its modifiers), 0.08
+    /// while no map holds one.
     fn get_default_gravity(&self) -> f64 {
-        0.08
+        self.live
+            .built()
+            .and_then(|map| {
+                map.value_of(
+                    "minecraft:gravity",
+                    horizon_world::attribute_map::ValueKind::Computed,
+                )
+                .ok()
+            })
+            .unwrap_or(0.08)
     }
     /// The code's reading of `Entity.isPushedByFluid` for a marker stand: it
     /// takes no fluid push and is never in water.
     fn is_pushed_by_fluid(&self) -> bool {
         !self.marker
+    }
+}
+#[cfg(test)]
+mod armor_stand_gravity_tests {
+    use super::*;
+    use crate::entity_rules::EntityRules;
+    use horizon_world::attributes::{Modifier, Operation};
+    use std::sync::Arc;
+
+    /// `LivingEntity.getDefaultGravity` is `getAttributeValue(Attributes.GRAVITY)`:
+    /// 0.08 by default (the gravity attribute: default 0.08, range -1..1), and
+    /// a base set plus a modifier move it, as writing the attribute on a stand
+    /// does. `NoGravity` still zeroes the gravity it is asked for.
+    #[test]
+    fn a_stand_takes_its_gravity_from_its_attribute() {
+        let mut stand = ArmorStand::new(1, Vec3::ZERO, 0.0);
+        assert_eq!(stand.get_default_gravity(), 0.08);
+        assert_eq!(stand.get_gravity(), 0.08);
+        let bits = |v: f64| format!("{:016x}", v.to_bits());
+        let catalog = Arc::new(
+            horizon_world::attributes::entity::Catalog::from_json(&serde_json::json!({
+                "data_version": horizon_world::DATA_VERSION,
+                "attributes": [
+                    {"id": "minecraft:gravity", "default": bits(0.08), "min": bits(-1.0), "max": bits(1.0), "syncable": true},
+                ],
+                "entities": {"minecraft:armor_stand": {"minecraft:gravity": bits(0.08)}},
+            }))
+            .unwrap(),
+        );
+        let modifier = Modifier::new("test:light", -0.125, Operation::AddValue).unwrap();
+        let edited = stand.live.edit(
+            &catalog,
+            "minecraft:armor_stand",
+            "minecraft:gravity",
+            true,
+            Vec::new,
+            |instance, observer| {
+                instance.set_base_value(0.25, observer)?;
+                instance.add_transient(modifier.clone(), observer)
+            },
+        );
+        assert_eq!(edited, Some(()));
+        // Base 0.25 with an ADD_VALUE -0.125 modifier computes 0.125.
+        assert_eq!(stand.get_default_gravity(), 0.125);
+        assert_eq!(stand.get_gravity(), 0.125);
+        stand.no_gravity = true;
+        assert_eq!(stand.get_gravity(), 0.0);
     }
 }
 /// What an item's tick carries from [`ItemEntity::tick_move`] to
@@ -1865,6 +1923,9 @@ pub struct ArmorStand {
     pub join: crate::join_seq::JoinSeq,
     pub fire_ticks: i32,
     pub health: f32,
+    /// `LivingEntity.deathTime`: ticks since the health ran out, counted by
+    /// `tickDeath` while the stand is dead but not yet removed.
+    pub death_time: i32,
     pub id: u32,
     pub position: Vec3,
     /// `Entity.xo`, `yo`, `zo`: the position at the start of the tick, which
@@ -1945,10 +2006,11 @@ pub struct ArmorStand {
     pub nameplate: crate::entities::nameplate::NameplateDistances,
 }
 /// Everything the physics and environment phases of a stand's tick read: its own movement state,
-/// the identity and write count of the block containers around it, and the world border. A tick
-/// that starts from a key and ends at the same key is a fixed point of those phases: they are
-/// functions of the key alone (when no mod listens and nothing can stop it), so the next tick from
-/// that key does nothing either.
+/// the gravity its fall reads (`get_gravity`: the `minecraft:gravity` attribute, or none under
+/// `NoGravity`), the identity and write count of the block containers around it, and the world
+/// border. A tick that starts from a key and ends at the same key is a fixed point of those
+/// phases: they are functions of the key alone (when no mod listens and nothing can stop it), so
+/// the next tick from that key does nothing either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StandRestKey {
     pub position: [u64; 3],
@@ -1957,6 +2019,7 @@ pub struct StandRestKey {
     pub fire_ticks: i32,
     pub health: u32,
     pub fall_distance: u64,
+    pub gravity: u64,
     pub support: horizon_world::ground_support::GroundState,
     /// marker, no_gravity, invisible, small, leather boots, no_physics set, no_physics value.
     pub flags: [bool; 7],
@@ -2173,6 +2236,7 @@ impl ArmorStand {
             join: Default::default(),
             fire_ticks: 0,
             health: 20.0,
+            death_time: 0,
             id,
             position,
             previous: position,
@@ -2339,9 +2403,12 @@ impl ArmorStand {
         }
         // `applyEffectsFromBlocks` reaches a stand with physics only (a marker or
         // NoGravity stand has `noPhysics`), and none that `baseTick`'s burn just
-        // broke (`isAffectedByBlocks` wants it not removed).
-        let affected =
-            !self.no_physics.unwrap_or(self.marker || self.no_gravity) && self.health > 0.5;
+        // broke (`isAffectedByBlocks` wants it not removed). Broken *this tick*
+        // is the gate, not the standing health: a stand that entered the tick
+        // already low (0.1, or dying at 0) is still affected, and fire contact
+        // below can break it.
+        let affected = !self.no_physics.unwrap_or(self.marker || self.no_gravity)
+            && !(hit_by.is_some() && self.health <= 0.5);
         // The fire blocks the box (less 1e-5) is in, each visited once by
         // `Entity.checkInsideBlocks`.
         let fires = if affected {
@@ -2380,7 +2447,9 @@ impl ArmorStand {
             // IGNITES_ARMOR_STANDS takes 0.15 off a burning stand and lights one
             // that is not for 5 seconds (`igniteForSeconds(5)`).
             for _ in 0..fires {
-                if self.health <= 0.5
+                // `hurtServer` refuses a removed stand: one this tick's damage
+                // broke stops here, a stand that entered the tick low does not.
+                if (hit_by.is_some() && self.health <= 0.5)
                     || self.invisible
                     || self.marker
                     || invulnerable(world, "minecraft:in_fire")
@@ -2399,9 +2468,12 @@ impl ArmorStand {
         if lava {
             self.fire_ticks = self.fire_ticks.max(300);
         }
-        // Dead: the damage type that ran its health out, which vanilla's
+        // Broken only by damage taken this tick (`ArmorStand.causeDamage`
+        // at 0.5 or below): a stand already at low health when the tick
+        // starts is not broken by merely existing at that health. The
+        // damage type that ran its health out is what vanilla's
         // `brokenByAnything` receives as the `DamageSource`.
-        (self.health <= 0.5).then(|| hit_by.unwrap_or("minecraft:generic"))
+        hit_by.filter(|_| self.health <= 0.5)
     }
     /// `ArmorStand.canBeSeenByAnyone`: neither invisible nor a marker (dead or not, as vanilla
     /// asks nothing else), so targeting conditions such as a pufferfish's find it.
@@ -2630,34 +2702,20 @@ impl ArmorStand {
     /// cut the move short, a move cut to almost nothing is not made, and an
     /// axis that hits something loses its speed
     /// (`restituteMovementAfterCollisions`: a stand does not bounce, so the
-    /// speed becomes `-speed * 0`).
-    ///
-    /// The stand has already travelled this tick (stands tick before mobs
-    /// here). `travels_after` says vanilla ticks it after the shulker (it
-    /// joined the level later, as a stand placed on the shell does), so
-    /// there the push comes first and its own travel follows:
-    /// - a push nothing stops leaves `on_ground` and the speed as that
-    ///   travel left them (it lands the stand again on the risen lid);
-    /// - a push down that something stops: the travel that follows starts
-    ///   with no vertical speed, moves nothing vertically (`on_ground`
-    ///   false) and ends with gravity's speed only, which the stand's own
-    ///   travel, stopped by the same floor, already gave it;
-    /// - a push up that a ceiling stops loses the vertical speed, so the
-    ///   stand stays pinned on the next tick as vanilla's does (vanilla
-    ///   shows gravity's speed by then, and once the lid stops, the stand
-    ///   falls through it one tick later than vanilla's).
-    ///
-    /// Otherwise vanilla ticks it before the shulker, as here, and the push
-    /// sets `on_ground` and the block under the feet itself. Left out: the
-    /// block speed factor on the horizontal speed, the fall distance a push
-    /// down through the air adds, and a slime or bed bounce.
+    /// speed becomes `-speed * 0`). The move sets `on_ground` and the block
+    /// under the feet itself, as `Entity.move` does after any move: the
+    /// stand's own travel this tick runs before the push when it joined
+    /// before the shulker and after it when it joined after (the game's
+    /// join-order split in `tick_world`), and either way the travel that
+    /// follows a push starts from the ground state this move left. Left
+    /// out: the block speed factor on the horizontal speed, the fall
+    /// distance a push down through the air adds, and a slime or bed bounce.
     pub fn shove(
         &mut self,
         scene: SceneCollisions,
         delta: Vec3,
         border: Option<&BorderGeometry>,
         entities: &[Aabb],
-        travels_after: bool,
         mover: horizon_world::entity_move::MoverType,
         context: &horizon_world::native_load_context::LoopContext,
     ) {
@@ -2698,21 +2756,11 @@ impl ArmorStand {
             self.velocity.z = -self.velocity.z * 0.0;
         }
         let vertical = moved.y != delta.y;
-        if travels_after {
-            if vertical {
-                self.on_ground = false;
-                if delta.y > 0.0 {
-                    self.velocity.y = -self.velocity.y * 0.0;
-                }
-                self.ground_support(&mut scene, moved);
-            }
-        } else {
-            if vertical && delta.y != 0.0 {
-                self.velocity.y = -self.velocity.y * 0.0;
-            }
-            self.on_ground = vertical && delta.y < 0.0;
-            self.ground_support(&mut scene, moved);
+        if vertical && delta.y != 0.0 {
+            self.velocity.y = -self.velocity.y * 0.0;
         }
+        self.on_ground = vertical && delta.y < 0.0;
+        self.ground_support(&mut scene, moved);
     }
     /// `Entity.checkSupportingBlock` after a move by `movement`: the block
     /// under the feet while `on_ground`, none otherwise.
@@ -3071,6 +3119,30 @@ mod fire_environment_tests {
         assert_eq!(
             stand.environment_tick(&world, facts, assets.registry),
             Some("minecraft:on_fire")
+        );
+        // A stand already at low health is still reached by fire blocks
+        // (`isAffectedByBlocks` asks only not-removed): in air its low health
+        // breaks nothing, in fire the contact damage does.
+        stand.health = 0.1;
+        stand.fire_ticks = 0;
+        assert_eq!(stand.environment_tick(&world, facts, assets.registry), None);
+        assert_eq!(stand.health, 0.1);
+        world
+            .set(
+                20,
+                4,
+                20,
+                assets.registry.default_state("minecraft:fire").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            stand.environment_tick(&world, facts, assets.registry),
+            Some("minecraft:in_fire")
+        );
+        assert!(
+            (stand.health + 0.05).abs() < 0.001,
+            "in_fire took 0.15 off the low stand: {}",
+            stand.health
         );
     }
 }
@@ -4599,7 +4671,6 @@ mod armor_stand_motion_tests {
             Vec3::new(0.4, 0.0, 0.0),
             None,
             &[],
-            false,
             horizon_world::entity_move::MoverType::Shulker,
             crate::test_resources::server_loop_context(),
         );
@@ -5503,10 +5574,20 @@ impl crate::block_contact::InsideWalk for StandInside<'_> {
     }
     fn inside_shape(
         &mut self,
-        _state: horizon_world::registry::BlockStateId,
-        _at: BlockPos,
+        state: horizon_world::registry::BlockStateId,
+        at: BlockPos,
     ) -> crate::block_contact::InsideShape {
-        crate::block_contact::InsideShape::Full
+        // `getEntityInsideCollisionShape` for the stand: what it can meet
+        // here is powder snow (its falling shape) and the whole block
+        // otherwise; the facts carry no state properties, so the shapes
+        // that read one (the cauldron levels, a tripwire's attached flag)
+        // fall back to their defaults, which no stand contact reads.
+        crate::block_contact::entity_inside_shape(
+            &self.facts.get(state).name,
+            &horizon_world::block_state_properties::BlockProperties::default(),
+            self.stand.enchantment_fall_distance,
+            at,
+        )
     }
     fn entity_inside(
         &mut self,
