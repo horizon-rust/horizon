@@ -237,6 +237,14 @@ pub trait ItemsBackend {
     #[access(WorldOnly)]
     fn container_stack(&self, at: BlockSide, slot: usize) -> Option<ItemStack>;
     /// Side: server.
+    /// The canonical backing slot reached by `at` at side-local `slot` (`container_size`):
+    /// the owning block entity's position and local slot index, so each double-chest slot
+    /// reports the half that owns it and shared furnace faces resolve to the same slot.
+    /// None for transient containers without a block entity (such as composters), out-of-range
+    /// slots, levels not in place, or a client's copy of the world.
+    #[access(WorldOnly)]
+    fn container_slot_backing(&self, at: BlockSide, slot: usize) -> Option<StorageSlot>;
+    /// Side: server.
     /// How many of `stack` slot `slot` of those `at`'s side reaches holds when empty, as
     /// NeoForge's `isValid` and `getCapacityAsLong` answer: none where it may not go in (a
     /// furnace's output, `canPlaceItem`), else the slot's limit for it.
