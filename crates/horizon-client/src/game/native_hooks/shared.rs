@@ -4072,6 +4072,10 @@ mod tests {
             let all = game.enchantments();
             let sharpness = all.iter().find(|e| e.id == "minecraft:sharpness").unwrap();
             assert_eq!((sharpness.max_level, sharpness.curse), (5, false));
+            assert_eq!(
+                sharpness.description,
+                mod_api::Text::translate("enchantment.minecraft.sharpness", Vec::new())
+            );
             let binding = all
                 .iter()
                 .find(|e| e.id == "minecraft:binding_curse")
@@ -4082,6 +4086,42 @@ mod tests {
                     .is_some()
             );
             assert_eq!(game.enchantment_min_cost("missing:unknown", 1), None);
+
+            // A data-pack enchantment with a literal description carries that literal
+            // Text component, while vanilla translation-keyed enchantments keep theirs.
+            let drill_def = serde_json::json!({
+                "description": "Drill",
+                "supported_items": "minecraft:diamond_pickaxe",
+                "weight": 1,
+                "max_level": 3,
+                "min_cost": {"base": 1, "per_level_above_first": 0},
+                "max_cost": {"base": 1, "per_level_above_first": 0},
+                "anvil_cost": 1,
+                "slots": ["mainhand"],
+                "effects": {}
+            });
+            let synced = game
+                .stations()
+                .enchantments
+                .with_entries([("fixture:drill", &drill_def)])
+                .expect("fixture:drill is a valid enchantment")
+                .expect("the game's own table lacks fixture:drill");
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "EnchantTest").unwrap();
+            game.remote.as_mut().unwrap().enchantments = Some(std::sync::Arc::new(synced));
+            let updated = game.enchantments();
+            let drill = updated.iter().find(|e| e.id == "fixture:drill").unwrap();
+            assert_eq!(drill.max_level, 3);
+            assert!(!drill.curse);
+            assert_eq!(drill.description, mod_api::Text::literal("Drill"));
+            let sharpness_after = updated
+                .iter()
+                .find(|e| e.id == "minecraft:sharpness")
+                .unwrap();
+            assert_eq!(
+                sharpness_after.description,
+                mod_api::Text::translate("enchantment.minecraft.sharpness", Vec::new())
+            );
         });
     }
     #[test]

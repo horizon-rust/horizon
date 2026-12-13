@@ -50,7 +50,7 @@ pub struct MenuKey(pub(crate) u32);
 pub struct EnchantmentKey(pub(crate) u32);
 
 /// The registry facts a recipe viewer needs for an enchantment.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct EnchantmentInfo {
@@ -60,15 +60,18 @@ pub struct EnchantmentInfo {
     pub max_level: u32,
     /// Whether the enchantment is in the curse tag.
     pub curse: bool,
+    /// The enchantment's description component as defined (`Enchantment.description`).
+    pub description: Text,
 }
 
 impl EnchantmentInfo {
     /// Construct registry facts for an enchantment.
-    pub fn new(id: String, max_level: u32, curse: bool) -> Self {
+    pub fn new(id: String, max_level: u32, curse: bool, description: Text) -> Self {
         Self {
             id,
             max_level,
             curse,
+            description,
         }
     }
 }

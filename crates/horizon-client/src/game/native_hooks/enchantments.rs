@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::api_values::TryIntoApi;
 
 /// Helpers for native mods, kept as stable as the hook points.
 // Native mods use these; nothing in Horizon does.
@@ -6,23 +7,27 @@ use super::*;
 impl Game<'_> {
     /// Registered enchantments, in registry order.
     pub(in crate::game) fn enchantments(&self) -> Vec<EnchantmentInfo> {
-        let enchantments = &self.stations().enchantments;
+        let enchantments = self.item_enchantments();
         enchantments
             .list
             .iter()
             .map(|e| {
+                let description = e
+                    .description_text
+                    .try_into_api()
+                    .unwrap_or_else(|_| mod_api::Text::literal(e.description.clone()));
                 mod_api::EnchantmentInfo::new(
                     e.id.to_string(),
                     e.max_level,
                     enchantments.is_curse(&e.id),
+                    description,
                 )
             })
             .collect()
     }
     /// `Enchantment.getMinCost(level)`: the enchanting power needed, or None for an unknown id.
     pub(in crate::game) fn enchantment_min_cost(&self, id: &str, level: u32) -> Option<i32> {
-        self.stations()
-            .enchantments
+        self.item_enchantments()
             .get(id)
             .map(|e| e.min_cost.calculate(level))
     }
@@ -35,8 +40,6 @@ impl Game<'_> {
         let Some(item) = mod_api::__private::item_key_id(item) else {
             return false;
         };
-        self.stations()
-            .enchantments
-            .can_enchant(self.items(), id, item)
+        self.item_enchantments().can_enchant(self.items(), id, item)
     }
 }

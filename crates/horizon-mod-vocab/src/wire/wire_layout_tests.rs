@@ -110,6 +110,21 @@ fn checked_records_have_declared_field_bytes() {
         },
         (-3i32, "example:goal".to_owned(), true),
     );
+    let enchantment_description = Text::translate("enchantment.minecraft.sharpness", Vec::new());
+    fields(
+        EnchantmentInfo::new(
+            "minecraft:sharpness".to_owned(),
+            5,
+            false,
+            enchantment_description.clone(),
+        ),
+        (
+            "minecraft:sharpness".to_owned(),
+            5u32,
+            false,
+            enchantment_description,
+        ),
+    );
     fields(
         Corners {
             width: 13.0,
