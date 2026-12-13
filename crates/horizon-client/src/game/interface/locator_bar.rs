@@ -27,6 +27,10 @@ impl Game<'_> {
     pub(super) fn clear_waypoints(&mut self) {
         self.waypoints = ClientWaypoints::default();
     }
+    /// `ClientWaypointManager.hasWaypoints`: whether the locator bar tracks any waypoints.
+    pub(in crate::game) fn has_waypoints(&self) -> bool {
+        self.waypoints.has_waypoints()
+    }
     /// `LocalPlayer.setExperienceValues`: a change of progress shows the
     /// experience bar for 100 ticks, except the first one
     /// (`experienceDisplayStartTick` starts at `Integer.MIN_VALUE`).

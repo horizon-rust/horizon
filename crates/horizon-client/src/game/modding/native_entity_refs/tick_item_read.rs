@@ -49,6 +49,7 @@ mod general_handle_tests {
             velocity: Vec3::ZERO,
             rotation: [0.0, 0.0],
             fall_distance: fall,
+            age: 0,
             payload_version: 1,
             payload_bytes: Vec::new(),
             mount: None,

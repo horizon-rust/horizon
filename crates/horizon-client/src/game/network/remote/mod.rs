@@ -254,6 +254,8 @@ pub(super) struct Tracked {
     silent: bool,
     /// `Entity.vehicle`: the entity it rides (`SetPassengers`), whatever either one's type.
     pub(in crate::game) vehicle: Option<u32>,
+    /// `Entity.tickCount` on the client copy, wrapping like vanilla's `int`.
+    pub(in crate::game) tick_count: i32,
 }
 
 /// `Entity.startRiding` / `removePassenger` for a `SetPassengers` packet: the
@@ -563,6 +565,8 @@ pub(super) struct Remote {
     pub(super) logged_in: bool,
     status: String,
     pub(super) entity_id: i32,
+    /// `Entity.tickCount` of the client's own `LocalPlayer`, wrapping like vanilla's `int`.
+    pub(in crate::game) own_tick_count: i32,
     local_entity_silent: bool,
     /// `Minecraft.cameraEntity` when the server put the view on another
     /// entity (ClientboundSetCameraPacket); None while it is the player.
@@ -2410,9 +2414,7 @@ impl Remote {
         if !self.enforces_secure_chat {
             return Some(false);
         }
-        can_validate_profile_keys(
-            &self.services_keys.lock().unwrap_or_else(|e| e.into_inner()),
-        )
+        can_validate_profile_keys(&self.services_keys.lock().unwrap_or_else(|e| e.into_inner()))
     }
     /// `PlayerInfo.getMessageValidator().updateAndValidate(message)` for `message.sender`.
     fn validate_chat(
@@ -2453,8 +2455,7 @@ impl Remote {
             ServicesKeys::Ready(sets) => sets.player_certificate.is_empty(),
             ServicesKeys::Pending => false,
         };
-        if missing_certificate_keys
-            && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
+        if missing_certificate_keys && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
         {
             log::warn!(
                 "Ignoring chat session from {sender:032x} due to missing Services public key"

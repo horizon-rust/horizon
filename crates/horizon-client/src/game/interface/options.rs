@@ -760,8 +760,10 @@ impl Game<'_> {
     }
     /// Fires `window_resize` once when the physical or GUI-scaled dimensions change.
     pub(super) fn notify_window_resize(&mut self) {
-        let Some(window) = &self.window else { return };
-        let now = self.resize_state_of(window.inner_size());
+        let Some([width, height]) = self.window_size() else {
+            return;
+        };
+        let now = self.resize_state_of(winit::dpi::PhysicalSize::new(width, height));
         if now.differs_from(&mut self.resize_state) {
             self.native_window_resize(
                 now.size.width,

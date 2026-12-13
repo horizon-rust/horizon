@@ -149,6 +149,12 @@ impl Game<'_> {
             (player.position.x.floor() as i32) >> 4,
             (player.position.z.floor() as i32) >> 4,
         );
+        // `Entity.tickCount` for the local player advances in `ClientLevel.tickNonPassenger`
+        // before `LocalPlayer.tick`'s chunk/loaded check and `PlayerTickEvent.Pre`, so it
+        // counts while waiting for chunks, while asleep, and while the level is frozen.
+        if let Some(r) = self.remote.as_mut() {
+            r.own_tick_count = r.own_tick_count.wrapping_add(1);
+        }
         if !self.streaming.is_lit(cx, cz) {
             // LocalPlayer.tick can wait for chunks, but Minecraft.tick still
             // calls sendChanges: rotations and the 20-tick position reminder

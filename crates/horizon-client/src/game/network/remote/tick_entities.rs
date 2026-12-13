@@ -193,6 +193,46 @@ impl Game<'_> {
         }
     }
     pub(super) fn tick_remote_entities_body(&mut self, running: bool) {
+        // Advance each tracked entity's client-side `Entity.tickCount` before any
+        // entity/player tick hooks (`Entity.commonTick`). When the level is frozen
+        // (`!running`), only players and entities carrying a player advance
+        // (`TickRateManager.isEntityFrozen`).
+        let frozen_unfrozen: std::collections::HashSet<i32> = if running {
+            Default::default()
+        } else {
+            let mut unfrozen = std::collections::HashSet::new();
+            if let Some(r) = self.remote.as_ref() {
+                for &player_id in r.level_players.keys() {
+                    unfrozen.insert(player_id);
+                    let mut cur = r.entities.get(&player_id).and_then(|t| t.vehicle);
+                    let mut depth = 0;
+                    while let Some(v) = cur {
+                        if depth > 64 || !unfrozen.insert(v as i32) {
+                            break;
+                        }
+                        cur = r.entities.get(&(v as i32)).and_then(|t| t.vehicle);
+                        depth += 1;
+                    }
+                }
+                let mut cur = self.riding;
+                let mut depth = 0;
+                while let Some(v) = cur {
+                    if depth > 64 || !unfrozen.insert(v as i32) {
+                        break;
+                    }
+                    cur = r.entities.get(&(v as i32)).and_then(|t| t.vehicle);
+                    depth += 1;
+                }
+            }
+            unfrozen
+        };
+        if let Some(r) = self.remote.as_mut() {
+            for (&id, tracked) in r.entities.iter_mut() {
+                if running || frozen_unfrozen.contains(&id) {
+                    tracked.tick_count = tracked.tick_count.wrapping_add(1);
+                }
+            }
+        }
         if running {
             self.tick_text_displays();
             self.tick_remote_ominous_item_spawners();

@@ -86,6 +86,7 @@ impl Game<'_> {
                     codec_base: position,
                     silent: false,
                     vehicle: None,
+                    tick_count: 0,
                 },
             );
         }

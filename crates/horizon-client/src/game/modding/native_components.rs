@@ -166,6 +166,14 @@ impl Game<'_> {
         self.items().get(&stack.item)?;
         Some(self.use_duration(stack))
     }
+    /// `ItemStack.getUseAnimation`, behind `ItemStack::use_animation`.
+    pub(in crate::game) fn item_stack_use_animation(
+        &self,
+        stack: &ItemStack,
+    ) -> Option<horizon_core::use_animation::UseAnimation> {
+        self.items().get(&stack.item)?;
+        Some(self.item_use_animation(stack))
+    }
     /// `IItemExtension.getCreatorModId`, behind ItemResource's read: the item
     /// id's namespace, or what the item's `creator_mod_id` Part answers.
     pub(in crate::game) fn item_resource_creator_mod_id(
@@ -309,10 +317,7 @@ impl Game<'_> {
         // the next ask for a stack the same in every field takes it.
         if let Some(kept) = horizon_client::stack_memo::strike::kept(stack) {
             debug_assert!(
-                horizon_client::stack_memo::same_stack(
-                    &kept,
-                    &self.item_combat_stack_built(stack)
-                ),
+                horizon_client::stack_memo::same_stack(&kept, &self.item_combat_stack_built(stack)),
                 "the kept combat view differs from a built one"
             );
             return kept;
