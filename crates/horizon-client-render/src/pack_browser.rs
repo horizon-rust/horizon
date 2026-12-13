@@ -103,6 +103,12 @@ pub fn versions_url(project: &str, game_version: &str) -> String {
     )
 }
 
+/// All versions of `project`, newest first, used when no version explicitly lists the
+/// current Minecraft release (resource packs remain compatible across nearby releases).
+pub fn all_versions_url(project: &str) -> String {
+    format!("{API}/project/{}/version", urlencode(project))
+}
+
 /// Percent-encoding for a query value: everything but the unreserved set.
 fn urlencode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -396,11 +402,12 @@ impl Browser {
         self.installing = Some(index);
         self.busy = true;
         self.status = None;
-        let url = versions_url(&hit.id, game_version);
+        let project = hit.id.clone();
+        let game_version = game_version.to_owned();
         let dir = dir.to_path_buf();
         let sender = self.sender.clone();
         spawn("pack-browser-download", move || {
-            let _ = sender.send(download_pack(&url, &dir));
+            let _ = sender.send(download_pack(&project, &game_version, &dir));
         });
     }
 }
@@ -411,9 +418,33 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Resolves the primary pack file for `project`: prefers `game_version`, and falls back to the
+/// project's newest version when Modrinth returns an empty version list for `game_version`.
+fn resolve_version_file(
+    project: &str,
+    game_version: &str,
+    mut fetch: impl FnMut(&str) -> Result<String, String>,
+) -> Result<(String, String, Option<String>), String> {
+    let body = fetch(&versions_url(project, game_version))?;
+    match parse_version_file(&body) {
+        Ok(found) => Ok(found),
+        Err(err) => {
+            let is_empty_or_unmatched_array = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .is_some_and(|v| v.as_array().is_some());
+            if is_empty_or_unmatched_array {
+                let all_body = fetch(&all_versions_url(project))?;
+                parse_version_file(&all_body)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 /// Fetches the version list, then the pack, and writes it into `dir`.
-fn download_pack(versions: &str, dir: &Path) -> Message {
-    let (url, name, sha1) = match get_text(versions).and_then(|body| parse_version_file(&body)) {
+fn download_pack(project: &str, game_version: &str, dir: &Path) -> Message {
+    let (url, name, sha1) = match resolve_version_file(project, game_version, get_text) {
         Ok(found) => found,
         Err(reason) => return Message::Failed(reason),
     };
@@ -635,5 +666,49 @@ mod tests {
         std::fs::write(dir.join("p (2).zip"), b"x").unwrap();
         assert_eq!(free_path(&dir, "p.zip"), Some(dir.join("p (3).zip")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_version_file_prefers_exact_game_version_without_fallback() {
+        let mut calls = Vec::new();
+        let res = resolve_version_file("abc", "26.4", |url| {
+            calls.push(url.to_owned());
+            Ok(r#"[{"files":[{"url":"https://e/exact.zip","filename":"exact.zip","primary":true}]}]"#.into())
+        })
+        .unwrap();
+        assert_eq!(res.0, "https://e/exact.zip");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0], versions_url("abc", "26.4"));
+    }
+
+    #[test]
+    fn resolve_version_file_falls_back_to_newest_version_when_game_version_is_empty() {
+        let mut calls = Vec::new();
+        let res = resolve_version_file("abc", "26.4", |url| {
+            calls.push(url.to_owned());
+            if url == versions_url("abc", "26.4") {
+                Ok("[]".into())
+            } else {
+                Ok(r#"[{"files":[{"url":"https://e/263.zip","filename":"263.zip","primary":true}]}]"#.into())
+            }
+        })
+        .unwrap();
+        assert_eq!(res.0, "https://e/263.zip");
+        assert_eq!(
+            calls,
+            vec![versions_url("abc", "26.4"), all_versions_url("abc")]
+        );
+    }
+
+    #[test]
+    fn resolve_version_file_does_not_mask_fetch_errors() {
+        let mut calls = 0;
+        let err = resolve_version_file("abc", "26.4", |_| {
+            calls += 1;
+            Err("HTTP 503".into())
+        })
+        .unwrap_err();
+        assert_eq!(err, "HTTP 503");
+        assert_eq!(calls, 1);
     }
 }

@@ -80,6 +80,7 @@ fn stand_in(registry: &str, entry: &str) -> Option<&'static str> {
     Some(match (registry, entry) {
         (BIOMES, "minecraft:dappled_forest") => "minecraft:forest",
         (BIOMES, "minecraft:pale_garden") => "minecraft:dark_forest",
+        (BIOMES, "minecraft:ice_caves") => "minecraft:dripstone_caves",
         (BIOMES, "minecraft:sulfur_caves") => "minecraft:dripstone_caves",
         (BIOMES, _) => "minecraft:plains",
         (DAMAGE_TYPE, _) => "minecraft:generic",
@@ -875,5 +876,13 @@ mod tests {
         let mut none = regs();
         tags(ServerVersion::V1_21_1, &IdMaps::new(), &mut none);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn ice_caves_falls_back_to_dripstone_caves_for_older_clients() {
+        assert_eq!(
+            stand_in(BIOMES, "minecraft:ice_caves"),
+            Some("minecraft:dripstone_caves")
+        );
     }
 }
