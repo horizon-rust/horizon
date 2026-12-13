@@ -1787,8 +1787,11 @@ pub mod tests {
         (&mut r as &mut dyn Registrar).place_provider("test:charms", Arc::new(Charms));
         (&mut r as &mut dyn Registrar).place_provider("charms", Arc::new(Charms));
         let invalid = r.block_entity_type_key("minecraft:");
-        (&mut r as &mut dyn Registrar)
-            .block_entity_capability(&ITEMS, &invalid, |_, at| Some(Box::new(Pipe(at))));
+        (&mut r as &mut dyn Registrar).block_entity_capability(
+            &ITEMS,
+            &invalid,
+            |_, _, _, offer| offer.offer(|_, at| Box::new(Pipe(at))),
+        );
         assert_eq!(r.refused.len(), 3, "{:?}", r.refused);
         assert!(
             r.refused[0]

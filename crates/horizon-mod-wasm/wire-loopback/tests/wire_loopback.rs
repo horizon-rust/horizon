@@ -1397,6 +1397,22 @@ fn wire_loopback_provider_queries_return_owned_options_and_atomic_cursor_writeba
     mod_api::__private::initialize().unwrap();
     let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
     use mod_api::*;
+    struct NoopBlockProvider;
+    impl<T: ?Sized> BlockCapabilityProvider<T> for NoopBlockProvider {
+        fn offers(
+            &self,
+            _: &dyn LevelHost,
+            _: [i32; 3],
+            _: Option<Direction>,
+            _: BlockState,
+            _: Option<BlockEntityRef>,
+        ) -> bool {
+            false
+        }
+        fn provide(&self, _: &mut dyn ServerHost, _: BlockSide) -> Option<Box<T>> {
+            None
+        }
+    }
     struct Table;
     impl CapabilityProviders for Table {}
     impl BlocksCapabilityProviders for Table {
@@ -1412,9 +1428,7 @@ fn wire_loopback_provider_queries_return_owned_options_and_atomic_cursor_writeba
                 (Some(_), None) => {
                     *index += 1;
                     Some((
-                        BlockProviderOf::EnergyHandler(Arc::new(
-                            |_: &mut dyn ServerHost, _: BlockSide| None::<Box<dyn EnergyHandler>>,
-                        )),
+                        BlockProviderOf::EnergyHandler(Arc::new(NoopBlockProvider)),
                         "test:block",
                         true,
                     ))
@@ -1422,11 +1436,7 @@ fn wire_loopback_provider_queries_return_owned_options_and_atomic_cursor_writeba
                 (None, Some(_)) => {
                     *index += 4;
                     Some((
-                        BlockProviderOf::ResourceHandlerItemResource(Arc::new(
-                            |_: &mut dyn ServerHost, _: BlockSide| {
-                                None::<Box<dyn ResourceHandler<ItemResource>>>
-                            },
-                        )),
+                        BlockProviderOf::ResourceHandlerItemResource(Arc::new(NoopBlockProvider)),
                         "test:plain_block",
                         false,
                     ))
