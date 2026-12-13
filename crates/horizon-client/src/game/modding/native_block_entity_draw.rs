@@ -34,6 +34,9 @@ pub(super) struct StandaloneGeometry {
     slots: Vec<Option<Vec<super::minecarts::PreparedModelFace>>>,
     translucent: Vec<bool>,
     bounds: Vec<[[f32; 3]; 2]>,
+    fluid_looks: std::cell::RefCell<
+        FxHashMap<mod_api::FluidKey, Option<super::native_fluid_render::ResolvedFluidLook>>,
+    >,
 }
 
 /// Whether a resolved slot can take instances, and the local box used to cull copies.
@@ -97,7 +100,19 @@ impl StandaloneGeometry {
             slots,
             translucent,
             bounds,
+            fluid_looks: std::cell::RefCell::new(FxHashMap::default()),
         }
+    }
+
+    pub(super) fn with_fluid_look<R>(
+        &self,
+        key: mod_api::FluidKey,
+        resolve: impl FnOnce() -> Option<super::native_fluid_render::ResolvedFluidLook>,
+        read: impl FnOnce(Option<&super::native_fluid_render::ResolvedFluidLook>) -> R,
+    ) -> R {
+        let mut cache = self.fluid_looks.borrow_mut();
+        let entry = cache.entry(key).or_insert_with(resolve);
+        read(entry.as_ref())
     }
 
     pub(super) fn instance_slot(&self, slot: u32) -> Option<InstanceSlot> {

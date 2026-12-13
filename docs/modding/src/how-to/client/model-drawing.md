@@ -175,6 +175,24 @@ draw.fluid_box(&tank.stack, [0.125, 0.0625, 0.125, 0.875, level, 0.875], options
 - The stack is `minecraft:water` or `minecraft:lava` with no components. Any other fluid,
   an unresolved one or a component patch is `FluidBoxError::UnsupportedFluid`.
 - Each face tiles the fluid's animated still sprite once per block, cut at whole-block lines.
+
+To reuse the engine's resolved still sprite, tint, and block light level in custom blocks-atlas
+fluid geometry (or to scale the fluid's tint alpha for `FluidBoxOptions::with_argb`), query
+`host.fluid_look(&stack) -> Option<FluidLook>` on `ClientRenderClientHost`:
+
+```rust,ignore
+if let Some(look) = host.fluid_look(&tank.stack) {
+    let argb = (look.tint & 0x00FF_FFFF) | (alpha << 24);
+    let options = FluidBoxOptions::new(false, 4.0 / 1024.0).with_argb(argb);
+    draw.fluid_box(&tank.stack, bounds, options)?;
+}
+```
+
+`look.sprite` is the stitched blocks-atlas key (`minecraft:` stripped, e.g. `block/water_still`,
+`block/lava_still`, `missingno`; mod namespaces kept), ready to pass directly to
+`host.texture_sprites(&[&look.sprite])`. Flowing fluid IDs resolve to their source fluid's still
+appearance, and stack components do not affect the answer. Cache the result per frame and
+invalidate when `host.block_sprites_version()` changes.
   Each tile keeps its place in the sprite. The box is not inset. `uv_shrink_ratio` is the
   sprite's `TextureAtlasSprite.uvShrinkRatio` (`0.0..=1.0`), and `render_bottom` adds the bottom face.
 - The colour is the stack's tint (plain water `0xFF3F76E4`, lava white), never the biome's

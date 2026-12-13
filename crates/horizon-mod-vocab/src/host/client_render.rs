@@ -177,6 +177,24 @@ pub trait ClientRenderClientHost {
     fn player_skin(&self, entity: EntityRef) -> Option<PlayerSkin>;
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
+    /// Still-fluid appearance (stitched blocks-atlas sprite key, `0xAARRGGBB` tint, and block
+    /// light level `0..=15`) resolved for `fluid`, matching [`BlockEntityDrawContext::fluid_box`].
+    ///
+    /// Returns `None` for empty (`amount == 0` or `minecraft:empty`) or unresolved fluids, before
+    /// the blocks atlas is loaded, or on restricted/partial client hosts without fluid-render
+    /// state. Flowing fluid IDs (`minecraft:flowing_water`, `minecraft:flowing_lava`, and a mod
+    /// fluid's flowing form) resolve to their source fluid's still appearance. Stack components
+    /// do not affect the answer.
+    ///
+    /// Pass `look.sprite` directly to [`texture_sprites`](Self::texture_sprites) (for
+    /// `WorldDrawn::block_sprites`), not `quad`/`cube` (which look up the GUI atlas). Callers
+    /// drawing per frame should cache the result and invalidate when
+    /// [`block_sprites_version`](Self::block_sprites_version) changes.
+    #[access(PublishedResources)]
+    #[default_on_unavailable]
+    fn fluid_look(&self, fluid: &FluidStack) -> Option<FluidLook>;
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: changes each time the resources load (a resource pack turned on or off can move every
     /// sprite): ask `native_block_sprites` again then. API 380.
     #[access(PublishedResources)]
