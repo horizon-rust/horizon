@@ -841,6 +841,8 @@ pub struct Facts {
     /// The Minecraft version, when the file names one (a modpack does).
     pub game: Option<String>,
     pub requires: Vec<Requirement>,
+    /// Original Java jars the mod layers, in manifest order.
+    pub jars: Vec<crate::manifest::JarRef>,
 }
 
 impl Facts {
@@ -909,6 +911,7 @@ pub fn inspect(kind: &Kind, path: &Path) -> Result<Facts, String> {
                 version: Some(m.version),
                 api: m.api,
                 side: Some(m.side),
+                jars: m.jar,
                 ..Facts::default()
             })
         }

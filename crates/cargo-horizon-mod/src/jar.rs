@@ -223,7 +223,7 @@ fn use_jar_in(mod_dir: &Path, path: &Path, take: Vec<String>, store: &Path) -> R
 }
 
 /// Every file name in the jar at `path`.
-fn jar_names(path: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn jar_names(path: &Path) -> Result<Vec<String>, String> {
     let error = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let file = fs::File::open(path).map_err(|e| error(&e))?;
     let archive = zip::ZipArchive::new(file).map_err(|e| error(&e))?;
