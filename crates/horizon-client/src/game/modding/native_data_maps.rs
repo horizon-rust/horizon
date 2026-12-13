@@ -1352,7 +1352,7 @@ mod tests {
                 items
                     .iter()
                     .map(|item| match item {
-                        Tag::String(s) => Some(s.to_string()),
+                        Tag::String(s) => s.to_string().ok(),
                         _ => None,
                     })
                     .collect()
@@ -1360,7 +1360,7 @@ mod tests {
         }
 
         struct StoreHost<'a>(&'a DataMaps);
-        impl mod_api::host::data_maps::DataMapsBackend for StoreHost<'_> {
+        impl mod_api::prelude::DataMapsBackend for StoreHost<'_> {
             fn data_map_value(
                 &self,
                 registry: &str,
@@ -1377,11 +1377,15 @@ mod tests {
                 self.0.entries(registry, map)
             }
         }
+        use mod_api::__private::game::BackendRefOf;
         impl mod_api::Host for StoreHost<'_> {
             fn backend(&self) -> Option<mod_api::BackendRef<'_>> {
                 Some(mod_api::BackendRef::of(self))
             }
         }
+        mod_api::impl_host_areas!(StoreHost<'_>);
+        impl mod_api::Backend for StoreHost<'_> {}
+        mod_api::impl_backend_areas!(StoreHost<'_>, except(data_maps));
 
         let f = files(&[(
             "data_maps/mymod:item/traits",
@@ -1405,7 +1409,10 @@ mod tests {
             ],
         )]);
         let server_maps = DataMaps::load(
-            &[TraitsMap.ty()],
+            &[mod_api::DataMapType::new("mymod:traits", "minecraft:item")
+                .merger(DataMapMerger::ListAppend)
+                .remover(DataMapRemover::ListItems)
+                .sync(DataMapSync::Optional)],
             &horizon_world::loot::PackOverlay {
                 files: &f,
                 ..horizon_world::loot::PackOverlay::NONE
@@ -1418,21 +1425,27 @@ mod tests {
                 "minecraft:apple".to_owned(),
                 vec!["sweet".to_owned(), "red".to_owned()],
             )),
-            Err(mod_api::DataMapEntryDecodeError {
-                entry: "minecraft:coal".to_owned(),
-            }),
+            Err("minecraft:coal".to_owned()),
             Ok((
                 "minecraft:stick".to_owned(),
                 vec!["wood".to_owned(), "fuel".to_owned()],
             )),
         ];
+        let summarize = |items: Vec<
+            Result<(String, Vec<String>), mod_api::DataMapEntryDecodeError>,
+        >| {
+            items
+                .iter()
+                .map(|item| item.clone().map_err(|error| error.entry))
+                .collect::<Vec<_>>()
+        };
 
         // Server-side decoded walk reports malformed coal while apple and stick arrive.
         let server_items: Vec<_> =
             mod_api::data_map_decoded_entries(&StoreHost(&server_maps), &TraitsMap)
                 .expect("server map")
                 .collect();
-        assert_eq!(server_items, expected);
+        assert_eq!(summarize(server_items), expected);
 
         // Sync across the wire (encode -> chunk -> reassemble -> decode -> client DataMaps).
         let snapshot = server_maps.sync_snapshot().expect("synced snapshot");
@@ -1451,6 +1464,6 @@ mod tests {
             mod_api::data_map_decoded_entries(&StoreHost(&client_maps), &TraitsMap)
                 .expect("client map")
                 .collect();
-        assert_eq!(client_items, expected);
+        assert_eq!(summarize(client_items), expected);
     }
 }
