@@ -447,6 +447,7 @@ impl Game<'_> {
     pub(super) fn tick_paintings(&mut self) {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
+        let mut round = self.native_tick_round();
         let mut i = 0;
         while i < self.paintings.len() {
             let (lo, hi) = self.paintings[i].bounds();
@@ -455,6 +456,24 @@ impl Game<'_> {
                 i += 1;
                 continue;
             }
+            let id = self.paintings[i].id;
+            if !self.native_tick_pre_one(&mut round, id, "minecraft:painting") {
+                if self.paintings.get(i).is_some_and(|p| p.id == id) {
+                    i += 1;
+                } else if let Some(pos) = self.paintings.iter().position(|p| p.id == id) {
+                    i = pos + 1;
+                }
+                continue;
+            }
+            // The hook had `&mut self`: find the painting again by id.
+            let Some(pos) = (if self.paintings.get(i).is_some_and(|p| p.id == id) {
+                Some(i)
+            } else {
+                self.paintings.iter().position(|p| p.id == id)
+            }) else {
+                continue;
+            };
+            i = pos;
             self.paintings[i].check_interval += 1;
             if self.paintings[i].check_interval >= 100 {
                 self.paintings[i].check_interval = 0;
@@ -463,7 +482,19 @@ impl Game<'_> {
                     continue;
                 }
             }
-            i += 1;
+            if self.paintings.get(i).is_some_and(|p| p.id == id) {
+                self.native_tick_post_one(&round, id, "minecraft:painting");
+                if self.paintings.get(i).is_some_and(|p| p.id == id) {
+                    i += 1;
+                } else if let Some(pos) = self.paintings.iter().position(|p| p.id == id) {
+                    i = pos + 1;
+                }
+            } else if self.paintings.iter().any(|p| p.id == id) {
+                self.native_tick_post_one(&round, id, "minecraft:painting");
+                if let Some(pos) = self.paintings.iter().position(|p| p.id == id) {
+                    i = pos + 1;
+                }
+            }
         }
     }
     /// PaintingRenderer: the variant on the front, the back texture behind and

@@ -6,13 +6,17 @@ pub trait Hooks {
     /// about to tick in the server level `dimension` (NeoForge's `EntityTickEvent.Pre`, posted
     /// around `Entity.commonTick` and `tick` in `ServerLevel.tickNonPassenger`). Set `canceled`
     /// and it does not tick this tick: a mob has no AI, physics or effects, an item no movement,
-    /// ageing or merging, a minecart or boat no motion, and `entity_tick_post` is not told.
+    /// ageing or merging, a minecart or boat no motion, an item frame or painting no survival
+    /// check, a thrown trident no flight, pickup or despawn, an armor stand no gravity, physics
+    /// or effects, and `entity_tick_post` is not told.
     /// Horizon ticks a family of entities together, so mobs and items hear every Pre before the
-    /// first of them ticks; minecarts and boats hear theirs one by one. Told for the mobs, item
-    /// entities, minecarts and boats that tick: those in an entity-ticking chunk, not a player's
-    /// boat or cart (it ticks with the player). To receive this hook, also implement
-    /// `entity_tick_listened` and set `listened` to `true`. Check `kind` and keep the callback
-    /// cheap because it runs for each eligible entity. Server-side.
+    /// first of them ticks; minecarts, boats, item frames, glow item frames, paintings, thrown
+    /// tridents and armor stands hear theirs one by one. Told for the mobs, item entities,
+    /// minecarts, boats, item frames, glow item frames, paintings, thrown tridents and armor
+    /// stands that tick: those in an entity-ticking chunk, not a player's boat or cart (it ticks
+    /// with the player). To receive this hook, also implement `entity_tick_listened` and set
+    /// `listened` to `true`. Check `kind` and keep the callback cheap because it runs for each
+    /// eligible entity. Server-side.
     #[hook(
         side = "server",
         contract = "cancel",

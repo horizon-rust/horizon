@@ -546,9 +546,13 @@ impl Game<'_> {
         let extinguished = {
             let rain = self.arrow_rain();
             // Block-contact hooks are already delivered by the game's inside pass.
-            let (ticks, extinguished) =
-                self.arrow_scene(&rain)
-                    .apply_block_effects(from, to, t.fall_distance, t.fire_ticks, |_, _, _| {});
+            let (ticks, extinguished) = self.arrow_scene(&rain).apply_block_effects(
+                from,
+                to,
+                t.fall_distance,
+                t.fire_ticks,
+                |_, _, _| {},
+            );
             t.fire_ticks = ticks;
             extinguished
         };
@@ -568,6 +572,7 @@ impl Game<'_> {
         }
         let catchers = self.trident_catchers();
         let ticking = self.entity_ticking_area();
+        let mut round = self.native_tick_round();
         let mut targets = self.projectile_targets();
         targets.extend(self.lan_projectile_targets());
         let mut i = 0;
@@ -578,6 +583,24 @@ impl Game<'_> {
                 i += 1;
                 continue;
             }
+            let id = self.tridents[i].id;
+            if !self.native_tick_pre_one(&mut round, id, "minecraft:trident") {
+                if self.tridents.get(i).is_some_and(|t| t.id == id) {
+                    i += 1;
+                } else if let Some(pos) = self.tridents.iter().position(|t| t.id == id) {
+                    i = pos + 1;
+                }
+                continue;
+            }
+            // The hook had `&mut self`: find the trident again by id.
+            let Some(pos) = (if self.tridents.get(i).is_some_and(|t| t.id == id) {
+                Some(i)
+            } else {
+                self.tridents.iter().position(|t| t.id == id)
+            }) else {
+                continue;
+            };
+            i = pos;
             let mut t = self.tridents.remove(i);
             t.previous = t.position;
             t.age += 1;
@@ -1099,9 +1122,17 @@ impl Game<'_> {
                 }
             }
             let (id, from, to) = (t.id, t.previous, t.position);
-            self.tridents.insert(i, t);
+            let insert_at = i.min(self.tridents.len());
+            self.tridents.insert(insert_at, t);
             self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
-            i += 1;
+            self.native_tick_post_one(&round, id, "minecraft:trident");
+            if self.tridents.get(insert_at).is_some_and(|t| t.id == id) {
+                i = insert_at + 1;
+            } else if let Some(pos) = self.tridents.iter().position(|t| t.id == id) {
+                i = pos + 1;
+            } else {
+                i = insert_at;
+            }
         }
     }
     /// ThrownTridentRenderer.

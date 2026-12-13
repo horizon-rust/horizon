@@ -420,7 +420,11 @@ impl Game<'_> {
         for (i, f) in self.item_frames.iter().enumerate() {
             let mut canceled = false;
             self.native_client_targeting(
-                if f.glow { "glow_item_frame" } else { "item_frame" },
+                if f.glow {
+                    "glow_item_frame"
+                } else {
+                    "item_frame"
+                },
                 f.id as i32,
                 &mut canceled,
             );
@@ -844,6 +848,7 @@ impl Game<'_> {
     pub(super) fn tick_item_frames(&mut self) {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
+        let mut round = self.native_tick_round();
         let mut i = 0;
         while i < self.item_frames.len() {
             let at = center(&self.item_frames[i]);
@@ -851,12 +856,33 @@ impl Game<'_> {
                 i += 1;
                 continue;
             }
+            let (id, kind) = (self.item_frames[i].id, self.item_frames[i].kind());
+            if !self.native_tick_pre_one(&mut round, id, kind) {
+                if self.item_frames.get(i).is_some_and(|f| f.id == id) {
+                    i += 1;
+                } else if let Some(pos) = self.item_frames.iter().position(|f| f.id == id) {
+                    i = pos + 1;
+                }
+                continue;
+            }
+            // The hook had `&mut self`: find the frame again by id.
+            let Some(pos) = (if self.item_frames.get(i).is_some_and(|f| f.id == id) {
+                Some(i)
+            } else {
+                self.item_frames.iter().position(|f| f.id == id)
+            }) else {
+                continue;
+            };
+            i = pos;
             self.item_frames[i].check_interval = self.item_frames[i].check_interval.wrapping_add(1);
             if self.item_frames[i].check_interval.is_multiple_of(100) {
                 let mut f = self.item_frames[i].clone();
                 if !self.frame_survives(&f) && !self.hanging_break_cancelled(f.kind(), f.pos, false)
                 {
-                    self.item_frames.remove(i);
+                    if let Some(rm) = self.item_frames.iter().position(|g| g.id == id) {
+                        self.item_frames.remove(rm);
+                        i = rm;
+                    }
                     // BlockAttachedEntity.tick discards without a death event.
                     self.audio
                         .play(&sound(&f, "break"), Some(center(&f)), 1.0, 1.0);
@@ -870,7 +896,19 @@ impl Game<'_> {
                     continue;
                 }
             }
-            i += 1;
+            if self.item_frames.get(i).is_some_and(|f| f.id == id) {
+                self.native_tick_post_one(&round, id, kind);
+                if self.item_frames.get(i).is_some_and(|f| f.id == id) {
+                    i += 1;
+                } else if let Some(pos) = self.item_frames.iter().position(|f| f.id == id) {
+                    i = pos + 1;
+                }
+            } else if self.item_frames.iter().any(|f| f.id == id) {
+                self.native_tick_post_one(&round, id, kind);
+                if let Some(pos) = self.item_frames.iter().position(|f| f.id == id) {
+                    i = pos + 1;
+                }
+            }
         }
     }
     /// ItemFrameRenderer: the frame model, then the item half size on its face.
