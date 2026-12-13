@@ -15,7 +15,7 @@ pub trait Hooks {
         contract = "listen",
         scope = "item",
         key = "stack",
-        neoforge = "none (vanilla Item.releaseUsing; LivingEntityUseItemEvent.Stop is living_entity_use_item_stop)"
+        neoforge = "LivingEntityUseItemEvent.Stop"
     )]
     fn release_using();
 }
