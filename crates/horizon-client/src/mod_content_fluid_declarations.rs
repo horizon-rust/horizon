@@ -12,7 +12,12 @@ pub fn accept_world_fluids(mods: &mut [ContentMod], fluids: &[FluidLook]) {
             continue;
         };
         match owner.content.fluids.iter_mut().find(|f| f.id == fluid.id) {
-            Some(look) => look.world = fluid.world,
+            Some(look) => {
+                look.world = fluid.world.clone();
+                if fluid.bucket_item.is_some() {
+                    look.bucket_item = fluid.bucket_item.clone();
+                }
+            }
             None => owner.content.fluids.push(fluid.clone()),
         }
     }
