@@ -116,18 +116,22 @@ pub fn stage_for_run(mod_dir: &Path, extra: &[String], default_store: &Path) -> 
     Ok(())
 }
 
+const USE_JAR_SPEC: crate::cli::Spec = crate::cli::Spec {
+    command: "use-jar",
+    usage: USAGE,
+    flags: &[crate::cli::Flag::multi("--take")],
+    positionals: crate::cli::Positionals::exact(1),
+    passthrough: false,
+};
+
 pub fn run(args: &[String]) -> Result<(), String> {
-    let Some((path, rest)) = args.split_first() else {
-        return Err(USAGE.into());
-    };
-    let mut take = Vec::new();
-    let mut rest = rest.iter();
-    while let Some(arg) = rest.next() {
-        match (arg.as_str(), rest.next()) {
-            ("--take", Some(prefix)) => take.push(prefix.clone()),
-            _ => return Err(USAGE.into()),
-        }
-    }
+    let parsed = USE_JAR_SPEC.parse(args)?;
+    let path = parsed.positionals()[0];
+    let take = parsed
+        .values("--take")
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
     use_jar_in(Path::new("."), Path::new(path), take, &default_jar_store())
 }
 
