@@ -70,13 +70,13 @@ pub enum DragKind {
     Clone,
 }
 
-/// Identity and location of a player pressing a mod container button.
+/// Identity and optional location of a player pressing a mod menu button.
 // exhaustive: the game builds it with a literal; mods only read it
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct MenuButtonContext {
     pub player: u128,
     pub player_entity_id: i32,
-    pub pos: [i32; 3],
+    pub pos: Option<[i32; 3]>,
     pub id: i32,
 }
 /// The logical side on which a menu click runs.

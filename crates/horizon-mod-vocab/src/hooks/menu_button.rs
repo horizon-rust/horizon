@@ -2,14 +2,18 @@
 // catalog-order: 0031
 
 pub trait Hooks {
-    /// A player pressed a mod container's button (`clickMenuButton`), on
-    /// the server. The block entity is out of the world during the call;
-    /// mods may change it and the clicking player's carried stack.
+    /// A player pressed a mod menu's button (`clickMenuButton`), on the server.
+    /// Runs for both block-backed and blockless mod menus, routed to the open
+    /// menu's `MenuPart`. For a block-backed menu, `entity` is `Some` (out of
+    /// the world during the call) and `context.pos` is its block position; for
+    /// a blockless menu, `entity` is always `None` even when an optional
+    /// `context.pos` was supplied. Mods may change `entity` (when present) and
+    /// the clicking player's carried stack.
     #[hook(
         side = "server",
         contract = "listen",
-        scope = "block_entity",
-        key = "entity",
+        scope = "menu",
+        key = "menu",
         neoforge = "none (NeoForge has no such event; vanilla AbstractContainerMenu.clickMenuButton)"
     )]
     fn menu_button();

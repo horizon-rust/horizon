@@ -1596,7 +1596,7 @@ And `/damage` on a mob `by` one entity `from` another with a melee damage type g
 one, where vanilla gives the `by` one.
 
 
-`menu_button` handles a mod container's button (`AbstractContainerMenu.clickMenuButton(Player, int)`) on the server, for single player and LAN guests. It exposes the player identity, button, block entity and mutable carried stack, so a widget outside the slots can take or give what the player carries.
+`menu_button` handles a mod menu's button (`AbstractContainerMenu.clickMenuButton(Player, int)`) on the server, for single player and LAN guests, on both block-backed and blockless mod menus via `MenuPart::menu_button`. It exposes the player identity, optional position, button id, optional block entity (present only for block-backed menus; a position alone on a blockless menu never lends a block entity) and mutable carried stack, so a widget outside the slots can take or give what the player carries.
 
 - `native_block_entity_sync(pos)`, which sends the block and its update tag to clients again
   (`Level.sendBlockUpdated`): with the level's block changes, to the players who see its chunk, once per position

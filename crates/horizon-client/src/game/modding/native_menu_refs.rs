@@ -229,7 +229,7 @@ impl Game<'_> {
         (host.hub.holder_guest(guest.uuid, self.dim.id())?.conn == guest.conn).then_some(())?;
         (guest.menu_generation == menu.fields().generation).then_some(())?;
         if let Some(open) = &guest.menu {
-            (open.window == menu.fields().window && open.hidden.is_empty()).then_some(guest)
+            (open.window == menu.fields().window).then_some(guest)
         } else {
             let play = host.play.get(&guest.conn);
             let menus = host.menus.get(&guest.conn);
@@ -338,6 +338,9 @@ impl Game<'_> {
                 n @ 27..=35 => Some(MenuSlotBacking::Player(n - 27)),
                 _ => None,
             };
+        }
+        if open.hidden.contains(&slot) {
+            return None;
         }
         Some(match open.slots.backing(world, slot)? {
             SlotBacking::Block(pos, n) if pos.1 == VEHICLE_KEY_Y => MenuSlotBacking::Entity {

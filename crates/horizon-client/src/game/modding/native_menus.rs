@@ -165,6 +165,7 @@ impl Game<'_> {
             return Ok(None);
         }
         self.close_for_open(conn, replace);
+        let hidden = Self::registered_menu_hidden_slots(&id, kind.slots);
         let host = self.lan.as_mut().ok_or(OpenMenuError::PlayerUnavailable)?;
         let window = host.hub.open_menu_window(
             conn,
@@ -176,6 +177,9 @@ impl Game<'_> {
             Some(extra),
         );
         if window.is_some() {
+            if !hidden.is_empty() {
+                host.hub.hide_menu_slots(conn, hidden);
+            }
             self.player_menu_opening(conn);
         }
         Ok(window)
