@@ -1,3 +1,0 @@
-ids = ["handle:MobRef::move_to_path", "handle:GoalContext::move_to_path"]
-why = "A mod-supplied path now matches vanilla `PathNavigation.moveTo(Path, speed)` and `recomputePath` on nearby block changes: with no earlier search the supplied path is kept, and after an earlier search a block change re-searches to that last searched target instead of dropping the path."
-migrate = "No signature change. If a mod relied on a block change dropping a supplied path, check `is_done` or call `stop_navigation` explicitly."
