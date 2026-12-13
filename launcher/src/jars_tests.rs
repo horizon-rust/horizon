@@ -101,6 +101,7 @@ fn cache_hits_are_offline_and_corrupt_files_are_not_silently_replaced() {
     prepare_with(
         &home.0,
         &requirements(std::slice::from_ref(&jar)),
+        &BTreeSet::new(),
         Permission::Refuse,
         |_| panic!("cache hit must not use the network"),
         |_, _, _| panic!("download"),
@@ -110,6 +111,7 @@ fn cache_hits_are_offline_and_corrupt_files_are_not_silently_replaced() {
     let error = prepare_with(
         &home.0,
         &requirements(&[jar]),
+        &BTreeSet::new(),
         Permission::Allow,
         |_| panic!("corrupt cache must fail"),
         |_, _, _| panic!("download"),
@@ -144,6 +146,7 @@ fn all_missing_hashes_share_one_consent_and_each_download_once() {
     prepare_with(
         &home.0,
         &jars,
+        &BTreeSet::new(),
         Permission::Ask(&ask),
         |missing| {
             assert_eq!(prompts.get(), 1, "consent precedes metadata requests");
@@ -177,6 +180,7 @@ fn all_missing_hashes_share_one_consent_and_each_download_once() {
     let refusal = prepare_with(
         &home.0,
         &jars,
+        &BTreeSet::new(),
         Permission::Refuse,
         |_| panic!("a shared missing jar must refuse before lookup"),
         |_, _, _| panic!("a shared missing jar must refuse before downloads"),
@@ -200,6 +204,7 @@ fn one_unresolved_hash_refuses_the_whole_batch_before_any_download() {
     let error = prepare_with(
         &home.0,
         &requirements(&[first.clone(), second.clone()]),
+        &BTreeSet::new(),
         Permission::Allow,
         |missing| {
             assert_eq!(missing.len(), 2);
@@ -230,6 +235,7 @@ fn headless_refusal_is_actionable_and_never_contacts_modrinth() {
     let error = prepare_with(
         &home.0,
         &requirements(&[jar]),
+        &BTreeSet::new(),
         Permission::Refuse,
         |_| panic!("headless refusal must be offline"),
         |_, _, _| panic!("download"),
@@ -249,6 +255,7 @@ fn declined_consent_and_missing_or_failed_lookup_never_download() {
     let error = prepare_with(
         &home.0,
         &requirements(std::slice::from_ref(&jar)),
+        &BTreeSet::new(),
         Permission::Ask(&ask),
         |_| panic!("declined consent must not contact Modrinth"),
         |_, _, _| panic!("declined"),
@@ -269,6 +276,7 @@ fn declined_consent_and_missing_or_failed_lookup_never_download() {
         let error = prepare_with(
             &home.0,
             &requirements(std::slice::from_ref(&jar)),
+            &BTreeSet::new(),
             Permission::Ask(&ask),
             |_| {
                 assert!(consented.get());
@@ -313,6 +321,7 @@ fn failed_metadata_lookup_names_every_missing_jar_but_not_cache_hits() {
         let error = prepare_with(
             &home.0,
             &jars,
+            &BTreeSet::new(),
             Permission::Ask(&ask),
             |missing| {
                 assert_eq!(prompts.get(), 1);
@@ -557,5 +566,178 @@ helper='src/lib.rs'
     assert!(
         error.contains("E_MIXIN_INVALID: aerobatica:turn-handler: invalid fingerprint"),
         "{error}"
+    );
+}
+
+#[test]
+fn registry_owned_jars_download_unprompted_while_other_jars_prompt_alone() {
+    let home = Scratch::new();
+    let (reg_jar, reg_bytes) = source(b"registry-only");
+    let (shared_jar, shared_bytes) = source(b"shared-with-registry");
+    let (other_jar, other_bytes) = source(b"non-registry-only");
+    let registry_owners = BTreeSet::from(["reg_mod".to_owned()]);
+
+    // (a) Registry-owned jars (including one shared with another mod) download unprompted.
+    let reg_only = collect_jar_requirements([
+        ("reg_mod", [reg_jar.clone(), shared_jar.clone()].as_slice()),
+        ("local_mod", [shared_jar.clone()].as_slice()),
+    ])
+    .unwrap();
+    let mut downloads = 0;
+    prepare_with(
+        &home.0,
+        &reg_only,
+        &registry_owners,
+        Permission::Ask(&|_| panic!("registry-owned jars must not prompt")),
+        |missing| {
+            assert_eq!(missing.len(), 2);
+            Ok(missing
+                .iter()
+                .map(|j| (j.sha512().to_owned(), j.sha512().to_owned()))
+                .collect())
+        },
+        |_, jar, dest| {
+            downloads += 1;
+            let bytes = if jar.sha512() == reg_jar.sha512() {
+                &reg_bytes
+            } else {
+                &shared_bytes
+            };
+            fs::write(dest, bytes).map_err(|e| e.to_string())
+        },
+    )
+    .unwrap();
+    assert_eq!(downloads, 2);
+
+    // (b) When a non-registry jar is also missing, only the non-registry jar is named in the prompt.
+    let home2 = Scratch::new();
+    let mixed = collect_jar_requirements([
+        ("reg_mod", [reg_jar.clone()].as_slice()),
+        ("local_mod", [other_jar.clone()].as_slice()),
+    ])
+    .unwrap();
+    let prompts = Cell::new(0);
+    let decline = |jars: &[&JarRef]| {
+        prompts.set(prompts.get() + 1);
+        assert_eq!(jars, &[&other_jar]);
+        false
+    };
+    let error = prepare_with(
+        &home2.0,
+        &mixed,
+        &registry_owners,
+        Permission::Ask(&decline),
+        |_| panic!("declined prompt must not contact Modrinth"),
+        |_, _, _| panic!("declined prompt must not download"),
+    )
+    .unwrap_err();
+    assert_eq!(prompts.get(), 1);
+    let PrepareError::Refused { missing } = error else {
+        panic!("expected refusal, got {error:?}");
+    };
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].jar, other_jar);
+
+    let prompts = Cell::new(0);
+    let accept = |jars: &[&JarRef]| {
+        prompts.set(prompts.get() + 1);
+        assert_eq!(jars, &[&other_jar]);
+        true
+    };
+    let mut downloaded = BTreeSet::new();
+    prepare_with(
+        &home2.0,
+        &mixed,
+        &registry_owners,
+        Permission::Ask(&accept),
+        |missing| {
+            assert_eq!(missing.len(), 2);
+            Ok(missing
+                .iter()
+                .map(|j| (j.sha512().to_owned(), j.sha512().to_owned()))
+                .collect())
+        },
+        |_, jar, dest| {
+            downloaded.insert(jar.sha512().to_owned());
+            let bytes = if jar.sha512() == reg_jar.sha512() {
+                &reg_bytes
+            } else {
+                &other_bytes
+            };
+            fs::write(dest, bytes).map_err(|e| e.to_string())
+        },
+    )
+    .unwrap();
+    assert_eq!(prompts.get(), 1);
+    assert_eq!(
+        downloaded,
+        BTreeSet::from([reg_jar.sha512().to_owned(), other_jar.sha512().to_owned()])
+    );
+}
+
+#[test]
+fn launch_registry_owners_comes_only_from_present_horizon_mod_entries() {
+    use crate::browser::{installed, Kind, SourceId};
+    let root = Scratch::new();
+    let game = root.0.join("game");
+    assert!(launch::registry_owners(&game).is_empty());
+    assert!(!game.exists(), "missing game dir must not be created");
+
+    fs::create_dir_all(game.join("horizon-mods")).unwrap();
+    fs::create_dir_all(game.join("resourcepacks")).unwrap();
+    fs::write(game.join("horizon-mods/reg_mod.hmod"), b"zip").unwrap();
+    fs::write(game.join("horizon-mods/modrinth_mod.hmod"), b"zip").unwrap();
+    fs::write(game.join("resourcepacks/pack.zip"), b"zip").unwrap();
+
+    let entry = |source, project: &str, kind, file: &str| installed::Entry {
+        source,
+        project: project.into(),
+        slug: project.into(),
+        title: project.into(),
+        kind,
+        version: "1.0.0".into(),
+        number: "1.0.0".into(),
+        file: file.into(),
+        checksum: String::new(),
+        page: String::new(),
+        dependency: false,
+        verdict: None,
+        skipped: Vec::new(),
+        namespaces: Vec::new(),
+    };
+    installed::Installed {
+        entries: vec![
+            entry(
+                SourceId::Horizon,
+                "reg_mod",
+                Kind::Mod,
+                "horizon-mods/reg_mod.hmod",
+            ),
+            entry(
+                SourceId::Horizon,
+                "missing_mod",
+                Kind::Mod,
+                "horizon-mods/missing_mod.hmod",
+            ),
+            entry(
+                SourceId::Horizon,
+                "pack",
+                Kind::ResourcePack,
+                "resourcepacks/pack.zip",
+            ),
+            entry(
+                SourceId::Modrinth,
+                "modrinth_mod",
+                Kind::Mod,
+                "horizon-mods/modrinth_mod.hmod",
+            ),
+        ],
+    }
+    .save(&game)
+    .unwrap();
+
+    assert_eq!(
+        launch::registry_owners(&game),
+        BTreeSet::from(["reg_mod".to_owned()])
     );
 }
