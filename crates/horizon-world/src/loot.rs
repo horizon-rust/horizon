@@ -434,6 +434,8 @@ pub struct LootData {
     enchantments: Vec<Enchantment>,
     /// Tag files' layers by (registry, tag id).
     tags: HashMap<(String, String), crate::tag_layers::TagLayers>,
+    /// Damage type IDs bound for this data load.
+    damage_types: std::collections::HashSet<String>,
     /// Smelting recipes in recipe id order: (ingredient, result, result count).
     smelting: Vec<(Value, String, i32)>,
 }
@@ -1061,6 +1063,17 @@ impl LootData {
                 Some((canonical_ingredient(&r["ingredient"]), result, count))
             })
             .collect();
+        let damage_types = if root.join("damage-catalog.json").exists() {
+            crate::damage_source::Catalog::load(root, overlay)?
+                .entries()
+                .map(|(_, entry)| entry.name.clone())
+                .collect()
+        } else {
+            let mut raw = HashMap::new();
+            load_kind(&all, "damage_type", &mut raw, overlay)?;
+            overlay_map(overlay, "damage_type", &mut raw);
+            raw.into_keys().collect()
+        };
         let binding = holder_sets::Binding::load(root, overlay, &items, &enchantments)?;
         let mut loaded = Self {
             holder_sets: Default::default(),
@@ -1070,6 +1083,7 @@ impl LootData {
             items,
             enchantments,
             tags,
+            damage_types,
             smelting,
         };
         binding.snapshot(&mut loaded)?;
@@ -1120,6 +1134,14 @@ impl LootData {
     /// Whether a registry tag (`entity_type`, `damage_type`, `item`...) holds `id`.
     pub fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
         self.tag(registry, tag).iter().any(|m| m == id)
+    }
+    /// Whether `damage_type` is in the damage type tag `tag`. `None` for an unknown damage type
+    /// or when no damage types were loaded.
+    pub(super) fn damage_type_in_tag(&self, damage_type: &str, tag: &str) -> Option<bool> {
+        if !self.damage_types.contains(damage_type) {
+            return None;
+        }
+        Some(self.in_tag("damage_type", tag, damage_type))
     }
     /// `EnchantmentHelper.getEnchantmentLevel(enchantment, entity)`: the best
     /// level on the items in the enchantment's slots.
