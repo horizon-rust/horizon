@@ -1368,4 +1368,17 @@ fn releasing_a_held_realms_slider_reports_the_click_once() {
 
     screen.other_slider = Some(2);
     assert!(screen.release(), "the expiration slider clicks");
+
+    // `Title::release` forwards the held-slider report to its caller (the
+    // game plays the click), and stays silent when nothing is held.
+    let mut title = crate::title::Title::new(
+        std::path::PathBuf::new(),
+        std::path::Path::new("/nonexistent/horizon-test-resources"),
+        "",
+    );
+    let mut held = listed(Vec::new());
+    held.settings_slider = Some(0);
+    title.mode = crate::title::Mode::Realms(held);
+    assert!(title.release(), "the title forwards the held slider");
+    assert!(!title.release(), "nothing held through the title, no click");
 }
