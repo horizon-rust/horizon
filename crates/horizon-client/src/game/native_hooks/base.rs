@@ -4849,6 +4849,18 @@ impl Game<'_> {
             day_time: self.world.day_time,
         })
     }
+    /// The client's tick rate state as the server last synchronised it
+    /// (`ClientLevel.tickRateManager`), `None` outside a client world.
+    pub(in crate::game) fn tick_rate(&self) -> Option<mod_api::ClientTickRate> {
+        self.remote
+            .as_ref()
+            .is_some_and(|r| r.has_level())
+            .then(|| mod_api::ClientTickRate {
+                tick_rate: self.clock.rate(),
+                frozen: self.clock.frozen(),
+                frozen_ticks_to_run: self.clock.frozen_ticks_to_run(),
+            })
+    }
     /// The saved key and modifiers for an owner-bound registration, or its declared default.
     pub(in crate::game) fn mod_key(
         &self,

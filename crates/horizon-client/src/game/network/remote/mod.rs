@@ -2698,6 +2698,8 @@ mod relative_teleport_tests;
 pub(crate) mod tests;
 
 #[cfg(test)]
+mod client_tick_rate_tests;
+#[cfg(test)]
 mod movement_input_tests;
 #[cfg(test)]
 #[path = "player_tick_tests.rs"]

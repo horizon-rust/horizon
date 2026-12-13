@@ -81,6 +81,19 @@ pub struct Clock {
     /// it modulo 24000 for the hour; `/time set` can make it negative.
     pub day_time: i64,
 }
+/// The client's tick rate state as the server last synchronised it
+/// (`ClientLevel.tickRateManager`, read via [`crate::prelude::ClientViewClientHost::tick_rate`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+// exhaustive: the game builds it with a literal; mods only read it
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientTickRate {
+    /// Target ticks per second (`TickRateManager.tickrate`).
+    pub tick_rate: f32,
+    /// Whether world ticking is frozen (`TickRateManager.isFrozen`).
+    pub frozen: bool,
+    /// Remaining frozen steps to run (`TickRateManager.frozenTicksToRun`).
+    pub frozen_ticks_to_run: i32,
+}
 /// What `read_columns` read: the blocks round each column's height (`bases`, none where it isn't loaded),
 /// as indexes into `palette`, a column after another, and three biome tints a column (grass, foliage, water).
 #[derive(Clone, Debug, PartialEq, Default)]
