@@ -724,7 +724,7 @@ impl Game<'_> {
         // ArmorStandItem.useOn: the stand's ENTITY_PLACE, by the player.
         let ctx = self.player_context(None);
         self.post_game_event("minecraft:entity_place", [foot.x, foot.y, foot.z], ctx);
-        self.world.modified.insert((pos[0] >> 4, pos[2] >> 4));
+        self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
         self.armor_stands.push(stand);
         if !self.creative {
             self.consume_held_for_transfer();
@@ -1288,7 +1288,7 @@ impl Game<'_> {
                 self.lan_entity_event(id as i32, 60, at);
                 self.death_poof(at, f64::from(width), f64::from(height));
                 let block = [a.position.x.floor() as i32, a.position.z.floor() as i32];
-                self.world.modified.insert((block[0] >> 4, block[1] >> 4));
+                self.world.mark_dirty((block[0] >> 4, block[1] >> 4));
             }
         }
         Ok(pass.moved)
@@ -1300,6 +1300,18 @@ impl Game<'_> {
     /// the earlier shulkers reaches — ones joined after it, or a distant one
     /// that happened to join first — ticks before the mobs, ahead of a later
     /// shulker's push.
+    ///
+    /// The box tested is the stand's swept box for this tick's travel, not
+    /// only its start-of-tick box: `travel` moves it by its velocity
+    /// (`tick_move_looking`; gravity settles after the move, in
+    /// `tick_settle`, so it moves nothing this tick), and the fluid current
+    /// added before travel (`push_by_fluid`) is at most 0.014 a tick on an
+    /// axis, which the inflate covers. A marker or `NoGravity` stand does
+    /// not travel, so its box alone is tested. A stand starting outside the
+    /// reach but travelling into it must still tick late: ticked early, it
+    /// would move into the lid's way before the shulker ticks and take the
+    /// push that tick, where vanilla ticks the earlier shulker first,
+    /// seeing the start box, and pushes nothing.
     pub(super) fn late_armor_stand_joins(&self) -> HashSet<horizon_client::join_seq::JoinSeq> {
         let reaches: Vec<(horizon_client::join_seq::JoinSeq, Aabb)> = self
             .mobs
@@ -1313,10 +1325,18 @@ impl Game<'_> {
         self.armor_stands
             .iter()
             .filter(|a| {
-                let bounds = a.bounds();
+                let step = if a.marker || a.no_gravity {
+                    Vec3::ZERO
+                } else {
+                    a.velocity
+                };
+                let swept = a
+                    .bounds()
+                    .expand_towards(step)
+                    .inflate(Vec3::new(0.014, 0.014, 0.014));
                 reaches
                     .iter()
-                    .any(|&(join, reach)| join < a.join && reach.intersects(bounds))
+                    .any(|&(join, reach)| join < a.join && reach.intersects(swept))
             })
             .map(|a| a.join)
             .collect()
@@ -1348,15 +1368,44 @@ impl Game<'_> {
         // (arismoko/horizon#916).
         self.tick_saved_invulnerable_time(self.armor_stands[i].id);
         self.armor_stand_location_effects(i, false);
-        // `LivingEntity.baseTick` -> `tickDeath`: a stand at zero health
-        // (loaded or merged so; damage breaks a stand at once instead)
-        // counts its deathTime up and is discarded at 20, dropping nothing.
-        // The removal waits for the pass end (`pass.expired`).
-        if self.armor_stands[i].health <= 0.0 {
-            self.armor_stands[i].death_time += 1;
-            if self.armor_stands[i].death_time >= 20 {
-                pass.expired.push(self.armor_stands[i].id);
-                return Ok(());
+        // The living counters, in vanilla's order (`LivingEntity.baseTick`
+        // over `Entity.baseTick`): air, then hurt time, then death.
+        // (PortalCooldown counts down in the portal pass, which owns it.)
+        // Each runs before the rest shortcut below, and `stand_rest_key`
+        // refuses a stand any of them is still counting. The `&mut` is
+        // taken only when a counter will change: an unconditional one
+        // touches the stand every tick, and a resting stand whose network
+        // state was already sent would be marked dirty again and again.
+        {
+            let a = &self.armor_stands[i];
+            if (a.health > 0.0 && a.air_supply < 300)
+                || a.hurt_time > 0
+                || a.health <= 0.0
+            {
+                let a = &mut self.armor_stands[i];
+                // Air below the max refills by 4 a tick (`increaseAirSupply`), in
+                // water too: a stand is in `#can_breathe_under_water`, so it never
+                // takes the drowning branch, and it holds no Breath of the Nautilus
+                // effect, so the water branch's refill check passes either way.
+                // Vanilla refills only while alive (`isAlive`); hurt and death
+                // counting below run regardless.
+                if a.health > 0.0 && a.air_supply < 300 {
+                    a.air_supply = (a.air_supply + 4).min(300);
+                }
+                if a.hurt_time > 0 {
+                    a.hurt_time -= 1;
+                }
+                // `LivingEntity.baseTick` -> `tickDeath`: a stand at zero health
+                // (loaded or merged so; damage breaks a stand at once instead)
+                // counts its deathTime up and is discarded at 20, dropping nothing.
+                // The removal waits for the pass end (`pass.expired`).
+                if a.health <= 0.0 {
+                    a.death_time += 1;
+                    if a.death_time >= 20 {
+                        pass.expired.push(a.id);
+                        return Ok(());
+                    }
+                }
             }
         }
         // ArmorStand.travel: a marker or a NoGravity stand does not move.
@@ -1368,19 +1417,6 @@ impl Game<'_> {
         let travels = !self.armor_stands[i].marker && !self.armor_stands[i].no_gravity;
         if travels && pass.obstacles.is_none() {
             pass.obstacles = Some(self.stand_entity_collisions());
-        }
-        // LivingEntity.baseTick: air below the max refills by 4 a tick
-        // (increaseAirSupply), in water too, as armor_stand is in the
-        // can_breathe_under_water tag. A stand's air is its loaded tag's.
-        let id = self.armor_stands[i].id;
-        if let Some(horizon_core::nbt::Tag::Compound(map)) = self.persist.raw.get_mut(&id)
-            && let Some(air) = map
-                .get(&"Air".into())
-                .and_then(horizon_client::nbt_path::int_value)
-            && air < 300
-        {
-            let air = (air + 4).min(300) as i16;
-            map.insert("Air".into(), horizon_core::nbt::Tag::Short(air));
         }
         // A stand whose last tick changed nothing, and whose surroundings are as they were,
         // changes nothing again: see `StandRestKey`.
@@ -1465,6 +1501,26 @@ impl Game<'_> {
                 entered = water > 0.0;
             }
         };
+        // `LivingEntity.aiStep` -> `updateFallFlying`, before travel: a
+        // fall-flying stand that cannot glide (on the ground, a passenger,
+        // or wearing no glider in the slot it equips to) stops this tick.
+        if a.fall_flying {
+            let items = self.res.items();
+            let glides = !a.on_ground
+                && a.vehicle.is_none()
+                && (0..horizon_items::equipment::SLOT_NAMES.len()).any(|s| {
+                    a.equipment[s].as_ref().is_some_and(|stack| {
+                        horizon_client::item_sync::can_glide_using(
+                            stack,
+                            horizon_items::equipment::SLOT_NAMES[s],
+                            items,
+                        )
+                    })
+                });
+            if !glides {
+                a.fall_flying = false;
+            }
+        }
         if let Some(step) = a.tick_move_looking(
             &mut scene,
             facts,
@@ -1568,6 +1624,15 @@ impl Game<'_> {
         // Thawing and powder snow act on the stand whatever its key: a stand they touched
         // is not at rest.
         loud |= self.armor_stand_powder_snow_tick(i);
+        // `LivingEntity.tick`, after `aiStep`: the glide count follows the flag.
+        {
+            let a = &mut self.armor_stands[i];
+            a.fall_fly_ticks = if a.fall_flying {
+                a.fall_fly_ticks + 1
+            } else {
+                0
+            };
+        }
         // This tick started from `rest_key` and, loud or not, may have left the stand at the
         // same key: then every phase above is a fixed point there.
         let after = if !loud && pass.dead.len() == dead_before {
@@ -1922,6 +1987,10 @@ impl Game<'_> {
         };
         let a = self.armor_stands.remove(i);
         let at = [a.position.x, a.position.y, a.position.z];
+        // `brokenByAnything` plays the break sound before its drops, as the
+        // player-break path above does.
+        self.audio
+            .play("minecraft:entity.armor_stand.break", Some(at), 1.0, 1.0);
         self.armor_stand_death_drops(&a, damage_type, causing);
         let source = self
             .level_entity(causing as i32)
@@ -1930,10 +1999,8 @@ impl Game<'_> {
         for stack in drops {
             self.pop_resource(pos, stack);
         }
-        self.audio
-            .play("minecraft:entity.armor_stand.break", Some(at), 1.0, 1.0);
         self.entity_killed_event_by(at, source);
-        self.world.modified.insert((pos[0] >> 4, pos[2] >> 4));
+        self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
     }
     /// `ArmorStand.hurtServer` for a command's damage of `damage_type` from the
     /// causing entity `causing`, up to its sources that act and still return
@@ -3134,6 +3201,9 @@ mod swap_tests;
 #[cfg(test)]
 #[path = "armor_stands/death_time_tests.rs"]
 mod death_time_tests;
+#[cfg(test)]
+#[path = "armor_stands/living_counters_tests.rs"]
+mod living_counters_tests;
 #[cfg(test)]
 mod push_tests {
     use super::super::minecarts::{CartKind, Minecart};
@@ -4572,6 +4642,93 @@ mod stand_shulker_join_order_tests {
         assert_eq!(
             game.mobs[cow].head_yaw, 7.0,
             "the late stand's re-seat must not re-apply the boat's delta"
+        );
+    }
+
+    /// Regression: a stand that joined after a shulker, starts just outside
+    /// its lid reach, and slides into the reach on its own travel this tick
+    /// ticks behind the shulker, as in vanilla's join order. There the
+    /// shulker ticks first, seeing the stand outside its reach, so its
+    /// opening lid pushes nothing that tick, and the stand travels after.
+    /// Ticking the stand first instead would carry it under the shell
+    /// before the shulker ticks, into the lid's first swept box, and the
+    /// push would land that tick.
+    ///
+    /// The ceiling shulker is pre-opened to a peek of 0.45, so its next
+    /// opening step (to 0.5) sweeps the slab its stand's head crosses: the
+    /// shell's bottom face moves from y 201.578 to y 201.5, and the swept
+    /// box is y 201.5..201.578, x/z 8..9. The stand's top (y 201.539) lies
+    /// in that slab but below the pre-tick shell, so travelling east into
+    /// the footprint is unblocked before the shulker ticks and blocked at
+    /// the shell's west face (x 8) after it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_stand_sliding_into_a_shulkers_lid_reach_ticks_behind_it() {
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.player = Some(
+            PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap(),
+        );
+        game.block_ticks
+            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
+            .unwrap();
+        assert!(game.run_command("forceload add 0 0"));
+        assert!(game.run_command("fill 0 198 0 15 198 15 stone"));
+        assert!(game.run_command("setblock 8 203 8 stone"));
+        // The shulker joins first, hanging lid-down from the ceiling block,
+        // its lid already opening (a peek of 0.45 of its counter's 100).
+        assert!(game
+            .run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
+        // The stand joins after it, west of the lid's footprint (its box
+        // ends at x 7.85, the reach starts at x 8), its head in the slab
+        // the lid's next step sweeps, sliding east at 0.6 a tick.
+        assert!(game.run_command(
+            "summon minecraft:armor_stand 7.6 199.564 8.5 {Health:20f,Motion:[0.6d,0.0d,0.0d]}"
+        ));
+        assert_eq!(game.armor_stands.len(), 1);
+        let shulker = game
+            .mobs
+            .iter()
+            .position(|m| m.species() == horizon_client::mobs::Species::Shulker)
+            .expect("the shulker");
+        let stand_join = game.armor_stands[0].join;
+        assert!(
+            game.armor_stands[0].join > game.mobs[shulker].join,
+            "the stand joined after the shulker"
+        );
+        assert!(
+            !horizon_client::mobs::shulker::lid_reach(&game.mobs[shulker])
+                .intersects(game.armor_stands[0].bounds()),
+            "the stand starts outside the lid's reach"
+        );
+        game.mobs[shulker].extra.counter = 100;
+        game.mobs[shulker].anim.v[horizon_client::mobs::shulker::PEEK] = 0.45;
+        assert!(
+            game.late_armor_stand_joins().contains(&stand_join),
+            "the stand's travel this tick carries it into the reach, so it ticks behind the shulker"
+        );
+        game.tick_world(true).unwrap();
+        let a = &game.armor_stands[0];
+        // No push landed before its travel: the stand slid east until the
+        // opened shell's west face (x 8) stopped it, a quarter-width short,
+        // still at its travel height. Ticked first and pushed after, it
+        // would stand at x 8.2, shoved down to y 199.486.
+        assert!(
+            (a.position.x - 7.75).abs() < 1.0e-6,
+            "stopped at the opened shell's west face: x {}",
+            a.position.x
+        );
+        assert!(
+            (a.position.y - 199.564).abs() < 1.0e-9,
+            "no lid push moved it down: y {}",
+            a.position.y
+        );
+        assert!(
+            (a.velocity.y + 0.0784).abs() < 1.0e-6,
+            "gravity settled after its travel, as after any late tick: vel.y {}",
+            a.velocity.y
         );
     }
 }

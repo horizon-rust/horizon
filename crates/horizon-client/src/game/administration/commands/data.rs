@@ -664,11 +664,13 @@ impl Game<'_> {
                     .flatten()
                     .for_each(|stack| self.clean_stack(stack));
                 if let Some(slot) = self.armor_stands.iter_mut().find(|a| a.id == id) {
-                    // Entity.load keeps the existing entity's firstTick state
-                    // and its place in the level's join order.
+                    // Entity.load keeps the existing entity's firstTick state,
+                    // its place in the level's join order, and its glide tick
+                    // count (not saved, so a reload would reset it to 0).
                     new.first_tick = slot.first_tick;
                     new.join = slot.join;
                     new.vehicle = slot.vehicle;
+                    new.fall_fly_ticks = slot.fall_fly_ticks;
                     horizon_client::join_seq::store_back(slot, new);
                 }
             }
@@ -1086,7 +1088,7 @@ impl Game<'_> {
         if let Some(changed) = self.load_comparator_output(pos, &tag) {
             let changed = changed.unwrap_or(false);
             if changed {
-                self.world.modified.insert((pos[0] >> 4, pos[2] >> 4));
+                self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
             }
             return changed;
         }
@@ -1135,7 +1137,7 @@ impl Game<'_> {
         self.world.block_entities.insert(key, new);
         self.update_spawner_display(key);
         self.command_block_loaded(key, was_auto);
-        self.world.modified.insert((pos[0] >> 4, pos[2] >> 4));
+        self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
         true
     }
     fn normalize_command_block_components(&self, pos: [i32; 3], tag: &mut Tag) {
