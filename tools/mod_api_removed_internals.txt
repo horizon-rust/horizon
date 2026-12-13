@@ -226,7 +226,7 @@ horizon_client::game::lightning::Game<'_>::tick_thunder  #11375
 horizon_client::game::campfire::Game<'_>::campfire_result_enabled  kind=method  #23371
 horizon_client_render::gfx::MeshFacts<'_>::translucent  kind=field  #20493
 horizon_client::game::native_server::LEVELS  #22872
-horizon_client::game::native_server::command_tree  #22872
+horizon_client::game::native_server::command_tree  kind=fn  #22872
 horizon_client::game::native_server::command_tree_accepting  #22872
 horizon_client::game::native_server::finish  #22872
 horizon_client::game::native_server::register_dispatcher  #22872
