@@ -592,6 +592,7 @@ pub(super) struct OpenNativeScreen {
     window: i32,
     block: Option<String>,
     screen: mod_api::Screen,
+    slot_icons: Vec<Option<String>>,
     data: Vec<i32>,
     extra: Option<horizon_protocol::menu_extra::Message>,
 }
@@ -3264,16 +3265,6 @@ impl Game<'_> {
             .as_mut()
             .is_some_and(|s| s.set_data(window, id, value))
     }
-    /// Where the open mod screen puts container slot `slot`.
-    pub(super) fn native_screen_slot(&self, slot: usize) -> Option<(f32, f32)> {
-        let s = self.shown_native_screen()?;
-        s.screen
-            .slots
-            .get(slot)
-            .copied()
-            .flatten()
-            .map(|p| (p[0], p[1]))
-    }
     /// The container slots the open mod screen shows (300.. ids).
     pub(super) fn native_screen_slots(&self) -> Option<Vec<usize>> {
         let s = self.shown_native_screen()?;
@@ -3346,7 +3337,7 @@ impl Game<'_> {
             }
         }
         if let Some(block) = &s.block {
-            self.native_screen_draw(block, &s.data, batch, [ox, oy]);
+            self.native_screen_draw(block, &s.data, batch, [ox, oy], s.pos());
         }
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
         if s.screen.own_labels {
@@ -5161,6 +5152,7 @@ mod tests {
             window: 4,
             block: Some("gtmod:machine".into()),
             screen: mod_api::Screen::default(),
+            slot_icons: Vec::new(),
             data: Vec::new(),
             extra: None,
         };

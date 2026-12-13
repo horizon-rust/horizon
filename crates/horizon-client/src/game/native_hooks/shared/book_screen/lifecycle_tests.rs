@@ -50,7 +50,16 @@ impl mod_api::Hooks for BoundBookMod {
                 mod_api::Screen {
                     width: 176.0,
                     height: 166.0,
-                    slots: vec![Some([8.0, 18.0]), Some([80.0, 18.0])],
+                    slots: vec![
+                        Some(mod_api::ScreenSlot {
+                            position: [8.0, 18.0],
+                            no_item_icon: None,
+                        }),
+                        Some(mod_api::ScreenSlot {
+                            position: [80.0, 18.0],
+                            no_item_icon: None,
+                        }),
+                    ],
                     recipe_book: Some(key.clone()),
                     recipe_book_toggle: Some([153.0, 60.0]),
                     ..Default::default()
@@ -82,6 +91,7 @@ fn entering_inventory_requests_catalogue_for_preinstalled_bound_screen() {
                 data: Vec::new(),
                 extra: None,
                 screen: mod_api::RecipeBookLayout::registered_screen("bound:menu").unwrap(),
+                slot_icons: Vec::new(),
             });
             // Negotiation completed before the user opened the machine. As in
             // remote_open_screen, the declaration exists before Inventory is shown.
@@ -149,7 +159,10 @@ fn authoritative_custom_book_rebuilds_cached_geometry_without_observe_screen() {
                 screen: mod_api::Screen {
                     width: 176.0,
                     height: 166.0,
-                    slots: vec![Some([8.0, 18.0])],
+                    slots: vec![Some(mod_api::ScreenSlot {
+                        position: [8.0, 18.0],
+                        no_item_icon: None,
+                    })],
                     inventory_y: 84.0,
                     inventory_x: 8.0,
                     own_labels: false,
@@ -157,6 +170,7 @@ fn authoritative_custom_book_rebuilds_cached_geometry_without_observe_screen() {
                     recipe_book: Some(key.clone()),
                     recipe_book_toggle: None,
                 },
+                slot_icons: Vec::new(),
             });
             // A snapshot may precede the first draw. The build itself must
             // collect declarations, not wait for the render refresh path.

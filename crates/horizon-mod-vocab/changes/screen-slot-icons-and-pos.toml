@@ -1,0 +1,9 @@
+ids = [
+    "type:Screen",
+    "type:Screen.slots",
+    "type:ScreenSlot",
+    "hook:screen_draw",
+    "method:BlockEntityPart::screen_draw",
+]
+why = "Mod container slots now pair each slot's position with an optional empty-slot GUI sprite id (ScreenSlot { position, no_item_icon }), matching vanilla Slot.getNoItemIcon, and screen_draw version 2 exposes event.pos: Option<[i32; 3]> so block screens can inspect their block entity's client level."
+migrate = "Replace Some([x, y]) slot entries in Screen.slots with Some(ScreenSlot { position: [x, y], no_item_icon: None }) (or set no_item_icon to a GUI sprite id). Request hook_version = 2 for named screen_draw injections and read event.pos when inspecting the open block."

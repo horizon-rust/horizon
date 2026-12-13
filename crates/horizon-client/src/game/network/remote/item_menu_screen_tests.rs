@@ -49,7 +49,16 @@ impl MenuPart for Storage {
         Some(mod_api::Screen {
             width: 196.0,
             height: 154.0,
-            slots: vec![Some([29.0, 20.0]), Some([80.0, 30.0])],
+            slots: vec![
+                Some(mod_api::ScreenSlot {
+                    position: [29.0, 20.0],
+                    no_item_icon: None,
+                }),
+                Some(mod_api::ScreenSlot {
+                    position: [80.0, 30.0],
+                    no_item_icon: None,
+                }),
+            ],
             inventory_x: 18.0,
             inventory_y: 72.0,
             ..Default::default()
@@ -68,7 +77,13 @@ impl BlockEntityPart for Machine {
         Some(mod_api::Screen {
             width: 176.0,
             height: 165.0,
-            slots: vec![Some([35.0, 41.0]), None],
+            slots: vec![
+                Some(mod_api::ScreenSlot {
+                    position: [35.0, 41.0],
+                    no_item_icon: None,
+                }),
+                None,
+            ],
             inventory_x: 8.0,
             inventory_y: 83.0,
             ..Default::default()

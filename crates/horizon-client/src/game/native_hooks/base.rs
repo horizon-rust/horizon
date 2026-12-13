@@ -1216,21 +1216,18 @@ impl Game<'_> {
     pub(in crate::game) fn native_screen(&self, block: &str, screen: &mut Option<mod_api::Screen>) {
         self.fire_screen(block, screen);
     }
-    /// Draw block `block`'s screen at `origin` (its top left, GUI pixels),
-    /// over a plain panel with its slots' frames and under the items and
-    /// labels, from the menu's data slots `data` (the block entity's `data`
-    /// on the server): data slots are 16-bit on the wire as in vanilla (a
-    /// bigger value wraps), and `data` is empty until the server's first
-    /// values arrive, so read it with `get`. Draw with `native_sprite`, `native_fill` and
-    /// `native_text`.
+    /// Draw block `block`'s screen at `origin` (GUI pixels), over the plain panel
+    /// and under items/labels, from 16-bit wire `data` and optional block `pos`.
+    /// Draw with `native_sprite`, `native_fill` and `native_text`.
     pub(in crate::game) fn native_screen_draw(
         &self,
         block: &str,
         data: &[i32],
         draw: &mut HudBatch,
         origin: [f32; 2],
+        pos: Option<[i32; 3]>,
     ) {
-        self.fire_screen_draw(block, data, draw, origin);
+        self.fire_screen_draw(block, data, draw, origin, pos);
     }
     /// The open screen has drawn itself and its tooltips (`Screen.extractRenderStateWithTooltipAndSubtitles`,
     /// the point of `ScreenEvent.Render.Post`): draw over it with
