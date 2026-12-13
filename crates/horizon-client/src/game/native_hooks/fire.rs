@@ -2,7 +2,8 @@
 #![allow(clippy::all)]
 use super::*;
 use mod_api::{
-    BlockFace, ItemEnchantments, LoadingOverlayPhase, LoadingOverlayStyle, ScreenActionInput,
+    BlockFace, ContainerMouseInput, ItemEnchantments, LoadingOverlayPhase, LoadingOverlayStyle,
+    MenuRef, ScreenActionInput,
 };
 
 include!(concat!(env!("OUT_DIR"), "/mod_api_fire_generated.rs"));
