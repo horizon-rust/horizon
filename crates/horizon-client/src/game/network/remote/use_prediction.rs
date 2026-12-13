@@ -75,10 +75,28 @@ impl Game<'_> {
         // BeehiveBlock.useItemOn: shears or a glass bottle on a full hive
         // (honey level 5) is SUCCESS, so the click ends after UseItemOn and
         // no UseItem follows (the server does the harvest, see `use_beehive`).
-        if held.is_some_and(|s| matches!(&*s.item, "minecraft:shears" | "minecraft:glass_bottle"))
-            && self
-                .hive_state(hit.pos)
-                .is_some_and(|(honey, _)| honey == Some(5))
+        if held.is_some_and(|s| {
+            &*s.item == "minecraft:glass_bottle"
+                || self.stack_shears(s, super::super::item_abilities::ability::SHEARS_HARVEST)
+        }) && self
+            .hive_state(hit.pos)
+            .is_some_and(|(honey, _)| honey == Some(5))
+        {
+            return (InteractionResult::Success, DryUse::default());
+        }
+        // PumpkinBlock.useItemOn: shears carve a pumpkin (SUCCESS on client too,
+        // the server replaces the block and drops seeds, see `use_pumpkin`).
+        if &*self.block_name(hit.pos) == "minecraft:pumpkin"
+            && held.is_some_and(|s| {
+                self.stack_shears(s, super::super::item_abilities::ability::SHEARS_CARVE)
+            })
+        {
+            return (InteractionResult::Success, DryUse::default());
+        }
+        // TntBlock.useItemOn: a fire starter primes TNT (SUCCESS on client too,
+        // leaving ignition effects and consumption to the server).
+        if &*self.block_name(hit.pos) == "minecraft:tnt"
+            && held.is_some_and(|s| self.stack_fire_starter(s))
         {
             return (InteractionResult::Success, DryUse::default());
         }

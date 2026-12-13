@@ -497,21 +497,6 @@ impl Game<'_> {
                 continue;
             }
             let left = off_hand != mob.main_arm_left();
-            // PlayerItemInHandLayer.submitArmWithItem (avatars only): a spyglass
-            // in use, with no swing in progress, is held to the eye (`heldOnHead`).
-            let spyglass_to_eye = &**item == "minecraft:spyglass"
-                && (&*mob.kind.id == "minecraft:player" || mob.species() == Species::Mannequin)
-                && off_hand == mob.extra.using_off_hand
-                && mob.extra.using_item > 0
-                && horizon_client::mobs::anim::state(mob, alpha as f32).swing < 1.0e-5;
-            let t = if spyglass_to_eye {
-                render::held_to_eye_matrix(mob, alpha as f32, camera, self.res.mob_data(), left)
-            } else {
-                render::held_item_transform(mob, alpha as f32, camera, self.res.mob_data(), left)
-            };
-            let Some(t) = t else {
-                continue;
-            };
             let slot = if off_hand {
                 horizon_client::mobs::gear::OFF
             } else {
@@ -545,6 +530,25 @@ impl Game<'_> {
                 };
                 stack
             };
+            // PlayerItemInHandLayer.submitArmWithItem (avatars only): a spyglass
+            // in use, with no swing in progress, is held to the eye (`heldOnHead`).
+            let spyglass_to_eye = self.stack_can_perform(
+                &stack,
+                super::item_abilities::ability::SPYGLASS_SCOPE,
+                &*stack.item == "minecraft:spyglass",
+            ) && (&*mob.kind.id == "minecraft:player"
+                || mob.species() == Species::Mannequin)
+                && off_hand == mob.extra.using_off_hand
+                && mob.extra.using_item > 0
+                && horizon_client::mobs::anim::state(mob, alpha as f32).swing < 1.0e-5;
+            let t = if spyglass_to_eye {
+                render::held_to_eye_matrix(mob, alpha as f32, camera, self.res.mob_data(), left)
+            } else {
+                render::held_item_transform(mob, alpha as f32, camera, self.res.mob_data(), left)
+            };
+            let Some(t) = t else {
+                continue;
+            };
             if !local_player && horizon_client::mobs::gear::enchanted(mob, slot) {
                 // The gear's enchantments are not tracked, only that it has some.
                 stack.enchant("minecraft:unbreaking", 1);
@@ -561,12 +565,9 @@ impl Game<'_> {
                 self.cast_rod().is_some() && self.main_hand_rod() != off_hand
             } else {
                 let active = self.remote_hooks.iter().filter(|h| h.owner_fishing);
-                fishing_cast_item(
-                    mob.id,
-                    active.map(|hook| hook.owner),
-                    mob.extra.main_hand_id() == Some("minecraft:fishing_rod"),
-                    off_hand,
-                )
+                let main_rod = render::held_item_stack(&mob.extra, false)
+                    .is_some_and(|s| self.can_cast_rod(&s));
+                fishing_cast_item(mob.id, active.map(|hook| hook.owner), main_rod, off_hand)
             };
             owner.main_arm_left = mob.main_arm_left();
             if off_hand == mob.extra.using_off_hand && mob.extra.using_item > 0 {

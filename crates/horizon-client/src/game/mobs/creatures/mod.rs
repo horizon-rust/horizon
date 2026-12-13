@@ -3209,11 +3209,9 @@ impl Game<'_> {
                         // The resulting target's species, for `setAngerTarget`'s
                         // hoglin hunt wait.
                         let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
+                            Who::Mob(id) => {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                            }
                             Who::Player => None,
                         };
                         let hunt_before = self.mobs[at].extra.ints[0];
@@ -3259,11 +3257,9 @@ impl Game<'_> {
                             // the anger follows the accepted target, as in
                             // the `SetTarget` arm.
                             let species = match who {
-                                Who::Mob(id) => self
-                                    .mobs
-                                    .iter()
-                                    .find(|m| m.id == id)
-                                    .map(|m| m.species()),
+                                Who::Mob(id) => {
+                                    self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                                }
                                 Who::Player => None,
                             };
                             horizon_client::mobs::piglin::set_anger_target(
@@ -6890,12 +6886,7 @@ impl Game<'_> {
                 .filter(|&i| {
                     let m = &self.mobs[i];
                     !m.removed
-                        && named_mob_pickable(
-                            m.alive(),
-                            m.id,
-                            self.riding,
-                            self.remote_camera_id(),
-                        )
+                        && named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -6934,7 +6925,7 @@ impl Game<'_> {
             return Ok(true);
         }
         // Shears ask the mob's entity parts first, then fire `player_shear_entity`.
-        if self.held_shears()
+        if self.held_shears(super::item_abilities::ability::SHEARS_HARVEST)
             && let Some(consumed) = self.player_shear(&mut index)
         {
             return Ok(consumed);
@@ -6970,7 +6961,8 @@ impl Game<'_> {
             .as_ref()
             .map(|h| h.item.to_string())
             .unwrap_or_default();
-        let shears = self.held_shears();
+        let shears = self.held_shears(super::item_abilities::ability::SHEARS_HARVEST);
+        let remove_armor = self.held_shears(super::item_abilities::ability::SHEARS_REMOVE_ARMOR);
         // Bucketable.bucketMobPickup: a water bucket scoops up a fish, a
         // tadpole or an axolotl, with the data its bucket carries.
         if item == "minecraft:water_bucket"
@@ -7093,7 +7085,7 @@ impl Game<'_> {
             self.swing_arm();
             return Ok(true);
         }
-        if let Some(sheared) = self.shear_saddle(index, &item) {
+        if let Some(sheared) = self.shear_saddle(index) {
             if sheared {
                 self.swing_arm();
             }
@@ -7300,7 +7292,7 @@ impl Game<'_> {
             }
             // Entity.interact: shears take a tamed wolf's armor off for its owner.
             Species::Wolf
-                if item == "minecraft:shears"
+                if remove_armor
                     && m.extra.tame
                     && m.extra.owner == Some(acting)
                     && m.extra.body_id().is_some()
@@ -7931,13 +7923,16 @@ impl Game<'_> {
     }
     /// `Armadillo.mobInteract`: a brush brushes a scute off an adult
     /// (`brushOffScute`) and loses 16 durability.
-    fn interact_armadillo(&mut self, index: usize, item: &str) -> bool {
+    fn interact_armadillo(&mut self, index: usize, _item: &str) -> bool {
+        let can_brush = self.held().is_some_and(|s| {
+            self.stack_can_perform(
+                s,
+                super::item_abilities::ability::BRUSH_BRUSH,
+                &*s.item == "minecraft:brush",
+            )
+        });
         let m = &self.mobs[index];
-        if item != "minecraft:brush"
-            || m.species() != Species::Armadillo
-            || !m.alive()
-            || m.is_baby()
-        {
+        if !can_brush || m.species() != Species::Armadillo || !m.alive() || m.is_baby() {
             return false;
         }
         let (id, at) = (m.id, m.position);
@@ -8836,9 +8831,7 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible
-                    && let Some(name) = self.remote_player_name(mob.id)
-                {
+                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);

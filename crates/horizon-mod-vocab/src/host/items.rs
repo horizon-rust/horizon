@@ -62,6 +62,11 @@ pub trait ItemsHost {
     /// overflow the parser.
     #[access(WorldOnly)]
     fn item_from_snbt(&self, snbt: &str) -> Option<ItemStack>;
+    /// Side: both.
+    /// The item ability names this game asks of `ItemPart::can_perform_action`, sorted
+    /// (`ItemAbility.getActions`). A mod's own abilities are not listed.
+    #[access(Metadata)]
+    fn item_abilities(&self) -> Vec<String>;
 }
 /// The server host's methods of the `items` area, implemented by the game and reached through [`ServerHost`].
 #[horizon_mod_api_macros::host_area]

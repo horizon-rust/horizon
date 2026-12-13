@@ -71,7 +71,9 @@ impl Game<'_> {
     /// Returns false for `InteractionResult.FAIL` (about to break, or Riptide
     /// while dry) so callers neither dip the hand nor consume the click.
     pub(super) fn use_trident(&mut self, stack: &ItemStack) -> bool {
-        if &*stack.item != "minecraft:trident" {
+        if &*stack.item != "minecraft:trident"
+            || !self.stack_can_perform(stack, super::item_abilities::ability::TRIDENT_THROW, true)
+        {
             return false;
         }
         let max = self.trident_max_damage(stack);
@@ -546,9 +548,13 @@ impl Game<'_> {
         let extinguished = {
             let rain = self.arrow_rain();
             // Block-contact hooks are already delivered by the game's inside pass.
-            let (ticks, extinguished) =
-                self.arrow_scene(&rain)
-                    .apply_block_effects(from, to, t.fall_distance, t.fire_ticks, |_, _, _| {});
+            let (ticks, extinguished) = self.arrow_scene(&rain).apply_block_effects(
+                from,
+                to,
+                t.fall_distance,
+                t.fire_ticks,
+                |_, _, _| {},
+            );
             t.fire_ticks = ticks;
             extinguished
         };

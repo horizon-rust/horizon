@@ -80,6 +80,15 @@ impl Game<'_> {
             return true;
         }
         let sneaking = self.keys.held(Action::Sneak);
+        let shears = stack
+            .is_some_and(|s| self.stack_shears(s, super::item_abilities::ability::SHEARS_HARVEST));
+        let brush = stack.is_some_and(|s| {
+            self.stack_can_perform(
+                s,
+                super::item_abilities::ability::BRUSH_BRUSH,
+                &*s.item == "minecraft:brush",
+            )
+        });
         match m.species() {
             // Villager.mobInteract: trading, or a baby's head shake. A sleeping
             // villager falls back to super.mobInteract, which passes.
@@ -135,18 +144,15 @@ impl Game<'_> {
             Species::Cow | Species::Goat => item == "minecraft:bucket" && !baby,
             Species::Mooshroom => {
                 !baby
-                    && (matches!(
-                        item,
-                        "minecraft:bucket" | "minecraft:bowl" | "minecraft:shears"
-                    ) || m.extra.variant == 1
-                        && horizon_client::flowers::stew_effect(item).is_some())
+                    && (matches!(item, "minecraft:bucket" | "minecraft:bowl")
+                        || shears
+                        || m.extra.variant == 1
+                            && horizon_client::flowers::stew_effect(item).is_some())
             }
-            Species::Sheep if !act => {
-                item == "minecraft:shears" || self.sheep_would_take_dye(i, hand)
-            }
-            Species::Sheep => item == "minecraft:shears" || self.interact_sheep_dye(i, hand, true),
+            Species::Sheep if !act => shears || self.sheep_would_take_dye(i, hand),
+            Species::Sheep => shears || self.interact_sheep_dye(i, hand, true),
             // SnowGolem.mobInteract: shears take the pumpkin off.
-            Species::SnowGolem => item == "minecraft:shears" && !m.extra.sheared,
+            Species::SnowGolem => shears && !m.extra.sheared,
             // AbstractNautilus.mobInteract: an untamed adult only answers its
             // taming items, a tame one is fed, mounted or opens its screen.
             Species::Nautilus | Species::ZombieNautilus => {
@@ -172,6 +178,7 @@ impl Game<'_> {
             // CopperGolem.mobInteract.
             Species::CopperGolem => copper_golem_takes(
                 item,
+                shears,
                 m.extra.main_hand_stack().is_some(),
                 self.golem_shearable(i),
             ),
@@ -197,7 +204,7 @@ impl Game<'_> {
             }
             // Armadillo.brushOffScute fails on a baby, so its brush falls
             // through to FAIL (scared) or Mob.mobInteract's PASS.
-            Species::Armadillo => item == "minecraft:brush" && !baby,
+            Species::Armadillo => brush && !baby,
             // ZombieVillager.mobInteract: CONSUME for a golden apple.
             Species::ZombieVillager => item == "minecraft:golden_apple",
             // Creeper.mobInteract: CREEPER_IGNITERS.
@@ -291,8 +298,8 @@ fn iron_golem_takes(item: &str, health: f32, max_health: f32) -> bool {
 /// `CopperGolem.mobInteract` on a client: an empty hand makes the golem throw
 /// what it holds, and shears answer only when `readyForShearing`. Honeycomb and
 /// axes return `PASS` here because the waxing and scraping run on the server.
-fn copper_golem_takes(item: &str, holding: bool, shearable: bool) -> bool {
-    (item.is_empty() && holding) || (item == "minecraft:shears" && shearable)
+fn copper_golem_takes(item: &str, shears: bool, holding: bool, shearable: bool) -> bool {
+    (item.is_empty() && holding) || (shears && shearable)
 }
 
 /// `AbstractHorse.handleEating` (and the llama and camel variants): this
@@ -647,22 +654,28 @@ mod tests {
             "not ingot"
         );
 
-        assert!(copper_golem_takes("", true, false), "takes its item back");
-        assert!(!copper_golem_takes("", false, false), "nothing to take");
         assert!(
-            copper_golem_takes("minecraft:shears", false, true),
+            copper_golem_takes("", false, true, false),
+            "takes its item back"
+        );
+        assert!(
+            !copper_golem_takes("", false, false, false),
+            "nothing to take"
+        );
+        assert!(
+            copper_golem_takes("minecraft:shears", true, false, true),
             "shears"
         );
         assert!(
-            !copper_golem_takes("minecraft:shears", false, false),
+            !copper_golem_takes("minecraft:shears", true, false, false),
             "no flower"
         );
         assert!(
-            !copper_golem_takes("minecraft:honeycomb", false, true),
+            !copper_golem_takes("minecraft:honeycomb", false, false, true),
             "waxing is server-only"
         );
         assert!(
-            !copper_golem_takes("minecraft:iron_axe", false, true),
+            !copper_golem_takes("minecraft:iron_axe", false, false, true),
             "scraping too"
         );
     }
