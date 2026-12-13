@@ -26,7 +26,7 @@ impl Game<'_> {
             // An open ender chest menu holds the live copy until it closes.
             PlayerRead::Acting { .. } => match self
                 .ender_open
-                .and_then(|key| self.world.block_entities.get(&key))
+                .and_then(|(key, _)| self.world.block_entities.get(&key))
             {
                 Some(horizon_client::containers::BlockEntity::Chest(items)) => numbered(items),
                 _ => numbered(&self.ender_items),
@@ -52,7 +52,7 @@ impl Game<'_> {
         let mut set = false;
         let ran = self.native_as_player_handle(player, |game| {
             game.journal_player(player.uuid());
-            if let Some(key) = game.ender_open {
+            if let Some((key, _)) = game.ender_open {
                 game.journal_block_entity(key);
             }
             if game.ender_items.len() < SLOTS {

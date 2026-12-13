@@ -449,6 +449,15 @@ impl Hub {
         self.open_menu_window(conn, menu_kind, title, Some(pos), slots, items, extra);
     }
 
+    /// Record the backing block-entity generation of `conn`'s open menu.
+    pub fn set_menu_block_entity_generation(&mut self, conn: u32, generation: Option<u64>) {
+        let _ = self.update_guest(conn, |g| {
+            if let Some(m) = g.menu.as_mut() {
+                m.block_entity_generation = generation;
+            }
+        });
+    }
+
     /// Open menu type `menu_kind` for a guest, of a block at `pos` or of none:
     /// its window id, None for an unknown type or guest. A [`Slots::Native`]
     /// menu's items are the guest's `native_menu`, as `open_native_menu` keeps.
@@ -518,6 +527,7 @@ impl Hub {
                 craft: None,
                 links: Vec::new(),
                 asks_still_valid: super::menu::asks_still_valid(mod_type, menu_kind),
+                block_entity_generation: None,
             });
             window
         });
@@ -580,6 +590,7 @@ impl Hub {
                 craft: None,
                 links: Vec::new(),
                 asks_still_valid: false,
+                block_entity_generation: None,
             });
             window
         });

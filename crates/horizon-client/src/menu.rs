@@ -4905,6 +4905,7 @@ pub(crate) mod tests {
                 craft: None,
                 links: Vec::new(),
                 asks_still_valid: crate::lan::menu::asks_still_valid(mod_type, registry_id),
+                block_entity_generation: None,
             };
             menu.still_valid(context, &world, &guest)
         };

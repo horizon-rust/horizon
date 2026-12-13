@@ -112,11 +112,11 @@ fn a_written_slot_is_what_the_open_ender_chest_menu_shows_and_clicks() {
         let old = api_item(game, r#"{id:"minecraft:ender_pearl",count:5}"#).unwrap();
         let new = api_item(game, BOOK).unwrap();
         let hub = &mut game.lan.as_mut().unwrap().hub;
-        hub.open_container(
+        hub.open_menu_window(
             13,
             "minecraft:generic_9x3",
             horizon_core::nbt::Tag::String("test".into()),
-            (1, 64, 1),
+            None,
             Slots::Ender,
             vec![None; 27],
             None,
