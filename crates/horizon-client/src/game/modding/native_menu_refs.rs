@@ -1048,6 +1048,7 @@ mod tests {
             game.lan.as_mut().unwrap().hub.open_container(
                 1,
                 "minecraft:generic_9x1",
+                None,
                 title.clone(),
                 a,
                 Slots::Double(a, b),
@@ -1074,6 +1075,7 @@ mod tests {
             game.lan.as_mut().unwrap().hub.open_container(
                 1,
                 "minecraft:generic_9x1",
+                None,
                 title,
                 vehicle,
                 Slots::Block(vehicle),
@@ -1103,6 +1105,7 @@ mod tests {
             game.lan.as_mut().unwrap().hub.open_container(
                 1,
                 "minecraft:generic_9x1",
+                None,
                 title.clone(),
                 a,
                 Slots::Block(a),
@@ -1127,6 +1130,7 @@ mod tests {
             game.lan.as_mut().unwrap().hub.open_container(
                 2,
                 "minecraft:generic_9x1",
+                None,
                 title,
                 a,
                 Slots::Block(a),
