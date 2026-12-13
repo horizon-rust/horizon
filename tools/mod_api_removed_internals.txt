@@ -225,3 +225,13 @@ horizon_client::game::remote_camera::CameraEntities<'_>::holds  #23269
 horizon_client::game::lightning::Game<'_>::tick_thunder  #11375
 horizon_client::game::campfire::Game<'_>::campfire_result_enabled  kind=method  #23371
 horizon_client_render::gfx::MeshFacts<'_>::translucent  kind=field  #20493
+horizon_client::game::native_server::LEVELS  #22872
+horizon_client::game::native_server::command_tree  #22872
+horizon_client::game::native_server::command_tree_accepting  #22872
+horizon_client::game::native_server::finish  #22872
+horizon_client::game::native_server::register_dispatcher  #22872
+horizon_client::game::native_server::runs_at  #22872
+horizon_client::game::native_server::usage_nodes  #22872
+horizon_command::args::CustomArgument  #22872
+horizon_command::args::CustomArgumentKind  #22872
+horizon_command::args::CustomSuggestion  #22872
