@@ -36,6 +36,7 @@ fn parser_id(ty: &ArgType) -> String {
     match ty {
         ArgType::Bool => "brigadier:bool".into(),
         ArgType::Integer { .. } => "brigadier:integer".into(),
+        ArgType::Long { .. } => "brigadier:long".into(),
         ArgType::Float { .. } => "brigadier:float".into(),
         ArgType::Double { .. } => "brigadier:double".into(),
         ArgType::Word | ArgType::Str | ArgType::Greedy => "brigadier:string".into(),
@@ -45,6 +46,8 @@ fn parser_id(ty: &ArgType) -> String {
             CustomArgumentKind::Word | CustomArgumentKind::Greedy | CustomArgumentKind::Token => {
                 "brigadier:string".into()
             }
+            CustomArgumentKind::Integer { .. } => "brigadier:integer".into(),
+            CustomArgumentKind::Long { .. } => "brigadier:long".into(),
         },
         ArgType::Entity { .. } => "minecraft:entity".into(),
         ArgType::BlockPos => "minecraft:block_pos".into(),

@@ -23,6 +23,22 @@ pub enum CommandArgumentKind {
     Word,
     /// The rest of the line, spaces included: the argument must be the usage's last.
     Greedy,
+    /// A 32-bit signed integer (`brigadier:integer`), optionally bounded to `[min, max]`.
+    /// The server validates the bounds before [`CommandArgumentType::parse`] sees the digits.
+    Integer {
+        /// Inclusive lower bound, or `i32::MIN` when `None`.
+        min: Option<i32>,
+        /// Inclusive upper bound, or `i32::MAX` when `None`.
+        max: Option<i32>,
+    },
+    /// A 64-bit signed integer (`brigadier:long`), optionally bounded to `[min, max]`.
+    /// The server validates the bounds before [`CommandArgumentType::parse`] sees the digits.
+    Long {
+        /// Inclusive lower bound, or `i64::MIN` when `None`.
+        min: Option<i64>,
+        /// Inclusive upper bound, or `i64::MAX` when `None`.
+        max: Option<i64>,
+    },
 }
 
 /// Why a custom argument's parser refused the text a player wrote.
@@ -294,5 +310,39 @@ mod tests {
                 suggestion
             );
         }
+    }
+
+    #[test]
+    fn bounded_kinds_long_value_and_fake_failure_work() {
+        use super::super::CommandArgumentValue;
+        use crate::{Commands, testing::FakeCommands};
+        for kind in [
+            CommandArgumentKind::Integer {
+                min: Some(0),
+                max: Some(100),
+            },
+            CommandArgumentKind::Long {
+                min: Some(-5),
+                max: Some(9_000_000_000),
+            },
+        ] {
+            let mut out = crate::wire::Writer::new();
+            out.put(&kind);
+            assert_eq!(
+                crate::wire::Reader::decode::<CommandArgumentKind>(out.bytes()).unwrap(),
+                kind
+            );
+        }
+        let val = CommandArgumentValue::Long(9_000_000_000);
+        let mut out = crate::wire::Writer::new();
+        out.put(&val);
+        assert_eq!(
+            crate::wire::Reader::decode::<CommandArgumentValue>(out.bytes()).unwrap(),
+            val
+        );
+        let mut fake = FakeCommands::default();
+        fake.failure(Text::literal("not enough mana")).unwrap();
+        assert_eq!(fake.failure, vec![Text::literal("not enough mana")]);
+        assert!(fake.feedback.is_empty());
     }
 }
