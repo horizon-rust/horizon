@@ -89,9 +89,10 @@ pub trait DrawContext {
     fn item_stack(&mut self, stack: &ItemStack, at: [f32; 2], size: f32) -> bool {
         unimplemented!("DrawContext::item_stack")
     }
-    /// Paint GUI extraction calls through this window's atlas, including player faces.
-    /// Refuses text deeper than 512 component nodes before applying any changes.
-    fn gui_paint(&mut self, draws: &[GuiDraw]) -> Result<(), TextFormError> {
+    /// Paint GUI extraction calls through this window's atlas, including standalone textures.
+    /// Refuses text deeper than 512 component nodes or texture draws with zero texture size
+    /// or non-finite UVs before applying any changes.
+    fn gui_paint(&mut self, draws: &[GuiDraw]) -> Result<(), GuiPaintError> {
         unimplemented!("DrawContext::gui_paint")
     }
     /// Vanilla's nine-slice widget rendering. `color` is ARGB, as `fill` uses.
