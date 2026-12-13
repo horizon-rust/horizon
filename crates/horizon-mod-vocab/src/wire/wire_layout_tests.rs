@@ -1026,6 +1026,7 @@ fn every_attachment_error_and_write_case_has_declared_tag_type() {
         AttachmentError::UnsupportedHolder("dragonpart"),
         (8u32, "dragonpart"),
     );
+    fields(AttachmentError::ReadOnlyHolder, (9u32,));
     fields(AttachmentRowError::HolderBusy, (2u32,));
     fields(
         AttachmentRowError::UnsupportedHolder("dragonpart"),

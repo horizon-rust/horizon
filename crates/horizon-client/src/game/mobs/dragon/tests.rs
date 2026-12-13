@@ -1258,7 +1258,11 @@ fn a_hit_names_the_player_behind_it() {
     };
     let melee = source(DamageKind::PlayerAttack, Some(12), None);
     assert_eq!(melee, ("minecraft:player_attack", 12, 12));
-    let mut arrow = Projectile::new(ProjectileKind::Trident { critical: false }, Vec3::ZERO, None);
+    let mut arrow = Projectile::new(
+        ProjectileKind::Trident { critical: false },
+        Vec3::ZERO,
+        None,
+    );
     arrow.id = 37;
     let shot = source(DamageKind::Arrow, Some(12), Some(arrow.id as i32));
     assert_eq!(shot, ("minecraft:arrow", 12, 37));

@@ -327,11 +327,13 @@ fn pickable_projectile_hitboxes_with_tags_into(
 ) {
     out.clear();
     out.extend(
-        projectiles.iter().enumerate().filter(|(j, q)| {
-            *j != skip
-                && alive[*j]
-                && super::deflect::redirectable_in(q, redirectable)
-        }).map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
+        projectiles
+            .iter()
+            .enumerate()
+            .filter(|(j, q)| {
+                *j != skip && alive[*j] && super::deflect::redirectable_in(q, redirectable)
+            })
+            .map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
     );
 }
 
@@ -2074,14 +2076,48 @@ impl Game<'_> {
         let aim = self.attacker_aim(source.attacker);
         // So `living_knockback` sees who hit and what they hold.
         let attack = self.attack_of_who(source.attacker);
-        if let Some(t) = self.mobs.iter_mut().find(|m| m.id == target) {
-            let previous_invulnerable = t.invulnerable;
-            let hit = t.damage_aimed(
-                crate::game::entity::damage_level_of!(self, &attack),
-                amount,
-                source,
-                aim,
-            );
+        if let Some(target_idx) = self.mobs.iter().position(|m| m.id == target) {
+            let causing_mob_idx = match source.attacker {
+                Some(Who::Mob(id)) if id != target => {
+                    self.mobs.iter().position(|m| m.id == id && !m.removed)
+                }
+                _ => None,
+            };
+            let previous_invulnerable = self.mobs[target_idx].invulnerable;
+            let hit = {
+                let player_causer = matches!(source.attacker, Some(Who::Player))
+                    .then(|| crate::game::entity::acting_player_body_of!(self))
+                    .flatten();
+                let level = horizon_client::health::DamageLevel::of(
+                    &mut self.world,
+                    self.pack.assets.registry,
+                    Some(world_items!(self)),
+                    Some(&self.pack.block_registries),
+                    &self.damage_hooks,
+                )
+                .with_attributes(&self.motion.attributes)
+                .with_epoch(self.native_lifecycle.epoch())
+                .with_entity_attachments(&self.entity_attachments)
+                .attacked_by(&attack);
+                if let Some(att_idx) = causing_mob_idx
+                    && let Ok([t, att]) = self.mobs.get_disjoint_mut([target_idx, att_idx])
+                {
+                    t.damage_aimed(
+                        &mut level.with_causing(Some(horizon_client::health::LivingBody::Mob(att))),
+                        amount,
+                        source,
+                        aim,
+                    )
+                } else {
+                    self.mobs[target_idx].damage_aimed(
+                        &mut level.with_causing(player_causer),
+                        amount,
+                        source,
+                        aim,
+                    )
+                }
+            };
+            let t = &mut self.mobs[target_idx];
             hurt = hit;
             if hit && catch_up && t.invulnerable > previous_invulnerable {
                 t.hurt_time = (t.hurt_time - 1).max(0);
@@ -3212,11 +3248,9 @@ impl Game<'_> {
                         // The resulting target's species, for `setAngerTarget`'s
                         // hoglin hunt wait.
                         let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
+                            Who::Mob(id) => {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                            }
                             Who::Player => None,
                         };
                         let hunt_before = self.mobs[at].extra.ints[0];
@@ -3262,11 +3296,9 @@ impl Game<'_> {
                             // the anger follows the accepted target, as in
                             // the `SetTarget` arm.
                             let species = match who {
-                                Who::Mob(id) => self
-                                    .mobs
-                                    .iter()
-                                    .find(|m| m.id == id)
-                                    .map(|m| m.species()),
+                                Who::Mob(id) => {
+                                    self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                                }
                                 Who::Player => None,
                             };
                             horizon_client::mobs::piglin::set_anger_target(
@@ -6910,12 +6942,7 @@ impl Game<'_> {
                 .filter(|&i| {
                     let m = &self.mobs[i];
                     !m.removed
-                        && named_mob_pickable(
-                            m.alive(),
-                            m.id,
-                            self.riding,
-                            self.remote_camera_id(),
-                        )
+                        && named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -8856,9 +8883,7 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible
-                    && let Some(name) = self.remote_player_name(mob.id)
-                {
+                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);

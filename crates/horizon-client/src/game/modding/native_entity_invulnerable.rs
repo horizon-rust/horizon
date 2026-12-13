@@ -485,7 +485,7 @@ mod tests {
     impl mod_api::Hooks for SourceProbe {
         fn living_incoming_damage(
             &self,
-            _: &mut dyn mod_api::LevelRandomHost,
+            _: &mut dyn mod_api::HitHost,
             event: &mut mod_api::LivingIncomingDamageEvent<'_>,
         ) -> mod_api::Flow {
             self.0
@@ -547,7 +547,7 @@ mod tests {
     impl mod_api::Hooks for Probe {
         fn living_incoming_damage(
             &self,
-            _: &mut dyn mod_api::LevelRandomHost,
+            _: &mut dyn mod_api::HitHost,
             event: &mut mod_api::LivingIncomingDamageEvent<'_>,
         ) -> mod_api::Flow {
             self.0.lock().unwrap().push(event.entity as u32);

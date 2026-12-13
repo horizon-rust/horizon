@@ -11,7 +11,7 @@ pub(super) struct HostParam {
 /// Whether the hook's host is a level host: a `GameLevel` method, or a hook marked
 /// `"host": "level"` whose receiver is another level (a hit's `HitLevel`).
 pub(super) fn is_level(hook: &Hook) -> bool {
-    hook.host == Some(HostAccess::Level) || game_level(hook)
+    matches!(hook.host, Some(HostAccess::Level | HostAccess::Hit)) || game_level(hook)
 }
 
 fn game_level(hook: &Hook) -> bool {
@@ -45,7 +45,12 @@ pub(super) fn validate(
                     && !ticks
                     && (hook.side == Side::Server && mutable == Some(true)
                         || hook.side == Side::Both && mutable.is_some()) => {}
-            HostAccess::Read | HostAccess::Level => {
+            HostAccess::Hit
+                if !game_level(hook)
+                    && !ticks
+                    && hook.side == Side::Server
+                    && mutable == Some(true) => {}
+            HostAccess::Read | HostAccess::Level | HostAccess::Hit => {
                 return Err(format!("{name}: this entry takes no host marker"));
             }
         }
@@ -135,11 +140,15 @@ pub(super) fn host_param(hook: &Hook, mutable: Option<bool>, ticks: bool) -> Opt
             };
         }
         let kind = if is_level {
-            match (mutable, ticks) {
-                (true, true) => "LevelWriteHost",
-                (false, true) => "LevelTicksHost",
-                (true, false) => "LevelRandomHost",
-                (false, false) => "LevelHost",
+            if hook.host == Some(HostAccess::Hit) {
+                "HitHost"
+            } else {
+                match (mutable, ticks) {
+                    (true, true) => "LevelWriteHost",
+                    (false, true) => "LevelTicksHost",
+                    (true, false) => "LevelRandomHost",
+                    (false, false) => "LevelHost",
+                }
             }
         } else {
             "Host"

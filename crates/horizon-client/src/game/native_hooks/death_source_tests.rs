@@ -12,7 +12,7 @@ use horizon_client::{
 };
 use horizon_core::{geometry::Vec3, nbt::Tag, position::ChunkPos};
 use mod_api::{
-    ArmorHurtEvent, Flow, Hooks, HurtSource, LevelRandomHost, LivingDeathEvent, LivingDropsEvent,
+    ArmorHurtEvent, Flow, Hooks, HurtSource, LivingDeathEvent, LivingDropsEvent,
     LivingIncomingDamageEvent, ModEntry, ServerHost,
 };
 use std::sync::{Arc, Mutex};
@@ -63,7 +63,7 @@ struct Probe {
 impl Hooks for Probe {
     fn living_incoming_damage(
         &self,
-        _: &mut dyn LevelRandomHost,
+        _: &mut dyn mod_api::HitHost,
         event: &mut LivingIncomingDamageEvent<'_>,
     ) -> Flow {
         self.seen.lock().unwrap().incoming.push(Hit::new(

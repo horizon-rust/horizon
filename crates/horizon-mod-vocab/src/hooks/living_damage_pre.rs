@@ -23,7 +23,8 @@ The six combat hooks (`living_incoming_damage`, `damage_pre`, `damage_post`, `li
     #[hook(
         side = "server",
         contract = "listen",
-        host = "level",
+        host = "hit",
+        version = 2,
         neoforge = "LivingDamageEvent.Pre",
         target = "horizon_client::game::native_hooks::living_damage_pre::HitLevel<'_>::native_living_damage_pre"
     )]

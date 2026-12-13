@@ -52,7 +52,7 @@ struct Probe(Arc<Mutex<Heard>>);
 impl Hooks for Probe {
     fn living_incoming_damage(
         &self,
-        _: &mut dyn LevelRandomHost,
+        _: &mut dyn mod_api::HitHost,
         event: &mut LivingIncomingDamageEvent<'_>,
     ) -> mod_api::Flow {
         self.0
@@ -76,7 +76,7 @@ impl Hooks for Probe {
     }
     fn living_damage_pre(
         &self,
-        level: &mut dyn LevelRandomHost,
+        level: &mut dyn mod_api::HitHost,
         event: &mut LivingDamagePreEvent<'_>,
     ) {
         let container = &mut *event.container;
@@ -98,7 +98,7 @@ impl Hooks for Probe {
     }
     fn living_damage_post(
         &self,
-        _: &mut dyn LevelRandomHost,
+        _: &mut dyn mod_api::HitHost,
         event: &mut LivingDamagePostEvent<'_>,
     ) {
         let heard = (event.entity, event.container.health_damage());
@@ -415,7 +415,7 @@ struct DeathProbe(Arc<DeathOrder>);
 impl Hooks for DeathProbe {
     fn living_damage_post(
         &self,
-        _: &mut dyn LevelRandomHost,
+        _: &mut dyn mod_api::HitHost,
         event: &mut LivingDamagePostEvent<'_>,
     ) {
         let entity = i64::from(event.entity);

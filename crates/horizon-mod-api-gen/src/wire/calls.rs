@@ -273,7 +273,7 @@ pub(super) fn guest(
             }
             writeln!(
                 out,
-                "{} {{ crate::wire::guest::unsupported(\"{}::{}\") }}",
+                "#[allow(mismatched_lifetime_syntaxes)]\n{} {{ crate::wire::guest::unsupported(\"{}::{}\") }}",
                 rust_sig(types, m),
                 m.owner,
                 m.name

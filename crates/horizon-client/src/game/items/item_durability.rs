@@ -23,53 +23,80 @@ impl Game<'_> {
         let helmet = self.armor[0]
             .as_ref()
             .is_some_and(|s| s.count > 0 && &*s.item != "minecraft:air");
-        let mut hit = self
-            .player
-            .as_mut()
-            .ok_or("missing damage target")?
-            .start_hurt(
-                crate::game::entity::damage_level_of!(self, attack),
-                &self.health_resources,
-                rules,
-                source,
-                amount,
-                blocking,
-                living_cause,
-                causing,
-                creative_source,
-                helmet,
-                !self.combat.refuse_player_hit,
-                armor_weapon,
-            )?;
+        macro_rules! player_hit_level {
+            () => {{
+                let extra = horizon_client::health::PlayerHitExtra {
+                    uuid: self.lan_acting_uuid,
+                    effects: Some(&self.potions.effects),
+                    main_hand: self.inventory.get(self.selected).and_then(|s| s.as_ref()),
+                    off_hand: self.offhand.as_ref(),
+                    attachments: Some(&self.player_state.attachments),
+                };
+                let causer = (causing != 0)
+                    .then(|| {
+                        self.mobs
+                            .iter()
+                            .find(|m| m.id as i32 == causing && !m.removed)
+                            .map(horizon_client::health::LivingBody::Mob)
+                    })
+                    .flatten();
+                horizon_client::health::DamageLevel::of(
+                    &mut self.world,
+                    self.pack.assets.registry,
+                    Some(world_items!(self)),
+                    Some(&self.pack.block_registries),
+                    &self.damage_hooks,
+                )
+                .with_attributes(&self.motion.attributes)
+                .with_epoch(self.native_lifecycle.epoch())
+                .with_entity_attachments(&self.entity_attachments)
+                .with_player_extra(extra)
+                .with_causing(causer)
+                .attacked_by(attack)
+            }};
+        }
+        let mut hit = {
+            let mut level = player_hit_level!();
+            self.player
+                .as_mut()
+                .ok_or("missing damage target")?
+                .start_hurt(
+                    &mut level,
+                    &self.health_resources,
+                    rules,
+                    source,
+                    amount,
+                    blocking,
+                    living_cause,
+                    causing,
+                    creative_source,
+                    helmet,
+                    !self.combat.refuse_player_hit,
+                    armor_weapon,
+                )?
+        };
         if let Some(damage) = hit.helmet_damage() {
             let hit_source = hit.source(attack);
             self.hurt_helmet(&hit_source, damage);
             self.refresh_armor_protection();
         }
-        let armor_damage = self
-            .player
-            .as_mut()
-            .ok_or("missing damage target")?
-            .select_equipment_hurt(
-                crate::game::entity::damage_level_of!(self, attack),
-                &self.health_resources,
-                rules,
-                &mut hit,
-            )?;
+        let armor_damage = {
+            let mut level = player_hit_level!();
+            self.player
+                .as_mut()
+                .ok_or("missing damage target")?
+                .select_equipment_hurt(&mut level, &self.health_resources, rules, &mut hit)?
+        };
         if let Some(damage) = armor_damage {
             let hit_source = hit.source(attack);
             self.hurt_armor(&hit_source, damage);
             self.refresh_armor_protection();
         }
+        let mut level = player_hit_level!();
         self.player
             .as_mut()
             .ok_or("missing damage target")?
-            .finish_hurt(
-                crate::game::entity::damage_level_of!(self, attack),
-                &self.health_resources,
-                rules,
-                hit,
-            )
+            .finish_hurt(&mut level, &self.health_resources, rules, hit)
     }
     /// The armor hits among a tick's motion events (`Player.hurtArmor` from
     /// `getDamageAfterArmorAbsorb`), whatever the damage: a mob, an explosion,
