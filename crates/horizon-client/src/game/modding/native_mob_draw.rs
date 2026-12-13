@@ -229,7 +229,7 @@ impl Game<'_> {
             return None;
         }
         let mob = self.player_model.as_ref()?;
-        let player = self.modified_entity_render_state_uncached(
+        let player = self.modified_entity_render_state(
             mob,
             render_id(mob.id, true, self.own_entity_id()),
             partial,

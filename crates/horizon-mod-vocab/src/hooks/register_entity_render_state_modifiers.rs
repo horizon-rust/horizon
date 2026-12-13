@@ -33,7 +33,7 @@ fn register_entity_render_state_modifiers(
     _context: &RegistrationContext,
     event: &mut RegisterEntityRenderStateModifiersEvent<'_>,
 ) {
-    event.modifiers.register("minecraft:chest_minecart".into(), Arc::new(EntityName));
+    event.modifiers.register("minecraft:zombie".into(), Arc::new(EntityName));
 }
 ```
 

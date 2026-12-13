@@ -62,19 +62,45 @@ pub trait EntityRenderStateModifiers {
 // exhaustive: its field is private; the game builds it
 // no wire: process-local modifier storage; modifiers run through host dispatch, not serialized.
 pub struct EntityRenderStateModifierRegistry {
-    modifiers: BTreeMap<String, Vec<Arc<dyn EntityRenderStateModifier>>>,
+    modifiers: BTreeMap<String, Vec<(usize, Arc<dyn EntityRenderStateModifier>)>>,
 }
 
 impl EntityRenderStateModifiers for EntityRenderStateModifierRegistry {
     fn register(&mut self, entity_type: String, modifier: Arc<dyn EntityRenderStateModifier>) {
-        self.modifiers.entry(entity_type).or_default().push(modifier);
+        let owner = crate::content::crash::current_native_mod()
+            .expect("entity render-state modifier registration inside mod dispatch");
+        let owner_index = crate::__private::mod_index(owner)
+            .expect("entity render-state modifier registered by an installed mod");
+        self.modifiers
+            .entry(entity_type)
+            .or_default()
+            .push((owner_index, modifier));
     }
 }
 
 impl EntityRenderStateModifierRegistry {
+    /// Each entity type's modifiers with their registering mod, in registration order.
+    #[doc(hidden)]
+    pub fn into_owned_modifiers(
+        self,
+    ) -> BTreeMap<String, Vec<(usize, Arc<dyn EntityRenderStateModifier>)>> {
+        self.modifiers
+    }
+
     /// Each entity type's modifiers, in registration order.
     pub fn into_modifiers(self) -> BTreeMap<String, Vec<Arc<dyn EntityRenderStateModifier>>> {
         self.modifiers
+            .into_iter()
+            .map(|(kind, modifiers)| {
+                (
+                    kind,
+                    modifiers
+                        .into_iter()
+                        .map(|(_, modifier)| modifier)
+                        .collect(),
+                )
+            })
+            .collect()
     }
 }
 

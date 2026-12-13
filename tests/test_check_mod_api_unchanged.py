@@ -474,6 +474,11 @@ class CompareTests(unittest.TestCase):
                 '&p1); out.put_owned(answer);  }\n')
 
     @staticmethod
+    def handler_load(name, container):
+        return (f'if view == std::any::TypeId::of::<{container}<dyn crate :: {name}>>() '
+                f'{{ return Ok(Box::new({container}::new(crate::wire::guest::Held(id)))); }}\n')
+
+    @staticmethod
     def held_handler_impl(name):
         return (f'impl crate :: {name} for crate::wire::guest::Held {{\n'
                 'fn process(&self) -> u32 { let mut w = crate::wire::guest::begin(); '
@@ -508,15 +513,25 @@ class CompareTests(unittest.TestCase):
                 '"SkinProcessors::register#ab", 5u32, w); }\n}\n')
         base = {
             "catalog.json": json.dumps({"hooks": [old_hook]}),
-            "wire_guest_generated.rs": self.handler_view("Existing") + self.held_handler_impl("Existing")
-            + self.guest_dispatch((857, 858, 862, 861)),
+            "wire_guest_generated.rs": (
+                self.handler_view("Existing") + self.handler_load("Existing", "Box")
+                + self.handler_load("Existing", "std::sync::Arc")
+                + self.held_handler_impl("Existing")
+                + self.guest_dispatch((857, 858, 862, 861))
+            ),
         }
         head = {
             "catalog.json": json.dumps({"hooks": [old_hook, new_hook]}),
             "wire_guest_generated.rs": (
-                area + self.handler_view("Existing") + self.held_handler_impl("Existing")
-                + self.handler_view("SkinProcessor") + self.held_handler_impl("SkinProcessor")
-                + self.guest_dispatch((859, 861, 865, 864), self.handler_arm("SkinProcessor"), added_name=True)
+                area + self.handler_view("Existing") + self.handler_load("Existing", "Box")
+                + self.handler_load("Existing", "std::sync::Arc")
+                + self.held_handler_impl("Existing")
+                + self.handler_view("SkinProcessor") + self.handler_load("SkinProcessor", "Box")
+                + self.handler_load("SkinProcessor", "std::sync::Arc")
+                + self.held_handler_impl("SkinProcessor")
+                + self.guest_dispatch(
+                    (859, 861, 865, 864), self.handler_arm("SkinProcessor"), added_name=True
+                )
             ),
         }
         status, text = self.run_compare(base, head, allow_added=True)

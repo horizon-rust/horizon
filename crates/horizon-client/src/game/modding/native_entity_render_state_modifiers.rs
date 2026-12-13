@@ -11,9 +11,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// A modifier with the failure guard shared by all render consumers until resource reload.
-pub(super) type Modifier = Resolved<dyn EntityRenderStateModifier>;
-type RegisteredModifier = Arc<dyn EntityRenderStateModifier>;
+/// A modifier with its registering mod and failure guard shared by all render consumers until
+/// resource reload.
+pub(super) struct Modifier {
+    owner_index: usize,
+    resolved: Resolved<dyn EntityRenderStateModifier>,
+}
+type RegisteredModifier = (usize, Arc<dyn EntityRenderStateModifier>);
 
 static REGISTERED: OnceLock<FxHashMap<String, Arc<[RegisteredModifier]>>> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -46,7 +50,13 @@ pub(super) fn resolve(
     let mut unknown = Vec::new();
     for (kind, modifiers) in registered.into_iter().flatten() {
         if known(kind) {
-            let modifiers = modifiers.iter().cloned().map(Resolved::new).collect();
+            let modifiers = modifiers
+                .iter()
+                .map(|(owner_index, inner)| Modifier {
+                    owner_index: *owner_index,
+                    resolved: Resolved::new(inner.clone()),
+                })
+                .collect();
             table.insert(kind.clone(), modifiers);
         } else {
             unknown.push(kind.clone());
@@ -77,18 +87,20 @@ pub(super) fn apply(
         return;
     };
     for modifier in modifiers.iter() {
-        if modifier.failed.load(Ordering::Relaxed) {
+        if !mod_api::__private::mod_index_on(modifier.owner_index)
+            || modifier.resolved.failed.load(Ordering::Relaxed)
+        {
             continue;
         }
         let mut values = state.values.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            modifier.inner.modify(host, entity, &mut values)
+            modifier.resolved.inner.modify(host, entity, &mut values)
         }))
         .unwrap_or_else(|_| Err("it panicked".into()));
         match result {
             Ok(()) => state.values = values,
             Err(error) => {
-                if !modifier.failed.swap(true, Ordering::Relaxed) {
+                if !modifier.resolved.failed.swap(true, Ordering::Relaxed) {
                     log::warn!(
                         "Horizon: entity render-state modifier for {kind} failed ({error}); it is disabled until resources reload"
                     );
@@ -113,7 +125,7 @@ pub(super) fn register_from_mods() {
     let mut registry = EntityRenderStateModifierRegistry::default();
     Game::native_register_entity_render_state_modifiers(&RegistrationContext::new(), &mut registry);
     let modifiers = registry
-        .into_modifiers()
+        .into_owned_modifiers()
         .into_iter()
         .collect::<FxHashMap<_, _>>();
     register(modifiers);
