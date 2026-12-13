@@ -55,6 +55,13 @@ impl BoundTags {
             )
         }))
     }
+    /// The block identifiers in tag `name` in tag order.
+    pub fn keys<Q: Ord + ?Sized>(&self, name: &Q) -> Option<&[String]>
+    where
+        String: std::borrow::Borrow<Q>,
+    {
+        self.tags.get(name).map(|(blocks, _)| blocks.as_slice())
+    }
 }
 /// The registry-derived integer property classification used by feature block-state codecs.
 /// Shared by generator loading and bounded startup leaf validation.
@@ -409,6 +416,9 @@ impl crate::holder_set::HolderLookup for BlockSetLookup<'_, '_> {
     fn what(&self) -> &str {
         "block"
     }
+    fn registry_key(&self) -> String {
+        "minecraft:block".to_owned()
+    }
     fn entry(&self, id: &str) -> Result<Vec<BlockStateId>, String> {
         let name = identifier(id).map_err(|e| e.to_string())?;
         self.bindings
@@ -432,6 +442,17 @@ impl crate::holder_set::HolderLookup for BlockSetLookup<'_, '_> {
             .values()
             .flat_map(|states| states.iter().copied())
             .collect())
+    }
+    fn all_keys(&self) -> Result<Vec<String>, String> {
+        Ok(self.bindings.blocks.keys().cloned().collect())
+    }
+    fn tag_keys(&self, tag: &str) -> Result<Vec<String>, String> {
+        let name = super::tags::identifier(tag).map_err(|e| e.to_string())?;
+        self.bindings
+            .tags
+            .keys(&name)
+            .map(<[String]>::to_vec)
+            .ok_or_else(|| format!("Missing tag: '{name}' in 'minecraft:block'"))
     }
 }
 #[derive(Clone, Debug)]

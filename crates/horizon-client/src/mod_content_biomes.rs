@@ -629,6 +629,13 @@ impl horizon_world::holder_set::HolderLookup for Registry<'_> {
     fn what(&self) -> &str {
         self.what
     }
+    fn registry_key(&self) -> String {
+        if self.what == "biome" {
+            "minecraft:worldgen/biome".to_owned()
+        } else {
+            format!("minecraft:{}", self.what)
+        }
+    }
     fn entry(&self, id: &str) -> std::result::Result<Vec<String>, String> {
         let id = full(id);
         match self.ids.contains(&id) {
@@ -643,6 +650,18 @@ impl horizon_world::holder_set::HolderLookup for Registry<'_> {
     }
     fn all(&self) -> std::result::Result<Vec<String>, String> {
         Ok(self.ids.iter().cloned().collect())
+    }
+    fn all_keys(&self) -> std::result::Result<Vec<String>, String> {
+        self.all()
+    }
+    fn tag_keys(&self, tag: &str) -> std::result::Result<Vec<String>, String> {
+        let key = full(tag);
+        if !self.tags.contains_key(&key) {
+            return Err(format!("Missing tag: '{key}' in '{}'", self.registry_key()));
+        }
+        let mut out = Vec::new();
+        self.expand(&key, &mut out, &mut BTreeSet::new())?;
+        Ok(out)
     }
 }
 

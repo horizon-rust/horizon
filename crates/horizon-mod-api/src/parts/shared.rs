@@ -85,6 +85,7 @@ pub struct PartRegistrar {
     pub(crate) biome_sources: Vec<BiomeSourceInfo>,
     pub(crate) density_function_types: Vec<DensityFunctionTypeInfo>,
     pub(crate) feature_types: Vec<FeatureTypeInfo>,
+    pub(crate) holder_set_types: Vec<HolderSetTypeInfo>,
     pub(crate) refused: Vec<String>,
     /// The Part state keys this mod declared, with their types' Wire layouts and names.
     pub(crate) part_states: HashMap<(&'static str, &'static str), (u64, &'static str)>,
@@ -135,6 +136,7 @@ impl PartRegistrar {
             biome_sources: Vec::new(),
             density_function_types: Vec::new(),
             feature_types: Vec::new(),
+            holder_set_types: Vec::new(),
             refused: Vec::new(),
             part_states: HashMap::new(),
         }
@@ -335,6 +337,7 @@ pub(crate) fn install_registrar(
         biome_sources: registrar.biome_sources,
         density_function_types: registrar.density_function_types,
         feature_types: registrar.feature_types,
+        holder_set_types: registrar.holder_set_types,
         warnings: registrar.warnings,
     };
     mod_vocab::__private::parts_installation::install(installed);
