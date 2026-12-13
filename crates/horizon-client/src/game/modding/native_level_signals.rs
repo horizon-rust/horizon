@@ -264,4 +264,17 @@ impl LevelHost for ReadLevel<'_, '_> {
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.game.enabled_feature_ids().clone())
     }
+    fn collision_shape(&self, pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
+        let [x, y, z] = pos;
+        if !self.game.world.is_loaded_at(x, y, z) {
+            return None;
+        }
+        let state = self.game.world.block(x, y, z);
+        Some(super::native_state_shapes::collision_boxes(
+            &self.game.world,
+            self.game.collision,
+            state,
+            pos,
+        ))
+    }
 }

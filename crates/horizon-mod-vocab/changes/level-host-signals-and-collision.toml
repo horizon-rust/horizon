@@ -1,0 +1,9 @@
+ids = [
+    "method:LevelTicksHost::signal",
+    "method:LevelTicksHost::direct_signal",
+    "method:LevelTicksHost::direct_signal_to",
+    "method:LevelTicksHost::best_neighbor_signal",
+    "method:LevelTicksHost::has_neighbor_signal",
+]
+why = "Moves the five redstone SignalGetter reads from LevelTicksHost up to LevelHost returning Option so read-only placement and survival hooks (state_for_placement, can_survive) can inspect redstone signals alongside collision_shape without duplicating methods across supertrait and subtrait."
+migrate = "Call signal, direct_signal, direct_signal_to, best_neighbor_signal, and has_neighbor_signal through LevelHost (still available on LevelTicksHost and LevelWriteHost via supertrait) and handle the Option return value (always Some on tick, shape-update, placement, and survival hosts). Rebuild wasm mods against the new SDK."

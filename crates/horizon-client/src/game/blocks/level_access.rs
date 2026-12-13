@@ -635,6 +635,7 @@ impl LevelAccess for GameLevel<'_> {
     #[allow(clippy::option_option)]
     fn before_state_for_placement(
         &self,
+        ticks: &Ticks,
         state: BlockStateId,
         context: &PlacementContext,
         fluid: FluidState,
@@ -643,12 +644,29 @@ impl LevelAccess for GameLevel<'_> {
         if self.native_authoritative
             && let Some(fluid) = native_world_read::api_fluid_state(fluid)
         {
-            self.native_state_for_placement(self.dimension, state, context, fluid, answer);
+            super::mod_api_host::LevelView::new(self, ticks).native_state_for_placement(
+                self.dimension,
+                state,
+                context,
+                fluid,
+                answer,
+            );
         }
     }
-    fn before_can_survive(&self, pos: BlockPos, state: BlockStateId, survives: &mut Option<bool>) {
+    fn before_can_survive(
+        &self,
+        ticks: &Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+        survives: &mut Option<bool>,
+    ) {
         if self.native_authoritative {
-            self.native_can_survive(self.dimension, pos, state, survives);
+            super::mod_api_host::LevelView::new(self, ticks).native_can_survive(
+                self.dimension,
+                pos,
+                state,
+                survives,
+            );
         }
     }
     fn before_can_sustain_plant(
@@ -1236,11 +1254,7 @@ mod command_harness_tick_range_tests {
         }));
         let tickets = manager.levels();
 
-        assert!(scheduled_tick_in_range(
-            &tickets,
-            true,
-            ChunkPos::new(2, 0)
-        ));
+        assert!(scheduled_tick_in_range(&tickets, true, ChunkPos::new(2, 0)));
         assert!(!scheduled_tick_in_range(
             &tickets,
             true,
