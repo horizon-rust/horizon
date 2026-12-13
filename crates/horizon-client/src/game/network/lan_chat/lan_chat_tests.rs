@@ -10,8 +10,10 @@ const ALICE: u32 = 2;
 const BOB: u32 = 7;
 
 /// A server with an operator at the origin and a plain player eight blocks away.
-fn server() -> (Game<'static>, mpsc::Receiver<Out>, mpsc::Receiver<Out>) {
-    let mut game = crate::game::native_machines::tests::server_game();
+fn server<'a>(
+    resources: &'a mut Option<Arc<crate::game::Resources>>,
+) -> (Game<'a>, mpsc::Receiver<Out>, mpsc::Receiver<Out>) {
+    let mut game = crate::game::native_machines::tests::server_game(resources);
     game.build_registries();
     game.lan_host(
         crate::game::lan::LanSettings {
@@ -122,7 +124,8 @@ fn shown(rx: &mpsc::Receiver<Out>) -> Vec<String> {
 #[test]
 #[ignore = "daily"]
 fn a_message_command_resolves_selectors_only_for_a_source_that_may_use_them() {
-    let (mut game, alice, bob) = server();
+    let mut resources = None;
+    let (mut game, alice, bob) = server(&mut resources);
     // An operator's `/say`, `/me` and `/msg`: `@p` is the sender himself.
     run(&mut game, ALICE, "say nearest is @p");
     let heard = shown_json(&alice);
