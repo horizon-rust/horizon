@@ -322,14 +322,14 @@ mod tests {
             assert!(game.run_command("setblock 4 64 5 rail"));
             let level = game.level(game.dim.id()).unwrap();
             let drops = game
-                .level_destroy_block(level, [4, 64, 5], true, None, true)
+                .level_destroy_block(level, [4, 64, 5], true, None, None, true)
                 .unwrap();
             assert_eq!(drops.len(), 1);
             assert_eq!(&*drops[0].item, "minecraft:rail");
             assert!(drops[0].stack_id.is_tracked());
             assert!(game.dropped.is_empty());
             assert!(
-                game.level_destroy_block(level, [4, 64, 5], true, None, true)
+                game.level_destroy_block(level, [4, 64, 5], true, None, None, true)
                     .is_none()
             );
             let events = sink.events.lock().unwrap();

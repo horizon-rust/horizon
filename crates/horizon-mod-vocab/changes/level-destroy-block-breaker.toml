@@ -1,0 +1,3 @@
+ids = ["handle:LevelRef::destroy_block", "call:BackendMut::level_destroy_block"]
+why = "LevelRef::destroy_block adds an optional breaker: Option<EntityRef> parameter matching vanilla Level.destroyBlock(pos, drop, entity) so block loot (THIS_ENTITY), block_drops (breaker_entity), and the minecraft:block_destroy game event receive the breaking entity."
+migrate = "Pass None for breaker to keep the previous sourceless behavior, or pass Some(entity) for a resident breaking entity. Rebuild native and wasm mods against the updated SDK."

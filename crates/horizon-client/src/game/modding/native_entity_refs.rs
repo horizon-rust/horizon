@@ -612,31 +612,69 @@ impl Game<'_> {
         Some(shaped)
     }
     /// Destroy a block in the level in place (`Level.destroyBlock`), optionally dropping
-    /// resources with `tool` (None is an empty hand). With `collect`, return the dropped
-    /// stacks without spawning their item entities; otherwise return an empty list after
-    /// spawning them. The one level drop path runs loot, block-drop hooks and experience
-    /// once, in vanilla's random order. `drop` false suppresses resources entirely.
-    /// None means nothing broke: air, a refused write, a stale handle, a client, an
-    /// unloaded/out-of-height position, or a parked level.
+    /// resources with `breaker` as the breaking entity and `tool` (None is an empty hand).
+    /// When `breaker` is given, it is passed to block loot (`THIS_ENTITY`), `block_drops`
+    /// (`breaker_entity`), and the `minecraft:block_destroy` game event. With `collect`,
+    /// return the dropped stacks without spawning their item entities; otherwise return an
+    /// empty list after spawning them. The one level drop path runs loot, block-drop hooks
+    /// and experience once, in vanilla's random order. `drop` false suppresses resources
+    /// entirely. None means nothing broke: air, a refused write, a stale handle, a stale or
+    /// non-resident `breaker`, a client, an unloaded/out-of-height position, or a parked level.
     pub(super) fn level_destroy_block(
         &mut self,
         level: LevelRef,
         pos: [i32; 3],
         drop: bool,
+        breaker: Option<EntityRef>,
         tool: Option<&ItemStack>,
         collect: bool,
     ) -> Option<Vec<ItemStack>> {
         if !self.native_level_write_allowed(level, pos) || self.dim.key() != level.dimension() {
             return None;
         }
+        let breaker_target = match breaker {
+            Some(entity) => {
+                let target = self.native_entity_target(entity)?;
+                if self.target_level(target).key() != level.dimension() {
+                    return None;
+                }
+                Some(target)
+            }
+            None => None,
+        };
         let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
         let (changed, mut drops) = self.with_level(|b, level, ticks| {
             level.drop_tool = Some(((pos[0], pos[1], pos[2]), tool.cloned()));
+            level.drop_entity = breaker;
+            level.drop_breaker_at = breaker.map(|_| at);
             level.drop_into = collect.then(Vec::new);
-            let changed = b.destroy_block(level, ticks, at, drop);
+            let changed = b.destroy_block_with_entity(level, ticks, at, drop, breaker.is_some());
             (changed, level.drop_into.take().unwrap_or_default())
         });
-        let _ = self.process_level_events();
+        match breaker_target {
+            Some(Target::Guest(conn)) if self.lan_acting != Some(conn) => {
+                let processed = self.as_guest(conn, |g| {
+                    g.with_sculk_actor(Some(horizon_client_core::who::Who::Player), |g| {
+                        let _ = g.process_level_events();
+                    });
+                });
+                if processed.is_none() {
+                    let _ = self.process_level_events();
+                }
+            }
+            other => {
+                let actor = match other {
+                    Some(Target::Player | Target::Guest(_)) => {
+                        Some(horizon_client_core::who::Who::Player)
+                    }
+                    Some(Target::Mob(id)) => Some(horizon_client_core::who::Who::Mob(id)),
+                    _ => None,
+                };
+                self.with_sculk_actor(actor, |g| {
+                    let _ = g.process_level_events();
+                });
+            }
+        }
         if changed && collect && self.provenance_on() {
             use horizon_core::provenance::{Actor, MintSource};
             self.provenance_minted(&mut drops, MintSource::BlockBreak, Actor::Server, pos);
@@ -2838,7 +2876,7 @@ pub(super) mod tests {
                 Ok(false)
             );
             assert!(
-                game.level_destroy_block(level, [0, 128, 0], false, None, false)
+                game.level_destroy_block(level, [0, 128, 0], false, None, None, false)
                     .is_none()
             );
         });
@@ -4824,7 +4862,7 @@ pub(super) mod tests {
             Err(mod_api::LevelWriteError::Stale)
         );
         assert!(
-            game.level_destroy_block(stale, [0, 64, 0], true, None, false)
+            game.level_destroy_block(stale, [0, 64, 0], true, None, None, false)
                 .is_none()
         );
         let fill_chest = |game: &mut Game<'_>| {
@@ -4880,7 +4918,7 @@ pub(super) mod tests {
             Ok(true)
         );
         assert!(
-            game.level_destroy_block(level, [0, 64, 0], false, None, false)
+            game.level_destroy_block(level, [0, 64, 0], false, None, None, false)
                 .is_some()
         );
         assert!(game.dropped.is_empty());
@@ -4890,7 +4928,7 @@ pub(super) mod tests {
             Ok(true)
         );
         assert!(
-            game.level_destroy_block(level, [0, 64, 0], true, None, false)
+            game.level_destroy_block(level, [0, 64, 0], true, None, None, false)
                 .is_some()
         );
         assert!(
@@ -4899,7 +4937,7 @@ pub(super) mod tests {
                 .any(|item| item.stack.item.as_ref() == "minecraft:cobblestone")
         );
         assert!(
-            game.level_destroy_block(level, [0, 64, 0], true, None, false)
+            game.level_destroy_block(level, [0, 64, 0], true, None, None, false)
                 .is_none()
         );
         game.dropped.clear();
@@ -4962,9 +5000,128 @@ pub(super) mod tests {
             Err(mod_api::LevelWriteError::Unavailable)
         );
         assert!(
-            game.level_destroy_block(level, [0, 64, 0], true, None, false)
+            game.level_destroy_block(level, [0, 64, 0], true, None, None, false)
                 .is_none()
         );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn destroy_block_passes_breaker_to_loot_and_game_event() {
+        use horizon_client::mobs::Mob;
+        use horizon_client_core::who::Who;
+        use horizon_core::geometry::Vec3;
+        use mod_api::{
+            BlockDropsEvent, BlockUpdateFlags, EntityRef, Flow, HookId, Hooks, LevelHost,
+            WorldEpoch,
+        };
+        use std::sync::{Arc, Mutex};
+
+        struct Capture {
+            breakers: Arc<Mutex<Vec<Option<EntityRef>>>>,
+        }
+        impl Hooks for Capture {
+            fn subscribed(&self) -> &'static [Option<HookId>] {
+                &[Some(HookId::BlockDrops)]
+            }
+            fn block_drops(&self, _: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
+                self.breakers.lock().unwrap().push(event.breaker_entity);
+                Flow::Continue
+            }
+        }
+
+        let breakers = Arc::new(Mutex::new(Vec::new()));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "capture_destroy_breaker",
+            Box::new(Capture {
+                breakers: Arc::clone(&breakers),
+            }),
+        )]
+        .into();
+
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                let level = game.level(game.dim.id()).unwrap();
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                let air = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:air")
+                    .unwrap();
+                let flags = BlockUpdateFlags::NEIGHBORS;
+                let pos = [2, 64, 2];
+
+                // Spawn a resident mob to act as the breaker.
+                let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+                game.mobs
+                    .push(Mob::new(77, kind, Vec3::new(2.5, 65.0, 2.5), 0.0));
+                let mob = game.entity(77).unwrap();
+
+                // Stale epoch breaker is refused without breaking the block.
+                assert_eq!(game.level_set_block(level, pos, stone, flags), Ok(true));
+                let stale_breaker = EntityRef::new(WorldEpoch::new(level.epoch().get() + 1), 77);
+                assert!(
+                    game.level_destroy_block(level, pos, true, Some(stale_breaker), None, true)
+                        .is_none()
+                );
+                assert_eq!(game.world.block(pos[0], pos[1], pos[2]), stone);
+
+                // Non-existent entity id is refused without breaking the block.
+                let missing = EntityRef::new(level.epoch(), 9999);
+                assert!(
+                    game.level_destroy_block(level, pos, true, Some(missing), None, true)
+                        .is_none()
+                );
+                assert_eq!(game.world.block(pos[0], pos[1], pos[2]), stone);
+
+                // Resident mob breaker passes breaker_entity to block_drops and attributes
+                // the minecraft:block_destroy game event to that mob.
+                super::super::sculk::TEST_POSTED_EVENTS
+                    .with(|events| *events.borrow_mut() = Some(Vec::new()));
+                let drops = game
+                    .level_destroy_block(level, pos, true, Some(mob), None, true)
+                    .expect("resident breaker should destroy the block");
+                assert_eq!(game.world.block(pos[0], pos[1], pos[2]), air);
+                assert!(
+                    drops
+                        .iter()
+                        .any(|stack| &*stack.item == "minecraft:cobblestone")
+                );
+                assert_eq!(*breakers.lock().unwrap(), vec![Some(mob)]);
+                super::super::sculk::TEST_POSTED_EVENTS.with(|events| {
+                    assert!(events.borrow().as_ref().unwrap().contains(&(
+                        "minecraft:block_destroy",
+                        [2.5, 64.5, 2.5],
+                        Some(Who::Mob(77))
+                    )));
+                });
+
+                // None breaker passes None to block_drops and posts a sourceless game event.
+                breakers.lock().unwrap().clear();
+                assert_eq!(game.level_set_block(level, pos, stone, flags), Ok(true));
+                super::super::sculk::TEST_POSTED_EVENTS
+                    .with(|events| *events.borrow_mut() = Some(Vec::new()));
+                assert!(
+                    game.level_destroy_block(level, pos, true, None, None, true)
+                        .is_some()
+                );
+                assert_eq!(*breakers.lock().unwrap(), vec![None]);
+                super::super::sculk::TEST_POSTED_EVENTS.with(|events| {
+                    assert!(events.borrow().as_ref().unwrap().contains(&(
+                        "minecraft:block_destroy",
+                        [2.5, 64.5, 2.5],
+                        None
+                    )));
+                });
+                super::super::sculk::TEST_POSTED_EVENTS.with(|events| *events.borrow_mut() = None);
+            });
+        });
     }
 
     #[test]

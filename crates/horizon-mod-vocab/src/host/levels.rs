@@ -1172,18 +1172,21 @@ pub trait LevelsBackendMut {
     fn level_invalidate_capabilities(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
     /// Side: server.
     /// Destroy a block in the level in place (`Level.destroyBlock`), optionally dropping
-    /// resources with `tool` (None is an empty hand). With `collect`, return the dropped
-    /// stacks without spawning their item entities; otherwise return an empty list after
-    /// spawning them. The one level drop path runs loot, block-drop hooks and experience
-    /// once, in vanilla's random order. `drop` false suppresses resources entirely.
-    /// None means nothing broke: air, a refused write, a stale handle, a client, an
-    /// unloaded/out-of-height position, or a parked level.
+    /// resources with `breaker` as the breaking entity and `tool` (None is an empty hand).
+    /// When `breaker` is given, it is passed to block loot (`THIS_ENTITY`), `block_drops`
+    /// (`breaker_entity`), and the `minecraft:block_destroy` game event. With `collect`,
+    /// return the dropped stacks without spawning their item entities; otherwise return an
+    /// empty list after spawning them. The one level drop path runs loot, block-drop hooks
+    /// and experience once, in vanilla's random order. `drop` false suppresses resources
+    /// entirely. None means nothing broke: air, a refused write, a stale handle, a stale or
+    /// non-resident `breaker`, a client, an unloaded/out-of-height position, or a parked level.
     #[access(WorldOnly)]
     fn level_destroy_block(
         &mut self,
         level: LevelRef,
         pos: [i32; 3],
         drop: bool,
+        breaker: Option<EntityRef>,
         tool: Option<&ItemStack>,
         collect: bool,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;

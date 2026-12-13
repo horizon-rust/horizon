@@ -16,11 +16,13 @@ use horizon_client::{
     text::Text,
 };
 use horizon_client_core::who::EventSource;
-use horizon_world::level::sculk::{CALIBRATED_ACTIVE_TICKS, PULSE_TICKS, SENSOR_ACTIVE_TICKS, SHRIEKING_TICKS};
 use horizon_core::{
     geometry::{Aabb, Direction, Vec3},
     position::BlockPos,
     random::RandomSource,
+};
+use horizon_world::level::sculk::{
+    CALIBRATED_ACTIVE_TICKS, PULSE_TICKS, SENSOR_ACTIVE_TICKS, SHRIEKING_TICKS,
 };
 use horizon_world::registry::BlockStateId;
 use mod_api::client::particles::PositionSource;
@@ -331,7 +333,15 @@ fn dist_sqr(a: [i32; 3], b: (i32, i32, i32)) -> i64 {
 impl Game<'_> {
     /// Run `f` with the player as the cause of the block changes it makes.
     pub(super) fn with_player_actor<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let prior = self.sculk.actor.replace(Who::Player);
+        self.with_sculk_actor(Some(Who::Player), f)
+    }
+    /// Run `f` with `actor` as the cause of the block changes it makes.
+    pub(super) fn with_sculk_actor<T>(
+        &mut self,
+        actor: Option<Who>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let prior = std::mem::replace(&mut self.sculk.actor, actor);
         let out = f(self);
         self.sculk.actor = prior;
         out
@@ -1425,7 +1435,9 @@ impl Game<'_> {
         };
         let mut active_ticks = None;
         self.native_sculk_pulse_length("sensor_active", default, &mut active_ticks);
-        self.with_level(|b, level, ticks| b.sculk_sensor_activate(level, ticks, pos, power, active_ticks));
+        self.with_level(|b, level, ticks| {
+            b.sculk_sensor_activate(level, ticks, pos, power, active_ticks)
+        });
         self.process_level_events()?;
         // tryResonateVibration.
         if (1..=15).contains(&frequency) {
