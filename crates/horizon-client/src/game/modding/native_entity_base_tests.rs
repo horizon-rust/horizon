@@ -347,7 +347,7 @@ fn stale_handles_and_client_side_refuse_server_base_state() {
         remote.entity_id = 7;
         remote.profile = 42;
         game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-        game.spawn_entity(15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
+        game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
 
         let local = game.entity(7).unwrap();
         let pig = game.entity(15).unwrap();
