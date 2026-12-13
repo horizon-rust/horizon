@@ -1657,7 +1657,7 @@ impl Game<'_> {
     /// Detach a travelling entity without discarding its in-memory attachments.
     pub(super) fn detach_entity(&mut self, id: u32) {
         self.persist.score_destroyed.remove(&id);
-        self.persist.uuids.remove(&id);
+        self.preserve_hurt_by_uuid_on_departure(id);
         self.persist.raw.remove(&id);
     }
     /// The compound a crystal or the dragon was loaded with, found again by type
