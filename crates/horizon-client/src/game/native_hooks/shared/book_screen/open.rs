@@ -61,9 +61,16 @@ impl Game<'_> {
             || ![screen.width, screen.height]
                 .into_iter()
                 .all(|size| size.is_finite() && size > 0.0)
-            || ![screen.inventory_x, screen.inventory_y]
-                .into_iter()
-                .all(f32::is_finite)
+            || ![
+                screen.inventory_x,
+                screen.inventory_y,
+                screen.armor_x,
+                screen.armor_y,
+                screen.offhand_x,
+                screen.offhand_y,
+            ]
+            .into_iter()
+            .all(f32::is_finite)
         {
             log::warn!(
                 "Horizon: menu_screen for {menu} must have finite geometry and place all {} container slots",
@@ -98,6 +105,23 @@ impl Game<'_> {
             None => self.blockless_menu_screen(menu),
         };
         if let Some(screen) = screen {
+            let player_equipment =
+                horizon_client::containers::mod_menu_type(menu).is_some_and(|t| t.player_equipment);
+            if player_equipment
+                && ![
+                    screen.armor_x,
+                    screen.armor_y,
+                    screen.offhand_x,
+                    screen.offhand_y,
+                ]
+                .into_iter()
+                .all(f32::is_finite)
+            {
+                log::warn!(
+                    "Horizon: screen for {menu} must have finite armor and offhand coordinates"
+                );
+                return;
+            }
             self.mod_screen = Some(OpenNativeScreen {
                 layout_revision: {
                     static NEXT: std::sync::atomic::AtomicU64 =
@@ -108,6 +132,7 @@ impl Game<'_> {
                 window,
                 block,
                 screen,
+                player_equipment,
                 data: Vec::new(),
                 extra,
             });

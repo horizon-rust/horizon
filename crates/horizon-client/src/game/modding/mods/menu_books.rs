@@ -69,6 +69,7 @@ mod tests {
             results: vec![2],
             crafting: None,
             links: None,
+            player_equipment: false,
         }
     }
     #[test]

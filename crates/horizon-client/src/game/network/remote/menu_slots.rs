@@ -3,6 +3,21 @@
 use super::*;
 
 impl Game<'_> {
+    /// Map a content mod menu's wire slot `s` to Horizon's inventory screen slot id.
+    pub(super) fn mod_menu_screen_slot(
+        t: &horizon_client::containers::ModMenuType,
+        s: usize,
+    ) -> Option<usize> {
+        match s {
+            _ if s < t.slots => Some(300 + s),
+            _ if s < t.slots + 27 => Some(9 + s - t.slots),
+            _ if s < t.slots + 36 => Some(s - t.slots - 27),
+            _ if t.player_equipment && s < t.slots + 40 => Some(500 + s - (t.slots + 36)),
+            _ if t.player_equipment && s == t.slots + 40 => Some(504),
+            _ => None,
+        }
+    }
+
     /// Map a menu slot to Horizon's inventory screen slot ids.
     pub(super) fn inventory_screen_slot_body(menu: &str, slot: i32) -> Option<usize> {
         let s = usize::try_from(slot).ok()?;
@@ -77,7 +92,7 @@ impl Game<'_> {
             // A workstation: its inputs, its result, then the inventory.
             m => {
                 if let Some(t) = horizon_client::containers::mod_menu_type(m) {
-                    return slots(t.slots);
+                    return Self::mod_menu_screen_slot(t, s);
                 }
                 let kind = Self::remote_station_kind(m)?;
                 let inputs = kind.inputs();

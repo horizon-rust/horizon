@@ -12,7 +12,7 @@ impl Game<'_> {
         let name = self.native_client_menu_name(menu)?;
         let content = mod_menu_type(name);
         let count = match content {
-            Some(content) => content.slots + 36,
+            Some(content) => content.slot_count(),
             None => self.menu_slot_count(menu)?,
         };
         Some(layout_kinds(name, count, content, |slot| {
@@ -33,24 +33,11 @@ fn layout_kinds(
         return kinds;
     }
     for (slot, kind) in kinds.iter_mut().enumerate() {
-        let internal = if let Some(content) = content {
-            if slot < content.slots {
-                300 + slot
-            } else if slot < content.slots + 27 {
-                9 + slot - content.slots
-            } else {
-                slot - content.slots - 27
-            }
-        } else {
-            let Some(internal) = layout(slot) else {
-                continue;
-            };
-            internal
-        };
-        *kind = if internal < 36 {
-            Player(internal as u32)
-        } else if let Some(content) = content {
-            if content.results.contains(&slot) || content.crafting.is_some_and(|c| c.result == slot)
+        if let Some(content) = content {
+            *kind = if let Some(player_index) = content.player_index(slot) {
+                Player(player_index as u32)
+            } else if content.results.contains(&slot)
+                || content.crafting.is_some_and(|c| c.result == slot)
             {
                 Result
             } else if content
@@ -62,7 +49,14 @@ fn layout_kinds(
                 Storage
             } else {
                 Other
-            }
+            };
+            continue;
+        }
+        let Some(internal) = layout(slot) else {
+            continue;
+        };
+        *kind = if internal < 36 {
+            Player(internal as u32)
         } else {
             match name {
                 "inventory" => match slot {
@@ -236,6 +230,7 @@ mod tests {
                 result: 4,
             }),
             links: Some(ModLinks { from: 5, count: 2 }),
+            player_equipment: false,
         };
         let mut expected = vec![
             CraftingGrid,
@@ -249,13 +244,38 @@ mod tests {
         ];
         expected.extend(PLAYER);
         assert_eq!(
-            layout_kinds("test:roles", 44, Some(&content), |s| Some(if s < 8 {
-                300 + s
-            } else if s < 35 {
-                s + 1
-            } else {
-                s - 35
-            })),
+            layout_kinds("test:roles", content.slot_count(), Some(&content), |s| {
+                Some(if s < 8 {
+                    300 + s
+                } else if s < 35 {
+                    s + 1
+                } else {
+                    s - 35
+                })
+            }),
+            expected
+        );
+    }
+
+    #[test]
+    fn equipment_slots_are_the_players_armour_and_off_hand() {
+        let content = ModMenuType {
+            id: "test:charger",
+            slots: 2,
+            data_slots: 0,
+            results: vec![],
+            crafting: None,
+            links: None,
+            player_equipment: true,
+        };
+        let mut expected = vec![Storage, Storage];
+        expected.extend(PLAYER);
+        expected.extend([Player(39), Player(38), Player(37), Player(36), Player(40)]);
+        assert_eq!(content.slot_count(), 43);
+        assert_eq!(
+            layout_kinds("test:charger", content.slot_count(), Some(&content), |_| {
+                None
+            }),
             expected
         );
     }

@@ -221,10 +221,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
                 .lock()
                 .unwrap()
                 .push(event.current.title.map(|title| title.plain()));
-            self.armed
-                .lock()
-                .unwrap()
-                .then_some(ScreenOpening::Cancel)
+            self.armed.lock().unwrap().then_some(ScreenOpening::Cancel)
         }
     }
 
@@ -5352,6 +5349,35 @@ fn remote_clicks_find_slots_past_the_old_large_chest_cutoff() {
     assert_eq!(Game::menu_slot_index("unknown", 0), None);
 }
 
+#[test]
+fn a_mod_menus_equipment_slots_map_to_the_armour_and_off_hand() {
+    use horizon_client::containers::ModMenuType;
+    let plain = ModMenuType {
+        id: "test:plain",
+        slots: 2,
+        data_slots: 0,
+        results: vec![],
+        crafting: None,
+        links: None,
+        player_equipment: false,
+    };
+    let equip = ModMenuType {
+        id: "test:charger",
+        player_equipment: true,
+        ..plain.clone()
+    };
+    assert_eq!(Game::mod_menu_screen_slot(&plain, 37), Some(8));
+    assert_eq!(Game::mod_menu_screen_slot(&plain, 38), None);
+    for (slot, screen) in [(38, 500), (39, 501), (40, 502), (41, 503), (42, 504)] {
+        assert_eq!(
+            Game::mod_menu_screen_slot(&equip, slot),
+            Some(screen),
+            "slot {slot}"
+        );
+    }
+    assert_eq!(Game::mod_menu_screen_slot(&equip, 43), None);
+}
+
 /// `FireworkRocketItem.use` is SUCCESS while gliding: the main hand's
 /// rocket ends the click and the off hand's shield is not raised (arismoko/horizon#3424).
 /// On foot it passes, so the off hand still gets its turn.
@@ -5881,7 +5907,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
                 break;
             }
         }
-        assert!(got_click, "expected ContainerClick with inventory state_id 42");
+        assert!(
+            got_click,
+            "expected ContainerClick with inventory state_id 42"
+        );
     });
 }
 

@@ -371,6 +371,7 @@ impl Game<'_> {
             table: bool,
             cells: usize,
             plain: bool,
+            equipment: bool,
         }
         impl Map {
             fn main(&self) -> usize {
@@ -397,6 +398,8 @@ impl Game<'_> {
                         300.. if g < 300 + self.container => Some(g - 300),
                         9..36 => Some(main + g - 9),
                         0..9 => Some(main + 27 + g),
+                        500..504 if self.equipment => Some(main + 36 + g - 500),
+                        504 if self.equipment => Some(main + 40),
                         _ => None,
                     }
                 }
@@ -417,8 +420,14 @@ impl Game<'_> {
                     Some(300 + i)
                 } else if i < self.container + 27 {
                     Some(9 + i - self.container)
-                } else {
+                } else if i < self.container + 36 {
                     Some(i - self.container - 27)
+                } else if self.equipment && i < self.container + 40 {
+                    Some(500 + i - (self.container + 36))
+                } else if self.equipment && i == self.container + 40 {
+                    Some(504)
+                } else {
+                    None
                 }
             }
         }
@@ -482,6 +491,7 @@ impl Game<'_> {
                     table: kind == Kind::Crafting,
                     cells: self.craft_size * self.craft_size,
                     plain,
+                    equipment: matches!(kind, Kind::Mod(t) if t.player_equipment),
                 };
                 plain_map = Some(map);
                 (0..menu.slot_count()).map(|i| map.to_game(i)).collect()

@@ -209,9 +209,12 @@ impl Game<'_> {
                 inventory_x + ((i - 9) % 9) as f32 * 18.0,
                 84.0 + shift + ((i - 9) / 9) as f32 * 18.0,
             ),
-            500..504 => (8.0, 8.0 + (i - 500) as f32 * 18.0),
+            500..504 => {
+                let (x, y) = self.native_screen_armor().unwrap_or((8.0, 8.0));
+                (x, y + (i - 500) as f32 * 18.0)
+            }
             // InventoryMenu: the shield slot.
-            504 => (77.0, 62.0),
+            504 => self.native_screen_offhand().unwrap_or((77.0, 62.0)),
             300..500 if let Some(p) = self.native_screen_slot(i - 300) => p,
             300..500 => match self.container_kind() {
                 Some(BlockEntity::Furnace(_)) => {

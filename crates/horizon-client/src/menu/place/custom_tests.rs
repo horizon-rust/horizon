@@ -13,6 +13,7 @@ fn kind() -> Kind {
         results: vec![8, 9],
         crafting: None,
         links: None,
+        player_equipment: false,
     })))
 }
 fn with_env(test: impl FnOnce(&Env)) {
