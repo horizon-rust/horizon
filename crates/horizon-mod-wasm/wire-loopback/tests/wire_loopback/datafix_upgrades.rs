@@ -5,8 +5,35 @@ use mod_api::prelude::*;
 /// too deep from version 100), a block entity is refused as given too deep.
 struct World;
 impl mod_api::Host for World {}
-mod_api::impl_host_areas!(World);
+mod_api::impl_host_areas!(World, except(world_edit));
+impl WorldEditHost for World {
+    fn data_fix(
+        &self,
+        kind: mod_api::DataKind,
+        mut nbt: mod_api::Compound,
+        from_version: i32,
+        to_version: i32,
+    ) -> Result<mod_api::Compound, mod_api::DataFixError> {
+        if to_version != 5023 {
+            return Err(mod_api::DataFixError::TargetNotCurrent(to_version));
+        }
+        if from_version < 0 {
+            return Err(mod_api::DataFixError::Upgrade(
+                mod_api::NbtUpgradeError::NegativeVersion(from_version),
+            ));
+        }
+        let tag = match kind {
+            mod_api::DataKind::ItemStack => "item_stack",
+            _ => "other",
+        };
+        nbt.insert("kind".into(), mod_api::Tag::String(tag.into()));
+        nbt.insert("upgraded_from".into(), mod_api::Tag::Int(from_version));
+        Ok(nbt)
+    }
+}
 impl mod_api::ServerHost for World {}
+impl mod_api::ClientHost for World {}
+mod_api::impl_client_host_areas!(World);
 mod_api::impl_server_host_areas!(World, except(world_edit));
 impl WorldEditServerHost for World {
     fn upgrade_entity_nbt(
@@ -70,8 +97,41 @@ fn datafix_upgrades_round_trip_the_data_and_the_typed_refusals() {
         Err(mod_api::NbtUpgradeError::NegativeVersion(-1))
     );
     assert_eq!(
-        guest::Guest.upgrade_block_entity_nbt(1900, villager),
+        guest::Guest.upgrade_block_entity_nbt(1900, villager.clone()),
         Err(mod_api::NbtUpgradeError::TooDeep)
+    );
+    let mut expected_item = villager.clone();
+    expected_item.insert("kind".into(), mod_api::Tag::String("item_stack".into()));
+    expected_item.insert("upgraded_from".into(), mod_api::Tag::Int(3700));
+    assert_eq!(
+        guest::Guest.data_fix(mod_api::DataKind::ItemStack, villager.clone(), 3700, 5023),
+        Ok(expected_item.clone())
+    );
+    assert_eq!(
+        guest::Guest.data_fix(mod_api::DataKind::ItemStack, villager.clone(), 3700, 5024),
+        Err(mod_api::DataFixError::TargetNotCurrent(5024))
+    );
+    assert_eq!(
+        guest::Guest.data_fix(mod_api::DataKind::ItemStack, villager.clone(), -1, 5023),
+        Err(mod_api::DataFixError::Upgrade(
+            mod_api::NbtUpgradeError::NegativeVersion(-1)
+        ))
+    );
+    // Client-side host frame (no server host) serves `data_fix` too.
+    let mut client_frame = boundary::Frame::default();
+    client_frame.set_client_host(&world);
+    let mut client_cx = boundary::Cx::default();
+    client_cx.frames.push(client_frame);
+    let client_cx = std::cell::RefCell::new(client_cx);
+    guest::set_transport(Some(Rc::new(move |id, bytes| {
+        let mut out = Writer::new();
+        // SAFETY: world and its client frame remain live for this synchronous transport.
+        unsafe { boundary::serve(id, &mut *client_cx.borrow_mut(), bytes, &mut out) }.unwrap();
+        out.into_bytes()
+    })));
+    assert_eq!(
+        guest::Guest.data_fix(mod_api::DataKind::ItemStack, villager, 3700, 5023),
+        Ok(expected_item)
     );
     guest::set_transport(None);
 }
