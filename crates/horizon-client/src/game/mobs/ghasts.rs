@@ -46,7 +46,7 @@ impl Game<'_> {
                 self.boats
                     .iter()
                     .filter(|b| Some(b.id) != self.riding)
-                    .map(super::boats::Boat::bounds),
+                    .map(|b| self.client_boat_bounds(b)),
             )
             .collect()
     }

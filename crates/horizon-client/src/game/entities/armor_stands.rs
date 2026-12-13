@@ -738,7 +738,7 @@ impl Game<'_> {
             if a.marker || self.remote_camera_id() == Some(a.id) {
                 continue;
             }
-            let b = a.bounds();
+            let b = self.client_armor_stand_bounds(a);
             let (lo, hi) = (b.min_position(), b.max_position());
             let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
             let (mut t0, mut t1) = (0.0f64, reach);
@@ -1003,12 +1003,8 @@ impl Game<'_> {
         let sweep = self.sweep_before_hit("minecraft:armor_stand", crit);
         let hurt = self.hit_armor_stand(i, |g, area, id| {
             let knockback = if admitted {
-                g.extra_knockback(
-                    "minecraft:armor_stand",
-                    Some([at.x, at.y, at.z]),
-                    scale,
-                )
-                .0
+                g.extra_knockback("minecraft:armor_stand", Some([at.x, at.y, at.z]), scale)
+                    .0
             } else {
                 0.0
             };
@@ -1372,8 +1368,7 @@ impl Game<'_> {
         let (water_height, lava_height) =
             a.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context);
         let in_water = water_height > 0.0;
-        let medium =
-            horizon_client::entities::StandMedium::from_heights(water_height, lava_height);
+        let medium = horizon_client::entities::StandMedium::from_heights(water_height, lava_height);
         // Entity.collide asks for the entities meeting the box stretched
         // by this tick's movement (the fluid push is already in it).
         pass.nearby.clear();
@@ -1426,9 +1421,7 @@ impl Game<'_> {
         ) {
             // LivingEntity.aiStep: `travel` first, then the blocks' push.
             a.tick_settle(medium, step);
-            a.push_by_bubble_column_over(world, registry, facts, collision, |pos| {
-                tops.push(pos)
-            });
+            a.push_by_bubble_column_over(world, registry, facts, collision, |pos| tops.push(pos));
         }
         let section_step = (a.id, a.previous, a.position);
         loud |= !tops.is_empty();
@@ -1441,8 +1434,7 @@ impl Game<'_> {
             a.enchantment_fall_distance = 0.0;
         } else {
             // Entity.checkFallDamage narrows each movement before adding to the double.
-            a.enchantment_fall_distance +=
-                f64::from((a.previous.y - a.position.y).max(0.0) as f32);
+            a.enchantment_fall_distance += f64::from((a.previous.y - a.position.y).max(0.0) as f32);
         }
         let landed = a.on_ground && a.enchantment_fall_distance > 0.0;
         if a.on_ground {
@@ -1465,13 +1457,7 @@ impl Game<'_> {
         self.armor_stands[i].stick_in_blocks(&self.world, self.res.facts());
         let a = &self.armor_stands[i];
         if !a.marker && !a.no_gravity {
-            self.entity_powder_snow_particles(
-                a.previous,
-                a.position,
-                a.bounds(),
-                a.velocity,
-                true,
-            );
+            self.entity_powder_snow_particles(a.previous, a.position, a.bounds(), a.velocity, true);
         }
         // LivingEntity.aiStep calls pushEntities after travel. The stand's
         // own doPush is empty; only this shove runs.
@@ -4284,9 +4270,7 @@ mod stand_shulker_join_order_tests {
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap(),
-        );
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
         game.block_ticks
             .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
             .unwrap();
@@ -4297,8 +4281,7 @@ mod stand_shulker_join_order_tests {
         // The stand joins after it, falling toward the floor with its head
         // in the swept lid box (the shell's bottom face is at y 202, the
         // stand's top just above it).
-        assert!(game
-            .run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
+        assert!(game.run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
         assert!(game.run_command(
             "summon minecraft:armor_stand 8.5 200.03 8.5 {Health:20f,Motion:[0.0d,-0.026d,0.0d]}"
         ));

@@ -14,6 +14,8 @@ pub(in crate::game) struct EntityTypeRows {
     pub(in crate::game) ids: Vec<String>,
     /// The living ones.
     living: Vec<String>,
+    /// Default dimensions `[width, height, eye_height]` from `entity-types.json`, sorted by id.
+    dimensions: Vec<(String, [f32; 3])>,
 }
 
 impl EntityTypeRows {
@@ -26,10 +28,23 @@ impl EntityTypeRows {
             if row.get("attributes").is_some() {
                 out.living.push(id.clone());
             }
+            if let (Some(width), Some(height)) = (
+                row.get("width").and_then(serde_json::Value::as_f64),
+                row.get("height").and_then(serde_json::Value::as_f64),
+            ) {
+                let w = width as f32;
+                let h = height as f32;
+                let e = row
+                    .get("eye_height")
+                    .and_then(serde_json::Value::as_f64)
+                    .map_or(h * 0.85, |v| v as f32);
+                out.dimensions.push((id.clone(), [w, h, e]));
+            }
             out.ids.push(id);
         }
         out.ids.sort();
         out.living.sort();
+        out.dimensions.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 
@@ -41,6 +56,14 @@ impl EntityTypeRows {
     /// Whether `id` is a living entity type.
     pub(in crate::game) fn is_living(&self, id: &str) -> bool {
         self.living.binary_search_by(|t| t.as_str().cmp(id)).is_ok()
+    }
+
+    /// Default `[width, height, eye_height]` of `id`, if listed in `entity-types.json`.
+    pub(in crate::game) fn dimensions(&self, id: &str) -> Option<[f32; 3]> {
+        self.dimensions
+            .binary_search_by(|(t, _)| t.as_str().cmp(id))
+            .ok()
+            .map(|i| self.dimensions[i].1)
     }
 }
 
@@ -79,5 +102,22 @@ mod tests {
         assert!(!rows.is_living("minecraft:oak_boat"));
         assert!(rows.is_living("minecraft:zombie"));
         assert!(rows.is_living("ruby:golem"));
+    }
+
+    #[test]
+    fn dimensions_reads_width_height_and_eye_height() {
+        let rows = EntityTypeRows::parse(
+            br#"{"minecraft:oak_boat": {"width": 1.375, "height": 0.5625, "eye_height": 0.5625},
+                 "minecraft:minecart": {"width": 0.98, "height": 0.7}}"#,
+        );
+        assert_eq!(
+            rows.dimensions("minecraft:oak_boat"),
+            Some([1.375, 0.5625, 0.5625])
+        );
+        assert_eq!(
+            rows.dimensions("minecraft:minecart"),
+            Some([0.98, 0.7, 0.7_f32 * 0.85])
+        );
+        assert_eq!(rows.dimensions("minecraft:missing"), None);
     }
 }

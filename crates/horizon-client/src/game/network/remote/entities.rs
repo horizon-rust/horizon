@@ -86,6 +86,8 @@ impl Game<'_> {
                     codec_base: position,
                     silent: false,
                     vehicle: None,
+                    pose: mod_api::Pose::Standing,
+                    size_answer: None,
                 },
             );
         }

@@ -15,7 +15,7 @@ use horizon_world::registry::BlockStateId;
 
 /// An `AreaEffectCloud` a server tracks: what its client tick reads.
 pub(super) struct RemoteCloud {
-    id: u32,
+    pub(super) id: u32,
     pub(super) at: [f64; 3],
     pub(super) radius: f32,
     waiting: bool,
@@ -1361,7 +1361,9 @@ mod tests {
         assert_eq!(drawn(&list[3]), None);
         assert_eq!(list[3].item_sprite(), Some("item/ender_pearl"));
         assert_eq!(
-            list[3].thrown_stack().map(|s| (s.item.to_string(), s.count)),
+            list[3]
+                .thrown_stack()
+                .map(|s| (s.item.to_string(), s.count)),
             Some(("minecraft:ender_pearl".into(), 1))
         );
     }

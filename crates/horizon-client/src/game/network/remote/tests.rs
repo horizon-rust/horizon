@@ -221,10 +221,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
                 .lock()
                 .unwrap()
                 .push(event.current.title.map(|title| title.plain()));
-            self.armed
-                .lock()
-                .unwrap()
-                .then_some(ScreenOpening::Cancel)
+            self.armed.lock().unwrap().then_some(ScreenOpening::Cancel)
         }
     }
 
@@ -551,6 +548,8 @@ fn update_attributes_answers_the_local_players_living_reads() {
                 codec_base: [0.0; 3],
                 silent: false,
                 vehicle: None,
+                pose: mod_api::Pose::Standing,
+                size_answer: None,
             },
         );
 
@@ -5150,6 +5149,8 @@ fn any_tracked_passenger_makes_its_vehicle_a_vehicle() {
         codec_base: [0.0, 64.0, 0.0],
         silent: false,
         vehicle: None,
+        pose: mod_api::Pose::Standing,
+        size_answer: None,
     };
     let mut entities = HashMap::from([
         (42, tracked("minecraft:player")),
@@ -5195,6 +5196,8 @@ fn a_passenger_set_seats_as_the_list_scan_did() {
         codec_base: [0.0, 64.0, 0.0],
         silent: false,
         vehicle,
+        pose: mod_api::Pose::Standing,
+        size_answer: None,
     };
     // 1 rides 40 and stays listed, 2 rides 40 and is no longer listed, 3
     // rides 41, 4 and -5 ride nothing; 99 is not tracked.
@@ -5249,6 +5252,8 @@ fn a_sound_entity_is_heard_where_its_entity_is() {
             codec_base: [8.5, 64.0, -3.5],
             silent: false,
             vehicle: None,
+            pose: mod_api::Pose::Standing,
+            size_answer: None,
         },
     );
     let player = Some((2, [0.5, 70.0, 0.5], false));
@@ -5293,6 +5298,8 @@ fn a_sound_entity_retains_silence_for_players_and_non_mob_targets() {
             codec_base: [8.5, 64.0, -3.5],
             silent: true,
             vehicle: None,
+            pose: mod_api::Pose::Standing,
+            size_answer: None,
         },
     );
     let state = super::entity_sound_state(7, None, None, &tracked, None).unwrap();
@@ -6169,7 +6176,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
                 break;
             }
         }
-        assert!(got_click, "expected ContainerClick with inventory state_id 42");
+        assert!(
+            got_click,
+            "expected ContainerClick with inventory state_id 42"
+        );
     });
 }
 
