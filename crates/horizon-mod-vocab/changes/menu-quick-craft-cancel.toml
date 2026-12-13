@@ -1,0 +1,5 @@
+ids = [
+  "handle:MenuRef::quick_craft_slot_count",
+  "handle:MenuRef::cancel_quick_craft",
+]
+why = "Expose client quick-craft drag slot count and cancellation on MenuRef so client inventory mods can take over single-slot drags without breaking vanilla split-drags."

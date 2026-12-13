@@ -1086,7 +1086,6 @@ struct Game<'a> {
     /// `AbstractContainerScreen`'s quick craft and skip-release state.
     inv_clicks: horizon_client::container_screen::Clicks,
     /// The Mouse Tweaks extra's drag and wheel (`tweaks`).
-    tweaks: extras::mouse_tweaks::Tweaks,
     /// The wheel and hovered slot of `BundleMouseActions`.
     bundle_mouse: bundles::BundleMouse,
     /// The last inventory click, for the double click that gathers a stack.
@@ -10590,11 +10589,7 @@ impl Game<'_> {
                     if self.screen == Screen::Creative && d != 0.0 && !bundle {
                         self.creative_screen.wheel(f64::from(d), &self.pack.names);
                     }
-                    if self.screen == Screen::Inventory
-                        && d != 0.0
-                        && !bundle
-                        && !self.tweak_scroll(d, self.inventory_target().0)
-                    {
+                    if self.screen == Screen::Inventory && d != 0.0 && !bundle {
                         self.station_scroll(d);
                     }
                     if self.screen == Screen::Stats && d != 0.0 {
@@ -10760,10 +10755,7 @@ impl Game<'_> {
                         return Ok(());
                     }
                     if pressed
-                        && (self.sort_mouse_press(button)
-                            || self.hud_editor_key_press(&horizon_client::keybinds::mouse_name(
-                                button,
-                            )))
+                        && self.hud_editor_key_press(&horizon_client::keybinds::mouse_name(button))
                     {
                         return Ok(());
                     }
@@ -11714,7 +11706,6 @@ impl<'a> Game<'a> {
             craft_size: 2,
             craft_table: None,
             inv_drag: None,
-            tweaks: Default::default(),
             bundle_mouse: Default::default(),
             inv_clicks: Default::default(),
             last_inv_click: None,
@@ -12446,9 +12437,8 @@ pub(crate) fn run_with(
         early_settings.horizon.watchdog_api = Some(api);
         early_settings.horizon.watchdog_driver = None;
     }
-    options
-        .mods
-        .capture_code_switches(&early_settings.mods.disabled);
+    let disabled = early_settings.mods.effective_disabled(&options.mods.native);
+    options.mods.capture_code_switches(&disabled);
     options
         .mods
         .select(&std::env::current_dir()?, &early_settings.mods.enabled);

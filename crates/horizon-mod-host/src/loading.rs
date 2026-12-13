@@ -1,5 +1,61 @@
 //! Installed native and wasm code loading.
 use mod_api::__private::game::Fields;
+use std::path::Path;
+use std::sync::Mutex;
+
+/// A built-in mod compiled directly into the game executable.
+#[derive(Clone, Copy)]
+pub struct BuiltinMod {
+    pub built: mod_api::__private::native::BuiltMod,
+    pub manifest_toml: &'static str,
+    pub entry: fn() -> mod_api::ModEntry,
+}
+
+static BUILTINS: Mutex<Vec<BuiltinMod>> = Mutex::new(Vec::new());
+
+/// Register a built-in mod before `main_with` starts the game.
+pub fn register_builtin(builtin: BuiltinMod) {
+    let mut guard = BUILTINS.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.iter().any(|b| b.built.id == builtin.built.id) {
+        guard.push(builtin);
+    }
+}
+
+/// For every built-in mod declaring `legacy_enabled_from`, if `horizon-mods.txt` has no
+/// explicit `mod.<id>:true` or `mod.<id>:false` preference yet and any listed legacy file
+/// contains `<key>:true`, enable the built-in mod and persist `mod.<id>:true` once.
+pub fn carry_legacy_builtin_opt_ins(game_dir: &Path, manifests: &[&horizon_mod_package::Manifest]) {
+    let mut list = horizon_mod_package::mod_list::ModList::load(game_dir);
+    let mut changed = false;
+    for manifest in manifests {
+        if !manifest.builtin
+            || manifest.default_enabled
+            || manifest.legacy_enabled_from.is_empty()
+            || list.enabled.contains(&manifest.id)
+            || list.disabled.contains(&manifest.id)
+        {
+            continue;
+        }
+        let opted_in = manifest.legacy_enabled_from.iter().any(|entry| {
+            std::fs::read_to_string(game_dir.join(&entry.file))
+                .ok()
+                .is_some_and(|text| {
+                    text.lines().any(|line| {
+                        line.split_once(':')
+                            .is_some_and(|(k, v)| k.trim() == entry.key && v.trim() == "true")
+                    })
+                })
+        });
+        if opted_in {
+            list.enabled.insert(manifest.id.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        list.save(game_dir);
+    }
+}
+
 /// Load installed native and wasm code, register its dependency-ordered entries,
 /// and start the engine. Keep the validated startup lease alive for the whole run.
 pub fn main_with(
@@ -39,18 +95,44 @@ pub fn main_with(
         .and_then(|exe| {
             horizon_mod_package::runtime::Runtime::load(exe, built).map_err(Into::into)
         });
-    let native = match native {
+    let mut native = match native {
         Ok(native) => native,
         Err(error) => {
             eprintln!("Horizon: {error}");
             std::process::exit(1);
         }
     };
+    let mut mods = mods;
+    let builtins: Vec<BuiltinMod> = BUILTINS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for builtin in builtins {
+        match horizon_mod_package::Manifest::parse(builtin.manifest_toml) {
+            Ok(manifest) => {
+                if !mods.iter().any(|entry| entry.fields().id == manifest.id) {
+                    native.push_builtin(builtin.built, manifest);
+                    mods.push((builtin.entry)());
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "Horizon: built-in mod {} manifest invalid: {error}",
+                    builtin.built.id
+                );
+                std::process::exit(1);
+            }
+        }
+    }
     mod_render::render::install();
     horizon_antidupe::install();
     horizon_client::entry::start(
         native,
         |native, launch| {
+            let builtin_manifests: Vec<_> = native
+                .packages()
+                .iter()
+                .map(|p| &p.manifest)
+                .filter(|m| m.builtin)
+                .collect();
+            carry_legacy_builtin_opt_ins(&launch.context.game_dir, &builtin_manifests);
             let (mut wasm, packages) =
                 horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
             let mut mods = mods;
@@ -239,5 +321,50 @@ mod tests {
             ("mod_tick_section", 1)
         );
         assert_eq!((recorded[1].name, recorded[1].depth), ("outer", 0));
+    }
+
+    #[test]
+    fn carry_legacy_builtin_opt_ins_respects_fresh_install_explicit_disable_and_persists_once() {
+        let manifest = horizon_mod_package::Manifest::parse(
+            "id = 'horizon_inventory'\nname = 'Horizon Inventory'\nversion = '0.1.0'\napi = '0.2'\nside = 'client'\ncapabilities = ['registries']\nbuiltin = true\ndefault_enabled = false\nlegacy_enabled_from = [{ file = 'horizon-extras.txt', key = 'mouseTweaks' }, { file = 'horizon-extras.txt', key = 'sort' }]\n",
+        )
+        .unwrap();
+        let manifests = [&manifest];
+
+        // 1. Fresh install: no extras file -> stays off, no horizon-mods.txt created.
+        let fresh =
+            std::env::temp_dir().join(format!("horizon-mod-host-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&fresh);
+        std::fs::create_dir_all(&fresh).unwrap();
+        super::carry_legacy_builtin_opt_ins(&fresh, &manifests);
+        assert!(!fresh.join(horizon_mod_package::mod_list::FILE).exists());
+        let _ = std::fs::remove_dir_all(&fresh);
+
+        // 2. Legacy opt-in present -> persists mod.horizon_inventory:true once.
+        let legacy =
+            std::env::temp_dir().join(format!("horizon-mod-host-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&legacy);
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join("horizon-extras.txt"),
+            "mouseTweaks:true\nsort:false\n",
+        )
+        .unwrap();
+        super::carry_legacy_builtin_opt_ins(&legacy, &manifests);
+        let list = horizon_mod_package::mod_list::ModList::load(&legacy);
+        assert!(list.enabled.contains("horizon_inventory"));
+        assert!(!list.disabled.contains("horizon_inventory"));
+
+        // 3. Explicit disable in horizon-mods.txt is respected even if legacy file still says true.
+        std::fs::write(
+            legacy.join(horizon_mod_package::mod_list::FILE),
+            "mod.horizon_inventory:false\n",
+        )
+        .unwrap();
+        super::carry_legacy_builtin_opt_ins(&legacy, &manifests);
+        let list = horizon_mod_package::mod_list::ModList::load(&legacy);
+        assert!(!list.enabled.contains("horizon_inventory"));
+        assert!(list.disabled.contains("horizon_inventory"));
+        let _ = std::fs::remove_dir_all(&legacy);
     }
 }

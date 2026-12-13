@@ -155,6 +155,12 @@ pub trait MenusClientBackend {
     #[access(WorldOnly)]
     fn menu_hovered_slot(&self, menu: MenuRef) -> Option<usize>;
     /// Side: client.
+    /// How many slots the client's active container quick-craft drag (`inv_drag`) currently
+    /// spans, or `Some(0)` when no quick-craft drag is active. Returns `None` outside a
+    /// live client container menu, on the creative screen, or for a stale menu.
+    #[access(WorldOnly)]
+    fn menu_quick_craft_slot_count(&self, menu: MenuRef) -> Option<usize>;
+    /// Side: client.
     /// The local player's open merchant menu's offers, copied in display order
     /// (`MerchantMenu.getOffers`): the latest `ClientboundMerchantOffersPacket` the server
     /// sent for it (`MerchantMenu.setOffers`), what the merchant screen shows. Includes both
@@ -207,6 +213,13 @@ pub trait MenusClientBackendMut {
     /// opened. True means sent, not that the menu took it.
     #[access(WorldOnly)]
     fn menu_click_button(&mut self, menu: MenuRef, button: i32) -> bool;
+    /// Side: client.
+    /// Cancel the client's in-progress container quick-craft drag (`inv_drag`) without
+    /// emitting a container click or mutating release-suppression state. Returns `true`
+    /// when a quick-craft drag was active and cancelled; `false` otherwise or for a stale
+    /// or non-client menu.
+    #[access(WorldOnly)]
+    fn menu_cancel_quick_craft(&mut self, menu: MenuRef) -> bool;
 }
 /// The handles' server writes of the `menus` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

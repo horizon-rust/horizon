@@ -140,6 +140,26 @@ impl Game<'_> {
         self.inventory_menu_hovered_slot(menu, &batch)
     }
 
+    pub(super) fn menu_quick_craft_slot_count(&self, menu: MenuRef) -> Option<usize> {
+        if self.is_logical_server()
+            || self.screen == super::Screen::Creative
+            || self.native_client_menu_name(menu).is_none()
+        {
+            return None;
+        }
+        Some(self.inv_drag.as_ref().map_or(0, |(_, slots)| slots.len()))
+    }
+
+    pub(super) fn menu_cancel_quick_craft(&mut self, menu: MenuRef) -> bool {
+        if self.is_logical_server()
+            || self.screen == super::Screen::Creative
+            || self.native_client_menu_name(menu).is_none()
+        {
+            return false;
+        }
+        self.inv_drag.take().is_some()
+    }
+
     fn inventory_menu_hovered_slot(&self, menu: MenuRef, batch: &super::HudBatch) -> Option<usize> {
         self.container_screen_visible().then_some(())?;
         let name = self.native_client_menu_name(menu)?;
@@ -660,6 +680,43 @@ mod tests {
             assert_eq!(game.menu_slot_holds(chest, 0, &stone), Some(16));
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), None);
             assert_eq!(game.menu_slot_holds(inventory, 0, &stone), None);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn quick_craft_slot_count_and_cancel_cover_takeover_split_and_next_click() {
+        use super::super::{Screen, native_entity_refs::tests::with_client_game};
+        use horizon_client::motion::PlayerMotion;
+        use horizon_core::geometry::Vec3;
+        with_client_game(|game| {
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "QuickCraftTest").unwrap();
+            let remote = game.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.entity_id = 7;
+            remote.profile = 42;
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.screen = Screen::Inventory;
+            let menu = game.screen_menu().unwrap();
+            assert_eq!(game.menu_quick_craft_slot_count(menu), Some(0));
+            assert!(!game.menu_cancel_quick_craft(menu));
+
+            // Single-slot drag: mod sees count 1 and can cancel cleanly.
+            game.inv_drag = Some((0, vec![9]));
+            assert_eq!(game.menu_quick_craft_slot_count(menu), Some(1));
+            assert!(game.menu_cancel_quick_craft(menu));
+            assert_eq!(game.menu_quick_craft_slot_count(menu), Some(0));
+            assert!(!game.menu_cancel_quick_craft(menu));
+
+            // Multi-slot split drag: mod sees count > 1 and leaves it alone.
+            game.inv_drag = Some((0, vec![9, 10]));
+            assert_eq!(game.menu_quick_craft_slot_count(menu), Some(2));
+
+            // Creative screen rejects both read and cancel.
+            game.screen = Screen::Creative;
+            assert_eq!(game.menu_quick_craft_slot_count(menu), None);
+            assert!(!game.menu_cancel_quick_craft(menu));
         });
     }
 

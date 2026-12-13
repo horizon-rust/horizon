@@ -3481,6 +3481,9 @@ impl Game<'_> {
             .collect();
         rows.extend(native.packages().iter().map(|package| {
             let m = &package.manifest;
+            if !m.default_enabled {
+                self.settings.mods.default_off.insert(m.id.clone());
+            }
             self.settings
                 .mods
                 .info
