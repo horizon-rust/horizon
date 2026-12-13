@@ -649,7 +649,7 @@ impl Game<'_> {
         let painting_variants = if shared.is_some() {
             self.painting_variants.clone()
         } else {
-            paintings::PaintingVariants::load_with_overlay(root, &overlay)
+            paintings::PaintingVariants::load_with_overlay(root, &overlay, &self.pack.data_changes)
         };
         conditions.check_errors()?;
         Ok((

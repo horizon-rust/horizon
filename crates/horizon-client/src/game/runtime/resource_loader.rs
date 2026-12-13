@@ -88,7 +88,7 @@ impl GameCpuResources {
             creative_screen,
         ) = std::thread::scope(|scope| {
             let painting_variants = named_scope(scope, "game_cpu.paintings", move || {
-                paintings::PaintingVariants::load(root)
+                paintings::PaintingVariants::load(root, resources.data_changes())
             });
             let frames = named_scope(scope, "game_cpu.frames", move || {
                 frames::bake_frames(resources.source())

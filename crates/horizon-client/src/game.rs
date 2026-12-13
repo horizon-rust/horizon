@@ -11670,7 +11670,8 @@ impl<'a> Game<'a> {
                     root.clone(),
                     packs::cache_dir(),
                     pack.source.clone(),
-                ),
+                )
+                .with_data(pack.data_source.clone(), pack.data_changes.clone()),
                 None,
             )
         })?;

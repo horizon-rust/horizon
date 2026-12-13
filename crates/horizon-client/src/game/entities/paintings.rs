@@ -13,6 +13,7 @@ use horizon_core::{
     geometry::{Aabb, Vec3},
     random::RandomSource,
 };
+use horizon_assets::resource_source::ResourceSource;
 use std::sync::Arc;
 
 /// A `painting_variant` and whether `#placeable` lists it (in tag order).
@@ -45,6 +46,19 @@ fn root_namespaces(root: &std::path::Path) -> std::collections::BTreeSet<String>
     namespaces
 }
 
+/// The `(namespace, name, path)` of a content mod's `data/<ns>/<folder>/<name>.json` files.
+fn mod_files(mods: &ResourceSource, folder: &str) -> Vec<(String, String, String)> {
+    mods.list("data/")
+        .into_iter()
+        .filter_map(|path| {
+            let rest = path.strip_prefix("data/")?;
+            let (ns, rest) = rest.split_once('/')?;
+            let name = rest.strip_prefix(folder)?.strip_prefix('/')?.strip_suffix(".json")?;
+            Some((ns.to_owned(), name.to_owned(), path))
+        })
+        .collect()
+}
+
 fn parse_variant(id: &str, v: &serde_json::Value) -> Option<Variant> {
     let default_asset = id.split_once(':').map_or(id, |(_, path)| path);
     let width = v["width"].as_i64().unwrap_or(1) as i32;
@@ -70,13 +84,14 @@ fn parse_variant(id: &str, v: &serde_json::Value) -> Option<Variant> {
 }
 
 impl PaintingVariants {
-    pub fn load(root: &std::path::Path) -> Self {
-        Self::load_with_overlay(root, &horizon_world::loot::PackOverlay::NONE)
+    pub fn load(root: &std::path::Path, mods: &ResourceSource) -> Self {
+        Self::load_with_overlay(root, &horizon_world::loot::PackOverlay::NONE, mods)
     }
 
     pub fn load_with_overlay(
         root: &std::path::Path,
         overlay: &horizon_world::loot::PackOverlay<'_>,
+        mods: &ResourceSource,
     ) -> Self {
         use horizon_world::{loot::PackOverlay, tag_layers::TagLayers};
         use std::collections::{BTreeMap, HashMap, HashSet};
@@ -99,6 +114,19 @@ impl PaintingVariants {
                     continue;
                 };
                 raw_variants.insert(id, v);
+            }
+        }
+        // A content mod's data (`data_changes`), under the data packs.
+        for (ns, name, path) in mod_files(mods, "painting_variant") {
+            if overlay.hides_id("painting_variant", &format!("{ns}:{name}")) {
+                continue;
+            }
+            if let Some(v) = mods
+                .read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            {
+                raw_variants.insert(format!("{ns}:{name}"), v);
             }
         }
         for (id, versions) in overlay.kind("painting_variant") {
@@ -136,6 +164,15 @@ impl PaintingVariants {
                     continue;
                 };
                 raw_tags.insert(tag, TagLayers::from_file(&v));
+            }
+        }
+        for (ns, name, path) in mod_files(mods, "tags/painting_variant") {
+            if let Some(v) = mods
+                .read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            {
+                raw_tags.entry(format!("{ns}:{name}")).or_default().push(&v);
             }
         }
         for (id, versions) in overlay.tag_kind("painting_variant") {
@@ -610,7 +647,10 @@ impl Game<'_> {
                 continue;
             };
             key.clear();
-            key.push_str("painting/");
+            // The atlas holds vanilla's under `painting/<path>`, a mod's under its own id.
+            if !v.asset.contains(':') {
+                key.push_str("painting/");
+            }
             key.push_str(&v.asset);
             let Some(front) = sprites.get(key.as_str()).copied() else {
                 continue;
@@ -809,6 +849,52 @@ mod tests {
         std::fs::write(path, content).unwrap();
     }
 
+    /// A content mod's data (`data_changes`) is read like a data pack's: its variants join
+    /// vanilla's, its `placeable` entries list them, a broken file and a look-alike folder are ignored.
+    #[test]
+    fn a_content_mods_painting_variants_join_the_registry() {
+        use horizon_assets::resource_source::Resource;
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("prepared");
+        write_file(
+            &root.join("data/minecraft/painting_variant/kebab.json"),
+            r#"{"asset_id":"minecraft:kebab","width":1,"height":1}"#,
+        );
+        write_file(
+            &root.join("data/minecraft/tags/painting_variant/placeable.json"),
+            r#"{"values":["minecraft:kebab"]}"#,
+        );
+        let mods = ResourceSource::indexed(
+            [
+                (
+                    "data/gallery/painting_variant/bonsai.json",
+                    r#"{"asset_id":"gallery:bonsai","width":2,"height":3}"#,
+                ),
+                ("data/gallery/painting_variant/broken.json", "{"),
+                (
+                    "data/gallery/recipe/painting_variant/ignored.json",
+                    r#"{"width":9}"#,
+                ),
+                (
+                    "data/minecraft/tags/painting_variant/placeable.json",
+                    r#"{"values":["gallery:bonsai"]}"#,
+                ),
+            ]
+            .into_iter()
+            .map(|(name, body)| (name.to_owned(), Resource::bytes(body.as_bytes().to_vec())))
+            .collect(),
+        );
+        let loaded = PaintingVariants::load(&root, &mods);
+        let bonsai = loaded.get("gallery:bonsai").expect("the mod's variant loaded");
+        assert_eq!((bonsai.width, bonsai.height), (2, 3));
+        // The atlas names a mod's sprite by its id, vanilla's as `painting/<path>`.
+        assert_eq!(bonsai.asset, "gallery:bonsai");
+        assert!(loaded.get("gallery:broken").is_none());
+        assert!(loaded.get("minecraft:kebab").is_some());
+        let placeable: Vec<&str> = loaded.placeable.iter().map(AsRef::as_ref).collect();
+        assert_eq!(placeable, vec!["minecraft:kebab", "gallery:bonsai"]);
+    }
+
     #[test]
     fn datapack_painting_variants_and_placeable_tag_replacement() {
         let scratch = tempfile::tempdir().unwrap();
@@ -846,7 +932,7 @@ mod tests {
         let store = horizon_client::datapack::DataStore::load(&refs);
         let files: Vec<_> = store.files.into_iter().collect();
         let overlay = horizon_world::loot::PackOverlay::new(&files);
-        let loaded = PaintingVariants::load_with_overlay(&root, &overlay);
+        let loaded = PaintingVariants::load_with_overlay(&root, &overlay, &ResourceSource::default());
 
         let mural = loaded
             .get("demo:mural")
@@ -881,7 +967,7 @@ mod tests {
         let store = horizon_client::datapack::DataStore::load(&refs);
         let files: Vec<_> = store.files.into_iter().collect();
         let overlay = horizon_world::loot::PackOverlay::new(&files);
-        let layered = PaintingVariants::load_with_overlay(&root, &overlay);
+        let layered = PaintingVariants::load_with_overlay(&root, &overlay, &ResourceSource::default());
 
         let mural = layered.get("demo:mural").expect("overridden mural present");
         assert_eq!((mural.width, mural.height), (3, 2));
@@ -891,7 +977,11 @@ mod tests {
 
         // Reloading without the packs drops the custom variant and restores vanilla placeable.
         let vanilla =
-            PaintingVariants::load_with_overlay(&root, &horizon_world::loot::PackOverlay::NONE);
+            PaintingVariants::load_with_overlay(
+            &root,
+            &horizon_world::loot::PackOverlay::NONE,
+            &ResourceSource::default(),
+        );
         assert!(vanilla.get("demo:mural").is_none());
         let placeable: Vec<&str> = vanilla.placeable.iter().map(AsRef::as_ref).collect();
         assert_eq!(placeable, vec!["minecraft:kebab"]);

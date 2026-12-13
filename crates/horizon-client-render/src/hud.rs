@@ -917,7 +917,12 @@ fn atlas_sprites(root: &ResourceSource, packed: &[PackedImage]) -> (Vec<PackedIm
     for (atlas, sources) in atlas_sources::atlases(root) {
         // The other atlases' renamed files (GUI sprites, particles...) are
         // looked up by their texture paths here.
-        let item_models = atlas == "minecraft:blocks" || atlas == "minecraft:items";
+        // The paintings atlas too: a mod's `painting_variant` names a texture of its own namespace
+        // (`PaintingTextureManager`), which no walked `minecraft` folder holds.
+        let item_models = matches!(
+            atlas.as_str(),
+            "minecraft:blocks" | "minecraft:items" | "minecraft:paintings"
+        );
         for (id, origin) in atlas_sources::list(&sources, &textures, &mut unasked) {
             if !item_models && matches!(origin, SpriteOrigin::File(_)) {
                 continue;
