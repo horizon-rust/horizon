@@ -16,6 +16,7 @@ A `BlockState` is an API-owned value pairing a `BlockKey` with a block-local can
 | `is_fire(state) -> Option<bool>` | `BlockTags.FIRE`: `minecraft:fire` and `minecraft:soul_fire` yes, air no |
 | `requires_correct_tool(state) -> Option<bool>` | `BlockState.requiresCorrectToolForDrops()`: obsidian yes, dirt no |
 | `is_correct_tool_for_drops(state, stack) -> Option<bool>` | `ItemStack.isCorrectToolForDrops(state)`: a wooden pickaxe for stone, not for obsidian |
+| `block_class(state, class) -> Option<bool>` | `block instanceof ...`, read from the exported block-behaviour tables (`BlockClass::Fallable` covers falling blocks, brushable blocks, pointed dripstone, and mod blocks inheriting their templates) |
 | `states_of(block) -> Option<BlockStateRange>` | `StateDefinition.getPossibleStates`, as owned values in canonical local-ordinal order |
 | `definition(block)` | Property names and legal serialized values |
 | `matches(state, block, constraints)` | Partial property match with typed invalid-property and invalid-value errors |

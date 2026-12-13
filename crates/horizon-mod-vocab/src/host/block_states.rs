@@ -244,4 +244,10 @@ pub trait BlockStatesBackend {
         state: BlockState,
         stack: &ItemStack,
     ) -> Option<bool>;
+    /// Side: both.
+    /// Whether `state`'s block belongs to `class` (`block instanceof ...`), read from the game's
+    /// exported block-behaviour tables (including mod blocks inheriting a vanilla template).
+    /// None for an unknown state.
+    #[access(Metadata)]
+    fn block_state_block_class(&self, state: BlockState, class: BlockClass) -> Option<bool>;
 }

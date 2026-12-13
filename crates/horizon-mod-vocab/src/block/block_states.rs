@@ -56,6 +56,19 @@ pub enum StateMatchError {
     InvalidValue(u32),
 }
 
+/// A vanilla block class or interface a block can belong to (`block instanceof ...`), read
+/// through [`BlockStates::block_class`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum BlockClass {
+    /// `net.minecraft.world.level.block.Fallable`: blocks that can turn into a falling block
+    /// entity — every `FallingBlock` (sand, red sand, gravel, concrete powders, anvils, dragon
+    /// egg), `BrushableBlock` (suspicious sand and gravel), `PointedDripstoneBlock`, and mod
+    /// blocks inheriting from their templates.
+    Fallable,
+}
+
 // no wire: borrowed host or registrar backend; access stays scoped to the owning call.
 /// The block-state facts service: `host.block_states()`.
 // exhaustive: its field is private; only `host.block_states()` builds one
@@ -221,6 +234,12 @@ impl BlockStates<'_> {
         self.backend?
             .block_state_correct_tool_for_drops(state, stack)
     }
+    /// Whether `state`'s block belongs to `class` (`block instanceof ...`), read from the game's
+    /// exported block-behaviour tables (including mod blocks inheriting a vanilla template).
+    /// None as for `replaceable`.
+    pub fn block_class(&self, state: BlockState, class: BlockClass) -> Option<bool> {
+        self.backend?.block_state_block_class(state, class)
+    }
 }
 
 #[cfg(test)]
@@ -251,5 +270,6 @@ mod tests {
         assert_eq!(facts.requires_correct_tool(state), None);
         let stack = crate::ItemStack::of(crate::ItemKey(0));
         assert_eq!(facts.is_correct_tool_for_drops(state, &stack), None);
+        assert_eq!(facts.block_class(state, BlockClass::Fallable), None);
     }
 }
