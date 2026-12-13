@@ -5,7 +5,7 @@ use super::Game;
 use super::native_server::PlayerRead;
 use horizon_client::items::ItemStack;
 use horizon_world::registry::BlockStateId;
-use mod_api::PlayerRef;
+use mod_api::{LevelRef, PlayerRef};
 
 impl Game<'_> {
     /// `BlockState.getLightEmission()`. None for an unknown state.
@@ -74,6 +74,40 @@ impl Game<'_> {
             self.items()
                 .has_correct_tool_for_drops(held, facts.requires_tool, &facts.name),
         )
+    }
+    /// `BlockBehaviour.getDestroyProgress(state, player, level, pos)` for a supplied `state`,
+    /// using the player's selected hotbar slot, effects, mining modifiers, and harvest /
+    /// break-speed hooks. None for an unknown state, stale/unavailable/dead player, a level
+    /// other than the active one, or a re-entrant call from inside a harvest or break-speed hook.
+    pub(super) fn player_destroy_progress(
+        &mut self,
+        player: PlayerRef,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockStateId,
+    ) -> Option<f32> {
+        if Game::in_destroy_progress_hook() {
+            return None;
+        }
+        self.pack.assets.registry.state(state)?;
+        if self.is_logical_server() {
+            if !self.level_handle_current(level) || level.dimension() != self.dim.key() {
+                return None;
+            }
+            let mut progress = None;
+            self.native_as_player_handle(player, |game| {
+                progress = Some(game.destroy_progress_for_state(pos, state));
+            });
+            return progress;
+        }
+        if !self.remote.as_ref().is_some_and(|r| r.logged_in)
+            || !self.level_handle_current(level)
+            || level.dimension() != self.native_level_key()
+            || self.local_player()? != player
+        {
+            return None;
+        }
+        Some(self.destroy_progress_for_state(pos, state))
     }
 }
 
@@ -213,6 +247,173 @@ mod tests {
             assert_eq!(level.is_redstone_conductor(game, [6, 64, 5]), Some(false));
             // A chunk the level doesn't hold has no block to read.
             assert_eq!(level.is_redstone_conductor(game, [500, 64, 5]), None);
+        });
+    }
+
+    /// `PlayerRef::destroy_progress` matches digging that block for a supplied state, returns 0.0
+    /// for unbreakable bedrock, differs between bare hand and pickaxe, ignores the offhand, and
+    /// returns None for an unknown state or a dead player.
+    #[test]
+    #[ignore = "daily"]
+    fn player_destroy_progress_matches_digging_for_supplied_state() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            use horizon_client::chunk::Chunk;
+            use horizon_client::motion::PlayerMotion;
+            use horizon_core::geometry::Vec3;
+            use std::sync::Arc;
+
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let mut body = PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5)).unwrap();
+            body.ground.on_ground = true;
+            game.player = Some(body);
+            game.lan_acting_uuid = Some(123);
+            game.lan_acting_entity = Some(0);
+            game.lan_acting_name = Some("Miner".into());
+            game.lan_acting_permission = Some(0);
+
+            let registry = game.pack.assets.registry;
+            let stone_id = registry.default_state("minecraft:stone").unwrap();
+            let bedrock_id = registry.default_state("minecraft:bedrock").unwrap();
+            let stone: BlockState = stone_id.try_into_api().unwrap();
+            let bedrock: BlockState = bedrock_id.try_into_api().unwrap();
+            let unknown = BlockState::from(mod_api::BlockStateRecord::new(stone.block(), u16::MAX));
+
+            let stone_pos = [5, 64, 5];
+            let air_pos = [6, 64, 5];
+            game.world
+                .set(stone_pos[0], stone_pos[1], stone_pos[2], stone_id)
+                .unwrap();
+
+            let level = game.level(game.dim.id()).unwrap();
+            let player = game.native_acting_player().unwrap();
+
+            // Iron pickaxe in selected slot (stick in offhand while offhand acts: selected slot wins).
+            game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_pickaxe", 1));
+            game.offhand = Some(ItemStack::new("minecraft:stick", 1));
+            game.hand = crate::game::Hand::Off;
+
+            let dig_progress = game.destroy_progress(stone_pos);
+            let query_progress = player
+                .destroy_progress(game, level, air_pos, stone)
+                .expect("valid query");
+            assert_eq!(query_progress, dig_progress);
+            assert!(query_progress > 0.0);
+
+            // Unbreakable state (bedrock) returns 0.0.
+            assert_eq!(
+                player.destroy_progress(game, level, air_pos, bedrock),
+                Some(0.0)
+            );
+
+            // Bare hand differs from pickaxe on stone.
+            game.inventory[game.selected] = None;
+            let hand_progress = player
+                .destroy_progress(game, level, air_pos, stone)
+                .expect("bare hand query");
+            assert!(hand_progress > 0.0);
+            assert!(hand_progress < query_progress);
+
+            // Unknown state returns None.
+            assert_eq!(player.destroy_progress(game, level, air_pos, unknown), None);
+
+            // Dead player returns None.
+            game.player
+                .as_mut()
+                .unwrap()
+                .set_health(0.0, false)
+                .unwrap();
+            assert_eq!(player.destroy_progress(game, level, air_pos, stone), None);
+        });
+    }
+
+    /// Re-entrant `PlayerRef::destroy_progress` calls from inside `player_harvest_check` or
+    /// `player_break_speed` return `None` instead of recursing without bound.
+    #[test]
+    #[ignore = "daily"]
+    fn player_destroy_progress_from_inside_hooks_returns_none() {
+        use std::sync::{Arc, Mutex};
+
+        struct ReentrantProbe {
+            state: BlockState,
+            answers: Arc<Mutex<Vec<(&'static str, Option<f32>)>>>,
+        }
+
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for ReentrantProbe {
+            fn player_harvest_check(
+                &self,
+                host: mod_api::HostSide<'_>,
+                event: &mut mod_api::PlayerHarvestCheckEvent,
+            ) {
+                if let mod_api::HostSide::Server(host) = host {
+                    let player = host.players().acting_player().unwrap();
+                    let level = player.level(host).unwrap();
+                    let ans = player.destroy_progress(host, level, event.pos, self.state);
+                    self.answers.lock().unwrap().push(("harvest_check", ans));
+                }
+            }
+            fn player_break_speed(
+                &self,
+                host: mod_api::HostSide<'_>,
+                event: &mut mod_api::PlayerBreakSpeedEvent,
+            ) -> mod_api::Flow {
+                if let mod_api::HostSide::Server(host) = host {
+                    let player = host.players().acting_player().unwrap();
+                    let level = player.level(host).unwrap();
+                    let ans = player.destroy_progress(host, level, event.pos, self.state);
+                    self.answers.lock().unwrap().push(("break_speed", ans));
+                }
+                mod_api::Flow::Continue
+            }
+        }
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            use horizon_client::motion::PlayerMotion;
+            use horizon_core::geometry::Vec3;
+
+            game.options.dedicated = Some(Vec::new());
+            let mut body = PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 4.5)).unwrap();
+            body.ground.on_ground = true;
+            game.player = Some(body);
+            game.lan_acting_uuid = Some(123);
+            game.lan_acting_entity = Some(0);
+            game.lan_acting_name = Some("Miner".into());
+            game.lan_acting_permission = Some(0);
+            game.inventory[game.selected] = Some(ItemStack::new("minecraft:iron_pickaxe", 1));
+
+            let stone: BlockState = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap()
+                .try_into_api()
+                .unwrap();
+            let level = game.level(game.dim.id()).unwrap();
+            let player = game.native_acting_player().unwrap();
+
+            let answers = Arc::new(Mutex::new(Vec::new()));
+            let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+                "reentrant-probe",
+                Box::new(ReentrantProbe {
+                    state: stone,
+                    answers: answers.clone(),
+                }),
+            )]
+            .into();
+            mod_platform::testing::with_mods(mods, || {
+                let outer = player.destroy_progress(game, level, [5, 64, 5], stone);
+                assert!(outer.is_some_and(|p| p > 0.0));
+            });
+
+            let seen = answers.lock().unwrap();
+            assert_eq!(
+                seen.as_slice(),
+                &[("harvest_check", None), ("break_speed", None)]
+            );
         });
     }
 }
