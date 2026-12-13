@@ -23,6 +23,7 @@ impl EntityRenderLayer for Halo {
         _entity: &EntityRenderState,
         _parts: Option<&PosedParts>,
         draw: &mut dyn BlockEntityDrawContext,
+        _stock: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
         // In the entity's frame: at its feet, turned with its body. Any atlas sprite will do:
         // a vanilla one, as here, or one of the mod's own assets.
@@ -71,6 +72,8 @@ carry over, so add them each time. The event also tells what renderers this load
 | `is_living(type)` | whether the type's renderer is a living entity's, the only kind that takes layers |
 | `player_models()` | `Wide` and `Slim` |
 | `has_mod_renderer(type)` | whether a mod registered the type's renderer ([entity renderers](entity-renderers.md)) |
+| `stock_layers(&target)` | the built-in (`StockLayer`) layers that `target`'s vanilla renderer draws this load |
+| `hide(target, layer)` | hides a built-in stock layer on `target` for the duration of this resource load |
 
 - A layer attaches only to a living renderer, a mod's own included. `add` refuses a target that is no
   entity type, a type whose renderer isn't a living one (a boat, a display, a projectile),
@@ -119,6 +122,7 @@ fn submit(
     _entity: &EntityRenderState,
     parts: Option<&PosedParts>,
     draw: &mut dyn BlockEntityDrawContext,
+    _stock: &mut dyn StockLayerDraw,
 ) -> Result<(), String> {
     let Some(body) = parts.and_then(|p| p.get(HumanoidPart::Body)) else {
         return Ok(());
@@ -152,3 +156,17 @@ fn submit(
   returns true in a layer. In any other draw (a block entity, the render hook pair, an entity
   renderer) it returns false and changes nothing.
 - A layer that does not call it keeps the frame at the feet.
+
+## Hiding and conditionally redrawing stock layers
+
+Built-in vanilla layers are identified by `StockLayer` (`Armor(ArmorLayerSlot, ArmorLayerPass)`,
+`Wings`, `Cape`, `CustomHead`, `HeldItem(Hand)`, `SnowGolemHead`, `ParrotOnShoulder`, `Arrow`,
+`BeeStinger`, `SpinAttackEffect`, `Deadmau5Ears`). During `register_entity_layers`, call
+`event.layers.stock_layers(&target)` to inspect which stock layers a vanilla renderer supports and
+`event.layers.hide(target, layer)` to hide a stock layer for the current resource load.
+
+To hide a stock layer for some entities and keep it on others, hide it for the resource load and
+conditionally call `stock.draw_stock_layer(layer)` from an `EntityRenderLayer::submit` added to the
+same target. Geometry emitted through `stock.draw_stock_layer` is submitted after everything the
+layer drew through `draw`, regardless of call order within one `submit`, and rolls back atomically
+with `draw` if `submit` returns `Err` or panics.

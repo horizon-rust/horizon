@@ -327,11 +327,13 @@ fn pickable_projectile_hitboxes_with_tags_into(
 ) {
     out.clear();
     out.extend(
-        projectiles.iter().enumerate().filter(|(j, q)| {
-            *j != skip
-                && alive[*j]
-                && super::deflect::redirectable_in(q, redirectable)
-        }).map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
+        projectiles
+            .iter()
+            .enumerate()
+            .filter(|(j, q)| {
+                *j != skip && alive[*j] && super::deflect::redirectable_in(q, redirectable)
+            })
+            .map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
     );
 }
 
@@ -3212,11 +3214,9 @@ impl Game<'_> {
                         // The resulting target's species, for `setAngerTarget`'s
                         // hoglin hunt wait.
                         let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
+                            Who::Mob(id) => {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                            }
                             Who::Player => None,
                         };
                         let hunt_before = self.mobs[at].extra.ints[0];
@@ -3262,11 +3262,9 @@ impl Game<'_> {
                             // the anger follows the accepted target, as in
                             // the `SetTarget` arm.
                             let species = match who {
-                                Who::Mob(id) => self
-                                    .mobs
-                                    .iter()
-                                    .find(|m| m.id == id)
-                                    .map(|m| m.species()),
+                                Who::Mob(id) => {
+                                    self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                                }
                                 Who::Player => None,
                             };
                             horizon_client::mobs::piglin::set_anger_target(
@@ -6910,12 +6908,7 @@ impl Game<'_> {
                 .filter(|&i| {
                     let m = &self.mobs[i];
                     !m.removed
-                        && named_mob_pickable(
-                            m.alive(),
-                            m.id,
-                            self.riding,
-                            self.remote_camera_id(),
-                        )
+                        && named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -8704,6 +8697,10 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            let layer_plan = self.entity_layer_plan(mob);
+            let _stock_layers = (!layer_plan.hidden.is_empty()).then(|| {
+                horizon_client::mobs::stock_layer_mask::StockLayerScope::enter(layer_plan.hidden)
+            });
             // A mod's renderer for the type (`register_entity_renderers`) draws in place of its
             // model and vanilla layers; the mods' layers and post hooks still follow.
             let modded = self.mod_living_renderer_geometry(mob, alpha as f32, camera, packed, out);
@@ -8751,7 +8748,7 @@ impl Game<'_> {
                     mob.species(),
                     Species::Blaze | Species::MagmaCube | Species::GlowSquid | Species::SulfurCube
                 );
-            let (mut skinned, mut parts, added) = (None, None, self.mod_layers(mob));
+            let (mut skinned, mut parts, added) = (None, None, layer_plan.layers);
             let want_parts = hooks.any_post_for(is_player) || added.is_some();
             if posable {
                 let mut models = self.skin_models.borrow_mut();
@@ -8856,9 +8853,7 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible
-                    && let Some(name) = self.remote_player_name(mob.id)
-                {
+                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
@@ -8896,7 +8891,27 @@ impl Game<'_> {
                     let skin = (skinning && silhouette_on_gpu).then_some(&mut skinned);
                     self.mob_block_geometry(mob, camera, alpha, packed, skin, out);
                 }
-                self.mod_layer_geometry(mob, who, parts, added, alpha as f32, camera, packed, out);
+                let stock_context = crate::game::native_entity_layers::StockLayerContext {
+                    hidden: layer_plan.hidden,
+                    modded_renderer: modded,
+                    in_world: true,
+                    invisible,
+                    hidden_parts: hidden,
+                    show_helmet: true,
+                    player_name: who.as_ref().map(|w| w.name),
+                    local_player: false,
+                };
+                self.mod_layer_geometry(
+                    mob,
+                    who,
+                    parts,
+                    added,
+                    stock_context,
+                    alpha as f32,
+                    camera,
+                    packed,
+                    out,
+                );
             }
             self.mod_render_post(mob, who, parts, alpha as f32, camera, packed, out);
             if let Some(rgb) = outline {

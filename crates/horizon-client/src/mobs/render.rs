@@ -26,6 +26,9 @@ pub type Atlas<'a> = &'a dyn Fn(&str) -> Option<[f32; 4]>;
 /// camera). It marks the `ARMOR_ENTITY_GLINT_TEXTURING` sample: entity.wgsl
 /// transforms the model UV and reads `enchanted_glint_armor`.
 pub const ARMOR_GLINT: u32 = 36;
+/// Standalone additive armour enchantment foil: draws only the scrolling armour glint where the
+/// armour texture is opaque, without drawing the hidden armour material or writing depth/outlines.
+pub const ARMOR_GLINT_ONLY: u32 = horizon_client_render::gfx::ARMOR_GLINT_ONLY_OVERLAY;
 
 /// `RenderTypes.breezeWind`: the texture of the breeze's wind layer scrolls
 /// by 0.02 of the texture per tick.
@@ -1166,14 +1169,15 @@ fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
     let Some(base) = model.strip_suffix("#main") else {
         return;
     };
-    use mod_api::EquipmentRenderSlot as Worn;
+    use mod_api::{ArmorLayerSlot, EquipmentRenderSlot as Worn};
+    let hidden_stock = super::stock_layer_mask::hidden_stock_layers();
     let slots = [
-        ("helmet", Worn::Head),
-        ("chestplate", Worn::Chest),
-        ("leggings", Worn::Legs),
-        ("boots", Worn::Feet),
+        ("helmet", Worn::Head, ArmorLayerSlot::Head),
+        ("chestplate", Worn::Chest, ArmorLayerSlot::Chest),
+        ("leggings", Worn::Legs, ArmorLayerSlot::Legs),
+        ("boots", Worn::Feet, ArmorLayerSlot::Feet),
     ];
-    for (i, (slot, (layer, part))) in horizon_items::equipment::ARMOR
+    for (i, (slot, (layer, part, armor_slot))) in horizon_items::equipment::ARMOR
         .into_iter()
         .zip(slots)
         .enumerate()
@@ -1181,25 +1185,48 @@ fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
         let Some(piece) = &worn.armor[i] else {
             continue;
         };
+        let (show_base, show_trim, show_glint) = hidden_stock.armor_visibility(armor_slot);
+        if !show_base && !show_trim && !show_glint {
+            continue;
+        }
         let stack = m.extra.slot_stack(slot);
         let model = interned(format_args!("{base}#{layer}"));
-        for (texture, undyed) in piece.layers {
-            let color = armor_tint(*undyed, stack);
-            if color == 0 {
-                continue;
+        if show_base {
+            for (texture, undyed) in piece.layers {
+                let color = armor_tint(*undyed, stack);
+                if color == 0 {
+                    continue;
+                }
+                v.push(Layer {
+                    model: model.clone(),
+                    texture: interned(format_args!("{texture}")),
+                    color,
+                    full_bright: false,
+                    scroll: 0.0,
+                    worn: Some(part),
+                });
             }
-            v.push(Layer {
-                model: model.clone(),
-                texture: interned(format_args!("{texture}")),
-                color,
-                full_bright: false,
-                scroll: 0.0,
-                worn: Some(part),
-            });
+        } else if show_glint && !(show_trim && piece.trim.is_some()) {
+            // Standalone foil pass when base is hidden and no trim carries the glint.
+            for (texture, undyed) in piece.layers {
+                let color = armor_tint(*undyed, stack);
+                if color == 0 {
+                    continue;
+                }
+                v.push(Layer {
+                    model: model.clone(),
+                    texture: interned(format_args!("{texture}")),
+                    color,
+                    full_bright: false,
+                    scroll: 0.0,
+                    worn: Some(part),
+                });
+                break;
+            }
         }
         // `EquipmentLayerRenderer.renderLayers`: the trim over the armour layers,
         // drawn white (`RenderTypes.armorTrim`), with the armour's glint.
-        if let Some(trim) = &piece.trim {
+        if show_trim && let Some(trim) = &piece.trim {
             v.push(Layer {
                 model: model.clone(),
                 texture: interned(format_args!("{trim}")),
@@ -1574,7 +1601,7 @@ fn draw_normals(
                 let pos = m.transform_point3(glam::Vec3::new(v[0], v[1], v[2]) / 16.0);
                 // The armour glint scrolls the layer's model UV in the shader;
                 // the item path already passed its transformed UV.
-                let glint_uv = if overlay == ARMOR_GLINT {
+                let glint_uv = if matches!(overlay, ARMOR_GLINT | ARMOR_GLINT_ONLY) {
                     [v[3], v[4]]
                 } else if core {
                     // Its signed V tags the source rect for the resource-pack model
@@ -2257,6 +2284,111 @@ pub fn render_layers_with_hidden(
         m, alpha, base, atlas, light, data, worn, extra, None, hidden, parts, out, None,
     );
 }
+/// Draws only the worn armour layers of `m` (`extra` for players, `worn` for humanoid mobs),
+/// respecting the active `EquipmentScope` and `StockLayerScope`. Used by
+/// `StockLayerDraw::draw_stock_layer` to redraw a hidden armour pass without redrawing the body
+/// or other stock layers.
+pub fn render_armor_only(
+    m: &Mob,
+    (alpha, camera, light): (f32, glam::DVec3, u32),
+    atlas: Atlas,
+    data: &MobData,
+    worn: &WornArmor,
+    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    out: &mut Vec<Vertex>,
+) {
+    let base = base_transform(m, alpha, camera);
+    let (_, poses, _) = posed_body(m, alpha, data);
+    for (part, uv, color, layer_overlay, glows) in extra {
+        let light = if *glows { FULL_BRIGHT } else { light };
+        draw(part, base, &poses, *uv, *color, light, *layer_overlay, out);
+    }
+    if worn.armor.iter().all(Option::is_none) {
+        return;
+    }
+    let mut armor_layers = Vec::new();
+    humanoid_armor(m, worn, &mut armor_layers);
+    if armor_layers.is_empty() {
+        return;
+    }
+    let s = anim::state(m, alpha);
+    let packs = packs(data);
+    let cem = &packs.cem;
+    let shown = shown_equipment();
+    let hidden_stock = super::stock_layer_mask::hidden_stock_layers();
+    let mut layer_poses = Poses::pooled();
+    for layer in &armor_layers {
+        let Some((custom, part)) = resolve_layer(cem, m, &layer.model) else {
+            continue;
+        };
+        let Some(uv) = atlas(&layer.texture) else {
+            continue;
+        };
+        pose_layer(part, custom, m, &s, data, None, &mut layer_poses);
+        let overlay = match armor_slot(&layer.model) {
+            Some(slot) if super::gear::enchanted(m, slot) => ARMOR_GLINT,
+            _ => 0,
+        };
+        let (color, overlay) = match layer.worn {
+            Some(slot) => {
+                let trim = layer.texture.starts_with("horizon/trim/");
+                if trim && shown.hides(slot, mod_api::EquipmentRenderPart::Trim) {
+                    continue;
+                }
+                if let Some(armor_slot) = super::stock_layer_mask::armor_layer_slot(slot) {
+                    let (show_base, show_trim, show_glint) =
+                        hidden_stock.armor_visibility(armor_slot);
+                    if trim && !show_trim {
+                        continue;
+                    }
+                    if !trim && !show_base {
+                        if overlay == ARMOR_GLINT
+                            && show_glint
+                            && !shown.hides(slot, mod_api::EquipmentRenderPart::Base)
+                            && !shown.hides(slot, mod_api::EquipmentRenderPart::Glint)
+                        {
+                            (
+                                tinted(layer.color, shown.tint_color(slot)),
+                                ARMOR_GLINT_ONLY,
+                            )
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        let overlay = if overlay == ARMOR_GLINT && !show_glint {
+                            0
+                        } else {
+                            overlay
+                        };
+                        match shown_draw(
+                            &shown,
+                            slot,
+                            mod_api::EquipmentRenderPart::Base,
+                            layer.color,
+                            overlay,
+                        ) {
+                            Some(co) => co,
+                            None => continue,
+                        }
+                    }
+                } else {
+                    match shown_draw(
+                        &shown,
+                        slot,
+                        mod_api::EquipmentRenderPart::Base,
+                        layer.color,
+                        overlay,
+                    ) {
+                        Some(co) => co,
+                        None => continue,
+                    }
+                }
+            }
+            None => (layer.color, overlay),
+        };
+        draw(part, base, &layer_poses, uv, color, light, overlay, out);
+    }
+}
 /// `LivingEntityRenderer.getRenderType` for a body no one sees (`isBodyVisible` false, invisible
 /// to the viewer) that appears glowing: `RenderTypes.outline(texture)`, the body drawn into the
 /// outline only. The caller hands `out` to the outline pass, not to the frame.
@@ -2792,6 +2924,7 @@ fn render_visible_with_packs(
     let mut layer_poses = Option::<anim::PooledPoses>::None;
     let body_keys = [&*model_key, cem_key];
     let shown = shown_equipment();
+    let hidden_stock = super::stock_layer_mask::hidden_stock_layers();
     for (i, layer) in all_layers.iter().enumerate() {
         let (custom, part): (Option<&super::cem::CemLayer>, &std::sync::Arc<Part>) =
             if custom_body.is_none() && m.skin_3d.is_none() && layer.model == model_key {
@@ -2865,7 +2998,7 @@ fn render_visible_with_packs(
             Some(_) => 0,
             None => overlay,
         };
-        // What it wears, as a mod's `render_worn_equipment` lets it be drawn.
+        // What it wears, as a mod's `render_worn_equipment` and hidden stock layers let it be drawn.
         let (color, overlay) = match layer.worn {
             Some(slot) => {
                 let base_part = mod_api::EquipmentRenderPart::Base;
@@ -2874,9 +3007,41 @@ fn render_visible_with_packs(
                 if trim && shown.hides(slot, mod_api::EquipmentRenderPart::Trim) {
                     continue;
                 }
-                match shown_draw(&shown, slot, base_part, layer.color, overlay) {
-                    Some(color_and_overlay) => color_and_overlay,
-                    None => continue,
+                if let Some(armor_slot) = super::stock_layer_mask::armor_layer_slot(slot) {
+                    let (show_base, show_trim, show_glint) =
+                        hidden_stock.armor_visibility(armor_slot);
+                    if trim && !show_trim {
+                        continue;
+                    }
+                    if !trim && !show_base {
+                        if overlay == ARMOR_GLINT
+                            && show_glint
+                            && !shown.hides(slot, base_part)
+                            && !shown.hides(slot, mod_api::EquipmentRenderPart::Glint)
+                        {
+                            (
+                                tinted(layer.color, shown.tint_color(slot)),
+                                ARMOR_GLINT_ONLY,
+                            )
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        let overlay = if overlay == ARMOR_GLINT && !show_glint {
+                            0
+                        } else {
+                            overlay
+                        };
+                        match shown_draw(&shown, slot, base_part, layer.color, overlay) {
+                            Some(color_and_overlay) => color_and_overlay,
+                            None => continue,
+                        }
+                    }
+                } else {
+                    match shown_draw(&shown, slot, base_part, layer.color, overlay) {
+                        Some(color_and_overlay) => color_and_overlay,
+                        None => continue,
+                    }
                 }
             }
             None => (layer.color, overlay),
@@ -2895,7 +3060,9 @@ fn render_visible_with_packs(
             overlay,
             out,
         );
-        if let Some(glow) = emissive_uv(drawn) {
+        if overlay != ARMOR_GLINT_ONLY
+            && let Some(glow) = emissive_uv(drawn)
+        {
             put(
                 &mut skin,
                 part,

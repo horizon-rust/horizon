@@ -103,6 +103,7 @@ pub mod spawning;
 pub mod spear_use;
 pub mod species;
 pub mod species_slots;
+pub mod stock_layer_mask;
 pub mod strider;
 pub mod stuck;
 pub mod suffocation;
@@ -5492,7 +5493,7 @@ pub fn render_model(
                     color: 0xFFFF_FFFF,
                     light,
                     // The armour glint scrolls the model UV in the shader.
-                    glint_uv: if overlay == render::ARMOR_GLINT {
+                    glint_uv: if matches!(overlay, render::ARMOR_GLINT | render::ARMOR_GLINT_ONLY) {
                         [v[3], v[4]]
                     } else {
                         [0.0, 0.0]

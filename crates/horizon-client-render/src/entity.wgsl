@@ -519,6 +519,16 @@ fn energy_swirl_fog(in: Out) -> f32 {
     return f * globals.fog_color.a;
 }
 @fragment fn fs_energy_swirl(in: Out) -> @location(0) vec4<f32> {
+    if in.overlay == 46u {
+        if textureSample(atlas, atlas_sampler, in.uv).a < 0.1 { discard; }
+        let alpha = globals.fog_ends.w;
+        let g = alpha * tinted_glint(
+            textureSample(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv)),
+            globals.colored_count.z,
+        );
+        let foil = g.rgb * g.rgb * (1.0 - energy_swirl_fog(in));
+        return frame_stored(vec4(foil, 0.0));
+    }
     let color = energy_swirl_base(in);
     return frame_stored(vec4(mix(color.rgb, globals.fog_color.rgb, energy_swirl_fog(in)), color.a));
 }

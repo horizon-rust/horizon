@@ -456,7 +456,11 @@ impl Game<'_> {
         camera: DVec3,
         out: &mut Vec<Vertex>,
     ) {
-        let added = self.mod_layers(mob);
+        let layer_plan = self.entity_layer_plan(mob);
+        let _stock_layers = (!layer_plan.hidden.is_empty()).then(|| {
+            horizon_client::mobs::stock_layer_mask::StockLayerScope::enter(layer_plan.hidden)
+        });
+        let added = layer_plan.layers;
         let mut parts = None;
         // A mod's renderer for the type draws in place of the model only: the mods' layers
         // still follow, as in the world.
@@ -483,7 +487,27 @@ impl Game<'_> {
                 out,
             );
         });
-        self.mod_layer_geometry(mob, None, parts, added, partial, camera, FULL_BRIGHT, out);
+        let stock_context = crate::game::native_entity_layers::StockLayerContext {
+            hidden: layer_plan.hidden,
+            modded_renderer: modded,
+            in_world: false,
+            invisible: mob.is_invisible(),
+            hidden_parts: Default::default(),
+            show_helmet: true,
+            player_name: None,
+            local_player: false,
+        };
+        self.mod_layer_geometry(
+            mob,
+            None,
+            parts,
+            added,
+            stock_context,
+            partial,
+            camera,
+            FULL_BRIGHT,
+            out,
+        );
     }
 }
 
@@ -579,6 +603,9 @@ fn emit_gui_geometry(
 fn seen_quads(verts: &[Vertex], gui: Mat4, quads: &mut Vec<SeenQuad>) {
     quads.clear();
     for (order, q) in verts.as_chunks::<4>().0.iter().enumerate() {
+        if q[0].layer & 0xffff == horizon_client::mobs::render::ARMOR_GLINT_ONLY {
+            continue;
+        }
         let p: [Vec3; 4] =
             std::array::from_fn(|i| gui.transform_point3(Vec3::from_array(q[i].pos)));
         let n = (p[1] - p[0]).cross(p[2] - p[0]);

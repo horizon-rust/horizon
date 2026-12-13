@@ -808,7 +808,11 @@ impl Game<'_> {
     /// `LevelExtractor`'s skip of the camera entity: the body shows for
     /// detached views, sleepers and Horizon's free camera.
     pub(super) fn own_body_in_view(&self) -> bool {
-        body_visible_in_view(self.view.detached, self.sleeping.is_some(), self.studio.flying())
+        body_visible_in_view(
+            self.view.detached,
+            self.sleeping.is_some(),
+            self.studio.flying(),
+        )
     }
     /// Whether the player's own model shows in the world view (its body or,
     /// while invisible, only its armour and held items).
@@ -910,8 +914,12 @@ impl Game<'_> {
         let _equipment = self.mod_render_equipment(m, true, alpha as f32);
         // The mods' layers' posed parts, kept from the draw below while they want them.
         let mut parts = None;
+        let layer_plan = self.entity_layer_plan(m);
+        let _stock_layers = (!layer_plan.hidden.is_empty()).then(|| {
+            horizon_client::mobs::stock_layer_mask::StockLayerScope::enter(layer_plan.hidden)
+        });
         let layers = if shows(Layer::CustomLayers) {
-            self.mod_layers(m)
+            layer_plan.layers
         } else {
             None
         };
@@ -998,11 +1006,22 @@ impl Game<'_> {
                 self.head_item_geometry(m, camera, alpha, packed, true, out);
             }
             // Mods' layers (`register_entity_layers`), over vanilla's.
+            let stock_context = crate::game::native_entity_layers::StockLayerContext {
+                hidden: layer_plan.hidden,
+                modded_renderer: false,
+                in_world: true,
+                invisible: self.own_invisible(),
+                hidden_parts: hidden,
+                show_helmet: shows(Layer::Helmet),
+                player_name: Some(&name),
+                local_player: true,
+            };
             self.mod_layer_geometry(
                 m,
                 Some(who),
                 parts,
                 layers,
+                stock_context,
                 alpha as f32,
                 camera,
                 packed,
@@ -1084,6 +1103,12 @@ impl Game<'_> {
         let atlas = &self.gui.atlas;
         let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         let mut verts = Vec::new();
+        let layer_plan = self.entity_layer_plan(&m);
+        let _stock_layers = (!layer_plan.hidden.is_empty()).then(|| {
+            horizon_client::mobs::stock_layer_mask::StockLayerScope::enter(layer_plan.hidden)
+        });
+        let mut parts = None;
+        let want_parts = layer_plan.layers.is_some();
         // A spectator preview still draws its own model: the poses'
         // visibility hides body parts, leaving the head and its layers.
         let body = self.own_body_visible() || self.spectator();
@@ -1092,7 +1117,7 @@ impl Game<'_> {
         horizon_client::mobs::cem_anim::in_gui(|| {
             let light = 240 | 240 << 8;
             if body {
-                horizon_client::mobs::render::render_with(
+                horizon_client::mobs::render::render_with_hidden(
                     &m,
                     1.0,
                     camera,
@@ -1101,6 +1126,8 @@ impl Game<'_> {
                     data,
                     &Default::default(),
                     &armour,
+                    Default::default(),
+                    want_parts.then_some(&mut parts),
                     &mut verts,
                 );
             } else {
@@ -1113,23 +1140,17 @@ impl Game<'_> {
                     data,
                     &Default::default(),
                     &armour,
-                    None,
+                    want_parts.then_some(&mut parts),
                     &mut verts,
                 );
             }
         });
         let chest = self.armor[1].as_ref().map(|s| &*s.item);
+        let name = self.own_profile_name();
         if !self.own_invisible() {
             self.player_cape_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
         }
-        self.player_ears_geometry(
-            &m,
-            &self.own_profile_name(),
-            camera,
-            1.0,
-            240 | 240 << 8,
-            &mut verts,
-        );
+        self.player_ears_geometry(&m, &name, camera, 1.0, 240 | 240 << 8, &mut verts);
         let picture = horizon_hooks::players::Pass::Picture;
         self.own_layers_geometry(
             &m,
@@ -1145,10 +1166,43 @@ impl Game<'_> {
         // the face that looks at the body).
         let wings_start = verts.len();
         self.player_elytra_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
-        let wings = wings_start..verts.len();
+        let mut wings = wings_start..verts.len();
         self.shoulder_parrots_geometry(&m, camera, 1.0, 240 | 240 << 8, &mut verts);
         self.held_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, None, &mut verts);
         self.head_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, &mut verts);
+        if layer_plan.layers.is_some() {
+            let who = PlayerRender {
+                name: &name,
+                local: true,
+            };
+            let stock_context = crate::game::native_entity_layers::StockLayerContext {
+                hidden: layer_plan.hidden,
+                modded_renderer: false,
+                in_world: false,
+                invisible: self.own_invisible(),
+                hidden_parts: Default::default(),
+                show_helmet: true,
+                player_name: Some(&name),
+                local_player: true,
+            };
+            if let Some(redrawn_wings) = self.mod_layer_geometry(
+                &m,
+                Some(who),
+                parts,
+                layer_plan.layers,
+                stock_context,
+                1.0,
+                camera,
+                240 | 240 << 8,
+                &mut verts,
+            ) {
+                if wings.is_empty() {
+                    wings = redrawn_wings;
+                } else {
+                    wings = wings.start.min(redrawn_wings.start)..wings.end.max(redrawn_wings.end);
+                }
+            }
+        }
         let height = if m.extra.crouching { 1.5 } else { 1.8 };
         // PictureInPictureRenderer: the box centre, (size, size, -size);
         // then the translation and Rz(pi) * Rx(y_angle * 20 degrees).
@@ -1221,7 +1275,7 @@ fn has_wings_layer(species: horizon_client::mobs::Species) -> bool {
 
 impl Game<'_> {
     /// `WingsLayer` for a player wearing `chest`.
-    pub(super) fn player_elytra_geometry(
+    pub(in crate::game) fn player_elytra_geometry(
         &self,
         m: &Mob,
         chest: Option<&str>,
@@ -1230,6 +1284,11 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
+        if horizon_client::mobs::stock_layer_mask::hidden_stock_layers()
+            .contains(mod_api::StockLayer::Wings)
+        {
+            return;
+        }
         let stack = m
             .extra
             .slot_stack(horizon_items::equipment::CHEST)
@@ -1256,7 +1315,10 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
-        if !has_wings_layer(m.species()) {
+        if !has_wings_layer(m.species())
+            || horizon_client::mobs::stock_layer_mask::hidden_stock_layers()
+                .contains(mod_api::StockLayer::Wings)
+        {
             return;
         }
         use horizon_client::mobs::finalize;
@@ -1431,7 +1493,7 @@ impl Game<'_> {
     }
     /// `CapeLayer` for a player wearing `chest`: no cape under an elytra's
     /// wings, and moved out over a chestplate.
-    pub(super) fn player_cape_geometry(
+    pub(in crate::game) fn player_cape_geometry(
         &self,
         m: &Mob,
         chest: Option<&str>,
@@ -1440,6 +1502,11 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
+        if horizon_client::mobs::stock_layer_mask::hidden_stock_layers()
+            .contains(mod_api::StockLayer::Cape)
+        {
+            return;
+        }
         let Some(rect) = m
             .cape
             .as_deref()
@@ -1483,7 +1550,7 @@ impl Game<'_> {
     }
     /// `Deadmau5EarsLayer` (`AbstractClientPlayer.showExtraEars`): the ears
     /// of a player whose profile name is `deadmau5`, in the player's skin.
-    pub(super) fn player_ears_geometry(
+    pub(in crate::game) fn player_ears_geometry(
         &self,
         m: &Mob,
         name: &str,
@@ -1492,7 +1559,10 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
-        if name != "deadmau5" {
+        if name != "deadmau5"
+            || horizon_client::mobs::stock_layer_mask::hidden_stock_layers()
+                .contains(mod_api::StockLayer::Deadmau5Ears)
+        {
             return;
         }
         let sprites = &self.gui.atlas.sprites;
@@ -1597,7 +1667,7 @@ impl Game<'_> {
     /// `ArrowLayer` and `BeeStingerLayer` (`StuckInBodyLayer`) for a player:
     /// the arrows and bee stingers stuck in the body, placed from the entity
     /// id `id`.
-    pub(super) fn stuck_in_body_geometry(
+    pub(in crate::game) fn stuck_in_body_geometry(
         &self,
         m: &Mob,
         id: i32,
@@ -1606,16 +1676,25 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
+        let hidden_stock = horizon_client::mobs::stock_layer_mask::hidden_stock_layers();
         let sprites = &self.gui.atlas.sprites;
         let layers = [
             (
-                m.extra.stuck.arrows,
+                if hidden_stock.contains(mod_api::StockLayer::Arrow) {
+                    0
+                } else {
+                    m.extra.stuck.arrows
+                },
                 false,
                 self.arrow_model.as_ref(),
                 "entity/projectiles/arrow",
             ),
             (
-                m.extra.stuck.stingers,
+                if hidden_stock.contains(mod_api::StockLayer::BeeStinger) {
+                    0
+                } else {
+                    m.extra.stuck.stingers
+                },
                 true,
                 self.bee_stinger_model.as_ref(),
                 "entity/bee/bee_stinger",
@@ -1642,7 +1721,7 @@ impl Game<'_> {
     }
     /// `ParrotOnShoulderLayer`: the parrots the player keeps in its
     /// `ShoulderEntityLeft` and `ShoulderEntityRight` (game/mobs/shoulders.rs).
-    pub(super) fn shoulder_parrots_geometry(
+    pub(in crate::game) fn shoulder_parrots_geometry(
         &self,
         m: &Mob,
         camera: glam::DVec3,
@@ -1650,6 +1729,11 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
+        if horizon_client::mobs::stock_layer_mask::hidden_stock_layers()
+            .contains(mod_api::StockLayer::ParrotOnShoulder)
+        {
+            return;
+        }
         let Some(parrot) = self.res.mob_types().get("minecraft:parrot") else {
             return;
         };
@@ -1666,7 +1750,7 @@ impl Game<'_> {
     }
     /// `SpinAttackEffectLayer`: Riptide's two boxes turning around a spinning
     /// player (`SpinAttackEffectModel.setupAnim`).
-    pub(super) fn spin_attack_geometry(
+    pub(in crate::game) fn spin_attack_geometry(
         &self,
         m: &Mob,
         camera: glam::DVec3,
@@ -1674,7 +1758,10 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
-        if !m.extra.auto_spin_attack {
+        if !m.extra.auto_spin_attack
+            || horizon_client::mobs::stock_layer_mask::hidden_stock_layers()
+                .contains(mod_api::StockLayer::SpinAttackEffect)
+        {
             return;
         }
         let (Some(model), Some(rect)) = (
@@ -1753,6 +1840,9 @@ pub(super) fn player_preview_quads_no_cull(
     }
     let mut quads: Vec<(f32, [[f32; 3]; 4], [[f32; 2]; 4], u32)> = Vec::new();
     for (index, q) in verts.as_chunks::<4>().0.iter().enumerate() {
+        if q[0].layer & 0xffff == horizon_client::mobs::render::ARMOR_GLINT_ONLY {
+            continue;
+        }
         let p: [glam::Vec3; 4] =
             std::array::from_fn(|i| gui.transform_point3(glam::Vec3::from_array(q[i].pos)));
         let n = (p[1] - p[0]).cross(p[2] - p[0]);
@@ -1811,7 +1901,8 @@ pub(super) fn preview_glint_quads(
     let mut out = Vec::new();
     for (index, q) in verts.as_chunks::<4>().0.iter().enumerate() {
         let armor = match q[0].layer & 0xffff {
-            horizon_client::mobs::render::ARMOR_GLINT => true,
+            horizon_client::mobs::render::ARMOR_GLINT
+            | horizon_client::mobs::render::ARMOR_GLINT_ONLY => true,
             7 | 8 | horizon_client::gfx::TRANSLUCENT_GLINT_ITEM_OVERLAY => false,
             _ => continue,
         };

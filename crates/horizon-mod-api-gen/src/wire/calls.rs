@@ -1075,8 +1075,8 @@ pub(super) fn dispatch(
         let mut back = String::new();
         for (i, (_, ty)) in m.params.iter().enumerate() {
             match ty {
-                Ty::Dyn(_, true) => args.push("&mut host".to_string()),
-                Ty::Dyn(..) => args.push("&host".to_string()),
+                Ty::Dyn(_, true) => args.push("&mut Guest".to_string()),
+                Ty::Dyn(..) => args.push("&Guest".to_string()),
                 Ty::Named(d) if types.defs[*d].lifetimes != 0 => {
                     let (read, name, _) = borrowed(types, *d, &format!("p{i}"), false).unwrap();
                     body.push_str(&read);

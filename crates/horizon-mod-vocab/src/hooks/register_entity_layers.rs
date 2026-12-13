@@ -25,6 +25,7 @@ impl EntityRenderLayer for Halo {
         _entity: &EntityRenderState,
         _parts: Option<&PosedParts>,
         draw: &mut dyn BlockEntityDrawContext,
+        _stock: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
         // In the entity's frame: at its feet, turned with its body. Any atlas sprite will do:
         // a vanilla one, as here, or one of the mod's own assets.
@@ -51,8 +52,16 @@ fn register_entity_layers(
 ```
 
 The event tells what renderers this load built: `entity_types()` lists every entity type with a renderer,
-`is_living(type)` says whether it is a living entity's, `player_models()` lists `Wide` and `Slim`, and
-`has_mod_renderer(type)` whether a mod registered the type's renderer. No renderer object crosses the API.
+`is_living(type)` says whether it is a living entity's, `player_models()` lists `Wide` and `Slim`,
+`has_mod_renderer(type)` whether a mod registered the type's renderer, and `stock_layers(&target)` lists the
+built-in (`StockLayer`) layers that a vanilla renderer draws. No renderer object crosses the API.
+
+`hide(target, layer)` hides a built-in stock layer on `target` for the duration of the resource load; a mod
+layer added to `target` may conditionally draw it back for individual entities via
+`stock.draw_stock_layer(layer)` (geometry emitted through `stock` is submitted after everything the layer
+emitted through `draw`, regardless of call order within one `submit`). `hide` validates `target` with the
+same rules as `add`, and also refuses mod-replaced renderers and unsupported stock layers by name; hiding the
+same layer twice is harmless. Both hidden layers and added layers reset on every resource load.
 
 A layer attaches only to a living renderer, a mod's own included: `add` refuses a target that is no entity
 type, a type whose renderer isn't a living one (a boat, a display, a projectile), `minecraft:player`,
@@ -69,14 +78,15 @@ and `entity.pitch` the head's; `parts` has a humanoid model's posed parts, to at
 head; they are kept from the model's draw only for a type or player model with a layer (or while a mod
 listens to the render hook pair). A layer that returns an `Err`, panics, or (in a wasm mod) has its call
 refused or trapped is logged once with the error and asked no more until the next resource load adds it
-again; what it drew that frame is dropped. The layers draw on the mobs (vanilla's and the content mods'
-living types) and the players; the armour stand and the ender dragon take them once their own draws run
-layers, in a follow-up of #860, which lifts their refusal."#]
+again; what it drew that frame (through both `draw` and `stock`) is dropped. The layers draw on the mobs
+(vanilla's and the content mods' living types) and the players; the armour stand and the ender dragon take
+them once their own draws run layers, in a follow-up of #860, which lifts their refusal."#]
     #[hook(
         side = "client",
         contract = "listen",
         context = "registration",
-        neoforge = "EntityRenderersEvent.AddLayers"
+        neoforge = "EntityRenderersEvent.AddLayers",
+        version = 2
     )]
     fn register_entity_layers();
 }
