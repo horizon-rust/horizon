@@ -292,6 +292,10 @@ impl BlockRegistry {
     pub fn default_state(&self, name: &str) -> Option<BlockStateId> {
         self.data.defaults.get(name).copied()
     }
+    /// Every registered block id (`minecraft:stone`, ...).
+    pub fn block_names(&self) -> impl Iterator<Item = &str> {
+        self.data.defaults.keys().map(String::as_str)
+    }
 
     /// The values `property` takes on `block`, in `Property.getPossibleValues`
     /// order. The state list is in `StateDefinition` order (properties sorted

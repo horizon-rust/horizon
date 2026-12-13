@@ -753,11 +753,7 @@ impl Game<'_> {
         let level = self.experience.level;
         // A selector asks a candidate's type repeatedly; fill the mob id cache once for this
         // selection so `target_type` does not scan every mob for every candidate.
-        if candidates.len() >= 4
-            && candidates
-                .iter()
-                .any(|t| matches!(t, Target::Mob(_)))
-        {
+        if candidates.len() >= 4 && candidates.iter().any(|t| matches!(t, Target::Mob(_))) {
             self.mob_index.rebuild(&self.mobs);
         }
         // EntitySelector tests the type before any predicate. With no scores=
@@ -1329,55 +1325,7 @@ impl Game<'_> {
         let item = &*s.item;
         let empty = item == "minecraft:air" || s.count == 0;
         let custom = s.data().and_then(|data| data.custom_name.as_ref());
-        let hover = if let Some(c) = custom {
-            horizon_client::component::name_text(c)
-        } else if let Some(key) = horizon_client::brewing::contents_name_key(s) {
-            // A potion's or tipped arrow's own name, over its `item_name`.
-            Text::translate(&key, &[])
-        } else if item == "minecraft:compass"
-            && s.data()
-                .is_some_and(|d| d.other("minecraft:lodestone_tracker").is_some())
-        {
-            // `CompassItem.getName`: a lodestone tracker names it, over `item_name`.
-            Text::translate("item.minecraft.lodestone_compass", &[])
-        } else if let Some(name) = s.item_name_text() {
-            // `ItemStack.getItemName`: the `item_name` component wins over the
-            // item's own name (`Item.getName`), so a datapack's or a server's
-            // renaming shows here as it does on the tooltip's first line, and
-            // a content mod's default name for its item as well.
-            name
-        } else if let Some(title) = s
-            .data()
-            .and_then(|d| d.written.as_ref())
-            .map(|w| w.title.clone())
-            .filter(|t| !horizon_core::java_character::is_blank(t))
-        {
-            Text::literal(title)
-        } else if item == "minecraft:shield"
-            && let Some(color) = s.data().and_then(|d| d.base_color.as_deref())
-        {
-            // `ShieldItem.getName`: the banner's base colour names the shield.
-            Text::translate(&format!("item.minecraft.shield.{color}"), &[])
-        } else if let Some(head) = horizon_client::item_tooltip::player_head_name(s) {
-            head.text()
-        } else {
-            // Item.getDescriptionId: a block item's is the block's. With neither key
-            // translated (a content mod item without a lang entry), the item is a block
-            // item when a block shares its id; vanilla then shows the untranslated key.
-            let (namespace, path) = item.split_once(':').unwrap_or(("minecraft", item));
-            let item_key = format!("item.{namespace}.{path}");
-            let block_key = format!("block.{namespace}.{path}");
-            let key = if self.pack.names.get(&item_key).is_some() {
-                item_key
-            } else if self.pack.names.get(&block_key).is_some()
-                || self.pack.assets.registry.default_state(item).is_some()
-            {
-                block_key
-            } else {
-                item_key
-            };
-            Text::translate(&key, &[])
-        };
+        let hover = horizon_client::stations::hover_name_text(&self.pack.names, s);
         // Component.empty().append(getHoverName()), italic for a custom name.
         let mut name = Text::empty().append(hover);
         if custom.is_some() {

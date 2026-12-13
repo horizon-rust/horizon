@@ -62,6 +62,17 @@ pub trait ItemsHost {
     /// overflow the parser.
     #[access(WorldOnly)]
     fn item_from_snbt(&self, snbt: &str) -> Option<ItemStack>;
+    /// Side: both.
+    /// `ItemStack.getHoverName()` as a text component, in vanilla order: the custom name as
+    /// written, else a written book's non-blank title, else the item's own name (potion or
+    /// tipped-arrow contents, a shield's base colour, a lodestone compass, a player head's
+    /// owner), else the `item_name` component (a removed one reads empty), else the ominous
+    /// banner's name, else the item's default `minecraft:item_name` or description key as a
+    /// translatable (`block.*` for a block item, `item.*` otherwise). No rarity colour or
+    /// italics. Each viewer renders a translatable in their own language; a caller that wants
+    /// a plain string calls `text_string` on it.
+    #[access(Metadata)]
+    fn hover_name_text(&self, stack: &ItemStack) -> Result<Text, TextFormError>;
 }
 /// The server host's methods of the `items` area, implemented by the game and reached through [`ServerHost`].
 #[horizon_mod_api_macros::host_area]
