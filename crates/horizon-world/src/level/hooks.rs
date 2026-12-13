@@ -39,6 +39,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             return;
         }
         if self.level.template_suppressed(state) {
+            self.level.send_block_updated(pos);
             return;
         }
         let b = self.b;
