@@ -423,7 +423,7 @@ impl Game<'_> {
         }
         let from = self.entity_eye_position(entity)?;
         let to = ray_end(from, self.entity_view_vector(entity)?, distance);
-        let outcome = self.level_clip(
+        let outcome = self.level_clip_typed(
             self.entity_level(entity)?,
             from,
             to,

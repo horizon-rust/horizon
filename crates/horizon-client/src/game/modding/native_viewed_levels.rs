@@ -209,7 +209,7 @@ mod tests {
         let (from, to) = ([8.5, 90.5, 8.5], [8.5, 75.5, 8.5]);
         for mode in [ClipBlock::Collider, ClipBlock::Outline] {
             let ClipOutcome::Hit(hit) = viewed
-                .clip(
+                .clip_typed(
                     &game,
                     from,
                     to,
@@ -227,7 +227,7 @@ mod tests {
             assert_eq!(hit.location, [8.5, 80.0, 8.5]);
             assert!(!hit.inside && !hit.world_border);
             assert_eq!(
-                own.clip(
+                own.clip_typed(
                     &game,
                     from,
                     to,
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(state(&game, viewed, [20, 70, 5]), None);
         // Through the air above the stone: a miss inside column 0, Unloaded once into column 1.
         let ray = |to: f64| {
-            viewed.clip(
+            viewed.clip_typed(
                 &game,
                 [8.5, 85.5, 8.5],
                 [to, 85.5, 8.5],
@@ -332,7 +332,7 @@ mod tests {
         .unwrap();
         assert_eq!(game.level(NETHER), None);
         assert_eq!(state(&game, viewed, [3, 71, 5]), None);
-        let ray = viewed.clip(
+        let ray = viewed.clip_typed(
             &game,
             [8.5, 90.5, 8.5],
             [8.5, 75.5, 8.5],

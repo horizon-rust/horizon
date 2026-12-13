@@ -284,7 +284,7 @@ impl GoalCx<'_, '_> {
         let to = std::array::from_fn(|i| from[i] + look[i] * distance);
         let level = self.r_entity_level(entity)?;
         mod_api::__private::backend_read(self.host, |backend| {
-            let outcome = backend.level_clip(
+            let outcome = backend.level_clip_typed(
                 level,
                 from,
                 to,

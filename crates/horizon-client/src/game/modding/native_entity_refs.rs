@@ -30,8 +30,8 @@ use horizon_core::geometry::{Aabb, Vec3};
 use horizon_items::items::ItemStack;
 use horizon_world::registry::BlockStateId;
 use mod_api::{
-    BlockFace, BlockShapeKind, BlockUpdateFlags, DimensionKey, EntityRayHit, EntityRef, LevelRef,
-    NeighbourUpdate,
+    BlockFace, BlockShapeKind, BlockUpdateFlags, ClipBlock, ClipFluid, ClipHit, CollisionContext,
+    DimensionKey, EntityRayHit, EntityRef, LevelRef, NeighbourUpdate,
 };
 
 /// The engine's direction of a mod API block face.
@@ -971,6 +971,24 @@ impl Game<'_> {
             )
         };
         Some(self.state_shape_boxes(world, anims, state, pos, kind))
+    }
+    /// Clip a ray against collider or outline shapes, without fluids, in the world
+    /// `native_level_view_world` reads, with an empty collision context. The legacy
+    /// form of `level_clip_typed`: a miss answers the miss hit, and an unloaded
+    /// column, a stale level or a non-finite ray answers None.
+    pub(super) fn level_clip(
+        &self,
+        level: LevelRef,
+        from: [f64; 3],
+        to: [f64; 3],
+        blocks: ClipBlock,
+        fluids: ClipFluid,
+    ) -> Option<ClipHit> {
+        Self::clip_outcome_to_legacy_hit(
+            self.level_clip_typed(level, from, to, blocks, fluids, CollisionContext::Empty),
+            from,
+            to,
+        )
     }
 
     /// Gameplay's face support in the current or a parked server level, including
@@ -4267,7 +4285,7 @@ pub(super) mod tests {
             let to = [2.5, 64.5, 0.5];
             for mode in [Block::Collider, Block::Outline] {
                 let ClipOutcome::Hit(hit) = level
-                    .clip(game, from, to, mode, Fluid::None, CollisionContext::Empty)
+                    .clip_typed(game, from, to, mode, Fluid::None, CollisionContext::Empty)
                     .unwrap()
                 else {
                     panic!("expected clip hit");
@@ -4279,7 +4297,7 @@ pub(super) mod tests {
                 assert!(!hit.inside && !hit.world_border);
             }
             assert_eq!(
-                level.clip(
+                level.clip_typed(
                     game,
                     [15.5, 64.5, 0.5],
                     [17.5, 64.5, 0.5],
@@ -4290,7 +4308,7 @@ pub(super) mod tests {
                 Ok(ClipOutcome::Unloaded { at: [16, 64, 0] })
             );
             assert_eq!(
-                level.clip(
+                level.clip_typed(
                     game,
                     [0.5, 67.5, 0.5],
                     [2.5, 67.5, 0.5],
@@ -4302,7 +4320,7 @@ pub(super) mod tests {
             );
             // Cells outside build height inside a loaded column read as air.
             assert_eq!(
-                level.clip(
+                level.clip_typed(
                     game,
                     [0.5, f64::from(game.world.top_y()) + 5.5, 0.5],
                     [2.5, f64::from(game.world.top_y()) + 5.5, 0.5],
@@ -4313,7 +4331,7 @@ pub(super) mod tests {
                 Ok(ClipOutcome::Miss)
             );
             let ClipOutcome::Hit(inside) = level
-                .clip(
+                .clip_typed(
                     game,
                     [1.5, 64.5, 0.5],
                     [2.5, 64.5, 0.5],
@@ -4327,7 +4345,7 @@ pub(super) mod tests {
             };
             assert!(inside.inside && !inside.miss);
             assert_eq!(
-                level.clip(
+                level.clip_typed(
                     game,
                     [f64::NAN, 64.0, 0.0],
                     to,
@@ -4338,7 +4356,7 @@ pub(super) mod tests {
                 Err(ClipError::NonFiniteRay)
             );
             assert_eq!(
-                level.clip(
+                level.clip_typed(
                     game,
                     from,
                     [f64::INFINITY, 64.0, 0.0],
@@ -4353,7 +4371,7 @@ pub(super) mod tests {
                 level.dimension(),
             );
             assert_eq!(
-                stale.clip(
+                stale.clip_typed(
                     game,
                     from,
                     to,
@@ -4397,7 +4415,7 @@ pub(super) mod tests {
             let y = 64.0 + offset[1] + (b[1] + b[4]) / 2.0;
             let z = 4.0 + offset[2] + (b[2] + b[5]) / 2.0;
             let ClipOutcome::Hit(plant_hit) = level
-                .clip(
+                .clip_typed(
                     game,
                     [3.0, y, z],
                     [5.0, y, z],
@@ -4419,7 +4437,7 @@ pub(super) mod tests {
                 .unwrap();
             game.world.set(0, 64, 2, cauldron).unwrap();
             let ClipOutcome::Hit(bowl) = level
-                .clip(
+                .clip_typed(
                     game,
                     [0.5, 65.27, 0.5],
                     [0.5, 64.85, 3.5],
@@ -4440,7 +4458,7 @@ pub(super) mod tests {
                     .is_some()
             );
             let ClipOutcome::Hit(parked) = level
-                .clip(
+                .clip_typed(
                     game,
                     from,
                     to,

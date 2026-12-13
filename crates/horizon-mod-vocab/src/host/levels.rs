@@ -568,11 +568,23 @@ pub trait LevelsBackend {
         pos: [i32; 3],
         kind: BlockShapeKind,
     ) -> Option<Vec<[f64; 6]>>;
+    /// Side: both. Clip a ray against collider or outline shapes, without fluids, with an
+    /// empty collision context. A miss answers the miss hit; a stale level, a non-finite ray
+    /// or a ray entering an unloaded column answers None. Works on viewed client levels.
+    #[access(WorldOnly)]
+    fn level_clip(
+        &self,
+        level: LevelRef,
+        from: [f64; 3],
+        to: [f64; 3],
+        blocks: ClipBlock,
+        fluids: ClipFluid,
+    ) -> Option<ClipHit>;
     /// Side: both. Clip a ray against collider or outline shapes, without fluids, under `context`.
     /// Returns `Hit`, `Miss` (out-of-height cells in loaded columns read as air), `Unloaded { at }`
     /// at the first unloaded column, `StaleLevel`, or `NonFiniteRay`. Works on viewed client levels.
     #[access(WorldOnly)]
-    fn level_clip(
+    fn level_clip_typed(
         &self,
         level: LevelRef,
         from: [f64; 3],

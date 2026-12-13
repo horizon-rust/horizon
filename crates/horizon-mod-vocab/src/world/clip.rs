@@ -1,4 +1,4 @@
-//! Typed outcomes, errors, and collision context for `LevelRef::clip`.
+//! Typed outcomes, errors, and collision context for `LevelRef::clip_typed`.
 use crate::{ClipHit, EntityRef};
 
 /// Entity collision context for a level ray (`CollisionContext.empty()` /
@@ -14,7 +14,7 @@ pub enum CollisionContext {
     Entity(EntityRef),
 }
 
-/// Outcome of a block ray through a level (`LevelRef::clip`).
+/// Outcome of a block ray through a level (`LevelRef::clip_typed`).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 pub enum ClipOutcome {
@@ -29,7 +29,7 @@ pub enum ClipOutcome {
     },
 }
 
-/// Why a block ray could not be evaluated (`LevelRef::clip`).
+/// Why a block ray could not be evaluated (`LevelRef::clip_typed`).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 pub enum ClipError {

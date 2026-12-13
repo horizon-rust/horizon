@@ -1,4 +1,4 @@
-//! Typed level ray clipping (`LevelRef::clip`) with entity-aware collision contexts.
+//! Typed level ray clipping (`LevelRef::clip_typed`) with entity-aware collision contexts.
 use super::{Game, commands::Target, perspective};
 use horizon_client::collisions::{PowderSnowSubject, SceneCollisions};
 use horizon_core::{
@@ -152,7 +152,7 @@ fn direction_face(direction: Direction) -> BlockFace {
 impl Game<'_> {
     /// Clip a ray against collider or outline shapes, without fluids, in the world
     /// `native_level_view_world` reads, under `context`.
-    pub(super) fn level_clip(
+    pub(super) fn level_clip_typed(
         &self,
         level: LevelRef,
         from: [f64; 3],
@@ -396,7 +396,7 @@ impl Game<'_> {
         from: [f64; 3],
         to: [f64; 3],
     ) -> Option<bool> {
-        match self.level_clip(
+        match self.level_clip_typed(
             level,
             from,
             to,
@@ -445,7 +445,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
     let scaff_from = [6.5, 65.5, 0.5];
     let scaff_to = [6.5, 63.5, 0.5];
     assert_eq!(
-        level.clip(
+        level.clip_typed(
             game,
             scaff_from,
             scaff_to,
@@ -456,7 +456,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
         Ok(ClipOutcome::Miss)
     );
     let ClipOutcome::Hit(scaff_hit) = level
-        .clip(
+        .clip_typed(
             game,
             scaff_from,
             scaff_to,
@@ -473,7 +473,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
 
     game.player.as_mut().unwrap().shift_key_down = true;
     assert_eq!(
-        level.clip(
+        level.clip_typed(
             game,
             scaff_from,
             scaff_to,
@@ -489,7 +489,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
     let snow_from = [8.5, 65.5, 0.5];
     let snow_to = [8.5, 63.5, 0.5];
     assert_eq!(
-        level.clip(
+        level.clip_typed(
             game,
             snow_from,
             snow_to,
@@ -500,7 +500,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
         Ok(ClipOutcome::Miss)
     );
     assert_eq!(
-        level.clip(
+        level.clip_typed(
             game,
             snow_from,
             snow_to,
@@ -512,7 +512,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
     );
     game.player.as_mut().unwrap().leather_boots = true;
     let ClipOutcome::Hit(snow_hit) = level
-        .clip(
+        .clip_typed(
             game,
             snow_from,
             snow_to,
@@ -531,7 +531,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
     let light_from = [10.5, 65.5, 0.5];
     let light_to = [10.5, 63.5, 0.5];
     assert_eq!(
-        level.clip(
+        level.clip_typed(
             game,
             light_from,
             light_to,
@@ -542,7 +542,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
         Ok(ClipOutcome::Miss)
     );
     assert_eq!(
-        level.clip(
+        level.clip_typed(
             game,
             light_from,
             light_to,
@@ -554,7 +554,7 @@ pub(super) fn assert_entity_collision_context_clips(game: &mut Game<'_>, level: 
     );
     game.inventory[game.selected] = Some(crate::game::ItemStack::new("minecraft:light", 1));
     let ClipOutcome::Hit(light_hit) = level
-        .clip(
+        .clip_typed(
             game,
             light_from,
             light_to,
