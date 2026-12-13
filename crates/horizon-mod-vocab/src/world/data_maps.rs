@@ -263,6 +263,7 @@ pub fn data_map_entries(
 }
 
 /// Why one entry yielded by [`data_map_decoded_entries`] could not be decoded.
+// no wire: yielded in-process by the decoded-entries iterator; entries cross as Tag values, never this error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DataMapEntryDecodeError {
@@ -275,6 +276,8 @@ pub struct DataMapEntryDecodeError {
 /// Each item yields `Ok((entry_id, decoded_value))`, or `Err(DataMapEntryDecodeError { entry })`
 /// when [`DataMap::decode`] returns `None`. An undecodable entry is reported as its own error
 /// item without stopping the walk, so remaining entries still arrive.
+// no wire: a borrowed in-process iterator over entries already fetched through the host; it is never serialized.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct DataMapDecodedEntries<'a, M: DataMap> {
     map: &'a M,
     entries: std::vec::IntoIter<(String, Tag)>,
