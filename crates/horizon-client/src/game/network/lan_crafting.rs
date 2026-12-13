@@ -2397,6 +2397,7 @@ mod recipe_check_tests {
                 slots: 10,
                 data_slots: 0,
                 results: vec![],
+                inputs: vec![],
                 links: None,
                 crafting: Some(ModCrafting {
                     grid: 1,
