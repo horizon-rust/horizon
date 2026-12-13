@@ -862,7 +862,9 @@ impl Game<'_> {
         if self.screen == Screen::Options {
             return self.options_key(KeyCode::Escape, None);
         }
-        if let Some(title) = self.title.as_mut() {
+        if self.title_input_active()
+            && let Some(title) = self.title.as_mut()
+        {
             title.escape();
             self.save_title_options();
             return Ok(());
@@ -948,7 +950,11 @@ impl Game<'_> {
         // steady: the tick gets their heading, whose keys are exactly those.
         let held = stick.map(|_| keys);
         if external_server {
-            return (gamepad::heading(keys), false, held.filter(|k| *k != [false; 4]));
+            return (
+                gamepad::heading(keys),
+                false,
+                held.filter(|k| *k != [false; 4]),
+            );
         }
         (stick, false, held)
     }

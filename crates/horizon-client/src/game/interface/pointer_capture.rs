@@ -297,7 +297,9 @@ impl Game<'_> {
             scripted_run: self.scripted_run(),
             keeps_pointer: self.server_packs.prompt.is_some()
                 || self.dialog_open()
-                || self.command_prompt.is_some(),
+                || self.command_prompt.is_some()
+                || (self.screen != Screen::Playing
+                    && !(self.screen == Screen::Mod && self.native_screen_pointer.grab)),
         }
     }
     /// `MouseHandler.grabMouse` for vanilla's own callers that grab with no

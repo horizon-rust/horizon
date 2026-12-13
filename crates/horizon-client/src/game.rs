@@ -5176,10 +5176,11 @@ impl Game<'_> {
         }
         Ok(())
     }
-    /// The title remains the no-level sentinel while debug options covers it.
-    /// Only UI dispatch ignores it; world loading and simulation still see it.
+    /// The title remains the no-level sentinel while debug options or a mod's
+    /// own screen covers it. Only UI dispatch ignores it; world loading and
+    /// simulation still see it.
     fn title_input_active(&self) -> bool {
-        self.title.is_some() && self.screen != Screen::DebugOptions
+        self.title.is_some() && !matches!(self.screen, Screen::DebugOptions | Screen::Mod)
     }
     fn gui_metrics(size: [u32; 2], inputs: horizon_client_render::hud::GuiScale) -> GuiMetrics {
         let gui =
@@ -5309,6 +5310,20 @@ impl Game<'_> {
             let drawn = self.draw_screen_with_pre_hook(batch);
             if drawn {
                 self.draw_debug_options(batch);
+            }
+            self.draw_screen_with_post_hook(batch);
+            self.draw_toasts(batch, false);
+            self.draw_tutorial_toasts(batch, false);
+            self.draw_pack_toasts(batch, false);
+            self.draw_music_toast(batch, false);
+            return;
+        }
+        if self.screen == Screen::Mod && self.title.is_some() {
+            // A mod's screen replaces the title; no level HUD is behind it.
+            let drawn = self.draw_screen_with_pre_hook(batch);
+            if drawn {
+                self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
+                self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
             }
             self.draw_screen_with_post_hook(batch);
             self.draw_toasts(batch, false);

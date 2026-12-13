@@ -629,3 +629,179 @@ fn no_mods_is_a_plain_assignment() {
         });
     });
 }
+
+/// `ScreenOpening::Vanilla(ScreenTarget)` opens another vanilla screen without
+/// re-firing `screen_opening`, fires `screen_init_post` once for the opened
+/// screen (including over an overlay), refuses pointer capture while open, and
+/// falls back to the requested screen when the target cannot open in context.
+#[test]
+#[ignore = "daily"]
+fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
+    use mod_api::{ScreenInitPostEvent, ScreenTarget};
+    struct VanillaProbe {
+        log: Arc<Mutex<Vec<String>>>,
+        answer: Arc<Mutex<Option<ScreenOpening>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for VanillaProbe {
+        fn screen_opening(
+            &self,
+            _host: &dyn ClientHost,
+            event: &mut ScreenOpeningEvent<'_>,
+        ) -> Option<ScreenOpening> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("opening {}->{}", event.current.id, event.new.id));
+            self.answer.lock().unwrap().clone()
+        }
+        fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("closing {}", event.screen.id));
+        }
+        fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("init {}", event.screen.id));
+        }
+    }
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let answer = Arc::new(Mutex::new(None));
+    let mods = vec![ModEntry::new(
+        "vanilla_probe",
+        Box::new(VanillaProbe {
+            log: log.clone(),
+            answer: answer.clone(),
+        }),
+    )]
+    .into();
+    with_game_of(mods, |game| {
+        // Resume (Paused -> Playing) replaced by Vanilla(Inventory): opens Inventory
+        // and refuses pointer capture.
+        game.set_screen(Screen::Paused);
+        take(&log);
+        *answer.lock().unwrap() = Some(ScreenOpening::Vanilla(ScreenTarget::Inventory));
+        game.set_screen(Screen::Playing);
+        game.capture(true);
+        assert_eq!(game.screen, Screen::Inventory);
+        assert!(!game.captured);
+        assert_eq!(
+            take(&log),
+            [
+                "opening paused->playing",
+                "closing paused",
+                "init inventory"
+            ]
+        );
+
+        // An overlay replaced by Vanilla(Pause) opens Pause and fires Init.Post once.
+        *answer.lock().unwrap() = None;
+        game.set_screen(Screen::Playing);
+        take(&log);
+        *answer.lock().unwrap() = Some(ScreenOpening::Vanilla(ScreenTarget::Pause));
+        game.open_sign_editor((0, 64, 0), true);
+        assert!(game.sign_edit.is_none());
+        assert_eq!(game.screen, Screen::Paused);
+        assert_eq!(take(&log), ["opening playing->sign_editor", "init paused"]);
+
+        // A title-only target in a world cannot open: falls back to the screen asked for.
+        *answer.lock().unwrap() = Some(ScreenOpening::Vanilla(ScreenTarget::Multiplayer));
+        game.set_screen(Screen::Options);
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(take(&log), ["opening paused->options", "closing paused"]);
+    });
+}
+
+/// Leaving the death screen to the title can be redirected to the multiplayer
+/// server list via `ScreenOpening::Vanilla(ScreenTarget::Multiplayer)`.
+#[test]
+#[ignore = "daily"]
+fn death_screen_to_title_replaced_by_vanilla_multiplayer() {
+    use horizon_client::{multiplayer, title::Mode};
+    use mod_api::{ScreenInitPostEvent, ScreenTarget};
+    struct Redirect(Arc<Mutex<Vec<String>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Redirect {
+        fn screen_opening(
+            &self,
+            _host: &dyn ClientHost,
+            event: &mut ScreenOpeningEvent<'_>,
+        ) -> Option<ScreenOpening> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("opening {}->{}", event.current.id, event.new.id));
+            (event.current.id == "dead" && event.new.id == "title")
+                .then_some(ScreenOpening::Vanilla(ScreenTarget::Multiplayer))
+        }
+        fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("init {}", event.screen.id));
+        }
+    }
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mods = vec![ModEntry::new("redirect", Box::new(Redirect(log.clone())))].into();
+    with_game_of(mods, |game| {
+        let saves = std::env::temp_dir().join("horizon-death-to-multiplayer-test");
+        game.title = None;
+        game.screen = Screen::Dead;
+        game.show_title(game.new_title(saves));
+        assert_eq!(game.screen, Screen::Playing);
+        assert!(matches!(
+            game.title.as_ref().map(|t| &t.mode),
+            Some(Mode::Multiplayer(multiplayer::Screen::List { .. }))
+        ));
+        assert_eq!(take(&log), ["opening dead->title", "init multiplayer"]);
+    });
+}
+
+/// `ScreenOpening::ModScreen` opens a mod's screen over the title with no world
+/// loaded; Escape and controller Back close it back to the title mode once.
+#[test]
+#[ignore = "daily"]
+fn mod_screen_opens_over_title_and_closes_back_to_title_mode() {
+    use horizon_client::title::Mode;
+    run(|game, log, answer| {
+        let saves = std::env::temp_dir().join("horizon-mod-over-title-test");
+        game.player = None;
+        game.title = Some(game.new_title(saves));
+        game.settle_title_mode();
+        take(log);
+
+        // Replacing a title mode transition with ModScreen opens Screen::Mod over title.
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.title.as_mut().unwrap().enter_singleplayer();
+        game.settle_title_mode();
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(game.mod_screen(), Some("screens"));
+        assert!(!game.title_input_active());
+        assert!(matches!(game.title.as_ref().unwrap().mode, Mode::Main));
+        assert_eq!(take(log), ["opening title->world_create", "closing title"]);
+
+        // Escape asks screen_opening once (`mod -> title`) and returns to the title.
+        *answer.lock().unwrap() = None;
+        game.key_pressed(KeyCode::Escape, KeyCode::Escape).unwrap();
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(game.mod_screen(), None);
+        assert!(game.title_input_active());
+        assert_eq!(take(log), ["opening mod->title", "closing mod"]);
+
+        // Re-open over title and close via controller Back (`pad_back`).
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.title.as_mut().unwrap().enter_singleplayer();
+        game.settle_title_mode();
+        assert_eq!(game.screen, Screen::Mod);
+        take(log);
+        *answer.lock().unwrap() = None;
+        game.pad_back().unwrap();
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(game.mod_screen(), None);
+        assert!(game.title_input_active());
+        assert_eq!(take(log), ["opening mod->title", "closing mod"]);
+    });
+}

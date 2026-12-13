@@ -2127,7 +2127,7 @@ impl Game<'_> {
     /// Whether the screen under the keyboard can still be typed in.
     fn pad_has_typing_screen(&self) -> bool {
         self.pad_typing()
-            || self.title.is_some()
+            || self.title_input_active()
             || matches!(self.screen, Screen::Options | Screen::WorldOptions)
             || self.pad_mod_field_focused()
     }
@@ -2342,7 +2342,7 @@ impl Game<'_> {
             if let Err(e) = result {
                 log::warn!("Horizon: on-screen keyboard: {e}");
             }
-        } else if self.title.is_some() {
+        } else if self.title_input_active() {
             match key {
                 Some(KeyCode::Enter) => {
                     if let Some(t) = self.title.as_mut() {

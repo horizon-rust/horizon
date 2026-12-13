@@ -32,6 +32,8 @@ enum ScreenDecision {
     Keep,
     /// `ModScreen`: this mod's own screen opens instead.
     ModScreen(&'static str),
+    /// `Vanilla(target)`: this vanilla screen opens instead.
+    Vanilla(mod_api::ScreenTarget, &'static str),
 }
 
 fn observed_overlay_id(overlays: &[(bool, &'static str)]) -> Option<&'static str> {
@@ -109,15 +111,21 @@ impl Game<'_> {
         let mut owner = None;
         if self.screen_hooks_heard() {
             let decision = {
-                let current = self.screen_change_view(self.screen);
-                let new = self.screen_change_view(screen);
-                self.decide_screen(&current, &new, self.screen != Screen::Playing)
+                let current = self.screen_change_view_for_set(self.screen);
+                let new = self.screen_change_view_for_set(screen);
+                let closes = self.screen != Screen::Playing || self.title.is_some();
+                self.decide_screen(&current, &new, closes)
             };
             match decision {
                 ScreenDecision::Keep => return,
                 ScreenDecision::ModScreen(mod_id) => {
                     screen = Screen::Mod;
                     owner = Some(mod_id);
+                }
+                ScreenDecision::Vanilla(target, mod_id) => {
+                    if self.apply_vanilla_target(target, mod_id) {
+                        return;
+                    }
                 }
                 ScreenDecision::Open => {}
             }
@@ -159,8 +167,122 @@ impl Game<'_> {
                 mod_id,
                 ..
             }) if !self.mod_screen_blocked() => ScreenDecision::ModScreen(mod_id),
+            Some(Answered {
+                answer: ScreenOpening::Vanilla(target),
+                mod_id,
+                ..
+            }) => ScreenDecision::Vanilla(target, mod_id),
             _ => ScreenDecision::Open,
         }
+    }
+    /// `screen_change_view`, resolving `Screen::Playing` to the active title
+    /// mode when the title is up (for `set_screen` transitions over the title).
+    fn screen_change_view_for_set(&self, screen: Screen) -> ScreenView<'_> {
+        let view = self.screen_change_view(screen);
+        if screen == Screen::Playing
+            && let Some(title) = &self.title
+        {
+            return screen_view_with_id(&view, title.mode.id());
+        }
+        view
+    }
+    /// Applies a `ScreenOpening::Vanilla(target)` replacement without firing
+    /// `screen_opening` or `screen_closing` again. Fires `screen_init_post`
+    /// once for the screen that opened and releases the pointer. Returns
+    /// `false` (and logs a warning naming `mod_id`) if `target` cannot open in
+    /// the current context, leaving the caller to open the screen asked for.
+    pub(super) fn apply_vanilla_target(
+        &mut self,
+        target: mod_api::ScreenTarget,
+        mod_id: &str,
+    ) -> bool {
+        use mod_api::ScreenTarget;
+        let in_world = self.title.is_none() && self.player.is_some();
+        let on_title = self.title.is_some() && !self.screen_over_playing();
+        let can_open = match target {
+            ScreenTarget::Pause
+            | ScreenTarget::Advancements
+            | ScreenTarget::Stats
+            | ScreenTarget::Chat => in_world,
+            ScreenTarget::Inventory => {
+                in_world && !self.spectator() && !self.in_portal_transition()
+            }
+            ScreenTarget::Options => in_world || on_title,
+            ScreenTarget::Title
+            | ScreenTarget::WorldSelect
+            | ScreenTarget::WorldCreate
+            | ScreenTarget::Multiplayer
+            | ScreenTarget::AddServer
+            | ScreenTarget::DirectConnect => on_title,
+            _ => false,
+        };
+        if !can_open {
+            log::warn!(
+                "Mod `{mod_id}` asked screen_opening for ScreenTarget::{target:?}, which cannot open here"
+            );
+            return false;
+        }
+        if self.screen == Screen::Options {
+            self.ui.options.discard_draw();
+        }
+        let title_id = match target {
+            ScreenTarget::Title => Some("title"),
+            ScreenTarget::WorldSelect => Some("world_select"),
+            ScreenTarget::WorldCreate => Some("world_create"),
+            ScreenTarget::Multiplayer => Some("multiplayer"),
+            ScreenTarget::AddServer => Some("add_server"),
+            ScreenTarget::DirectConnect => Some("direct_connect"),
+            _ => None,
+        };
+        if let Some(id) = title_id {
+            if self.screen != Screen::Playing {
+                self.apply_screen_with_mod_book(Screen::Playing, None);
+            }
+            let opened = self.title.as_mut().is_some_and(|t| t.open_by_id(id));
+            if !opened {
+                log::warn!(
+                    "Mod `{mod_id}` asked screen_opening for ScreenTarget::{target:?}, which could not open"
+                );
+                return false;
+            }
+            self.capture(false);
+            self.build_screen();
+            self.screen_state.observed = self.observed_now();
+            let none = self.screen_change_view(Screen::Playing);
+            self.native_screen_init_post(&screen_view_with_id(&none, id));
+            return true;
+        }
+        match target {
+            ScreenTarget::Pause => {
+                self.pause_focus = None;
+                self.pause_menu = true;
+                self.apply_screen_with_mod_book(Screen::Paused, None);
+                self.capture(false);
+            }
+            ScreenTarget::Options => {
+                self.open_options_at_direct(
+                    self.title.is_some(),
+                    horizon_client::options_ui::Page::Main,
+                );
+            }
+            ScreenTarget::Inventory => {
+                self.open_player_inventory_direct();
+            }
+            ScreenTarget::Advancements => {
+                self.open_advancements_direct(false);
+            }
+            ScreenTarget::Stats => {
+                self.open_stats_direct();
+            }
+            ScreenTarget::Chat => {
+                self.begin_chat_screen_direct("", false);
+            }
+            _ => return false,
+        }
+        self.screen_state.observed = self.observed_now();
+        let view = self.screen_change_view(self.screen);
+        self.native_screen_init_post(&view);
+        true
     }
     /// What `set_screen` does once the hooks have answered: `screen` opens,
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
@@ -276,13 +398,12 @@ impl Game<'_> {
         self.observe_view(self.screen_change_view(self.screen))
             .title
     }
-    /// A mod's own screen cannot open now: over the title screen, a book, a
-    /// sign editor, a dialog or a prompt, with no player or a
-    /// world loading, or on a guest's behalf.
-    fn mod_screen_blocked(&self) -> bool {
-        self.title.is_some()
-            || self.lan_acting.is_some()
-            || self.player.is_none()
+    /// A mod's own screen cannot open now: over a book, a sign editor, a
+    /// dialog or a prompt, with neither a player nor a title screen, while a
+    /// world loads, or on a guest's behalf.
+    pub(super) fn mod_screen_blocked(&self) -> bool {
+        self.lan_acting.is_some()
+            || (self.player.is_none() && self.title.is_none())
             || self.screen_over_playing()
             || self.remote_loading()
     }
@@ -328,6 +449,11 @@ impl Game<'_> {
                 self.apply_screen(Screen::Mod, Some(mod_id));
                 self.screen_state.observed = self.observed_now();
                 return false;
+            }
+            ScreenDecision::Vanilla(target, mod_id) => {
+                if self.apply_vanilla_target(target, mod_id) {
+                    return false;
+                }
             }
             ScreenDecision::Open => {}
         }
@@ -406,8 +532,21 @@ impl Game<'_> {
             let to = screen_view_with_id(&none, id);
             self.decide_screen(&from, &to, true)
         };
-        if let ScreenDecision::Keep = decision {
-            return;
+        match decision {
+            ScreenDecision::Keep => return,
+            ScreenDecision::ModScreen(mod_id) => {
+                self.apply_screen_with_mod_book(Screen::Mod, Some(mod_id));
+                self.screen_state.observed = self.observed_now();
+                let view = self.screen_change_view(Screen::Mod);
+                self.native_screen_init_post(&view);
+                return;
+            }
+            ScreenDecision::Vanilla(target, mod_id) => {
+                if self.apply_vanilla_target(target, mod_id) {
+                    return;
+                }
+            }
+            ScreenDecision::Open => {}
         }
         if let Some(title) = self.title.as_mut() {
             title.mode = mode;
@@ -447,7 +586,10 @@ impl Game<'_> {
     }
     /// The hooks of the title appearing (`to` is its screen) or going
     /// (`None`), from what shows now. What changed before is told first.
-    fn title_change(&mut self, to: Option<&'static str>) {
+    pub(super) fn title_change(
+        &mut self,
+        to: Option<&'static str>,
+    ) -> Option<Answered<ScreenOpening>> {
         let now = self.observed_now();
         self.observe_change(now);
         let none = self.screen_change_view(Screen::Playing);
@@ -457,11 +599,13 @@ impl Game<'_> {
             .observed
             .as_ref()
             .filter(|old| old.overlay);
+        let from_screen =
+            (self.screen != Screen::Playing).then(|| self.screen_change_view(self.screen));
         let from = match (from, self.title.as_ref()) {
             (Some(old), _) => Some(old.view()),
             // No renderer yet (startup, a test): the title is still known.
             (None, Some(title)) => Some(screen_view_with_id(&none, title.mode.id())),
-            (None, None) => None,
+            (None, None) => from_screen,
         };
         let to = to.map(|id| screen_view_with_id(&none, id));
         self.screen_change(
@@ -469,7 +613,7 @@ impl Game<'_> {
             to.as_ref().unwrap_or(&none),
             true,
             from.is_some(),
-        );
+        )
     }
 
     pub(super) fn observe_screen(&mut self) {
@@ -2394,7 +2538,9 @@ impl Game<'_> {
                 // `screen_opening` kept it open.
                 return;
             }
-            self.capture(true);
+            if self.title.is_none() {
+                self.capture(true);
+            }
         }
         self.native_mod_screen = None;
         // Removed now (or never up): the detached menu drops with the
