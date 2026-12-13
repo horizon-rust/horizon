@@ -37,6 +37,10 @@ pub struct GeneralEntityRecord {
     pub rotation: [f32; 2],
     /// The entity's UUID, the identity a reload continues.
     pub uuid: [i32; 4],
+    /// The entity's custom name (`CustomName`), if set.
+    pub custom_name: Option<horizon_client::text::Text>,
+    /// Whether the entity's custom name shows at any distance (`CustomNameVisible`).
+    pub custom_name_visible: bool,
     /// The type envelope: which registered type owns the payload, at which
     /// schema version, with which bounded payload bytes.
     pub envelope: GeneralTypeEnvelope,
@@ -211,6 +215,10 @@ mod format {
     pub const ROTATION: &str = "Rotation";
     /// `UUID`: four ints.
     pub const UUID: &str = "UUID";
+    /// `CustomName`: optional text component.
+    pub const CUSTOM_NAME: &str = "CustomName";
+    /// `CustomNameVisible`: boolean byte, written only when true.
+    pub const CUSTOM_NAME_VISIBLE: &str = "CustomNameVisible";
     /// The payload's schema version, a short.
     pub const PAYLOAD_VERSION: &str = "PayloadVersion";
     /// The payload bytes, a byte array.
@@ -264,6 +272,15 @@ impl GeneralEntityRecord {
             ),
         );
         map.insert(format::UUID.into(), Tag::IntArray(self.uuid.to_vec()));
+        if let Some(name) = &self.custom_name {
+            map.insert(
+                format::CUSTOM_NAME.into(),
+                horizon_client::scoreboard::json_to_tag(&name.component()),
+            );
+        }
+        if self.custom_name_visible {
+            map.insert(format::CUSTOM_NAME_VISIBLE.into(), Tag::Byte(1));
+        }
         map.insert(
             format::PAYLOAD_VERSION.into(),
             Tag::Short(i16::from_ne_bytes(
@@ -388,6 +405,10 @@ fn record_from_compound(tag: &Tag) -> Result<GeneralEntityRecord, GeneralRecordE
             });
         }
     };
+    let custom_name = tag
+        .get(format::CUSTOM_NAME)
+        .map(horizon_client::entity_nbt::name_text);
+    let custom_name_visible = horizon_client::entity_nbt::flag(tag, format::CUSTOM_NAME_VISIBLE);
     let payload_version = match tag.get(format::PAYLOAD_VERSION) {
         None => 0,
         Some(Tag::Short(version)) => u16::from_ne_bytes(version.to_ne_bytes()),
@@ -425,6 +446,8 @@ fn record_from_compound(tag: &Tag) -> Result<GeneralEntityRecord, GeneralRecordE
         velocity,
         rotation,
         uuid,
+        custom_name,
+        custom_name_visible,
         envelope: GeneralTypeEnvelope {
             type_key: type_key.to_string_lossy(),
             payload_version,
@@ -587,6 +610,10 @@ pub struct GeneralRow {
     pub payload_version: u16,
     /// The record's payload bytes, held as loaded and written back unchanged.
     pub payload_bytes: Vec<u8>,
+    /// The entity's custom name (`Entity.DATA_CUSTOM_NAME`), if set.
+    pub custom_name: Option<horizon_client::text::Text>,
+    /// Whether the entity's custom name shows at any distance (`Entity.DATA_CUSTOM_NAME_VISIBLE`).
+    pub custom_name_visible: bool,
     /// The row whose vehicle this one rides (`None` for a root): a rider
     /// saves inside its root's record, never as its own.
     pub mount: Option<u32>,
@@ -709,6 +736,8 @@ impl Game<'_> {
             velocity: [row.velocity.x, row.velocity.y, row.velocity.z],
             rotation: row.rotation,
             uuid: row.uuid,
+            custom_name: row.custom_name.clone(),
+            custom_name_visible: row.custom_name_visible,
             envelope: GeneralTypeEnvelope {
                 type_key: general_type_catalog().key(row.type_slot).to_owned(),
                 payload_version: row.payload_version,
@@ -994,6 +1023,8 @@ impl Game<'_> {
             fall_distance: 0.0,
             payload_version: catalog.payload_version(slot),
             payload_bytes: Vec::new(),
+            custom_name: None,
+            custom_name_visible: false,
             mount: None,
             attachment_lifetime: Default::default(),
         });
@@ -1036,6 +1067,8 @@ impl Game<'_> {
             fall_distance: 0.0,
             payload_version: record.envelope.payload_version,
             payload_bytes: record.envelope.payload_bytes,
+            custom_name: record.custom_name,
+            custom_name_visible: record.custom_name_visible,
             mount,
             attachment_lifetime: Default::default(),
         };
@@ -1207,6 +1240,8 @@ mod tests {
             velocity: [0.0, 0.0, 0.0],
             rotation: [0.0, 0.0],
             uuid,
+            custom_name: None,
+            custom_name_visible: false,
             envelope: GeneralTypeEnvelope {
                 type_key: type_key.to_owned(),
                 payload_version: 1,
@@ -1471,6 +1506,8 @@ mod tests {
             fall_distance: 0.0,
             payload_version: 1,
             payload_bytes: Vec::new(),
+            custom_name: None,
+            custom_name_visible: false,
             mount: None,
             attachment_lifetime: Default::default(),
         });
@@ -1718,5 +1755,22 @@ mod tests {
             1,
             "one payload byte must add one encoded byte"
         );
+    }
+
+    #[test]
+    fn record_round_trips_custom_name_and_visibility() {
+        let mut named = record([1, 2, 3, 4], "mymod:robot");
+        named.custom_name = Some(horizon_client::text::Text::colored("Gizmo", 0x55FF55));
+        named.custom_name_visible = true;
+        let tag = named.to_tag();
+        assert!(tag.get(format::CUSTOM_NAME).is_some());
+        assert_eq!(tag.get(format::CUSTOM_NAME_VISIBLE), Some(&Tag::Byte(1)));
+        assert_eq!(record_from_compound(&tag), Ok(named));
+
+        let unnamed = record([5, 6, 7, 8], "mymod:robot");
+        let plain_tag = unnamed.to_tag();
+        assert!(plain_tag.get(format::CUSTOM_NAME).is_none());
+        assert!(plain_tag.get(format::CUSTOM_NAME_VISIBLE).is_none());
+        assert_eq!(record_from_compound(&plain_tag), Ok(unnamed));
     }
 }

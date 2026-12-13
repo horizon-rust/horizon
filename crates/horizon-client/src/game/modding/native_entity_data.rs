@@ -149,11 +149,12 @@ impl Game<'_> {
         Some(self.target_name(t).plain())
     }
     /// Names the entity (`Entity.setCustomName`), or takes its name away
-    /// with `None`: its name, its saved `CustomName` and, for a mob or an
-    /// armor stand, what the players tracking it are sent. False for a
-    /// player, a kind whose name Horizon keeps nowhere yet (projectiles, the
-    /// dragon and crystals, primed TNT, falling blocks, experience orbs,
-    /// ominous item spawners), a stale handle or on a client.
+    /// with `None`: its name, its saved `CustomName` and, for a mob, an
+    /// armor stand or a general entity, what the players tracking it are
+    /// sent. False for a player, a kind whose name Horizon keeps nowhere yet
+    /// (projectiles, the dragon and crystals, primed TNT, falling blocks,
+    /// experience orbs, ominous item spawners), a stale handle or on a
+    /// client.
     pub(super) fn entity_set_custom_name(&mut self, entity: EntityRef, name: Option<Text>) -> bool {
         let Some(id) = self.name_holder(entity) else {
             return false;
@@ -166,6 +167,14 @@ impl Game<'_> {
             a.custom_name = name;
         } else if let Some(f) = self.item_frames.iter_mut().find(|f| f.id == id) {
             f.custom_name = saved.clone();
+        } else if let Some(row) = self
+            .resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id)
+        {
+            row.custom_name = name;
         }
         self.put_saved(id, "CustomName", saved);
         true
@@ -183,6 +192,12 @@ impl Game<'_> {
                 .armor_stands
                 .iter()
                 .any(|a| a.id == id && a.name_visible),
+            Target::General(_) => self
+                .resident_entities
+                .general
+                .rows
+                .iter()
+                .any(|row| row.id == id && row.custom_name_visible),
             _ => self
                 .persist_raw(id)
                 .is_some_and(|r| flag(r, "CustomNameVisible")),
@@ -190,7 +205,8 @@ impl Game<'_> {
     }
     /// Shows the entity's name at any distance, or only when looked at
     /// (`Entity.setCustomNameVisible`): saved, and sent to the players
-    /// tracking a mob or an armor stand. False where `set_custom_name` is.
+    /// tracking a mob, an armor stand or a general entity. False where
+    /// `set_custom_name` is.
     pub(super) fn entity_set_custom_name_visible(
         &mut self,
         entity: EntityRef,
@@ -203,6 +219,14 @@ impl Game<'_> {
             m.name_visible = visible;
         } else if let Some(a) = self.armor_stands.iter_mut().find(|a| a.id == id) {
             a.name_visible = visible;
+        } else if let Some(row) = self
+            .resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id)
+        {
+            row.custom_name_visible = visible;
         }
         // `Entity.saveWithoutId` writes the flag only when set.
         let flag = visible.then_some(Tag::Byte(1));
@@ -294,8 +318,8 @@ impl Game<'_> {
 }
 
 /// The id of an entity whose custom name the game keeps and saves
-/// (`target_name` reads it): the struct's own for mobs, armor stands and
-/// item frames, the saved compound's for the rest.
+/// (`target_name` reads it): the struct's own for mobs, armor stands,
+/// item frames and general rows, the saved compound's for the rest.
 fn named_id(t: Target) -> Option<u32> {
     match t {
         Target::Mob(id)
@@ -307,7 +331,8 @@ fn named_id(t: Target) -> Option<u32> {
         | Target::Cart(id)
         | Target::Other(id)
         | Target::Fangs(id)
-        | Target::Cloud(id) => Some(id),
+        | Target::Cloud(id)
+        | Target::General(id) => Some(id),
         _ => None,
     }
 }
