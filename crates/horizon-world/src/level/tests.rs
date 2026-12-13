@@ -5736,7 +5736,7 @@ fn observe_neighbor_changed_can_write_blocks_and_bounds_recursion() {
             false
         }
     }
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let b = &f.behaviours;
     let stone = f.registry.default_state("minecraft:stone").unwrap();
     let glass = f.registry.default_state("minecraft:glass").unwrap();
