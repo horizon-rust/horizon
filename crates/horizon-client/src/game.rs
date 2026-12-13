@@ -9376,6 +9376,9 @@ impl Game<'_> {
         });
         let _projection_frame = (!title).then(|| self.activate_projection_frame());
         pr.lap("pr_projection");
+        let saved_player_skin = (!title)
+            .then(|| self.apply_local_player_skin_override())
+            .flatten();
         // GUI hooks project against this frame's camera, including its bob/spin and FOV.
         let mut hud = self.prepare_frame_hud(size);
         pr.lap("pr_hud");
@@ -9516,6 +9519,7 @@ impl Game<'_> {
             self.item_activation_geometry(camera_alpha as f32, view, aspect, &mut hand);
         }
         pr.lap("pr_hand");
+        self.restore_local_player_skin(saved_player_skin);
         let hud_fov = self.hud_fov_degrees(camera_alpha as f32, camera.to_array());
         let screen = if title {
             Vec::new()
