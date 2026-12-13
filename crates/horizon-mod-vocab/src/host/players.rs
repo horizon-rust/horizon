@@ -564,13 +564,13 @@ pub trait PlayersBackend {
     #[access(WorldOnly)]
     fn player_permission_level(&self, player: PlayerRef) -> Option<u8>;
     /// Side: server.
-    /// `Player.hasInfiniteMaterials`: the `instabuild` ability, which
-    /// creative mode gives.
+    /// `Player.hasInfiniteMaterials`: the `abilities.instabuild` ability.
     #[access(WorldOnly)]
     fn player_has_infinite_materials(&self, player: PlayerRef) -> Option<bool>;
     /// Side: server.
-    /// `Player.canUseGameMasterBlocks`: creative and a permission level of
-    /// at least 2, as command blocks, structure blocks and jigsaws ask.
+    /// `Player.canUseGameMasterBlocks`: `abilities.instabuild` and a
+    /// permission level of at least 2, as command blocks, structure blocks
+    /// and jigsaws ask.
     #[access(WorldOnly)]
     fn player_can_use_game_master_blocks(&self, player: PlayerRef) -> Option<bool>;
     /// Side: server.
