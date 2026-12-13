@@ -302,7 +302,9 @@ resolve to vanilla or custom named sprite providers without parsing identifiers 
 ## Placement and loot snapshots
 
 `mod_api::PlacementContext` owns the placement inputs, including world-space click
-coordinates and the placer view/flags. Its `item` is `Option<ItemKey>`: `None` is a
+coordinates and its `source: PlacementSource` (`PlacementSource::Player { yaw, pitch, sneaking }`
+for a player placement, or `PlacementSource::Directional { direction }` for a non-player
+directional placement such as a dispenser). Its `item` is `Option<ItemKey>`: `None` is a
 real empty hand, including falling-block placement contexts, not an invented air
 item. Nonempty items resolve through the load-owned item table. The game applies the returned block state.
 

@@ -16,7 +16,28 @@ use horizon_core::{
     random::RandomSource,
 };
 
-/// A player's use-item-on-block action (`UseOnContext` inputs).
+/// Whether a placement comes from a player (`BlockPlaceContext` with a player)
+/// or from a non-player directional placer (`DirectionalPlaceContext`, such as
+/// a dispenser or a landing falling block).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlacementSource {
+    /// A player's placement (`BlockPlaceContext` with `getPlayer() != null`).
+    Player {
+        /// Player view yaw in degrees (`getYRot`).
+        yaw: f32,
+        /// Player view pitch in degrees (`getXRot`).
+        pitch: f32,
+        /// `isSecondaryUseActive` (sneaking).
+        sneaking: bool,
+    },
+    /// A non-player directional placement (`DirectionalPlaceContext`).
+    Directional {
+        /// Facing direction passed to `DirectionalPlaceContext`.
+        direction: Direction,
+    },
+}
+
+/// A player's or directional placer's use-item-on-block action (`UseOnContext` inputs).
 #[derive(Clone, Debug)]
 pub struct PlaceContext {
     /// The block that was hit (`BlockHitResult.getBlockPos`).
@@ -27,11 +48,8 @@ pub struct PlaceContext {
     pub hit: Vec3,
     /// `BlockHitResult.isInside`.
     pub inside: bool,
-    /// Player view rotation in degrees (`getYRot`, `getXRot`).
-    pub yaw: f32,
-    pub pitch: f32,
-    /// `isSecondaryUseActive` (sneaking).
-    pub sneaking: bool,
+    /// Who or what is placing the block (player view vs directional placer).
+    pub source: PlacementSource,
     /// The item in hand (registry name, e.g. `minecraft:oak_stairs`).
     pub item: String,
     /// `Player.canUseGameMasterBlocks` (creative operator); gates command,
@@ -85,11 +103,8 @@ pub struct PlacementContext {
     /// `BlockHitResult.isInside`: the click hit the inside of the clicked
     /// block's shape.
     pub inside: bool,
-    /// The placer's rotation, in degrees (`getRotation`).
-    pub yaw: f32,
-    pub pitch: f32,
-    /// `isSecondaryUseActive`: the player placing it is sneaking.
-    pub sneaking: bool,
+    /// Who or what is placing the block (player view vs directional placer).
+    pub source: PlacementSource,
     /// The item in the placer's hand (`getItemInHand().getItem()`), as its
     /// registry name: `minecraft:oak_stairs`.
     pub item: String,
@@ -169,31 +184,126 @@ fn rotation_segment_of(direction: Direction) -> i32 {
 }
 
 impl PlacementContext {
-    fn horizontal_direction(&self) -> Direction {
-        from_y_rot(f64::from(self.yaw))
+    pub(crate) fn is_directional(&self) -> bool {
+        matches!(self.source, PlacementSource::Directional { .. })
     }
-    fn nearest_looking_directions(&self) -> [Direction; 6] {
-        let mut directions = ordered_by_nearest(self.yaw, self.pitch);
-        if self.replace_clicked {
-            return directions;
+    /// `UseOnContext.isSecondaryUseActive` / `DirectionalPlaceContext.isSecondaryUseActive`.
+    pub(crate) fn sneaking(&self) -> bool {
+        match self.source {
+            PlacementSource::Player { sneaking, .. } => sneaking,
+            PlacementSource::Directional { .. } => false,
         }
-        let target = self.face.opposite();
-        if let Some(index) = directions.iter().position(|d| *d == target)
-            && index > 0
-        {
-            directions.copy_within(0..index, 1);
-            directions[0] = target;
+    }
+    /// `UseOnContext.getRotation` / `DirectionalPlaceContext.getRotation`.
+    pub(crate) fn rotation(&self) -> f32 {
+        match self.source {
+            PlacementSource::Player { yaw, .. } => yaw,
+            PlacementSource::Directional { direction } => {
+                (super::query::data_2d(direction) * 90) as f32
+            }
         }
-        directions
     }
-    fn nearest_looking_direction(&self) -> Direction {
-        ordered_by_nearest(self.yaw, self.pitch)[0]
+    /// `UseOnContext.getHorizontalDirection` / `DirectionalPlaceContext.getHorizontalDirection`.
+    pub(crate) fn horizontal_direction(&self) -> Direction {
+        match self.source {
+            PlacementSource::Player { yaw, .. } => from_y_rot(f64::from(yaw)),
+            PlacementSource::Directional { direction } => {
+                if is_horizontal(direction) {
+                    direction
+                } else {
+                    Direction::North
+                }
+            }
+        }
     }
-    fn nearest_looking_vertical(&self) -> Direction {
-        if self.pitch < 0.0 {
-            Direction::Up
-        } else {
-            Direction::Down
+    /// `BlockPlaceContext.getNearestLookingDirections` /
+    /// `DirectionalPlaceContext.getNearestLookingDirections`.
+    pub(crate) fn nearest_looking_directions(&self) -> [Direction; 6] {
+        match self.source {
+            PlacementSource::Player { yaw, pitch, .. } => {
+                let mut directions = ordered_by_nearest(yaw, pitch);
+                if self.replace_clicked {
+                    return directions;
+                }
+                let target = self.face.opposite();
+                if let Some(index) = directions.iter().position(|d| *d == target)
+                    && index > 0
+                {
+                    directions.copy_within(0..index, 1);
+                    directions[0] = target;
+                }
+                directions
+            }
+            PlacementSource::Directional { direction } => match direction {
+                Direction::Down => [
+                    Direction::Down,
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                    Direction::Up,
+                ],
+                Direction::Up => [
+                    Direction::Down,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                ],
+                Direction::North => [
+                    Direction::Down,
+                    Direction::North,
+                    Direction::East,
+                    Direction::West,
+                    Direction::Up,
+                    Direction::South,
+                ],
+                Direction::South => [
+                    Direction::Down,
+                    Direction::South,
+                    Direction::East,
+                    Direction::West,
+                    Direction::Up,
+                    Direction::North,
+                ],
+                Direction::West => [
+                    Direction::Down,
+                    Direction::West,
+                    Direction::South,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::East,
+                ],
+                Direction::East => [
+                    Direction::Down,
+                    Direction::East,
+                    Direction::South,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::West,
+                ],
+            },
+        }
+    }
+    /// `BlockPlaceContext.getNearestLookingDirection` /
+    /// `DirectionalPlaceContext.getNearestLookingDirection`.
+    pub(crate) fn nearest_looking_direction(&self) -> Direction {
+        match self.source {
+            PlacementSource::Player { yaw, pitch, .. } => ordered_by_nearest(yaw, pitch)[0],
+            PlacementSource::Directional { .. } => Direction::Down,
+        }
+    }
+    /// `BlockPlaceContext.getNearestLookingVerticalDirection`: `None` for a
+    /// directional context (vanilla throws `NullPointerException` with no player).
+    pub(crate) fn nearest_looking_vertical(&self) -> Option<Direction> {
+        match self.source {
+            PlacementSource::Player { pitch, .. } => Some(if pitch < 0.0 {
+                Direction::Up
+            } else {
+                Direction::Down
+            }),
+            PlacementSource::Directional { .. } => None,
         }
     }
     fn click_y(&self) -> f64 {
@@ -222,25 +332,29 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         for class in &data.chain {
             return match class {
                 Class::Candle => {
-                    (!ctx.sneaking && self.item_is(ctx, block) && b.table.int(state, p.candles) < 4)
+                    (!ctx.sneaking()
+                        && self.item_is(ctx, block)
+                        && b.table.int(state, p.candles) < 4)
                         || default(self)
                 }
                 Class::SeaPickle => {
-                    (!ctx.sneaking && self.item_is(ctx, block) && b.table.int(state, p.pickles) < 4)
+                    (!ctx.sneaking()
+                        && self.item_is(ctx, block)
+                        && b.table.int(state, p.pickles) < 4)
                         || default(self)
                 }
                 Class::TurtleEgg => {
-                    (!ctx.sneaking && self.item_is(ctx, block) && b.table.int(state, p.eggs) < 4)
+                    (!ctx.sneaking() && self.item_is(ctx, block) && b.table.int(state, p.eggs) < 4)
                         || default(self)
                 }
                 Class::FlowerBed => {
-                    (!ctx.sneaking
+                    (!ctx.sneaking()
                         && self.item_is(ctx, block)
                         && b.table.int(state, p.flower_amount) < 4)
                         || default(self)
                 }
                 Class::LeafLitter => {
-                    (!ctx.sneaking
+                    (!ctx.sneaking()
                         && self.item_is(ctx, block)
                         && b.table.int(state, p.segment_amount) < 4)
                         || default(self)
@@ -415,7 +529,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
             Class::Skull => {
                 let state = sup!()?;
-                Some(table.set_int(state, p.rotation, rotation_segment(ctx.yaw)))
+                Some(table.set_int(state, p.rotation, rotation_segment(ctx.rotation())))
             }
             Class::WallSkull => {
                 let mut state = sup!()?;
@@ -456,13 +570,15 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     }
                 }
             }
-            Class::Banner => {
-                Some(table.set_int(default, p.rotation, rotation_segment(ctx.yaw + 180.0)))
-            }
+            Class::Banner => Some(table.set_int(
+                default,
+                p.rotation,
+                rotation_segment(ctx.rotation() + 180.0),
+            )),
             Class::StandingSign => Some(wl(table.set_int(
                 default,
                 p.rotation,
-                rotation_segment(ctx.yaw + 180.0),
+                rotation_segment(ctx.rotation() + 180.0),
             ))),
             Class::Barrel | Class::Command | Class::Dispenser => Some(table.set_dir(
                 default,
@@ -585,10 +701,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     .all_hanging_signs
                     .as_deref()
                     .is_some_and(|tag| b.in_set(above_state, tag));
-                let direction = from_y_rot(f64::from(ctx.yaw));
+                let direction = from_y_rot(f64::from(ctx.rotation()));
                 let mut attached_to_middle =
-                    !b.collision_face_full(above_state, Direction::Down) || ctx.sneaking;
-                if below_hanging && !ctx.sneaking {
+                    !b.collision_face_full(above_state, Direction::Down) || ctx.sneaking();
+                if below_hanging && !ctx.sneaking() {
                     if b.instance_of(above_state, Class::WallHangingSign) {
                         if axis_of(b.facing(above_state)) == axis_of(direction) {
                             attached_to_middle = false;
@@ -610,7 +726,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let segment = if !attached_to_middle {
                     rotation_segment_of(direction.opposite())
                 } else {
-                    rotation_segment(ctx.yaw + 180.0)
+                    rotation_segment(ctx.rotation() + 180.0)
                 };
                 Some(wl(table.set_int(
                     table.set_bool(default, p.attached, attached_to_middle),
@@ -762,7 +878,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let mut facing = horizontal.opposite();
                 let face = ctx.face;
                 if is_horizontal(face)
-                    && ctx.sneaking
+                    && ctx.sneaking()
                     && let Some(neighbour_facing) =
                         self.chest_candidate_partner_facing(default, pos, face.opposite())
                     && axis_of(neighbour_facing) != axis_of(face)
@@ -774,7 +890,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                         "left"
                     };
                 }
-                if kind == "single" && !ctx.sneaking {
+                if kind == "single" && !ctx.sneaking() {
                     if self.chest_candidate_partner_facing(default, pos, clockwise(facing))
                         == Some(facing)
                     {
@@ -1187,7 +1303,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 Some(table.set_bool(default, p.snowy, snowy))
             }
             Class::Speleothem => {
-                let default_tip = ctx.nearest_looking_vertical().opposite();
+                let Some(vertical) = ctx.nearest_looking_vertical() else {
+                    return Some(None);
+                };
+                let default_tip = vertical.opposite();
                 let tip = if self.is_valid_speleothem_placement(block, pos, default_tip) {
                     default_tip
                 } else if self.is_valid_speleothem_placement(block, pos, default_tip.opposite()) {
@@ -1195,7 +1314,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 } else {
                     return Some(None);
                 };
-                let thickness = self.speleothem_thickness_for(block, pos, tip, !ctx.sneaking);
+                let thickness = self.speleothem_thickness_for(block, pos, tip, !ctx.sneaking());
                 let state = table.set_dir(default, p.vertical_direction, tip);
                 Some(wl(table.set_text(state, p.thickness, thickness)))
             }
@@ -1636,18 +1755,22 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             face: input.face,
             hit: input.hit,
             inside: input.inside,
-            yaw: input.yaw,
-            pitch: input.pitch,
-            sneaking: input.sneaking,
+            source: input.source,
             item: input.item.clone(),
             replace_clicked: true,
         };
         ctx.replace_clicked = self.can_be_replaced(self.state(input.clicked_pos), &ctx);
-        if !ctx.replace_clicked {
-            ctx.pos = rel(input.clicked_pos, input.face);
-        }
-        if !ctx.replace_clicked && !self.can_be_replaced(self.state(ctx.pos), &ctx) {
-            return None;
+        if ctx.is_directional() {
+            if !ctx.replace_clicked {
+                return None;
+            }
+        } else {
+            if !ctx.replace_clicked {
+                ctx.pos = rel(input.clicked_pos, input.face);
+            }
+            if !ctx.replace_clicked && !self.can_be_replaced(self.state(ctx.pos), &ctx) {
+                return None;
+            }
         }
         if binding.kind == ItemKind::Scaffolding {
             ctx = self.scaffolding_update_context(&ctx, binding.block)?;
@@ -1751,7 +1874,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 Some(ctx.clone())
             };
         }
-        let direction = if ctx.sneaking {
+        let direction = if ctx.sneaking() {
             if ctx.inside {
                 ctx.face.opposite()
             } else {
@@ -1842,9 +1965,7 @@ impl Behaviours {
             face: ctx.face,
             hit: ctx.hit,
             inside: ctx.inside,
-            yaw: ctx.yaw,
-            pitch: ctx.pitch,
-            sneaking: ctx.sneaking,
+            source: ctx.source,
             item: ctx.item.clone(),
             replace_clicked: true,
         };
@@ -1884,14 +2005,12 @@ impl Behaviours {
             face: input.face,
             hit: input.hit,
             inside: input.inside,
-            yaw: input.yaw,
-            pitch: input.pitch,
-            sneaking: input.sneaking,
+            source: input.source,
             item: input.item.clone(),
             replace_clicked: true,
         };
         ctx.replace_clicked = sim.can_be_replaced(sim.state(input.clicked_pos), &ctx);
-        if !ctx.replace_clicked {
+        if !ctx.is_directional() && !ctx.replace_clicked {
             ctx.pos = rel(input.clicked_pos, input.face);
         }
         sim.state_for_placement(block, &ctx)
@@ -1911,9 +2030,11 @@ mod placed_against_tests {
                 face,
                 hit: Vec3::new(0.0, 0.0, 0.0),
                 inside: false,
-                yaw: 0.0,
-                pitch: 0.0,
-                sneaking: false,
+                source: PlacementSource::Player {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                },
                 item: String::new(),
                 can_use_game_master_blocks: false,
             };
@@ -1922,6 +2043,139 @@ mod placed_against_tests {
             assert_eq!(ctx.placed_against_pos(clicked.offset(x, y, z)), clicked);
             // A replaceable clicked block is itself the placement position.
             assert_eq!(ctx.placed_against_pos(clicked), clicked.offset(-x, -y, -z));
+        }
+    }
+
+    #[test]
+    fn directional_placement_source_follows_vanilla_overrides() {
+        let base = |source: PlacementSource| PlacementContext {
+            pos: BlockPos::new(1, 2, 3),
+            hit_pos: BlockPos::new(1, 2, 3),
+            face: Direction::Up,
+            hit: Vec3::new(1.5, 2.0, 3.5),
+            inside: false,
+            source,
+            item: String::new(),
+            replace_clicked: true,
+        };
+
+        // A south-facing player (yaw 0, pitch 0) vs a south-facing directional placer.
+        let player = base(PlacementSource::Player {
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: true,
+        });
+        let directional_south = base(PlacementSource::Directional {
+            direction: Direction::South,
+        });
+        assert_ne!(player.source, directional_south.source);
+        assert!(player.sneaking());
+        assert!(!directional_south.sneaking());
+        assert_eq!(player.horizontal_direction(), Direction::South);
+        assert_eq!(directional_south.horizontal_direction(), Direction::South);
+        assert_eq!(player.nearest_looking_direction(), Direction::South);
+        assert_eq!(
+            directional_south.nearest_looking_direction(),
+            Direction::Down
+        );
+        assert_eq!(player.nearest_looking_vertical(), Some(Direction::Down));
+        assert_eq!(directional_south.nearest_looking_vertical(), None);
+
+        // DirectionalPlaceContext.getHorizontalDirection returns North for Up/Down.
+        for vertical in [Direction::Up, Direction::Down] {
+            let ctx = base(PlacementSource::Directional {
+                direction: vertical,
+            });
+            assert_eq!(ctx.horizontal_direction(), Direction::North);
+            assert_eq!(ctx.rotation(), -90.0);
+            assert_eq!(ctx.nearest_looking_direction(), Direction::Down);
+            assert_eq!(ctx.nearest_looking_vertical(), None);
+        }
+
+        // DirectionalPlaceContext.getRotation = get2DDataValue() * 90.
+        for (dir, expected_rot) in [
+            (Direction::South, 0.0),
+            (Direction::West, 90.0),
+            (Direction::North, 180.0),
+            (Direction::East, 270.0),
+        ] {
+            let ctx = base(PlacementSource::Directional { direction: dir });
+            assert_eq!(ctx.horizontal_direction(), dir);
+            assert_eq!(ctx.rotation(), expected_rot);
+        }
+
+        // All 6 DirectionalPlaceContext.getNearestLookingDirections switch arms.
+        let expected_orders = [
+            (
+                Direction::Down,
+                [
+                    Direction::Down,
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                    Direction::Up,
+                ],
+            ),
+            (
+                Direction::Up,
+                [
+                    Direction::Down,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                ],
+            ),
+            (
+                Direction::North,
+                [
+                    Direction::Down,
+                    Direction::North,
+                    Direction::East,
+                    Direction::West,
+                    Direction::Up,
+                    Direction::South,
+                ],
+            ),
+            (
+                Direction::South,
+                [
+                    Direction::Down,
+                    Direction::South,
+                    Direction::East,
+                    Direction::West,
+                    Direction::Up,
+                    Direction::North,
+                ],
+            ),
+            (
+                Direction::West,
+                [
+                    Direction::Down,
+                    Direction::West,
+                    Direction::South,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::East,
+                ],
+            ),
+            (
+                Direction::East,
+                [
+                    Direction::Down,
+                    Direction::East,
+                    Direction::South,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::West,
+                ],
+            ),
+        ];
+        for (dir, expected) in expected_orders {
+            let ctx = base(PlacementSource::Directional { direction: dir });
+            assert_eq!(ctx.nearest_looking_directions(), expected);
         }
     }
 }

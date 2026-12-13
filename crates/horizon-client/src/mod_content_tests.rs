@@ -490,7 +490,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
     use horizon_world::{
         level::{
             Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
-            Ticks,
+            PlacementSource, Ticks,
         },
         loot::PackOverlay,
         registry::BlockStateId,
@@ -593,9 +593,11 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
                 face: Direction::Up,
                 hit: Vec3::new(f64::from(pos.x) + 0.5, 70.0, 0.5),
                 inside: false,
-                yaw: 0.0,
-                pitch: 0.0,
-                sneaking: false,
+                source: PlacementSource::Player {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                },
                 item: (*name).into(),
                 can_use_game_master_blocks: false,
             };
@@ -1463,7 +1465,7 @@ fn content_root_loads_with_every_table() {
                 random::LegacyRandom,
             };
             use horizon_world::level::{
-                LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, Ticks,
+                LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementSource, Ticks,
             };
             struct TestLevel {
                 blocks: std::collections::HashMap<BlockPos, BlockStateId>,
@@ -1507,9 +1509,11 @@ fn content_root_loads_with_every_table() {
                 face: Direction::Up,
                 hit: Vec3::new(0.5, 1.0, 0.5),
                 inside: false,
-                yaw: 0.0,
-                pitch: 0.0,
-                sneaking: false,
+                source: PlacementSource::Player {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                },
                 item: "ruby:ruby_sword".into(),
                 can_use_game_master_blocks: false,
             };
@@ -3693,7 +3697,7 @@ fn content_wall_pairs_place_each_forms_own_state() {
     use horizon_world::{
         level::{
             Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
-            Ticks,
+            PlacementSource, Ticks,
         },
         loot::PackOverlay,
         registry::BlockStateId,
@@ -3869,9 +3873,11 @@ fn content_wall_pairs_place_each_forms_own_state() {
             face,
             hit: Vec3::new(f64::from(clicked.x) + 0.5, f64::from(clicked.y) + 0.5, 0.5),
             inside: false,
-            yaw: 0.0,
-            pitch,
-            sneaking: false,
+            source: PlacementSource::Player {
+                yaw: 0.0,
+                pitch,
+                sneaking: false,
+            },
             item: item.into(),
             can_use_game_master_blocks: false,
         };

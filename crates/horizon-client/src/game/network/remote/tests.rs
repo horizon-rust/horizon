@@ -221,10 +221,7 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
                 .lock()
                 .unwrap()
                 .push(event.current.title.map(|title| title.plain()));
-            self.armed
-                .lock()
-                .unwrap()
-                .then_some(ScreenOpening::Cancel)
+            self.armed.lock().unwrap().then_some(ScreenOpening::Cancel)
         }
     }
 
@@ -5404,7 +5401,10 @@ fn placement_preview_checks_obstruction_without_changing_the_level() {
     use super::DryLevel;
     use horizon_core::{position::BlockPos, random::LegacyRandom};
     use horizon_world::{
-        level::{Behaviours, LevelAccess, PlaceContext, PlaceOutcome, Ticks, data::load_registry},
+        level::{
+            Behaviours, LevelAccess, PlaceContext, PlaceOutcome, PlacementSource, Ticks,
+            data::load_registry,
+        },
         registry::BlockStateId,
     };
 
@@ -5485,9 +5485,11 @@ fn placement_preview_checks_obstruction_without_changing_the_level() {
             face: horizon_core::geometry::Direction::Up,
             hit: horizon_core::geometry::Vec3::new(0.5, 1.0, 0.5),
             inside: false,
-            yaw: 0.0,
-            pitch: 45.0,
-            sneaking: false,
+            source: PlacementSource::Player {
+                yaw: 0.0,
+                pitch: 45.0,
+                sneaking: false,
+            },
             item: item.into(),
             can_use_game_master_blocks: false,
         };
@@ -6169,7 +6171,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
                 break;
             }
         }
-        assert!(got_click, "expected ContainerClick with inventory state_id 42");
+        assert!(
+            got_click,
+            "expected ContainerClick with inventory state_id 42"
+        );
     });
 }
 

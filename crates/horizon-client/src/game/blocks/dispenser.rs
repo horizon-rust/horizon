@@ -23,7 +23,7 @@ use horizon_core::{
 };
 use horizon_world::{
     fluid::FluidKind,
-    level::{ItemKind, PlaceContext, PlaceOutcome},
+    level::{ItemKind, PlaceContext, PlaceOutcome, PlacementSource},
     registry::BlockStateId,
 };
 use std::sync::Arc;
@@ -68,15 +68,6 @@ fn y_rot(d: Direction) -> f32 {
         Direction::North => 180.0,
         Direction::East => 270.0,
         _ => 270.0,
-    }
-}
-/// `DirectionalPlaceContext.getRotation`: `get2DDataValue() * 90`, so a
-/// vertical direction (`data2d = -1`) gives -90 where `toYRot` gives 270: the
-/// same horizontal facing, but the raw value a mod's placement hook reads.
-fn place_rotation(d: Direction) -> f32 {
-    match d {
-        Direction::Up | Direction::Down => -90.0,
-        _ => y_rot(d),
     }
 }
 fn block_box(p: Pos) -> Aabb {
@@ -1914,9 +1905,7 @@ impl Game<'_> {
                 f64::from(front.2) + 0.5,
             ),
             inside: false,
-            yaw: place_rotation(facing),
-            pitch: 0.0,
-            sneaking: false,
+            source: PlacementSource::Directional { direction: facing },
             item: stack.item.to_string(),
             can_use_game_master_blocks: false,
         };
