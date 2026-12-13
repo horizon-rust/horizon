@@ -285,6 +285,11 @@ impl Game<'_> {
         let fatigue = effects.amplifier("mining_fatigue");
         let duration = swing_duration(animation, dig_speed, fatigue);
         if self.swing.start_if_able(hand, animation, duration) {
+            if let Some(m) = self.player_model.as_mut() {
+                m.extra.swing_right_arm =
+                    Some((hand == Hand::Main) != self.settings.main_hand_left);
+                m.extra.swing_stab = animation.kind == 2;
+            }
             self.swings_started += 1;
             if let Some(r) = self.remote.as_ref()
                 && r.session.is_recording()

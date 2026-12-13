@@ -715,7 +715,6 @@ impl Game<'_> {
         m.extra.using_item = using;
         m.extra.using_off_hand = using_off_hand;
         m.extra.use_animation = use_animation;
-        m.extra.held_arm_pose = [None; 2];
         m.extra.charged = charged;
         m.extra.ints[5] = charge_duration;
         m.extra.elytra.tick(fall_flying, crouching, velocity);
@@ -730,12 +729,6 @@ impl Game<'_> {
         m.extra.swing_right_arm = swing_right_arm;
         m.extra.swing_stab = self.swing.current.is_some_and(|c| c.animation.kind == 2);
         m.hurt_time = hurt;
-        let poses = self.held_arm_poses_with_stacks(
-            self.own_entity_id() as u32,
-            self.player_model.as_ref().unwrap(),
-            [self.selected, super::shield::OFFHAND_SLOT].map(|slot| self.stack_in(slot)),
-        );
-        self.player_model.as_mut().unwrap().extra.held_arm_pose = poses;
     }
     /// `Entity.turn` for the player, by the mouse, a pad, the arrow keys or an
     /// agent's `turn`.
@@ -808,7 +801,11 @@ impl Game<'_> {
     /// `LevelExtractor`'s skip of the camera entity: the body shows for
     /// detached views, sleepers and Horizon's free camera.
     pub(super) fn own_body_in_view(&self) -> bool {
-        body_visible_in_view(self.view.detached, self.sleeping.is_some(), self.studio.flying())
+        body_visible_in_view(
+            self.view.detached,
+            self.sleeping.is_some(),
+            self.studio.flying(),
+        )
     }
     /// Whether the player's own model shows in the world view (its body or,
     /// while invisible, only its armour and held items).
@@ -1515,8 +1512,27 @@ impl Game<'_> {
             out,
         );
     }
+    /// Extract held-arm poses for this frame's draws: the local player model,
+    /// then every humanoid mob and remote player (`AvatarRenderer.extractRenderState`
+    /// and `HumanoidMobRenderer.extractRenderState`).
+    pub(in crate::game) fn extract_arm_poses(&mut self) {
+        self.extract_player_arm_poses();
+        self.extract_remote_arm_poses();
+    }
+    /// Extract held-arm poses for the local player model before this frame's draws.
+    pub(in crate::game) fn extract_player_arm_poses(&mut self) {
+        let Some(m) = self.player_model.as_ref() else {
+            return;
+        };
+        let poses = self.held_arm_poses_with_stacks(
+            self.own_entity_id() as u32,
+            m,
+            [self.selected, super::shield::OFFHAND_SLOT].map(|slot| self.stack_in(slot)),
+        );
+        self.player_model.as_mut().unwrap().extra.held_arm_pose = poses;
+    }
     /// Decide in the render layer, fire with a ClientHost, then stage the answer
-    /// on this tick's model. Stack snapshots are converted only with subscribers.
+    /// on this frame's model. Stack snapshots are converted only with subscribers.
     pub(super) fn held_arm_poses(
         &self,
         entity_id: u32,
@@ -1566,6 +1582,7 @@ impl Game<'_> {
             use_animation: m.extra.use_animation,
             main_arm_pose: main_arm_pose.try_into_api().unwrap(),
             off_arm_pose: off_arm_pose.try_into_api().unwrap(),
+            is_swinging: m.is_swinging(),
         };
         for ((pose, stack), hand) in poses
             .iter_mut()

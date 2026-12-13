@@ -82,8 +82,8 @@ fn registered_angles_reach_local_remote_and_humanoid_before_species_animation() 
         mod_platform::testing::with_mods(
             vec![ModEntry::new("skillet", Box::new(Skillet(OnceLock::new())))].into(),
             || {
-                game.tick_remote_arm_poses();
                 game.tick_player_model();
+                game.extract_arm_poses();
                 for mob in [
                     game.player_model.as_ref().unwrap(),
                     &game.mobs[0],
@@ -111,7 +111,7 @@ fn registered_angles_reach_local_remote_and_humanoid_before_species_animation() 
                 assert_eq!(arms(&game.mobs[2]), baseline[2]);
             },
         );
-        game.tick_remote_arm_poses();
+        game.extract_arm_poses();
         assert_eq!(game.mobs.iter().map(arms).collect::<Vec<_>>(), baseline);
     });
 }
@@ -181,7 +181,136 @@ fn suppressed_custom_offhand_never_calls_its_transformer() {
             .into(),
             || {
                 game.tick_player_model();
+                game.extract_player_arm_poses();
                 assert_eq!(*calls.lock().unwrap(), [true]);
+            },
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn held_arm_pose_reads_the_active_swing_on_every_draw() {
+    use horizon_client::first_person::SwingAnimation;
+    use horizon_items::equipment::OFFHAND;
+    use mod_api::Hand;
+    use std::sync::{Arc, Mutex};
+
+    struct SwingObserver(Arc<Mutex<Vec<(u32, Hand, bool)>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for SwingObserver {
+        fn get_arm_pose(
+            &self,
+            _: &dyn ClientHost,
+            event: &mut mod_api::GetArmPoseEvent<'_>,
+        ) -> Option<ArmPose> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((event.entity_id, event.hand, event.humanoid.is_swinging));
+            (!event.humanoid.is_swinging).then_some(ArmPose::TootHorn)
+        }
+    }
+
+    with_client_game(|game| {
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player.as_mut().unwrap().entity_id = 7;
+        game.inventory[game.selected] = Some(ItemStack::new("minecraft:stick", 1));
+        game.offhand = Some(ItemStack::new("minecraft:stick", 1));
+        game.tick_player_model();
+
+        for (id, kind) in [
+            (60, game.res.player_type().clone().unwrap()),
+            (
+                61,
+                game.res
+                    .mob_types()
+                    .get("minecraft:skeleton")
+                    .unwrap()
+                    .clone(),
+            ),
+        ] {
+            let mut mob = Mob::new(id, kind, Vec3::ZERO, 0.0);
+            mob.extra
+                .set_slot_stack(MAINHAND, Some(ItemStack::new("minecraft:stick", 1)));
+            mob.extra
+                .set_slot_stack(OFFHAND, Some(ItemStack::new("minecraft:stick", 1)));
+            game.mobs.push(mob);
+        }
+
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        mod_platform::testing::with_mods(
+            vec![ModEntry::new(
+                "swing-observer",
+                Box::new(SwingObserver(observed.clone())),
+            )]
+            .into(),
+            || {
+                let expected = |swinging: bool| {
+                    vec![
+                        (7, Hand::Main, swinging),
+                        (7, Hand::Off, swinging),
+                        (60, Hand::Main, swinging),
+                        (60, Hand::Off, swinging),
+                        (61, Hand::Main, swinging),
+                        (61, Hand::Off, swinging),
+                    ]
+                };
+
+                // Two consecutive draws without ticking: asked on every draw, all idle.
+                for _ in 0..2 {
+                    observed.lock().unwrap().clear();
+                    game.extract_arm_poses();
+                    assert_eq!(*observed.lock().unwrap(), expected(false));
+                    assert_eq!(
+                        game.player_model.as_ref().unwrap().extra.held_arm_pose,
+                        [Some(horizon_core::arm_pose::ArmPose::TootHorn); 2]
+                    );
+                    for mob in &game.mobs {
+                        assert_eq!(
+                            mob.extra.held_arm_pose,
+                            [Some(horizon_core::arm_pose::ArmPose::TootHorn); 2]
+                        );
+                    }
+                }
+
+                // Start a swing between ticks: next draw sees is_swinging == true on both hands
+                // and the listener abstains.
+                game.swing_hand(Hand::Main, SwingAnimation::DEFAULT);
+                for mob in &mut game.mobs {
+                    mob.swing_hand_modified(false, SwingAnimation::DEFAULT);
+                }
+                observed.lock().unwrap().clear();
+                game.extract_arm_poses();
+                assert_eq!(*observed.lock().unwrap(), expected(true));
+                assert_eq!(
+                    game.player_model.as_ref().unwrap().extra.held_arm_pose,
+                    [None, None]
+                );
+                for mob in &game.mobs {
+                    assert_eq!(mob.extra.held_arm_pose, [None, None]);
+                }
+
+                // Clear the swings: next draw sees is_swinging == false again.
+                game.swing.current = None;
+                game.player_model.as_mut().unwrap().extra.swing_right_arm = None;
+                for mob in &mut game.mobs {
+                    mob.ai.swinging = false;
+                    mob.extra.swing_right_arm = None;
+                }
+                observed.lock().unwrap().clear();
+                game.extract_arm_poses();
+                assert_eq!(*observed.lock().unwrap(), expected(false));
+                assert_eq!(
+                    game.player_model.as_ref().unwrap().extra.held_arm_pose,
+                    [Some(horizon_core::arm_pose::ArmPose::TootHorn); 2]
+                );
+                for mob in &game.mobs {
+                    assert_eq!(
+                        mob.extra.held_arm_pose,
+                        [Some(horizon_core::arm_pose::ArmPose::TootHorn); 2]
+                    );
+                }
             },
         );
     });
