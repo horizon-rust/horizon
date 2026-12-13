@@ -499,6 +499,20 @@ pub fn read_lang_file(bytes: &[u8], map: &mut HashMap<String, String>) {
     }
 }
 
+/// Merge `lang/<code>.json` layers in priority order (bottom first) through [`read_lang_file`],
+/// returning a strict JSON object with the merged key-value pairs.
+pub fn merge_lang_file(layers: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let mut strings = HashMap::new();
+    for layer in layers {
+        read_lang_file(layer, &mut strings);
+    }
+    let map: serde_json::Map<String, serde_json::Value> = strings
+        .into_iter()
+        .map(|(k, v)| (k, serde_json::Value::String(v)))
+        .collect();
+    serde_json::to_vec(&serde_json::Value::Object(map)).ok()
+}
+
 /// `Language.UNSUPPORTED_FORMAT_PATTERN` (`%(\d+\$)?[\d.]*[df]`) replaced with `%$1s`, which
 /// `Language.loadFromJson` runs on every value it loads: the game's text formatter only takes
 /// `%s`, so a lang file's `%d`, `%5d`, `%.2f` become `%s` and `%1$d` becomes `%1$s`. Matches
@@ -569,6 +583,10 @@ impl Language {
     pub fn load(sources: &[&dyn ResourceSource], code: &str) -> Self {
         let crate_files = CRATE_FILES.get().copied().unwrap_or_default();
         Self::load_with(sources, code, crate_files)
+    }
+    /// English (`en_us`) strings from `sources`, loaded with the same rules as [`Self::load`].
+    pub fn english(sources: &[&dyn ResourceSource]) -> HashMap<String, String> {
+        Self::load(sources, DEFAULT).map
     }
 
     /// [`Language::load`] with these crates' lang files.
@@ -1790,30 +1808,5 @@ mod tests {
 }
 
 #[cfg(test)]
-mod shared_source_tests {
-    use super::*;
-    #[test]
-    fn selected_language_and_english_fallback_read_resolved_resources() {
-        use horizon_assets::resource_source::{Resource, ResourceSource};
-        let source = ResourceSource::indexed(std::collections::BTreeMap::from([
-            (
-                "assets/reader/lang/en_us.json".into(),
-                Resource::bytes(
-                    br#"{"reader.hello":"Hello","reader.only":"English fallback"}"#.to_vec(),
-                ),
-            ),
-            (
-                "assets/reader/lang/fr_fr.json".into(),
-                Resource::bytes(br#"{"reader.hello":"Bonjour"}"#.to_vec()),
-            ),
-            (
-                "assets/mod_fixture/lang/fr_fr.json".into(),
-                Resource::bytes(br#"{"mod_fixture.menu":"Mod layer"}"#.to_vec()),
-            ),
-        ]));
-        let language = Language::load(&[&source], "fr_fr");
-        assert_eq!(language.map["reader.hello"], "Bonjour");
-        assert_eq!(language.map["reader.only"], "English fallback");
-        assert_eq!(language.map["mod_fixture.menu"], "Mod layer");
-    }
-}
+#[path = "lang_tests.rs"]
+mod shared_source_tests;

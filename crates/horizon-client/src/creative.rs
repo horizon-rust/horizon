@@ -197,22 +197,9 @@ pub struct Names {
 }
 impl Names {
     pub fn load(root: &horizon_assets::resource_source::ResourceSource) -> Self {
-        let read = |namespace: &str| {
-            root.read(&format!("assets/{namespace}/lang/en_us.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok())
-                .unwrap_or_default()
-        };
-        let mut map = read("minecraft");
-        // Content mods' names (docs/modpacks.md); none in a vanilla root.
-        for namespace in root
-            .namespaces("assets")
-            .into_iter()
-            .filter(|ns| ns != "minecraft")
-        {
-            map.extend(read(&namespace));
+        Self {
+            map: crate::lang::Language::english(&[root]),
         }
-        Self { map }
     }
     pub fn item(&self, id: &str) -> String {
         if let Some(name) = crate::item_data::default_names::of(id) {
@@ -2292,15 +2279,5 @@ mod tests {
 }
 
 #[cfg(test)]
-mod source_name_tests {
-    #[test]
-    fn item_names_read_selected_namespace_resources_without_files() {
-        use horizon_assets::resource_source::{Resource, ResourceSource};
-        let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
-            "assets/reader/lang/en_us.json".into(),
-            Resource::bytes(br#"{"item.reader.widget":"Selected widget"}"#.to_vec()),
-        )]));
-        let names = super::Names::load(&source);
-        assert_eq!(names.item("reader:widget"), "Selected widget");
-    }
-}
+#[path = "creative_name_tests.rs"]
+mod source_name_tests;
