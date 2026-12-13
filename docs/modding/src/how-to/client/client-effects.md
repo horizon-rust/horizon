@@ -117,6 +117,34 @@ A new call replaces the current muffle; `ticks` of 0 ends it immediately. The ef
 
 Play the accompanying sound through `ClientHost::play_local_sound` with a `SoundPlay`.
 
+## Per-sound filters and shared reverbs
+
+`SoundPlay::effects` (`SoundEffects`, defaulting to `SoundEffects::NONE`) lets a client mod shape an individual sound's gain, direct filtering, and sends to three shared reverb buses. Set it through `SoundPlay::with_effects` (for `play_local_sound`) or by editing `sound.effects` in `Hooks::play_sound`.
+
+Every range is inclusive at both ends, and cutoffs are in hertz independent of the output's sample rate:
+
+| Field | Range | Off / open |
+| --- | --- | --- |
+| `gain` | `0.0..=1.0` | `1.0` (unchanged) |
+| `direct` | `0.0..=1.0` | `1.0` (full direct sound) |
+| `lowpass` | `20.0..=20_000.0` Hz | `20_000.0` (open) |
+| `highpass` | `0.0..=20_000.0` Hz | `0.0` (off) |
+| `room`, `hall`, `cavern` | `0.0..=1.0` | `0.0` (no send) |
+| `reverb_lowpass` | `20.0..=20_000.0` Hz | `20_000.0` (open) |
+
+- `SoundEffects::valid` refuses NaN, infinities, and out-of-range values without clamping. An invalid `effects` refuses `play_local_sound`, refuses a `play_sound` start, or stops a ticking sound on a live refresh.
+- Inside the mixer, direct-sound filter cutoffs are capped at `0.49` × the output sample rate.
+- Effects apply from the sound's first output buffer (so a sound started silent or occluded is silent or filtered from frame 0). When changed live on a ticking sound (`starting == false` in `play_sound`), every parameter glides smoothly across one output buffer. Non-ticking sounds keep the effects they started with.
+- When `effects == SoundEffects::NONE`, the sound runs through the unchanged plain mixing path.
+
+The three shared reverb buses are fixed eight-line feedback delay networks whose tails are muffled with the world while `muffle_sounds` is active:
+
+| Bus | 60 dB decay | Damping |
+| --- | --- | --- |
+| `room` | 0.6 s | 7000 Hz |
+| `hall` | 1.8 s | 4500 Hz |
+| `cavern` | 4.0 s | 3000 Hz |
+
 ## Playing your own samples
 
 `ClientHost::play_local_pcm(&sound, samples, rate, channels, start, after)` plays audio the mod decoded or made

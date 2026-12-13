@@ -494,4 +494,48 @@ mod tests {
             assert!(!game.sound_source_stop(SoundSource::Music));
         });
     }
+
+    #[test]
+    fn play_local_sound_validates_sound_effects() {
+        use crate::game::native_hooks::local_sound_ok;
+        use mod_api::{SoundEffects, SoundPlay, SoundSource};
+        let at = || SoundPlay::at("ironfall:boom", SoundSource::Hostile, [0.5, 64.0, 0.5]);
+        assert!(local_sound_ok(
+            &at().with_effects(SoundEffects {
+                lowpass: 800.0,
+                highpass: 100.0,
+                room: 0.4,
+                ..SoundEffects::NONE
+            }),
+            0
+        ));
+        for bad in [
+            SoundEffects {
+                gain: -0.1,
+                ..SoundEffects::NONE
+            },
+            SoundEffects {
+                direct: 1.5,
+                ..SoundEffects::NONE
+            },
+            SoundEffects {
+                lowpass: 19.0,
+                ..SoundEffects::NONE
+            },
+            SoundEffects {
+                highpass: f32::NAN,
+                ..SoundEffects::NONE
+            },
+            SoundEffects {
+                room: f32::INFINITY,
+                ..SoundEffects::NONE
+            },
+            SoundEffects {
+                reverb_lowpass: f32::NEG_INFINITY,
+                ..SoundEffects::NONE
+            },
+        ] {
+            assert!(!local_sound_ok(&at().with_effects(bad), 0));
+        }
+    }
 }

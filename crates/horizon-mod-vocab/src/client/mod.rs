@@ -69,6 +69,7 @@ pub(crate) mod replay;
 pub(crate) mod scene;
 pub(crate) mod screenshot;
 pub(crate) mod skull_models;
+pub(crate) mod sound_effects;
 pub(crate) mod special_model_renderers;
 pub(crate) mod star_mesh;
 pub(crate) mod terrain_draw;
