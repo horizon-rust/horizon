@@ -46,7 +46,7 @@ fn chats(
             let id = reader.varint().unwrap();
             match C::decode(id, reader.rest()).unwrap() {
                 C::DisguisedChat(p) => Some((
-                    p.chat_type.chat_type,
+                    p.chat_type.chat_type.registry_id(),
                     plain(&p.chat_type.name),
                     p.chat_type.target.as_ref().map(plain),
                     plain(&p.message),

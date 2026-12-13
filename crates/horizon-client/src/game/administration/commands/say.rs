@@ -65,6 +65,9 @@ impl Game<'_> {
         let message = self.expand_selectors(&raw);
         let name = self.source_display_name();
         let targets = self.entities(ctx, "targets", true)?;
+        if self.command_source.is_some_and(|s| s.entity.is_none()) {
+            return Ok(self.whisper_from_source(&targets, &name, &message));
+        }
         for t in &targets {
             let target = self.target_name(*t);
             self.system_message(
