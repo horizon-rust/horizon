@@ -101,10 +101,14 @@ NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
 
 # The guest implementation of an area trait begins on its own line and each forwarder occupies one line.
 GUEST_HOST_IMPL = re.compile(r"^impl (?:\w+\s*::\s*)*\w+ for Guest \{\n", re.MULTILINE)
-# A handler trait's two generated places: the line that turns the guest's `Arc<dyn Trait>` into a handler, and one
-# dispatch arm per method, beside the hooks' arms.
+# A handler trait's generated places: the line that turns the guest's `Arc<dyn Trait>` into a handler,
+# its held-object forwarding impl and one dispatch arm per method, beside the hooks' arms.
 GUEST_HANDLER_VIEW = re.compile(r"^if value\.is::<std::sync::Arc<dyn crate :: (\w+)>>\(\) \{.*\n", re.MULTILINE)
 GUEST_HANDLER_ARM = re.compile(r"\d+ => \{ let receiver = crate::wire::guest::handler::<dyn crate :: (\w+)>\(")
+GUEST_HELD_HANDLER_IMPL = re.compile(
+    r"^impl crate\s*::\s*(\w+) for crate\s*::\s*wire\s*::\s*guest\s*::\s*Held \{\n.*?^}\n",
+    re.MULTILINE | re.DOTALL,
+)
 # A handler a host call takes, in its forwarder's parameters.
 GUEST_HANDLER_PARAM = re.compile(r"std\s*::\s*sync\s*::\s*Arc\s*<\s*dyn\s+crate\s*::\s*(\w+)\s*>")
 
@@ -407,6 +411,10 @@ def guest_wire_without_handlers(guest, base, taken):
     if not added:
         return guest, added
     guest = GUEST_HANDLER_VIEW.sub(lambda line: "" if line[1] in added else line[0], guest)
+    guest = GUEST_HELD_HANDLER_IMPL.sub(
+        lambda impl: "" if impl[1] in added else impl[0],
+        guest,
+    )
     arms = [arm for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0))
             if (handler := GUEST_HANDLER_ARM.match(arm[0])) and handler[1] in added]
     for arm in reversed(arms):
