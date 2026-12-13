@@ -213,6 +213,23 @@ pub trait BlockStatesBackend {
     #[access(Metadata)]
     fn block_state_friction(&self, state: BlockState) -> Option<f32>;
     /// Side: both.
+    /// `BlockState.getCollisionShape(level, pos, CollisionContext.empty())` classified as
+    /// fixed, contextual, or positional. None for an unknown state.
+    #[access(Metadata)]
+    fn block_state_collision(&self, state: BlockState) -> Option<StateCollision>;
+    /// Side: both.
+    /// Static landing properties from `BlockBehaviour.Properties` (`bounceRestitution` and
+    /// `fallDistanceReduction` only, without block-class `fallOn` overrides). None for an
+    /// unknown state.
+    #[access(Metadata)]
+    fn block_state_landing(&self, state: BlockState) -> Option<BlockLanding>;
+    /// Side: both.
+    /// `WalkNodeEvaluator.getPathTypeFromState`: the state's static pathfinding node type
+    /// (after state-only `isPathfindable` parts, without per-position hooks or neighbour rules).
+    /// None until world resources finish loading or for an unknown state.
+    #[access(Metadata)]
+    fn block_state_path_type(&self, state: BlockState) -> Option<PathType>;
+    /// Side: both.
     /// `BlockState.isSolidRender()`: an opaque full cube that hides the faces beside it (stone
     /// yes; glass, leaves and single slabs no). None for an unknown state.
     #[access(Metadata)]
