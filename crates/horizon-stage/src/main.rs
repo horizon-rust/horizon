@@ -29,10 +29,11 @@
 //! names an id that did not change, or with `--gate` when a breaking change has no note; 2 when
 //! an input cannot be read or the options are wrong.
 use horizon_mod_api_gen::staging::{self, Mode};
-use mod_source::mod_uses;
+use horizon_mod_package::Manifest;
+use mod_source::mod_uses::{self, DeclaredGameCode, ManifestUses, ModInput, ReadError};
 use mod_surface::Surface;
 use mod_surface::uses::{Fit, ManifestFacts, Origin, UsesTable, fits_with_game, uses_contained};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn surface(root: &std::path::Path, out: &std::path::Path, calls: Option<&std::path::Path>) {
     let started = std::time::Instant::now();
@@ -96,6 +97,38 @@ fn read_surface(path: &std::path::Path) -> Surface {
     Surface::read(&bytes).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())))
 }
 
+fn read_mod_input(dir: &Path) -> Result<ModInput, ReadError> {
+    mod_uses::read_with_manifest(dir, |path| {
+        let manifest = Manifest::read_file(path).map_err(ReadError::Manifest)?;
+        if let Some(why) = manifest.exact_build_reason() {
+            return Err(ReadError::Exact(why));
+        }
+        let mut game_code = DeclaredGameCode::default();
+        if let Some(native) = &manifest.native {
+            game_code
+                .functions
+                .extend(native.mixin.iter().map(|row| row.target.clone()));
+            game_code
+                .loops
+                .extend(native.r#loop.iter().map(|row| row.name.clone()));
+        }
+        game_code.internals.extend(
+            manifest
+                .internals
+                .iter()
+                .map(|row| (row.kind.clone(), row.path.clone())),
+        );
+        Ok(ManifestUses {
+            manifest_names: manifest
+                .capabilities
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            game_code,
+        })
+    })
+}
+
 fn uses_command(entry: mod_surface::child::ChildEntry, args: &[PathBuf]) {
     let [surface, dir, options @ ..] = args else {
         fail("usage: horizon-stage uses SURFACE MOD_DIR [--json OUT --made-for BUILD]")
@@ -113,7 +146,7 @@ fn uses_command(entry: mod_surface::child::ChildEntry, args: &[PathBuf]) {
         }
     }
     let surface = read_surface(surface);
-    let input = mod_uses::read(dir).unwrap_or_else(|e| fail(e));
+    let input = read_mod_input(dir).unwrap_or_else(|e| fail(e));
     // No manifest form names a hook version today (the schema refuses `hook_version`).
     let manifest = ManifestFacts {
         names: input.manifest_names,
@@ -408,5 +441,70 @@ fn main() {
             eprintln!("horizon-stage: {error}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn base_manifest() -> String {
+        format!(
+            "id = 'm'\nname = 'M'\nversion = '0.1.0'\napi = '0.2'\ncapabilities = ['registries']\n\
+             [native]\ngame = '26.3'\nhorizon = '{PIN}'\nmixins = '{PIN}'\n"
+        )
+    }
+
+    #[test]
+    fn uses_scan_reads_manifest_through_typed_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn init() {}\n").unwrap();
+
+        // A manifest that is valid TOML but invalid under the typed reader is refused.
+        std::fs::write(
+            root.join("horizon-mod.toml"),
+            "id = 'm'\ncapabilities = ['registries']\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            read_mod_input(root).unwrap_err(),
+            ReadError::Manifest(_)
+        ));
+
+        // Positional dependency arrays are refused by the typed reader.
+        std::fs::write(
+            root.join("horizon-mod.toml"),
+            format!("{}[dependencies]\nother = ['^1', true]\n", base_manifest()),
+        )
+        .unwrap();
+        assert!(matches!(
+            read_mod_input(root).unwrap_err(),
+            ReadError::Manifest(ref msg) if msg.contains("version requirement string or a table")
+        ));
+
+        // A valid manifest over 64 KiB (within the 32 MiB boundary) is accepted.
+        let large_valid = format!(
+            "{}[properties]\nnote = '{}'\n",
+            base_manifest(),
+            "x".repeat(70 << 10)
+        );
+        std::fs::write(root.join("horizon-mod.toml"), large_valid).unwrap();
+        let input = read_mod_input(root).unwrap();
+        assert_eq!(input.manifest_names, ["registries"]);
+
+        // Non-fingerprintable [native.module] is refused as Exact.
+        let with_module = format!(
+            "{}[[native.module]]\nid = 'x'\nfile = 'crates/horizon-client/src/lib.rs'\nname = 'helper'\nsource = 'src/helper.rs'\n",
+            base_manifest()
+        );
+        std::fs::write(root.join("horizon-mod.toml"), with_module).unwrap();
+        assert_eq!(
+            read_mod_input(root).unwrap_err().to_string(),
+            "this mod is tied to one build (it has a [native.module] table); fit checks do not apply"
+        );
     }
 }

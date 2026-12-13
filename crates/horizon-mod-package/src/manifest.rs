@@ -2,10 +2,12 @@
 //!
 //! Raw injection schema adapted from horizon-mixins (Copyright (c) 2026 levzzz),
 //! MIT licensed; see `HORIZON_MIXINS_LICENSE` and `THIRD_PARTY_NOTICES.md`.
+mod deps;
 mod jar;
 pub mod loops;
 pub mod mixin;
 mod wasm;
+pub use deps::{Dependency, DependencyDetails, Rule, RuleDetails};
 pub use jar::{
     JarConflict, JarInputsError, JarRef, JarRequirement, MissingJar, collect_jar_requirements,
     jar_requirements_for, missing_jars,
@@ -140,11 +142,6 @@ pub struct PortedFrom {
 pub const INJECT_REMOVED: &str = "[[inject]] was removed (#19576): listen through a typed hook in mod_api, \
      or change the function with [[native.mixin]]; remove the [[inject]] tables";
 
-/// The most `[properties]` keys a manifest may declare.
-pub const MAX_PROPERTIES: usize = 64;
-/// The most `[properties]` bytes: keys and strings by length, 8 per number, 1 per boolean.
-pub const MAX_PROPERTY_BYTES: usize = 8 << 10;
-
 /// One `[properties]` value: a table or array is refused.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -153,99 +150,6 @@ pub enum Property {
     Integer(i64),
     Float(f64),
     String(String),
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum Dependency {
-    Version(semver::VersionReq),
-    Detailed(DependencyDetails),
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct DependencyDetails {
-    pub version: semver::VersionReq,
-    #[serde(default)]
-    pub optional: bool,
-    /// The installation on which this dependency declaration applies.
-    #[serde(default = "both_sides")]
-    pub side: Side,
-    /// A mod-provided explanation, at most 512 bytes.
-    #[serde(default)]
-    pub reason: Option<String>,
-    /// An HTTPS link with more information.
-    #[serde(default)]
-    pub url: Option<String>,
-    /// Dispatch ordering only; `none` does not remove a code link requirement.
-    #[serde(default)]
-    pub order: mod_vocab::DependencyOrder,
-}
-
-impl Dependency {
-    /// The dependency's typed declaration, with bare-version defaults filled in.
-    pub fn details(&self) -> DependencyDetails {
-        match self {
-            Self::Version(version) => DependencyDetails {
-                version: version.clone(),
-                optional: false,
-                side: Side::Both,
-                reason: None,
-                url: None,
-                order: mod_vocab::DependencyOrder::After,
-            },
-            Self::Detailed(details) => details.clone(),
-        }
-    }
-}
-
-/// An `[incompatible]` or `[discouraged]` entry: the versions of the other mod it matches
-/// (`"<2"`), or a table that also gives the player a reason and a link.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum Rule {
-    Version(semver::VersionReq),
-    Detailed(RuleDetails),
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct RuleDetails {
-    /// Every version when left out.
-    #[serde(default = "any_version")]
-    pub version: semver::VersionReq,
-    /// Why, shown when the rule fails: at most 512 bytes.
-    #[serde(default)]
-    pub reason: Option<String>,
-    /// Where to read more, shown with the reason: an `https://` link.
-    #[serde(default)]
-    pub url: Option<String>,
-    /// Where the rule holds: both sides, or only the client or the dedicated server.
-    #[serde(default = "both_sides")]
-    pub side: Side,
-}
-
-fn both_sides() -> Side {
-    Side::Both
-}
-
-fn any_version() -> semver::VersionReq {
-    semver::VersionReq::STAR
-}
-
-impl Rule {
-    /// The versions, reason, link and side, the bare form's as defaults.
-    pub fn details(&self) -> RuleDetails {
-        match self {
-            Self::Version(version) => RuleDetails {
-                version: version.clone(),
-                reason: None,
-                url: None,
-                side: Side::Both,
-            },
-            Self::Detailed(details) => details.clone(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -387,7 +291,44 @@ impl Internal {
     }
 }
 
+/// Reads a manifest stream up to [`MAX_MANIFEST`] bytes, checking byte length before UTF-8.
+fn read_manifest_text(reader: impl Read) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_MANIFEST + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{MANIFEST}: {e}"))?;
+    if bytes.len() as u64 > MAX_MANIFEST {
+        return Err(format!("{MANIFEST}: over {} MiB", MAX_MANIFEST >> 20));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("{MANIFEST}: {e}"))
+}
+
 impl Manifest {
+    /// Reads and parses `horizon-mod.toml` from `path` under the [`MAX_MANIFEST`] boundary.
+    pub fn read_file(path: &Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("{MANIFEST}: {e}"))?;
+        let text = read_manifest_text(file)?;
+        Self::parse(&text)
+    }
+
+    /// Why this mod is tied to one exact build (a non-fingerprintable `[native.*]` table such as
+    /// `bridge`, `module`, or `state`); `None` for an API-only mod or one whose declared game code
+    /// (`[[native.mixin]]`, `[[native.loop]]`, `[[internals]]`) is judged by its fingerprints.
+    pub fn exact_build_reason(&self) -> Option<String> {
+        let native = self.native.as_ref()?;
+        let table = if !native.bridge.is_empty() {
+            "bridge"
+        } else if !native.module.is_empty() {
+            "module"
+        } else if !native.state.is_empty() {
+            "state"
+        } else {
+            return None;
+        };
+        Some(format!("it has a [native.{table}] table"))
+    }
+
     pub fn parse(text: &str) -> Result<Self, String> {
         Self::parse_with(text, Rules::Current)
     }
@@ -478,16 +419,13 @@ impl Manifest {
         }
         let rule_notes = rules.map(|(id, rule)| {
             let details = rule.details();
-            (id, details.reason, details.url)
+            (id, details.url)
         });
         let dependency_notes = m.dependencies.iter().map(|(id, dependency)| {
             let details = dependency.details();
-            (id, details.reason, details.url)
+            (id, details.url)
         });
-        for (id, reason, url) in rule_notes.chain(dependency_notes) {
-            if reason.as_ref().is_some_and(|reason| reason.len() > 512) {
-                return Err(format!("{MANIFEST}: rule for {id}: reason over 512 bytes"));
-            }
+        for (id, url) in rule_notes.chain(dependency_notes) {
             if url.as_ref().is_some_and(|url| !url.starts_with("https://")) {
                 return Err(format!("{MANIFEST}: rule for {id}: url is not https://"));
             }
@@ -620,25 +558,6 @@ impl Manifest {
             return Err(format!(
                 "unsupported content API {}; this Horizon reads {API}",
                 m.api
-            ));
-        }
-        let property_bytes: usize = m
-            .properties
-            .iter()
-            .map(|(key, value)| {
-                key.len()
-                    + match value {
-                        Property::Boolean(_) => 1,
-                        Property::Integer(_) | Property::Float(_) => 8,
-                        Property::String(text) => text.len(),
-                    }
-            })
-            .sum();
-        if m.properties.len() > MAX_PROPERTIES || property_bytes > MAX_PROPERTY_BYTES {
-            return Err(format!(
-                "{MANIFEST}: [properties] holds at most {MAX_PROPERTIES} keys and {MAX_PROPERTY_BYTES} \
-                 bytes; this one has {} keys and {property_bytes} bytes",
-                m.properties.len()
             ));
         }
         if m.capabilities != [Capability::Registries] {
@@ -935,16 +854,9 @@ impl Package {
             for (name, _) in crate::content::folder_files(path)? {
                 check_folder_file(path, &name)?;
             }
-            let mut text = String::new();
-            std::fs::File::open(path.join(MANIFEST))
-                .map_err(|e| format!("{MANIFEST}: {e}"))?
-                .take(MAX_MANIFEST + 1)
-                .read_to_string(&mut text)
-                .map_err(|e| format!("{MANIFEST}: {e}"))?;
-            if text.len() as u64 > MAX_MANIFEST {
-                return Err(format!("{MANIFEST}: over {} MiB", MAX_MANIFEST >> 20));
-            }
-            text
+            read_manifest_text(
+                std::fs::File::open(path.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?,
+            )?
         } else {
             if !metadata.is_file() {
                 return Err(format!(
@@ -1076,15 +988,10 @@ impl Package {
                 icon = Some(crate::icon::Icon::parse(bytes)?);
             }
         }
-        let mut toml = String::new();
-        zip.by_name(MANIFEST)
-            .map_err(|e| format!("{MANIFEST}: {e}"))?
-            .take(MAX_MANIFEST + 1)
-            .read_to_string(&mut toml)
-            .map_err(|e| format!("{MANIFEST}: {e}"))?;
-        if toml.len() as u64 > MAX_MANIFEST {
-            return Err(format!("{MANIFEST}: over {} MiB", MAX_MANIFEST >> 20));
-        }
+        let toml = read_manifest_text(
+            zip.by_name(MANIFEST)
+                .map_err(|e| format!("{MANIFEST}: {e}"))?,
+        )?;
         let mut package = Self::from_parts(&toml, rules, icon, has_cargo, has_source, has_wasm)?;
         if uses && package.manifest.native.is_none() && package.manifest.wasm.is_none() {
             return Err(format!("a content mod has no code, so no {USES_FILE}"));
@@ -1731,7 +1638,7 @@ capabilities = ["registries"]
     }
 
     #[test]
-    fn properties_are_typed_and_bounded() {
+    fn properties_are_typed_without_per_field_quotas() {
         let properties = |rows: &str| Manifest::parse(&format!("{EXAMPLE}[properties]\n{rows}"));
         let manifest = properties("tier = 3\nratio = 0.5\nlabel = 'x'\nfast = true\n").unwrap();
         assert_eq!(manifest.properties["tier"], Property::Integer(3));
@@ -1739,10 +1646,58 @@ capabilities = ["registries"]
         assert_eq!(manifest.properties["label"], Property::String("x".into()));
         assert_eq!(manifest.properties["fast"], Property::Boolean(true));
         let many: String = (0..65).map(|i| format!("k{i} = {i}\n")).collect();
-        let error = properties(&many).unwrap_err();
-        assert!(error.contains("at most 64 keys"), "{error}");
-        assert!(properties(&format!("text = '{}'\n", "a".repeat(8 << 10))).is_err());
+        assert_eq!(properties(&many).unwrap().properties.len(), 65);
+        assert!(properties(&format!("text = '{}'\n", "a".repeat(8 << 10))).is_ok());
         assert!(properties("list = [1]\n").is_err());
+        assert!(properties("nested = { a = 1 }\n").is_err());
+    }
+
+    #[test]
+    fn dependencies_and_pair_rules_refuse_positional_arrays() {
+        for (table, positional) in [
+            ("dependencies", "target = ['^1', true]"),
+            ("incompatible", "target = ['<2', 'bad']"),
+            ("discouraged", "target = ['*', 'slow']"),
+        ] {
+            let error =
+                Manifest::parse(&format!("{EXAMPLE}[{table}]\n{positional}\n")).unwrap_err();
+            assert!(
+                error.contains("version requirement string or a table"),
+                "{table}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_read_file_checks_byte_size_before_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MANIFEST);
+        let mut oversized = vec![b'a'; MAX_MANIFEST as usize];
+        oversized.push(0xFF);
+        std::fs::write(&path, &oversized).unwrap();
+        let error = Manifest::read_file(&path).unwrap_err();
+        assert_eq!(
+            error,
+            format!("{MANIFEST}: over {} MiB", MAX_MANIFEST >> 20)
+        );
+    }
+
+    #[test]
+    fn exact_build_reason_identifies_non_fingerprintable_native_tables() {
+        let pin = "a".repeat(40);
+        let base =
+            format!("{EXAMPLE}[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n");
+        assert_eq!(Manifest::parse(&base).unwrap().exact_build_reason(), None);
+        let with_module = format!(
+            "{base}[[native.module]]\nid = 'm'\nfile = 'crates/horizon-client/src/lib.rs'\nname = 'helper'\nsource = 'src/helper.rs'\n"
+        );
+        assert_eq!(
+            Manifest::parse(&with_module)
+                .unwrap()
+                .exact_build_reason()
+                .as_deref(),
+            Some("it has a [native.module] table")
+        );
     }
 
     #[test]

@@ -447,7 +447,7 @@
         "unused_parens": 1,
         "unused_variables": 1
       },
-      "ignored_tests": 62,
+      "ignored_tests": 51,
       "oversized_files": {
         "crates/horizon-mod-api-gen/src/dispatch.rs": 2550,
         "crates/horizon-mod-api-gen/src/host.rs": 1646,
@@ -669,6 +669,9 @@
         "non_camel_case_types": 1,
         "unsafe_code": 3
       }
+    },
+    "horizon-stage": {
+      "ignored_tests": 11
     },
     "horizon-system": {
       "ignored_tests": 3

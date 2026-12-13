@@ -2,7 +2,7 @@
 //! pinned SDK's `surface.json`, the table `build` packs as `uses.json`, and `check`'s summary.
 use crate::sdk_fetch::PinnedSdk;
 use horizon_mod_package::{Manifest, Package, index::native, manifest::MAX_USES};
-use mod_source::mod_uses::{self, ModInput, ReadError};
+use mod_source::mod_uses::{self, DeclaredGameCode, ManifestUses, ModInput, ReadError};
 use mod_surface::child::ChildEntry;
 use mod_surface::uses::{
     Built, Entry, ManifestFacts, Origin, USES_FILE, Used, Uses, UsesTable, game_fn_id,
@@ -35,10 +35,42 @@ pub(crate) enum Scanned {
     Unread(String),
 }
 
+fn read_mod_input(root: &Path) -> Result<ModInput, ReadError> {
+    mod_uses::read_with_manifest(root, |path| {
+        let manifest = Manifest::read_file(path).map_err(ReadError::Manifest)?;
+        if let Some(why) = manifest.exact_build_reason() {
+            return Err(ReadError::Exact(why));
+        }
+        let mut game_code = DeclaredGameCode::default();
+        if let Some(native) = &manifest.native {
+            game_code
+                .functions
+                .extend(native.mixin.iter().map(|row| row.target.clone()));
+            game_code
+                .loops
+                .extend(native.r#loop.iter().map(|row| row.name.clone()));
+        }
+        game_code.internals.extend(
+            manifest
+                .internals
+                .iter()
+                .map(|row| (row.kind.clone(), row.path.clone())),
+        );
+        Ok(ManifestUses {
+            manifest_names: manifest
+                .capabilities
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            game_code,
+        })
+    })
+}
+
 /// The mod folder at `root` read for the scan, or what the scan answers without one. A folder
-/// that cannot be read at all, or a manifest that is not TOML, is an error.
+/// that cannot be read at all, or a manifest that fails the typed reader, is an error.
 fn read(root: &Path) -> Result<Result<ModInput, Scanned>, String> {
-    match mod_uses::read(root) {
+    match read_mod_input(root) {
         Ok(input) => Ok(Ok(input)),
         Err(ReadError::Exact(why)) => Ok(Err(Scanned::Exact(why))),
         Err(e @ (ReadError::Io { .. } | ReadError::Manifest(_))) => Err(e.to_string()),
@@ -477,8 +509,8 @@ mod tests {
         std::fs::write(
             root.join("horizon-mod.toml"),
             format!(
-                "id = 'm'\nname = 'M'\nversion = '0.1.0'\napi = '0.2'\n\
-                 [native]\ngame = '26.3'\nhorizon = '{PIN}'\n\
+                "id = 'm'\nname = 'M'\nversion = '0.1.0'\napi = '0.2'\ncapabilities = ['registries']\n\
+                 [native]\ngame = '26.3'\nhorizon = '{PIN}'\nmixins = '{PIN}'\n\
                  [[native.mixin]]\nid = 'mx'\ntarget = 'game::tick'\nkind = 'HEAD'\nhelper = 'src/m.rs'\n\
                  [[native.loop]]\nid = 'lp'\nloop = 'block_entities.tick'\nhelper = 'src/l.rs'\nwith = 'MyLoop'\n\
                  [[internals]]\nkind = 'fn'\npath = 'game::helper'\nhash = 'int_h1'\n"
@@ -509,7 +541,7 @@ mod tests {
         )
         .unwrap();
         let game_fps = mod_surface::build_data::game_fingerprints(&build_data_dir).unwrap();
-        let input = mod_uses::read(root).unwrap();
+        let input = read_mod_input(root).unwrap();
         let mut uses = Uses { items: vec![] };
         attach_game_code(&mut uses, &input.game_code, &game_fps).unwrap();
         let table = uses.table(PIN);

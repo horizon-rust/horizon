@@ -3045,7 +3045,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "tempfile",
- "toml",
 ]
 
 [[package]]
@@ -3431,6 +3430,18 @@ dependencies = [
 [[package]]
 name = "horizon-simd"
 version = "0.1.0"
+
+[[package]]
+name = "horizon-stage"
+version = "0.1.0"
+dependencies = [
+ "horizon-mod-api-gen",
+ "horizon-mod-package",
+ "horizon-mod-source",
+ "horizon-mod-surface",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "horizon-system"
