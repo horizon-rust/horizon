@@ -847,3 +847,34 @@ async fn changing_proxy_routes_never_reuses_a_previous_hosts_keepalive_pool() {
         .client_for_proxy(Some("socks3://127.0.0.1:9".into()))
         .is_err());
 }
+
+/// Poisons `lock` with a scoped thread that panics holding it, as a panicking launcher thread would.
+fn poison_lock<T: Send>(lock: &std::sync::Mutex<T>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::thread::scope(|scope| {
+            let thread = scope.spawn(|| {
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                panic!("deliberately poisoned lock");
+            });
+            let _ = thread.join();
+        });
+    }));
+    assert!(lock.lock().is_err(), "the lock is poisoned");
+}
+
+#[test]
+fn a_poisoned_client_cache_recovers_for_the_next_request() {
+    let engine = Downloader::new(config()).unwrap();
+    poison_lock(&engine.clients);
+    // The direct client is read back through the recovered lock.
+    assert!(engine.client_for_proxy(None).is_ok());
+    // And a proxied one is built and cached through it too.
+    let proxied = "http://127.0.0.1:9".to_owned();
+    assert!(engine.client_for_proxy(Some(proxied.clone())).is_ok());
+    assert!(engine.client_for_proxy(Some(proxied)).is_ok());
+    // The visible-metrics slot recovers the same way.
+    let kept = VISIBLE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    poison_lock(&VISIBLE);
+    let _ = current_progress();
+    *VISIBLE.lock().unwrap_or_else(|e| e.into_inner()) = kept;
+}
