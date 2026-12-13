@@ -390,6 +390,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
         shift_key_down,
         local_crouching,
         pose,
+        held_pose: _,
         dimensions,
         size_answer: _,
         scale,

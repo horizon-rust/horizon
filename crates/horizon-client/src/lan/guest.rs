@@ -1342,11 +1342,19 @@ impl Guest {
         } else {
             self.pose()
         };
+        if self.motion.as_ref().is_some_and(|m| m.held_pose) {
+            return Some(pose);
+        }
         matches!(pose, Pose::Standing | Pose::Crouching | Pose::FallFlying).then_some(pose)
     }
-    /// `Player.getDesiredPose`: sleeping, gliding, then the body's own pose
-    /// (swimming, crawling, crouching) once its server tick has run.
+    /// `Player.getDesiredPose`: a held pose first, then sleeping, gliding, then
+    /// the body's own pose (swimming, crawling, crouching) once its server tick has run.
     pub fn pose(&self) -> Pose {
+        if let Some(m) = &self.motion
+            && m.held_pose
+        {
+            return m.pose;
+        }
         if self.sleeping {
             Pose::Sleeping
         } else if self.fall_flying {
