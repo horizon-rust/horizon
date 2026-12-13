@@ -2069,6 +2069,10 @@ pub(crate) struct Sim<'a, L: LevelAccess + ?Sized> {
     pub b: &'a Behaviours,
     pub level: &'a mut L,
     pub ticks: &'a mut Ticks,
+    /// Optional read-only ticks used for signal inputs (`comparator_outputs`,
+    /// `moving_pistons`) when a dry-run query borrows live signal state while
+    /// writing any scheduled ticks into a separate scratch `Ticks`.
+    pub(crate) signal_ticks: Option<&'a Ticks>,
     /// `RedstoneWireBlock.shouldSignal` is false while a wire samples its
     /// neighbours (`getBlockSignal`).
     pub wire_signal_off: std::cell::Cell<bool>,
@@ -2091,7 +2095,7 @@ impl<'a, L: LevelAccess + ?Sized> Sim<'a, L> {
         Signals {
             b: self.b,
             level: &*self.level,
-            ticks: &*self.ticks,
+            ticks: self.signal_ticks.unwrap_or(&*self.ticks),
             wire_signal_off: self.wire_signal_off.get(),
         }
     }
@@ -2119,6 +2123,7 @@ impl Behaviours {
             b: self,
             level,
             ticks,
+            signal_ticks: None,
             wire_signal_off: std::cell::Cell::new(false),
         }
     }
