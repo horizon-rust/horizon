@@ -10,9 +10,7 @@ use horizon_client::mobs::{
     phantom, raider, sniffer, species::can_be_a_baby, sync, tame, zombie_villager,
 };
 use horizon_client::particles::{ParticleOptions, ParticleType};
-use horizon_protocol::entity_data::{
-    Particle, ParticleData, Value, decode_optional_unsigned_int,
-};
+use horizon_protocol::entity_data::{Particle, ParticleData, Value, decode_optional_unsigned_int};
 use horizon_protocol::registry::{Builtin, Dynamic};
 use horizon_world::registry::BlockStateId;
 
@@ -73,6 +71,8 @@ pub(super) fn apply(
             // Entity.DATA_SILENT: Entity.isSilent, which keeps the sounds
             // a client plays itself quiet (LivingEntity.breakItem's).
             (4, Value::Bool(silent)) => m.silent = *silent,
+            // Entity.DATA_NO_GRAVITY: Entity.isNoGravity.
+            (5, Value::Bool(no_gravity)) => m.no_gravity = *no_gravity,
             // Entity.DATA_POSE: the pose the species animates by.
             (6, Value::Id(pose)) => sync::set_pose(m, (*pose).clamp(0, 17) as u8),
             // LivingEntity.DATA_LIVING_ENTITY_FLAGS: using an item 1, in the
@@ -1693,6 +1693,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "remote_mob_data/no_gravity_tests.rs"]
+mod no_gravity_tests;
 
 #[cfg(test)]
 #[path = "remote_mob_data/pet_pose_meta_tests.rs"]

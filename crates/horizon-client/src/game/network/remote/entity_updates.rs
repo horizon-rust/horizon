@@ -2,12 +2,21 @@
 
 use super::*;
 
+/// A dropped item spawned by `AddEntity` whose `ItemEntity.DATA_ITEM` stack
+/// has not arrived yet: keeps its position, motion, and any `DATA_NO_GRAVITY`
+/// flag received before the stack so the item inherits them on creation.
+pub(in crate::game) struct PendingItem {
+    pub(super) position: [f64; 3],
+    pub(super) velocity: Vec3,
+    pub(super) no_gravity: bool,
+}
+
 impl Game<'_> {
     pub(super) fn remote_item_data_body(&mut self, id: i32, stack: &Option<Stack>) {
         let Some(stack) = self.to_stack(stack) else {
             return;
         };
-        let position = self
+        let pending = self
             .remote
             .as_mut()
             .and_then(|r| r.pending_items.remove(&id));
@@ -15,17 +24,22 @@ impl Game<'_> {
             item.stack = stack;
             return;
         }
-        let Some((p, velocity)) = position else {
+        let Some(pending) = pending else {
             return;
         };
-        let at = Vec3::new(p[0], p[1], p[2]);
+        let at = Vec3::new(
+            pending.position[0],
+            pending.position[1],
+            pending.position[2],
+        );
         // ItemEntity's constructor draws bobOffs from the item's own random.
         let mut random = horizon_client::mobs::entity_random(id as u32, at);
         let bob =
             super::super::item_entities::bob_offset(at, random.next_float(), self.clock.still());
         self.dropped.push(ItemEntity {
+            no_gravity: pending.no_gravity,
             random,
-            ..ItemEntity::new(id as u32, stack, at, velocity, bob)
+            ..ItemEntity::new(id as u32, stack, at, pending.velocity, bob)
         });
     }
     /// `Entity.lerpMotion` (and `recreateFromPacket`'s motion) for the
@@ -83,7 +97,7 @@ impl Game<'_> {
             .as_mut()
             .and_then(|r| r.pending_items.get_mut(&id))
         {
-            p.1 = v;
+            p.velocity = v;
         } else if !self.potions.remote_thrown_motion(id as u32, v) {
             self.end.remote_eye_motion(id as u32, velocity);
         }

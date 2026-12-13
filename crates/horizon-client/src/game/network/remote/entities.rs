@@ -76,7 +76,14 @@ impl Game<'_> {
             // armor stand's), even under an id the server used before.
             r.stepped.remove(&id);
             if kind == "minecraft:item" {
-                r.pending_items.insert(id, (position, Vec3::ZERO));
+                r.pending_items.insert(
+                    id,
+                    super::entity_updates::PendingItem {
+                        position,
+                        velocity: Vec3::ZERO,
+                        no_gravity: false,
+                    },
+                );
             }
             r.entities.insert(
                 id,
@@ -270,7 +277,7 @@ impl Game<'_> {
                 return;
             }
             if let Some(p) = r.pending_items.get_mut(&id) {
-                p.0 = position;
+                p.position = position;
             }
             // ItemEntity, FallingBlockEntity and PrimedTnt keep Entity's
             // NO_OP InterpolationHandler: moveOrInterpolateTo puts them there
