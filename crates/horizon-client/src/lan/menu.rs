@@ -149,17 +149,17 @@ impl Menu {
     /// are not asked, nor is a block menu whose block entities are gone: it closes.
     pub fn still_valid(&self, context: &LoopContext, world: &World, guest: &Guest) -> bool {
         if !self.asks_still_valid {
-            return self.slots.still_valid(world, guest, self.pos);
+            return self.slots.still_valid(context, world, guest, self.pos);
         }
         match self.slots {
             Slots::Block(k) | Slots::Double(k, _) => {
                 if k.1 == VEHICLE_KEY_Y {
-                    return self.slots.still_valid(world, guest, self.pos);
+                    return self.slots.still_valid(context, world, guest, self.pos);
                 }
                 if !self.slots.valid(world) {
                     return false;
                 }
-                let mut valid = self.slots.in_reach(guest, self.pos);
+                let mut valid = self.slots.in_reach(context, guest, self.pos);
                 native_menu_still_valid(
                     context,
                     guest.uuid,
@@ -172,12 +172,12 @@ impl Menu {
             }
             Slots::Ender => {
                 let Some(k) = self.pos.filter(|k| k.1 != VEHICLE_KEY_Y) else {
-                    return self.slots.still_valid(world, guest, self.pos);
+                    return self.slots.still_valid(context, world, guest, self.pos);
                 };
                 if !self.slots.valid(world) {
                     return false;
                 }
-                let mut valid = self.slots.in_reach(guest, self.pos);
+                let mut valid = self.slots.in_reach(context, guest, self.pos);
                 native_menu_still_valid(
                     context,
                     guest.uuid,
@@ -418,12 +418,18 @@ impl Slots {
     /// `Container.stillValid` for the guest: the block entities are there
     /// and the guest is within reach of each (`stillValidBlockEntity`). The
     /// ender chest's block is `at` (`PlayerEnderChestContainer.activeChest`).
-    pub fn still_valid(self, world: &World, guest: &Guest, at: Option<(i32, i32, i32)>) -> bool {
-        self.valid(world) && self.in_reach(guest, at)
+    pub fn still_valid(
+        self,
+        context: &LoopContext,
+        world: &World,
+        guest: &Guest,
+        at: Option<(i32, i32, i32)>,
+    ) -> bool {
+        self.valid(world) && self.in_reach(context, guest, at)
     }
     /// The reach half of `still_valid`: the guest is within its block
     /// interaction range plus 4 of each block behind the slots.
-    fn in_reach(self, guest: &Guest, at: Option<(i32, i32, i32)>) -> bool {
+    fn in_reach(self, context: &LoopContext, guest: &Guest, at: Option<(i32, i32, i32)>) -> bool {
         let blocks = match self {
             Slots::Ender => at.into_iter().collect(),
             Slots::Native => Vec::new(),
@@ -431,9 +437,9 @@ impl Slots {
         };
         // A vehicle's container is kept under a key, not a block: the game
         // checks its reach to the vehicle (`isChestVehicleStillValid`).
-        blocks
-            .iter()
-            .all(|k| k.1 == VEHICLE_KEY_Y || guest.within_block_range([k.0, k.1, k.2], 4.0))
+        blocks.iter().all(|k| {
+            k.1 == VEHICLE_KEY_Y || guest.within_interaction_range(context, [k.0, k.1, k.2], 4.0)
+        })
     }
     /// Container slot `n`, borrowed where the menu's storage can lend it: the
     /// ender chest, a mod's menu and the block entities are, a crafting result

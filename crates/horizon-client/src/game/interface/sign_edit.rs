@@ -531,15 +531,12 @@ impl Game<'_> {
             .player_uuid
             .map(horizon_client::lan::playerdata::ints_uuid);
         if me == Some(who) && self.player.is_some() {
-            return self.eye_position().is_some_and(|eye| {
-                horizon_client::lan::guest::within_block_range(eye, self.reach() + 4.0, at)
-            });
+            return self.within_block_interaction_range(at, 4.0);
         }
         self.lan.as_ref().is_some_and(|host| {
-            host.hub
-                .guests
-                .iter()
-                .any(|g| g.uuid == who && g.within_block_range(at, 4.0))
+            host.hub.guests.iter().any(|g| {
+                g.uuid == who && g.within_interaction_range(&host.hub.loop_context, at, 4.0)
+            })
         })
     }
     /// `SignBlock.openTextEdit` for the front side after placement.
@@ -580,9 +577,7 @@ impl Game<'_> {
             return;
         };
         let (x, y, z) = edit.pos;
-        let near = self.eye_position().is_some_and(|eye| {
-            horizon_client::lan::guest::within_block_range(eye, self.reach() + 4.0, [x, y, z])
-        });
+        let near = self.within_block_interaction_range([x, y, z], 4.0);
         let sign = matches!(
             self.world.block_entities.get(&edit.pos),
             Some(BlockEntity::Sign(_))
