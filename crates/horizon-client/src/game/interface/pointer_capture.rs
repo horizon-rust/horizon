@@ -284,6 +284,15 @@ impl Game<'_> {
             window.set_cursor_visible(!self.captured);
         }
     }
+    /// Whether a mod screen can take the pointer grab right now: requires an
+    /// active focused window and no guest/splitscreen/overlay refusal.
+    pub(super) fn can_grab_screen_pointer(&self) -> bool {
+        self.lan_acting.is_none()
+            && self.keyboard_mouse
+            && self.window.is_some()
+            && self.focused
+            && !grab_refused(self.grab_guards(true))
+    }
     /// What `MouseHandler.grabMouse` looks at before it takes the pointer,
     /// for `capture` and for `capture_vanilla_grab`'s `missTime` alike.
     fn grab_guards(&self, capture: bool) -> Grab {
@@ -474,7 +483,11 @@ impl Game<'_> {
             return;
         }
         let held = std::mem::take(&mut self.regrab_on_refocus);
-        if native_hooks::refocus_regrabs(held, self.screen, self.native_screen_pointer.grab) {
+        if native_hooks::refocus_regrabs(
+            held,
+            self.screen,
+            self.native_screen_pointer.wants_refocus_regrab(),
+        ) {
             self.capture(true);
         }
     }

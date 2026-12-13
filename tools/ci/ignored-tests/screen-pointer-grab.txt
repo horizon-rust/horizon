@@ -1,0 +1,5 @@
+# Screen hover moves and screen-scoped pointer grab (#22636).
+horizon-client game::native_hooks::base::screen_pointer_grab_tests::a_pointer_grab_is_refused_on_another_mods_screen lib daily child-process
+horizon-client game::native_hooks::base::screen_pointer_grab_tests::a_pointer_grab_is_refused_while_the_window_is_unfocused lib daily child-process
+horizon-client game::native_hooks::base::screen_pointer_grab_tests::a_pointer_grab_is_refused_with_no_screen_open lib daily child-process
+horizon-client game::native_hooks::base::screen_pointer_grab_tests::hover_moves_fire_before_drag_and_a_screen_grab_ends_with_the_screen lib daily child-process

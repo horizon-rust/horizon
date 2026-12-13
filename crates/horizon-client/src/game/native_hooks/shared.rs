@@ -190,7 +190,8 @@ impl Game<'_> {
         if let Some(owner) = owner {
             self.native_mod_screen = Some(owner.to_owned());
         }
-        let had_grab = self.native_screen_pointer.grab;
+        self.sync_screen_pointer_grab();
+        let had_grab = self.native_screen_pointer.is_grabbed();
         self.native_screen_pointer.screen_changed(screen);
         if had_grab && !matches!(screen, Screen::Mod | Screen::Playing) {
             // Another screen replaced a grabbing mod screen: it takes a free pointer.
@@ -1045,6 +1046,56 @@ impl Game<'_> {
         // Any release ends the drag, as vanilla's `MouseHandler.onButton` clears `activeButton`:
         // left down, right down, left up sends no drag while right is still held.
         self.drag_button = pressed.then_some(button);
+    }
+    pub(super) fn screen_pointer_grab_active(&self) -> bool {
+        if self.screen != Screen::Mod || !self.native_screen_pointer.is_grabbed() {
+            return false;
+        }
+        let Some(owner) = self.mod_screen() else {
+            return false;
+        };
+        mod_api::__private::mod_index(owner).is_some_and(mod_api::__private::mod_index_on)
+    }
+    pub(super) fn sync_screen_pointer_grab(&mut self) {
+        if let Some(grab) = self.native_screen_pointer.take_pending_capture() {
+            if grab && !self.screen_pointer_grab_active() {
+                self.native_screen_pointer.release();
+            } else {
+                if grab != self.captured {
+                    self.capture(grab);
+                }
+                if grab && !self.captured {
+                    self.native_screen_pointer.release();
+                }
+            }
+            return;
+        }
+        if self.native_screen_pointer.is_grabbed() && !self.screen_pointer_grab_active() {
+            self.native_screen_pointer.release();
+            if self.captured {
+                self.capture(false);
+            }
+        }
+    }
+    pub(super) fn screen_mouse_moved(&self, previous: (f32, f32)) -> bool {
+        if !self.screen_mouse_hooks_input()
+            || self.screen_pointer_grab_active()
+            || self.cursor == previous
+        {
+            return false;
+        }
+        let Some(screen) = self.screen_view_now() else {
+            return false;
+        };
+        let delta = [self.cursor.0 - previous.0, self.cursor.1 - previous.1];
+        let mut canceled = false;
+        self.native_screen_mouse_moved_pre(
+            &screen,
+            delta,
+            super::glfw_modifiers(self.modifiers),
+            &mut canceled,
+        );
+        canceled
     }
     pub(super) fn screen_mouse_dragged(&self, previous: (f32, f32)) -> ScreenMousePre {
         if !self.screen_mouse_hooks_input() || self.cursor == previous {
@@ -3877,19 +3928,42 @@ fn mod_screen_opens(
 }
 
 /// The pointer of a mod's own screen: whether its mod asked for it grabbed
-/// (`mod_screen_grab_pointer`), and the raw motion the grabbed pointer made
-/// since the screen opened (`mod_screen_mouse_motion`).
+/// (`mod_screen_grab_pointer` / `set_pointer_grab`), and the raw motion the
+/// grabbed pointer made since the screen opened (`mod_screen_mouse_motion`).
 #[derive(Default)]
 pub(in crate::game) struct ModScreenPointer {
-    pub(in crate::game) grab: bool,
+    grab: std::cell::Cell<bool>,
+    regrab_on_refocus: std::cell::Cell<bool>,
+    pending_capture: std::cell::Cell<Option<bool>>,
     motion: [f64; 2],
 }
 
 impl ModScreenPointer {
+    pub(in crate::game) fn is_grabbed(&self) -> bool {
+        self.grab.get()
+    }
+    pub(in crate::game) fn wants_refocus_regrab(&self) -> bool {
+        self.grab.get() && self.regrab_on_refocus.get()
+    }
+    pub(in crate::game) fn set_grab(&self, grab: bool, regrab_on_refocus: bool) {
+        self.grab.set(grab);
+        self.regrab_on_refocus.set(grab && regrab_on_refocus);
+    }
+    pub(in crate::game) fn release(&self) {
+        self.grab.set(false);
+        self.regrab_on_refocus.set(false);
+        self.pending_capture.set(None);
+    }
+    pub(in crate::game) fn queue_capture(&self, grab: bool) {
+        self.pending_capture.set(Some(grab));
+    }
+    pub(in crate::game) fn take_pending_capture(&self) -> Option<bool> {
+        self.pending_capture.take()
+    }
     /// The screen became `screen`: a mod screen opening starts with a free
     /// pointer and no motion, and any other screen ends the grab.
     pub(in crate::game) fn screen_changed(&mut self, screen: Screen) {
-        self.grab = false;
+        self.release();
         if screen == Screen::Mod {
             self.motion = [0.0; 2];
         }
@@ -3897,7 +3971,7 @@ impl ModScreenPointer {
     /// A grabbed pointer moved by `(x, y)` device units; motion with the
     /// pointer free is the cursor's, not this.
     pub(in crate::game) fn moved(&mut self, x: f64, y: f64) {
-        if self.grab {
+        if self.grab.get() {
             self.motion[0] += x;
             self.motion[1] += y;
         }
@@ -4858,12 +4932,12 @@ mod tests {
             [0.0, 0.0],
             "a free pointer moves the cursor"
         );
-        pointer.grab = true;
+        pointer.set_grab(true, true);
         pointer.moved(3.0, -2.0);
         pointer.moved(1.5, 4.0);
         assert_eq!(pointer.motion(), [4.5, 2.0]);
         pointer.screen_changed(Screen::Inventory);
-        assert!(!pointer.grab);
+        assert!(!pointer.is_grabbed());
         assert_eq!(pointer.motion(), [4.5, 2.0], "kept until a screen opens");
         pointer.screen_changed(Screen::Mod);
         assert_eq!(pointer.motion(), [0.0, 0.0]);
