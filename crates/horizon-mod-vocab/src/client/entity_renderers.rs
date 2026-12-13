@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 ///
 /// Keys are owned by the registering mod. Values are NBT snapshots so native and wasm mods use
 /// the same bounded representation without exposing the game's entity objects.
+#[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, horizon_mod_api_macros::Wire)]
 pub struct EntityRenderStateValues {
     values: BTreeMap<String, crate::Tag>,
