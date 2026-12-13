@@ -143,6 +143,42 @@ fn an_unknown_pattern_spawns_nothing() {
     assert!(game.armor_stands.is_empty());
 }
 
+/// A pattern under a subdirectory (`example:armor/coast`) is a valid
+/// nested registry id and spawns like a flat one.
+#[test]
+#[ignore = "daily"]
+fn a_nested_pattern_id_spawns() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-spawn-armor-trims-nested-{}",
+        std::process::id()
+    ));
+    let write = |rel: &str, body: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    };
+    write(
+        "data/example/trim_pattern/armor/coast.json",
+        r#"{"description":"Coast"}"#,
+    );
+    write(
+        "data/example/trim_material/ruby.json",
+        r#"{"description":"Ruby"}"#,
+    );
+    let mut resources = None;
+    let mut game = dev_game(&mut resources);
+    game.options.resources = root.clone();
+    let ran = game.run_command("spawn_armor_trims example:armor/coast");
+    let stands_ok = !game.armor_stands.is_empty()
+        && game
+            .armor_stands
+            .iter()
+            .all(|stand| worn(stand).1 == ("example:ruby".into(), "example:armor/coast".into()));
+    std::fs::remove_dir_all(&root).ok();
+    assert!(ran, "the nested pattern command runs");
+    assert!(stands_ok, "every stand wears the nested pattern");
+}
+
 /// Outside development builds the command is not registered at all.
 #[test]
 #[ignore = "daily"]

@@ -92,6 +92,21 @@ fn trim_order(order: &[&str], name: &str) -> i32 {
         .position(|&n| n == name)
         .map_or(-1, |at| at as i32)
 }
+/// Every `.json` under `dir`, recursively: a trim id may be nested, as in
+/// `example:armor/coast` under `trim_pattern/armor/`.
+fn trim_json_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            trim_json_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "json") {
+            out.push(path);
+        }
+    }
+}
 
 impl Game<'_> {
     // ---- /recipe -----------------------------------------------------------
@@ -709,21 +724,19 @@ impl Game<'_> {
         for ns in namespaces {
             let ns = ns.file_name().to_string_lossy().into_owned();
             let dir_path = data.join(&ns).join(dir);
-            let Ok(files) = std::fs::read_dir(&dir_path) else {
-                continue;
-            };
-            let mut files: Vec<_> = files
-                .flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-                .collect();
-            files.sort_by_key(|e| e.file_name());
-            for file in files {
-                let path = file.path();
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            let mut files = Vec::new();
+            trim_json_files(&dir_path, &mut files);
+            files.sort();
+            for path in files {
+                let Ok(rel) = path.strip_prefix(&dir_path) else {
                     continue;
                 };
-                let id = format!("{ns}:{stem}");
-                let description = std::fs::read(file.path())
+                let rel_lossy = rel.to_string_lossy();
+                let Some(rel) = rel_lossy.strip_suffix(".json") else {
+                    continue;
+                };
+                let id = format!("{ns}:{}", rel.replace('\\', "/"));
+                let description = std::fs::read(&path)
                     .ok()
                     .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
                     .and_then(|v| v.get("description").cloned())
