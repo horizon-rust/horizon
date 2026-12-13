@@ -1788,6 +1788,12 @@ struct Game<'a> {
     pickup_columns: Option<machines::StampedItemColumns>,
     /// Where the mobs are, while the block entities tick (potent sulfur gas).
     pass_mobs: Option<potent_sulfur::PassMobs>,
+    /// The potent sulfur tickers whose launch already ran this tick, among
+    /// the moving pistons (`tick_moving_pistons`, in ticker join order), as
+    /// `(ticker, game time)`: their block entity tick later in the pass does
+    /// not launch them again. Cleared at the next `tick_moving_pistons`, so
+    /// it holds at most one tick's launches.
+    geyser_early_launches: Vec<((horizon_client::block_entities::Pos, u32), i64)>,
     /// Block-entity positions retained between ticks for client effects.
     spawner_tick_positions: Vec<horizon_client::block_entities::Pos>,
     trial_spawner_tick_positions: Vec<horizon_client::block_entities::Pos>,
@@ -7229,7 +7235,7 @@ impl Game<'_> {
         self.lod_first_load = false;
         self.pending_uploads.clear();
         if let Some(r) = self.renderer.as_mut() {
-            r.clear_sections(self.world.layout());
+            r.release_world_memory(self.world.layout());
         }
         horizon_client::lan::conn::forget_shared_frames();
         horizon_client::structure_blocks::forget_loot_data();
@@ -10636,9 +10642,20 @@ impl Game<'_> {
                         ) {
                             return Ok(());
                         }
-                        let Some((wheel, _)) = scroll else {
+                        if scroll.is_none() {
                             return Ok(());
-                        };
+                        }
+                        // MC-266429, off by default: on macOS with Shift held,
+                        // the wheel arrived horizontal and vanilla's negated
+                        // value runs the hotbar backwards. The fix keeps its
+                        // sign. Disabled, this is vanilla's wheel value.
+                        let wheel = horizon_client::mouse::hotbar_wheel(
+                            horizontal_steps,
+                            vertical_steps,
+                            self.has_shift_down(),
+                            self.settings.extras.macos_shift_hotbar_scroll_fix,
+                            cfg!(target_os = "macos"),
+                        );
                         self.hotbar_wheel_step(wheel, vertical_steps);
                     }
                     if self.screen == Screen::Chat && d != 0.0 {
@@ -12200,6 +12217,7 @@ impl<'a> Game<'a> {
             item_columns: None,
             pickup_columns: None,
             pass_mobs: None,
+            geyser_early_launches: Vec::new(),
             spawner_tick_positions: Vec::new(),
             trial_spawner_tick_positions: Vec::new(),
             loop_states: Default::default(),
