@@ -487,6 +487,39 @@ impl Game<'_> {
         self.mob_use_vibration(id, &stack, "minecraft:item_interact_finish");
         true
     }
+    /// The resident player whose eating eligibility `can_eat` asks about: the
+    /// logged-in local player on a client, or the acting guest/fake player (or
+    /// integrated server host outside a guest turn) on a server. Returns `None`
+    /// without a resident body, usable identity, or open lifecycle epoch.
+    pub(super) fn can_eat_player(&self) -> Option<mod_api::PlayerRef> {
+        let epoch = self.native_lifecycle.epoch()?;
+        let body = self.player.as_ref()?;
+        if !self.is_logical_server() {
+            return self.local_player();
+        }
+        if let Some(uuid) = self.lan_acting_uuid {
+            let id = self.lan_acting_entity?;
+            return Some(mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(epoch, id),
+                uuid,
+            ));
+        }
+        if !self.lan_acting_fake
+            && self.serving.is_some()
+            && let Some(uuid) = self
+                .level
+                .player_uuid
+                .map(horizon_client::lan::playerdata::ints_uuid)
+        {
+            let id = u32::try_from(body.entity_id).ok()?;
+            return Some(mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(epoch, id),
+                uuid,
+            ));
+        }
+        None
+    }
+
     /// `Player.canEat(canAlwaysEat)` for `stack`, food that is eaten only
     /// when hungry, then a mod's answer.
     pub(super) fn can_eat(&self, stack: Option<&ItemStack>, can_always_eat: bool) -> bool {
@@ -496,8 +529,14 @@ impl Game<'_> {
                 .player
                 .as_ref()
                 .is_some_and(|p| p.health.food.food < 20);
+        if !mod_api::__private::listened(mod_api::HookId::CanEat) {
+            return vanilla;
+        }
+        let Some(player) = self.can_eat_player() else {
+            return vanilla;
+        };
         let mut answer = None;
-        self.native_can_eat(stack, vanilla, &mut answer);
+        self.native_can_eat(player, stack, vanilla, &mut answer);
         answer.unwrap_or(vanilla)
     }
 }
@@ -1386,12 +1425,15 @@ pub(super) mod interact_vibration_tests {
     #[test]
     #[ignore = "daily"]
     fn cake_context_uses_can_eat_instead_of_raw_hunger() {
-        use mod_api::{CanEatEvent, Hooks};
+        use mod_api::{CanEatEvent, Hooks, PlayerRef};
         use std::sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         };
-        struct Reverse(Arc<AtomicUsize>);
+        struct Reverse {
+            calls: Arc<AtomicUsize>,
+            seen: Arc<Mutex<Vec<(PlayerRef, Option<i32>)>>>,
+        }
         #[mod_api::__subscriptions]
         impl Hooks for Reverse {
             fn can_eat(
@@ -1399,7 +1441,11 @@ pub(super) mod interact_vibration_tests {
                 host: &dyn mod_api::Host,
                 event: &mut CanEatEvent<'_>,
             ) -> Option<bool> {
-                self.0.fetch_add(1, Ordering::Relaxed);
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push((event.player, event.player.food(host).map(|f| f.level)));
                 if let Some(stack) = event.stack {
                     assert_eq!(stack.item().id(host), "minecraft:stick");
                 }
@@ -1407,13 +1453,31 @@ pub(super) mod interact_vibration_tests {
             }
         }
         let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
             "cake-refusal",
-            Box::new(Reverse(calls.clone())),
+            Box::new(Reverse {
+                calls: calls.clone(),
+                seen: seen.clone(),
+            }),
         )]
         .into();
         mod_platform::testing::with_mods(mods, || {
             with_game("minecraft:stick", |game| {
+                // Without an open lifecycle epoch or resident player identity,
+                // `can_eat` skips dispatch and keeps vanilla's answer.
+                game.creative = false;
+                game.player.as_mut().unwrap().health.food.food = 10;
+                assert!(game.can_eat(None, false));
+                game.player.as_mut().unwrap().health.food.food = 20;
+                assert!(!game.can_eat(None, false));
+                assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+                game.native_lifecycle
+                    .begin_open(super::super::native_lifecycle::Authority::IntegratedServer);
+                crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+                let host_eater = game.player(123).unwrap();
+
                 let use_block = |game: &mut Game<'_>, name: &str| {
                     let player = game.use_context();
                     game.with_block_use_level(|b, level, ticks| {
@@ -1433,6 +1497,7 @@ pub(super) mod interact_vibration_tests {
                     })
                 };
                 game.creative = true;
+                game.player.as_mut().unwrap().health.food.food = 12;
                 use_block(game, "minecraft:stone");
                 assert_eq!(calls.load(Ordering::Relaxed), 0);
                 assert_eq!(
@@ -1482,8 +1547,66 @@ pub(super) mod interact_vibration_tests {
                     4,
                     "client dry-level path asks the hook"
                 );
+                assert_eq!(
+                    seen.lock().unwrap().as_slice(),
+                    &[
+                        (host_eater, Some(12)),
+                        (host_eater, Some(12)),
+                        (host_eater, Some(20)),
+                        (host_eater, Some(20)),
+                    ]
+                );
+
+                // Guest turn on the server names the acting guest, not the host.
+                seen.lock().unwrap().clear();
+                game.lan_acting_uuid = Some(456);
+                game.lan_acting_entity = Some(31);
+                game.player.as_mut().unwrap().health.food.food = 7;
+                let guest_eater = game.player(456).unwrap();
+                assert_ne!(guest_eater, host_eater);
+                assert!(!game.can_eat(None, false));
+                assert_eq!(seen.lock().unwrap().as_slice(), &[(guest_eater, Some(7))]);
+
+                // Missing lifecycle epoch skips dispatch and keeps vanilla's answer.
+                seen.lock().unwrap().clear();
+                game.native_lifecycle = super::super::native_lifecycle::NativeLifecycle::default();
+                assert!(game.can_eat(None, false));
+                assert!(seen.lock().unwrap().is_empty());
             })
             .expect("HORIZON_TEST_RESOURCES must name prepared resources");
+
+            // Client prediction path: skips before login / without epoch, carries
+            // the logged-in local player and reads their food level once logged in.
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                seen.lock().unwrap().clear();
+                game.player = Some(
+                    horizon_client::motion::PlayerMotion::new(
+                        game.motion,
+                        horizon_core::geometry::Vec3::ZERO,
+                    )
+                    .unwrap(),
+                );
+                game.creative = false;
+                game.player.as_mut().unwrap().health.food.food = 14;
+                assert!(game.can_eat(None, false));
+                assert!(
+                    seen.lock().unwrap().is_empty(),
+                    "pre-login client skips can_eat"
+                );
+
+                let _server = crate::game::native_client_session::tests::logged_client(game);
+                let local = game.local_player().unwrap();
+                assert!(!game.can_eat(None, false));
+                assert_eq!(seen.lock().unwrap().as_slice(), &[(local, Some(14))]);
+
+                seen.lock().unwrap().clear();
+                game.native_lifecycle = super::super::native_lifecycle::NativeLifecycle::default();
+                assert!(game.can_eat(None, false));
+                assert!(
+                    seen.lock().unwrap().is_empty(),
+                    "closed client lifecycle skips can_eat"
+                );
+            });
         });
     }
 

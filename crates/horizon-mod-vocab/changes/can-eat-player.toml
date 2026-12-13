@@ -1,0 +1,3 @@
+ids = ["method:Hooks::can_eat", "hook:can_eat", "hook:can_eat.player", "type:CanEatEvent.player"]
+why = "Version 2 carries the eating player (player: PlayerRef) on both sides so listeners can inspect the eater's food level, abilities, and effects, and skips dispatch (keeping vanilla's answer) when no resident eating player or open lifecycle epoch exists."
+migrate = "Read event.player for the eating player; destructure CanEatEvent with .. for added fields and supply player at construction sites. Do not expect can_eat to fire without a logged-in local player, an acting server player or integrated player identity, and an open lifecycle epoch."
