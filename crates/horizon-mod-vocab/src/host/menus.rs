@@ -81,7 +81,7 @@ pub trait MenusBackend {
     /// Container id (0 for the player's inventory menu).
     #[access(WorldOnly)]
     fn menu_container_id(&self, menu: MenuRef) -> Option<i32>;
-    /// Side: server.
+    /// Side: both.
     /// Registry menu type; the inventory menu has no MenuType in vanilla.
     /// The outer None means an unavailable menu.
     #[access(WorldOnly)]
