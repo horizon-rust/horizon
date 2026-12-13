@@ -2,9 +2,9 @@
 //! Queries consume owned API block states, never world numeric IDs. Both sides read the
 //! game's published tables; definitions are copied out and property values are borrowed.
 use crate::{
-    BackendRef, BlockKey, BlockMetadata, BlockSoundType, BlockState, BlockStateError,
+Backend, BackendRef, BlockKey, BlockMetadata, BlockSoundType, BlockState, BlockStateError,
     BlockStateRange, BlockStateRecord, FluidDefinition, FluidKey, FluidState, FluidStateError,
-    FluidTypeProperties, Host,
+    FluidTypeProperties, Host, PushReaction,
 };
 
 /// One property and its legal values in a state definition.
@@ -349,6 +349,18 @@ impl BlockStates<'_> {
         self.backend
             .block_state_correct_tool_for_drops(state, stack)
     }
+    /// `BlockState.getPistonPushReaction()`: how a piston treats `state`, read from the
+    /// already-resolved per-state reaction cache without loading chunks or running providers
+    /// again. None as for `replaceable`, or while a `piston_push_reaction` provider is active.
+    pub fn push_reaction(&self, state: BlockState) -> Option<PushReaction> {
+        self.backend?.block_state_push_reaction(state)
+    }
+    /// `IBlockExtension.getEnchantPowerBonus` for `state` alone (with the fixed origin position),
+    /// keeping a provider's non-finite answer unchanged. None as for `replaceable`, or while an
+    /// `enchant_power_bonus` provider is active.
+    pub fn enchant_power_bonus(&self, state: BlockState) -> Option<f32> {
+        self.backend?.block_state_enchant_power_bonus(state)
+    }
 }
 
 #[cfg(test)]
@@ -379,6 +391,8 @@ mod tests {
         assert_eq!(facts.requires_correct_tool(state), None);
         let stack = crate::ItemStack::of(crate::ItemKey(0));
         assert_eq!(facts.is_correct_tool_for_drops(state, &stack), None);
+        assert_eq!(facts.push_reaction(state), None);
+        assert_eq!(facts.enchant_power_bonus(state), None);
     }
 
     #[test]
