@@ -455,7 +455,7 @@ impl Game<'_> {
                     p.id,
                     &kind,
                     p.position,
-                    (rotation[0], rotation[1]),
+                    (rotation[0], rotation[1], rotation[2]),
                     p.data,
                 ) {
                     self.spawn_added_projectile(&p, &kind, (rotation[0], rotation[1]), replace);
@@ -1938,16 +1938,13 @@ impl Game<'_> {
                                         Signature::Unsigned,
                                         skins::texture_uris(),
                                     );
-                                    r.skin_textures
-                                        .entry(e.uuid)
-                                        .or_insert(super::StoredTextures {
+                                    r.skin_textures.entry(e.uuid).or_insert(
+                                        super::StoredTextures {
                                             textures,
-                                            property: Some((
-                                                t.value.clone(),
-                                                t.signature.clone(),
-                                            )),
+                                            property: Some((t.value.clone(), t.signature.clone())),
                                             verified: false,
-                                        });
+                                        },
+                                    );
                                 }
                             }
                         }

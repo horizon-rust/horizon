@@ -303,6 +303,44 @@ impl Game<'_> {
         self.native_local_status(player)?;
         Some(self.ambience.moodiness)
     }
+
+    /// Sets the local player's stored body yaw (`LivingEntity.setYBodyRot`)
+    /// without wrapping or overwriting `previous_body_yaw`.
+    pub(super) fn player_set_body_yaw(
+        &mut self,
+        player: PlayerRef,
+        yaw: f32,
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        if !yaw.is_finite() || self.native_local_status(player).is_none() {
+            return Ok(false);
+        }
+        let Some(p) = self.player.as_ref() else {
+            return Ok(false);
+        };
+        if self.player_model.is_none() {
+            let Some(kind) = self.res.player_type().clone() else {
+                return Ok(false);
+            };
+            let mut m = horizon_client::mobs::Mob::new(0, kind, p.position, self.yaw);
+            m.body_yaw = 0.0;
+            m.previous_body_yaw = 0.0;
+            m.head_pitch = self.pitch;
+            if let Some(mount) = self
+                .riding
+                .and_then(|id| self.mobs.iter().find(|mob| mob.id == id))
+            {
+                m.extra.mount = Some(mount.id);
+                m.extra.vehicle_body = Some((mount.id, mount.previous_body_yaw, mount.body_yaw));
+            }
+            self.player_model = Some(m);
+        }
+        if let Some(m) = self.player_model.as_mut() {
+            m.body_yaw = yaw;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
 }
 
 /// `PlayerTabOverlay`'s list: the overlay's own order and cap (`tab_list::sorted_players`) and
@@ -937,6 +975,41 @@ pub(super) mod tests {
             assert_eq!(current.ambient_mood(game), None);
             game.remote = None;
             assert_eq!(current.block_breaking(game), None);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn client_body_yaw_and_level_tick_rate_work_including_while_frozen() {
+        with_client_game(|game| {
+            let _server = logged_client(game);
+            let player = game.local_player().unwrap();
+            let level = game.native_client_level().unwrap();
+
+            // Client PlayerRef::set_body_yaw writes raw body_yaw without wrapping
+            // or overwriting previous_body_yaw, and rejects non-finite / non-local.
+            assert_eq!(player.set_body_yaw(game, 395.0), Ok(true));
+            let model = game.player_model.as_ref().unwrap();
+            assert_eq!(model.body_yaw, 395.0);
+            assert_eq!(model.previous_body_yaw, 0.0);
+            assert_eq!(player.set_body_yaw(game, f32::NAN), Ok(false));
+            let other = mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(player.entity().epoch(), 999),
+                999,
+            );
+            assert_eq!(other.set_body_yaw(game, 10.0), Ok(false));
+
+            // LevelRef::tick_rate reads the configured rate even while frozen,
+            // and returns Ok(None) for other levels, stale handles, or no level.
+            assert_eq!(level.tick_rate(game), Ok(Some(20.0)));
+            game.clock.set_rate(40.0);
+            game.clock.set_frozen(true);
+            assert_eq!(level.tick_rate(game), Ok(Some(40.0)));
+            let other_level =
+                mod_api::LevelRef::new(level.epoch(), super::super::Dim::Nether.key());
+            assert_eq!(other_level.tick_rate(game), Ok(None));
+            game.remote = None;
+            assert_eq!(level.tick_rate(game), Ok(None));
         });
     }
 }

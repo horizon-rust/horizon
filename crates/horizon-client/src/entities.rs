@@ -1932,8 +1932,16 @@ pub struct ArmorStand {
     pub on_ground: bool,
     /// `yRot`, which the body follows (`ArmorStand.tickHeadTurn`: `yBodyRot`).
     pub yaw: f32,
-    /// `yBodyRotO`: the body's yaw at the start of the tick.
+    /// `yRotO`: the yaw at the start of the tick.
     pub previous_yaw: f32,
+    /// `LivingEntity.yBodyRot`: the stand's stored body yaw.
+    pub body_yaw: f32,
+    /// `LivingEntity.yBodyRotO`: the stand's body yaw at the start of the tick.
+    pub previous_body_yaw: f32,
+    /// `LivingEntity.yHeadRot`: the stand's head yaw.
+    pub head_yaw: f32,
+    /// `LivingEntity.yHeadRotO`: the stand's head yaw at the start of the tick.
+    pub previous_head_yaw: f32,
     /// Every `EquipmentSlot`, by ordinal: mainhand, offhand, feet, legs, chest,
     /// head, body, saddle. Vanilla's `canUseSlot` refuses body and saddle only
     /// for interaction; `setItemSlot` and the save keep them.
@@ -2240,6 +2248,10 @@ impl ArmorStand {
             on_ground: false,
             yaw,
             previous_yaw: yaw,
+            body_yaw: yaw,
+            previous_body_yaw: yaw,
+            head_yaw: yaw,
+            previous_head_yaw: yaw,
             equipment: Default::default(),
             small: false,
             show_arms: false,
@@ -2267,6 +2279,14 @@ impl ArmorStand {
             sync_dirty: true,
             nameplate: Default::default(),
         }
+    }
+    /// `ArmorStand.setYBodyRot`: writes `yBodyRotO`, `yRotO`, `yHeadRot`, and
+    /// `yHeadRotO` to `yaw`, leaving `yBodyRot` itself untouched.
+    pub fn set_body_yaw(&mut self, yaw: f32) {
+        self.previous_body_yaw = yaw;
+        self.previous_yaw = yaw;
+        self.head_yaw = yaw;
+        self.previous_head_yaw = yaw;
     }
     /// The cells [`Self::on_pos_legacy`] answers one of, whatever `tall` says: the supporting
     /// block and the cell 0.2 below the feet in its column, or the cell the feet are in.

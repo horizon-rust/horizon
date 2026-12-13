@@ -1192,6 +1192,13 @@ impl Game<'_> {
             host.hub.guests.update(i, |g| {
                 g.load_timeout = horizon_client::lan::guest::CLIENT_LOADED_TIMEOUT;
                 g.loading = true;
+                // PlayerList.respawn(keepAllPlayerData = true) creates a new
+                // ServerPlayer: raw body yaw and tick_count start from zero.
+                g.body_yaw = 0.0;
+                g.carried_ticks = None;
+                if let Some(m) = g.motion.as_mut() {
+                    m.health.tick_count = 0;
+                }
             });
         }
         self.bind_player_attachments(conn, false);
@@ -1373,6 +1380,17 @@ impl Game<'_> {
     /// TeleportTransition.missingRespawnBlock: the world spawn, in the
     /// Overworld.
     fn respawn_at_world_spawn(&mut self, conn: u32, missing: RespawnConfig) {
+        if let Some(host) = self.lan.as_mut()
+            && let Some(i) = host.hub.guests.iter().position(|g| g.conn == conn)
+        {
+            host.hub.guests.update(i, |g| {
+                g.body_yaw = 0.0;
+                g.carried_ticks = None;
+                if let Some(m) = g.motion.as_mut() {
+                    m.health.tick_count = 0;
+                }
+            });
+        }
         let at = self.level.world_spawn.map_or(
             self.spawn.map_or([0.5, 80.0, 0.5], |s| [s.x, s.y, s.z]),
             |[x, y, z]| [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],

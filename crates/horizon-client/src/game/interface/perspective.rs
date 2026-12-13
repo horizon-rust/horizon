@@ -278,8 +278,8 @@ fn player_mob_type(
 enum RiddenBody {
     /// The boat's yaw.
     Boat(f32),
-    /// The living vehicle's body yaw.
-    Living(f32),
+    /// The living vehicle's `(id, previous_body_yaw, body_yaw)`.
+    Living(u32, f32, f32),
 }
 
 /// Whether a shadow pass that draws the player (`shadow_draws_player`: shadowPlayer, or a
@@ -546,6 +546,10 @@ impl Game<'_> {
                 return;
             };
             let mut m = Mob::new(0, kind, p.position, self.yaw);
+            // LocalPlayer starts with zero body yaw; the first position packet
+            // sets view yaw without seeding yBodyRot from it.
+            m.body_yaw = 0.0;
+            m.previous_body_yaw = 0.0;
             m.head_pitch = self.pitch;
             self.player_model = Some(m);
         }
@@ -625,17 +629,23 @@ impl Game<'_> {
         m.head_yaw = yaw;
         m.head_pitch = pitch;
         match ridden {
-            // AbstractBoat.positionRider (clampRotation): the passenger's body
-            // is set to the boat's yaw each tick.
-            Some(RiddenBody::Boat(boat)) => m.body_yaw += wrap(boat - m.body_yaw),
-            // A living vehicle's rider is drawn from its body
-            // (`LivingEntityRenderer.solveBodyRot`).
-            Some(RiddenBody::Living(body)) => {
-                m.body_yaw +=
-                    wrap(horizon_client::mobs::riders::solve_body_rot(yaw, body) - m.body_yaw);
+            Some(RiddenBody::Living(id, prev_body, body)) => {
+                m.extra.mount = Some(id);
+                m.extra.vehicle_body = Some((id, prev_body, body));
             }
-            // A minecart's, a cushion's: the body turns as on foot.
-            None => {
+            _ => {
+                m.extra.mount = None;
+                m.extra.vehicle_body = None;
+            }
+        }
+        match ridden {
+            // AbstractBoat.positionRider (clampRotation): assigns the boat's
+            // raw yaw to the passenger's body yaw each tick.
+            Some(RiddenBody::Boat(boat)) => m.body_yaw = boat,
+            // Riding a living mount or on foot: the rider's own tick motion
+            // turns its stored body yaw; a living mount supplies its angle only
+            // when the pose is extracted (`LivingEntityRenderer.solveBodyRot`).
+            Some(RiddenBody::Living(..)) | None => {
                 let mut target = m.body_yaw;
                 if dx * dx + dz * dz > 0.002_500_000_2 {
                     // LivingEntity.tick: walking backwards the body faces away from
@@ -793,7 +803,7 @@ impl Game<'_> {
             return Some(RiddenBody::Boat(b.yaw));
         }
         let m = self.mobs.iter().find(|m| m.id == id)?;
-        Some(RiddenBody::Living(m.body_yaw))
+        Some(RiddenBody::Living(m.id, m.previous_body_yaw, m.body_yaw))
     }
     /// `Entity.setOldRot` after a server sets the player's rotation
     /// (`handleRotatePlayer`): the model's head snaps to it instead of easing
@@ -808,7 +818,11 @@ impl Game<'_> {
     /// `LevelExtractor`'s skip of the camera entity: the body shows for
     /// detached views, sleepers and Horizon's free camera.
     pub(super) fn own_body_in_view(&self) -> bool {
-        body_visible_in_view(self.view.detached, self.sleeping.is_some(), self.studio.flying())
+        body_visible_in_view(
+            self.view.detached,
+            self.sleeping.is_some(),
+            self.studio.flying(),
+        )
     }
     /// Whether the player's own model shows in the world view (its body or,
     /// while invisible, only its armour and held items).

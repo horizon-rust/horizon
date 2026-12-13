@@ -1243,6 +1243,17 @@ impl Game<'_> {
         self.dimension_type_of(dim).default_clock.as_ref()?;
         Some(self.command_clock_time(&self.level_clock_name(dim)))
     }
+    /// The displayed client level's configured tick rate
+    /// (`ClientLevel.tickRateManager().tickrate()`), including while frozen.
+    pub(super) fn level_tick_rate(
+        &self,
+        level: LevelRef,
+    ) -> Result<Option<f32>, mod_api::LevelReadError> {
+        if self.native_client_level() != Some(level) {
+            return Ok(None);
+        }
+        Ok(Some(self.clock.rate()))
+    }
 }
 
 /// `Level.isInWorldBoundsHorizontal`: x and z inside the 30,000,000-block limit.
@@ -2371,7 +2382,11 @@ mod tests {
             assert!(game.streaming.mod_tickets().holds((51, 51)));
             drop(guard);
             let _other = in_mod("other");
-            assert_eq!(game.chunk_request_ticket_state(held), None, "not the owner's");
+            assert_eq!(
+                game.chunk_request_ticket_state(held),
+                None,
+                "not the owner's"
+            );
             assert!(!game.chunk_request_ticket_release(held));
             drop(_other);
             let _guard = in_mod("machines");

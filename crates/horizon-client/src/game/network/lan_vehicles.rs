@@ -348,12 +348,18 @@ impl Game<'_> {
             let p = game.player.as_ref()?.position;
             Some([p.x, p.y, p.z])
         });
+        let boat_yaw = boat.and_then(|i| self.boats.get(i).map(|b| b.yaw));
         if let Some(Some(at)) = seat
             && let Some(host) = self.lan.as_mut()
         {
             host.hub.guests.update(gi, |g| {
                 g.previous_position = g.position;
                 g.position = at;
+                // AbstractBoat.positionRider (clampRotation): assigns the boat's
+                // raw yaw to the rider's body yaw.
+                if let Some(yaw) = boat_yaw {
+                    g.body_yaw = yaw;
+                }
             });
         }
     }
