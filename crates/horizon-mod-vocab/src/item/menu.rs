@@ -215,6 +215,26 @@ pub struct AnvilUpdateInputs {
     /// Baseline material cost (units of `right` consumed) before listeners run.
     pub material_cost: i32,
 }
+impl AnvilUpdateInputs {
+    /// Builds an inputs record from the anvil slots, rename text and baseline result.
+    pub fn new(
+        left: ItemStack,
+        right: Option<ItemStack>,
+        name: Option<String>,
+        output: Option<ItemStack>,
+        xp_cost: i32,
+        material_cost: i32,
+    ) -> Self {
+        Self {
+            left,
+            right,
+            name,
+            output,
+            xp_cost,
+            material_cost,
+        }
+    }
+}
 /// Edits left by `anvil_update` listeners after
 /// [`PlayerRef::anvil_update`](crate::PlayerRef::anvil_update) ran without cancellation.
 #[derive(Clone, Debug, PartialEq)]
