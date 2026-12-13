@@ -893,6 +893,7 @@ impl ApplicationHandler for Split<'_> {
             .chain(self.guests.iter().map(|g| g.game.framerate_limit()))
             .max()
             .unwrap_or(60);
+        let pace = if limit <= 0 { 10 } else { limit };
         let refresh_hz = self
             .surfaces
             .get(windows::paced_surface(
@@ -902,8 +903,8 @@ impl ApplicationHandler for Split<'_> {
             .and_then(|s| s.window.current_monitor()?.refresh_rate_millihertz())
             .map_or(60, |mhz| mhz.div_ceil(1000) as i32);
         // Offscreen, nothing presents: no display paces the frames.
-        if !(self.host.settings.vsync && limit >= refresh_hz && windows::presents(self.offscreen)) {
-            horizon_client::window::end_frame(&mut self.limiter, limit, &mut self.clock);
+        if !(self.host.settings.vsync && pace >= refresh_hz && windows::presents(self.offscreen)) {
+            horizon_client::window::end_frame(&mut self.limiter, pace, &mut self.clock);
         }
     }
 

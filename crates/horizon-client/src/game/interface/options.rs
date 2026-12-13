@@ -852,7 +852,7 @@ impl Game<'_> {
         } else {
             limit
         };
-        // A native mod may only lower it (`native_framerate_limit`).
+        // A native mod may replace it: lower, raise up to 260 (unlimited), or 0 to skip rendering.
         let mut hooked = limit;
         self.native_framerate_limit(
             self.focused,
@@ -860,20 +860,18 @@ impl Game<'_> {
             self.title.is_none(),
             &mut hooked,
         );
-        if hooked >= 1 {
-            hooked.min(limit)
-        } else {
-            limit
-        }
+        if hooked >= 0 { hooked.min(260) } else { limit }
     }
     /// `Minecraft.runTick`'s frame limiter: `FramerateLimiter.limitDisplayFPS`
     /// below 260 frames per second, sleeping then spin-waiting until the
-    /// frame's slot ends (not in scripted frame-count runs).
-    pub(super) fn limit_frame(&mut self) {
+    /// frame's slot ends (not in scripted frame-count runs). A skipped frame
+    /// (`limit <= 0`) waits at 10 frames a second (vanilla's minimised pace)
+    /// so ticks, input and the window loop keep running without spinning.
+    pub(super) fn limit_frame(&mut self, limit: i32) {
         if self.options.frames.is_some() || self.options.paced_by_split {
             return;
         }
-        let limit = self.framerate_limit();
+        let limit = if limit <= 0 { 10 } else { limit };
         match self.settings.horizon.pacing {
             horizon_client::graphics::Pacing::Precise => {
                 horizon_client::window::end_frame(&mut self.limiter, limit, &mut self.frame_clock)

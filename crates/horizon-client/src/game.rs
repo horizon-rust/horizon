@@ -11341,8 +11341,15 @@ impl Game<'_> {
                     }
                     let ticked = Instant::now();
                     self.flush_immediate_meshes();
+                    let framerate_limit = if exporting {
+                        260
+                    } else {
+                        self.framerate_limit()
+                    };
                     let rendered = if exporting {
                         self.export.is_some() && self.export_draw()
+                    } else if framerate_limit == 0 {
+                        false
                     } else {
                         self.render_and_flip(elapsed)?
                     };
@@ -11400,7 +11407,7 @@ impl Game<'_> {
                         r.gpu_times.clear();
                     }
                     if !exporting {
-                        self.limit_frame();
+                        self.limit_frame(framerate_limit);
                     }
                     let paused = self.pauses_game();
                     if paused != self.pause {
