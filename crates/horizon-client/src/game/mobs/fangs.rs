@@ -335,11 +335,8 @@ impl Game<'_> {
         for index in 0..self.mobs.len() {
             let m = &mut self.mobs[index];
             let id = m.id;
-            if id != f.owner
-                && !allies.contains(&id)
-                && m.alive()
-                && m.bounds().intersects(b)
-                && m.damage(
+            if id != f.owner && !allies.contains(&id) && m.alive() && m.bounds().intersects(b) {
+                let hurt = m.damage(
                     crate::game::entity::damage_level_of!(self),
                     6.0,
                     horizon_client::mobs::Damage {
@@ -356,15 +353,16 @@ impl Game<'_> {
                         direct: true,
                         direct_on_fire: false,
                     },
-                )
-                && owner.is_some()
-            {
-                self.mob_post_attack(
-                    id,
-                    owner.map(horizon_client::mobs::Who::Mob),
-                    Some("minecraft:evoker_fangs"),
-                    Some("minecraft:indirect_magic"),
                 );
+                self.settle_creaking_hurt(id);
+                if hurt && owner.is_some() {
+                    self.mob_post_attack(
+                        id,
+                        owner.map(horizon_client::mobs::Who::Mob),
+                        Some("minecraft:evoker_fangs"),
+                        Some("minecraft:indirect_magic"),
+                    );
+                }
             }
         }
     }

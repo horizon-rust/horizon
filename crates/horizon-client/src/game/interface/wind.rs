@@ -504,6 +504,7 @@ impl Game<'_> {
                         source,
                     );
                 }
+                self.settle_creaking_hurt(id);
                 if p.owner == Some(Who::Player) {
                     self.remember_mob_player_credit(id);
                 }

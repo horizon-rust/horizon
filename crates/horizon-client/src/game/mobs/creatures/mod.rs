@@ -327,11 +327,13 @@ fn pickable_projectile_hitboxes_with_tags_into(
 ) {
     out.clear();
     out.extend(
-        projectiles.iter().enumerate().filter(|(j, q)| {
-            *j != skip
-                && alive[*j]
-                && super::deflect::redirectable_in(q, redirectable)
-        }).map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
+        projectiles
+            .iter()
+            .enumerate()
+            .filter(|(j, q)| {
+                *j != skip && alive[*j] && super::deflect::redirectable_in(q, redirectable)
+            })
+            .map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
     );
 }
 
@@ -2115,6 +2117,7 @@ impl Game<'_> {
                 }
             }
         }
+        self.settle_creaking_hurt(target);
         if hurt {
             self.resolve_player_responsible(target, source);
         }
@@ -3212,11 +3215,9 @@ impl Game<'_> {
                         // The resulting target's species, for `setAngerTarget`'s
                         // hoglin hunt wait.
                         let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
+                            Who::Mob(id) => {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                            }
                             Who::Player => None,
                         };
                         let hunt_before = self.mobs[at].extra.ints[0];
@@ -3262,11 +3263,9 @@ impl Game<'_> {
                             // the anger follows the accepted target, as in
                             // the `SetTarget` arm.
                             let species = match who {
-                                Who::Mob(id) => self
-                                    .mobs
-                                    .iter()
-                                    .find(|m| m.id == id)
-                                    .map(|m| m.species()),
+                                Who::Mob(id) => {
+                                    self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                                }
                                 Who::Player => None,
                             };
                             horizon_client::mobs::piglin::set_anger_target(
@@ -6259,13 +6258,15 @@ impl Game<'_> {
                     } else {
                         0.0
                     };
-                    if m.damage_projectile(
+                    let hurt = m.damage_projectile(
                         crate::game::entity::damage_level_of!(self, scoped),
                         amount,
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
-                    ) {
+                    );
+                    self.settle_creaking_hurt(id);
+                    if hurt {
                         self.thrown_hurt_mob(p, id, "minecraft:snowball", amount);
                     }
                 } else if let Hit::Entity {
@@ -6295,6 +6296,7 @@ impl Game<'_> {
                                 push,
                             )
                         });
+                        self.settle_creaking_hurt(id);
                         if hurt {
                             self.player_hurt_mob(p, id);
                         }
@@ -6339,13 +6341,15 @@ impl Game<'_> {
                 } = hit
                     && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
                 {
-                    if m.damage_projectile(
+                    let hurt = m.damage_projectile(
                         crate::game::entity::damage_level_of!(self, scoped),
                         0.0,
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
-                    ) {
+                    );
+                    self.settle_creaking_hurt(id);
+                    if hurt {
                         self.thrown_hurt_mob(p, id, "minecraft:egg", 0.0);
                     }
                 } else if let Hit::Entity {
@@ -6417,13 +6421,15 @@ impl Game<'_> {
                 } = hit
                     && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
                 {
-                    if m.damage_projectile(
+                    let hurt = m.damage_projectile(
                         crate::game::entity::damage_level_of!(self, scoped),
                         0.0,
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
-                    ) {
+                    );
+                    self.settle_creaking_hurt(id);
+                    if hurt {
                         self.thrown_hurt_mob(p, id, "minecraft:ender_pearl", 0.0);
                     }
                 } else if let Hit::Entity {
@@ -6537,6 +6543,7 @@ impl Game<'_> {
                             }
                             hurt
                         });
+                        self.settle_creaking_hurt(id);
                         if hurt {
                             self.player_hurt_mob(p, id);
                             self.shot_post_attack(
@@ -6593,7 +6600,7 @@ impl Game<'_> {
                             );
                         }
                         Who::Mob(id) => {
-                            if self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
+                            let hurt = self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
                                 m.damage_projectile(
                                     crate::game::entity::damage_level_of!(self, scoped),
                                     6.0,
@@ -6601,7 +6608,9 @@ impl Game<'_> {
                                     aim,
                                     [p.velocity.x, p.velocity.z],
                                 )
-                            }) {
+                            });
+                            self.settle_creaking_hurt(id);
+                            if hurt {
                                 self.player_hurt_mob(p, id);
                             }
                             self.shot_post_attack(
@@ -6703,16 +6712,18 @@ impl Game<'_> {
                     );
                 }
                 Who::Mob(id) => {
-                    if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
-                        && m.damage_projectile(
+                    if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
+                        let hurt = m.damage_projectile(
                             crate::game::entity::damage_level_of!(self, scoped),
                             1.0,
                             source,
                             aim,
                             [p.velocity.x, p.velocity.z],
-                        )
-                    {
-                        self.shot_post_attack(p, who, "minecraft:llama_spit", "minecraft:spit");
+                        );
+                        self.settle_creaking_hurt(id);
+                        if hurt {
+                            self.shot_post_attack(p, who, "minecraft:llama_spit", "minecraft:spit");
+                        }
                     }
                 }
             },
@@ -6745,6 +6756,7 @@ impl Game<'_> {
                     } else {
                         false
                     };
+                    self.settle_creaking_hurt(id);
                     if hurt {
                         // The hurt's teleport (`teleportSomewhere`,
                         // `hitByShulkerBullet`) comes before the levitation.
@@ -6910,12 +6922,7 @@ impl Game<'_> {
                 .filter(|&i| {
                     let m = &self.mobs[i];
                     !m.removed
-                        && named_mob_pickable(
-                            m.alive(),
-                            m.id,
-                            self.riding,
-                            self.remote_camera_id(),
-                        )
+                        && named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -8856,9 +8863,7 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible
-                    && let Some(name) = self.remote_player_name(mob.id)
-                {
+                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);

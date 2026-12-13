@@ -126,6 +126,7 @@ pub fn accepts_damage(m: &mut Mob, source: &Damage, attack: &Attack) -> bool {
                 | DamageKind::MobAttack
                 | DamageKind::MobAttackNoAggro
                 | DamageKind::Arrow
+                | DamageKind::Trident
                 | DamageKind::Thrown
                 | DamageKind::Fireball
                 | DamageKind::WitherSkull
@@ -139,16 +140,28 @@ pub fn accepts_damage(m: &mut Mob, source: &Damage, attack: &Attack) -> bool {
     m.extra.counter |= HURT | if by_player { HURT_BY_PLAYER } else { 0 };
     false
 }
+/// Whether a heart-bound creaking has a pending hurt reaction from
+/// [`accepts_damage`].
+pub fn hurt_pending(m: &Mob) -> bool {
+    is_creaking(m) && m.extra.counter & HURT != 0
+}
 /// The rest of `Creaking.hurtServer` for a heart-bound creaking, run by the
-/// host right after the damage: whether its heart still protects it, and
-/// whether a player is to blame (the heart then calls `creakingHurt`). The
-/// caller plays [`sway`] after the heart's reaction.
-pub fn take_hurt(m: &mut Mob, w: &MobWorld) -> Option<([i32; 3], bool)> {
+/// host right after the damage: broadcasts entity event 66 and `ENTITY_ACTION`,
+/// clears the pending hurt flags, and returns the heart position and whether a
+/// player is to blame if its heart still protects it (the caller then runs
+/// `creakingHurt` and [`sway`]).
+pub fn take_hurt(
+    m: &mut Mob,
+    w: &MobWorld,
+    events: &mut Vec<MobEvent>,
+) -> Option<([i32; 3], bool)> {
     if m.extra.counter & HURT == 0 {
         return None;
     }
     let by_player = m.extra.counter & HURT_BY_PLAYER != 0;
     m.extra.counter &= !(HURT | HURT_BY_PLAYER);
+    broadcast(m, 66, events);
+    entity_action(m, events);
     let home = m.extra.home?;
     protected(m, w).then_some((home, by_player))
 }
@@ -202,28 +215,16 @@ pub fn update(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if heart_bound(m) && m.alive() && !protected(m, w) {
         m.health = 0.0;
     }
-    // hurtServer set the invulnerability clock since the last tick: entity
-    // event 66.
-    if m.extra.ints[INVULNERABLE] == INVULNERABILITY_TICKS {
-        broadcast(m, 66, events);
-        // hurtServer: `gameEvent(ENTITY_ACTION)` right after the entity event.
-        entity_action(m, events);
-    }
+    // Fallback if a hurt path did not settle `take_hurt` at hurt time.
+    let pending_hurt = take_hurt(m, w, events);
     animate(m);
-    if m.extra.counter & HURT != 0 {
-        // hurtServer: sway, and the heart reacts to a player's hit.
-        if protected(m, w) {
-            let by_player = m.extra.counter & HURT_BY_PLAYER != 0;
-            if let Some(home) = m.extra.home {
-                events.push(MobEvent::CreakingHurt {
-                    home,
-                    by_player,
-                    id: m.id,
-                });
-            }
-            sway(m, events);
-        }
-        m.extra.counter &= !(HURT | HURT_BY_PLAYER);
+    if let Some((home, by_player)) = pending_hurt {
+        events.push(MobEvent::CreakingHurt {
+            home,
+            by_player,
+            id: m.id,
+        });
+        sway(m, events);
     }
     if !m.alive() {
         return;
@@ -778,6 +779,70 @@ mod tests {
             m.extra.ints[INVULNERABLE] > 0,
             "the hit starts the invulnerability animation"
         );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn take_hurt_completes_heart_reaction_once_and_update_does_not_repeat_it() {
+        let home = [0, 64, 0];
+        let mut m = creaking();
+        m.id = 7;
+        m.extra.home = Some(home);
+        assert!(!accepts_damage(
+            &mut m,
+            &Damage::player([0.0, 0.0, 1.0]),
+            &Attack::default()
+        ));
+        assert!(hurt_pending(&m));
+        let id = m.id;
+        let others = [m.seen(None, &crate::items::Items::empty())];
+        assert!(crate::mobs::world::with_built_test_world(
+            &others,
+            |world, _| {
+                world.block_entities.insert(
+                    (home[0], home[1], home[2]),
+                    BlockEntity::CreakingHeart(Box::new(crate::containers::CreakingHeart {
+                        creaking: Some((Some(id), [0; 4])),
+                        ..Default::default()
+                    })),
+                );
+            },
+            |w, _| {
+                let mut hurt_events = Vec::new();
+                assert_eq!(take_hurt(&mut m, w, &mut hurt_events), Some((home, true)));
+                assert!(!hurt_pending(&m));
+                assert!(
+                    matches!(
+                        hurt_events.as_slice(),
+                        [
+                            MobEvent::EntityEvent {
+                                mob: 7,
+                                event: 66,
+                                ..
+                            },
+                            MobEvent::GameEvent {
+                                event: "minecraft:entity_action",
+                                source: 7,
+                                ..
+                            }
+                        ]
+                    ),
+                    "expected event 66 then ENTITY_ACTION: {hurt_events:?}"
+                );
+
+                let mut tick_events = Vec::new();
+                update(&mut m, w, &mut tick_events);
+                assert!(
+                    !tick_events.iter().any(|e| matches!(
+                        e,
+                        MobEvent::EntityEvent { event: 66, .. }
+                            | MobEvent::CreakingHurt { .. }
+                            | MobEvent::Sound("entity.creaking.sway", ..)
+                    )),
+                    "next mob tick must not repeat the hurt reaction: {tick_events:?}"
+                );
+            },
+        ));
     }
 
     #[test]
