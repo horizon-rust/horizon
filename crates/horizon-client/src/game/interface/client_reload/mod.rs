@@ -4,12 +4,21 @@
 //! and the game applies once it exists (`start_game`).
 use mod_api::__private::game::*;
 
-mod runtime_sprites;
-#[cfg(test)]
-pub(in crate::game) use runtime_sprites::fixture_png;
-pub(in crate::game) use runtime_sprites::{collect_runtime_sprites, stage_runtime_sprites};
 mod texture_atlases;
 pub(in crate::game) use texture_atlases::{collect_texture_atlases, stage_texture_atlases};
+
+#[cfg(test)]
+pub(in crate::game) fn fixture_png(width: u32, height: u32, channel: u8) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&vec![channel; (width * height * 4) as usize])
+        .unwrap();
+    bytes
+}
 
 #[cfg(test)]
 #[path = "client_reload_tests.rs"]

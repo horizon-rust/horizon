@@ -78,8 +78,7 @@ pub(in crate::game) fn stage_texture_atlases(
             }
         }
     }
-    let blocks = root.runtime_block_sprites().to_vec();
-    root.with_runtime_textures(files, blocks)
+    root.with_runtime_textures(files)
 }
 
 fn admit(registration: &TextureAtlasRegistration, seen: &[Identifier]) -> Result<(), &'static str> {

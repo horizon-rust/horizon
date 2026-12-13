@@ -144,7 +144,6 @@ struct Root {
     source: ResourceSource,
     data: ResourceSource,
     data_changes: ResourceSource,
-    runtime_block_sprites: Vec<String>,
 }
 impl ResourceRoot {
     pub fn directory(path: PathBuf) -> Self {
@@ -158,7 +157,6 @@ impl ResourceRoot {
             source,
             data,
             data_changes: ResourceSource::default(),
-            runtime_block_sprites: Vec::new(),
         }))
     }
     /// Passive server data is independent of the client's selected asset packs.
@@ -169,16 +167,11 @@ impl ResourceRoot {
             source: self.0.source.clone(),
             data,
             data_changes,
-            runtime_block_sprites: self.0.runtime_block_sprites.clone(),
         }))
     }
     /// Add generated client textures as the highest asset layer, keeping the
     /// prepared tables and passive server data on their original sources.
-    pub fn with_runtime_textures(
-        mut self,
-        textures: BTreeMap<String, Resource>,
-        block_sprites: Vec<String>,
-    ) -> Self {
+    pub fn with_runtime_textures(mut self, textures: BTreeMap<String, Resource>) -> Self {
         if textures.is_empty() {
             return self;
         }
@@ -194,12 +187,7 @@ impl ResourceRoot {
         let underlay = source.underlay().unwrap_or(source).clone();
         files.extend(textures);
         root.source = ResourceSource::layered(files, underlay);
-        root.runtime_block_sprites = block_sprites;
         self
-    }
-    /// Runtime block sprites to stitch even when no baked model names them.
-    pub fn runtime_block_sprites(&self) -> &[String] {
-        &self.0.runtime_block_sprites
     }
     pub fn data_changes(&self) -> &ResourceSource {
         &self.0.data_changes
@@ -773,15 +761,12 @@ mod tests {
             .with_data(data.clone(), ResourceSource::default());
         let name = "assets/demo/textures/block/generated.png";
         let texture = |byte| BTreeMap::from([(name.into(), Resource::bytes(vec![byte]))]);
-        let first = root
-            .clone()
-            .with_runtime_textures(texture(2), vec!["demo:block/generated".into()]);
-        let second = root.with_runtime_textures(texture(3), vec!["demo:block/generated".into()]);
+        let first = root.clone().with_runtime_textures(texture(2));
+        let second = root.with_runtime_textures(texture(3));
         assert_eq!(first.source().list("assets/").len(), 2);
         assert_eq!(first.source().read(name).unwrap(), [2]);
         assert!(!source.contains(name));
         assert!(first.data().same_generation(&data));
-        assert_eq!(first.runtime_block_sprites(), ["demo:block/generated"]);
         assert_ne!(
             first.source().fingerprint_under("assets", &["textures"]),
             second.source().fingerprint_under("assets", &["textures"]),

@@ -52,7 +52,7 @@ entries before it listed. A source pushes `SpriteSourceOutput`s, which apply in 
 the mod made, and `Remove` drops a listed sprite (vanilla's `removeAll`, by id). A sprite of an id listed
 already replaces the earlier one, as a built-in source's does.
 
-Sprite sources apply to the atlases built from their definitions: the atlases mods register
+Sprite sources apply to `minecraft:gui` and to the atlases mods register
 (`register_texture_atlases`). An entry whose type no mod registered fails its definition, as an unknown type
 fails it in vanilla, and the log names the type and the entry's place. A `Texture` the resources lack, and
 `Pixels` whose length isn't `width * height * 4` or whose side is over 32768 pixels, are logged and skipped

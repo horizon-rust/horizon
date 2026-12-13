@@ -113,15 +113,10 @@ impl Game<'_> {
         self.pack.context.render.generation
     }
     /// For a client mod: where GUI sprite `sprite` lies in the GUI atlas and its size, none for one the atlas lacks
-    /// (a server's metrics-only atlas lacks them all). The atlas names vanilla's sprites by path alone
-    /// (`gui/sprites/container/slot`) and a mod's with its namespace (`mymod:gui/panel`).
+    /// (a server's metrics-only atlas lacks them all). Looked up by GUI sprite id (`container/slot`,
+    /// `minecraft:container/slot`, or a mod's `mymod:panel`), as well as dynamic textures and registered atlas sprites.
     pub(super) fn gui_sprite(&self, sprite: &Identifier) -> Option<AtlasRegion> {
-        let r = if sprite.namespace() == "minecraft" {
-            self.gui.atlas.sprites.get(sprite.path())
-        } else {
-            self.gui.atlas.sprites.get(&sprite.to_string())
-        }?;
-        Some(AtlasRegion::new([r.u0, r.v0, r.u1, r.v1], [r.w, r.h]))
+        gui_sprite_region(&self.gui.atlas, sprite)
     }
     /// For a client mod: the player's or mannequin's skin and cape in the GUI atlas and its model,
     /// as this client draws it (`Mob::skin`, `slim`, `cape`, set each frame by `update_remote_skins`).
@@ -149,11 +144,20 @@ impl Game<'_> {
     }
 }
 
+/// Look up a GUI sprite's [`AtlasRegion`] by GUI id in `atlas`.
+pub(super) fn gui_sprite_region(
+    atlas: &horizon_client::hud::HudAtlas,
+    sprite: &Identifier,
+) -> Option<AtlasRegion> {
+    let r = atlas.gui_lookup(&sprite.to_string())?;
+    Some(AtlasRegion::new([r.u0, r.v0, r.u1, r.v1], [r.w, r.h]))
+}
+
 #[cfg(test)]
 mod texture_atlas_stitched_tests {
     use mod_api::{
-        AtlasRegion, ClientHost, Hooks, Identifier, ModEntry, RegisterRuntimeSpritesEvent,
-        RegistrationContext, RuntimeSprite, SpriteRef, TextureAtlas, TextureAtlasStitchedEvent,
+        AtlasRegion, ClientHost, Hooks, Identifier, ModEntry, SpriteRef, TextureAtlas,
+        TextureAtlasStitchedEvent,
     };
     use mod_platform::testing::with_mods;
     use std::sync::{Arc, Mutex};
@@ -164,35 +168,10 @@ mod texture_atlas_stitched_tests {
         atlases: Vec<TextureAtlas>,
         stone: Option<SpriteRef>,
         slot: Option<AtlasRegion>,
-        registrations: u32,
-        runtime_block: Option<SpriteRef>,
-        runtime_gui: Option<AtlasRegion>,
     }
     struct Keeper(Arc<Mutex<Kept>>);
     #[mod_api::__subscriptions]
     impl Hooks for Keeper {
-        fn register_runtime_sprites(
-            &self,
-            _: &RegistrationContext,
-            event: &mut RegisterRuntimeSpritesEvent<'_>,
-        ) {
-            use crate::game::client_reload::fixture_png;
-            let mut kept = self.0.lock().unwrap();
-            kept.registrations += 1;
-            if kept.registrations == 1 {
-                event.sprites.push(RuntimeSprite {
-                    atlas: TextureAtlas::Blocks,
-                    id: id("keeper:block/marker"),
-                    png: fixture_png(2, 2, 32),
-                });
-            }
-            event.sprites.push(RuntimeSprite {
-                atlas: TextureAtlas::Gui,
-                id: id("keeper:gui/marker"),
-                png: fixture_png(kept.registrations + 2, 3, 64),
-            });
-        }
-
         fn texture_atlas_stitched(
             &self,
             host: &mut dyn ClientHost,
@@ -203,11 +182,9 @@ mod texture_atlas_stitched_tests {
             match event.atlas {
                 TextureAtlas::Blocks => {
                     kept.stone = host.texture_sprites(&["minecraft:block/stone"])[0];
-                    kept.runtime_block = host.texture_sprites(&["keeper:block/marker"])[0];
                 }
                 TextureAtlas::Gui => {
-                    kept.slot = host.gui_sprite(&id("gui/sprites/container/slot"));
-                    kept.runtime_gui = host.gui_sprite(&id("keeper:gui/marker"));
+                    kept.slot = host.gui_sprite(&id("container/slot"));
                 }
                 _ => {}
             }
@@ -216,6 +193,121 @@ mod texture_atlas_stitched_tests {
 
     fn id(text: &str) -> Identifier {
         Identifier::parse(text).unwrap()
+    }
+
+    struct GuiIdSourceMod;
+
+    #[mod_api::__subscriptions]
+    impl Hooks for GuiIdSourceMod {
+        fn sprite_source(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::SpriteSourceEvent<'_>,
+        ) {
+            if event.source != "guiidtest:source" || *event.atlas != id("minecraft:gui") {
+                return;
+            }
+            event.output.push(mod_api::SpriteSourceOutput::Pixels {
+                sprite: id("guiidtest:badge"),
+                width: 6,
+                height: 4,
+                rgba: [12, 34, 56, 255].repeat(24),
+            });
+            event.output.push(mod_api::SpriteSourceOutput::Remove {
+                sprite: id("minecraft:container/gone"),
+            });
+        }
+    }
+
+    /// `gui_sprite` and `DrawContext::sprite` (`native_sprite`) look up sprites populated by
+    /// `minecraft:gui` sprite sources by GUI id, and refuse removed or unknown ids.
+    #[test]
+    fn gui_sprite_and_draw_context_sprite_resolve_by_gui_id() {
+        use super::gui_sprite_region;
+        use crate::game::client_reload::fixture_png;
+        use crate::game::native_hooks::draw_gui_sprite;
+        use horizon_assets::resource_source::{Resource, ResourceSource};
+        use horizon_client::hud::{HudAtlas, HudBatch};
+        use std::collections::BTreeMap;
+
+        horizon_client_render::mod_sprite_sources::register(vec!["guiidtest:source".into()]);
+        let gui_json = r#"{"sources":[
+            {"type":"directory","source":"gui/sprites","prefix":""},
+            {"type":"guiidtest:source"}
+        ]}"#;
+        let files = BTreeMap::from([
+            (
+                "assets/minecraft/atlases/gui.json".into(),
+                Resource::bytes(gui_json.as_bytes().to_vec()),
+            ),
+            (
+                "assets/minecraft/textures/gui/sprites/container/slot.png".into(),
+                Resource::bytes(fixture_png(18, 18, 128)),
+            ),
+            (
+                "assets/minecraft/textures/gui/sprites/container/gone.png".into(),
+                Resource::bytes(fixture_png(8, 8, 64)),
+            ),
+        ]);
+        let source = ResourceSource::indexed(files);
+        let mods: mod_api::Mods = vec![ModEntry::new("guiidtest", Box::new(GuiIdSourceMod))].into();
+        let atlas = with_mods(mods, || HudAtlas::build(&source).unwrap());
+
+        let badge = gui_sprite_region(&atlas, &id("guiidtest:badge"))
+            .expect("mod sprite source GUI sprite");
+        assert_eq!(badge.size, [6, 4]);
+        let slot = gui_sprite_region(&atlas, &id("container/slot"))
+            .expect("vanilla GUI sprite by unqualified id");
+        assert_eq!(slot.size, [18, 18]);
+        assert_eq!(
+            gui_sprite_region(&atlas, &id("minecraft:container/slot")),
+            Some(slot)
+        );
+        assert_eq!(gui_sprite_region(&atlas, &id("container/gone")), None);
+        assert_eq!(gui_sprite_region(&atlas, &id("guiidtest:missing")), None);
+
+        let mut batch = HudBatch::scratch([128, 128]);
+        assert!(draw_gui_sprite(
+            &atlas,
+            &mut batch,
+            "guiidtest:badge",
+            [0.0, 0.0, 6.0, 4.0],
+            [0.0, 0.0, 6.0, 4.0],
+            None
+        ));
+        assert!(draw_gui_sprite(
+            &atlas,
+            &mut batch,
+            "container/slot",
+            [0.0, 0.0, 18.0, 18.0],
+            [10.0, 0.0, 18.0, 18.0],
+            None
+        ));
+        assert!(draw_gui_sprite(
+            &atlas,
+            &mut batch,
+            "minecraft:container/slot",
+            [0.0, 0.0, 18.0, 18.0],
+            [30.0, 0.0, 18.0, 18.0],
+            None
+        ));
+        assert!(!draw_gui_sprite(
+            &atlas,
+            &mut batch,
+            "container/gone",
+            [0.0, 0.0, 8.0, 8.0],
+            [0.0, 0.0, 8.0, 8.0],
+            None
+        ));
+        assert!(!draw_gui_sprite(
+            &atlas,
+            &mut batch,
+            "guiidtest:missing",
+            [0.0, 0.0, 8.0, 8.0],
+            [0.0, 0.0, 8.0, 8.0],
+            None
+        ));
+        assert_eq!(batch.vertices.len(), 18);
     }
 
     /// `TextureAtlasStitchedEvent`: the mod hears the blocks' atlas and then the GUI's, finds a
@@ -234,11 +326,6 @@ mod texture_atlas_stitched_tests {
                     let kept = kept.lock().unwrap();
                     assert_eq!(kept.atlases, [TextureAtlas::Blocks, TextureAtlas::Gui]);
                     assert!(kept.stone.is_some(), "stone is in the block arrays");
-                    assert!(
-                        kept.runtime_block.is_some(),
-                        "no model references this block sprite"
-                    );
-                    assert_eq!(kept.runtime_gui.map(|sprite| sprite.size), Some([3, 3]));
                     let slot = kept.slot.expect("the slot sprite is in the GUI atlas");
                     assert_eq!(slot.size, [18, 18], "the slot's own pixels");
                     let [u0, v0, u1, v1] = slot.uv;
@@ -246,11 +333,8 @@ mod texture_atlas_stitched_tests {
                     assert!(0.0 <= v0 && v0 < v1 && v1 <= 1.0, "{:?}", slot.uv);
                 }
                 // A mod's namespace is part of the name; one the atlas lacks is none.
-                assert_eq!(
-                    game.gui_sprite(&id("mymod:gui/sprites/container/slot")),
-                    None
-                );
-                assert_eq!(game.gui_sprite(&id("gui/no_such_sprite")), None);
+                assert_eq!(game.gui_sprite(&id("mymod:container/slot")), None);
+                assert_eq!(game.gui_sprite(&id("no_such_sprite")), None);
                 // F3+T: the reload stages on a worker and applies here.
                 kept.lock().unwrap().atlases.clear();
                 game.spawn_pack_reload(super::super::packs::ReloadKind::Selection)
@@ -266,12 +350,6 @@ mod texture_atlas_stitched_tests {
                 }
                 let kept = kept.lock().unwrap();
                 assert_eq!(kept.atlases, [TextureAtlas::Blocks, TextureAtlas::Gui]);
-                assert_eq!(kept.registrations, 2);
-                assert!(
-                    kept.runtime_block.is_none(),
-                    "omitted sprite leaves the new atlas"
-                );
-                assert_eq!(kept.runtime_gui.map(|sprite| sprite.size), Some([4, 3]));
                 assert_eq!(
                     kept.slot.map(|s| s.size),
                     Some([18, 18]),

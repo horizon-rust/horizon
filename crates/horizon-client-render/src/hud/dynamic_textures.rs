@@ -345,7 +345,9 @@ impl DynamicTextures {
         self.rebind(atlas);
         let name = id.to_string();
         if clashes(&name, |key| {
-            self.images.contains_key(key) || atlas.sprites.contains_key(key)
+            self.images.contains_key(key)
+                || atlas.sprites.contains_key(key)
+                || atlas.has_gui_sprite(key)
         }) {
             return Err(DynamicTextureError::NameTaken);
         }
@@ -487,7 +489,10 @@ impl DynamicTextures {
         // Each against the packs' sprites alone, before any image's name goes in.
         for (name, image) in &mut self.images {
             image.dirty = true;
-            image.named = page.is_some() && !clashes(name, |key| atlas.sprites.contains_key(key));
+            image.named = page.is_some()
+                && !clashes(name, |key| {
+                    atlas.sprites.contains_key(key) || atlas.has_gui_sprite(key)
+                });
             if page.is_some() && !image.named {
                 log::warn!(
                     "GUI atlas: dynamic texture {name} is hidden by a resource pack's sprite of that id"

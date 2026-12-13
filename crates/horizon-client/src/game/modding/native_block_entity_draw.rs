@@ -2242,7 +2242,6 @@ mod tests {
                     &game.mods,
                     listeners,
                     &[],
-                    &[],
                     &game.pack.assets,
                     &game.res,
                     &game.pack.context,
@@ -2266,7 +2265,6 @@ mod tests {
                 &[],
                 &game.mods,
                 listeners,
-                &[],
                 &[],
                 &game.pack.assets,
                 &game.res,
@@ -3246,7 +3244,11 @@ mod tests {
         impl BlockPart for Rotor {}
         #[mod_api::horizon_part]
         impl BlockEntityPart for Rotor {
-            fn block_entity_submit(&self, _: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+            fn block_entity_submit(
+                &self,
+                _: &dyn ClientHost,
+                event: &mut BlockEntitySubmitEvent<'_>,
+            ) {
                 SUBMITS.lock().unwrap().push(event.pos);
                 let draw = &mut *event.draw;
                 assert!(draw.quad(
@@ -3291,7 +3293,11 @@ mod tests {
         ) {
             return;
         }
-        let mods: mod_api::Mods = vec![mod_api::ModEntry::new("draw_skip_machine", Box::new(Machine))].into();
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "draw_skip_machine",
+            Box::new(Machine),
+        )]
+        .into();
         mod_platform::__private::install(mods.clone());
         crate::game::api_values::install_parts(&mods).unwrap();
         let base = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
