@@ -533,10 +533,15 @@ fn report(
 pub(crate) fn check_mod(entry: ChildEntry, args: &[String]) -> Result<(), String> {
     let root = Path::new(".");
     let package = Package::read(root)?;
-    let cargo_toml = package.directory_files(root)?.remove("Cargo.toml");
+    let mut files = package.directory_files(root)?;
+    let warnings = crate::check::renamed_folder_warnings(files.keys().map(String::as_str));
+    let cargo_toml = files.remove("Cargo.toml");
     let code = package.manifest.native.is_some() || package.manifest.wasm.is_some();
     if !code {
         println!("{}: the package rules hold.", package.manifest.name);
+        for warning in &warnings {
+            eprintln!("warning: {warning}");
+        }
         return Ok(());
     }
     // The mod's `horizon-mod-api` is a path into `.horizon/sdk/`: fetch it before Cargo looks.
@@ -588,6 +593,9 @@ pub(crate) fn check_mod(entry: ChildEntry, args: &[String]) -> Result<(), String
             .map(str::as_bytes)),
     ) {
         eprintln!("{hint}");
+    }
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
     }
     uses.map(|_| ())
 }
