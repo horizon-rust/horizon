@@ -27,8 +27,8 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"HZBEHAV\0";
-const VERSION: u32 = 5;
-const FILE_NAME: &str = "behaviours-v5.bin";
+const VERSION: u32 = 6;
+const FILE_NAME: &str = "behaviours-v6.bin";
 const REGISTRY_MAGIC: &[u8; 8] = b"HZREGIS\0";
 const REGISTRY_VERSION: u32 = 2;
 const REGISTRY_FILE_NAME: &str = "registry-v2.bin";
@@ -216,7 +216,7 @@ fn sources_digest(root: &Path) -> io::Result<[u8; 32]> {
 
 /// The files [`sources_digest`] hashes: the block-table sources under `root`
 /// and every fluid tag beside them.
-fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
+pub(super) fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths: Vec<PathBuf> = [
         "facts.json",
         "block-behaviours.json",
@@ -227,11 +227,7 @@ fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
     .iter()
     .map(|relative| root.join(relative))
     .collect();
-    let mut fluids: Vec<PathBuf> = fs::read_dir(root.join("data/minecraft/tags/fluid"))?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<_>>()?;
-    fluids.sort();
-    paths.extend(fluids);
+    paths.extend(crate::tag_layers::paths(root, "fluid")?);
     // The item tags the loader resolves (nested tag files included), like
     // the fluid ones. A root without them resolves none, so a missing
     // folder contributes no files instead of failing the digest.
