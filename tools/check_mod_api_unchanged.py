@@ -104,6 +104,11 @@ GUEST_HOST_IMPL = re.compile(r"^impl (?:\w+\s*::\s*)*\w+ for Guest \{\n", re.MUL
 # A handler trait's generated places: the line that turns the guest's `Arc<dyn Trait>` into a handler,
 # its held-object forwarding impl and one dispatch arm per method, beside the hooks' arms.
 GUEST_HANDLER_VIEW = re.compile(r"^if value\.is::<std::sync::Arc<dyn crate :: (\w+)>>\(\) \{.*\n", re.MULTILINE)
+GUEST_HANDLER_LOAD = re.compile(
+    r"^if view\s*==\s*std\s*::\s*any\s*::\s*TypeId\s*::\s*of::<"
+    r"(?:Box|std\s*::\s*sync\s*::\s*Arc)<dyn crate\s*::\s*(\w+)>>\(\)\s*\{.*\n",
+    re.MULTILINE,
+)
 GUEST_HANDLER_ARM = re.compile(r"\d+ => \{ let receiver = crate::wire::guest::handler::<dyn crate :: (\w+)>\(")
 GUEST_HELD_HANDLER_HEADER = re.compile(
     r"^impl\s+crate\s*::\s*(\w+)\s+for\s+crate(?:\s*::\s*\w+)*\s*::\s*Held\s*\{"
@@ -411,6 +416,8 @@ def guest_wire_without_handlers(guest, base, taken):
     if not added:
         return guest, added
     guest = GUEST_HANDLER_VIEW.sub(lambda line: "" if line[1] in added else line[0], guest)
+    guest = GUEST_HANDLER_LOAD.sub(lambda line: "" if line[1] in added else line[0], guest)
+
     def remove_added_held_impls(text):
         lines = text.splitlines(keepends=True)
         kept, index = [], 0
