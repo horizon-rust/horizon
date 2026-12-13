@@ -1,5 +1,6 @@
 ids = [
     "call:Backend::entity_pick",
+    "call:Backend::level_clip",
     "handle:EntityRef::pick",
     "type:ClipFluid",
 ]
