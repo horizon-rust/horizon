@@ -974,6 +974,14 @@ impl Game<'_> {
                 }
             }
             C::TakeItemEntity(p) => {
+                if !self.is_logical_server()
+                    && mod_api::__private::listened(mod_api::HookId::ClientTakeItemEntity)
+                    && let Some(collected) =
+                        u32::try_from(p.item).ok().and_then(|id| self.entity(id))
+                {
+                    let collector = u32::try_from(p.player).ok().and_then(|id| self.entity(id));
+                    self.native_client_take_item_entity(collected, collector, p.amount);
+                }
                 // ClientPacketListener.handleTakeItemEntity: the pickup sound at
                 // the orb, item or arrow, whoever collects it (the server sends
                 // none); an entity this client doesn't track sounds at this player.
@@ -1921,16 +1929,13 @@ impl Game<'_> {
                                         Signature::Unsigned,
                                         skins::texture_uris(),
                                     );
-                                    r.skin_textures
-                                        .entry(e.uuid)
-                                        .or_insert(super::StoredTextures {
+                                    r.skin_textures.entry(e.uuid).or_insert(
+                                        super::StoredTextures {
                                             textures,
-                                            property: Some((
-                                                t.value.clone(),
-                                                t.signature.clone(),
-                                            )),
+                                            property: Some((t.value.clone(), t.signature.clone())),
                                             verified: false,
-                                        });
+                                        },
+                                    );
                                 }
                             }
                         }
