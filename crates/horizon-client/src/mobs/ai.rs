@@ -3514,25 +3514,26 @@ pub fn requires_custom_persistence(m: &Mob) -> bool {
         || m.species() == Species::SulfurCube
             && (super::sulfur_cube::has_body(m) || m.extra.scratch[3] != 0)
 }
-/// Mob.checkDespawn, before the tick (players are the only despawn
-/// reference). Returns false when the mob is discarded.
+/// Mob.checkDespawn, before the tick. Returns false when the mob is discarded.
 fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
+    check_despawn_at(m, w.difficulty.effective == 0.0, w.nearest_player)
+}
+pub(super) fn check_despawn_at(m: &mut Mob, peaceful: bool, nearest_player: Option<Vec3>) -> bool {
     // A mannequin is a LivingEntity, which never despawns.
     if m.species() == Species::Mannequin {
         return true;
     }
-    // `MobDespawnEvent` comes first in NeoForge's `Mob.checkDespawn`, so an answer
-    // other than `Default` skips vanilla's checks and their `nextInt(800)` draw.
+    // `MobDespawnEvent` runs first; non-`Default` skips vanilla checks and `nextInt(800)`.
     match std::mem::take(&mut m.despawn) {
         mod_api::Despawn::Allow => return false,
         mod_api::Despawn::Deny => return true,
         _ => {}
     }
     // Mob.checkDespawn discards disallowed types even when persistent or NoAI.
-    if w.difficulty.effective == 0.0 && !super::spawn_rules::allowed_in_peaceful(m.species()) {
+    if peaceful && !m.kind.allowed_in_peaceful() {
         return false;
     }
-    let Some(p) = w.nearest_player else {
+    let Some(p) = nearest_player else {
         return true;
     };
     let d = m.distance_sqr(p);

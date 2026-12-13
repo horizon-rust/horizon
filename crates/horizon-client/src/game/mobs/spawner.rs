@@ -387,9 +387,7 @@ impl Game<'_> {
             if self.spawner_tree_uuid_refused(&tag) {
                 return None;
             }
-            let bounds = horizon_client::mobs::spawn_selection::spawn_box(
-                x, y, z, width, height,
-            );
+            let bounds = horizon_client::mobs::spawn_selection::spawn_box(x, y, z, width, height);
             let key = l.provisional_id();
             planned.push(Planned::LoadedEntity(tag, key));
             (bounds, key, false)
@@ -686,10 +684,12 @@ impl Game<'_> {
         by_player: bool,
     ) {
         let op = by_player && self.acting_player_is_op();
+        let info = world_items!(self).get(&stack.item);
         let configures = stack
             .data()
             .is_some_and(|d| d.custom_name.is_some() || d.other("minecraft:custom_data").is_some())
-            || horizon_client::block_entity_item::spawn_egg_entity_data(stack, kind, op).is_some();
+            || horizon_client::block_entity_item::spawn_egg_entity_data_with(stack, info, kind, op)
+                .is_some();
         if !configures {
             return;
         }

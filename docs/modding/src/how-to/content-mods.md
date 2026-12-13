@@ -746,6 +746,10 @@ does:
 { "template": "minecraft:zombie", "width": 0.6, "height": 1.8 }
 ```
 
+A living type can set optional `allowed_in_peaceful` to `true` or `false` (`EntityType.isAllowedInPeaceful`). Left out,
+it inherits its template's Peaceful eligibility; `null` and non-booleans are refused, and thrown types cannot set the
+key. The flag governs ordinary spawning, Peaceful despawn, spawn egg use/dispensing/prediction, `/summon`, and tooltips.
+
 A living type can set `sounds.ambient`, `sounds.hurt`, `sounds.death` and `sounds.step`:
 
 ```json
