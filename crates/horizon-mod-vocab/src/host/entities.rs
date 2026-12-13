@@ -642,6 +642,20 @@ pub trait EntitiesBackend {
     /// direction, as it keeps one. None for another kind or a stale handle.
     #[access(WorldOnly)]
     fn entity_hanging_direction(&self, entity: EntityRef) -> Option<Direction>;
+    /// Side: both.
+    /// How pistons and shulker boxes treat the entity (`Entity.getPistonPushReaction`):
+    /// `PushReaction::IgnoreEntity` for marker armor stands, area effect clouds,
+    /// displays, interactions, markers and ominous item spawners; `PushReaction::PushPull`
+    /// for other vanilla entities; and the registered reaction for general entity types.
+    /// None for a stale or restricted handle.
+    #[access(WorldOnly)]
+    fn entity_piston_push_reaction(&self, entity: EntityRef) -> Option<PushReaction>;
+    /// Side: both.
+    /// Whether the entity belongs to the `HangingEntity` family: paintings, item frames
+    /// and glow item frames (`true`); leash knots, cushions and all other entities (`false`).
+    /// None for a stale or restricted handle.
+    #[access(WorldOnly)]
+    fn entity_is_hanging(&self, entity: EntityRef) -> Option<bool>;
 }
 /// The handles' writes of the `entities` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
