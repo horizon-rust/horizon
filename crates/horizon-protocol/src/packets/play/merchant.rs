@@ -252,4 +252,62 @@ mod tests {
         assert_eq!(read[0].cost_b.as_ref().unwrap().item, 1036);
         assert_eq!(read[0].result.item, 1036);
     }
+
+    #[test]
+    fn trade_costs_and_results_are_renumbered_for_an_older_client() {
+        let unmapped_in_1_21_11 = 12;
+        let offers = vec![
+            NetOffer {
+                cost_a: NetCost {
+                    item: 1036,
+                    count: 1,
+                    components: Vec::new(),
+                },
+                result: Stack::new(1036, 1),
+                cost_b: Some(NetCost {
+                    item: 1036,
+                    count: 2,
+                    components: Vec::new(),
+                }),
+                out_of_stock: false,
+                uses: 0,
+                max_uses: 12,
+                xp: 1,
+                special_price: 0,
+                price_multiplier: 0.05,
+                demand: 0,
+            },
+            NetOffer {
+                cost_a: NetCost {
+                    item: unmapped_in_1_21_11,
+                    count: 1,
+                    components: Vec::new(),
+                },
+                result: Stack::new(unmapped_in_1_21_11, 3),
+                cost_b: None,
+                out_of_stock: false,
+                uses: 0,
+                max_uses: 1,
+                xp: 0,
+                special_price: 0,
+                price_multiplier: 0.0,
+                demand: 0,
+            },
+        ];
+        let mut w = Writer::new();
+        let older_barrier = {
+            let _down = ids::renumbering(ServerVersion::V1_21_11.ids().unwrap(), Way::Down);
+            assert!(ids::item(unmapped_in_1_21_11) < 0);
+            Offers::write(&offers, &mut w);
+            ids::item(BARRIER)
+        };
+        assert!(older_barrier >= 0);
+        let read = Offers::read(&mut Reader::new(&w.data)).unwrap();
+        assert_eq!(read[0].cost_a.item, 899);
+        assert_eq!(read[0].cost_b.as_ref().unwrap().item, 899);
+        assert_eq!(read[0].result.item, 899);
+        assert_eq!(read[1].cost_a.item, older_barrier);
+        assert_eq!(read[1].result.item, older_barrier);
+        assert_eq!(read[1].result.count, 3);
+    }
 }
