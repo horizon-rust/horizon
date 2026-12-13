@@ -125,9 +125,7 @@ impl Game<'_> {
         if !self.native_entity_here(entity) {
             return false;
         }
-        let Ok(entity_id) = i32::try_from(entity.id()) else {
-            return false;
-        };
+        let entity_id = super::entity_id_to_wire(entity.id());
         self.lan_entity_event(entity_id, id as i8, at);
         true
     }
