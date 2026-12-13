@@ -1078,11 +1078,11 @@ impl Game<'_> {
             }
         }
     }
-    /// The entity's UUID (`Entity.getUUID`), the one it is saved with; an
-    /// entity that has none yet gets it now, as a new vanilla entity does.
-    /// On a client, the one the server added it with (a player's is its
-    /// profile's). API 373.
-    pub(super) fn entity_uuid(&mut self, entity: EntityRef) -> Option<u128> {
+    /// The entity's UUID as far as it is known (`Entity.getUUID`): a player's
+    /// profile, the one a saved entity has, or the one a writable host gave it
+    /// (`entity_uuid`). None for a mob that has none yet, and for a stale
+    /// handle. On a client, the one the server added it with. API 410.
+    pub(super) fn entity_known_uuid(&self, entity: EntityRef) -> Option<u128> {
         if let Some(r) = &self.remote {
             let id = i32::try_from(entity.id()).ok()?;
             if self.native_entity_read_target(entity).is_none()
@@ -1108,14 +1108,36 @@ impl Game<'_> {
         let words = match self.native_entity_target(entity)? {
             Target::Player => {
                 let dimension = self.current_player_resident_location()?.owner.dimension;
-                return self
-                    .known_resident_entity_uuid_at(dimension, entity.id())
-                    .map(uuid_from_words);
+                self.known_resident_entity_uuid_at(dimension, entity.id())?
             }
             Target::Guest(conn) => return self.command_guest(conn).map(|g| g.uuid),
-            _ => self.uuid_for(entity.id()),
+            _ => self.known_uuid_for(entity.id())?,
         };
         Some(uuid_from_words(words))
+    }
+    /// The UUID a server's entity that is not a player is known by: the one
+    /// it is saved with, else the one already minted for it.
+    fn known_uuid_for(&self, id: u32) -> Option<[i32; 4]> {
+        self.known_resident_entity_uuid_at(self.dim.key(), id)
+            .or_else(|| self.persist.uuids.get(&id).copied())
+    }
+    /// The entity's UUID (`Entity.getUUID`), the one it is saved with; an
+    /// entity that has none yet gets it now, as a new vanilla entity does.
+    /// On a client, the one the server added it with (a player's is its
+    /// profile's). API 373.
+    pub(super) fn entity_uuid(&mut self, entity: EntityRef) -> Option<u128> {
+        if let Some(uuid) = self.entity_known_uuid(entity) {
+            return Some(uuid);
+        }
+        // Only a server's mob (or another entity that is not a player or a
+        // guest) without a UUID gets one now; a client never mints one.
+        if self.remote.is_some() {
+            return None;
+        }
+        match self.native_entity_target(entity)? {
+            Target::Player | Target::Guest(_) => None,
+            _ => Some(uuid_from_words(self.uuid_for(entity.id()))),
+        }
     }
     /// The level the entity is in (`Entity.level`): on a client, the
     /// client's level. API 373.
@@ -1640,6 +1662,30 @@ pub(super) mod tests {
             assert_eq!(game.entity_nbt(entity), Some(nbt));
             game.enter_command_level(original).unwrap();
             assert_eq!(game.dim, original);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_saved_uuid_reads_without_a_writable_host_as_entity_uuid_gives_it() {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.build_registries();
+            let uuid = (9u128 << 96) | 5;
+            assert!(game.as_console(|game| game.run_command(
+                "summon cow 8.5 70 8.5 {UUID:[I;9,0,0,5]}"
+            )));
+            let id = *game
+                .persist
+                .uuids
+                .iter()
+                .find(|(_, value)| **value == [9, 0, 0, 5])
+                .unwrap()
+                .0;
+            let entity = game.entity(id).unwrap();
+            // The read answers the saved UUID, the same one the writable read gives.
+            assert_eq!(game.entity_known_uuid(entity), Some(uuid));
+            assert_eq!(game.entity_uuid(entity), Some(uuid));
         });
     }
 
@@ -2852,7 +2898,7 @@ pub(super) mod tests {
             held.data_mut().custom_name = Some(horizon_core::nbt::Tag::String("kept".into()));
             game.inventory[game.selected] = Some(held.clone());
             game.mobs.push(Mob::new(12, kind.clone(), Vec3::ZERO, 0.0));
-            assert!(game.interact_sulfur_cube(0, &item));
+            assert!(game.interact_sulfur_cube(0, &item).unwrap());
             assert_eq!(game.inventory[game.selected].as_ref().unwrap().count, 2);
             held.count = 1;
             assert_eq!(game.mobs[0].equipment_stacks()[6], Some(held.clone()));
@@ -4939,8 +4985,8 @@ pub(super) mod tests {
             remote.profile = 42;
             game.player =
                 Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-            game.spawn_entity(15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
-            game.spawn_entity(16, "minecraft:pig", [40.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(16, 16, "minecraft:pig", [40.0, 0.0, 0.0], [0.0; 3]);
             let level = game.level("minecraft:overworld").unwrap();
             let ids = |host: &dyn Host, level: LevelRef, min, max| {
                 level
@@ -4985,7 +5031,9 @@ pub(super) mod tests {
         use horizon_core::geometry::Vec3;
         use horizon_protocol::{
             connection::Pipe,
-            packets::play::{AddEntity, Clientbound as C, RemoveEntities},
+            packets::play::{
+                AddEntity, Clientbound as C, PlayerInfo, PlayerInfoUpdate, RemoveEntities,
+            },
         };
         use mod_api::{Host, LevelRef};
         with_game(|game| {
@@ -5005,7 +5053,7 @@ pub(super) mod tests {
                 .unwrap();
             game.player =
                 Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-            game.spawn_entity(15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
             let add_player = |game: &mut crate::game::Game<'_>, id, uuid, x| {
                 game.handle_packet(C::AddEntity(AddEntity {
                     id,
@@ -5020,6 +5068,20 @@ pub(super) mod tests {
                 }))
                 .unwrap();
             };
+            // Vanilla refuses a player entity with no player-info entry, so
+            // the roster entries land before the spawns.
+            game.handle_packet(C::PlayerInfoUpdate(PlayerInfoUpdate {
+                actions: 1,
+                entries: [9, 10, 11]
+                    .into_iter()
+                    .map(|uuid| PlayerInfo {
+                        uuid,
+                        name: Some(format!("Player{uuid}")),
+                        ..Default::default()
+                    })
+                    .collect(),
+            }))
+            .unwrap();
             // 18 stands in the box, 19 far outside it, 20 in it until the server removes it.
             add_player(game, 18, 9, 1.0);
             add_player(game, 19, 10, 40.0);
@@ -5072,7 +5134,7 @@ pub(super) mod tests {
             remote.profile = 42;
             game.player =
                 Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-            game.spawn_entity(15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
             let level = game.level("minecraft:overworld").unwrap();
             let ids = |host: &dyn Host, level: LevelRef, min, max| {
                 level
