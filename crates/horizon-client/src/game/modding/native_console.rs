@@ -13,13 +13,18 @@ impl Game<'_> {
         if !listened {
             return;
         }
-        for line in logging::take_tapped() {
+        let batch = logging::take_tapped();
+        let mut dropped = batch.dropped;
+        for line in batch.lines {
             let level = match line.level {
                 log::Level::Error => "ERROR",
                 log::Level::Warn => "WARN",
                 _ => "INFO",
             };
-            logging::untapped(|| self.native_console_line(level, &line.thread, &line.message));
+            let line_dropped = std::mem::take(&mut dropped);
+            logging::untapped(|| {
+                self.native_console_line(level, &line.thread, &line.message, line_dropped)
+            });
         }
     }
 

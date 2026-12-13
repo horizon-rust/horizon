@@ -248,6 +248,7 @@ impl Game<'_> {
     pub(super) fn native_lifecycle_world_failed(&mut self, error_text: &str) {
         // The server levels that opened before the failure close first.
         if self.remote.is_none() {
+            horizon_client::logging::set_tap(false);
             self.native_levels_closing();
         }
         if let Some(context) = self.native_lifecycle.world_open_failed() {
@@ -261,6 +262,7 @@ impl Game<'_> {
     /// Report a server-loop or shutdown failure once and retire its epoch.
     pub(super) fn native_lifecycle_close_failed(&mut self, error_text: &str) {
         if self.remote.is_none() {
+            horizon_client::logging::set_tap(false);
             self.native_levels_closing();
         }
         if let Some(context) = self.native_lifecycle.world_close_failed() {
@@ -277,6 +279,7 @@ impl Game<'_> {
         self.instance_groups.borrow_mut().clear();
         // Each server level closes after the final save (`LevelEvent.Unload`).
         if self.remote.is_none() {
+            horizon_client::logging::set_tap(false);
             self.native_levels_closing();
         }
         if let Some(context) = self.native_lifecycle.world_close_final() {

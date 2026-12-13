@@ -8,8 +8,8 @@ use mod_api::{
 };
 use std::sync::{Arc, Mutex};
 
-/// Records the probe lines it hears and logs a line of its own for each.
-struct Mirror(Arc<Mutex<Vec<(String, String, String)>>>);
+/// Records the probe lines it hears (with `dropped`) and logs a line of its own for each.
+struct Mirror(Arc<Mutex<Vec<(String, String, String, u64)>>>);
 
 #[mod_api::__subscriptions]
 impl Hooks for Mirror {
@@ -19,6 +19,7 @@ impl Hooks for Mirror {
                 event.level.to_owned(),
                 event.thread.to_owned(),
                 event.message.to_owned(),
+                event.dropped,
             ));
             log::info!("console probe echo");
         }
@@ -41,21 +42,64 @@ fn logged_lines_reach_a_listener_but_not_its_own() {
             logging::write_as("Server thread", log::Level::Info, "console probe 2");
             game.native_console_lines();
             game.native_console_lines();
+            {
+                let mut heard = heard.lock().unwrap();
+                assert_eq!(
+                    *heard,
+                    [
+                        (
+                            "WARN".into(),
+                            "Server thread".into(),
+                            "console probe 1".into(),
+                            0
+                        ),
+                        (
+                            "INFO".into(),
+                            "Server thread".into(),
+                            "console probe 2".into(),
+                            0
+                        ),
+                    ]
+                );
+                heard.clear();
+            }
+            // Under flood, the earliest `TAP_LINES` lines are retained and the overflow count is
+            // reported once on the first event, never leaking into the next batch.
+            for i in 0..logging::TAP_LINES + 4 {
+                logging::write_as(
+                    "Server thread",
+                    log::Level::Info,
+                    &format!("console probe flood {i}"),
+                );
+            }
+            game.native_console_lines();
+            {
+                let mut heard = heard.lock().unwrap();
+                assert_eq!(heard.len(), logging::TAP_LINES);
+                assert_eq!(heard[0].2, "console probe flood 0");
+                assert_eq!(heard[0].3, 4);
+                assert_eq!(
+                    heard.last().unwrap().2,
+                    format!("console probe flood {}", logging::TAP_LINES - 1)
+                );
+                assert!(heard[1..].iter().all(|(_, _, _, dropped)| *dropped == 0));
+                heard.clear();
+            }
+            logging::write_as(
+                "Server thread",
+                log::Level::Info,
+                "console probe after flood",
+            );
+            game.native_console_lines();
             let heard = heard.lock().unwrap();
             assert_eq!(
                 *heard,
-                [
-                    (
-                        "WARN".into(),
-                        "Server thread".into(),
-                        "console probe 1".into()
-                    ),
-                    (
-                        "INFO".into(),
-                        "Server thread".into(),
-                        "console probe 2".into()
-                    ),
-                ]
+                [(
+                    "INFO".into(),
+                    "Server thread".into(),
+                    "console probe after flood".into(),
+                    0
+                )]
             );
         });
     });
@@ -222,7 +266,7 @@ fn console_log_writes_one_prefixed_line_at_its_level() {
             game.native_console_log("coregen", ConsoleLevel::Warn, "undo done"),
             Ok(())
         );
-        let lines = logging::take_tapped();
+        let lines = logging::take_tapped().lines;
         logging::set_tap(false);
         let found: Vec<log::Level> = lines
             .iter()

@@ -1,0 +1,3 @@
+ids = ["hook:console_line", "method:Hooks::console_line"]
+why = "console_line now retains the earliest 4096 lines per server tick instead of evicting the oldest, drops later tap copies while still writing them to the log, and reports the dropped count on the first event of the batch as ConsoleLineEvent::dropped (u64, 0 on later events), bumping the hook contract to version 2."
+migrate = "Rebuild against this SDK and request hook_version = 2 in named injections. Read event.dropped on the first event of each batch if you surface tap overflow to console mirrors."
