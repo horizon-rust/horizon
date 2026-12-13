@@ -1177,7 +1177,7 @@ fn armor_stand_death_time_and_zero_health_round_trip() {
     ]);
     let a = armor_stand_from_nbt(&tag, 7).unwrap();
     assert_eq!(a.health, 0.0);
-    assert_eq!(a.death_time, (70000 as i16) as i32);
+    assert_eq!(a.death_time, 4464, "70000 narrowed to a short");
 }
 
 /// `Entity.load`: a Motion component past 10 blocks a tick loads as 0,
