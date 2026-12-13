@@ -21,8 +21,14 @@ const GUEST: &str = "QN48Guest";
 /// and conn 3, permission 2: a game master, whom an integrated server spares).
 /// `force` is the world's `forceGameMode`; `published` makes this the world
 /// open to the LAN.
-fn game(integrated: bool, force: bool, hardcore: bool, published: bool) -> Game<'static> {
-    let mut game = super::super::native_machines::tests::server_game();
+fn game<'a>(
+    resources: &'a mut Option<Arc<crate::game::Resources>>,
+    integrated: bool,
+    force: bool,
+    hardcore: bool,
+    published: bool,
+) -> Game<'a> {
+    let mut game = super::super::native_machines::tests::server_game(resources);
     game.build_registries();
     game.set_allow_commands(true);
     for x in 0..2 {
@@ -131,7 +137,8 @@ fn switch(game: &mut Game<'_>, mode: &str) -> i32 {
 #[test]
 #[ignore = "daily"]
 fn default_gamemode_reports_the_players_it_switched() {
-    let mut game = game(false, true, false, false);
+    let mut resources = None;
+    let mut game = game(&mut resources, false, true, false, false);
     assert_eq!(switch(&mut game, "survival"), 2);
     assert_eq!(default_mode(&game), SURVIVAL);
     assert_eq!(modes(&game), [SURVIVAL, SURVIVAL]);
@@ -144,7 +151,8 @@ fn default_gamemode_reports_the_players_it_switched() {
 #[test]
 #[ignore = "daily"]
 fn default_gamemode_leaves_players_alone_until_the_world_is_published() {
-    let mut game = game(true, true, false, false);
+    let mut resources = None;
+    let mut game = game(&mut resources, true, true, false, false);
     assert_eq!(switch(&mut game, "survival"), 0);
     assert_eq!(default_mode(&game), SURVIVAL);
     assert_eq!(modes(&game), [CREATIVE, CREATIVE]);
@@ -156,7 +164,8 @@ fn default_gamemode_leaves_players_alone_until_the_world_is_published() {
 #[test]
 #[ignore = "daily"]
 fn default_gamemode_forces_the_guests_of_a_published_world() {
-    let mut game = game(true, true, false, true);
+    let mut resources = None;
+    let mut game = game(&mut resources, true, true, false, true);
     assert_eq!(switch(&mut game, "survival"), 1);
     assert_eq!(modes(&game), [SURVIVAL, CREATIVE]);
 }
@@ -166,7 +175,8 @@ fn default_gamemode_forces_the_guests_of_a_published_world() {
 #[test]
 #[ignore = "daily"]
 fn default_gamemode_does_not_force_a_hardcore_world() {
-    let mut game = game(true, true, true, true);
+    let mut resources = None;
+    let mut game = game(&mut resources, true, true, true, true);
     assert_eq!(switch(&mut game, "survival"), 0);
     assert_eq!(modes(&game), [CREATIVE, CREATIVE]);
 }
@@ -177,7 +187,8 @@ fn default_gamemode_does_not_force_a_hardcore_world() {
 #[test]
 #[ignore = "daily"]
 fn gamemode_needs_a_player_source() {
-    let mut game = game(false, false, false, false);
+    let mut resources = None;
+    let mut game = game(&mut resources, false, false, false, false);
     let server = game.server_source();
     let refused = game.execute_line("gamemode survival", server).unwrap_err();
     assert!(
@@ -195,7 +206,8 @@ fn gamemode_needs_a_player_source() {
 #[test]
 #[ignore = "daily"]
 fn gamemode_accepts_a_guest_source() {
-    let mut game = game(false, false, false, false);
+    let mut resources = None;
+    let mut game = game(&mut resources, false, false, false, false);
     let server = game.server_source();
     let switched = game
         .execute_line(&format!("execute as {GUEST} run gamemode survival"), server)
@@ -210,7 +222,8 @@ fn gamemode_accepts_a_guest_source() {
 #[test]
 #[ignore = "daily"]
 fn default_gamemode_forces_the_player_who_ran_it() {
-    let mut game = game(false, true, false, false);
+    let mut resources = None;
+    let mut game = game(&mut resources, false, true, false, false);
     let (ok, _) = game
         .run_guest_command_told(super::super::lan_actions::GuestCommand {
             conn: 3,
