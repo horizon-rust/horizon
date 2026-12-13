@@ -1,3 +1,3 @@
-ids = ["type:EnchantmentInfo", "handle:EnchantmentInfo::new"]
+ids = ["type:EnchantmentInfo", "handle:EnchantmentInfo::new", "call:ClientHost::enchantments"]
 why = "EnchantmentInfo now carries the enchantment's parsed description Text component (`Enchantment.description`), preserving translation keys, fallbacks, arguments, and data-pack literal/styled names."
 migrate = "Pass the description `Text` as the fourth argument to `EnchantmentInfo::new`, and drop any `Eq` bound on `EnchantmentInfo` (`Text` implements `PartialEq` only)."

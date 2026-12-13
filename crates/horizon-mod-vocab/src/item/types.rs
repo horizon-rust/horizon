@@ -53,6 +53,7 @@ pub struct EnchantmentKey(pub(crate) u32);
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
+#[wire(internal_field_layouts)]
 pub struct EnchantmentInfo {
     /// Registry name, including namespace.
     pub id: String,
