@@ -423,6 +423,12 @@ impl RenderAssets {
                 sprites.insert(name)?;
             }
         }
+        for name in crate::fluid_models::look_sprites() {
+            let _ = sprites.try_insert(&name);
+        }
+        if crate::fluid_models::has_flat_look() {
+            sprites.insert_flat(crate::fluid_render::FLAT_SPRITE)?;
+        }
         for stage in 0..10 {
             sprites.insert(&format!("minecraft:block/destroy_stage_{stage}"))?;
             sprites.insert(&format!("minecraft:block/destroy_oit_stage_{stage}"))?;

@@ -3,15 +3,27 @@
 use super::{Game, native_block_entity_draw::BlockEntityDraw};
 use glam::Vec3;
 use horizon_client::{
-    fluid_render::{NativeFluidRenderOptions, fluid_box, fluid_light},
+    fluid_render::{FLAT_SPRITE, NativeFluidRenderOptions, fluid_box, fluid_light},
     gfx::FLUID_OVERLAY,
     mesher::Vertex,
 };
-use mod_api::{FluidBoxError, FluidBoxOptions, FluidStack};
+use horizon_mod_package::content::FluidLook;
+use mod_api::{FluidBoxError, FluidBoxOptions, FluidKey, FluidStack};
+use std::borrow::Cow;
+
+/// Resolved block sprite layer, default ARGB tint and luminosity for one fluid slot in the active
+/// resource generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FluidBoxVisual {
+    layer: u32,
+    tint: u32,
+    luminosity: u8,
+}
 
 impl Game<'_> {
     /// Draws `stack` as a still fluid filling `bounds` under `draw`'s pose, sampling the fluid's
-    /// still sprite from the block sprite arrays. See `BlockEntityDrawContext::fluid_box`.
+    /// still sprite (or the flat colour layer when its look names none) from the block sprite
+    /// arrays. See `BlockEntityDrawContext::fluid_box`.
     pub(super) fn native_draw_fluid_box(
         &self,
         draw: &mut BlockEntityDraw,
@@ -19,50 +31,76 @@ impl Game<'_> {
         bounds: [f32; 6],
         options: FluidBoxOptions,
     ) -> Result<(), FluidBoxError> {
-        let layers = &self.pack.render.sprite_layers;
-        draw_fluid_box(
-            draw,
-            |sprite| {
-                layers
-                    .get(sprite)
-                    .or_else(|| layers.get(sprite.strip_prefix("minecraft:")?))
-                    .copied()
-            },
-            stack,
-            bounds,
-            options,
-        )
+        let key = stack.key().ok_or(FluidBoxError::UnsupportedFluid)?;
+        let slot = mod_api::__private::fluid_slot(key);
+        let visual = self.standalone_geometry.fluid_box_visual(slot, || {
+            let layers = &self.pack.render.sprite_layers;
+            resolve_fluid_visual(
+                key,
+                |sprite| {
+                    layers
+                        .get(sprite)
+                        .or_else(|| layers.get(sprite.strip_prefix("minecraft:")?))
+                        .copied()
+                },
+                horizon_client::mod_content::fluid_look,
+                |fluid| {
+                    self.fluid_type_properties(fluid)
+                        .map_or(0, |props| props.light_level)
+                },
+            )
+        })?;
+        draw_fluid_box_visual(draw, visual, stack.amount, bounds, options)
     }
 }
 
-/// The still sprite, `0xAARRGGBB` stack tint and luminosity of a fluid the engine draws.
-/// Components and other fluids are refused rather than guessed.
-fn fluid_visual(stack: &FluidStack) -> Option<(&'static str, u32, u8)> {
-    if stack.has_components() {
-        return None;
-    }
-    match mod_api::__private::fluid_id(stack.key()?)? {
-        "minecraft:water" => Some(("minecraft:block/water_still", 0xFF3F_76E4, 0)),
-        "minecraft:lava" => Some(("minecraft:block/lava_still", 0xFFFF_FFFF, 15)),
-        _ => None,
-    }
-}
-
-fn draw_fluid_box(
-    draw: &mut BlockEntityDraw,
+/// Resolves a fluid key's block sprite layer, `0xAARRGGBB` tint and luminosity. Water and lava
+/// keep their own sprite, tint and block light; any other fluid uses its declared look (with
+/// [`FLAT_SPRITE`] when the look names no sprite and [`super::native_panel_recipes::fluid_tint`]
+/// when it names no tint) and its fluid type's `light_level`.
+fn resolve_fluid_visual(
+    key: FluidKey,
     sprite_layer: impl FnOnce(&str) -> Option<u32>,
-    stack: &FluidStack,
+    look: impl FnOnce(&str) -> Option<FluidLook>,
+    light_level: impl FnOnce(FluidKey) -> u8,
+) -> Result<FluidBoxVisual, FluidBoxError> {
+    let id = mod_api::__private::fluid_id(key).ok_or(FluidBoxError::UnsupportedFluid)?;
+    let (sprite, tint, luminosity) = match id {
+        "minecraft:empty" => return Err(FluidBoxError::UnsupportedFluid),
+        "minecraft:water" => (Cow::Borrowed("minecraft:block/water_still"), 0xFF3F_76E4, 0),
+        "minecraft:lava" => (Cow::Borrowed("minecraft:block/lava_still"), 0xFFFF_FFFF, 15),
+        _ => {
+            let look = look(id).ok_or(FluidBoxError::MissingSprite)?;
+            let sprite = match look.sprite {
+                Some(sprite) => Cow::Owned(sprite),
+                None => Cow::Borrowed(FLAT_SPRITE),
+            };
+            let tint = super::native_panel_recipes::fluid_tint(id, look.tint);
+            let luminosity = light_level(key);
+            (sprite, tint, luminosity)
+        }
+    };
+    let layer = sprite_layer(&sprite).ok_or(FluidBoxError::MissingSprite)?;
+    Ok(FluidBoxVisual {
+        layer,
+        tint,
+        luminosity,
+    })
+}
+
+fn draw_fluid_box_visual(
+    draw: &mut BlockEntityDraw,
+    visual: FluidBoxVisual,
+    amount: u32,
     bounds: [f32; 6],
     options: FluidBoxOptions,
 ) -> Result<(), FluidBoxError> {
-    let (sprite, tint, luminosity) = fluid_visual(stack).ok_or(FluidBoxError::UnsupportedFluid)?;
-    if stack.amount == 0 {
+    if amount == 0 {
         return Ok(());
     }
-    let layer = sprite_layer(sprite).ok_or(FluidBoxError::MissingSprite)?;
     let pose = draw.pose();
-    let light = fluid_light(draw.light(), luminosity);
-    let argb = options.argb.unwrap_or(tint);
+    let light = fluid_light(draw.light(), visual.luminosity);
+    let argb = options.argb.unwrap_or(visual.tint);
     // The vertex colour is ABGR.
     let color = (argb & 0xFF00_FF00) | ((argb >> 16) & 0xFF) | ((argb & 0xFF) << 16);
     let options = NativeFluidRenderOptions {
@@ -80,7 +118,7 @@ fn draw_fluid_box(
             light,
             // The source TRANSLUCENT shader does not use normals for lighting.
             normal: [0; 4],
-            glint_uv: [layer as f32, 0.0],
+            glint_uv: [visual.layer as f32, 0.0],
         });
     });
     drawn.then_some(()).ok_or(FluidBoxError::InvalidBox)
@@ -110,14 +148,38 @@ mod tests {
         )
     }
 
-    fn drawn(
+    fn draw_with(
+        sprite_layer: impl FnOnce(&str) -> Option<u32>,
+        look: impl FnOnce(&str) -> Option<FluidLook>,
+        light_level: impl FnOnce(FluidKey) -> u8,
         stack: &FluidStack,
         bounds: [f32; 6],
         options: FluidBoxOptions,
     ) -> (Result<(), FluidBoxError>, Vec<Vertex>) {
         let mut draw = frame();
-        let result = draw_fluid_box(&mut draw, |_| Some(7), stack, bounds, options);
+        let result = (|| {
+            let key = stack.key().ok_or(FluidBoxError::UnsupportedFluid)?;
+            let visual = resolve_fluid_visual(key, sprite_layer, look, light_level)?;
+            draw_fluid_box_visual(&mut draw, visual, stack.amount, bounds, options)
+        })();
         (result, draw.into_vertices())
+    }
+
+    fn drawn(
+        stack: &FluidStack,
+        bounds: [f32; 6],
+        options: FluidBoxOptions,
+    ) -> (Result<(), FluidBoxError>, Vec<Vertex>) {
+        draw_with(|_| Some(7), |_| None, |_| 0, stack, bounds, options)
+    }
+
+    fn look(id: &str, sprite: Option<&str>, tint: Option<u32>) -> FluidLook {
+        FluidLook {
+            id: id.into(),
+            sprite: sprite.map(Into::into),
+            tint,
+            world: None,
+        }
     }
 
     #[test]
@@ -158,33 +220,92 @@ mod tests {
     }
 
     #[test]
+    fn arbitrary_fluid_with_look_draws_its_sprite_tint_and_light_ignoring_components() {
+        use horizon_core::nbt::{Compound, Tag};
+        let mut components = Compound::new();
+        components.insert(
+            "minecraft:custom_data".into(),
+            Tag::Compound(Compound::new()),
+        );
+        let with_components = FluidStack {
+            components: Some(Box::new(components.into())),
+            ..stack("test:potion", 1000)
+        };
+        let (result, vertices) = draw_with(
+            |sprite| (sprite == "test:block/potion_still").then_some(19),
+            |id| {
+                (id == "test:potion").then(|| {
+                    look(
+                        "test:potion",
+                        Some("test:block/potion_still"),
+                        Some(0xCC11_2233),
+                    )
+                })
+            },
+            |_| 10,
+            &with_components,
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            FluidBoxOptions::new(true, 0.0),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(vertices.len(), 6 * 4);
+        // Sky 12 kept, block light 3 raised to fluid type's 10; ARGB 0xCC112233 -> ABGR 0xCC332211.
+        assert!(vertices.iter().all(|v| v.layer == FLUID_OVERLAY
+            && v.glint_uv == [19.0, 0.0]
+            && v.color == 0xCC33_2211
+            && v.light == 0xA0C0));
+    }
+
+    #[test]
+    fn flat_look_uses_flat_sprite_and_default_grey_tint_when_tint_omitted() {
+        let (result, vertices) = draw_with(
+            |sprite| (sprite == FLAT_SPRITE).then_some(42),
+            |id| (id == "test:potion").then(|| look("test:potion", None, None)),
+            |_| 0,
+            &stack("test:potion", 500),
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            FluidBoxOptions::new(true, 0.0),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(vertices.len(), 6 * 4);
+        assert!(
+            vertices
+                .iter()
+                .all(|v| v.glint_uv == [42.0, 0.0] && v.color == 0xFF9A_9A9A && v.light == 0x30C0)
+        );
+    }
+
+    #[test]
     fn refusals_and_empty_stacks_append_nothing() {
         let unit = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let options = FluidBoxOptions::new(true, 0.0);
-        let with_components = {
-            use horizon_core::nbt::{Compound, Tag};
-            let mut components = Compound::new();
-            components.insert(
-                "minecraft:custom_data".into(),
-                Tag::Compound(Compound::new()),
-            );
+        let unresolved = {
+            mod_platform::__private::part_tests::game_thread();
+            let handle = mod_api::__private::intern_unresolved_fluid("missing:fluid").unwrap();
             FluidStack {
-                components: Some(Box::new(components.into())),
-                ..stack("minecraft:water", 1000)
+                fluid: mod_api::FluidIdentity::Unresolved(handle),
+                amount: 1000,
+                components: None,
             }
         };
         let cases = [
             (
-                stack("test:potion", 1000),
+                stack("minecraft:empty", 1000),
                 unit,
                 options,
                 Err(FluidBoxError::UnsupportedFluid),
             ),
             (
-                with_components,
+                unresolved,
                 unit,
                 options,
                 Err(FluidBoxError::UnsupportedFluid),
+            ),
+            (
+                stack("test:potion", 1000),
+                unit,
+                options,
+                Err(FluidBoxError::MissingSprite),
             ),
             (
                 stack("minecraft:water", 1000),
@@ -218,17 +339,28 @@ mod tests {
             assert_eq!(result, expected, "{bounds:?} {options:?}");
             assert!(vertices.is_empty(), "{bounds:?} {options:?}");
         }
-        let mut draw = frame();
-        assert_eq!(
-            draw_fluid_box(
-                &mut draw,
-                |_| None,
-                &stack("minecraft:lava", 1000),
-                unit,
-                options
-            ),
-            Err(FluidBoxError::MissingSprite)
+        let (result, vertices) = draw_with(
+            |_| None,
+            |id| {
+                (id == "test:potion").then(|| look("test:potion", Some("test:block/missing"), None))
+            },
+            |_| 0,
+            &stack("test:potion", 1000),
+            unit,
+            options,
         );
-        assert!(draw.into_vertices().is_empty());
+        assert_eq!(result, Err(FluidBoxError::MissingSprite));
+        assert!(vertices.is_empty());
+
+        let (result, vertices) = draw_with(
+            |_| None,
+            |_| None,
+            |_| 0,
+            &stack("minecraft:lava", 1000),
+            unit,
+            options,
+        );
+        assert_eq!(result, Err(FluidBoxError::MissingSprite));
+        assert!(vertices.is_empty());
     }
 }

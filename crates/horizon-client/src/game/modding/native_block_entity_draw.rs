@@ -34,6 +34,10 @@ pub(super) struct StandaloneGeometry {
     slots: Vec<Option<Vec<super::minecarts::PreparedModelFace>>>,
     translucent: Vec<bool>,
     bounds: Vec<[[f32; 3]; 2]>,
+    /// Fluid box visuals resolved on first draw in this resource generation, indexed by fluid slot.
+    fluid_looks: std::cell::RefCell<
+        Vec<Option<Result<super::native_fluid_render::FluidBoxVisual, mod_api::FluidBoxError>>>,
+    >,
 }
 
 /// Whether a resolved slot can take instances, and the local box used to cull copies.
@@ -97,7 +101,31 @@ impl StandaloneGeometry {
             slots,
             translucent,
             bounds,
+            fluid_looks: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// Cached still-fluid box visual for `slot` in this resource generation, resolving on first
+    /// draw so a resource reload resolves each look anew.
+    pub(super) fn fluid_box_visual(
+        &self,
+        slot: u32,
+        resolve: impl FnOnce() -> Result<
+            super::native_fluid_render::FluidBoxVisual,
+            mod_api::FluidBoxError,
+        >,
+    ) -> Result<super::native_fluid_render::FluidBoxVisual, mod_api::FluidBoxError> {
+        let index = slot as usize;
+        if let Some(Some(cached)) = self.fluid_looks.borrow().get(index).copied() {
+            return cached;
+        }
+        let resolved = resolve();
+        let mut table = self.fluid_looks.borrow_mut();
+        if table.len() <= index {
+            table.resize(index + 1, None);
+        }
+        table[index] = Some(resolved);
+        resolved
     }
 
     pub(super) fn instance_slot(&self, slot: u32) -> Option<InstanceSlot> {

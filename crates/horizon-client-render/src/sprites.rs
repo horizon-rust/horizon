@@ -853,6 +853,27 @@ impl Sprites {
         self.native.push((SPRITE_SIZE, Arc::new(vec![frame]), 0));
         Ok(layer)
     }
+    /// A solid `SPRITE_SIZE` x `SPRITE_SIZE` opaque white layer registered under `name`, added on
+    /// first use. Used when a fluid look has no sprite and needs a flat tinted block-array layer.
+    pub fn insert_flat(&mut self, name: &str) -> Result<u32> {
+        if let Some(&layer) = self.layers.get(name) {
+            return Ok(layer);
+        }
+        let layer = if self.full() {
+            self.overflow_layer()
+        } else {
+            let frame = vec![255u8; (SPRITE_SIZE * SPRITE_SIZE * 4) as usize];
+            let layer = u32::try_from(self.native.len())?;
+            self.opaque.push(true);
+            self.pbr.push([None, None]);
+            self.translucent.push(false);
+            self.mips.push(crate::mipmap::Settings::default());
+            self.native.push((SPRITE_SIZE, Arc::new(vec![frame]), 0));
+            layer
+        };
+        self.layers.insert(name.to_owned(), layer);
+        Ok(layer)
+    }
     /// Whether one more layer would pass [`max_layers`] (keeping room for the shared missing
     /// texture's own).
     fn full(&self) -> bool {
@@ -2939,5 +2960,26 @@ mod png_size_tests {
             error.to_string().contains("16385x16384 PNG is larger"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn insert_flat_registers_an_opaque_white_layer_once() {
+        let mut sprites = super::Sprites::default();
+        let first = sprites
+            .insert_flat(crate::fluid_render::FLAT_SPRITE)
+            .unwrap();
+        let second = sprites
+            .insert_flat(crate::fluid_render::FLAT_SPRITE)
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            sprites.layers.get(crate::fluid_render::FLAT_SPRITE),
+            Some(&first)
+        );
+        assert_eq!(sprites.native.len(), 1);
+        assert_eq!(sprites.native[0].0, super::SPRITE_SIZE);
+        assert!(sprites.opaque[0]);
+        assert!(!sprites.translucent[0]);
+        assert!(sprites.native[0].1[0].iter().all(|&b| b == 255));
     }
 }
