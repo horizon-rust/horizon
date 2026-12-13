@@ -32,7 +32,7 @@ file, and `.github/workflows/crowdin.yml` is the whole sync:
 - a push to `main` that changes `en_us.json` uploads the English text, so a translator sees a new string the day it
   lands;
 - the nightly run (and a run by hand, which says which half to do) downloads two exports and opens one pull
-  request, `translations from Crowdin`: every translation into `l10n/game`, and the strings a proofreader approved
+  request, `tooling: translations from Crowdin`: every translation into `l10n/game`, and the strings a proofreader approved
   into `l10n/game-approved`. Neither folder is committed — `tools/crowdin_import.py` reads them, writes the lang
   files and the review record, and the workflow commits the result.
 
@@ -43,10 +43,22 @@ record of what the sync wrote last time lives in `tools/lang_review/crowdin/<cod
 own entries and leaves every entry a person put there by hand alone. The tool's own `--mark-reviewed` stays for
 wording that arrives through [#translations](https://discord.gg/playhorizon) instead.
 
-Two things the project does not check, so the import does:
+What the project does not check, the import does:
 
-- **Placeholders.** A translation whose `%s`/`%1$s` fields differ from the English text is dropped and reported; the
-  language keeps the text it had.
+- **Placeholders.** A translation the game cannot format (`%d`, `%q`, a `%` at the end: the game would show the
+  template as written), or that fills in other arguments than the English text, is dropped and reported; the
+  language keeps the text it had. `%s %s` and `%2$s %1$s` fill in the same two, so a translation may reorder them.
+  Where English writes a percent sign as `%%`, the translation still has to show one (`%%`, or a `%` that starts no
+  field, as in `50 %`). The keys whose English text is read as plain text and never formatted are listed in
+  `tools/lang_unformattable.json`, a list that may only shrink: a Python and a Rust test pin its exact keys, so adding
+  one means changing reviewed test code, and the Rust test fails once a listed key's English formats.
+- **Control characters.** A translation that carries a control character is dropped and reported: a line break is
+  fine, a tab or a bidi embedding, override or isolate control only where its English text has one.
+- **Broken exports.** An export file that names no language the table knows, or a second file for the same
+  language, in either download fails the run before anything is written, and so does an export that is not a flat
+  map of key to text, repeats a key, is larger than 4 MiB (no more is read) or holds a string longer than 4,096
+  characters; the message names the language and the file. An empty file or `[]` is a language with nothing
+  exported.
 - **Untranslated strings.** Crowdin writes the English sentence into a string nobody translated unless the export
   skips them; both downloads ask it to skip (`skip_untranslated_strings`), and the import drops a value that is the
   English text unless the lang file already holds exactly that. A language whose word really is the English one
@@ -60,6 +72,38 @@ reach the project instead of an empty staging folder, and the download after it 
 download writes into `l10n/game` instead, one folder per direction, so a language the download carries nothing for
 cannot keep the staged text. After that only what changed moves. Enabling the workflow takes the repository variable `CROWDIN_ENABLED` and the secrets `CROWDIN_PROJECT_ID`
 and `CROWDIN_PERSONAL_TOKEN`; without them it stays switched off.
+
+**The pull request can also put itself in the merge queue.** With the repository variable `CROWDIN_AUTOMERGE` set to
+`true`, the run that opened or updated `l10n/crowdin` waits for that pull request's checks and, when they are green,
+adds it to `main`'s merge queue (`enqueuePullRequest`, bound to the commit it pushed). Every merge to `main` releases
+automatically, so a proofread string reaches the players with the next build instead of waiting for someone to press
+the button. It is the one pull request that may merge itself, and [release-flow.md](release-flow.md#merging) says
+what holds it back.
+
+What that takes, and what it doesn't:
+
+- the secret `CROWDIN_PAT`: a fine-grained token for this repository only, with `contents` and `pull requests`
+  write and no ruleset bypass. A push or a pull request made with `github.token` starts no workflows, so its
+  `verify` would never run. Only the job that pushes holds it — the download and import job runs with the
+  built-in token and hands its change on as a patch, deletions included, which is unpacked outside the checkout
+  and applied only once every path in it is a language file or the record, and the push itself gets the token
+  from a helper that lives for that one command. Crowdin's action never sees it;
+- the queue takes a pull request that is green **now**, it cannot be armed ahead of time: this repository's
+  `autoMergeAllowed` is `false`, so "Allow auto-merge" is not a switch anyone can flip and `gh pr merge --auto`
+  has nothing to enable. That is why the run stays with the pull request until its checks are done;
+- the ruleset on `main` must require `l10n (changed paths)` (`.github/workflows/l10n-paths.yml`), so a later push
+  cannot add a file to the branch after it was queued; that check runs main's own definition of the workflow
+  (`pull_request_target`), so a branch cannot edit the check that judges it. Nothing else has to be set: `main` already requires the
+  merge queue.
+
+A format conversion the game cannot render still passes `verify` and then reaches a player as the raw template
+([#19966](https://github.com/horizon-rust/horizon/issues/19966) tracks that check, which the import does not do yet);
+the guard above is about who wrote a string, not about how it is formatted.
+
+What gets imported does not change: the placeholder, untranslated and key-set guards above run before the commit
+exists, the pull request carries only the lang files and the review record, and `tools/l10n_merge_guard.py` holds it
+back unless every changed string is in the export this run's proofreaders approved. A language whose strings nobody proofread keeps
+waiting for a Team member, exactly as before.
 
 Not in Crowdin, and still hand-edited: the launcher's text (its keys are the English sentences and its language list
 is fixed in code — a later step), and `lmo` and `szl`, for which Crowdin has no Lombard or Silesian.
@@ -106,7 +150,37 @@ get in and where a single wrong string is still reported.
   and a new game string falls back to English where a language lacks it. A machine translation is fine for both: it
   starts unreviewed by itself.
 - Keep placeholders as they are (`%s`, `%1$s` in the game, `{name}` in the launcher): `lang_coverage.py` reports a
-  changed one, and the Crowdin import refuses to write it.
+  changed one, the Crowdin import refuses to write it, and `lang.rs`'s test fails on a bundled one. Both read
+  templates the way the game's formatter does (`tests/fixtures/translation_templates.json` holds the cases they share).
+- A game translation keeps what its English text allows; the import drops a string that doesn't, and `lang.rs`'s
+  test fails on a bundled one (`tests/fixtures/translation_text_rules.json` holds the cases both read):
+  - **formatting codes**: the same `§` codes as the English text, in the same order and as many (a `§` hides the
+    character after it, any one; ASCII letters match without case), so no added colour, style or `§k` obfuscation;
+  - **line breaks**: at most twice as many as the English text has, so none where it has none;
+  - **length**: at most 4× the English length in characters or the English length + 80, whichever is more, and no
+    token of more than 60 characters the game cannot wrap unless the English text has a longer one. A token is what
+    lies between spaces and line breaks, the only places the game breaks a line (a no-break or ideographic space
+    doesn't count); letters of a script written without spaces (Han, kana, Hangul syllables, Thai, Lao, Khmer,
+    Myanmar) don't count towards it, everything else in it does, their marks and unassigned code points included;
+  - **invisible characters**: none of these the English text lacks: zero-width space, word joiner, line and
+    paragraph separators, byte order mark, soft hyphen, combining grapheme joiner, Mongolian vowel separator, Hangul
+    fillers, interlinear annotation controls, tags, noncharacters and private-use characters. A variation selector
+    (Mongolian ones included) only after a character. Joiners (U+200C, U+200D) and direction marks (U+200E, U+200F,
+    U+061C) stay allowed;
+  - **combining marks**: at most 4 in a row unless the English text has more, a joiner, emoji modifier or other
+    format character or grapheme extender between them not ending the row (today's files stack at most 3);
+  - **controls**: no control character but a line break, and a tab or a bidi control only where the English text
+    has one; bidi embeddings, overrides and isolates close in order, and no more open than in the English text.
+- Which characters are such letters, marks and extenders comes from `tools/lang_unicode_tables.json`, the one
+  table both sides read. `tools/gen_lang_unicode_tables.py` writes it from three files of the Unicode Character
+  Database (`UnicodeData.txt`, `Scripts.txt`, `auxiliary/GraphemeBreakProperty.txt`), which are not committed; the
+  table records their version and SHA-256. To move to a newer Unicode, download those into an empty folder outside
+  the repository, run `python3 -I tools/gen_lang_unicode_tables.py <the three paths>` and update the version the
+  table test expects.
+- One import takes back at most 3 review marks in a language, or 10% of those the sync recorded for it if that is
+  more; a run that would take back more fails with the language named and writes nothing, since a partial approved
+  export looks just like that. Only a run by hand with `allow_withdrawals` ticked passes `--allow-withdrawals` and
+  lets a real bulk withdrawal through.
 
 ## How the first record was made
 
