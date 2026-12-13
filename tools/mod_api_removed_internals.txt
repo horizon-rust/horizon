@@ -226,3 +226,4 @@ horizon_client::game::lightning::Game<'_>::tick_thunder  #11375
 horizon_client::game::campfire::Game<'_>::campfire_result_enabled  kind=method  #23371
 horizon_client::game::native_fluid_render::draw_fluid_box  #22697
 horizon_client::game::native_fluid_render::fluid_visual  #22697
+horizon_client_render::gfx::MeshFacts<'_>::translucent  kind=field  #20493
