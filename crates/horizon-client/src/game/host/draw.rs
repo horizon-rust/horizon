@@ -526,6 +526,14 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
     fn text(&mut self, text: &WorldText) -> Result<(), DrawError> {
         self.game.native_world_draw_text(&mut *self.surface, text)
     }
+    fn prepared_text(
+        &mut self,
+        text: PreparedWorldTextRef,
+        placement: &WorldTextPlacement,
+    ) -> Result<(), PreparedWorldTextError> {
+        self.game
+            .native_world_draw_prepared_text(&mut *self.surface, text, placement)
+    }
     fn pipeline_quads(
         &mut self,
         pipeline: RenderPipelineRef,
