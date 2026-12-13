@@ -2403,9 +2403,12 @@ impl ArmorStand {
         }
         // `applyEffectsFromBlocks` reaches a stand with physics only (a marker or
         // NoGravity stand has `noPhysics`), and none that `baseTick`'s burn just
-        // broke (`isAffectedByBlocks` wants it not removed).
-        let affected =
-            !self.no_physics.unwrap_or(self.marker || self.no_gravity) && self.health > 0.5;
+        // broke (`isAffectedByBlocks` wants it not removed). Broken *this tick*
+        // is the gate, not the standing health: a stand that entered the tick
+        // already low (0.1, or dying at 0) is still affected, and fire contact
+        // below can break it.
+        let affected = !self.no_physics.unwrap_or(self.marker || self.no_gravity)
+            && !(hit_by.is_some() && self.health <= 0.5);
         // The fire blocks the box (less 1e-5) is in, each visited once by
         // `Entity.checkInsideBlocks`.
         let fires = if affected {
@@ -2444,7 +2447,9 @@ impl ArmorStand {
             // IGNITES_ARMOR_STANDS takes 0.15 off a burning stand and lights one
             // that is not for 5 seconds (`igniteForSeconds(5)`).
             for _ in 0..fires {
-                if self.health <= 0.5
+                // `hurtServer` refuses a removed stand: one this tick's damage
+                // broke stops here, a stand that entered the tick low does not.
+                if (hit_by.is_some() && self.health <= 0.5)
                     || self.invisible
                     || self.marker
                     || invulnerable(world, "minecraft:in_fire")
@@ -3114,6 +3119,30 @@ mod fire_environment_tests {
         assert_eq!(
             stand.environment_tick(&world, facts, assets.registry),
             Some("minecraft:on_fire")
+        );
+        // A stand already at low health is still reached by fire blocks
+        // (`isAffectedByBlocks` asks only not-removed): in air its low health
+        // breaks nothing, in fire the contact damage does.
+        stand.health = 0.1;
+        stand.fire_ticks = 0;
+        assert_eq!(stand.environment_tick(&world, facts, assets.registry), None);
+        assert_eq!(stand.health, 0.1);
+        world
+            .set(
+                20,
+                4,
+                20,
+                assets.registry.default_state("minecraft:fire").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            stand.environment_tick(&world, facts, assets.registry),
+            Some("minecraft:in_fire")
+        );
+        assert!(
+            (stand.health + 0.05).abs() < 0.001,
+            "in_fire took 0.15 off the low stand: {}",
+            stand.health
         );
     }
 }

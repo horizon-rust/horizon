@@ -1271,12 +1271,17 @@ impl Game<'_> {
                 self.break_armor_stand_by_anything(i, damage_type, 0);
             }
         }
-        // `LivingEntity.tickDeath` at 20: broadcast 60 and discard, no drops.
+        // `LivingEntity.tickDeath` at 20: broadcast 60 (the poof) and
+        // discard, no drops.
         for id in pass.expired {
             if let Some(i) = self.armor_stands.iter().position(|a| a.id == id) {
                 let a = self.armor_stands.remove(i);
+                let (width, height) = stand_box(&a);
                 let at = [a.position.x, a.position.y, a.position.z];
                 self.lan_entity_event(id as i32, 60, at);
+                self.death_poof(at, f64::from(width), f64::from(height));
+                let block = [a.position.x.floor() as i32, a.position.z.floor() as i32];
+                self.world.modified.insert((block[0] >> 4, block[1] >> 4));
             }
         }
         Ok(())
