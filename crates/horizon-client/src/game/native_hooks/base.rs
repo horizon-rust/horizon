@@ -4633,6 +4633,23 @@ impl Game<'_> {
         dst: [f32; 4],
         tint: Option<u32>,
     ) -> bool {
+        let [a, red, green, blue] = tint.unwrap_or(u32::MAX).to_be_bytes();
+        let color = rgba(red, green, blue, a);
+        if let Some((handle, [w, h])) = self.dynamic_textures.lookup(name) {
+            let (wf, hf) = (w as f32, h as f32);
+            let r = horizon_client::hud::Rect {
+                u0: src[0] / wf,
+                v0: src[1] / hf,
+                u1: (src[0] + src[2]) / wf,
+                v1: (src[1] + src[3]) / hf,
+                w,
+                h,
+            };
+            let start = batch.vertices.len();
+            batch.rect_uv(dst[0], dst[1], dst[2], dst[3], r, color);
+            batch.blend_since(start, horizon_client::hud::Blend::DynamicTexture(handle));
+            return true;
+        }
         let Some(mut r) = self.gui.atlas.sprites.get(name).copied() else {
             return false;
         };
@@ -4641,8 +4658,7 @@ impl Game<'_> {
         r.v0 += src[1] * dv;
         r.u1 = r.u0 + src[2] * du;
         r.v1 = r.v0 + src[3] * dv;
-        let [a, red, green, blue] = tint.unwrap_or(u32::MAX).to_be_bytes();
-        batch.rect_uv(dst[0], dst[1], dst[2], dst[3], r, rgba(red, green, blue, a));
+        batch.rect_uv(dst[0], dst[1], dst[2], dst[3], r, color);
         true
     }
     /// Item `item`'s icon (`mymod:machine`) with its top left at `at`,

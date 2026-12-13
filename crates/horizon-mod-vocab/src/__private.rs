@@ -420,6 +420,10 @@ pub mod built {
         crate::RenderPipelineRef::from_parts(generation, slot)
             .expect("published pipeline generation")
     }
+    /// Wrap a memoized entity render type handle.
+    pub fn render_type_ref(id: u64) -> crate::RenderTypeRef {
+        crate::RenderTypeRef::from_id(id).expect("published render type handle")
+    }
 }
 
 /// What the game reads of handles and calls on the API's own types.
@@ -548,6 +552,16 @@ pub mod game {
                 generation: self.0,
                 slot: self.1,
             }
+        }
+    }
+
+    pub struct RenderTypeRefFields {
+        pub id: u64,
+    }
+    impl Fields for RenderTypeRef {
+        type Fields<'a> = RenderTypeRefFields;
+        fn fields(&self) -> RenderTypeRefFields {
+            RenderTypeRefFields { id: self.0 }
         }
     }
 

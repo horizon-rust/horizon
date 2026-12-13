@@ -144,9 +144,6 @@ pub struct HudAtlas {
     pub material_maps: std::sync::Arc<[Option<crate::paged_maps::PagedMap>; 2]>,
     /// The white texel flat fills sample (also `hud_kit::shapes`).
     pub(crate) white: Rect,
-    /// Where client mods' dynamic textures go (`dynamic_textures`): packed only with a client
-    /// mod loaded, and out of `sprites`, which name each image instead.
-    pub dynamic_texture_page: Option<dynamic_textures::Page>,
 }
 /// Atlas rows reserved for glyphs rasterized at run time.
 pub const GLYPH_ROWS: u32 = 512;
@@ -1105,22 +1102,14 @@ impl HudAtlas {
         Self::build_over_with_image(root, defaults, false)
     }
     /// The atlas above, with a slot for a client mod's own image
-    /// (`horizon/modimage`) and the page of client mods' dynamic textures
-    /// (`dynamic_texture_page`) only when `mod_image` says a client mod is
-    /// loaded, native or wasm: the slot costs 4 MiB of pixels and the page 8.5,
-    /// so a game without mods holds none of them.
+    /// Packs the shared HUD atlas, reserving the single-slot `MOD_IMAGE_SPRITE` (`horizon/modimage`)
+    /// only when `mod_image` says a client mod is loaded, native or wasm.
     pub fn build_over_with_image(
         root: &ResourceSource,
         defaults: &ResourceSource,
         mod_image: bool,
     ) -> Result<Self> {
         let mut atlas = Self::pack(root, defaults, WALKED_TEXTURE_FOLDERS, true, mod_image)?;
-        // Only the page the builder reserved: without a mod, a pack texture under the page's
-        // name stays one of the pack's sprites.
-        if mod_image {
-            atlas.dynamic_texture_page =
-                dynamic_textures::Page::take(&mut atlas.sprites, atlas.width, atlas.height);
-        }
         pack_text::load_shaders(&mut atlas, root, defaults);
         atlas.model_shaders = crate::gfx::core_models::ModelShaders::load(root, defaults);
         atlas.sprite_modifiers = std::sync::Arc::new(sprite_modifiers::SpriteModifiers::read(
@@ -1146,20 +1135,12 @@ impl HudAtlas {
             crate::minimap::SIZE as u32,
             Vec::new(),
         ));
-        // A mod's own image (`mod_image`) and the mods' dynamic textures, only when a client
-        // mod is loaded.
+        // A mod's own image (`mod_image`), only when a client mod is loaded.
         if mod_image {
             images.push((
                 MOD_IMAGE_SPRITE.into(),
                 MOD_IMAGE_SIZE,
                 MOD_IMAGE_SIZE,
-                Vec::new(),
-            ));
-            let [width, height] = dynamic_textures::PAGE;
-            images.push((
-                dynamic_textures::PAGE_SPRITE.into(),
-                width,
-                height,
                 Vec::new(),
             ));
         }
@@ -1228,7 +1209,6 @@ impl HudAtlas {
             emissive: Arc::default(),
             blinks: Default::default(),
             white,
-            dynamic_texture_page: None,
         })
     }
     /// The boot screen's atlas, before any pack loads: the theme's run-time
@@ -1302,7 +1282,6 @@ impl HudAtlas {
             random_textures: Default::default(),
             emissive: Default::default(),
             blinks: Default::default(),
-            dynamic_texture_page: None,
         }
     }
     /// Shelf placements of `images` (tallest first) in the narrowest atlas
@@ -1942,7 +1921,6 @@ impl HudAtlas {
             blinks,
             font,
             white,
-            dynamic_texture_page: None,
         })
     }
     /// `misc/<name>.png` on its own, or a transparent texel if the resource
@@ -2129,6 +2107,11 @@ pub struct HudBatch {
     pub inline_profiles: Vec<std::sync::Arc<serde_json::Value>>,
     /// The stock HUD's hotbar origin while that layer is drawing and in its post hooks.
     pub stock_hotbar_origin: Option<[f32; 2]>,
+    /// Queued dynamic-texture mutations to apply into `dynamic_store` before drawing.
+    pub dynamic_commands: Vec<dynamic_textures::DynamicTextureCommand>,
+    /// Shared GPU dynamic-texture store for `Blend::DynamicTexture` and `Blend::DepthDynamicTexture`.
+    pub dynamic_store:
+        Option<std::sync::Arc<std::sync::Mutex<dynamic_textures::DynamicTextureGpuStore>>>,
 }
 
 /// How a GUI scene overlay compares against the scene's opaque depth.
@@ -2144,6 +2127,10 @@ pub enum OverlayDepth {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Blend {
     Picture(u64),
+    /// A client mod's standalone dynamic GPU texture, keyed by handle.
+    DynamicTexture(u32),
+    /// Alpha blending with an isolated depth buffer, pixel scissor, and a standalone dynamic GPU texture.
+    DepthDynamicTexture([u32; 4], u32),
     /// `BlendFunction.TRANSLUCENT`.
     Alpha,
     /// `BlendFunction.INVERT` (`RenderPipelines.CROSSHAIR`, `GUI_INVERT`).
@@ -2210,9 +2197,10 @@ impl Blend {
 
     fn depth_clip(self) -> Option<[u32; 4]> {
         match self {
-            Self::Depth(clip) | Self::DepthGlint(clip) | Self::DepthScene { clip, .. } => {
-                Some(clip)
-            }
+            Self::Depth(clip)
+            | Self::DepthGlint(clip)
+            | Self::DepthDynamicTexture(clip, _)
+            | Self::DepthScene { clip, .. } => Some(clip),
             _ => None,
         }
     }
@@ -2379,6 +2367,8 @@ impl HudBatch {
             blur_at: 0,
             inline_profiles: Vec::new(),
             stock_hotbar_origin: None,
+            dynamic_commands: Vec::new(),
+            dynamic_store: None,
         }
     }
     /// Clear all geometry and per-frame state for reuse with `window` and `inputs`,
@@ -2405,6 +2395,8 @@ impl HudBatch {
         self.blur_at = 0;
         self.inline_profiles.clear();
         self.stock_hotbar_origin = None;
+        self.dynamic_commands.clear();
+        self.dynamic_store = None;
     }
     /// Draw the vertices added since `start` with the inverting blend.
     pub fn invert_since(&mut self, start: usize) {
@@ -3758,6 +3750,8 @@ const GUI_ADDITIVE: wgpu::BlendState = wgpu::BlendState {
 
 pub struct HudRenderer {
     pictures: HashMap<u64, (Arc<pictures::Picture>, wgpu::BindGroup)>,
+    dynamic_groups: HashMap<u32, (u64, wgpu::BindGroup)>,
+    dynamic_missing_group: Option<wgpu::BindGroup>,
     pub sprite_animations: Vec<(Rect, crate::sprites::SpriteAnimation, (usize, usize, u32))>,
     /// The shared atlas texture, for run-time glyph uploads.
     pub atlas_texture: Option<wgpu::Texture>,
@@ -4067,6 +4061,8 @@ impl HudRenderer {
         });
         Ok(Self {
             pictures: HashMap::new(),
+            dynamic_groups: HashMap::new(),
+            dynamic_missing_group: None,
             atlas_texture: None,
             sprite_animations: Vec::new(),
             pipeline,
@@ -4256,6 +4252,7 @@ impl HudRenderer {
         size: [u32; 2],
     ) {
         self.prepare_pictures(device, uploads, encoder, batch);
+        self.prepare_dynamic_textures(device, uploads, encoder, batch);
         self.upload_patches(uploads, encoder, &batch.patches);
         if batch.vertices.is_empty() || size.contains(&0) {
             return;
@@ -4412,6 +4409,24 @@ impl HudRenderer {
                 let pipeline = match blend {
                     Blend::Picture(id) => {
                         self.draw_picture(&mut pass, *id, range.clone(), coverage.is_some());
+                        continue;
+                    }
+                    Blend::DynamicTexture(handle) => {
+                        self.draw_dynamic_texture(
+                            &mut pass,
+                            *handle,
+                            range.clone(),
+                            self.pipeline.get(coverage.is_some()),
+                        );
+                        continue;
+                    }
+                    Blend::DepthDynamicTexture(_, handle) => {
+                        self.draw_dynamic_texture(
+                            &mut pass,
+                            *handle,
+                            range.clone(),
+                            self.depth_pipeline.get(coverage.is_some()),
+                        );
                         continue;
                     }
                     Blend::Alpha => &self.pipeline,
@@ -4584,7 +4599,6 @@ mod tests {
         ))
         .unwrap();
         assert!(!plain.sprites.contains_key(MOD_IMAGE_SPRITE));
-        assert_eq!(plain.dynamic_texture_page, None);
         let with_mod = HudAtlas::build_over_with_image(
             &horizon_assets::resource_source::ResourceSource::directory(root.to_path_buf()),
             &horizon_assets::resource_source::ResourceSource::directory(root.to_path_buf()),
@@ -4592,10 +4606,6 @@ mod tests {
         )
         .unwrap();
         assert!(with_mod.sprites.contains_key(MOD_IMAGE_SPRITE));
-        let page = with_mod.dynamic_texture_page.expect("a page");
-        assert_eq!(page.size, dynamic_textures::PAGE);
-        assert_eq!(page.atlas, [with_mod.width, with_mod.height]);
-        assert!(!with_mod.sprites.contains_key(dynamic_textures::PAGE_SPRITE));
     }
 
     #[test]
@@ -7541,6 +7551,8 @@ texture=wide",
                 blur_at: 0,
                 inline_profiles: Vec::new(),
                 stock_hotbar_origin: None,
+                dynamic_commands: Vec::new(),
+                dynamic_store: None,
             };
             for (image_width, image_height) in [(195, 136), (176, 166), (176, 222)] {
                 assert_eq!(
@@ -7586,6 +7598,8 @@ texture=wide",
             blur_at: 0,
             inline_profiles: Vec::new(),
             stock_hotbar_origin: None,
+            dynamic_commands: Vec::new(),
+            dynamic_store: None,
         };
         assert_eq!(literal.width, 320.0);
 

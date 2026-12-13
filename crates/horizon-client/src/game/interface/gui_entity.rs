@@ -200,13 +200,21 @@ impl Game<'_> {
             .player_type
             .as_ref()
             .ok_or(GuiPlayerSkinError::Unavailable)?;
-        let atlas = &self.gui.atlas;
         let owner = mod_api::content::crash::current_native_mod();
         let name = texture.to_string();
-        let rect = self
+        let handle = self
             .dynamic_textures
-            .owned_sprite(atlas, owner, &name, [64, 64])
+            .owned_handle(owner, &name, [64, 64])
             .ok_or(GuiPlayerSkinError::BadTexture)?;
+        let rect = Rect {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 1.0,
+            v1: 1.0,
+            w: 64,
+            h: 64,
+        };
+        let blend_start = batch.blends.len();
         draw_player_model(
             batch,
             (rest, kind),
@@ -214,7 +222,13 @@ impl Game<'_> {
             view,
             centre,
         )
-        .map_err(|_| GuiPlayerSkinError::BadView)
+        .map_err(|_| GuiPlayerSkinError::BadView)?;
+        for (_, blend) in batch.blends.iter_mut().skip(blend_start) {
+            if let horizon_client::hud::Blend::Depth(clip) = *blend {
+                *blend = horizon_client::hud::Blend::DepthDynamicTexture(clip, handle);
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::game) fn native_draw_player_profile(

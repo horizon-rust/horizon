@@ -741,9 +741,20 @@ pub(super) fn quad_indices(device: &wgpu::Device, quads: u32) -> wgpu::Buffer {
 /// celestial body, cloud, beam, End portal, crack or energy swirl (overlay codes Horizon's entity
 /// shader draws in its own way; entity.wgsl).
 fn plain(run: &[Vertex]) -> bool {
-    run.iter()
-        .step_by(4)
-        .all(|v| !matches!(v.layer & 0xffff, 2 | 4 | 6 | 9 | 10 | 11 | 12 | 34))
+    run.iter().step_by(4).all(|v| {
+        !matches!(
+            v.layer & 0xffff,
+            2 | 4
+                | 6
+                | 9
+                | 10
+                | 11
+                | 12
+                | 34
+                | super::entity_batch::DYNAMIC_OPAQUE_OVERLAY
+                | super::entity_batch::DYNAMIC_TRANSLUCENT_OVERLAY
+        )
+    })
 }
 
 /// What part of a block entity's run goes to which program (`prepare`).

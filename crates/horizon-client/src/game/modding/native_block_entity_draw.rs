@@ -239,6 +239,8 @@ pub struct BlockEntityDraw {
     /// In an entity layer's draw: the step from its first pose to vanilla's model frame of the
     /// entity (`native_draw_model_frame`). None in every other draw.
     model_frame: Option<Mat4>,
+    /// True inside a first-person hand draw (`render_hand`), where `textured_quad` is refused.
+    hand: bool,
 }
 
 struct PreparedRecord {
@@ -381,7 +383,31 @@ impl BlockEntityDraw {
             records: Vec::new(),
             glint: false,
             model_frame: None,
+            hand: false,
         }
+    }
+
+    /// Marks this draw as a first-person hand draw (`render_hand`).
+    pub(super) fn for_hand(mut self) -> Self {
+        self.hand = true;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn vertices_len(&self) -> usize {
+        self.vertices.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_dynamic_textured_quad(
+        &mut self,
+        kind: horizon_client::hud::dynamic_textures::DynamicRenderTypeKind,
+        handle: u32,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        self.dynamic_textured_quad(kind, handle, corners, uv, tint)
     }
 
     /// This frame on the client's animation clock (`Game::animation_time`),
@@ -643,6 +669,70 @@ impl BlockEntityDraw {
             });
         }
     }
+
+    /// Draws a unit-UV quad sampling a live standalone dynamic GPU texture `handle` under `kind`.
+    fn dynamic_textured_quad(
+        &mut self,
+        kind: horizon_client::hud::dynamic_textures::DynamicRenderTypeKind,
+        handle: u32,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        if self.hand {
+            return false;
+        }
+        if corners.iter().any(|c| c.iter().any(|v| !v.is_finite()))
+            || uv.iter().any(|u| u.iter().any(|v| !v.is_finite()))
+        {
+            return false;
+        }
+        let pose = self.pose();
+        let at = corners.map(|c| pose.transform_point3(Vec3::from_array(c)));
+        if !super::draw_boundary::quad_allowed(
+            at.map(|p| p.to_array()),
+            uv,
+            self.vertices.len(),
+            super::draw_boundary::MAX_DRAW_VERTICES,
+        ) {
+            return false;
+        }
+        let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or_zero();
+        let normal = if normal == Vec3::ZERO {
+            (at[2] - at[1]).cross(at[3] - at[1]).normalize_or(Vec3::Y)
+        } else {
+            normal
+        };
+        let (color, mut normal_bytes) = if self.spinning() {
+            let n = (normal * 127.0).round();
+            (shaded(tint, 1.0), [n.x as i8, n.y as i8, n.z as i8, 127])
+        } else {
+            (shaded(tint, diffuse(normal, self.lights)), [0; 4])
+        };
+        let layer = match kind {
+            horizon_client::hud::dynamic_textures::DynamicRenderTypeKind::EntitySolid
+            | horizon_client::hud::dynamic_textures::DynamicRenderTypeKind::EntityCutout => {
+                normal_bytes = horizon_client::mesher::cull_back(normal_bytes);
+                horizon_client::gfx::DYNAMIC_OPAQUE_OVERLAY
+            }
+            horizon_client::hud::dynamic_textures::DynamicRenderTypeKind::EntityTranslucent => {
+                horizon_client::gfx::DYNAMIC_TRANSLUCENT_OVERLAY
+            }
+        };
+        let glint_uv = horizon_client::gfx::encode_dynamic_texture_handle(handle);
+        for (p, uv) in at.into_iter().zip(uv) {
+            self.vertices.push(Vertex {
+                pos: p.to_array(),
+                uv,
+                layer,
+                color,
+                light: self.light,
+                normal: normal_bytes,
+                glint_uv,
+            });
+        }
+        true
+    }
 }
 
 /// 0xRRGGBB `tint` times `brightness`, as an opaque vertex colour.
@@ -861,6 +951,7 @@ impl Game<'_> {
             records: Vec::new(),
             glint: false,
             model_frame: None,
+            hand: false,
         };
         let now = self.world.game_time;
         let mut kept = self.kept_block_entities.borrow_mut();
@@ -1217,6 +1308,25 @@ impl Game<'_> {
         self.gui.atlas.font.width_text(text)
     }
 
+    /// Draws a unit-UV quad under a memoized dynamic-texture [`mod_api::RenderTypeRef`].
+    pub(super) fn native_draw_textured_quad(
+        &self,
+        draw: &mut BlockEntityDraw,
+        render_type: mod_api::RenderTypeRef,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        let render_types = self.dynamic_render_types.borrow();
+        let Some((kind, name)) = render_types.get(render_type) else {
+            return false;
+        };
+        let Some((handle, _)) = self.dynamic_textures.lookup(name) else {
+            return false;
+        };
+        draw.dynamic_textured_quad(kind, handle, corners, uv, tint)
+    }
+
     /// Draws a box from `from` to `to` (texels of 16 per block, as a block
     /// model's element) under `draw`'s pose, with the faces given, by
     /// `Direction` (down, up, north, south, west, east), baked as a model
@@ -1497,6 +1607,7 @@ mod tests {
             records: Vec::new(),
             glint: false,
             model_frame: None,
+            hand: false,
         }
     }
 
@@ -3246,7 +3357,11 @@ mod tests {
         impl BlockPart for Rotor {}
         #[mod_api::horizon_part]
         impl BlockEntityPart for Rotor {
-            fn block_entity_submit(&self, _: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+            fn block_entity_submit(
+                &self,
+                _: &dyn ClientHost,
+                event: &mut BlockEntitySubmitEvent<'_>,
+            ) {
                 SUBMITS.lock().unwrap().push(event.pos);
                 let draw = &mut *event.draw;
                 assert!(draw.quad(
@@ -3291,7 +3406,11 @@ mod tests {
         ) {
             return;
         }
-        let mods: mod_api::Mods = vec![mod_api::ModEntry::new("draw_skip_machine", Box::new(Machine))].into();
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "draw_skip_machine",
+            Box::new(Machine),
+        )]
+        .into();
         mod_platform::__private::install(mods.clone());
         crate::game::api_values::install_parts(&mods).unwrap();
         let base = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());

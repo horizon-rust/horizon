@@ -296,7 +296,7 @@ impl Game<'_> {
         self.text_patches.get_mut().clear();
         self.kept_block_entities.get_mut().clear();
         // Mods' dynamic textures keep their names: only their pixels go up again.
-        self.dynamic_textures.forget_uploads();
+        // Standalone dynamic GPU textures live in the shared GPU store across renderer rebuilds.
         horizon_client::ui_theme::reset_atlas();
     }
 

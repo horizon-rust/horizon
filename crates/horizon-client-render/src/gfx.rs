@@ -303,11 +303,12 @@ use cull::occlusion_culling_requested;
 use entity_batch::EntityBatch;
 pub use entity_batch::{
     ADDITIVE_PARTICLE_OVERLAY, BANNER_PATTERN, DISSOLVE_OVERLAY, DRAGON_RAYS_OVERLAY,
-    ENERGY_SWIRL_OVERLAY, FLUID_OVERLAY, OIT_ENTITY, SHADOW_OVERLAY,
-    TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY, TERRAIN_MODEL_CUTOUT_OVERLAY, TERRAIN_MODEL_SOLID_OVERLAY,
-    TEXT_POLYGON_OFFSET_OVERLAY, TRANSLUCENT_GLINT_ITEM_OVERLAY, TRANSLUCENT_ITEM_OVERLAY,
-    TRANSLUCENT_PARTICLE_OVERLAY, WATER_MASK_OVERLAY, WORLD_TEXT_OVERLAY,
-    WORLD_TEXT_POLYGON_OFFSET_OVERLAY, is_native_terrain, mark_oit,
+    DYNAMIC_OPAQUE_OVERLAY, DYNAMIC_TRANSLUCENT_OVERLAY, ENERGY_SWIRL_OVERLAY, FLUID_OVERLAY,
+    OIT_ENTITY, SHADOW_OVERLAY, TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY, TERRAIN_MODEL_CUTOUT_OVERLAY,
+    TERRAIN_MODEL_SOLID_OVERLAY, TEXT_POLYGON_OFFSET_OVERLAY, TRANSLUCENT_GLINT_ITEM_OVERLAY,
+    TRANSLUCENT_ITEM_OVERLAY, TRANSLUCENT_PARTICLE_OVERLAY, WATER_MASK_OVERLAY, WORLD_TEXT_OVERLAY,
+    WORLD_TEXT_POLYGON_OFFSET_OVERLAY, collect_dynamic_texture_runs, dynamic_texture_handle,
+    encode_dynamic_texture_handle, is_dynamic_overlay, is_native_terrain, mark_oit,
 };
 use external::{shadow_box, shadow_runs, sort_shadow_sections};
 pub use frustum::{Cull, Frusta, JoinedFrusta, ShadowCull};
@@ -1998,6 +1999,7 @@ pub struct Renderer {
     entity_group: wgpu::BindGroup,
     /// The layout of `entity_group`, for the native shadow pass.
     entity_bindings: wgpu::BindGroupLayout,
+    entity_dynamic: entity_batch::EntityDynamicTextures,
     /// Generation-owned prepared model geometry. World block entities instance it
     /// when the draw is not kept, spinning, or claimed by a shader pack.
     prepared_models: Option<PreparedModels>,
@@ -5418,6 +5420,11 @@ impl Renderer {
             screen_capacity,
             entity_group,
             entity_bindings,
+            entity_dynamic: entity_batch::EntityDynamicTextures::new(
+                glint_view,
+                glint_sampler,
+                glint_armor_view,
+            ),
             prepared_models: None,
             prepared_draws: Vec::new(),
             prepared_cuts: Vec::new(),
@@ -5621,6 +5628,7 @@ impl Renderer {
             capture_result: None,
         })
     }
+
     /// Classifies this renderer's active GPU adapter + system RAM for first-launch presets.
     pub fn hardware_tier(&self) -> crate::graphics::HardwareTier {
         crate::graphics::detect_hardware_tier(&self.adapter.get_info(), horizon_system::ram_bytes())
@@ -11077,6 +11085,8 @@ impl Renderer {
             native_solid_quads,
             native_cutout_quads,
             native_cutout_mipped_quads,
+            dynamic_opaque_quads,
+            dynamic_translucent_quads,
         ] = self.entity_batch.update(
             entities,
             frame.additive,
@@ -11112,7 +11122,9 @@ impl Renderer {
             + world_text_offset_quads
             + native_solid_quads
             + native_cutout_quads
-            + native_cutout_mipped_quads;
+            + native_cutout_mipped_quads
+            + dynamic_opaque_quads
+            + dynamic_translucent_quads;
         laps.lap("r_draw_lists");
         // Where the tail of materials the classic and the improved passes
         // both draw ends: the shadows, particles and items count back from it.
@@ -11123,7 +11135,9 @@ impl Renderer {
             - world_text_offset_quads
             - native_solid_quads
             - native_cutout_quads
-            - native_cutout_mipped_quads;
+            - native_cutout_mipped_quads
+            - dynamic_opaque_quads
+            - dynamic_translucent_quads;
         let native_clouds = self.executor.is_none_or(|c| !c.hides_clouds);
         let (cloud_quads, cloud_offset, cloud_alpha) = if let Some(input) =
             frame.clouds.as_ref().filter(|_| native_clouds)
@@ -11736,6 +11750,25 @@ impl Renderer {
             &mut encoder,
             frame.hud,
             [self.config.width, self.config.height],
+        );
+        self.entity_dynamic.prepare(
+            entity_batch::EntityDynamicContext {
+                device: &self.device,
+                entity_bindings: &self.entity_bindings,
+                globals: &self.globals,
+                lightmap_view: &self.lightmap_view,
+                lightmap_sampler: &self.lightmap_sampler,
+                hud: frame.hud,
+            },
+            &mut self.uploads,
+            &mut encoder,
+            &self.entity_batch.combined,
+            [
+                (world_quads - dynamic_opaque_quads - dynamic_translucent_quads - posed / 4)
+                    as usize,
+                dynamic_opaque_quads as usize,
+                dynamic_translucent_quads as usize,
+            ],
         );
         if culling && let Some(cull) = &mut self.cull {
             cull.upload(
@@ -13309,8 +13342,12 @@ impl Renderer {
             // Native terrain models use the block sprite arrays with their own
             // alpha/mipmap policies and ordinary opaque depth. Storage follows
             // the existing materials without moving their indices or frame tails.
-            let mut first =
-                world_quads - native_solid_quads - native_cutout_quads - native_cutout_mipped_quads;
+            let mut first = world_quads
+                - native_solid_quads
+                - native_cutout_quads
+                - native_cutout_mipped_quads
+                - dynamic_opaque_quads
+                - dynamic_translucent_quads;
             for (i, count) in [
                 native_solid_quads,
                 native_cutout_quads,
@@ -13335,6 +13372,35 @@ impl Renderer {
                     pass.draw_indexed(0..count * 6, (first * 4) as i32, 0..1);
                 }
                 first += count;
+            }
+            if dynamic_opaque_quads > 0 {
+                pass.stage(self.own_timing.as_mut(), "dynamic entity quads");
+                pass.set_pipeline(&self.entity_pipeline);
+                pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
+                for (handle, range) in &self.entity_dynamic.opaque_runs {
+                    let group = self
+                        .entity_dynamic
+                        .group(*handle)
+                        .unwrap_or(&self.entity_group);
+                    pass.set_bind_group(0, group, &[]);
+                    let count = range.end - range.start;
+                    pass.draw_indexed(0..count * 6, ((first + range.start) * 4) as i32, 0..1);
+                }
+            }
+            first += dynamic_opaque_quads;
+            if dynamic_translucent_quads > 0 {
+                pass.stage(self.own_timing.as_mut(), "dynamic translucent entity quads");
+                pass.set_pipeline(&self.entity_pipeline);
+                pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
+                for (handle, range) in &self.entity_dynamic.translucent_runs {
+                    let group = self
+                        .entity_dynamic
+                        .group(*handle)
+                        .unwrap_or(&self.entity_group);
+                    pass.set_bind_group(0, group, &[]);
+                    let count = range.end - range.start;
+                    pass.draw_indexed(0..count * 6, ((first + range.start) * 4) as i32, 0..1);
+                }
             }
             pass.set_bind_group(0, &self.group, &[]);
             // Still-fluid block entities draw as their own ordinary sorted
@@ -16008,7 +16074,10 @@ mod tests {
         let mut batch = super::EntityBatch::default();
         let counts = batch.update(&entities, &quad(3, 5), &quad(0, 6), &quad(0, 8), false);
         let vertices = &batch.combined;
-        assert_eq!(counts, [4, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            counts,
+            [4, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
         assert_eq!(
             vertices
                 .as_chunks::<4>()
