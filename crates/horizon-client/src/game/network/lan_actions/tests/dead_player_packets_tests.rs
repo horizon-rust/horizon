@@ -148,6 +148,7 @@ fn a_dead_guests_sign_slot_and_menu_click_follow_vanilla() {
         let mut player = crate::game::native_item_places::tests::guest(1);
         player.dead = true;
         player.health = 0.0;
+        player.dimension = "minecraft:overworld".into();
         player.inventory[0] = Some(ItemStack::new("minecraft:stone", 8));
         let uuid = player.uuid;
         game.world.block_entities.insert(
