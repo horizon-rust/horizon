@@ -197,16 +197,6 @@ impl Game<'_> {
         };
         let mut commands = Vec::new();
         self.native_register_client_commands(&mut commands);
-        commands.retain(|command| {
-            let keep = command.level == 0;
-            if !keep {
-                log::warn!(
-                    "Horizon: a client command was left out: `{}` has an operator level",
-                    command.usage
-                );
-            }
-            keep
-        });
         let arguments = super::native_server::command_arguments();
         let (tree, _, problems) = super::native_server::command_tree(
             &commands,
@@ -2879,6 +2869,109 @@ mod tests {
             &arguments,
         );
         assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn client_command_levels_withhold_above_permission_and_allow_at_or_below() {
+        let vanilla = horizon_client::command::vanilla::game_dispatcher();
+        let commands = [
+            mod_api::Command::op("cop", 2),
+            mod_api::Command::new("cmix public"),
+            mod_api::Command::op("cmix admin", 2),
+        ];
+        let arguments = super::super::native_server::command_arguments();
+        let (tree, _, problems) = super::super::native_server::command_tree(
+            &commands,
+            |name| vanilla.find(name).is_some(),
+            &arguments,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut chat = vanilla.clone();
+        super::super::native_server::register_dispatcher(
+            &mut chat,
+            &tree,
+            horizon_client::command::MOD_COMMAND,
+            &arguments,
+        );
+
+        let suggestions = |input: &str, permission: u8| {
+            let reg = Registries {
+                permission,
+                ..Default::default()
+            };
+            let parse = chat.parse(input, &reg);
+            chat.client_suggestions(&parse, input.len(), &reg)
+                .1
+                .into_iter()
+                .map(|s| s.text)
+                .collect::<Vec<_>>()
+        };
+
+        // Below level 2: `cop` and `cmix admin` neither complete nor parse as executable,
+        // while `cmix public` does.
+        let reg0 = Registries {
+            permission: 0,
+            ..Default::default()
+        };
+        assert!(!suggestions("co", 0).contains(&"cop".to_owned()));
+        assert!(chat.parse("cop", &reg0).executable().is_err());
+        assert_eq!(suggestions("cmix ", 0), vec!["public"]);
+        assert!(chat.parse("cmix admin", &reg0).executable().is_err());
+        assert_eq!(
+            chat.parse("cmix public", &reg0).executable().unwrap().1,
+            horizon_client::command::MOD_COMMAND
+        );
+
+        // At level 2 (and above): `cop` and `cmix admin` both complete and parse as executable.
+        for permission in [2u8, 4] {
+            let reg = Registries {
+                permission,
+                ..Default::default()
+            };
+            assert!(suggestions("co", permission).contains(&"cop".to_owned()));
+            assert_eq!(
+                chat.parse("cop", &reg).executable().unwrap().1,
+                horizon_client::command::MOD_COMMAND
+            );
+            assert_eq!(suggestions("cmix ", permission), vec!["admin", "public"]);
+            assert_eq!(
+                chat.parse("cmix admin", &reg).executable().unwrap().1,
+                horizon_client::command::MOD_COMMAND
+            );
+        }
+
+        // Execution withholding check mirrors completion: withheld below level, allowed at/above.
+        let mut reg = Registries {
+            permission: 0,
+            ..Default::default()
+        };
+        assert!(super::super::native_hooks::client_command_withheld_in(
+            &chat, &mut reg, "cop"
+        ));
+        assert!(super::super::native_hooks::client_command_withheld_in(
+            &chat,
+            &mut reg,
+            "cmix admin"
+        ));
+        assert!(!super::super::native_hooks::client_command_withheld_in(
+            &chat,
+            &mut reg,
+            "cmix public"
+        ));
+        assert!(!super::super::native_hooks::client_command_withheld_in(
+            &chat,
+            &mut reg,
+            "unregistered_cmd"
+        ));
+        reg.permission = 2;
+        assert!(!super::super::native_hooks::client_command_withheld_in(
+            &chat, &mut reg, "cop"
+        ));
+        assert!(!super::super::native_hooks::client_command_withheld_in(
+            &chat,
+            &mut reg,
+            "cmix admin"
+        ));
     }
 
     #[test]

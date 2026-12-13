@@ -31,7 +31,7 @@ use crate::game::level_control_hooks::LevelControl;
 pub(super) use argument_kinds::{CommandArguments, command_arguments};
 use argument_kinds::{
     TOKEN, UNCENTERED, argument_type, custom_value, dimension_value, nbt_value, parsed_type,
-    parser, positional_value, resource_parser,
+    parser, positional_value, resource_or_tag_parser, resource_or_tag_value, resource_parser,
 };
 use mod_api::__private::game::*;
 pub(super) use registered_commands::{NativeCommandState, command_overrides};
@@ -115,6 +115,11 @@ fn usage_nodes(
         let resource = kind
             .strip_prefix("resource:")
             .map(|registry| resource_parser(registry).map_err(|e| format!("`{usage}`: {e}")))
+            .or_else(|| {
+                kind.strip_prefix("resource_or_tag:").map(|registry| {
+                    resource_or_tag_parser(registry).map_err(|e| format!("`{usage}`: {e}"))
+                })
+            })
             .transpose()?;
         let builtin =
             resource.or_else(|| parser(kind).map(|(parser, properties, _)| (parser, properties)));
@@ -2566,6 +2571,9 @@ impl Game<'_> {
                 Arg::Resource(id) if matches!(ty, Some(ArgType::Dimension)) => {
                     dimension_value(&id, |dimension| self.level(dimension))?
                 }
+                Arg::Resource(id) if matches!(ty, Some(ArgType::ResOrTagKey(_))) => {
+                    resource_or_tag_value(&id)?
+                }
                 Arg::Resource(id) => Value::Id(
                     mod_api::Identifier::parse(&id).map_err(|_| err("command.failed", &[]))?,
                 ),
@@ -3960,6 +3968,131 @@ mod tests {
             mod_api::CommandArgumentValue::String("demo".into()),
             "a loaded mod id reaches the mod as its plain string"
         );
+    }
+
+    #[test]
+    fn resource_or_tag_argument_parses_completes_and_delivers_entered_form() {
+        let (tree, _, problems) = tree(&[
+            mod_api::Command::new("biome <target:resource_or_tag:minecraft:worldgen/biome>"),
+            mod_api::Command::new("bad_rot <target:resource_or_tag:NotARegistry>"),
+        ]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("is not a `namespace:path` resource location"),
+            "{problems:?}"
+        );
+        assert!(tree["children"].get("bad_rot").is_none());
+        let target = &tree["children"]["biome"]["children"]["target"];
+        assert_eq!(target["parser"], "minecraft:resource_or_tag_key");
+        assert_eq!(
+            target["properties"],
+            json!({"registry": "minecraft:worldgen/biome"})
+        );
+
+        let mut dispatcher = Dispatcher::new();
+        register_dispatcher(
+            &mut dispatcher,
+            &tree,
+            "native_mod_command",
+            &HashMap::new(),
+        );
+        let registries = horizon_client::command::Registries::from_export(&json!({
+            "by_registry": {
+                "minecraft:worldgen/biome": {
+                    "ids": ["minecraft:plains", "minecraft:desert"],
+                    "tags": ["minecraft:is_ocean"],
+                }
+            }
+        }));
+
+        // Entry id (canonicalised when namespace omitted) -> tag: false
+        for (input, expected) in [
+            ("biome minecraft:plains", "minecraft:plains"),
+            ("biome plains", "minecraft:plains"),
+            ("biome mymod:custom_biome", "mymod:custom_biome"),
+        ] {
+            let parsed = dispatcher.parse(input, &registries);
+            let (context, _) = parsed.executable().unwrap();
+            let Some(Arg::Resource(raw)) = context.get("target") else {
+                panic!("expected resource arg for {input}");
+            };
+            assert_eq!(
+                resource_or_tag_value(raw).unwrap(),
+                mod_api::CommandArgumentValue::ResourceOrTag {
+                    tag: false,
+                    id: mod_api::Identifier::parse(expected).unwrap(),
+                },
+                "{input}"
+            );
+        }
+
+        // Tag (with `#`, canonicalised when namespace omitted) -> tag: true, id without `#`
+        for (input, expected) in [
+            ("biome #minecraft:is_ocean", "minecraft:is_ocean"),
+            ("biome #is_ocean", "minecraft:is_ocean"),
+            ("biome #mymod:cold", "mymod:cold"),
+        ] {
+            let parsed = dispatcher.parse(input, &registries);
+            let (context, _) = parsed.executable().unwrap();
+            let Some(Arg::Resource(raw)) = context.get("target") else {
+                panic!("expected resource tag arg for {input}");
+            };
+            assert_eq!(
+                resource_or_tag_value(raw).unwrap(),
+                mod_api::CommandArgumentValue::ResourceOrTag {
+                    tag: true,
+                    id: mod_api::Identifier::parse(expected).unwrap(),
+                },
+                "{input}"
+            );
+        }
+
+        // Invalid text is refused.
+        for refused in [
+            "biome",
+            "biome BadUpper",
+            "biome #BadUpper",
+            "biome a:b:c",
+            "biome #a:b:c",
+        ] {
+            assert!(
+                dispatcher.parse(refused, &registries).executable().is_err(),
+                "{refused} should be refused"
+            );
+        }
+        // Bare `#` parses as `#minecraft:` in vanilla's key-only parser (so `#` still completes),
+        // and value conversion refuses the empty path before a listener runs.
+        assert!(resource_or_tag_value("#minecraft:").is_err());
+
+        // Completion offers both `#tags` and entry ids of the named registry.
+        let parse = dispatcher.parse("biome ", &registries);
+        let offered: Vec<String> = dispatcher
+            .client_suggestions(&parse, "biome ".len(), &registries)
+            .1
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert!(
+            offered.contains(&"#minecraft:is_ocean".to_owned()),
+            "expected tag completion in {offered:?}"
+        );
+        assert!(
+            offered.contains(&"minecraft:plains".to_owned()),
+            "expected entry completion in {offered:?}"
+        );
+        assert!(
+            offered.contains(&"minecraft:desert".to_owned()),
+            "expected entry completion in {offered:?}"
+        );
+
+        let tag_parse = dispatcher.parse("biome #", &registries);
+        let tag_offered: Vec<String> = dispatcher
+            .client_suggestions(&tag_parse, "biome #".len(), &registries)
+            .1
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(tag_offered, vec!["#minecraft:is_ocean"]);
     }
 
     #[test]
