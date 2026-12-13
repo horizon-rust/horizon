@@ -244,4 +244,21 @@ pub trait BlockStatesBackend {
         state: BlockState,
         stack: &ItemStack,
     ) -> Option<bool>;
+    /// Side: server.
+    /// Whether `state` would survive at `pos` (`BlockState.canSurvive(level, pos)`),
+    /// using the same gameplay support, light (sky and block) and `BlockPart`
+    /// (`can_survive`, `can_sustain_plant`, `may_place_on`, `fire_odds`) rules as
+    /// placement and shape updates. Read-only: changes nothing and loads no chunks.
+    /// Reads active and parked server levels. Returns `Err(LevelReadError::Stale)`
+    /// for a stale or closed level handle, and `Err(LevelReadError::Unavailable)` on
+    /// a client, for an unloaded or out-of-height position, for an unknown state, or
+    /// when a recursive query prevents a complete Part evaluation.
+    #[access(WorldOnly)]
+    #[game_method(level_can_survive_read)]
+    fn level_can_survive(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockState,
+    ) -> Result<bool, LevelReadError>;
 }
