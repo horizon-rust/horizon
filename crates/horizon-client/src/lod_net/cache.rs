@@ -15,7 +15,9 @@
 //! save's `far_changes`) drop the tiles over them, so a build shows in the
 //! next tile asked for once its chunk is saved (when it unloads, or about 10
 //! seconds after it changed while loaded: vanilla's eager chunk saving).
-use super::{Request, reply};
+use super::Request;
+#[cfg(test)]
+use super::reply;
 use crate::{
     save::{SaveDir, far_changes::Changed},
     streaming::LodSource,
@@ -25,8 +27,8 @@ use std::{
     sync::{Arc, Weak},
 };
 
-/// What the kept tiles may weigh, replies' bytes: about 4,000 tiles of a
-/// mean 8 KiB (`docs/hosting.md`).
+/// What the kept tiles may weigh, replies' bytes: about 2,500 tiles of a
+/// mean 13 KiB (`docs/hosting.md`).
 pub const MAX_BYTES: usize = 32 << 20;
 /// The strides whose tiles read saved chunks (`save::far_lod`: up to 16
 /// blocks a column): coarser ones are the generator's alone.
@@ -169,12 +171,24 @@ impl TileCache {
     }
 
     /// The reply to `request` from a kept tile.
+    #[cfg(test)]
     pub fn get(
         &mut self,
         level: &str,
         source: &Arc<dyn LodSource>,
         request: &Request,
     ) -> Option<Vec<u8>> {
+        self.get_tile(level, source, request)
+            .map(|tile| reply(request.id, &tile))
+    }
+
+    /// The kept tile `request` asks for, without an id ([`super::encode_tile`]).
+    pub fn get_tile(
+        &mut self,
+        level: &str,
+        source: &Arc<dyn LodSource>,
+        request: &Request,
+    ) -> Option<Arc<[u8]>> {
         let key = self.key(level, source, request);
         let Some(kept) = self.tiles.get_mut(&key) else {
             self.misses += 1;
@@ -185,7 +199,7 @@ impl TileCache {
         self.order.remove(&kept.used);
         kept.used = self.clock;
         self.order.insert(self.clock, key);
-        Some(reply(request.id, &kept.body))
+        Some(kept.body.clone())
     }
 
     /// Keep `tile` ([`super::encode_tile`]), sampled for `request`.
