@@ -95,6 +95,9 @@ pub trait SlotView {
     fn may_place(&self, stack: &ItemStack) -> bool;
     fn may_pickup(&self) -> bool;
     fn allow_modification(&self) -> bool;
+    /// Replace the slot's stack directly (`Slot.set`), without running take side effects
+    /// such as crafting ingredient consumption or merchant trade accounting.
+    fn set(&mut self, stack: Option<ItemStack>);
     fn safe_insert(&mut self, stack: Option<ItemStack>, count: u32) -> Option<ItemStack>;
     fn safe_take(&mut self, count: u32, max: u32) -> Option<ItemStack>;
 }
@@ -110,6 +113,18 @@ impl CarriedAccess<'_> {
         *self.0 = stack;
     }
 }
+/// Which phase of menu click-stacking dispatch is running (`tryItemClickBehaviourOverride`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
+// exhaustive: the three vanilla click-stacking phases
+pub enum StackedOnOtherDirection {
+    /// The global `Hooks::item_stacked_on_other` event, before either item override.
+    #[default]
+    Event,
+    /// The carried item's `ItemPart::item_stacked_on_other` (`Item.overrideStackedOnOther`).
+    CarriedOnOther,
+    /// The clicked slot item's `ItemPart::item_stacked_on_other` (`Item.overrideOtherStackedOnMe`).
+    OtherStackedOnMe,
+}
 // no wire: borrowed call-scoped view; transport uses owned snapshots rather than serializing references.
 /// A pickup click's slot and cursor, including empty stacks.
 // exhaustive: the game builds it with a literal; mods only read it
@@ -120,6 +135,7 @@ pub struct StackedOnOther<'a> {
     pub container: usize,
     pub container_slot: usize,
     pub primary: bool,
+    pub direction: StackedOnOtherDirection,
     pub carried: CarriedAccess<'a>,
     pub clicked: &'a mut dyn SlotView,
     pub cancellation_result: bool,

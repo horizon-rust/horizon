@@ -403,6 +403,9 @@ impl SlotView for MenuSlotView<'_, '_> {
             self.may_pickup() && self.may_place(&empty)
         }
     }
+    fn set(&mut self, stack: Option<ItemStack>) {
+        self.menu.put(self.env, self.slot, stack);
+    }
     fn safe_insert(&mut self, mut stack: Option<ItemStack>, count: u32) -> Option<ItemStack> {
         self.menu
             .safe_insert(self.env, self.slot, &mut stack, count);
@@ -4319,6 +4322,7 @@ pub(crate) mod tests {
                 container: MAIN,
                 container_slot: 0,
                 primary: true,
+                direction: mod_api::StackedOnOtherDirection::Event,
                 carried: CarriedAccess(&mut carried),
                 clicked: &mut view,
                 cancellation_result: false,
@@ -4339,6 +4343,21 @@ pub(crate) mod tests {
                     grid
                 )]
             );
+        });
+    }
+
+    #[test]
+    fn menu_slot_view_set_replaces_slot_without_consuming_crafting_grid() {
+        with_menu(Kind::Crafting, |env, menu| {
+            menu.creative = false;
+            menu.set_slot(env, 1, stack("oak_log", 1));
+            menu.settle(env);
+            let mut view = MenuSlotView { menu, env, slot: 0 };
+            view.set(None);
+            assert!(menu.slot(0).is_none());
+            // Direct `set` does not run `on_take`, so the crafting grid and crafted log stay untouched.
+            assert_eq!(menu.slot(1).cloned(), stack("oak_log", 1));
+            assert!(menu.item_crafted.is_empty());
         });
     }
 
@@ -4601,6 +4620,7 @@ pub(crate) mod tests {
                     container: MAIN,
                     container_slot: 0,
                     primary: true,
+                    direction: mod_api::StackedOnOtherDirection::Event,
                     carried: CarriedAccess(&mut carried),
                     clicked: &mut view,
                     cancellation_result: false,
