@@ -10830,10 +10830,11 @@ impl Renderer {
             frame.weather,
             frame.weather_time,
         );
-        // Native mods' world primitives, drawn as the world is: its jittered projection, the
-        // line widths in the frame's pixels as the gizmo lines'.
+        let pack = self.pack_blocks(frame, fog, globals.fog_ends);
         let world_primitives = !frame.title && {
             let (uploads, encoder) = (&mut self.uploads, &mut encoder);
+            self.world_primitives
+                .set_core_blocks(&pack, views.primary(), pose, jitter, fog_color);
             self.world_primitives
                 .set_world_warp(WorldWarp::uniform(frame.world_warp));
             self.world_primitives.prepare(
@@ -10845,7 +10846,6 @@ impl Renderer {
                 &self.entity_atlas,
             )
         };
-        let pack = self.pack_blocks(frame, fog, globals.fog_ends);
         self.write_core_text(&pack, views.primary(), pose, jitter, fog_color);
         let outline_edges = frame.outline.len().min(MAX_OUTLINE_EDGES as usize);
         if outline_edges > 0 {

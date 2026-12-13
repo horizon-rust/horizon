@@ -100,6 +100,30 @@ pub fn translate_core_with(
     translate_core_mapped(vertex, fragment, defines, include, glue, provided, None)
 }
 
+/// One GLSL core shader stage and its resource directory for relative `#include`s.
+pub(crate) struct CoreStage<'a> {
+    pub src: &'a str,
+    pub dir: &'a str,
+}
+
+/// Which stage of a core-shader pair failed translation.
+#[derive(Debug)]
+pub(crate) enum CoreStageError {
+    Vertex(String),
+    Fragment(String),
+    Link(String),
+}
+
+impl CoreStageError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Vertex(e) => format!("vertex shader: {e}"),
+            Self::Fragment(e) => format!("fragment shader: {e}"),
+            Self::Link(e) => e,
+        }
+    }
+}
+
 pub(crate) fn translate_core_mapped(
     vertex: &str,
     fragment: &str,
@@ -110,41 +134,77 @@ pub(crate) fn translate_core_mapped(
     fragment_glue: Option<&FragmentGlue<'_>>,
 ) -> Result<CoreProgram, String> {
     const CORE: &str = "minecraft:shaders/core/";
-    let vertex_text = glsl_fixups::fixups(&strip_null_directives(&strip_comments(&expand(
-        vertex, CORE, include,
-    )?)));
-    let fragment_text = glsl_fixups::fixups(&strip_null_directives(&strip_comments(&expand(
-        fragment, CORE, include,
-    )?)));
+    translate_core_in_dirs(
+        CoreStage {
+            src: vertex,
+            dir: CORE,
+        },
+        CoreStage {
+            src: fragment,
+            dir: CORE,
+        },
+        defines,
+        include,
+        glue,
+        provided,
+        fragment_glue,
+    )
+    .map_err(CoreStageError::into_message)
+}
+
+pub(crate) fn translate_core_in_dirs(
+    vertex: CoreStage<'_>,
+    fragment: CoreStage<'_>,
+    defines: &[&str],
+    include: &dyn Fn(&str) -> Option<String>,
+    glue: &Glue,
+    provided: &dyn Fn(&str) -> bool,
+    fragment_glue: Option<&FragmentGlue<'_>>,
+) -> Result<CoreProgram, CoreStageError> {
+    let vertex_text = glsl_fixups::fixups(&strip_null_directives(&strip_comments(
+        &expand(vertex.src, vertex.dir, include).map_err(CoreStageError::Vertex)?,
+    )));
+    let fragment_text = glsl_fixups::fixups(&strip_null_directives(&strip_comments(
+        &expand(fragment.src, fragment.dir, include).map_err(CoreStageError::Fragment)?,
+    )));
     let mut names = Names::default();
-    let vertex_code = rewrite(&vertex_text, ShaderStage::Vertex, glue, &mut names, None)
-        .map_err(|e| format!("vertex shader: {e}"))?;
-    let fragment_code = rewrite(
+    let (vertex_code, vertex_prelude_lines) =
+        rewrite(&vertex_text, ShaderStage::Vertex, glue, &mut names, None)
+            .map_err(CoreStageError::Vertex)?;
+    let vertex = compile(
+        ShaderStage::Vertex,
+        &vertex_code,
+        vertex_prelude_lines,
+        defines,
+        &names,
+        provided,
+    )
+    .map_err(CoreStageError::Vertex)?;
+    let (fragment_code, fragment_prelude_lines) = rewrite(
         &fragment_text,
         ShaderStage::Fragment,
         glue,
         &mut names,
         fragment_glue,
     )
-    .map_err(|e| format!("fragment shader: {e}"))?;
-    let vertex = compile(ShaderStage::Vertex, &vertex_code, defines, &names, provided)
-        .map_err(|e| format!("vertex shader: {e}"))?;
+    .map_err(CoreStageError::Fragment)?;
     let fragment = compile(
         ShaderStage::Fragment,
         &fragment_code,
+        fragment_prelude_lines,
         defines,
         &names,
         provided,
     )
-    .map_err(|e| format!("fragment shader: {e}"))?;
+    .map_err(CoreStageError::Fragment)?;
     let given = locations(&vertex, false);
     if let Some(missing) = locations(&fragment, true)
         .into_iter()
         .find(|l| !given.contains(l))
     {
-        return Err(format!(
+        return Err(CoreStageError::Link(format!(
             "the fragment shader reads location {missing}, which the vertex shader doesn't write"
-        ));
+        )));
     }
     Ok(CoreProgram {
         vertex,
@@ -421,14 +481,15 @@ impl Names {
     }
 }
 
-/// One stage written again for naga (see the module's notes).
+/// One stage written again for naga (see the module's notes), with the number of prelude lines
+/// inserted before the shader's own code so error lines can be mapped back.
 fn rewrite(
     text: &str,
     stage: ShaderStage,
     glue: &Glue,
     names: &mut Names,
     fragment_glue: Option<&FragmentGlue<'_>>,
-) -> Result<String, String> {
+) -> Result<(String, usize), String> {
     let vertex = stage == ShaderStage::Vertex;
     let mut out = String::from("#version 450 core\n");
     if vertex {
@@ -444,6 +505,7 @@ fn rewrite(
     }
     // Where the pack's own code starts: the glue above it is left as it is.
     let pack_start = out.len();
+    let prelude_lines = out.matches('\n').count();
     let mut outputs: Vec<&str> = Vec::new();
     let mut color_output = false;
     let explicit: Vec<u32> = if vertex {
@@ -619,9 +681,9 @@ fn rewrite(
                 glue.color,
             )
             .unwrap();
-            return Ok(code);
+            return Ok((code, prelude_lines));
         }
-        return Ok(out);
+        return Ok((out, prelude_lines));
     }
     // The pack's `gl_VertexID` and 26.3's `gl_VertexIndex` both mean vanilla's vertex number
     // (four per quad, an `int`): both read the glue's expression, which for a pipeline that
@@ -641,7 +703,7 @@ fn rewrite(
         glue.setup, glue.finish
     )
     .unwrap();
-    Ok(code)
+    Ok((code, prelude_lines))
 }
 
 /// `void main()` becomes `void hz_main()`.
@@ -665,10 +727,12 @@ fn rename_main(text: &str) -> String {
     out
 }
 
-/// Parses and validates one stage; errors name the line of the rewritten code.
+/// Parses and validates one stage; errors name the line relative to the shader's own code
+/// (past `prelude_lines`).
 fn compile(
     stage: ShaderStage,
     code: &str,
+    prelude_lines: usize,
     defines: &[&str],
     names: &Names,
     provided: &dyn Fn(&str) -> bool,
@@ -679,7 +743,8 @@ fn compile(
         options.defines.insert(name.to_owned(), value.to_owned());
     }
     // Both recurse per level of the shader's nesting: on the stack sized for it.
-    let (module, info) = horizon_shaders::on_glsl_stack(|| parse_and_validate(&options, code))??;
+    let (module, info) =
+        horizon_shaders::on_glsl_stack(|| parse_and_validate(&options, code, prelude_lines))??;
     let entry = info.get_entry_point(0);
     for (handle, global) in module.global_variables.iter() {
         let Some(binding) = global.binding.as_ref().map(|b| b.binding) else {
@@ -701,6 +766,7 @@ fn compile(
 fn parse_and_validate(
     options: &Options,
     code: &str,
+    prelude_lines: usize,
 ) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
     let module = horizon_shaders::parse_glsl(options, code).map_err(|e| {
         const MAX_ERRORS: usize = 5;
@@ -711,8 +777,12 @@ fn parse_and_validate(
             .take(MAX_ERRORS)
             .map(|e| {
                 let start = e.meta.to_range().map_or(0, |r| r.start);
-                let line = code[..start.min(code.len())].matches('\n').count() + 1;
-                let source = code.lines().nth(line - 1).unwrap_or("").trim();
+                let raw_line = code[..start.min(code.len())].matches('\n').count() + 1;
+                let source = code.lines().nth(raw_line - 1).unwrap_or("").trim();
+                let line = raw_line
+                    .checked_sub(prelude_lines)
+                    .filter(|&l| l > 0)
+                    .unwrap_or(raw_line);
                 format!("line {line} ({source}): {}", e.kind)
             })
             .collect::<Vec<_>>()
@@ -1157,6 +1227,7 @@ mod tests {
         let err = compile(
             ShaderStage::Fragment,
             &code,
+            0,
             &[],
             &Names::default(),
             &|_| true,

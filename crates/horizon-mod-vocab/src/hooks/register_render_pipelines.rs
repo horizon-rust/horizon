@@ -50,6 +50,33 @@ mod render colour rule (`docs/design/mod-api/mod-render-colour.md`): the functio
 light, 1.0 is paper white, more is brighter, and alpha is coverage. A file that declares its own
 bindings or entry points is refused.
 
+### Vanilla-style GLSL core shaders
+
+Call `.vertex_shader(vertex_id)` (and optionally `.define(name)` / `.define_value(name, value)`)
+to build a pipeline from a vanilla-style two-stage GLSL core shader pair instead:
+
+```rust,ignore
+event.pipelines.push(
+    RenderPipeline::new(
+        Identifier::parse("example:beam").unwrap(),
+        Identifier::parse("example:beam").unwrap(),
+        PipelineBlend::Additive,
+        WorldDepth::Tested,
+    )
+    .vertex_shader(Identifier::parse("example:beam").unwrap())
+    .define("USE_PULSE")
+    .define_value("PULSE_SPEED", "4.0"),
+);
+```
+
+`vertex` resolves to `assets/<ns>/shaders/core/<path>.vsh` and `fragment` resolves to
+`assets/<ns>/shaders/core/<path>.fsh`. Both stages support `#include` and `#moj_import` (both
+`<ns:path>` under `shaders/include/` and `"relative"` paths), vanilla's `Position`, `UV0` and
+`Color` vertex attributes, and vanilla's `Globals`, `Projection`, `DynamicTransforms` and `Fog`
+uniform blocks. A `.textured(...)` GLSL pipeline also binds `Sampler0` (the atlas texture) and
+provides `#include <horizon:pipeline_sprite.glsl>` with `sampleSprite(vec2 uv)` for repeating
+within the sprite's atlas rectangle.
+
 Resolve the pipeline with `host.render_assets().render_pipeline(&id)` in `client_setup` and again
 in `client_resources_reloaded`, then draw with `WorldDrawContext::pipeline_quads` from
 `submit_custom_geometry` or `render_level_stage`. A resource reload builds every registered
