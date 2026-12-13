@@ -238,7 +238,7 @@ pub(super) fn load_world_rest(
             let mobs = named_scope(scope, "mobs", || text(load_mobs()));
             let transformers = named_scope(scope, "transformers", || text(load_transformers()));
             let providers = named_scope(scope, "providers", || {
-                startup::time("rest.providers", || Providers::load(root))
+                startup::time("rest.providers", || Arc::new(Providers::load(root)))
             });
             let music = named_scope(scope, "music", || {
                 startup::time("rest.music", || {
@@ -292,7 +292,7 @@ pub(super) fn load_world_rest(
             text(load_animate()),
             text(load_mobs()),
             text(load_transformers()),
-            Providers::load(root),
+            Arc::new(Providers::load(root)),
             startup::time("rest.music", || {
                 horizon_client::music::MusicTables::load(root)
             }),
