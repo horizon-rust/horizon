@@ -48,7 +48,7 @@ struct Out {
         if tint.x >= 0.0 {
             glint = vec4(max(glint.r, max(glint.g, glint.b)) * tint, glint.a);
         }
-        return vec4(glint.rgb * glint.rgb, mask);
+        return vec4(glint.rgb * glint.rgb * in.color.rgb * in.color.a, mask * in.color.a);
     }
     let c = textureSample(atlas, atlas_sampler, in.uv) * in.color;
     if c.a < 0.004 { discard; }

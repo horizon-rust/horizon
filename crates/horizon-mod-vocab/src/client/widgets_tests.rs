@@ -365,3 +365,24 @@ fn an_ignored_press_starts_no_double_click() {
     let edit = &widgets.text_field(a).unwrap().edit;
     assert_eq!((edit.highlight, edit.cursor), (2, 2));
 }
+
+#[test]
+fn gui_draw_item_tinted_default_skips_zero_alpha_and_forwards_visible() {
+    struct ItemRecorder(Vec<([f32; 2], Option<String>)>);
+    impl DrawContext for ItemRecorder {
+        fn gui_draw_item_with(
+            &mut self,
+            _stack: &crate::ItemStack,
+            at: [f32; 2],
+            text: Option<&str>,
+        ) {
+            self.0.push((at, text.map(str::to_owned)));
+        }
+    }
+    let stack = crate::ItemStack::of(crate::ItemKey(1));
+    let mut rec = ItemRecorder(Vec::new());
+    rec.gui_draw_item_tinted(&stack, [4.0, 8.0], Some("3"), 0x00FF_8040);
+    assert!(rec.0.is_empty(), "zero alpha must draw nothing");
+    rec.gui_draw_item_tinted(&stack, [4.0, 8.0], Some("3"), 0x80FF_8040);
+    assert_eq!(rec.0, vec![([4.0, 8.0], Some("3".to_owned()))]);
+}

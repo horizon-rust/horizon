@@ -30,6 +30,8 @@ mod model_reducing;
 mod pack_text;
 pub mod pictures;
 pub(crate) mod sprite_modifiers;
+mod tint;
+pub use tint::{multiply_abgr, rgba};
 
 /// A sprite's atlas region, and its size in GUI pixels: the size of the
 /// default resources' texture of that name, whatever the resolution of the
@@ -2270,9 +2272,6 @@ fn intersects_scissor(q: &[HudVertex; 6], [x0, y0, x1, y1]: [f32; 4]) -> bool {
         }
     }
     lo[0].max(x0) < hi[0].min(x1) && lo[1].max(y0) < hi[1].min(y1)
-}
-pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
-    (a as u32) << 24 | (b as u32) << 16 | (g as u32) << 8 | r as u32
 }
 /// What [`HudBatch::clip_since`] keeps of quad `q` inside `x0, y0, x1, y1`, appended to `out`.
 fn clip_quad(q: [HudVertex; 6], [x0, y0, x1, y1]: [f32; 4], out: &mut Vec<HudVertex>) {
