@@ -226,6 +226,8 @@ impl ArmorStandAssets {
                     "wings",
                     "wolf_body",
                     "horse_body",
+                    "llama_body",
+                    "nautilus_body",
                 ] {
                     // Every layer of the kind: leather's overlay is layer 1.
                     let layers: Vec<(String, Option<u32>)> = v["layers"][kind]
@@ -308,6 +310,8 @@ pub(super) fn worn_equipment_layers<'a>(
     let body_kind = match m.species() {
         Species::Wolf => Some("wolf_body"),
         Species::Horse | Species::ZombieHorse | Species::SkeletonHorse => Some("horse_body"),
+        Species::Llama | Species::TraderLlama => Some("llama_body"),
+        Species::Nautilus | Species::ZombieNautilus => Some("nautilus_body"),
         _ => None,
     };
     let body = body_kind.and_then(|kind| {
@@ -1005,12 +1009,8 @@ impl Game<'_> {
         let sweep = self.sweep_before_hit("minecraft:armor_stand", crit);
         let hurt = self.hit_armor_stand(i, |g, area, id| {
             let knockback = if admitted {
-                g.extra_knockback(
-                    "minecraft:armor_stand",
-                    Some([at.x, at.y, at.z]),
-                    scale,
-                )
-                .0
+                g.extra_knockback("minecraft:armor_stand", Some([at.x, at.y, at.z]), scale)
+                    .0
             } else {
                 0.0
             };
@@ -1399,8 +1399,7 @@ impl Game<'_> {
         let (water_height, lava_height) =
             a.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context);
         let in_water = water_height > 0.0;
-        let medium =
-            horizon_client::entities::StandMedium::from_heights(water_height, lava_height);
+        let medium = horizon_client::entities::StandMedium::from_heights(water_height, lava_height);
         // Entity.collide asks for the entities meeting the box stretched
         // by this tick's movement (the fluid push is already in it).
         pass.nearby.clear();
@@ -1453,9 +1452,7 @@ impl Game<'_> {
         ) {
             // LivingEntity.aiStep: `travel` first, then the blocks' push.
             a.tick_settle(medium, step);
-            a.push_by_bubble_column_over(world, registry, facts, collision, |pos| {
-                tops.push(pos)
-            });
+            a.push_by_bubble_column_over(world, registry, facts, collision, |pos| tops.push(pos));
         }
         let section_step = (a.id, a.previous, a.position);
         loud |= !tops.is_empty();
@@ -1468,8 +1465,7 @@ impl Game<'_> {
             a.enchantment_fall_distance = 0.0;
         } else {
             // Entity.checkFallDamage narrows each movement before adding to the double.
-            a.enchantment_fall_distance +=
-                f64::from((a.previous.y - a.position.y).max(0.0) as f32);
+            a.enchantment_fall_distance += f64::from((a.previous.y - a.position.y).max(0.0) as f32);
         }
         let landed = a.on_ground && a.enchantment_fall_distance > 0.0;
         if a.on_ground {
@@ -1492,13 +1488,7 @@ impl Game<'_> {
         self.armor_stands[i].stick_in_blocks(&self.world, self.res.facts());
         let a = &self.armor_stands[i];
         if !a.marker && !a.no_gravity {
-            self.entity_powder_snow_particles(
-                a.previous,
-                a.position,
-                a.bounds(),
-                a.velocity,
-                true,
-            );
+            self.entity_powder_snow_particles(a.previous, a.position, a.bounds(), a.velocity, true);
         }
         // LivingEntity.aiStep calls pushEntities after travel. The stand's
         // own doPush is empty; only this shove runs.
@@ -3098,14 +3088,14 @@ fn usable_equipment_slot(stand: &ArmorStand, wanted: usize) -> usize {
 #[path = "armor_stands/burn_drop_tests.rs"]
 mod burn_drop_tests;
 #[cfg(test)]
+#[path = "armor_stands/death_time_tests.rs"]
+mod death_time_tests;
+#[cfg(test)]
 #[path = "armor_stands/hit_event_tests.rs"]
 mod hit_event_tests;
 #[cfg(test)]
 #[path = "armor_stands/swap_tests.rs"]
 mod swap_tests;
-#[cfg(test)]
-#[path = "armor_stands/death_time_tests.rs"]
-mod death_time_tests;
 #[cfg(test)]
 mod push_tests {
     use super::super::minecarts::{CartKind, Minecart};
@@ -3234,7 +3224,7 @@ mod worn_equipment_tests {
     /// The equipment table the tests resolve against, built here: two assets
     /// with the same layers under different names, iron's three layer types
     /// and leather's dyeable pair.
-    fn assets() -> ArmorStandAssets {
+    pub(super) fn assets() -> ArmorStandAssets {
         use horizon_assets::resource_source::Resource;
         let json = |layers: &str| Resource::bytes(format!(r#"{{"layers":{layers}}}"#).into_bytes());
         ArmorStandAssets::load(
@@ -3288,6 +3278,17 @@ mod worn_equipment_tests {
                                  "dyeable":{}}]}"#,
                         ),
                     ),
+                    (
+                        "assets/minecraft/equipment/red_carpet.json".into(),
+                        json(r#"{"llama_body":[{"texture":"minecraft:red"}]}"#),
+                    ),
+                    (
+                        "assets/minecraft/equipment/gold.json".into(),
+                        json(
+                            r#"{"horse_body":[{"texture":"minecraft:gold"}],
+                                "nautilus_body":[{"texture":"minecraft:gold"}]}"#,
+                        ),
+                    ),
                 ]),
             ),
             None,
@@ -3295,7 +3296,7 @@ mod worn_equipment_tests {
     }
     /// A husk built here, without the prepared resources a test machine may not have:
     /// its own model, and the baby one the renderer picks while it is a baby.
-    fn husk() -> Mob {
+    pub(super) fn husk() -> Mob {
         let model = Arc::new(Part {
             name: "root".into(),
             pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
@@ -3352,7 +3353,7 @@ mod worn_equipment_tests {
     }
     /// A stack wearing `asset` in `slot` when it has one (`None`: the component
     /// names the slot but no asset, as `carved_pumpkin`'s does).
-    fn worn(item: &str, slot: &str, asset: Option<&str>) -> ItemStack {
+    pub(super) fn worn(item: &str, slot: &str, asset: Option<&str>) -> ItemStack {
         let mut stack = ItemStack::new(item, 1);
         let mut fields = vec![("slot", Tag::String(slot.into()))];
         if let Some(asset) = asset {
@@ -3498,74 +3499,11 @@ mod worn_equipment_tests {
             "entity/equipment/humanoid_leggings/iron"
         );
     }
-    /// `WolfArmorLayer` and `SimpleEquipmentLayer(HORSE_BODY)` draw every layer of
-    /// the body stack's asset (`EquipmentLayerRenderer.renderLayers`): wolf armour's
-    /// dyeable overlay has no colour when undyed, so only a dyed stack draws it, in
-    /// the dye's colour; leather horse armour's base takes the dye over its brown,
-    /// and its overlay is drawn untinted over it.
-    #[test]
-    fn body_armour_draws_its_assets_layers_in_the_dye_colour() {
-        let assets = assets();
-        let items = Items::for_tests(Default::default());
-        let body = |m: &Mob| -> Vec<(String, u32)> {
-            let worn = worn_equipment_layers(m, &items, &assets);
-            horizon_client::mobs::render::layers(m, 0.0, &worn)
-                .into_iter()
-                .filter(|l| l.worn == Some(mod_api::EquipmentRenderSlot::Body))
-                .map(|l| (l.texture.to_string(), l.color))
-                .collect()
-        };
-        let of = |species: Species, stack: ItemStack| {
-            let mut m = husk();
-            Arc::make_mut(&mut m.kind).species = species;
-            m.extra.tame = true;
-            m.extra.set_body_stack(Some(stack));
-            m
-        };
-        let scute = "entity/equipment/wolf_body/armadillo_scute";
-        let armour = worn(
-            "minecraft:wolf_armor",
-            "body",
-            Some("minecraft:armadillo_scute"),
-        );
-        let mut wolf = of(Species::Wolf, armour.clone());
-        assert_eq!(body(&wolf), [(scute.to_owned(), 0xFFFF_FFFF)]);
-        let mut red = armour;
-        red.data_mut().dyed_color = Some(0xFF_0000);
-        wolf.extra.set_body_stack(Some(red));
-        assert_eq!(
-            body(&wolf),
-            [
-                (scute.to_owned(), 0xFFFF_FFFF),
-                (format!("{scute}_overlay"), 0xFF00_00FF),
-            ]
-        );
-        let leather = "entity/equipment/horse_body/leather";
-        let armour = worn(
-            "minecraft:leather_horse_armor",
-            "body",
-            Some("minecraft:leather"),
-        );
-        let mut horse = of(Species::Horse, armour.clone());
-        assert_eq!(
-            body(&horse),
-            [
-                (leather.to_owned(), 0xFF40_65A0),
-                (format!("{leather}_overlay"), 0xFFFF_FFFF),
-            ]
-        );
-        let mut blue = armour;
-        blue.data_mut().dyed_color = Some(0x00_00FF);
-        horse.extra.set_body_stack(Some(blue));
-        assert_eq!(
-            body(&horse),
-            [
-                (leather.to_owned(), 0xFFFF_0000),
-                (format!("{leather}_overlay"), 0xFFFF_FFFF),
-            ]
-        );
-    }
 }
+
+#[cfg(test)]
+#[path = "armor_stands/mount_body_armor_tests.rs"]
+mod mount_body_armor_tests;
 
 #[cfg(test)]
 mod pumpkin_equippable_use_tests {
@@ -4314,9 +4252,7 @@ mod stand_shulker_join_order_tests {
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap(),
-        );
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
         game.block_ticks
             .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
             .unwrap();
@@ -4327,8 +4263,7 @@ mod stand_shulker_join_order_tests {
         // The stand joins after it, falling toward the floor with its head
         // in the swept lid box (the shell's bottom face is at y 202, the
         // stand's top just above it).
-        assert!(game
-            .run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
+        assert!(game.run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
         assert!(game.run_command(
             "summon minecraft:armor_stand 8.5 200.03 8.5 {Health:20f,Motion:[0.0d,-0.026d,0.0d]}"
         ));

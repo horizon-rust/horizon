@@ -437,6 +437,17 @@ impl Game<'_> {
         if species != Species::SkeletonHorse && self.feed_mount(index, item) {
             return true;
         }
+        let body_fits = held
+            .as_ref()
+            .is_some_and(|s| self.body_armor_fits(species, &self.mobs[index].kind.id, s));
+        let body_sound = body_fits.then(|| {
+            held.as_ref()
+                .and_then(|s| horizon_client::item_sync::equip_sound(s, self.res.items()))
+                .map_or(
+                    std::borrow::Cow::Borrowed("minecraft:item.armor.equip_generic"),
+                    std::borrow::Cow::Owned,
+                )
+        });
         let m = &mut self.mobs[index];
         // `AbstractHorse.mobInteract` seats, saddles and arms no baby, but
         // `AbstractChestedHorse.mobInteract` chests one: its branch has no baby
@@ -444,49 +455,47 @@ impl Game<'_> {
         let baby = m.is_baby();
         let at = m.center();
         let tamed = m.extra.tame;
-        let sound = if item == "minecraft:saddle" && tamed && !m.extra.saddled() && !baby {
-            m.set_saddle(held.map(|s| ItemStack { count: 1, ..s }));
-            horizon_client::mobs::finalize::guarantee_equipped_drop(
-                m,
-                horizon_items::equipment::SADDLE,
-            );
-            // Camel.getSaddleSound (the equip sound of a camel's saddle).
-            Some(match species {
-                Species::Camel => "minecraft:entity.camel.saddle",
-                Species::CamelHusk => "minecraft:entity.camel_husk.saddle",
-                _ => "minecraft:entity.horse.saddle",
-            })
-        } else if item.ends_with("_horse_armor")
-            && super::mount_menu::can_wear_horse_armor(species)
-            && tamed
-            && m.extra.body_id().is_none()
-            && !baby
-        {
-            m.extra
-                .set_body_stack(held.map(|s| ItemStack { count: 1, ..s }));
-            horizon_client::mobs::finalize::guarantee_equipped_drop(
-                m,
-                horizon_items::equipment::BODY,
-            );
-            Some("minecraft:entity.horse.armor")
-        } else if item == "minecraft:chest"
-            && matches!(species, Species::Donkey | Species::Mule)
-            && tamed
-            && !m.extra.chested
-            && (!baby || !dandelion)
-        {
-            m.extra.chested = true;
-            // AbstractChestedHorse.playChestEquipsSound, which Mule overrides
-            // with its own chest sound.
-            Some(match species {
-                Species::Mule => "minecraft:entity.mule.chest",
-                _ => "minecraft:entity.donkey.chest",
-            })
-        } else {
-            None
-        };
+        let mut equipped_chest = false;
+        let sound: Option<std::borrow::Cow<'static, str>> =
+            if item == "minecraft:saddle" && tamed && !m.extra.saddled() && !baby {
+                m.set_saddle(held.map(|s| ItemStack { count: 1, ..s }));
+                horizon_client::mobs::finalize::guarantee_equipped_drop(
+                    m,
+                    horizon_items::equipment::SADDLE,
+                );
+                // Camel.getSaddleSound (the equip sound of a camel's saddle).
+                Some(std::borrow::Cow::Borrowed(match species {
+                    Species::Camel => "minecraft:entity.camel.saddle",
+                    Species::CamelHusk => "minecraft:entity.camel_husk.saddle",
+                    _ => "minecraft:entity.horse.saddle",
+                }))
+            } else if body_fits && tamed && m.extra.body_id().is_none() && !baby {
+                m.extra
+                    .set_body_stack(held.map(|s| ItemStack { count: 1, ..s }));
+                horizon_client::mobs::finalize::guarantee_equipped_drop(
+                    m,
+                    horizon_items::equipment::BODY,
+                );
+                body_sound
+            } else if item == "minecraft:chest"
+                && matches!(species, Species::Donkey | Species::Mule)
+                && tamed
+                && !m.extra.chested
+                && (!baby || !dandelion)
+            {
+                m.extra.chested = true;
+                equipped_chest = true;
+                // AbstractChestedHorse.playChestEquipsSound, which Mule overrides
+                // with its own chest sound.
+                Some(std::borrow::Cow::Borrowed(match species {
+                    Species::Mule => "minecraft:entity.mule.chest",
+                    _ => "minecraft:entity.donkey.chest",
+                }))
+            } else {
+                None
+            };
         if let Some(sound) = sound {
-            let chest = item == "minecraft:chest";
+            let chest = equipped_chest;
             let m = &mut self.mobs[index];
             let silent = m.silent;
             // `LivingEntity.onEquipItem`: a saddle's or armour's equip sound plays
@@ -507,10 +516,11 @@ impl Game<'_> {
             let feet = [m.position.x, m.position.y, m.position.z];
             if !silent {
                 match seed {
-                    Some(seed) => self
-                        .audio
-                        .play_seeded(sound, Some(feet), 1.0, pitch, seed, None),
-                    None => self.audio.play(sound, Some(feet), 1.0, pitch),
+                    Some(seed) => {
+                        self.audio
+                            .play_seeded(&sound, Some(feet), 1.0, pitch, seed, None)
+                    }
+                    None => self.audio.play(&sound, Some(feet), 1.0, pitch),
                 }
             }
             self.consume_held_for_transfer();
