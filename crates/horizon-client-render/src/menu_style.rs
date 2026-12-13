@@ -145,6 +145,42 @@ pub fn bundled_fonts() -> Option<Fonts> {
     BUNDLED.get().copied()
 }
 
+/// The surfaces the settings pages and the radial dial draw on. The official game gives no
+/// menu style, so they are always vanilla's (`Surfaces::Vanilla`, as in [`NEUTRAL`]); the
+/// flat look remains only so a test can pin it (`with_surfaces`) and the dial's own-look
+/// tests can run whatever the look with no style given uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surfaces {
+    /// Flat fills: panels of see-through glass, flat controls.
+    Flat,
+    /// What vanilla's Options screens draw, from the player's resource packs: the list
+    /// background and its separators for panels, a selection list's outline for the open
+    /// page, and the `widget/*` sprites for controls.
+    Vanilla,
+}
+
+thread_local! {
+    static PINNED: std::cell::Cell<Option<Surfaces>> = const { std::cell::Cell::new(None) };
+}
+
+/// The surfaces the pages draw on: vanilla's, or in this crate's tests the ones
+/// [`with_surfaces`] pinned.
+pub fn surfaces() -> Surfaces {
+    if let Some(pinned) = PINNED.get() {
+        return pinned;
+    }
+    Surfaces::Vanilla
+}
+
+/// Run `f` with the settings pages on `surfaces`, on this thread (tests only).
+#[cfg(test)]
+pub fn with_surfaces<R>(surfaces: Surfaces, f: impl FnOnce() -> R) -> R {
+    let before = PINNED.replace(Some(surfaces));
+    let out = f();
+    PINNED.set(before);
+    out
+}
+
 /// The look given to [`install`], or [`NEUTRAL`].
 #[inline]
 pub fn get() -> &'static MenuStyle {

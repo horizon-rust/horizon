@@ -144,6 +144,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     /// `BlockState.triggerEvent`.
     fn trigger_event(&mut self, state: BlockStateId, pos: BlockPos, a: i32, b: i32) -> bool {
+        // A piston template would extend or retract; one already moving still lands.
+        if self.level.template_suppressed(state) {
+            return false;
+        }
         let data = self.b.data(state);
         if data.is(super::classes::Class::PistonBase) {
             self.piston_trigger_event(pos, state, a, b)
@@ -466,10 +470,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         };
         let next = self.state(r.start);
         if !self.is_pushable(next, r.start, r.push_direction, false, r.piston_direction) {
-            if r.extending
-                && self.b.piston_reaction(next) == PushReaction::Popped
-                && self.is_pushable(next, r.start, r.push_direction, true, r.piston_direction)
-            {
+            // PistonStructureResolver.resolve(): a POPPED block is destroyed
+            // even at the build limit, where isPushable fails on the Y bound.
+            if r.extending && self.b.piston_reaction(next) == PushReaction::Popped {
                 r.to_destroy.push(r.start);
                 return Ok(r);
             }
@@ -716,7 +719,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 b.fluid(state),
             );
             self.set_block(*pos, b.air(), 18);
-            self.game_event(*pos, "minecraft:block_destroy");
+            self.game_event_state(*pos, "minecraft:block_destroy", state);
             to_update.push(state);
         }
         for (i, pos) in to_push.iter().enumerate().rev() {
@@ -848,7 +851,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 volume: 0.5,
                 pitch,
             });
-            self.game_event(pos, "minecraft:block_activate");
+            self.game_event_state(pos, "minecraft:block_activate", extended_state);
         } else if a == 1 || a == 2 {
             self.moving_piston_final_tick(rel(pos, direction));
             let moving = self.moving_piston_state(direction, sticky);
@@ -917,7 +920,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 volume: 0.5,
                 pitch,
             });
-            self.game_event(pos, "minecraft:block_deactivate");
+            self.game_event_state(pos, "minecraft:block_deactivate", moving);
         }
         !refused
     }
@@ -970,14 +973,20 @@ impl Behaviours {
             }
             let mut sim = self.sim(level, ticks);
             let state = sim.state(event.pos);
+            let cause = super::change_cause::active().then(|| sim.tick_cause(state));
             if self.block(state) == event.block
-                && sim.trigger_event(
-                    event.note_override.map_or(state, |(instrument, note)| {
-                        sim.note_played_state(state, instrument, note)
-                    }),
-                    event.pos,
-                    event.param_a,
-                    event.param_b,
+                && super::change_cause::scope(
+                    || cause.unwrap_or(super::change_cause::ChangeCause::Natural),
+                    || {
+                        sim.trigger_event(
+                            event.note_override.map_or(state, |(instrument, note)| {
+                                sim.note_played_state(state, instrument, note)
+                            }),
+                            event.pos,
+                            event.param_a,
+                            event.param_b,
+                        )
+                    },
                 )
             {
                 // ServerLevel.runBlockEvents broadcasts a handled event to
@@ -1011,7 +1020,10 @@ impl Behaviours {
             if !level.is_ticking_chunk(pos.chunk()) || !ticks.moving_piston_has(pos, id) {
                 continue;
             }
-            self.sim(level, ticks).moving_piston_tick(pos);
+            super::change_cause::scope(
+                || super::change_cause::ChangeCause::Piston,
+                || self.sim(level, ticks).moving_piston_tick(pos),
+            );
         }
     }
     /// `ClientLevel.blockEvent`: the client re-runs the block's

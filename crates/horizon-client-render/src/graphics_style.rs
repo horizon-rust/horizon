@@ -18,6 +18,13 @@ fn b() -> &'static SettingsColours {
     &menu_style::get().settings
 }
 mod vanilla;
+
+/// Whether the pages (and the radial dial) draw on vanilla's surfaces: always in the
+/// official game, which gives no menu style; a test may pin the flat look instead
+/// (`menu_style::with_surfaces`).
+pub fn vanilla_surfaces() -> bool {
+    menu_style::surfaces() == menu_style::Surfaces::Vanilla
+}
 thread_local! {
     /// Whether a world is behind the screen, as its backdrop was last drawn ([`veil_over`]): vanilla's
     /// list background is see-through over a world and solid over the menu's.
