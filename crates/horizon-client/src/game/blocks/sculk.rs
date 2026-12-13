@@ -16,11 +16,13 @@ use horizon_client::{
     text::Text,
 };
 use horizon_client_core::who::EventSource;
-use horizon_world::level::sculk::{CALIBRATED_ACTIVE_TICKS, PULSE_TICKS, SENSOR_ACTIVE_TICKS, SHRIEKING_TICKS};
 use horizon_core::{
     geometry::{Aabb, Direction, Vec3},
     position::BlockPos,
     random::RandomSource,
+};
+use horizon_world::level::sculk::{
+    CALIBRATED_ACTIVE_TICKS, PULSE_TICKS, SENSOR_ACTIVE_TICKS, SHRIEKING_TICKS,
 };
 use horizon_world::registry::BlockStateId;
 use mod_api::client::particles::PositionSource;
@@ -1216,8 +1218,7 @@ impl Game<'_> {
         let mut laps = horizon_client::spans::laps();
         self.sculk_prepare();
         laps.lap("sculk_prepare");
-        self.load_warden_tracker();
-        self.sculk.tracker.tick();
+        self.tick_warden_tracker();
         self.tick_darkness_blend();
         laps.lap("sculk_wardens");
         self.sculk_step_on();
@@ -1425,7 +1426,9 @@ impl Game<'_> {
         };
         let mut active_ticks = None;
         self.native_sculk_pulse_length("sensor_active", default, &mut active_ticks);
-        self.with_level(|b, level, ticks| b.sculk_sensor_activate(level, ticks, pos, power, active_ticks));
+        self.with_level(|b, level, ticks| {
+            b.sculk_sensor_activate(level, ticks, pos, power, active_ticks)
+        });
         self.process_level_events()?;
         // tryResonateVibration.
         if (1..=15).contains(&frequency) {

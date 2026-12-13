@@ -79,6 +79,8 @@ pub(super) struct NativeLifecycle {
     pub(super) pending_item_spawns: Vec<(u32, String, i32, [f64; 3])>,
     /// The log has named the entity id exhaustion (`entity_ids_exhausted`).
     pub(super) ids_exhausted_told: bool,
+    /// Guest connections whose `entity_tick_pre` canceled their `ServerPlayer.tick` this tick.
+    pub(in crate::game) canceled_player_ticks: Vec<u32>,
 }
 
 impl NativeLifecycle {

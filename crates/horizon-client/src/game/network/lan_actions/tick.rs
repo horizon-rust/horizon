@@ -9,9 +9,78 @@ impl Game<'_> {
         self.pickup_columns = None;
     }
 
+    /// Whether guest `conn` had its `ServerPlayer.tick` canceled by `entity_tick_pre` this tick.
+    pub(in crate::game) fn player_tick_canceled(&self, conn: u32) -> bool {
+        let canceled = &self.native_lifecycle.canceled_player_ticks;
+        !canceled.is_empty() && canceled.contains(&conn)
+    }
+
+    /// Load and tick the warden spawn tracker unless its owning player's tick was canceled.
+    pub(in crate::game) fn tick_warden_tracker(&mut self) {
+        self.load_warden_tracker();
+        if !self.warden_tracker_player_canceled() {
+            self.sculk.tracker.tick();
+        }
+    }
+
+    /// Whether the player owning `self.sculk.tracker` had its `ServerPlayer.tick` canceled this tick.
+    pub(in crate::game) fn warden_tracker_player_canceled(&self) -> bool {
+        let canceled = &self.native_lifecycle.canceled_player_ticks;
+        if canceled.is_empty() {
+            return false;
+        }
+        let Some(host) = self.lan.as_ref() else {
+            return false;
+        };
+        if let Some(owner) = host.owner.as_ref() {
+            host.hub
+                .guests
+                .iter()
+                .find(|g| g.uuid == owner.uuid && host.hub.here(g))
+                .is_some_and(|g| canceled.contains(&g.conn))
+        } else {
+            let mut here = host.hub.guests.iter().filter(|g| host.hub.here(g));
+            here.next().is_some()
+                && host
+                    .hub
+                    .guests
+                    .iter()
+                    .filter(|g| host.hub.here(g))
+                    .all(|g| canceled.contains(&g.conn))
+        }
+    }
+
     fn tick_guests_inner(&mut self) {
         // `EntityEvent.Size` for the poses the guests' moves set since the last tick.
         self.native_guest_sizes();
+        self.native_lifecycle.canceled_player_ticks.clear();
+        let mut round = self.native_tick_round();
+        let each = round.each("minecraft:player");
+        if round.is_listening()
+            && let Some(host) = self.lan.as_ref()
+        {
+            let players: Vec<(u32, u32)> = host
+                .hub
+                .guests
+                .iter()
+                .filter(|g| host.hub.here(g))
+                .map(|g| (g.conn, g.entity_id as u32))
+                .collect();
+            for (conn, entity_id) in players {
+                let ticks = if each {
+                    self.native_tick_pre_one(&mut round, entity_id, "minecraft:player")
+                } else {
+                    self.native_tick_pre_batch(
+                        &mut round,
+                        entity_id,
+                        crate::game::native_ticks::TickKind::Fixed("minecraft:player"),
+                    )
+                };
+                if !ticks {
+                    self.native_lifecycle.canceled_player_ticks.push(conn);
+                }
+            }
+        }
         self.tick_guest_cameras();
         self.lan_merchant_tick();
         self.lan_stations_tick();
@@ -28,6 +97,10 @@ impl Game<'_> {
             for g in &host.hub.guests {
                 if g.participates_in_player_simulation()
                     && host.hub.here(g)
+                    && !self
+                        .native_lifecycle
+                        .canceled_player_ticks
+                        .contains(&g.conn)
                     && !self.server_trips.iter().any(|t| t.is(g.conn))
                 {
                     host.play.entry(g.conn).or_default().level_up_sound.tick();
@@ -35,6 +108,9 @@ impl Game<'_> {
             }
         }
         let Some(host) = self.lan.as_ref() else {
+            if !each {
+                self.native_tick_post_batch(round);
+            }
             return;
         };
         let conns: Vec<u32> = host
@@ -59,6 +135,8 @@ impl Game<'_> {
             let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
                 continue;
             };
+            let entity_id = host.hub.guests[gi].entity_id as u32;
+            let entity_canceled = self.native_lifecycle.canceled_player_ticks.contains(&conn);
             // ServerGamePacketListenerImpl.tick: the chat and command throttlers
             // decay one a tick, dead or alive.
             let play = host.play.entry(conn).or_default();
@@ -109,6 +187,9 @@ impl Game<'_> {
                         })
                     },
                 );
+                if each && !entity_canceled {
+                    self.native_tick_post_one(&round, entity_id, "minecraft:player");
+                }
                 continue;
             }
             if self.on_server_trip(conn) {
@@ -129,6 +210,9 @@ impl Game<'_> {
                         })
                     },
                 );
+                if each && !entity_canceled {
+                    self.native_tick_post_one(&round, entity_id, "minecraft:player");
+                }
                 continue;
             }
             self.guest_return_retained_inputs(gi);
@@ -138,30 +222,38 @@ impl Game<'_> {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            let play = host.play.entry(conn).or_default();
-            play.game_ticks += 1;
-            let delaying = play.delayed.is_some();
-            if delaying {
-                self.guest_delayed_destroy(conn);
-            }
-            // It stops an active destroy when its block is air.
+            let delaying = if !entity_canceled {
+                let play = host.play.entry(conn).or_default();
+                play.game_ticks += 1;
+                let delaying = play.delayed.is_some();
+                if delaying {
+                    self.guest_delayed_destroy(conn);
+                }
+                // It stops an active destroy when its block is air.
+                let Some(host) = self.lan.as_mut() else {
+                    return;
+                };
+                if let Some((pos, _)) = host.play.get(&conn).and_then(|play| play.digging)
+                    && self
+                        .res
+                        .facts()
+                        .is_air(self.world.block(pos[0], pos[1], pos[2]))
+                    && let Some(play) = host.play.get_mut(&conn)
+                {
+                    play.digging = None;
+                    play.mining = None;
+                }
+                delaying
+            } else {
+                false
+            };
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            if let Some((pos, _)) = host.play.get(&conn).and_then(|play| play.digging)
-                && self
-                    .res
-                    .facts()
-                    .is_air(self.world.block(pos[0], pos[1], pos[2]))
-                && let Some(play) = host.play.get_mut(&conn)
-            {
-                play.digging = None;
-                play.mining = None;
-            }
             let play = host.play.entry(conn).or_default();
             // ServerGamePacketListenerImpl.tick's dropSpamThrottler.
             play.creative_drops = play.creative_drops.saturating_sub(1);
-            let digging = play.digging;
+            let digging = if entity_canceled { None } else { play.digging };
             let using = play.using.is_some();
             // Only a spear's use tick (`KineticWeapon.damageEntities`) reads the
             // players it could stab: the list is not built for any other use.
@@ -192,7 +284,9 @@ impl Game<'_> {
                         });
                     }
                     g.lan_dig_events_held = delaying;
-                    let _ = g.tick_mining();
+                    if !entity_canceled {
+                        let _ = g.tick_mining();
+                    }
                     g.lan_dig_events_held = false;
                     g.forced_hit = None;
                     g.right = g.using.is_some();
@@ -263,7 +357,7 @@ impl Game<'_> {
                     return;
                 };
                 let sleeping = host.hub.guests[gi].sleeping;
-                self.as_guest(conn, |g| g.guest_tick_tail(sleeping, &mut recorded));
+                self.as_guest(conn, |g| g.guest_tick_tail(conn, sleeping, &mut recorded));
             }
             if let Some(host) = self.lan.as_mut() {
                 host.play.entry(conn).or_default().score_recorded = recorded;
@@ -272,7 +366,7 @@ impl Game<'_> {
             if let Some(host) = self.lan.as_mut() {
                 host.hub.flush_progress(conn);
             }
-            if !delaying {
+            if !delaying && !entity_canceled {
                 self.guest_dig_feedback(conn);
             }
             // A hand-over freezes this player's inventory until its record is released.
@@ -292,6 +386,12 @@ impl Game<'_> {
             self.guest_player_tick(gi, conn, mod_api::HookId::PlayerTickPost, |game, player| {
                 game.native_player_tick_post(mod_api::__private::PlayerTickPostCall { player })
             });
+            if each && !entity_canceled {
+                self.native_tick_post_one(&round, entity_id, "minecraft:player");
+            }
+        }
+        if !each {
+            self.native_tick_post_batch(round);
         }
     }
 
@@ -299,16 +399,20 @@ impl Game<'_> {
     /// PlayerAdvancements.flushDirty, with the guest's state swapped in.
     pub(super) fn guest_tick_tail(
         &mut self,
+        conn: u32,
         sleeping: bool,
         recorded: &mut crate::game::scoreboard::Recorded,
     ) {
+        let canceled = self.player_tick_canceled(conn);
         self.tick_fishing();
         self.tick_maps();
         self.tick_lodestone_compasses();
         self.native_inventory_ticks();
         self.count_tick_stats(sleeping);
-        self.tick_advancements();
-        self.update_player_attributes();
+        if !canceled {
+            self.tick_advancements();
+            self.update_player_attributes();
+        }
         self.record_player_scores(recorded);
     }
 
