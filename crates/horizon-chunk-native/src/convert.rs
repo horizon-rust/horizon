@@ -850,7 +850,7 @@ fn check_legacy_palettes(tag: &Tag, dimension_id: &str) -> Result<()> {
 pub(crate) fn check_legacy_biomes(biomes: &Tag, version: i64, dimension_id: &str) -> Result<()> {
     let known = |id| i32::try_from(id).is_ok_and(is_legacy_biome_id);
     let (length, valid_ids) = match biomes {
-        Tag::ByteArray(ids) => (ids.len(), ids.iter().all(|&id| known(i64::from(id as u8)))),
+        Tag::ByteArray(ids) => (ids.len(), ids.iter().all(|&id| known(i64::from(id)))),
         Tag::IntArray(ids) => (ids.len(), ids.iter().copied().all(is_legacy_biome_id)),
         Tag::LongArray(ids) => (ids.len(), ids.iter().copied().all(known)),
         Tag::List(ids) => (

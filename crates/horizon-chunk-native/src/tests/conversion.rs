@@ -2043,7 +2043,7 @@ fn refuses_native_short_pre_flattening_blocks_array() {
 
 #[test]
 fn legacy_byte_array_biome_ids_at_or_above_128_are_accepted() {
-    // Biome ID 129 (sunflower_plains) is stored as -127 in a signed NBT ByteArray.
-    let biomes = Tag::ByteArray(vec![129u8 as i8; 256]);
+    // Biome ID 129 (sunflower_plains): Tag::ByteArray stores raw unsigned u8 bytes.
+    let biomes = Tag::ByteArray(vec![129u8; 256]);
     crate::convert::check_legacy_biomes(&biomes, 1343, "minecraft:overworld").unwrap();
 }
