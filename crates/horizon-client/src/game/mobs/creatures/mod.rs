@@ -3209,11 +3209,9 @@ impl Game<'_> {
                         // The resulting target's species, for `setAngerTarget`'s
                         // hoglin hunt wait.
                         let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
+                            Who::Mob(id) => {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                            }
                             Who::Player => None,
                         };
                         let hunt_before = self.mobs[at].extra.ints[0];
@@ -3259,11 +3257,9 @@ impl Game<'_> {
                             // the anger follows the accepted target, as in
                             // the `SetTarget` arm.
                             let species = match who {
-                                Who::Mob(id) => self
-                                    .mobs
-                                    .iter()
-                                    .find(|m| m.id == id)
-                                    .map(|m| m.species()),
+                                Who::Mob(id) => {
+                                    self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                                }
                                 Who::Player => None,
                             };
                             horizon_client::mobs::piglin::set_anger_target(
@@ -6890,12 +6886,7 @@ impl Game<'_> {
                 .filter(|&i| {
                     let m = &self.mobs[i];
                     !m.removed
-                        && named_mob_pickable(
-                            m.alive(),
-                            m.id,
-                            self.riding,
-                            self.remote_camera_id(),
-                        )
+                        && named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -7210,7 +7201,7 @@ impl Game<'_> {
         let baby_turtle = species == Species::Turtle && m.is_baby();
         // MushroomCow.getEffectsFromItemStack: the item's block supplies them.
         let flower = if species == Species::Mooshroom {
-            horizon_client::flowers::stew_effect(&item)
+            world_items!(self).stew_effects(&item).map(<[_]>::to_vec)
         } else {
             None
         };
@@ -7267,8 +7258,7 @@ impl Game<'_> {
                 if m.extra.stew_effects.is_some() {
                     stew_particles = Some(false);
                 } else {
-                    let (effect, ticks) = flower.expect("the guard checked");
-                    m.extra.stew_effects = Some(vec![(Arc::from(effect), ticks)]);
+                    m.extra.stew_effects = Some(flower.expect("the guard checked"));
                     consume = true;
                     eat = Some(("entity.mooshroom.eat", 2.0, 1.0));
                     stew_particles = Some(true);
@@ -8836,9 +8826,7 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible
-                    && let Some(name) = self.remote_player_name(mob.id)
-                {
+                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
