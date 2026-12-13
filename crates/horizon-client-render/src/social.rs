@@ -1,19 +1,23 @@
 //! Vanilla's friends machinery without its screens: authlib's
 //! `MinecraftServicesFriendsService` (`getFriends`, `updateFriends`,
 //! `updateAttributes`, `updatePresence`), `RemoteFriendListUpdateHandler`'s worker and
-//! state, `PlayerSocialManager`'s flags, and `PresenceHandler`'s posting.
+//! state, `PlayerSocialManager`'s flags and block list (`UserApiService`'s
+//! `getBlocklist`), and `PresenceHandler`'s posting.
 //!
 //! `title::poll_account` starts this the way `Minecraft`'s constructor does: the
 //! account's `friendsPreferences` (`UserFlag.FRIENDS_ENABLED`,
-//! `UserFlag.ACCEPT_FRIEND_INVITES`) decide whether the worker reads the lists. No
-//! screen shows them yet; the overlay and the Online options are later parts.
+//! `UserFlag.ACCEPT_FRIEND_INVITES`) decide whether the worker reads the lists, and
+//! `startOnlineMode`'s block-list refresh runs once at the same point. No screen shows
+//! them yet; the overlay and the Online options are later parts.
 //!
 //! The requests keep authlib's cache rules: `If-None-Match` with the last `ETag`, a 304
 //! or an empty answer keeps the cached lists, `Retry-After` sets the poll interval, and
 //! `getFriendData` waits out a ten-second cooldown between reads. The presence statuses
 //! are `PresenceHandler.getPresenceStatus`'s, supplied by the client each tick.
+mod blocklist;
 mod list_updates;
 mod model;
+mod presence;
 mod service;
 
 use list_updates::{Handler, spawn_updater};
@@ -22,66 +26,27 @@ pub use model::{
     Friend, FriendData, Presence, PresenceStatus, ResultCode, parse_friends, parse_presence,
 };
 
-use service::{Service, post_presence, send_json, session, url};
+use presence::PresenceHandler;
+pub use presence::{
+    SharePresence, latest_presence, send_offline_presence, set_presence_status, set_share_presence,
+    tick, try_update_presence,
+};
+use service::{Service, send_json, session, url};
 
 use serde_json::{Value, json};
 use std::{
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
+    collections::HashSet,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
-
-/// `Options.sharePresence` (`PresenceSharing`): how much of the player the service sees.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SharePresence {
-    None,
-    Limited,
-    All,
-}
-
-impl SharePresence {
-    /// `options.txt`'s `sharePresence` (0 none, 1 limited, 2 all; `Options` defaults to
-    /// all).
-    pub fn of(setting: u8) -> Self {
-        match setting {
-            0 => Self::None,
-            1 => Self::Limited,
-            _ => Self::All,
-        }
-    }
-}
-
-/// `PresenceHandler`.
-struct PresenceHandler {
-    latest: Vec<Presence>,
-    last_post: Instant,
-    /// `updatePresence`: post at the next tick.
-    update: bool,
-    /// `PresenceHandler.getPresenceStatus`'s answer, from the client's state.
-    playing: PresenceStatus,
-}
-
-impl Default for PresenceHandler {
-    fn default() -> Self {
-        Self {
-            latest: Vec::new(),
-            // `lastPresencePost = Instant.now()`: the first post waits an interval.
-            last_post: Instant::now(),
-            // Its constructor sets `updatePresence = true`.
-            update: true,
-            playing: PresenceStatus::Online,
-        }
-    }
-}
 
 /// `PlayerSocialManager`'s flags.
 #[derive(Default)]
 struct Manager {
     friend_list_enabled: bool,
     allow_friend_requests: bool,
+    /// `UserFlag.CHAT_FRIENDS_ONLY` (`Minecraft.allowChatOnlyWithFriend`).
+    chat_friends_only: bool,
 }
 
 struct Inner {
@@ -117,7 +82,9 @@ fn lock() -> std::sync::MutexGuard<'static, Inner> {
 
 /// `Minecraft`'s constructor: make the social manager, whose `friendListEnabled` comes
 /// from the account's `friendsPreferences`, and start the updater when it is on.
-/// Called once; later calls leave the running manager alone.
+/// `PlayerSocialManager.startOnlineMode` also starts the block-list refresh here
+/// (`Minecraft.java:2899`, once the user properties have arrived). Called once;
+/// later calls leave the running manager alone.
 pub fn init(friends_enabled: bool, allow_requests: bool) {
     {
         let mut inner = lock();
@@ -130,6 +97,7 @@ pub fn init(friends_enabled: bool, allow_requests: bool) {
         inner.handler.enabled = friends_enabled;
     }
     spawn_updater();
+    blocklist::refresh();
 }
 
 /// `PlayerSocialManager.setFriendListEnabled`: the Online options switch.
@@ -162,6 +130,22 @@ pub fn friends() -> Vec<Friend> {
     lock().handler.latest.friends.clone()
 }
 
+/// `PlayerSocialManager.isFriend`.
+pub fn is_friend(id: u128) -> bool {
+    friends().iter().any(|f| f.id == id)
+}
+
+/// `UserFlag.CHAT_FRIENDS_ONLY`, set from the account status the way
+/// `Minecraft.allowChatOnlyWithFriend` reads the user properties.
+pub fn set_chat_friends_only(only: bool) {
+    lock().manager.chat_friends_only = only;
+}
+
+/// `Minecraft.allowChatOnlyWithFriend`.
+pub fn chat_friends_only() -> bool {
+    lock().manager.chat_friends_only
+}
+
 /// `PlayerSocialManager.getIncomingRequests`.
 pub fn incoming_requests() -> Vec<Friend> {
     lock().handler.latest.incoming.clone()
@@ -175,86 +159,6 @@ pub fn outgoing_requests() -> Vec<Friend> {
 /// `PlayerSocialManager.getFriendListState`.
 pub fn friend_list_state() -> State {
     lock().handler.state
-}
-
-/// `PresenceHandler.getLatestPresence`.
-pub fn latest_presence() -> Vec<Presence> {
-    lock().presence.latest.clone()
-}
-
-/// `Options.sharePresence`: what presence the handler posts.
-pub fn set_share_presence(share: SharePresence) {
-    lock().share = share;
-}
-
-/// `PresenceHandler.getPresenceStatus`, supplied by the client from its world state.
-pub fn set_presence_status(status: PresenceStatus) {
-    lock().presence.playing = status;
-}
-
-/// `Minecraft.runTick`: `PresenceHandler.tick`, once per client tick.
-pub fn tick() {
-    let due = {
-        let inner = lock();
-        if !inner.manager.friend_list_enabled || inner.handler.latest.friends.is_empty() {
-            return;
-        }
-        let interval = inner
-            .service
-            .presence_poll
-            .unwrap_or(Duration::from_secs(60));
-        let since = inner.presence.last_post.elapsed();
-        (inner.presence.update && since >= interval) || since >= interval * 5
-    };
-    if due {
-        update_presence();
-    }
-}
-
-/// `PresenceHandler.updatePresence`.
-fn update_presence() {
-    let status = {
-        let mut inner = lock();
-        inner.presence.update = false;
-        inner.presence.last_post = Instant::now();
-        match inner.share {
-            SharePresence::None => PresenceStatus::Offline,
-            SharePresence::Limited => PresenceStatus::Online,
-            SharePresence::All => inner.presence.playing,
-        }
-    };
-    let _ = thread::Builder::new()
-        .name("Friends presence".into())
-        .spawn(move || {
-            if let Some(presence) = post_presence(status) {
-                lock().presence.latest = presence;
-            }
-        });
-}
-
-/// `PresenceHandler.tryUpdatePresence`: the world was entered (or the overlay opened).
-pub fn try_update_presence() {
-    lock().presence.update = true;
-}
-
-/// `PresenceHandler.sendOfflinePresence`: the game is closing.
-pub fn send_offline_presence() {
-    static SENT: AtomicBool = AtomicBool::new(false);
-    {
-        let inner = lock();
-        if !inner.manager.friend_list_enabled || inner.handler.latest.friends.is_empty() {
-            return;
-        }
-    }
-    // `Minecraft.close` happens once; a second quit path must not post twice.
-    if SENT.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    let _ = thread::Builder::new()
-        .name("Friends offline".into())
-        .spawn(|| {
-            let _ = post_presence(PresenceStatus::Offline);
-        });
 }
 
 /// `FriendsService.sendFriendRequest(name)`.
@@ -343,15 +247,22 @@ fn uuid(id: u128) -> String {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// `PlayerSocialManager.startOnlineMode` (`UserApiService.refreshBlockList`):
+/// one block-list fetch, run again only once the service's cooldown has passed.
+pub fn refresh_block_list() {
+    blocklist::refresh();
+}
 
-    #[test]
-    fn the_share_presence_option_maps_to_its_levels() {
-        assert_eq!(SharePresence::of(0), SharePresence::None);
-        assert_eq!(SharePresence::of(1), SharePresence::Limited);
-        assert_eq!(SharePresence::of(2), SharePresence::All);
-        assert_eq!(SharePresence::of(9), SharePresence::All);
-    }
+/// `PlayerSocialManager.isBlocked` (`UserApiService.isBlockedPlayer`): whether
+/// the account has blocked this player outside the game. Never the NIL UUID;
+/// nobody until the fetch lands, and a due refresh starts off-thread where
+/// vanilla would fetch on the calling thread.
+pub fn is_blocked_player(id: u128) -> bool {
+    blocklist::is_blocked_player(id)
+}
+
+/// The account's blocked players (`UserApiService`'s set), empty while the
+/// fetch has not landed.
+pub fn blocked_players() -> HashSet<u128> {
+    blocklist::blocked_players()
 }
