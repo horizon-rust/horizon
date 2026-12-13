@@ -96,6 +96,84 @@ impl Game<'_> {
         }
         broke
     }
+
+    /// `CommonHooks.fireBlockBreak`, asked where `ServerPlayerGameMode.destroyBlock` asks it:
+    /// runs the player's break checks and `break_block` listeners as `player` without removing
+    /// the block or wearing the tool. Answers `Some(true)` when refused or canceled, `Some(false)`
+    /// when allowed, and `None` for a stale/absent/dead/other-level player, an unloaded block, or
+    /// on a client. Shares [`MAX_NESTED_BREAKS`] with `player_destroy_block`.
+    pub(super) fn player_break_canceled(
+        &mut self,
+        player: PlayerRef,
+        pos: [i32; 3],
+    ) -> Option<bool> {
+        if !self.native_authoritative() {
+            return None;
+        }
+        if let super::native_server::PlayerRead::Guest(guest) = self.player_handle_read(player)?
+            && guest.dimension != self.dim.id()
+        {
+            return None;
+        }
+        if !self.world.loaded(pos[0], pos[2]) {
+            return None;
+        }
+        let Some(_nested) = NestedBreak::enter() else {
+            return Some(true);
+        };
+        let mut canceled = None;
+        self.native_as_player_handle(player, |game| {
+            let allowed = game.break_block_allowed(pos).unwrap_or_else(|e| {
+                log::warn!("a mod's break check at {pos:?} failed: {e}");
+                None
+            });
+            canceled = Some(allowed.is_none());
+        });
+        canceled
+    }
+
+    /// `EventHooks.onBlockPlace`: posts `entity_place` as a single placement by `player` of
+    /// `state` at `pos` against the block at `pos` shifted by `face`'s opposite, without placing
+    /// anything or checking any other game placement rule. Answers `Some(true)` when canceled,
+    /// `Some(false)` otherwise, and `None` for a stale/absent/dead/other-level player, an unloaded
+    /// block, an unknown state, or on a client. Shares [`MAX_NESTED_BREAKS`] with
+    /// `player_destroy_block`.
+    pub(super) fn player_place_canceled(
+        &mut self,
+        player: PlayerRef,
+        pos: [i32; 3],
+        face: mod_api::BlockFace,
+        state: horizon_world::registry::BlockStateId,
+    ) -> Option<bool> {
+        if !self.native_authoritative() {
+            return None;
+        }
+        if let super::native_server::PlayerRead::Guest(guest) = self.player_handle_read(player)?
+            && guest.dimension != self.dim.id()
+        {
+            return None;
+        }
+        self.pack.assets.registry.state(state)?;
+        if !self.world.loaded(pos[0], pos[2]) {
+            return None;
+        }
+        let Some(_nested) = NestedBreak::enter() else {
+            return Some(true);
+        };
+        let mut canceled = None;
+        self.native_as_player_handle(player, |game| {
+            let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+            let [dx, dy, dz] = super::native_entity_refs::block_face_direction(face)
+                .opposite()
+                .normal();
+            let against_pos = at.offset(dx, dy, dz);
+            let against = game
+                .world
+                .block(against_pos.x, against_pos.y, against_pos.z);
+            canceled = Some(game.place_canceled(player.entity().id(), at, state, against, None));
+        });
+        canceled
+    }
 }
 
 impl Game<'_> {
@@ -435,6 +513,163 @@ mod tests {
                     8
                 );
                 assert_eq!(block(game, pos), "minecraft:stone");
+            });
+        });
+    }
+
+    /// Listener for the veto-ask test: cancels breaks at `guarded`, cancels placements of glass,
+    /// and records every placement it hears (placer, pos, state name, against name).
+    struct VetoListener {
+        guarded: [i32; 3],
+        places: std::sync::Arc<
+            std::sync::Mutex<Vec<(Option<mod_api::EntityRef>, [i32; 3], String, String)>>,
+        >,
+    }
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for VetoListener {
+        fn break_block(
+            &self,
+            _host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::BreakBlockEvent<'_>,
+        ) -> mod_api::Flow {
+            if event.pos == self.guarded {
+                mod_api::Flow::Cancel
+            } else {
+                mod_api::Flow::Continue
+            }
+        }
+
+        fn entity_place(
+            &self,
+            _host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::EntityPlaceEvent,
+        ) -> mod_api::Flow {
+            let state_name = mod_api::__private::block_key_id(event.state.block())
+                .unwrap_or_default()
+                .to_owned();
+            let against_name = mod_api::__private::block_key_id(event.placed_against.block())
+                .unwrap_or_default()
+                .to_owned();
+            self.places.lock().unwrap().push((
+                event.placer,
+                [event.pos.x, event.pos.y, event.pos.z],
+                state_name.clone(),
+                against_name,
+            ));
+            if state_name == "minecraft:glass" {
+                mod_api::Flow::Cancel
+            } else {
+                mod_api::Flow::Continue
+            }
+        }
+    }
+
+    /// `PlayerRef::break_canceled` and `PlayerRef::place_canceled` answer without modifying the
+    /// level or inventories, honouring both game checks and mod listeners.
+    #[test]
+    #[ignore = "daily"]
+    fn the_veto_asks_answer_without_changing_the_level() {
+        let guarded = [6, 64, 4];
+        let free = [7, 64, 4];
+        let above_free = [7, 65, 4];
+        let unloaded = [160, 64, 160];
+        let places = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "veto_listener",
+            Box::new(VetoListener {
+                guarded,
+                places: std::sync::Arc::clone(&places),
+            }),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                game.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+                );
+                let player = with_player(game, ItemStack::new("minecraft:diamond_pickaxe", 1));
+                place(game, guarded, "minecraft:stone");
+                place(game, free, "minecraft:stone");
+
+                // Break asks: free stone is allowed, guarded stone is canceled; nothing changes.
+                assert_eq!(game.player_break_canceled(player, free), Some(false));
+                assert_eq!(game.player_break_canceled(player, guarded), Some(true));
+                assert_eq!(block(game, free), "minecraft:stone");
+                assert_eq!(block(game, guarded), "minecraft:stone");
+                assert_eq!(game.held().unwrap().damage, 0);
+
+                // Unloaded position and absent player answer None.
+                assert_eq!(game.player_break_canceled(player, unloaded), None);
+                let epoch = game.native_lifecycle.epoch().unwrap();
+                let stranger =
+                    mod_api::__private::game::player_ref(mod_api::EntityRef::new(epoch, 21), 124);
+                assert_eq!(game.player_break_canceled(stranger, free), None);
+
+                // Place asks: glass is canceled, dirt is allowed; nothing is placed and the
+                // listener heard both as this player's placement against stone.
+                let glass = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:glass")
+                    .unwrap();
+                let dirt = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:dirt")
+                    .unwrap();
+                assert_eq!(
+                    game.player_place_canceled(player, above_free, mod_api::BlockFace::Up, glass),
+                    Some(true)
+                );
+                assert_eq!(
+                    game.player_place_canceled(player, above_free, mod_api::BlockFace::Up, dirt),
+                    Some(false)
+                );
+                assert_eq!(block(game, above_free), "minecraft:air");
+                assert_eq!(
+                    game.player_place_canceled(player, unloaded, mod_api::BlockFace::Up, dirt),
+                    None
+                );
+                assert_eq!(
+                    game.player_place_canceled(stranger, above_free, mod_api::BlockFace::Up, dirt),
+                    None
+                );
+                assert_eq!(
+                    game.player_place_canceled(
+                        player,
+                        above_free,
+                        mod_api::BlockFace::Up,
+                        horizon_world::registry::BlockStateId(u32::MAX),
+                    ),
+                    None
+                );
+                let heard = places.lock().unwrap().clone();
+                assert_eq!(
+                    heard,
+                    vec![
+                        (
+                            Some(player.entity()),
+                            above_free,
+                            "minecraft:glass".to_owned(),
+                            "minecraft:stone".to_owned(),
+                        ),
+                        (
+                            Some(player.entity()),
+                            above_free,
+                            "minecraft:dirt".to_owned(),
+                            "minecraft:stone".to_owned(),
+                        ),
+                    ]
+                );
+
+                // In adventure mode, the stone break is refused by the player's own checks.
+                game.set_mode(GameMode::Adventure);
+                assert_eq!(game.player_break_canceled(player, free), Some(true));
+                assert_eq!(block(game, free), "minecraft:stone");
             });
         });
     }

@@ -71,3 +71,22 @@ Keep a guard like `busy`: the engine only bounds the nesting as a safety net of 
 found in the reference. A break started from
 inside eight others is refused with `false`, which ends an unguarded listener's recursion but not
 its eight levels of work.
+
+## Asking first
+
+A mod that checks protection before editing the level itself can ask without breaking or placing:
+
+- `PlayerRef::break_canceled(host, pos)` runs the player's break checks (held item's
+  `can_destroy_block`, adventure/spectator restrictions, game master blocks) and then `break_block`
+  listeners as that player, without removing the block or wearing the tool. It answers
+  `Some(true)` when refused or canceled, and `Some(false)` when allowed. As in vanilla, a held
+  debug stick still takes the click and cycles its property.
+- `PlayerRef::place_canceled(host, pos, face, state)` posts `entity_place` as a single placement
+  by that player of `state` at `pos` against the neighbour at `pos` shifted by `face`'s opposite,
+  and answers `Some(true)` when a listener cancels it and `Some(false)` otherwise. Nothing is
+  placed and no game placement rule is checked (use `PlayerRef::may_use_item_at` for the game's
+  own rule).
+
+Both are server-only, share the nesting limit of `destroy_block`, and answer `None` for a stale
+handle, a player who isn't here, is dead or is in another level than the one in place, an unloaded
+block, an unknown state (for `place_canceled`), and on a client.
