@@ -215,6 +215,30 @@ impl Game<'_> {
         }
     }
 
+    /// Resident general entity rows, as Horizon clients track them.
+    pub(super) fn lan_general_states(&self, out: &mut States, after: u32) {
+        if self.resident_entities.general.rows.is_empty() {
+            return;
+        }
+        let catalog = crate::game::general::general_type_catalog();
+        for row in self
+            .resident_entities
+            .general
+            .rows
+            .iter()
+            .filter(|r| r.id > after)
+        {
+            let kind = catalog.key(row.type_slot);
+            let e = out.add(row.id as i32, ints_uuid(row.uuid), kind);
+            e.position = [row.position.x, row.position.y, row.position.z];
+            e.yaw = row.rotation[0];
+            e.pitch = row.rotation[1];
+            e.head_yaw = row.rotation[0];
+            e.velocity = [row.velocity.x, row.velocity.y, row.velocity.z];
+            e.general = true;
+        }
+    }
+
     /// Boats, minecarts, armor stands, item frames, paintings and the
     /// entities kept unsimulated, as guests track them.
     pub(super) fn lan_object_states(
@@ -946,11 +970,9 @@ impl Game<'_> {
                 // crumbs and its drawing read (a blue egg, a replaced
                 // pearl, another `item_model`). Its kind's plain item is
                 // the client's default and is not sent.
-                K::Snowball
-                | K::Egg
-                | K::EnderPearl
-                | K::ExperienceBottle
-                | K::Thrown(_) if thrown_as_other => {
+                K::Snowball | K::Egg | K::EnderPearl | K::ExperienceBottle | K::Thrown(_)
+                    if thrown_as_other =>
+                {
                     e.meta
                         .push((8, serializer::ITEM_STACK, Value::Item(hub.stack(&p.item))));
                 }

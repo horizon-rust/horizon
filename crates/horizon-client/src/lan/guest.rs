@@ -1131,6 +1131,15 @@ impl Guest {
     pub fn negotiated_attachment_sync(&self) -> bool {
         crate::raw_payloads::negotiated(self.sender.payload_transport(), attachment_sync::CHANNEL)
     }
+    /// Whether the guest's play epoch has both `horizon:general_entity` and
+    /// `horizon:attachment_sync` negotiated: only such clients are paired with
+    /// mod-declared general entities.
+    pub fn negotiated_general_entity(&self) -> bool {
+        crate::raw_payloads::negotiated(
+            self.sender.payload_transport(),
+            horizon_protocol::general_entity::CHANNEL,
+        ) && self.negotiated_attachment_sync()
+    }
     /// Passages to hold or forget (arismoko/horizon#3775), if the guest is on a Horizon client, the only
     /// one that reads them, and placed or held (a hand-over's arrival is sent its chunks,
     /// so their passages too); a message that cannot be written is not sent.

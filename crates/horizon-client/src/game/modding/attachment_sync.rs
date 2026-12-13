@@ -178,10 +178,29 @@ fn plan_snapshots(
 }
 
 impl Game<'_> {
+    /// Whether `id` is a resident general entity row in this level.
+    fn is_resident_general_entity(&self, id: u32) -> bool {
+        if self.resident_entities.general.rows.is_empty() {
+            return false;
+        }
+        matches!(
+            self.indexed_walk_entity(id),
+            Some(crate::game::entity::EntityHandle::General(_))
+        ) || self
+            .resident_entities
+            .general
+            .rows
+            .iter()
+            .any(|row| row.id == id)
+    }
+
     /// The messages that give a player `holder`'s synced attachments whole: its
-    /// own, and for a chunk those of its block entities. A player holder with
-    /// none still gives one, to drop what the client holds.
+    /// own, and for a chunk those of its block entities. A player holder or a
+    /// resident general entity with none still gives one, to drop what the
+    /// client holds or mark a newly spawned general entity ready to show.
     fn attachment_snapshot(&mut self, holder: Holder) -> Vec<Message> {
+        let general_entity =
+            matches!(holder, Holder::Entity(id) if self.is_resident_general_entity(id));
         let changes = match holder {
             // Read in place: a chunk lent to a mod is copied and saved.
             Holder::Chunk([x, z]) => self
@@ -210,7 +229,9 @@ impl Game<'_> {
         }
         holders
             .into_iter()
-            .filter(|(holder, changes)| !changes.is_empty() || matches!(holder, Holder::Player(_)))
+            .filter(|(holder, changes)| {
+                !changes.is_empty() || matches!(holder, Holder::Player(_)) || general_entity
+            })
             .map(|(holder, changes)| Message {
                 holder,
                 replace: true,
@@ -364,6 +385,11 @@ impl Game<'_> {
         }
         for change in message.changes {
             map.apply_sync(change);
+        }
+        if message.replace
+            && let Holder::Entity(id) = message.holder
+        {
+            remote.general_entities.note_attachment_snapshot(id as i32);
         }
         self.bind_remote_attachment(message.holder);
     }
