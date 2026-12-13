@@ -32,6 +32,7 @@ use horizon_client::{
     save::SaveDir, streaming::Streaming, tick_chunk_membership::TickChunkMembership,
     ticket_levels::ChunkTickets, vanillagen::VanillaTerrain, world::World,
 };
+use horizon_core::geometry::{Aabb, Vec3};
 use horizon_world::level::{LevelEvent, Ticks};
 use mod_api::DimensionKey;
 use std::{
@@ -224,6 +225,36 @@ impl Parked {
         knots,
         general.rows
     );
+
+    /// Boxes of the non-player entities in this parked level that block building
+    /// (`Entity.blocksBuilding`: non-removed mobs, non-marker armor stands, boats,
+    /// minecarts, end crystals, primed TNT, falling blocks).
+    pub(super) fn building_blocker_boxes(&self) -> impl Iterator<Item = Aabb> + '_ {
+        self.carts
+            .iter()
+            .map(|c| {
+                let p = c.position;
+                Aabb::new(
+                    Vec3::new(p.x - 0.49, p.y, p.z - 0.49),
+                    Vec3::new(p.x + 0.49, p.y + 0.7, p.z + 0.49),
+                )
+            })
+            .chain(self.mobs.iter().filter(|m| !m.removed).map(Mob::bounds))
+            .chain(
+                self.armor_stands
+                    .iter()
+                    .filter(|s| !s.marker)
+                    .map(|s| s.bounds()),
+            )
+            .chain(self.boats.iter().map(boats::Boat::bounds))
+            .chain(self.crystals.iter().map(dragon::Crystal::bounds))
+            .chain(self.tnts.iter().map(tnt::PrimedTnt::bounds))
+            .chain(
+                self.falling
+                    .iter()
+                    .map(|f| horizon_client::falling_block::bounds(f.position)),
+            )
+    }
 
     pub(super) fn resident_chunk_ticket_sources(
         &self,

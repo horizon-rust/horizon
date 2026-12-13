@@ -73,6 +73,9 @@ machine that turns an input into a table's roll. The context is the one `/loot â
 up to the fluid's height, a full block under the same fluid. `has_collisions(host, aabb)` asks
 whether any block collision shape is in a box, with `collision_boxes`'s walk and limits and
 without building the list; entities and the world border are not part of it.
+`is_unobstructed(host, pos, state)` is `CollisionGetter.isUnobstructed(state, pos, CollisionContext.empty())`:
+whether no non-removed, non-spectator building-blocking entity overlaps the supplied state's
+empty-context collision shape moved to `pos`, on active or parked server levels.
 
 `ray_trace_entities(host, from, to, margin, exclude)` lists every entity the segment passes
 through, nearest first, with where it enters each box grown by `margin` and how far that is:

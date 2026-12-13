@@ -159,11 +159,12 @@ fn a_teleported_guest_blocks_where_it_went_not_where_the_tick_began() {
 
 #[test]
 #[ignore = "daily"]
-fn a_guest_killed_mid_tick_no_longer_blocks() {
-    // The kill takes its health; the guest dies in its own turn of the tick.
+fn a_guest_killed_mid_tick_still_blocks_until_its_body_is_removed() {
+    // The kill takes its health; the guest dies in its own turn of the tick,
+    // and its body remains in the level for 20 death ticks (`LivingEntity.tickDeath`).
     let (before, cached, fresh) = the_mover_changed_mid_tick("kill Mover", true);
     assert!(mover_at(&before, 8.5));
-    assert!(!mover_at(&cached, 8.5));
+    assert!(mover_at(&cached, 8.5));
     assert_eq!(cached, fresh);
 }
 

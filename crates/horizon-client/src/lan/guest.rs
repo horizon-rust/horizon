@@ -1231,6 +1231,16 @@ impl Guest {
     pub fn body_present(&self) -> bool {
         self.health > 0.0 || self.death_time < 20
     }
+    /// Whether this player's body blocks placing blocks (`EntityGetter.isUnobstructed`):
+    /// placed, loaded, participating in simulation, not a spectator, and not yet removed
+    /// (a dead player stays in the level until `LivingEntity.tickDeath` removes it at tick 20).
+    pub fn blocks_building(&self) -> bool {
+        self.participates_in_player_simulation()
+            && self.placed
+            && self.loaded
+            && self.body_present()
+            && !self.spectator()
+    }
     /// `LivingEntity.tickDeath` for a dead player: true once its body is
     /// removed, 20 ticks after it died (`remove(KILLED)`, whose
     /// `Entity.setRemoved` stops its riding). The body sits in its vehicle
@@ -3716,6 +3726,31 @@ mod tests {
         assert_eq!(before, after);
         assert_eq!(guest.death_time, 0);
         assert!(!guest.death_canceled);
+    }
+
+    #[test]
+    fn a_dead_player_blocks_building_until_its_body_is_removed() {
+        let mut guest = guest_at([0.5, 64.0, 0.5]);
+        guest.placed = true;
+        guest.loaded = true;
+        assert!(guest.blocks_building());
+
+        guest.dead = true;
+        guest.health = 0.0;
+        assert!(guest.blocks_building());
+        for _ in 0..19 {
+            assert!(!guest.tick_death());
+            assert!(guest.blocks_building());
+        }
+        assert!(guest.tick_death());
+        assert!(!guest.blocks_building());
+
+        // Spectator never blocks building even when alive.
+        let mut spectator = guest_at([0.5, 64.0, 0.5]);
+        spectator.placed = true;
+        spectator.loaded = true;
+        spectator.game_mode = SPECTATOR;
+        assert!(!spectator.blocks_building());
     }
 
     #[test]
