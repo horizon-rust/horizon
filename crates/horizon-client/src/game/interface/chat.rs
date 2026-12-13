@@ -830,7 +830,6 @@ impl Game<'_> {
         reg.permission = permission;
         let ids = resource_ids(&self.options.resources);
         self.ui.registries.recipes = ids.recipes.clone();
-        self.sync_damage_type_registry();
         self.sync_loot_table_ids();
         // ResourceOrIdArgument decodes an inline feature while the command is
         // parsed, with the codec and blocks placement uses (the world's live features,
@@ -945,6 +944,8 @@ impl Game<'_> {
                 break;
             }
         }
+        // After the export: its damage type entry brings vanilla's tags, which the ids join.
+        self.sync_damage_type_registry();
         let reg = &mut self.ui.registries;
         // Native component names were validated and frozen before resources loaded.
         // The same inventory supplies both wire IDs and command components.

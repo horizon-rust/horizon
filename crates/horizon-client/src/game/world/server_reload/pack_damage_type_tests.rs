@@ -21,16 +21,23 @@ fn a_function_may_name_a_damage_type_from_the_world_packs() {
         &pack.join("data/fixture/function/burn.mcfunction"),
         "damage @s 1 fixture:heat",
     );
+    // Vanilla's damage type tags stay known alongside the pack's types.
+    write(
+        &pack.join("data/fixture/function/fireproof.mcfunction"),
+        r##"give @s minecraft:stone[damage_resistant={types:"#minecraft:is_fire"}]"##,
+    );
     write(
         &root.join("datapacks.json"),
         r#"{"enabled":["vanilla","file/heat"],"disabled":[]}"#,
     );
     with_game(|game| {
         game.load_world(request(root)).unwrap();
-        assert!(
-            game.fns.store.functions.contains_key("fixture:burn"),
-            "{:?}",
-            game.fns.store.errors
-        );
+        for function in ["fixture:burn", "fixture:fireproof"] {
+            assert!(
+                game.fns.store.functions.contains_key(function),
+                "{function}: {:?}",
+                game.fns.store.errors
+            );
+        }
     });
 }
