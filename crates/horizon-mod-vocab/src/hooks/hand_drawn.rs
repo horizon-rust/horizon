@@ -7,7 +7,7 @@ pub trait Hooks {
         side = "client",
         contract = "listen",
         target = "mod_render::render::hand_drawn",
-        neoforge = "RenderHandEvent"
+        neoforge = "none (Horizon-only; NeoForge has no counterpart)"
     )]
     fn hand_drawn();
 }
