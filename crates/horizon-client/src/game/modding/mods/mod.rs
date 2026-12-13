@@ -1216,8 +1216,8 @@ fn register_block_entity_types(
         // (its entity is the chest kind), so fall back to the stock item
         // container type: without a registered template the stock container
         // resolver cannot see what this block was templated on.
-        if let Some(kind) = horizon_client::lan::chunks::block_entity_type(&block.template)
-            .or_else(|| {
+        if let Some(kind) =
+            horizon_client::lan::chunks::block_entity_type(&block.template).or_else(|| {
                 horizon_client::containers::BlockEntity::builtin_item_container_type(
                     &block.template,
                 )
@@ -1888,6 +1888,8 @@ impl Game<'_> {
     pub(super) fn sync_native_switches(&self) {
         self.instance_groups
             .borrow_mut()
+            .retire_disabled(&self.settings.mods.disabled);
+        self.toast_holds
             .retire_disabled(&self.settings.mods.disabled);
         self.mods.apply_code_switches(&self.settings.mods.disabled);
     }
