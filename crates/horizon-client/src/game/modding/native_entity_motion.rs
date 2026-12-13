@@ -8,7 +8,7 @@ use super::entity::{Entity as _, EntityHandle, with_entity, with_entity_mut};
 use super::{Game, commands::Target};
 use horizon_core::geometry::{Aabb, Axis, Vec3};
 use horizon_core::position::BlockPos;
-use mod_api::{ClipBlock, ClipFluid, ClipHit, EntityRef};
+use mod_api::{BlockFace, ClipBlock, ClipFluid, ClipHit, EntityRef, LevelRef};
 
 /// `Entity.calculateViewVector` for a look turned `pitch_offset` degrees down: the unit
 /// vector along `yaw` and `pitch + pitch_offset`.
@@ -405,20 +405,134 @@ impl Game<'_> {
             Vec3::new(x, y, z),
         ))
     }
-    /// What the entity looks at within `distance` blocks of its eyes: `Entity.pick`'s block
-    /// ray along the view vector, outlines and no fluids.
-    pub(super) fn entity_pick(&self, entity: EntityRef, distance: f64) -> Option<ClipHit> {
-        if !(distance.is_finite() && distance >= 0.0) {
+    /// Clip an empty-context ray against collider or outline shapes and optional fluids in the
+    /// world `native_level_view_world` reads. None on failed reads, dynamic shapes, or invalid
+    /// rays.
+    pub(super) fn level_clip(
+        &self,
+        level: LevelRef,
+        from: [f64; 3],
+        to: [f64; 3],
+        blocks: ClipBlock,
+        fluids: ClipFluid,
+    ) -> Option<ClipHit> {
+        use horizon_client::{
+            collisions::SceneCollisions,
+            motion::{FluidClip, clip_world_with_fluids},
+        };
+        use horizon_core::geometry::Direction;
+        use horizon_world::{
+            collision_context::CollisionContext,
+            world_ray::{RayBlockMode, RayFluidMode},
+        };
+        let world = self.native_level_view_world(level)?;
+        let mut rays = super::explosion::ColliderRays {
+            scene: SceneCollisions {
+                world,
+                binding: self.collision,
+                subject: None,
+            },
+            context: CollisionContext::empty(false),
+            clip_data: Some(super::explosion::ClipData {
+                facts: self.res.facts(),
+                behaviours: self.res.behaviours(),
+                tables: &self.pack.context.tables,
+                registry: self.pack.assets.registry,
+            }),
+        };
+        let mode = match blocks {
+            ClipBlock::Collider => RayBlockMode::Collider,
+            ClipBlock::Outline => RayBlockMode::Outline,
+            _ => unreachable!("ClipBlock: unhandled variant"),
+        };
+        let fluid = match fluids {
+            ClipFluid::None => RayFluidMode::None,
+            ClipFluid::SourceOnly => RayFluidMode::SourceOnly,
+            ClipFluid::Any => RayFluidMode::Any,
+            ClipFluid::Water => RayFluidMode::Water,
+            _ => unreachable!("ClipFluid: unhandled variant"),
+        };
+        let result = clip_world_with_fluids(
+            &mut rays,
+            Vec3::new(from[0], from[1], from[2]),
+            Vec3::new(to[0], to[1], to[2]),
+            mode,
+            fluid,
+            usize::MAX,
+            || {
+                let items = self.native_tag_items()?;
+                let fluid_resources = &self.res.motion().fluids;
+                Some(FluidClip {
+                    world,
+                    fluids: fluid_resources.states(),
+                    water_tag: items.fluid_tags.get("minecraft:water"),
+                    shapes: &fluid_resources.shapes,
+                })
+            },
+        )
+        .ok()?;
+        let h = result.hit;
+        let face = match h.direction {
+            Direction::Down => BlockFace::Down,
+            Direction::Up => BlockFace::Up,
+            Direction::North => BlockFace::North,
+            Direction::South => BlockFace::South,
+            Direction::West => BlockFace::West,
+            Direction::East => BlockFace::East,
+        };
+        Some(ClipHit {
+            miss: result.miss,
+            block: [h.block.x, h.block.y, h.block.z],
+            face,
+            location: [h.location.x, h.location.y, h.location.z],
+            inside: h.inside,
+            world_border: false,
+        })
+    }
+    /// View vector used by `Entity.pick`: living entities use head yaw
+    /// (`LivingEntity.getViewYRot(1.0F)`), non-living entities use entity yaw.
+    fn entity_pick_view_vector(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        let target = self.native_entity_read_target(entity)?;
+        let [mut yaw, pitch] = self.target_rotation(target);
+        match target {
+            Target::Mob(id) => {
+                if let Some(mob) = self.mob_by_id(id) {
+                    yaw = mob.head_yaw;
+                }
+            }
+            Target::Guest(conn) => {
+                if let Some(guest) = self.native_target_guest(Target::Guest(conn)) {
+                    yaw = guest.head_yaw;
+                }
+            }
+            _ => {}
+        }
+        Some(turned_view_vector(yaw, pitch, 0.0))
+    }
+    /// What the entity looks at within `distance` blocks of its eyes: `Entity.pick(distance,
+    /// 1.0F, includeFluids)` along its view vector, outlines and optional fluids.
+    pub(super) fn entity_pick(
+        &self,
+        entity: EntityRef,
+        distance: f64,
+        include_fluids: bool,
+    ) -> Option<ClipHit> {
+        if !distance.is_finite() {
             return None;
         }
         let from = self.entity_eye_position(entity)?;
-        let to = ray_end(from, self.entity_view_vector(entity)?, distance);
+        let to = ray_end(from, self.entity_pick_view_vector(entity)?, distance);
+        let fluids = if include_fluids {
+            ClipFluid::Any
+        } else {
+            ClipFluid::None
+        };
         self.level_clip(
             self.entity_level(entity)?,
             from,
             to,
             ClipBlock::Outline,
-            ClipFluid::None,
+            fluids,
         )
     }
     /// The square of the distance from the entity's feet to `pos`
@@ -499,6 +613,11 @@ mod tests {
             super::ray_end([1.0, 2.0, 3.0], [0.6, 0.0, 0.8], 0.0),
             [1.0, 2.0, 3.0]
         );
+        // Negative finite distances cast along `-view_vector`.
+        assert_eq!(
+            super::ray_end([1.0, 2.0, 3.0], [0.0, -1.0, 0.0], -2.5),
+            [1.0, 4.5, 3.0]
+        );
     }
 
     #[test]
@@ -556,22 +675,34 @@ mod tests {
             let eyes = game.entity_eye_position(entity).unwrap();
             let wall = [0, eyes[1].floor() as i32, 2];
             game.world.set(wall[0], wall[1], wall[2], stone).unwrap();
-            let hit = game.entity_pick(entity, 3.0).unwrap();
+            let hit = game.entity_pick(entity, 3.0, false).unwrap();
             assert!(!hit.miss);
             assert_eq!(hit.block, wall);
             assert_eq!(hit.face, BlockFace::North);
             assert_near(hit.location, [0.5, eyes[1], 2.0]);
             // Too short a ray misses, as does one over an empty column.
-            assert!(game.entity_pick(entity, 1.0).unwrap().miss);
+            assert!(game.entity_pick(entity, 1.0, false).unwrap().miss);
             game.mobs[0].position = Vec3::new(5.5, 65.0, 0.5);
-            assert!(game.entity_pick(entity, 3.0).unwrap().miss);
+            assert!(game.entity_pick(entity, 3.0, false).unwrap().miss);
             // Looking straight down from the stand hits the top of its support.
             game.mobs[0].position = Vec3::new(1.5, 65.0, 0.5);
             game.mobs[0].head_pitch = 90.0;
-            let down = game.entity_pick(entity, 3.0).unwrap();
+            let down = game.entity_pick(entity, 3.0, false).unwrap();
             assert_eq!((down.block, down.face), ([1, 64, 0], BlockFace::Up));
             assert_near(down.location, [1.5, 65.0, 0.5]);
+            // Negative finite distance casts along -view_vector (upward when looking down).
+            let up = game.entity_pick(entity, -1.0, false).unwrap();
+            assert!(up.miss);
+            // Head yaw drives living entity pick even when body yaw differs.
+            game.mobs[0].position = Vec3::new(0.5, 65.0, 0.5);
+            game.mobs[0].yaw = 90.0;
+            game.mobs[0].head_yaw = 0.0;
+            game.mobs[0].head_pitch = 0.0;
+            let head_hit = game.entity_pick(entity, 3.0, false).unwrap();
+            assert!(!head_hit.miss);
+            assert_eq!(head_hit.block, wall);
             // Looking down 45 degrees tilts the up vector forward.
+            game.mobs[0].yaw = 0.0;
             game.mobs[0].head_pitch = 45.0;
             assert_near(
                 game.entity_up_vector(entity).unwrap(),
@@ -581,11 +712,11 @@ mod tests {
                     std::f64::consts::FRAC_1_SQRT_2,
                 ],
             );
-            // A ray without a length, or with none, or from a stale handle: nothing.
-            assert!(game.entity_pick(entity, -1.0).is_none());
-            assert!(game.entity_pick(entity, f64::NAN).is_none());
+            // A non-finite distance or stale handle returns nothing.
+            assert!(game.entity_pick(entity, f64::NAN, false).is_none());
+            assert!(game.entity_pick(entity, f64::INFINITY, false).is_none());
             let stale = EntityRef::new(mod_api::WorldEpoch::new(entity.epoch().get() + 1), 40);
-            assert!(game.entity_pick(stale, 3.0).is_none());
+            assert!(game.entity_pick(stale, 3.0, false).is_none());
             assert!(game.entity_on_block(stale).is_none());
             assert!(game.entity_up_vector(stale).is_none());
         });

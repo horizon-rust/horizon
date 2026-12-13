@@ -1,0 +1,7 @@
+ids = [
+    "call:Backend::entity_pick",
+    "handle:EntityRef::pick",
+    "type:ClipFluid",
+]
+why = "ClipFluid adds SourceOnly, Any, and Water variants for LevelRef::clip (changing its Wire layout), and EntityRef::pick / Backend::entity_pick adds an include_fluids: bool argument matching Entity.pick(distance, 1.0F, includeFluids), using head yaw for living entities and accepting signed finite distances."
+migrate = "Pass false as the include_fluids argument to EntityRef::pick to preserve block-only picking, or true to include any fluid (ClipFluid::Any). Rebuild native and wasm mods against the updated SDK."
