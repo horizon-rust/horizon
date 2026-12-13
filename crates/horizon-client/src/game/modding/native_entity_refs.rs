@@ -1057,6 +1057,17 @@ impl Game<'_> {
             }),
         }
     }
+    /// The entity's position at the start of the current tick (`Entity.xo`,
+    /// `yo`, `zo`).
+    pub(super) fn entity_previous_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        match self.native_entity_read_target(entity) {
+            Some(target) => self.target_previous_position(target),
+            None => self.native_client_display_position(entity).or_else(|| {
+                self.native_client_tracked(entity)
+                    .map(|(_, position)| position)
+            }),
+        }
+    }
     /// The block the entity's position is in (`Entity.blockPosition`). API
     /// 373.
     pub(super) fn entity_block_position(&self, entity: EntityRef) -> Option<[i32; 3]> {
@@ -1067,6 +1078,38 @@ impl Game<'_> {
     /// for the kinds that don't turn. API 373.
     pub(super) fn entity_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
         Some(self.target_rotation(self.native_entity_read_target(entity)?))
+    }
+    /// The entity's yaw and pitch in degrees at the start of the current tick
+    /// (`Entity.yRotO`, `xRotO`), or `None` for kinds that do not store a
+    /// previous rotation.
+    pub(super) fn entity_previous_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
+        self.target_previous_rotation(self.native_entity_read_target(entity)?)
+    }
+    /// Whether the entity is alive (`Entity.isAlive` / `LivingEntity.isAlive`):
+    /// not removed, and for living entities with health above zero.
+    pub(super) fn entity_is_alive(&self, entity: EntityRef) -> Option<bool> {
+        match self.native_entity_read_target(entity)? {
+            Target::Player => self
+                .player
+                .as_ref()
+                .map(|p| p.health.health() > 0.0 && !p.health.dead_or_dying()),
+            Target::Guest(conn) => self.command_guest(conn).map(|g| !g.dead && g.health > 0.0),
+            Target::Mob(id) => self.mob_by_id(id).map(|m| !m.removed && m.alive()),
+            Target::Stand(id) => self
+                .armor_stands
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| a.health > 0.0),
+            Target::Dragon(id) => self
+                .dragon
+                .as_ref()
+                .filter(|d| d.id == id)
+                .map(|d| d.alive()),
+            _ => match self.native_walk_entity(entity.id()) {
+                Some(h) => Some(super::entity::with_entity!(self, h, e => e.is_alive())),
+                None => Some(true),
+            },
+        }
     }
     /// The entity's type (`Entity.getType`): `minecraft:zombie`. API
     /// 373.
@@ -5146,6 +5189,156 @@ pub(super) mod tests {
                 ids(game, level, [3.0, 2.0, 1.0], [-1.0, -1.0, -1.0]),
                 Some(vec![15, 7])
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn mob_previous_pose_interpolated_position_and_is_alive() {
+        use horizon_client::mobs::Mob;
+        use horizon_core::{geometry::Vec3, position::ChunkPos};
+        use mod_api::{EntityRef, WorldEpoch};
+        with_game(|game| {
+            prepare_entity_ticking_neighborhood(game, ChunkPos::new(0, 0));
+            let pig_kind = game
+                .res
+                .mob_types()
+                .get("minecraft:pig")
+                .expect("pig mob type")
+                .clone();
+            let start = Vec3::new(0.5, 64.0, 0.5);
+            let mut mob = Mob::new(12, pig_kind, start, 30.0);
+            mob.previous = start;
+            mob.head_pitch = 15.0;
+            mob.previous_yaw = 30.0;
+            mob.previous_head_pitch = 15.0;
+            mob.velocity = Vec3::new(0.4, 0.0, -0.2);
+            game.mobs.push(mob);
+
+            game.tick_mobs().unwrap();
+
+            let entity = game.entity(12).expect("live pig handle");
+            let prev = entity
+                .previous_position(game)
+                .expect("pig previous position");
+            let curr = entity.position(game).expect("pig current position");
+            assert_eq!(prev, [0.5, 64.0, 0.5]);
+            assert_ne!(curr, prev, "mob should move during the tick");
+
+            let prev_rot = entity
+                .previous_rotation(game)
+                .expect("pig previous rotation");
+            assert_eq!(prev_rot, [30.0, 15.0]);
+            // Turn the mob after the tick's snapshot to confirm current and previous stay distinct.
+            let m = game.mobs.iter_mut().find(|m| m.id == 12).unwrap();
+            m.yaw = 90.0;
+            m.head_pitch = -20.0;
+            assert_eq!(entity.previous_rotation(game), Some([30.0, 15.0]));
+            assert_eq!(entity.rotation(game), Some([90.0, -20.0]));
+
+            assert_eq!(entity.position_at(game, 0.0), Some(prev));
+            assert_eq!(entity.position_at(game, 1.0), Some(curr));
+            let quarter = entity.position_at(game, 0.25).expect("interpolated pos");
+            for axis in 0..3 {
+                let expected = prev[axis] + 0.25 * (curr[axis] - prev[axis]);
+                assert!((quarter[axis] - expected).abs() < 1e-12);
+            }
+
+            assert_eq!(entity.is_alive(game), Some(true));
+            game.mobs.iter_mut().find(|m| m.id == 12).unwrap().health = 0.0;
+            assert_eq!(entity.is_alive(game), Some(false));
+
+            let stale = EntityRef::new(WorldEpoch::new(entity.epoch().get() + 1), entity.id());
+            assert_eq!(stale.previous_position(game), None);
+            assert_eq!(stale.previous_rotation(game), None);
+            assert_eq!(stale.position_at(game, 0.5), None);
+            assert_eq!(stale.is_alive(game), None);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn kinds_without_stored_previous_rotation_return_none() {
+        use super::super::commands::OtherEntity;
+        use horizon_core::geometry::Vec3;
+        with_game(|game| {
+            game.others.push(OtherEntity {
+                attachment_lifetime: Default::default(),
+                join: Default::default(),
+                id: 14,
+                kind: "minecraft:marker".into(),
+                position: Vec3::new(2.0, 64.0, 3.0),
+                yaw: 45.0,
+                pitch: 10.0,
+                item_transformation: None,
+                interaction: None,
+                knot_check: None,
+                eye: None,
+            });
+            let marker = game.entity(14).expect("marker handle");
+            assert_eq!(marker.previous_position(game), Some([2.0, 64.0, 3.0]));
+            assert_eq!(marker.previous_rotation(game), None);
+            assert_eq!(marker.is_alive(game), Some(true));
+
+            let mut orb = horizon_client::entities::ExperienceOrb::new(
+                15,
+                Vec3::new(6.0, 65.0, 8.0),
+                Vec3::ZERO,
+                5,
+            );
+            orb.previous = Vec3::new(4.0, 65.0, 8.0);
+            orb.rotation = [120.0, 5.0];
+            game.orbs.push(orb);
+            let orb_ref = game.entity(15).expect("orb handle");
+            assert_eq!(orb_ref.previous_position(game), Some([4.0, 65.0, 8.0]));
+            assert_eq!(orb_ref.position_at(game, 0.5), Some([5.0, 65.0, 8.0]));
+            assert_eq!(orb_ref.previous_rotation(game), None);
+            assert_eq!(orb_ref.is_alive(game), Some(true));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn client_previous_pose_and_is_alive() {
+        use super::super::execution_role::ExecutionRole;
+        use horizon_core::geometry::Vec3;
+        use horizon_protocol::connection::Pipe;
+        with_game(|game| {
+            game.options.execution_role = ExecutionRole::Client;
+            game.options.dedicated = None;
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "PreviousPoseClient").unwrap();
+            let remote = game.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.entity_id = 7;
+            remote.profile = 42;
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(10.0, 64.0, 2.0))
+                    .unwrap(),
+            );
+            game.previous_position = Vec3::new(8.0, 64.0, 2.0);
+            game.rope_rot_old = (45.0, -10.0);
+            game.yaw = 90.0;
+            game.pitch = 5.0;
+
+            let player = game.entity(7).expect("client player handle");
+            assert_eq!(player.previous_position(game), Some([8.0, 64.0, 2.0]));
+            assert_eq!(player.position(game), Some([10.0, 64.0, 2.0]));
+            assert_eq!(player.position_at(game, 0.5), Some([9.0, 64.0, 2.0]));
+            assert_eq!(player.previous_rotation(game), Some([45.0, -10.0]));
+            assert_eq!(player.rotation(game), Some([90.0, 5.0]));
+            assert_eq!(player.is_alive(game), Some(true));
+
+            game.player.as_mut().unwrap().health.dead = true;
+            assert_eq!(player.is_alive(game), Some(false));
+
+            game.spawn_entity(15, "minecraft:zombie", [2.0, 64.0, 0.0], [0.0; 3]);
+            let zombie = game.entity(15).expect("client zombie handle");
+            assert_eq!(zombie.is_alive(game), Some(true));
+            game.mobs.iter_mut().find(|m| m.id == 15).unwrap().health = 0.0;
+            assert_eq!(zombie.is_alive(game), Some(false));
+            game.mobs.iter_mut().find(|m| m.id == 15).unwrap().removed = true;
+            assert_eq!(zombie.is_alive(game), None);
         });
     }
 }
