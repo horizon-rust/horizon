@@ -5680,6 +5680,7 @@ fn a_shulker_lid_updates_the_shapes_and_redstone_of_its_neighbours() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn observe_neighbor_changed_can_write_blocks_and_bounds_recursion() {
     struct Writer<'a> {
         b: &'a Behaviours,
