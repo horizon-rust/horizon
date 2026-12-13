@@ -501,6 +501,7 @@ mod tests {
     fn spawn_helper_child(mode: &str) -> Child {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args([
+            "--include-ignored",
             "--exact",
             "backend::process_output::tests::process_output_test_child_helper",
         ])
