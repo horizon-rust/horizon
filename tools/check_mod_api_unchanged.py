@@ -105,9 +105,8 @@ GUEST_HOST_IMPL = re.compile(r"^impl (?:\w+\s*::\s*)*\w+ for Guest \{\n", re.MUL
 # its held-object forwarding impl and one dispatch arm per method, beside the hooks' arms.
 GUEST_HANDLER_VIEW = re.compile(r"^if value\.is::<std::sync::Arc<dyn crate :: (\w+)>>\(\) \{.*\n", re.MULTILINE)
 GUEST_HANDLER_ARM = re.compile(r"\d+ => \{ let receiver = crate::wire::guest::handler::<dyn crate :: (\w+)>\(")
-GUEST_HELD_HANDLER_IMPL = re.compile(
-    r"^impl crate\s*::\s*(\w+) for crate\s*::\s*wire\s*::\s*guest\s*::\s*Held \{\n.*?^}\n",
-    re.MULTILINE | re.DOTALL,
+GUEST_HELD_HANDLER_HEADER = re.compile(
+    r"^impl\s+crate\s*::\s*(\w+)\s+for\s+crate(?:\s*::\s*\w+)*\s*::\s*Held\s*\{"
 )
 # A handler a host call takes, in its forwarder's parameters.
 GUEST_HANDLER_PARAM = re.compile(r"std\s*::\s*sync\s*::\s*Arc\s*<\s*dyn\s+crate\s*::\s*(\w+)\s*>")
@@ -403,18 +402,32 @@ def guest_wire_without_handlers(guest, base, taken):
 
     A handler is a mod's object the game calls back (`Arc<dyn Trait>`, `handler!` in the vocab); a mod hands one over
     through a host call, so a trait the base has no handler line for is removed only when it is in `taken`, the traits
-    the added calls take. Any other added trait stays and fails the comparison. Its view line and its methods' dispatch arms go; an existing trait's lines stay and have to match the base,
-    so a method added to or changed in an existing handler still fails. Each method's arm id is a hash of its name and
+    the added calls take. Any other added trait stays and fails the comparison. Its view line, held impl and method
+    dispatch arms go; an existing trait's lines stay and have to match the base, so a method added to or changed in an
+    existing handler still fails. Each method's arm id is a hash of its name and
     signature, not a position, so no other arm moves; the records an arm names go with it, and the caller compares the
     retained records by rank, as for an added call."""
     added = (set(GUEST_HANDLER_VIEW.findall(guest)) - set(GUEST_HANDLER_VIEW.findall(base))) & taken
     if not added:
         return guest, added
     guest = GUEST_HANDLER_VIEW.sub(lambda line: "" if line[1] in added else line[0], guest)
-    guest = GUEST_HELD_HANDLER_IMPL.sub(
-        lambda impl: "" if impl[1] in added else impl[0],
-        guest,
-    )
+    def remove_added_held_impls(text):
+        lines = text.splitlines(keepends=True)
+        kept, index = [], 0
+        while index < len(lines):
+            header = GUEST_HELD_HANDLER_HEADER.match(lines[index])
+            if not header or header[1] not in added:
+                kept.append(lines[index])
+                index += 1
+                continue
+            depth = lines[index].count("{") - lines[index].count("}")
+            index += 1
+            while index < len(lines) and depth:
+                depth += lines[index].count("{") - lines[index].count("}")
+                index += 1
+        return "".join(kept)
+
+    guest = remove_added_held_impls(guest)
     arms = [arm for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0))
             if (handler := GUEST_HANDLER_ARM.match(arm[0])) and handler[1] in added]
     for arm in reversed(arms):
