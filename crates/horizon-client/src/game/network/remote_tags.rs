@@ -33,6 +33,7 @@ impl Game<'_> {
     /// enchant answers only after the tags, rebound parts and tag listeners are published.
     pub(super) fn install_remote_tags(&mut self) {
         if mod_api::__private::mods().is_empty() {
+            self.resolve_enchantment_answers();
             self.resolve_enchant_particles();
             return;
         }
@@ -41,6 +42,8 @@ impl Game<'_> {
         };
         if r.registries.tags.is_empty() {
             r.tags = None;
+            self.resolve_enchantment_answers();
+            self.resolve_enchant_particles();
             return;
         }
         let names = SyncedNames {
@@ -75,6 +78,7 @@ impl Game<'_> {
         self.announce_data_bound(mod_api::TagsUpdateCause::ClientPacketReceived {
             integrated_server: self.integrated.is_some(),
         });
+        self.resolve_enchantment_answers();
         self.resolve_enchant_particles();
     }
 }

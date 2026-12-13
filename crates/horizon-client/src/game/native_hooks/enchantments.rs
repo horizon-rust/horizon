@@ -35,8 +35,7 @@ impl Game<'_> {
         let Some(item) = mod_api::__private::item_key_id(item) else {
             return false;
         };
-        self.stations()
-            .enchantments
-            .can_enchant(self.items(), id, item)
+        self.active_enchantment_definitions()
+            .is_supported_item(self.items(), id, item)
     }
 }
