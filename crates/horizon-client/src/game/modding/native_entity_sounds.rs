@@ -81,7 +81,7 @@ impl Game<'_> {
                 None
             }
         };
-        self.native_queue_sound(level, sound, at, source, volume, pitch, except)
+        self.native_queue_sound(level, sound, at, source, volume, pitch, except, None)
             .is_some()
     }
     /// `Entity.gameEvent(event)`: game event `event` (`minecraft:step`...)

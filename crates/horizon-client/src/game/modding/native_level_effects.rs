@@ -7,7 +7,7 @@ use super::native_hooks::{mod_particles_ok, mod_sound_ok};
 use super::{Game, creatures::NativeSound, lan_particles::QueuedParticle};
 use horizon_client::particles::ParticleOptions;
 use horizon_world::registry::BlockStateId;
-use mod_api::{LevelRef, SoundSource};
+use mod_api::{LevelRef, PlayerRef, SoundSource};
 use std::sync::Arc;
 
 /// The most positions one `level_send_particles_at` call takes.
@@ -18,6 +18,12 @@ impl Game<'_> {
     fn native_level_dimension(&self, level: LevelRef) -> Option<&'static str> {
         self.native_level_world(level)?;
         Some(level.dimension_id())
+    }
+    /// Draws the next seed from the server's sound-seed stream without playing
+    /// a sound (`Level.soundSeedGenerator.nextLong()`).
+    pub(super) fn level_next_sound_seed(&mut self, level: LevelRef) -> Option<i64> {
+        self.native_level_dimension(level)?;
+        Some(self.lan.as_ref()?.hub.next_sound_seed())
     }
     /// Plays sound event `sound` at `at` for the players in this level
     /// within range (16 blocks, times the volume above 1), as
@@ -34,12 +40,36 @@ impl Game<'_> {
         volume: f32,
         pitch: f32,
     ) -> bool {
-        self.native_queue_sound(level, sound, at, source, volume, pitch, None)
+        self.native_queue_sound(level, sound, at, source, volume, pitch, None, None)
+            .is_some()
+    }
+    /// Plays sound event `sound` at `at` with an explicit `seed`, leaving out
+    /// `except` if given (`ServerLevel.playSeededSound(except, x, y, z, ...)`).
+    /// Does not advance the sound-seed stream.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn level_play_seeded_sound(
+        &mut self,
+        level: LevelRef,
+        sound: &str,
+        at: [f64; 3],
+        source: SoundSource,
+        volume: f32,
+        pitch: f32,
+        except: Option<PlayerRef>,
+        seed: i64,
+    ) -> bool {
+        let Ok(except) = self.native_sound_except(except) else {
+            return false;
+        };
+        self.native_queue_sound(level, sound, at, source, volume, pitch, except, Some(seed))
             .is_some()
     }
     /// `level_play_sound`, leaving out the player on connection
-    /// `except` (`Level.playSound(except, ...)`): the queued sound, None
-    /// when it can't be sent.
+    /// `except` (`Level.playSound(except, ...)`) and optionally using a
+    /// caller-supplied `seed` (`Level.playSeededSound`): the queued sound,
+    /// `None` when it can't be sent. Draws from the hub's sound-seed stream
+    /// only when `seed` is `None`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn native_queue_sound(
         &mut self,
         level: LevelRef,
@@ -49,14 +79,17 @@ impl Game<'_> {
         volume: f32,
         pitch: f32,
         except: Option<u32>,
+        seed: Option<i64>,
     ) -> Option<&mut NativeSound> {
         let dimension = self.native_level_dimension(level)?;
         if !mod_sound_ok(sound, at, source.index(), volume, pitch) {
             return None;
         }
         // `Level.playSound` draws `soundSeedGenerator.nextLong` at the call;
-        // without a host nothing can be sent, as the flush already did.
-        let seed = self.lan.as_ref()?.hub.next_sound_seed();
+        // `Level.playSeededSound` uses the given seed without moving the stream.
+        // Without a host nothing can be sent, as the flush already did.
+        let hub = &self.lan.as_ref()?.hub;
+        let seed = seed.unwrap_or_else(|| hub.next_sound_seed());
         self.creatures.lan_sounds.push(NativeSound {
             dimension,
             sound: sound.to_owned(),
