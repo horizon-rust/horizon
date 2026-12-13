@@ -50,6 +50,7 @@ pub(super) const GOAL_VIEW_READS: &[&str] = &[
     "living_kill_credit",
     "entity_direction",
     "entity_pose",
+    "entity_main_arm",
     "entity_is_crouching",
     "entity_view_vector",
     "entity_up_vector",

@@ -97,6 +97,7 @@ fn gui_options_snapshot(s: &horizon_client::settings::Settings) -> ClientGuiOpti
         notification_display_time: s.notification_display_time,
         text_background_opacity: s.text_background_opacity,
         menu_blur: s.menu_blur,
+        damage_tilt_strength: s.file.double("damageTiltStrength"),
     }
 }
 
@@ -145,6 +146,22 @@ mod tests {
     fn gui_scale_follows_the_size_the_renderer_applies() {
         assert_eq!(resolved_gui_scale(Some([1280, 720]), 0, false), Some(3));
         assert_eq!(resolved_gui_scale(Some([1920, 1080]), 0, false), Some(4));
+    }
+
+    #[test]
+    fn gui_snapshot_follows_the_damage_tilt_option() {
+        let mut settings = horizon_client::settings::Settings::default();
+        assert_eq!(gui_options_snapshot(&settings).damage_tilt_strength, 1.0);
+        for strength in [0.0, 0.35, 1.0] {
+            settings.file.set(
+                "damageTiltStrength",
+                horizon_client::options_file::V::Double(strength),
+            );
+            assert_eq!(
+                gui_options_snapshot(&settings).damage_tilt_strength,
+                strength
+            );
+        }
     }
 
     #[test]

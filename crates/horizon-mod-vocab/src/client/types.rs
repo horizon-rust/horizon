@@ -308,6 +308,9 @@ pub struct ClientGuiOptions {
     pub text_background_opacity: f32,
     /// Menu background blur radius.
     pub menu_blur: i32,
+    /// Camera tilt strength when hurt (`Options.damageTiltStrength`, `damageTiltStrength`),
+    /// from 0 (off) to 1 (full vanilla tilt).
+    pub damage_tilt_strength: f64,
 }
 
 /// A snapshot of the client's chat preferences.
