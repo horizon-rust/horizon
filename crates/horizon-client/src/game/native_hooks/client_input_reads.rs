@@ -108,6 +108,17 @@ fn build_all_keybinds(settings: &crate::game::Settings) -> Vec<mod_api::Register
     out.push({
         let mut b = mod_api::RegisteredKeyBind::default();
         b.owner_title = horizon_client::lang::get(HORIZON_TITLE);
+        b.id = horizon_client::extras::SHADER_PACK_KEY.to_owned();
+        b.label = horizon_client::lang::get("horizon.extras.shader_pack_key");
+        b.category = horizon_client::lang::get(HORIZON_TITLE);
+        b.key = settings.extras.shader_pack_key.clone();
+        b.default_key = "key.keyboard.k".to_owned();
+        b.context = mod_api::KeyConflictContext::InGame;
+        b
+    });
+    out.push({
+        let mut b = mod_api::RegisteredKeyBind::default();
+        b.owner_title = horizon_client::lang::get(HORIZON_TITLE);
         b.id = horizon_client::pvp::HUD_EDITOR_KEY.to_owned();
         b.label = horizon_client::lang::get("horizon.pvp.hud_editor_key");
         b.category = horizon_client::lang::get(HORIZON_TITLE);
@@ -185,7 +196,10 @@ fn apply_keybind_change(
         return false;
     }
     if owner.is_empty() {
-        if id == horizon_client::extras::SORT_KEY || id == horizon_client::pvp::HUD_EDITOR_KEY {
+        if id == horizon_client::extras::SORT_KEY
+            || id == horizon_client::extras::SHADER_PACK_KEY
+            || id == horizon_client::pvp::HUD_EDITOR_KEY
+        {
             return settings.extras.set_key(id, key.to_owned());
         }
         if !keybinds::all_mappings().any(|(name, _, _)| *name == id) {

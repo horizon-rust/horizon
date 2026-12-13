@@ -10760,10 +10760,10 @@ impl Game<'_> {
                         return Ok(());
                     }
                     if pressed
-                        && (self.sort_mouse_press(button)
-                            || self.hud_editor_key_press(&horizon_client::keybinds::mouse_name(
-                                button,
-                            )))
+                        && (self.sort_mouse_press(button) || {
+                            let name = horizon_client::keybinds::mouse_name(button);
+                            self.hud_editor_key_press(&name) || self.shader_pack_key_press(&name)
+                        })
                     {
                         return Ok(());
                     }
