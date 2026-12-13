@@ -81,6 +81,15 @@ pub trait DrawContext {
     fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
         unimplemented!("DrawContext::text")
     }
+    /// [`text`](Self::text) scaled by `scale` about `at`, so a text-size setting
+    /// scales the glyphs (and the shadow) as vanilla's pose scale does: `scale`
+    /// 2.0 draws them twice as wide and tall, with `at` still the line's top
+    /// left. A scale of 1.0 draws exactly as `text` does. A scale that is not
+    /// finite, zero or negative draws nothing. The drawn width is
+    /// `text_width(text) * scale`.
+    fn text_scaled(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool, scale: f32) {
+        unimplemented!("DrawContext::text_scaled")
+    }
     /// Stack drawing does not enforce resident count or damage maxima. Unknown
     /// item identities or unrepresentable component payloads still refuse drawing.
     /// Draw a stack and its slot decorations, except the count, at `at`,
@@ -89,11 +98,18 @@ pub trait DrawContext {
     fn item_stack(&mut self, stack: &ItemStack, at: [f32; 2], size: f32) -> bool {
         unimplemented!("DrawContext::item_stack")
     }
-    /// Paint GUI extraction calls through this window's atlas, including standalone textures.
-    /// Refuses text deeper than 512 component nodes or texture draws with zero texture size
-    /// or non-finite UVs before applying any changes.
-    fn gui_paint(&mut self, draws: &[GuiDraw]) -> Result<(), GuiPaintError> {
+    /// Paint GUI extraction calls through this window's atlas, including player faces.
+    /// Refuses text deeper than 512 component nodes before applying any changes.
+    fn gui_paint(&mut self, draws: &[GuiDraw]) -> Result<(), TextFormError> {
         unimplemented!("DrawContext::gui_paint")
+    }
+    /// [`gui_paint`](Self::gui_paint) with the refusal spelled out: a texture draw with zero
+    /// texture size or a non-finite UV refuses the whole buffer
+    /// ([`GuiPaintError::TextureSize`](crate::GuiPaintError::TextureSize)) before applying any
+    /// changes, instead of folding into a [`TextFormError`]. The default keeps
+    /// [`gui_paint`](Self::gui_paint)'s refusal as [`GuiPaintError::Text`].
+    fn gui_paint_checked(&mut self, draws: &[GuiDraw]) -> Result<(), GuiPaintError> {
+        self.gui_paint(draws).map_err(GuiPaintError::from)
     }
     /// Vanilla's nine-slice widget rendering. `color` is ARGB, as `fill` uses.
     fn gui_nine_slice(&mut self, sprite: &str, rect: [f32; 4], color: u32) {

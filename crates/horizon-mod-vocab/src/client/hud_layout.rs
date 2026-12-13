@@ -138,8 +138,8 @@ pub enum GuiDraw {
     Pop,
 }
 
-/// Why [`DrawContext::gui_paint`](crate::DrawContext::gui_paint) refused a command buffer
-/// before applying any draw.
+/// Why [`DrawContext::gui_paint_checked`](crate::DrawContext::gui_paint_checked) refused a
+/// command buffer before applying any draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]

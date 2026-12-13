@@ -96,6 +96,11 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_text(&mut *self.surface, text, at, argb, shadow)
     }
+    fn text_scaled(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool, scale: f32) {
+        let at = self.translated_at(at);
+        self.game
+            .native_text_scaled(&mut *self.surface, text, at, argb, shadow, scale)
+    }
     fn item_stack(&mut self, stack: &ItemStack, at: [f32; 2], size: f32) -> bool {
         let Ok(stack) = crate::game::api_values::stack_value(stack) else {
             return false;
@@ -104,7 +109,13 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_item_stack(&mut *self.surface, &stack, at, size)
     }
-    fn gui_paint(&mut self, draws: &[GuiDraw]) -> Result<(), GuiPaintError> {
+    fn gui_paint(&mut self, draws: &[GuiDraw]) -> Result<(), mod_api::text::TextFormError> {
+        self.gui_paint_checked(draws).map_err(|err| match err {
+            GuiPaintError::Text(text) => text,
+            _ => mod_api::text::TextFormError::Malformed,
+        })
+    }
+    fn gui_paint_checked(&mut self, draws: &[GuiDraw]) -> Result<(), GuiPaintError> {
         let engine = checked_gui_paint_draws(draws)?;
         let translation = self.translation();
         self.game
