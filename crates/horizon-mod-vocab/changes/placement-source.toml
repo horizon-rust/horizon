@@ -1,4 +1,5 @@
 ids = [
+  "method:BlockPart::state_for_placement",
   "hook:state_for_placement",
   "type:world::snapshots::PlacementContext",
   "type:world::snapshots::PlacementContext.yaw",
