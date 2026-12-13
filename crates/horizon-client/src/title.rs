@@ -529,12 +529,17 @@ pub struct Title {
     preparing: bool,
     /// The confirm screen's Back: the Data Packs screen reopens.
     reopen_data_packs: bool,
+    /// Control ids removed by `screen_init_post` listeners for the current
+    /// title initialization; cleared on every re-init (mode change, reopen, or
+    /// resize).
+    removed_children: std::collections::HashSet<String>,
 }
 pub(crate) struct Button {
     x: f32,
     y: f32,
     w: f32,
     label: String,
+    label_key: Option<&'static str>,
     enabled: bool,
     id: u8,
     agent_id: Option<&'static str>,
@@ -549,6 +554,16 @@ impl Button {
     fn identified(mut self, id: &'static str) -> Self {
         self.agent_id = Some(id);
         self
+    }
+
+    fn key(mut self, key: &'static str) -> Self {
+        self.label_key = Some(key);
+        self
+    }
+
+    fn child_id(&self) -> String {
+        self.agent_id
+            .map_or_else(|| format!("button-{}", self.id), str::to_owned)
     }
 
     fn does(mut self, action: crate::widgets::Action) -> Self {
@@ -896,7 +911,67 @@ impl Title {
         } else {
             self.requested = None;
             self.mode = mode;
+            self.clear_removed_children();
         }
+    }
+    /// The child id of the main title screen's bottom notice (`PlainTextButton`).
+    pub const NOTICE_CHILD_ID: &'static str = "not-affiliated-with-mojang-or-microsoft";
+
+    /// The current mode's full built controls in registration order, before any
+    /// `screen_init_post` removals, for `screen_init_post` listeners.
+    pub fn init_children(
+        &self,
+        w: f32,
+        h: f32,
+        notice_width: Option<f32>,
+    ) -> Vec<mod_api::ScreenChild> {
+        let mut children: Vec<mod_api::ScreenChild> = self
+            .raw_buttons(w, h)
+            .into_iter()
+            .map(|b| {
+                mod_api::ScreenChild::new(
+                    b.child_id(),
+                    b.label_key.map_or(b.label, str::to_owned),
+                    [b.x, b.y, b.w, 20.0],
+                    b.enabled,
+                )
+            })
+            .collect();
+        if matches!(self.mode, Mode::Main) {
+            let (cw, ch) = (w.ceil(), h.ceil());
+            let tw = notice_width.unwrap_or_else(|| self.credits_button.get()[2]);
+            let rect = [cw - tw - 2.0, ch - 10.0, tw, 10.0];
+            if notice_width.is_some() {
+                self.credits_button.set(rect);
+            }
+            children.push(mod_api::ScreenChild::new(
+                Self::NOTICE_CHILD_ID,
+                "horizon.title.not_affiliated",
+                rect,
+                true,
+            ));
+        }
+        children
+    }
+
+    /// Clears all `screen_init_post` control removals (called on every re-init).
+    pub fn clear_removed_children(&mut self) {
+        self.removed_children.clear();
+    }
+
+    /// Records the control ids removed by `screen_init_post` listeners for the
+    /// current initialization.
+    pub fn set_removed_children(&mut self, removed: std::collections::HashSet<String>) {
+        self.removed_children = removed;
+        if self.is_child_removed(Self::NOTICE_CHILD_ID) {
+            self.credits_button.set([0.0; 4]);
+        }
+    }
+
+    /// Whether `id` was removed by a `screen_init_post` listener for the
+    /// current initialization.
+    pub fn is_child_removed(&self, id: &str) -> bool {
+        self.removed_children.contains(id)
     }
     /// The screen `set_mode` left for the game to announce and apply.
     pub fn take_requested(&mut self) -> Option<Mode> {
@@ -1017,6 +1092,7 @@ impl Title {
             confirm_experiments: RefCell::new(None),
             preparing: false,
             reopen_data_packs: false,
+            removed_children: std::collections::HashSet::new(),
         }
     }
     /// Retain additional repository sources across world-creation screens.
@@ -2537,7 +2613,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 return (Action::None, true);
             }
         }
-        if matches!(self.mode, Mode::Main) {
+        if matches!(self.mode, Mode::Main) && !self.is_child_removed(Self::NOTICE_CHILD_ID) {
             let [bx, by, bw, bh] = self.credits_button.get();
             if (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y) {
                 return (Action::Credits, true);

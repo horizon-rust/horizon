@@ -2565,6 +2565,7 @@ fn a_button_label_wider_than_its_button_stays_inside_it() {
         y: 40.0,
         w: 100.0,
         label: "Create Backup and Load the World Anyway".into(),
+        label_key: None,
         enabled: true,
         id: 40,
         agent_id: None,
@@ -2782,6 +2783,7 @@ mod text_and_icon {
             y: 40.0,
             w: 150.0,
             label: label.into(),
+            label_key: None,
             enabled: true,
             id: 0,
             agent_id: None,
@@ -3268,4 +3270,108 @@ fn a_world_opened_by_path_holding_a_link_is_refused() {
         .to_string();
     assert!(why.contains("Found forbidden symlinks"), "{why}");
     assert!(world_management::validate_world_folder(&dir.path().join("linked")).is_err());
+}
+
+#[test]
+fn init_children_lists_title_controls_in_order_and_removals_hide_them_until_reinit() {
+    let mut f = Fixture::new();
+    let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
+        std::path::Path::new("/nonexistent/horizon-test-assets").to_owned(),
+    ))
+    .unwrap();
+    let notice = lang::get_or(
+        "horizon.title.not_affiliated",
+        "Not affiliated with Mojang or Microsoft",
+    );
+    let notice_width = HudBatch::text_width(&atlas, &notice).ceil();
+    let probe = HudBatch::scratch([640, 480]);
+    let (w, h) = (probe.width, probe.height);
+
+    let children = f.title.init_children(w, h, Some(notice_width));
+    let ids: Vec<&str> = children.iter().map(|c| c.id.as_str()).collect();
+    let labels: Vec<&str> = children.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "singleplayer",
+            "multiplayer",
+            "minecraft-realms",
+            "mods",
+            "friends",
+            "language",
+            "accessibility-settings",
+            "options",
+            "quit-game",
+            "not-affiliated-with-mojang-or-microsoft",
+        ]
+    );
+    assert_eq!(
+        labels,
+        [
+            "menu.singleplayer",
+            "menu.multiplayer",
+            "menu.online",
+            "horizon.mods.screen.title",
+            "gui.friends.open",
+            "options.language",
+            "options.accessibility",
+            "menu.options",
+            "menu.quit",
+            "horizon.title.not_affiliated",
+        ]
+    );
+
+    let options_bounds = children.iter().find(|c| c.id == "options").unwrap().bounds;
+    let quit_bounds = children
+        .iter()
+        .find(|c| c.id == "quit-game")
+        .unwrap()
+        .bounds;
+    let notice_bounds = children
+        .iter()
+        .find(|c| c.id == Title::NOTICE_CHILD_ID)
+        .unwrap()
+        .bounds;
+
+    let draw_widgets = |title: &mut Title| {
+        let saved = crate::widgets::take();
+        let mut batch = HudBatch::scratch([640, 480]);
+        title.draw(&atlas, &mut batch, (0.0, 0.0), false, &mut |_, _| {});
+        crate::widgets::end_frame(1);
+        let drawn = crate::widgets::last();
+        crate::widgets::put(saved);
+        drawn
+    };
+
+    // Removing Options... and the bottom notice hides them from drawing and
+    // stops clicks on their bounds, while Quit Game remains drawn and clickable.
+    f.title.set_removed_children(
+        ["options".to_owned(), Title::NOTICE_CHILD_ID.to_owned()]
+            .into_iter()
+            .collect(),
+    );
+    let hidden = draw_widgets(&mut f.title);
+    assert!(!hidden.iter().any(|w| w.id == Some("options")));
+    assert!(!hidden.iter().any(|w| w.id == Some(Title::NOTICE_CHILD_ID)));
+    assert!(hidden.iter().any(|w| w.id == Some("quit-game")));
+
+    let center = |r: [f32; 4]| (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+    let (ox, oy) = center(options_bounds);
+    let (qx, qy) = center(quit_bounds);
+    let (nx, ny) = center(notice_bounds);
+    assert!(matches!(f.title.click(ox, oy, (w, h)).0, Action::None));
+    assert!(matches!(f.title.click(nx, ny, (w, h)).0, Action::None));
+    assert!(matches!(f.title.click(qx, qy, (w, h)).0, Action::Quit));
+
+    // Re-init (clearing removals or switching mode back) restores both controls.
+    f.title.set_mode(Mode::Main);
+    let restored = draw_widgets(&mut f.title);
+    assert!(restored.iter().any(|w| w.id == Some("options")));
+    assert!(
+        restored
+            .iter()
+            .any(|w| w.id == Some(Title::NOTICE_CHILD_ID))
+    );
+    assert!(matches!(f.title.click(ox, oy, (w, h)).0, Action::Options));
+    assert!(matches!(f.title.click(nx, ny, (w, h)).0, Action::Credits));
 }

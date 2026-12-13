@@ -1,6 +1,14 @@
 use super::*;
 impl Title {
     pub(super) fn buttons(&self, w: f32, h: f32) -> Vec<Button> {
+        let mut buttons = self.raw_buttons(w, h);
+        if !self.removed_children.is_empty() {
+            buttons.retain(|b| !self.is_child_removed(&b.child_id()));
+        }
+        buttons
+    }
+
+    pub(super) fn raw_buttons(&self, w: f32, h: f32) -> Vec<Button> {
         // The game rules draw and press their own.
         if self.rules.borrow().is_some() {
             return Vec::new();
@@ -11,6 +19,7 @@ impl Title {
             y,
             w,
             label: label.into(),
+            label_key: None,
             enabled,
             id,
             agent_id: None,
@@ -22,6 +31,10 @@ impl Title {
             Mode::Main => {
                 let cx = (w / 2.0).floor();
                 let y = (h / 4.0).floor() + 48.0;
+                // TitleScreen.init / createNormalMenuOptions registration order:
+                // Singleplayer, Multiplayer, Minecraft Realms, the icon row
+                // (Mods, Friends, Language, Accessibility Settings), Options...,
+                // Quit Game.
                 let mut buttons = vec![
                     b(
                         cx - 100.0,
@@ -31,7 +44,8 @@ impl Title {
                         true,
                         1,
                     )
-                    .identified("singleplayer"),
+                    .identified("singleplayer")
+                    .key("menu.singleplayer"),
                     b(
                         cx - 100.0,
                         y + 24.0,
@@ -40,7 +54,8 @@ impl Title {
                         self.allows_multiplayer,
                         4,
                     )
-                    .identified("multiplayer"),
+                    .identified("multiplayer")
+                    .key("menu.multiplayer"),
                     b(
                         cx - 100.0,
                         y + 48.0,
@@ -51,27 +66,8 @@ impl Title {
                         self.allows_multiplayer,
                         8,
                     )
-                    .identified("minecraft-realms"),
-                    b(
-                        cx - 100.0,
-                        y + 96.0,
-                        98.0,
-                        &lang::get_or("menu.options", "Options..."),
-                        true,
-                        3,
-                    )
-                    .identified("options")
-                    .does(crate::widgets::Action::Options),
-                    b(
-                        cx + 2.0,
-                        y + 96.0,
-                        98.0,
-                        &lang::get_or("menu.quit", "Quit Game"),
-                        true,
-                        2,
-                    )
-                    .identified("quit-game")
-                    .does(crate::widgets::Action::Exit),
+                    .identified("minecraft-realms")
+                    .key("menu.online"),
                 ];
                 // CommonButtons' icon buttons; Horizon's Join a Friend (an
                 // invite code) sits behind vanilla's Friends button.
@@ -110,10 +106,37 @@ impl Title {
                         id != 5 || crate::net::joins_friends(),
                         id,
                     )
-                    .identified(agent_id);
+                    .identified(agent_id)
+                    .key(key);
                     button.icon = Some((icon, 15.0));
                     buttons.push(button);
                 }
+                buttons.push(
+                    b(
+                        cx - 100.0,
+                        y + 96.0,
+                        98.0,
+                        &lang::get_or("menu.options", "Options..."),
+                        true,
+                        3,
+                    )
+                    .identified("options")
+                    .key("menu.options")
+                    .does(crate::widgets::Action::Options),
+                );
+                buttons.push(
+                    b(
+                        cx + 2.0,
+                        y + 96.0,
+                        98.0,
+                        &lang::get_or("menu.quit", "Quit Game"),
+                        true,
+                        2,
+                    )
+                    .identified("quit-game")
+                    .key("menu.quit")
+                    .does(crate::widgets::Action::Exit),
+                );
                 buttons
             }
             Mode::Select { worlds, selected } => {

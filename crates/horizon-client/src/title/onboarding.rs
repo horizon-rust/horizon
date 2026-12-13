@@ -190,6 +190,7 @@ impl Title {
                 y,
                 w: 150.0,
                 label,
+                label_key: None,
                 enabled,
                 id,
                 agent_id: None,
