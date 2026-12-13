@@ -10,14 +10,16 @@
 //! nothing up by name.
 use super::native_entity_renderers::Resolved;
 use horizon_assets::{
-    item_model::{PreparedParts, SpecialModelSlot, SpecialPart, StackView},
+    item_model::{
+        DisplayContext, PreparedParts, SpecialModelSlot, SpecialPart, SpecialPartKind, StackView,
+    },
     math::Mat4,
 };
 use horizon_client::fast_hash::{FxHashMap, FxHasher};
 use horizon_core::nbt::Tag;
 use mod_api::{
-    ClientHost, ItemModelLayer, MAX_SPECIAL_MODEL_PARTS, SpecialModelContext, SpecialModelPart,
-    SpecialModelRenderer,
+    ClientHost, ItemDisplayContext, MAX_SPECIAL_MODEL_PARTS, SpecialModelContext, SpecialModelPart,
+    SpecialModelRenderer, SpecialPartContent,
 };
 use serde_json::Value;
 use std::{
@@ -329,29 +331,27 @@ fn guarded(
 }
 
 /// `parts` as the resolver takes them, or why they are refused: more than
-/// [`MAX_SPECIAL_MODEL_PARTS`], or a transform that isn't finite. Nothing is kept of a refusal.
+/// [`MAX_SPECIAL_MODEL_PARTS`], a transform/item_transform that isn't finite, or a nested stack
+/// that can't be read. Nothing is kept of a refusal.
 fn checked(parts: &[SpecialModelPart]) -> Result<Vec<SpecialPart>, String> {
-    let layers: Vec<ItemModelLayer> = parts.iter().cloned().map(ItemModelLayer::from).collect();
-    checked_layers(&layers)
-}
-
-/// `layers` as the resolver takes them, or why they are refused: more than
-/// [`MAX_SPECIAL_MODEL_PARTS`], or a transform/item_transform that isn't finite.
-fn checked_layers(layers: &[ItemModelLayer]) -> Result<Vec<SpecialPart>, String> {
-    if layers.len() > MAX_SPECIAL_MODEL_PARTS {
+    if parts.len() > MAX_SPECIAL_MODEL_PARTS {
         return Err(format!(
             "{} parts, more than {MAX_SPECIAL_MODEL_PARTS}",
-            layers.len()
+            parts.len()
         ));
     }
-    layers
+    parts
         .iter()
         .map(|part| {
+            let label = match &part.content {
+                SpecialPartContent::Model(model) => model.as_str(),
+                SpecialPartContent::Stack { .. } => "nested stack",
+            };
             let [a, b, c, d, e, f, g, h, i, j, k, l] = part.transform;
             let pose =
                 Mat4::from_row_major([a, b, c, d, e, f, g, h, i, j, k, l, 0.0, 0.0, 0.0, 1.0]);
             if !pose.is_finite() {
-                return Err(format!("{}'s transform isn't finite", part.model));
+                return Err(format!("{label}'s transform isn't finite"));
             }
             let item_transform = match part.item_transform {
                 Some(t) => {
@@ -362,7 +362,7 @@ fn checked_layers(layers: &[ItemModelLayer]) -> Result<Vec<SpecialPart>, String>
                         .chain(t.scale)
                         .all(f32::is_finite);
                     if !all_finite {
-                        return Err(format!("{}'s item transform isn't finite", part.model));
+                        return Err(format!("{label}'s item transform isn't finite"));
                     }
                     Some(horizon_assets::model::ItemTransform {
                         rotation: t.rotation,
@@ -372,14 +372,42 @@ fn checked_layers(layers: &[ItemModelLayer]) -> Result<Vec<SpecialPart>, String>
                 }
                 None => None,
             };
+            let kind = match &part.content {
+                SpecialPartContent::Model(model) => SpecialPartKind::Model(model.clone()),
+                SpecialPartContent::Stack { stack, display } => {
+                    let display = display_context(*display)?;
+                    let engine_stack = super::api_values::stack_value(stack)
+                        .map_err(|e| format!("nested stack couldn't be read: {e:?}"))?;
+                    SpecialPartKind::Stack {
+                        stack: horizon_client::item_render::stack_view(&engine_stack),
+                        display,
+                    }
+                }
+            };
             Ok(SpecialPart {
-                model: part.model.clone(),
+                kind,
                 pose,
                 tints: part.tints.iter().map(|&argb| argb as i32).collect(),
                 item_transform,
             })
         })
         .collect()
+}
+
+fn display_context(display: ItemDisplayContext) -> Result<DisplayContext, String> {
+    Ok(match display {
+        ItemDisplayContext::None => DisplayContext::None,
+        ItemDisplayContext::ThirdPersonLeftHand => DisplayContext::ThirdPersonLeftHand,
+        ItemDisplayContext::ThirdPersonRightHand => DisplayContext::ThirdPersonRightHand,
+        ItemDisplayContext::FirstPersonLeftHand => DisplayContext::FirstPersonLeftHand,
+        ItemDisplayContext::FirstPersonRightHand => DisplayContext::FirstPersonRightHand,
+        ItemDisplayContext::Head => DisplayContext::Head,
+        ItemDisplayContext::Gui => DisplayContext::Gui,
+        ItemDisplayContext::Ground => DisplayContext::Ground,
+        ItemDisplayContext::Fixed => DisplayContext::Fixed,
+        ItemDisplayContext::OnShelf => DisplayContext::OnShelf,
+        _ => return Err("nested stack display context isn't supported".into()),
+    })
 }
 
 #[cfg(test)]
@@ -417,9 +445,30 @@ mod tests {
             ])
         })
         .unwrap();
-        assert_eq!(parts[0].model, "t:item/a");
+        assert_eq!(parts[0].kind, SpecialPartKind::Model("t:item/a".into()));
         assert_eq!(parts[0].pose.0, Mat4::translation([1.0, 2.0, 3.0]).0);
         assert_eq!(parts[0].tints, [0xFF11_2233_u32 as i32]);
+    }
+
+    #[test]
+    fn stack_parts_convert_to_engine_stack_views() {
+        crate::game::api_values::prepare_stack_boundary_tests();
+        let key = mod_api::__private::item_key("minecraft:stick").unwrap();
+        let api_stack = mod_api::ItemStack::new(key, 3).unwrap();
+        let parts = checked(&[
+            SpecialModelPart::stack(api_stack, ItemDisplayContext::Fixed)
+                .translated([0.5, 0.25, 0.5]),
+        ])
+        .unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(
+            parts[0].kind,
+            SpecialPartKind::Stack {
+                stack: StackView::new("minecraft:stick", 3),
+                display: DisplayContext::Fixed,
+            }
+        );
+        assert_eq!(parts[0].pose.0, Mat4::translation([0.5, 0.25, 0.5]).0);
     }
 
     #[test]

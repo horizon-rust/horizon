@@ -50,10 +50,14 @@ fn register_special_model_renderer(
 ```
 
 `config` is the `model` object, converted to NBT once at load, so a type reads its own fields from it. Each
-part names a model file of the packs, a row-major 3×4 transform in the special model's space (blocks, with the
-origin at the model's corner, as an element's coordinates over 16) and its tints per tint index (ARGB, as an
-item model's `tints`). The renderer never sees the `base` model: the game draws the parts with its display
-transforms, particle and GUI light, as vanilla does, and the node's `transformation` applies to all of them.
+part draws either a model file of the packs (`SpecialModelPart::new`) or a nested item stack
+(`SpecialModelPart::stack(stack, display)`), with a row-major 3×4 transform in the special model's space
+(blocks, with the origin at the model's corner, as an element's coordinates over 16; for a nested stack, the
+transform places the inner item's centre). Model parts also take tints per tint index (ARGB, as an item
+model's `tints`); nested stack parts resolve through the item model resolver at draw time under `display`
+using the inner item's own models, tints, foil, and display transform. The renderer never sees the `base`
+model: the game draws the parts with its display transforms, particle and GUI light, as vanilla does, and
+the node's `transformation` applies to all of them.
 
 The renderer is asked on the client's main thread when an item of such a model is drawn with a stack other
 than the last one that model was asked about: an unchanged stack is asked once, however many frames draw it,
@@ -68,7 +72,9 @@ that item draws the missing model, and the rest of the resources load. A rendere
 panics, answers more than `MAX_SPECIAL_MODEL_PARTS` (256) parts or a transform that isn't finite, or (in a
 wasm mod) has its call refused or trapped, is logged once with its type and asked no more until resources
 reload; its special models draw the missing model until then. A part naming a model no pack has makes that
-answer draw the missing model, logged once for the model."#]
+answer draw the missing model, logged once for the model. A nested stack part that cycles back to a stack
+already being expanded above itself, exceeds `MAX_NESTED_STACK_PARTS` (64) stack expansions in one draw, or
+carries an unreadable stack refuses the answer whole and draws the missing model, logged once per item."#]
     #[hook(
         side = "client",
         contract = "listen",

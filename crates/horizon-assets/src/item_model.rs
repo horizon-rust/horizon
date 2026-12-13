@@ -1335,16 +1335,28 @@ impl PartialEq for PreparedParts {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
-/// One resource model a mod's special model renderer draws.
+/// What a [`SpecialPart`] draws: a resource model of the packs or a nested item stack.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpecialPartKind {
+    /// The model's id (`mymod:item/skillet_pan`), drawn as the model resource itself.
+    Model(String),
+    /// A nested item stack, resolved through the item model resolver at draw time under
+    /// `display`.
+    Stack {
+        stack: StackView,
+        display: DisplayContext,
+    },
+}
+/// One resource model or nested item stack a mod's special model renderer draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpecialPart {
-    /// The model's id (`mymod:item/skillet_pan`), drawn as the model resource itself.
-    pub model: String,
+    /// What this part draws: a resource model of the packs or a nested item stack.
+    pub kind: SpecialPartKind,
     /// Where it is drawn, in the special model's space (blocks, as the base model's elements
-    /// over 16).
+    /// over 16). For a [`SpecialPartKind::Stack`] part, places the inner item's centre.
     pub pose: Mat4,
     /// ARGB per tint index, as an item model's `tints`; a quad whose index is past them draws
-    /// white.
+    /// white. Not used for a [`SpecialPartKind::Stack`] part.
     pub tints: Vec<i32>,
     /// Optional per-layer item display transform; when `None`, inherits the base model's display
     /// transform.
