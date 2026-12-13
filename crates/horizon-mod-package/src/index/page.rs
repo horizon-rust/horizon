@@ -282,8 +282,9 @@ pub fn image_size(bytes: &[u8]) -> Option<(Image, u32, u32)> {
 
 /// Whether `bytes` is a structurally complete JPEG: every segment's length
 /// fits inside the file, a frame precedes every scan, the scans cover every
-/// component of the frame (one scan in a sequential frame, any number in a
-/// progressive one), each scan's entropy-coded data runs to a terminating
+/// component of the frame (each component exactly once across the scans of
+/// a sequential frame, which may be non-interleaved, any number of scans in
+/// a progressive one), each scan's entropy-coded data runs to a terminating
 /// marker, and the file ends with the end-of-image marker. A cut-short JPEG
 /// fails one of these instead of passing on its header alone. Only the
 /// Huffman frame types a browser writes (baseline, extended sequential and
@@ -395,13 +396,8 @@ fn validate_jpeg(bytes: &[u8]) -> Result<(), &'static str> {
                     }
                     yours.push(slot);
                 }
-                if !progressive {
-                    if scans > 0 {
-                        return Err("sequential JPEG has a second scan");
-                    }
-                    if yours.len() != ids.len() {
-                        return Err("JPEG scans are missing components");
-                    }
+                if !progressive && yours.iter().any(|&slot| scanned[slot]) {
+                    return Err("sequential JPEG scans a component twice");
                 }
                 for slot in yours {
                     scanned[slot] = true;
@@ -437,7 +433,6 @@ fn validate_jpeg(bytes: &[u8]) -> Result<(), &'static str> {
                             }
                             restart = (restart + 1) % 8;
                             i += 2;
-                            data += 2;
                         }
                         _ => break,
                     }
@@ -706,6 +701,40 @@ mod tests {
         // A frame header with nothing after it.
         let head = jpeg_head(0xc0, 1920, 1080);
         assert!(validate_jpeg(&head).unwrap_err().contains("truncated"));
+        // Trailing bytes after the end-of-image marker are tolerated.
+        let mut b = jpeg(1920, 1080);
+        b.extend(b"\ntrailing");
+        assert!(validate_jpeg(&b).is_ok());
+        assert!(check_screenshot("1.jpg", &b).is_ok());
+    }
+
+    #[test]
+    fn sequential_jpegs_may_scan_components_one_at_a_time() {
+        // SOF1 with three single-component (non-interleaved) scans.
+        let mut b = jpeg_head(0xc1, 1920, 1080);
+        scan(&mut b, &[1], &[0x11]);
+        scan(&mut b, &[2], &[0x22]);
+        scan(&mut b, &[3], &[0x33]);
+        b.extend([0xff, 0xd9]);
+        assert!(validate_jpeg(&b).is_ok());
+        assert!(check_screenshot("1.jpg", &b).is_ok());
+        // Scanning a component again is not allowed in a sequential frame.
+        let mut b = jpeg_head(0xc0, 1920, 1080);
+        scan(&mut b, &[1], &[0x11]);
+        scan(&mut b, &[2], &[0x22]);
+        scan(&mut b, &[1], &[0x33]);
+        b.extend([0xff, 0xd9]);
+        assert!(validate_jpeg(&b).unwrap_err().contains("twice"));
+        // And missing one entirely is still caught at the end of image.
+        let mut b = jpeg_head(0xc0, 1920, 1080);
+        scan(&mut b, &[1], &[0x11]);
+        scan(&mut b, &[2], &[0x22]);
+        b.extend([0xff, 0xd9]);
+        assert!(
+            validate_jpeg(&b)
+                .unwrap_err()
+                .contains("missing components")
+        );
     }
 
     #[test]
@@ -746,5 +775,31 @@ mod tests {
         scan(&mut b, &[1, 2, 3], &[0x11, 0xff, 0xd1, 0x22]);
         b.extend([0xff, 0xd9]);
         assert!(validate_jpeg(&b).unwrap_err().contains("restart"));
+        // ... and wrap from RST7 back to RST0.
+        let mut entropy = vec![0x11];
+        for restart in 0xd0u8..=0xd7 {
+            entropy.extend([0xff, restart, 0x11]);
+        }
+        entropy.extend([0xff, 0xd0, 0x22]);
+        let mut b = jpeg_head(0xc0, 1920, 1080);
+        seg(&mut b, 0xdd, &[0, 1]);
+        scan(&mut b, &[1, 2, 3], &entropy);
+        b.extend([0xff, 0xd9]);
+        assert!(validate_jpeg(&b).is_ok());
+        // Fill bytes may pad a marker, restart and end-of-image alike.
+        let mut b = jpeg_head(0xc0, 1920, 1080);
+        seg(&mut b, 0xdd, &[0, 1]);
+        scan(
+            &mut b,
+            &[1, 2, 3],
+            &[0x11, 0xff, 0xff, 0xd0, 0x22, 0xff, 0xff, 0xd9],
+        );
+        assert!(validate_jpeg(&b).is_ok());
+        // A scan holding nothing but a restart marker is empty.
+        let mut b = jpeg_head(0xc0, 1920, 1080);
+        seg(&mut b, 0xdd, &[0, 1]);
+        scan(&mut b, &[1, 2, 3], &[0xff, 0xd0]);
+        b.extend([0xff, 0xd9]);
+        assert!(validate_jpeg(&b).unwrap_err().contains("empty"));
     }
 }
