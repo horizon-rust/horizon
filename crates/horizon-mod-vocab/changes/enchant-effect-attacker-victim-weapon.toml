@@ -1,0 +1,8 @@
+ids = [
+    "hook:enchant_effect",
+    "hook:enchant_effect.victim",
+    "method:Hooks::enchant_effect",
+    "type:EnchantEffectEvent.victim",
+]
+why = "Custom minecraft:post_attack effects now fire for every landed melee pairing — player or armed mob hitting a mob or player (direct melee, sweeps and spear stabs) — so EnchantEffectEvent replaces victim: u32 (a mob id) with attacker: EntityRef, victim: EntityRef and weapon: &ItemStack. The hook moves to version 2."
+migrate = "Update enchant_effect listeners (and named injections to hook_version = 2) to read event.attacker, event.victim and event.weapon instead of event.victim as a u32 mob id."

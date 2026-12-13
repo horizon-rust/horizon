@@ -1095,12 +1095,11 @@ impl Game<'_> {
     ) -> bool {
         let hurt = self.mob_hits_mob(target, amount, source);
         if hurt {
-            self.mob_post_attack(
-                target,
-                source.attacker,
-                None,
-                Some(super::creatures::damage_type(source.kind, false)),
-            );
+            let damage_type = super::creatures::damage_type(source.kind, false);
+            self.mob_post_attack(target, source.attacker, None, Some(damage_type));
+            if let Some(Who::Mob(attacker)) = source.attacker {
+                self.mob_weapon_post_attack_on_mob(attacker, target, damage_type);
+            }
         }
         hurt
     }

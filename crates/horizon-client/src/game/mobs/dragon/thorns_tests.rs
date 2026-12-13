@@ -424,6 +424,7 @@ fn player_thorns_answer_attacks_not_bare_hurts() {
                 from: at,
                 kind,
                 attack,
+                wielder: None,
             };
             let answers = match case {
                 0 => {

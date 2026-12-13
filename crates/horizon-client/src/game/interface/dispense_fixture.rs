@@ -935,7 +935,11 @@ impl Game<'_> {
                     }
                 }
                 if hurt {
-                    self.weapon_hit(index);
+                    self.weapon_hit(
+                        index,
+                        None,
+                        super::creatures::damage_type(source.kind, true),
+                    );
                 }
                 (bonus, hurt)
             }

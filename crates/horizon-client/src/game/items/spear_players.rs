@@ -349,6 +349,15 @@ impl Game<'_> {
             if let Some(stack) = self.held().cloned() {
                 self.award_stat("used", &stack.item, 1);
                 if l.hurt {
+                    self.dispatch_weapon_post_attack(
+                        &stack,
+                        self.own_entity_id() as u32,
+                        "minecraft:player",
+                        l.id as u32,
+                        "minecraft:player",
+                        Some(l.feet),
+                        "minecraft:spear",
+                    );
                     self.post_attack_bursts(&stack, "minecraft:player", Some(l.feet));
                 }
                 self.weapon_wear(&stack);

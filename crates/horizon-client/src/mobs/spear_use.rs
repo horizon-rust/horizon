@@ -342,6 +342,7 @@ fn stab_attack(
                 from,
                 kind: "minecraft:spear",
                 attack: true,
+                wielder: Some(m.id),
             })),
             Who::Mob(id) => events.push(MobEvent::AttackMob {
                 target: id,

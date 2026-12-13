@@ -2621,8 +2621,14 @@ impl Game<'_> {
                 // above use their movement's flyDist/nextFlap threshold.
                 MobEvent::GameEvent { .. } => {}
                 MobEvent::AttackPlayer(amount, from) => {
+                    let attacker = self.melee_attacker(from);
                     self.combat.hit_landed =
                         self.attack_hits_player(amount, from, "minecraft:mob_attack");
+                    if self.combat.hit_landed
+                        && let Some(attacker) = attacker
+                    {
+                        self.mob_weapon_post_attack_on_player(attacker, "minecraft:mob_attack");
+                    }
                 }
                 // Bee.doHurtTarget: a sting that hurt leaves the stinger in the
                 // body, then the poison; the bee's own stinger, calm-down and
@@ -2640,9 +2646,13 @@ impl Game<'_> {
                     ticks,
                     amplifier,
                 } => {
+                    let attacker = self.melee_attacker(from);
                     self.combat.hit_landed =
                         self.attack_hits_player(amount, from, "minecraft:mob_attack");
                     if self.combat.hit_landed {
+                        if let Some(attacker) = attacker {
+                            self.mob_weapon_post_attack_on_player(attacker, "minecraft:mob_attack");
+                        }
                         self.give_player_effect(effect, ticks, amplifier);
                     }
                 }
@@ -2651,9 +2661,14 @@ impl Game<'_> {
                     from,
                     kind,
                     attack,
+                    wielder,
                 } => {
                     self.combat.post_attack = attack;
-                    self.mob_hits_player(amount, from, kind);
+                    if self.mob_hits_player(amount, from, kind)
+                        && let Some(wielder) = wielder
+                    {
+                        self.mob_weapon_post_attack_on_player(wielder, kind);
+                    }
                 }
                 MobEvent::ElderCurse { at, silent } => self.elder_curse(at, silent),
                 MobEvent::SetVelocity { target, velocity } => {
@@ -3209,11 +3224,9 @@ impl Game<'_> {
                         // The resulting target's species, for `setAngerTarget`'s
                         // hoglin hunt wait.
                         let species = match who {
-                            Who::Mob(id) => self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| m.species()),
+                            Who::Mob(id) => {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                            }
                             Who::Player => None,
                         };
                         let hunt_before = self.mobs[at].extra.ints[0];
@@ -3259,11 +3272,9 @@ impl Game<'_> {
                             // the anger follows the accepted target, as in
                             // the `SetTarget` arm.
                             let species = match who {
-                                Who::Mob(id) => self
-                                    .mobs
-                                    .iter()
-                                    .find(|m| m.id == id)
-                                    .map(|m| m.species()),
+                                Who::Mob(id) => {
+                                    self.mobs.iter().find(|m| m.id == id).map(|m| m.species())
+                                }
                                 Who::Player => None,
                             };
                             horizon_client::mobs::piglin::set_anger_target(
@@ -4477,6 +4488,23 @@ impl Game<'_> {
         true
     }
     /// `hurtServer` on the player. `from` is the source's position (none: no
+    /// The mob credited with a melee hit from `from`: the explicit `melee_mob`
+    /// set by `guest_mob_event`, else the nearest alive mob to `from` (the same
+    /// rule `hurt_player_from` uses).
+    fn melee_attacker(&self, from: [f64; 3]) -> Option<u32> {
+        self.combat.melee_mob.or_else(|| {
+            self.mobs
+                .iter()
+                .filter(|m| m.alive())
+                .min_by(|a, b| {
+                    let d = |m: &horizon_client::mobs::Mob| {
+                        (m.position.x - from[0]).powi(2) + (m.position.z - from[2]).powi(2)
+                    };
+                    d(a).total_cmp(&d(b))
+                })
+                .map(|m| m.id)
+        })
+    }
     /// direction), `known`: the causing mob when it is given (`/damage`),
     /// else the melee attacker is the mob nearest to `from`.
     pub(super) fn hurt_player_from(
@@ -6890,12 +6918,7 @@ impl Game<'_> {
                 .filter(|&i| {
                     let m = &self.mobs[i];
                     !m.removed
-                        && named_mob_pickable(
-                            m.alive(),
-                            m.id,
-                            self.riding,
-                            self.remote_camera_id(),
-                        )
+                        && named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -8836,9 +8859,7 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible
-                    && let Some(name) = self.remote_player_name(mob.id)
-                {
+                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);

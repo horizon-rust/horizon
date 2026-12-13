@@ -1355,6 +1355,7 @@ fn player_push(m: &mut Mob, p: &super::PlayerView, w: &MobWorld, events: &mut Ve
             kind: "minecraft:sulfur_cube_hot",
             // `applyContactDamage`: `hurtServer` only.
             attack: false,
+            wielder: None,
         }));
     }
 }
