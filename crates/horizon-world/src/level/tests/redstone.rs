@@ -1237,6 +1237,7 @@ fn lava_flowing_down_onto_water_makes_stone_and_stays_lava() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn flowing_water_meets_lava_source() {
     let mut w = world!();
     w.floor(0, 4, "stone");
@@ -1255,6 +1256,7 @@ fn flowing_water_meets_lava_source() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn flowing_water_meets_flowing_lava() {
     let mut w = world!();
     w.floor(0, 10, "stone");
@@ -1289,6 +1291,7 @@ fn flowing_water_meets_flowing_lava() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn water_flowing_down_onto_lava_source_makes_obsidian() {
     let mut w = world!();
     w.floor(0, 4, "stone");

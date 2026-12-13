@@ -94,8 +94,8 @@ the level in place on the server and is `None` for a position that isn't loaded.
 pos)` is `FluidState.getHeight` (a full block under the same fluid, else `amount / 9`),
 `fluid_height_for_camera` is the surface the camera's immersion test reads (a source under a block
 with a sturdy underside is 1), and `fluid_can_be_replaced_with(host, pos, fluid, direction)` is
-`FluidState.canBeReplacedWith`: water yields to a non-water fluid flowing down, lava to water
-flowing down only, the empty fluid to anything and a mod's fluid to nothing.
+`FluidState.canBeReplacedWith`: water yields to a non-water fluid flowing down, lava to water from 4/9
+of a block high, the empty fluid to anything and a mod's fluid to nothing.
 
 World-independent facts are in the fluid service (`host.fluid_states()`): `type_properties(key)` now
 also carries `explosion_resistance` (100 for a fluid, 0 for the empty one), `randomly_ticks` (lava

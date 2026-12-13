@@ -832,7 +832,7 @@ pub trait LevelsBackend {
     /// Side: both.
     /// `FluidState.canBeReplacedWith(level, pos, fluid, direction)` for the fluid at `pos`: whether
     /// `fluid` flowing in `direction` takes its place. The empty fluid yields to anything, water
-    /// only to a non-water fluid flowing down, lava to water flowing down only,
+    /// only to a non-water fluid flowing down, lava to water once it stands 4/9 of a block high,
     /// and a mod's world fluid to nothing. False for a `fluid` with no world form. None as for
     /// `fluid_height`.
     #[access(WorldOnly)]
