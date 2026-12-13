@@ -1772,7 +1772,7 @@ still go on each event or registrar.
   `glowing` (a nixie tube), ringed with `outline` when given; `text_width` measures it, styles included, to centre it).   Parts drawn after `spin` turn on the client's animation clock (`animation_time`) and are lit where they turn to. Sprites are the atlas's:
   `<ns>:block/...` and `block/...`, and a content mod's `assets/<ns>/textures/entity/` as `<ns>:entity/...`. Culling uses the bounds
   `block_entity_render_bounding_box` gives (NeoForge's `getRenderBoundingBox`): the block with a block of margin
-  unless the mod widens them, or never culled when a bound is infinite. Both run every frame for every one in view: keep
+  unless the mod widens them, or never frustum-culled (the view distance still applies) when a bound is infinite. Both run every frame for every one in view: keep
   them cheap.
 
 - Bone meal on a mod block, the `BonemealableBlock` three questions a block nothing in Horizon knows one for
@@ -1888,11 +1888,7 @@ still go on each event or registrar.
 
 - The open screen hears of the wheel (`screen_mouse_scrolled_pre`) before it scrolls. The event carries scaled x and y (touchpad pixels divided by 30, then discrete scrolling and sensitivity applied), GLFW modifiers and the pointer in `screen.mouse`. Cancel to prevent scrolling. Title modes and the active book or sign editor are included; connect, loading and modal prompts are excluded. A synthetic wheel only fires this hook when routed to the active editor.
 
-- Keeping a mod block entity's geometry: `draw.keep()` in `block_entity_submit` keeps what that call drew, and the
-  block is drawn the same again without calling `block_entity_submit` or `block_entity_render_bounding_box`
-  until its state, its block entity (what the server sent), its light or the resource packs change, so idle machines cost
-  no call into the mod each frame. Keep only geometry that reads none of `partial`, `game_time`, the blocks around it or other state of yours:
-  kept geometry stands still (an enchanted item's glint, a clock or compass drawn with `native_draw_item`).
+- Keeping a mod block entity's geometry: `draw.keep()` in `block_entity_submit` keeps what that call drew, and the block is drawn the same again without calling `block_entity_submit` or `block_entity_render_bounding_box` until its dimension, state, block entity (what the server sent), light, font glyph cache, or resource packs/renderer atlas change, the world is left, or it goes undrawn for 100 game ticks (or game time jumps backwards) and is swept, so idle machines cost no call into the mod each frame. Keep only geometry that reads none of `partial`, `game_time`, the blocks around it or other state of yours: kept geometry stands still (an enchanted item's glint, a clock or compass drawn with `native_draw_item`).
 
 - Any command a player types: `player_command(player, name, command, cancel, replies)` is heard before the command is looked at (NeoForge's `CommandEvent`), without its slash, for vanilla's commands, the mods' own and commands the player may not run, once for each command a player sends, on a server. Also each line of a quiet command batch. A mod sets `canceled` to stop it: nothing runs and nothing is answered but the lines it pushes to `replies`, which reach the player as system chat.
 
