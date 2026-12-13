@@ -3,7 +3,7 @@
 use super::Game;
 use horizon_client::block_sprites::{BlockSprites, Lookup, SpriteRef};
 use horizon_world::registry::BlockStateId;
-use mod_api::{AtlasRegion, EntityRef, Identifier, PlayerSkin};
+use mod_api::{AtlasRegion, EntityRef, Identifier, ItemKey, ItemSprite, ItemSprites, PlayerSkin};
 
 /// The most pixel bytes one `sprite_pixels` call returns: the default texture budget
 /// (`sprites::DEFAULT_TEXTURE_BUDGET`), so with it every layer of the arrays fits in one call.
@@ -27,6 +27,28 @@ impl Game<'_> {
             .map(|state| {
                 self.pack.context.assets.registry.state(*state)?;
                 Some(lookup.state(*state))
+            })
+            .collect()
+    }
+    /// For a client mod: what each item's default GUI model draws (resource packs included),
+    /// resolved for a default stack with no components at seed 0.
+    pub(super) fn item_sprites(&self, items: &[ItemKey]) -> Vec<Option<ItemSprites>> {
+        use horizon_assets::item_model::{DisplayContext, NoEnv, StackView};
+        items
+            .iter()
+            .map(|key| {
+                let id = mod_api::__private::item_key_id(*key)?;
+                self.items().get(id)?;
+                let stack = StackView::new(id, 1);
+                let state = self.pack.item_renderer.resolve(
+                    &stack,
+                    DisplayContext::Gui,
+                    None,
+                    None,
+                    0,
+                    &NoEnv,
+                );
+                Some(item_sprites_from_state(&state))
             })
             .collect()
     }
@@ -617,5 +639,214 @@ mod player_skin_tests {
             None
         );
         assert_eq!(skin_regions(&sprites, "skins/gone", false, None), None);
+    }
+}
+
+/// Collect the distinct `(texture, tint_index)` pairs drawn by `state`'s baked-quad layers in draw
+/// order, together with the first layer's particle sprite.
+fn item_sprites_from_state(state: &horizon_client::item_render::ItemRenderState) -> ItemSprites {
+    use horizon_client::item_render::{LayerGeometry, sprite_name};
+    let mut layers = Vec::new();
+    for layer in &state.layers {
+        let LayerGeometry::Quads(baked) = &layer.geometry else {
+            continue;
+        };
+        for quad in &baked.quads {
+            let sprite = ItemSprite {
+                texture: sprite_name(&quad.material.sprite).to_owned(),
+                tint_index: quad.tint_index,
+            };
+            if !layers.contains(&sprite) {
+                layers.push(sprite);
+            }
+        }
+    }
+    let particle = state
+        .layers
+        .first()
+        .map(|layer| layer.particle.clone())
+        .filter(|particle| !particle.is_empty());
+    ItemSprites { layers, particle }
+}
+
+#[cfg(test)]
+mod item_sprites_tests {
+    use super::*;
+    use horizon_assets::{
+        bake::ModelQuad,
+        item_bake::BakedItemModel,
+        item_model::{DisplayContext, FoilType, SpecialKind, SpecialModel},
+        model::{Direction, Material},
+    };
+    use horizon_client::item_render::{ItemRenderState, LayerGeometry, LayerRender};
+    use std::sync::Arc;
+
+    fn quad(sprite: &str, tint_index: i32) -> ModelQuad {
+        ModelQuad {
+            positions: [[0.0; 3]; 4],
+            uv: [[0.0; 2]; 4],
+            facing: Direction::North,
+            cull: None,
+            material: Material {
+                sprite: sprite.to_owned(),
+                force_translucent: false,
+            },
+            tint_index,
+            shade_direction_override: None,
+            light_emission: 0,
+            light: [0, 0],
+            color: None,
+            ambient_occlusion: None,
+            render_type: None,
+            shade: true,
+        }
+    }
+
+    fn quad_layer(quads: Vec<ModelQuad>, particle: &str) -> LayerRender {
+        let baked = BakedItemModel {
+            quads,
+            uses_block_light: false,
+            particle: Material {
+                sprite: particle.to_owned(),
+                force_translucent: false,
+            },
+            transforms: std::array::from_fn(|_| None),
+        };
+        LayerRender {
+            geometry: LayerGeometry::Quads(Arc::new(baked)),
+            tints: Vec::new(),
+            foil: FoilType::None,
+            matrix: glam::Mat4::IDENTITY,
+            particle: particle.to_owned(),
+            uses_block_light: false,
+            extents: Arc::new(Vec::new()),
+        }
+    }
+
+    fn state(layers: Vec<LayerRender>) -> ItemRenderState {
+        ItemRenderState {
+            display: DisplayContext::Gui,
+            layers,
+            oversized_in_gui: false,
+            animated: false,
+            cit_glint: None,
+            hdr_tier: 0,
+            hdr_light: 0,
+        }
+    }
+
+    #[test]
+    fn extracts_distinct_sprites_with_tints_and_particle_in_draw_order() {
+        let rendered = state(vec![
+            quad_layer(
+                vec![
+                    quad("minecraft:item/leather_helmet", 0),
+                    quad("minecraft:item/leather_helmet", 0),
+                    quad("minecraft:item/leather_helmet_overlay", 1),
+                ],
+                "item/leather_helmet",
+            ),
+            LayerRender {
+                geometry: LayerGeometry::Special {
+                    model: SpecialModel {
+                        kind: SpecialKind::Shield,
+                    },
+                    argument: serde_json::Value::Null,
+                },
+                tints: Vec::new(),
+                foil: FoilType::None,
+                matrix: glam::Mat4::IDENTITY,
+                particle: "block/oak_planks".to_owned(),
+                uses_block_light: false,
+                extents: Arc::new(Vec::new()),
+            },
+            quad_layer(
+                vec![
+                    quad("mymod:item/gem", -1),
+                    quad("minecraft:item/leather_helmet", 0),
+                ],
+                "mymod:item/gem",
+            ),
+        ]);
+        let got = item_sprites_from_state(&rendered);
+        assert_eq!(
+            got,
+            ItemSprites {
+                layers: vec![
+                    ItemSprite {
+                        texture: "item/leather_helmet".to_owned(),
+                        tint_index: 0,
+                    },
+                    ItemSprite {
+                        texture: "item/leather_helmet_overlay".to_owned(),
+                        tint_index: 1,
+                    },
+                    ItemSprite {
+                        texture: "mymod:item/gem".to_owned(),
+                        tint_index: -1,
+                    },
+                ],
+                particle: Some("item/leather_helmet".to_owned()),
+            }
+        );
+
+        let empty = item_sprites_from_state(&state(Vec::new()));
+        assert_eq!(
+            empty,
+            ItemSprites {
+                layers: Vec::new(),
+                particle: None,
+            }
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_item_reads_the_sprites_its_default_model_draws() {
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let key = |id| mod_api::__private::item_key(id).expect(id);
+            let unknown = mod_api::__private::parts_installation::item_key(u32::MAX);
+            let got = game.item_sprites(&[
+                key("minecraft:apple"),
+                key("minecraft:leather_helmet"),
+                key("minecraft:stone"),
+                unknown,
+            ]);
+            assert_eq!(
+                got[0],
+                Some(ItemSprites {
+                    layers: vec![ItemSprite {
+                        texture: "item/apple".to_owned(),
+                        tint_index: 0,
+                    }],
+                    particle: Some("item/apple".to_owned()),
+                })
+            );
+            let helmet = got[1].as_ref().expect("leather_helmet sprites");
+            assert_eq!(
+                helmet.layers,
+                vec![
+                    ItemSprite {
+                        texture: "item/leather_helmet".to_owned(),
+                        tint_index: 0,
+                    },
+                    ItemSprite {
+                        texture: "item/leather_helmet_overlay".to_owned(),
+                        tint_index: 1,
+                    },
+                ]
+            );
+            assert_eq!(
+                got[2],
+                Some(ItemSprites {
+                    layers: vec![ItemSprite {
+                        texture: "block/stone".to_owned(),
+                        tint_index: -1,
+                    }],
+                    particle: Some("block/stone".to_owned()),
+                })
+            );
+            assert_eq!(got[3], None);
+        });
     }
 }
