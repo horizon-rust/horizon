@@ -192,6 +192,7 @@ impl Game<'_> {
         match message {
             Message::Spawn(spawn) => {
                 let id = spawn.id;
+                let uuid = spawn.uuid;
                 let position = spawn.position;
                 let kind = spawn.kind.clone();
                 let occupied = r.entities.contains_key(&id);
@@ -204,6 +205,7 @@ impl Game<'_> {
                     id,
                     Tracked {
                         kind,
+                        uuid,
                         position,
                         codec_base: position,
                         silent: false,
