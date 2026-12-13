@@ -134,7 +134,15 @@ impl WalkedIngredient {
                         return;
                     }
                 },
-                None => vec![s.to_owned()],
+                None => {
+                    // `Ingredient.NON_AIR_HOLDER_SET_CODEC` refuses directly named air;
+                    // a tag's members are taken as-is.
+                    if parse_or_keep(s) == "minecraft:air" {
+                        valid = false;
+                        return;
+                    }
+                    vec![s.to_owned()]
+                }
             };
             for i in more {
                 match resolve(&i) {
@@ -146,7 +154,12 @@ impl WalkedIngredient {
         };
         match v {
             Value::String(s) => add(s),
-            Value::Array(a) => a.iter().filter_map(Value::as_str).for_each(&mut add),
+            Value::Array(a) => {
+                for entry in a {
+                    let s = entry.as_str()?;
+                    add(s);
+                }
+            }
             Value::Object(o) => {
                 return Self::walk_object(o, tags, block_tags, custom, convert, resolve);
             }
@@ -373,5 +386,47 @@ mod tests {
             "bare #planks should resolve to minecraft:planks"
         );
         assert_eq!(walked.unwrap().order, ["minecraft:oak_planks"]);
+    }
+
+    #[test]
+    fn non_string_list_entry_fails_the_walk() {
+        let tags = HashMap::new();
+        for bad in [
+            serde_json::json!(["minecraft:stone", 5]),
+            serde_json::json!(["minecraft:stone", {}]),
+            serde_json::json!(["minecraft:stone", null]),
+            serde_json::json!(["minecraft:stone", ["minecraft:dirt"]]),
+        ] {
+            assert!(
+                WalkedIngredient::walk(&bad, &tags, &|_| None, &|_| None, &|_| None).is_none(),
+                "expected {bad} to fail"
+            );
+        }
+        let good = serde_json::json!(["minecraft:stone", "minecraft:dirt"]);
+        let walked = WalkedIngredient::walk(&good, &tags, &|_| None, &|_| None, &|_| None).unwrap();
+        assert_eq!(walked.order, ["minecraft:stone", "minecraft:dirt"]);
+    }
+
+    #[test]
+    fn directly_named_air_fails_but_tag_holding_air_loads() {
+        let mut tags = HashMap::new();
+        tags.insert(
+            "test:with_air".to_owned(),
+            vec!["minecraft:air".to_owned(), "minecraft:stone".to_owned()],
+        );
+        for bad in [
+            serde_json::json!("minecraft:air"),
+            serde_json::json!("air"),
+            serde_json::json!(["minecraft:stone", "minecraft:air"]),
+            serde_json::json!(["minecraft:stone", "air"]),
+        ] {
+            assert!(
+                WalkedIngredient::walk(&bad, &tags, &|_| None, &|_| None, &|_| None).is_none(),
+                "expected {bad} to fail"
+            );
+        }
+        let tag = serde_json::json!("#test:with_air");
+        let walked = WalkedIngredient::walk(&tag, &tags, &|_| None, &|_| None, &|_| None).unwrap();
+        assert_eq!(walked.order, ["minecraft:air", "minecraft:stone"]);
     }
 }

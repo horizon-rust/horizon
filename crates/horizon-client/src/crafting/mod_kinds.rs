@@ -159,27 +159,99 @@ fn from_api(stack: mod_api::ItemStack) -> Option<ItemStack> {
         extra,
     })
 }
-impl ModRecipe {
-    pub fn assemble(&self, grid: &[Option<ItemStack>], size: usize) -> Option<Option<ItemStack>> {
-        self.assemble_owned(snapshot(grid, size)?)
+struct RemainderView<'a> {
+    loop_view: mod_api::OwningLoop<'a>,
+    grid: &'a [Option<ItemStack>],
+    size: usize,
+    width: usize,
+    height: usize,
+    default: &'a dyn Fn(&ItemStack) -> Option<ItemStack>,
+}
+impl mod_api::LoopContext for RemainderView<'_> {
+    fn mod_recipe_property_contains(&self, set: &str, item: mod_api::ItemKey) -> bool {
+        self.loop_view.mod_recipe_property_contains(set, item)
     }
-    fn assemble_owned(&self, input: CraftingGrid) -> Option<Option<ItemStack>> {
+    fn side(&self) -> mod_api::LoopSide {
+        self.loop_view.side()
+    }
+    fn registry(&self, name: &str) -> Option<Arc<[String]>> {
+        self.loop_view.registry(name)
+    }
+    fn setting(&self, mod_id: &str, key: &str) -> Option<String> {
+        self.loop_view.setting(mod_id, key)
+    }
+    fn mods(&self) -> mod_api::LoadedMods {
+        self.loop_view.mods()
+    }
+    fn is_in_tag(&self, item: mod_api::ItemKey, tag: mod_api::TagKey) -> Option<bool> {
+        self.loop_view.is_in_tag(item, tag)
+    }
+    fn item_count(&self, tag: mod_api::TagKey) -> Option<usize> {
+        self.loop_view.item_count(tag)
+    }
+    fn item_at(&self, tag: mod_api::TagKey, index: usize) -> Option<mod_api::ItemKey> {
+        self.loop_view.item_at(tag, index)
+    }
+}
+impl mod_api::CraftingRemainders for RemainderView<'_> {
+    fn default_remainder(&self, cell: usize) -> Option<mod_api::ItemStack> {
+        if cell >= self.width * self.height {
+            return None;
+        }
+        let at = (cell / self.width) * self.size + (cell % self.width);
+        let stack = self.grid.get(at)?.as_ref()?;
+        let remainder = (self.default)(stack)?;
+        to_api(&remainder)
+    }
+}
+
+impl ModRecipe {
+    pub fn assemble(
+        &self,
+        context: &LoopContext,
+        grid: &[Option<ItemStack>],
+        size: usize,
+    ) -> Option<Option<ItemStack>> {
+        self.assemble_owned(context, snapshot(grid, size)?)
+    }
+    fn assemble_owned(
+        &self,
+        context: &LoopContext,
+        input: CraftingGrid,
+    ) -> Option<Option<ItemStack>> {
+        let reader = horizon_client_render::api_context::LoopReader(context);
+        let view = reader.context();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.handler
-                .matches(&self.value, input.clone())
-                .then(|| self.handler.assemble(&self.value, input).and_then(from_api))
+                .matches(&view, &self.value, input.clone())
+                .then(|| {
+                    self.handler
+                        .assemble(&view, &self.value, input)
+                        .and_then(from_api)
+                })
         }))
         .ok()
         .flatten()
     }
     pub fn remainders(
         &self,
+        context: &LoopContext,
         grid: &[Option<ItemStack>],
         size: usize,
+        default: &dyn Fn(&ItemStack) -> Option<ItemStack>,
     ) -> Option<Vec<Option<ItemStack>>> {
         let input = snapshot(grid, size)?;
+        let reader = horizon_client_render::api_context::LoopReader(context);
+        let view = RemainderView {
+            loop_view: reader.context(),
+            grid,
+            size,
+            width: size,
+            height: size,
+            default,
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.handler.remaining_items(&self.value, input)
+            self.handler.remaining_items(&view, &self.value, input)
         }))
         .ok()
         .flatten()?;
@@ -224,7 +296,9 @@ impl Recipes {
         recipe: &Recipe,
     ) -> Option<Option<ItemStack>> {
         match recipe {
-            Recipe::Mod(recipe) => mod_input.and_then(|input| recipe.assemble_owned(input.clone())),
+            Recipe::Mod(recipe) => {
+                mod_input.and_then(|input| recipe.assemble_owned(ctx.context, input.clone()))
+            }
             _ => vanilla.zip(vanilla_stacks).and_then(|(input, stacks)| {
                 Self::assemble_if_matches(ctx, input, stacks.as_slice(), recipe)
             }),
@@ -367,11 +441,10 @@ impl Recipes {
     /// Remainders for a rectangular host lookup, placed back on the padded grid.
     pub fn mod_remainders_rect(
         &self,
+        context: &LoopContext,
         id: &str,
         grid: &[Option<ItemStack>],
-        size: usize,
-        width: usize,
-        height: usize,
+        (size, width, height): (usize, usize, usize),
         default: &dyn Fn(&ItemStack) -> Option<ItemStack>,
     ) -> Vec<Option<ItemStack>> {
         let fallback = || {
@@ -385,8 +458,17 @@ impl Recipes {
         let Some(input) = snapshot_dimensions(grid, size, width, height) else {
             return fallback();
         };
+        let reader = horizon_client_render::api_context::LoopReader(context);
+        let view = RemainderView {
+            loop_view: reader.context(),
+            grid,
+            size,
+            width,
+            height,
+            default,
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            recipe.handler.remaining_items(&recipe.value, input)
+            recipe.handler.remaining_items(&view, &recipe.value, input)
         }))
         .ok()
         .flatten();

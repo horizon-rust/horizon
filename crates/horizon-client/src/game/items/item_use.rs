@@ -1394,15 +1394,12 @@ pub(super) mod interact_vibration_tests {
         struct Reverse(Arc<AtomicUsize>);
         #[mod_api::__subscriptions]
         impl Hooks for Reverse {
-            fn can_eat(
-                &self,
-                host: &dyn mod_api::Host,
-                event: &mut CanEatEvent<'_>,
-            ) -> Option<bool> {
+            fn can_eat(&self, _: &dyn mod_api::Host, event: &mut CanEatEvent<'_>) -> Option<bool> {
                 self.0.fetch_add(1, Ordering::Relaxed);
-                if let Some(stack) = event.stack {
-                    assert_eq!(stack.item().id(host), "minecraft:stick");
-                }
+                assert!(
+                    event.stack.is_none(),
+                    "cake bites ask can_eat with no stack"
+                );
                 Some(!event.vanilla_can_eat)
             }
         }

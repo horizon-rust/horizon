@@ -19,7 +19,6 @@ use std::fmt::Write as _;
 use std::path::Path;
 use syn::{FnArg, Item, Pat, ReturnType, TraitItem};
 use ty::{Ty, Types};
-
 /// Traits a mod calls: their methods are the world's imports.
 pub(super) const IMPORTS: &[&str] = &[
     "Host",
@@ -53,6 +52,7 @@ pub(super) const IMPORTS: &[&str] = &[
     "TicketValidation",
     "DataLoadContext",
     "LoopContext",
+    "CraftingRemainders",
     "WorldgenHost",
     "GenerationContext",
     "PieceContext",
