@@ -131,7 +131,7 @@ fn usage_nodes(
                 let Some(argument) = custom.get(kind) else {
                     return Err(format!("`{usage}`: unknown kind `{kind}`"));
                 };
-                let (properties, greedy) = match std::panic::catch_unwind(
+                let (parser, properties, greedy) = match std::panic::catch_unwind(
                     std::panic::AssertUnwindSafe(|| argument.kind()),
                 )
                 .map_err(|_| format!("`{usage}`: argument type `{kind}` panicked"))?
@@ -140,21 +140,31 @@ fn usage_nodes(
                     // word, and the node's `token` marker (below) makes the server read a token.
                     mod_api::CommandArgumentKind::Word => {
                         token = as_token;
-                        (json!({"type": "word"}), false)
+                        ("brigadier:string", json!({"type": "word"}), false)
                     }
                     mod_api::CommandArgumentKind::Greedy if as_token => {
                         return Err(format!(
                             "`{usage}`: `token:{kind}` needs a Word type, `{kind}` takes the rest of the line"
                         ));
                     }
-                    mod_api::CommandArgumentKind::Greedy => (json!({"type": "greedy"}), true),
+                    mod_api::CommandArgumentKind::Greedy => {
+                        ("brigadier:string", json!({"type": "greedy"}), true)
+                    }
+                    mod_api::CommandArgumentKind::Id if as_token => {
+                        return Err(format!(
+                            "`{usage}`: `token:{kind}` needs a Word type, `{kind}` takes an identifier"
+                        ));
+                    }
+                    mod_api::CommandArgumentKind::Id => {
+                        ("minecraft:resource_location", Value::Null, false)
+                    }
                     _ => {
                         return Err(format!(
                             "`{usage}`: argument type `{kind}` uses a kind this build cannot read"
                         ));
                     }
                 };
-                ("brigadier:string", properties, greedy, Some(kind))
+                (parser, properties, greedy, Some(kind))
             }
         };
         optional_seen |= optional;
@@ -3837,6 +3847,89 @@ mod tests {
                 kind: "test:account".into(),
                 value: "**".into(),
             })
+        );
+    }
+
+    /// A test mod's identifier-shaped argument: accepts vanilla identifiers mid-command.
+    struct ModifierIdArgument;
+
+    impl mod_api::CommandArgumentType for ModifierIdArgument {
+        fn kind(&self) -> mod_api::CommandArgumentKind {
+            mod_api::CommandArgumentKind::Id
+        }
+
+        fn parse(&self, input: &str) -> Result<String, mod_api::CommandArgumentError> {
+            Ok(input.to_owned())
+        }
+
+        fn suggest(
+            &self,
+            _: Option<&mod_api::CommandSender>,
+            prefix: &str,
+        ) -> Vec<mod_api::CommandSuggestion> {
+            ["tconstruct:haste", "tconstruct:luck"]
+                .into_iter()
+                .filter(|id| id.starts_with(prefix))
+                .map(mod_api::CommandSuggestion::new)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn an_id_custom_argument_sends_resource_location_parser_and_completes_mid_command() {
+        let arguments: CommandArguments = HashMap::from([(
+            "test:modifier".into(),
+            Arc::new(ModifierIdArgument) as Arc<dyn mod_api::CommandArgumentType>,
+        )]);
+        let (tree, _, problems) = super::command_tree(
+            &[mod_api::Command::new(
+                "modifier apply <mod:test:modifier> <level:integer>",
+            )],
+            |_| false,
+            &arguments,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let node = &tree["children"]["modifier"]["children"]["apply"]["children"]["mod"];
+        assert_eq!(node["parser"], "minecraft:resource_location");
+        assert!(node["properties"].is_null());
+        assert_eq!(node["custom_argument"], "test:modifier");
+        assert_eq!(node["suggestions"], "minecraft:ask_server");
+
+        // `token:` only applies to Word types.
+        let (_, _, token_problems) = super::command_tree(
+            &[mod_api::Command::new(
+                "modifier apply <mod:token:test:modifier>",
+            )],
+            |_| false,
+            &arguments,
+        );
+        assert_eq!(token_problems.len(), 1);
+        assert!(token_problems[0].contains("needs a Word type"));
+
+        let mut dispatcher = Dispatcher::new();
+        register_dispatcher(&mut dispatcher, &tree, "native_mod_command", &arguments);
+        let registries = horizon_client::command::Registries::default();
+        let parsed = dispatcher.parse("modifier apply tconstruct:haste 2", &registries);
+        let (context, _) = parsed.executable().unwrap();
+        assert_eq!(
+            context.get("mod"),
+            Some(&Arg::Custom {
+                kind: "test:modifier".into(),
+                value: "tconstruct:haste".into(),
+            })
+        );
+        assert_eq!(context.get("level"), Some(&Arg::Int(2)));
+
+        let typed = "modifier apply tconstruct:h";
+        let parse = dispatcher.parse(typed, &registries);
+        let (range, suggestions) = dispatcher.suggestions(&parse, typed.len(), &registries);
+        assert_eq!(range, ("modifier apply ".len(), typed.len()));
+        assert_eq!(
+            suggestions
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["tconstruct:haste"]
         );
     }
 

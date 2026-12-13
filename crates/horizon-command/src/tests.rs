@@ -1718,6 +1718,103 @@ fn a_token_custom_argument_takes_one_space_free_token_and_the_arguments_after_it
 }
 
 #[test]
+fn an_id_custom_argument_reads_vanilla_identifier_preserves_spelling_and_suggests() {
+    let argument = ArgType::Custom(CustomArgument::new(
+        "tconstruct:modifier",
+        CustomArgumentKind::Id,
+        |input| match input {
+            "tconstruct:haste" | "haste" | ":haste" => Ok(format!("parsed:{input}")),
+            _ => Err(Text::literal(format!("unknown modifier: {input}"))),
+        },
+        |_, prefix| {
+            ["tconstruct:haste", "tconstruct:luck"]
+                .into_iter()
+                .filter(|id| id.starts_with(prefix))
+                .map(|id| CustomSuggestion {
+                    text: id.to_owned(),
+                    tooltip: None,
+                    replace_start: None,
+                })
+                .collect()
+        },
+    ));
+    let mut dispatcher = Dispatcher::new();
+    let root = dispatcher.literal(0, "modifier");
+    let id = dispatcher.argument(root, "modifier", argument);
+    let level = dispatcher.argument(
+        id,
+        "level",
+        ArgType::Integer {
+            min: 1,
+            max: i32::MAX,
+        },
+    );
+    dispatcher.executes(level, "test");
+
+    let registries = reg();
+    // Original spelling is passed to mod code (no default `minecraft:` added before `parse`)
+    // and following arguments still parse.
+    for (line, expected) in [
+        ("modifier tconstruct:haste 2", "parsed:tconstruct:haste"),
+        ("modifier haste 2", "parsed:haste"),
+        ("modifier :haste 2", "parsed::haste"),
+    ] {
+        let parsed = dispatcher.parse(line, &registries);
+        let (context, _) = parsed
+            .executable()
+            .unwrap_or_else(|e| panic!("{line}: {e:?}"));
+        assert_eq!(
+            context.get("modifier"),
+            Some(&Arg::Custom {
+                kind: "tconstruct:modifier".into(),
+                value: expected.into(),
+            }),
+            "{line}"
+        );
+        assert_eq!(context.get("level"), Some(&Arg::Int(2)), "{line}");
+    }
+
+    // Stops at the first invalid character (`!`), so the trailing `!` fails parsing.
+    assert!(
+        dispatcher
+            .parse("modifier tconstruct:haste!2", &registries)
+            .executable()
+            .is_err()
+    );
+
+    // Invalid vanilla identifier syntax fails with `argument.id.invalid` at the argument start.
+    let invalid = dispatcher
+        .parse("modifier a:b:c 2", &registries)
+        .executable()
+        .unwrap_err();
+    assert_eq!(invalid.cursor, "modifier ".len());
+
+    // Mod refusal resets the cursor to the start of the argument.
+    let refused = dispatcher
+        .parse("modifier tconstruct:unknown 2", &registries)
+        .executable()
+        .unwrap_err();
+    assert_eq!(refused.cursor, "modifier ".len());
+    assert_eq!(
+        refused.message.plain(),
+        "unknown modifier: tconstruct:unknown"
+    );
+
+    // Suggestions still reach the custom provider.
+    let typed = "modifier tconstruct:h";
+    let parse = dispatcher.parse(typed, &registries);
+    let (range, suggestions) = dispatcher.suggestions(&parse, typed.len(), &registries);
+    assert_eq!(range, ("modifier ".len(), typed.len()));
+    assert_eq!(
+        suggestions
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>(),
+        ["tconstruct:haste"]
+    );
+}
+
+#[test]
 fn read_token_stops_at_a_space_and_is_empty_at_one() {
     let mut reader = Reader::new("a*:/b rest");
     assert_eq!(reader.read_token(), "a*:/b");

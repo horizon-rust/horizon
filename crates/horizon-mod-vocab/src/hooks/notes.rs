@@ -31,13 +31,13 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
   <amount:integer>", 3)` for operators of level 3. Kinds: `word`, `text` (the rest of the line, last), `integer`,
   `number`, `boolean`, `player`, `item`, `block_pos`, `vec3`, `id`, and any command argument type a mod registered
   (`Registrar::register_command_argument`): its namespaced id is the kind, as in
-  `<machine:mymod:machine>`. A custom argument is one word (or the rest of the line when its type says
-  `Greedy`) and delivers its type's canonical value in `run_mod_command`. The usages of one command merge into
+  `<machine:mymod:machine>`. A custom argument is one word, one vanilla identifier (`Id`), or the rest of the
+  line (`Greedy`), and delivers its type's canonical value in `run_mod_command`. The usages of one command merge into
   one tree, which every player receives after vanilla's (filtered by their level, as vanilla's is), so their
   chat box completes and colours it. A client that does not know a custom type still parses and completes it:
-  the tree sends the argument as a Brigadier string and asks the server for its suggestions. Fabric sends
-  the registered argument type's id instead, which an unmodded client cannot read; the string keeps its
-  tree valid. The server also parses player and console invocations against that tree, including each
+  the tree sends the argument as a Brigadier string (or `minecraft:resource_location` for `Id`) and asks the
+  server for its suggestions. Fabric sends the registered argument type's id instead, which an unmodded client
+  cannot read; the vanilla parser keeps its tree valid. The server also parses player and console invocations against that tree, including each
   usage's permission and argument types, before calling a mod.
   Each executable usage keeps its own permission: an operator-only `foo` remains unavailable to ordinary players
   even if `foo bar` is public. Players can traverse the shared `foo` prefix to reach `bar`, but cannot execute

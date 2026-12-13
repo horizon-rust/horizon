@@ -2,9 +2,10 @@
 //! tab-completion for one kind of value in a `Command` usage.
 //!
 //! A client that does not know the type still parses the command: the wire tree sends the
-//! argument as a Brigadier string (one word, or the rest of the line) and asks the server for its
-//! completions. Fabric instead registers the type in the command-argument registry, whose id an
-//! unmodded client cannot read and whose node it drops; the string keeps a vanilla tree valid.
+//! argument as a Brigadier string (one word, or the rest of the line) or a vanilla identifier
+//! (`minecraft:resource_location`) and asks the server for its completions. Fabric instead
+//! registers the type in the command-argument registry, whose id an unmodded client cannot read
+//! and whose node it drops; the vanilla parser keeps an unmodded client's tree valid.
 
 use crate::{PermissionLevel, Text};
 
@@ -18,11 +19,18 @@ use crate::{PermissionLevel, Text};
 pub enum CommandArgumentKind {
     /// One word, as Brigadier's `word` string: ASCII letters and digits, and `_ - . +`. The word
     /// ends at the first other character, a space included, so a value containing `:` or `/`
-    /// needs [`Greedy`](Self::Greedy) as the usage's last argument.
+    /// needs [`Id`](Self::Id) for a vanilla identifier or [`Greedy`](Self::Greedy) as the usage's
+    /// last argument.
     #[default]
     Word,
     /// The rest of the line, spaces included: the argument must be the usage's last.
     Greedy,
+    /// One vanilla identifier (`minecraft:resource_location`): lowercase ASCII letters and digits,
+    /// and `_ - . : /`, stopping at the first other character. More arguments may follow it. The
+    /// type's [`parse`](CommandArgumentType::parse) receives the original spelling as written
+    /// (before any default `minecraft:` namespace is added) and chooses what value to return. `#`
+    /// tags are not included.
+    Id,
 }
 
 /// Why a custom argument's parser refused the text a player wrote.
@@ -167,16 +175,17 @@ pub trait CommandArgumentType: Send + Sync + 'static {
 
     /// Validate the text a client wrote and return the value `run_mod_command` receives.
     ///
-    /// `input` is one word (see [`CommandArgumentKind::Word`] for its characters), or the rest
-    /// of the line for [`CommandArgumentKind::Greedy`]. Return the canonical text to deliver (an
-    /// id, a lower-cased name, `"3"` for `"03"`), or the message shown to the player when the
-    /// input is not valid.
+    /// `input` is one word (see [`CommandArgumentKind::Word`] for its characters), one vanilla
+    /// identifier as written (see [`CommandArgumentKind::Id`]), or the rest of the line for
+    /// [`CommandArgumentKind::Greedy`]. Return the canonical text to deliver (an id, a lower-cased
+    /// name, `"3"` for `"03"`), or the message shown to the player when the input is not valid.
     fn parse(&self, input: &str) -> Result<String, CommandArgumentError>;
 
     /// The completions for the text `prefix` being typed at this argument, for `sender`.
     ///
     /// `prefix` is the text the argument holds so far: one word's worth for
-    /// [`Word`](CommandArgumentKind::Word), and the whole tail of the line up to the cursor for
+    /// [`Word`](CommandArgumentKind::Word), the identifier text typed so far for
+    /// [`Id`](CommandArgumentKind::Id), and the whole tail of the line up to the cursor for
     /// [`Greedy`](CommandArgumentKind::Greedy). Return the values that match, in the order the
     /// chat should show them; the game keeps each suggestion's replacement range and tooltip. A
     /// suggestion replaces the whole prefix unless it names a
@@ -292,6 +301,23 @@ mod tests {
             assert_eq!(
                 crate::wire::Reader::decode::<CommandSuggestion>(out.bytes()).unwrap(),
                 suggestion
+            );
+        }
+    }
+
+    #[test]
+    fn command_argument_kind_contract_keeps_existing_tags_and_adds_id_at_two() {
+        for (variant, expected_tag) in [
+            (CommandArgumentKind::Word, 0u32),
+            (CommandArgumentKind::Greedy, 1u32),
+            (CommandArgumentKind::Id, 2u32),
+        ] {
+            let mut out = crate::wire::Writer::new();
+            out.put(&variant);
+            assert_eq!(out.bytes(), &expected_tag.to_le_bytes());
+            assert_eq!(
+                crate::wire::Reader::decode::<CommandArgumentKind>(out.bytes()).unwrap(),
+                variant
             );
         }
     }
