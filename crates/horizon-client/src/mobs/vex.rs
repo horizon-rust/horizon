@@ -247,7 +247,7 @@ pub fn ai_step(m: &mut Mob, w: &super::MobWorld, level: &mut DamageLevel<'_>) {
         m.extra.egg_time -= 1;
         if m.extra.egg_time == 0 {
             m.extra.egg_time = 20;
-            m.damage(level, 1.0, Damage::of(DamageKind::Generic));
+            m.damage(level, 1.0, Damage::of(DamageKind::Starve));
         }
     }
 }
@@ -316,11 +316,20 @@ pub fn write_nbt(
     uuid_of: &mut impl FnMut(u32) -> Option<[i32; 4]>,
 ) {
     use horizon_core::nbt::Tag;
-    if let Some(h) = m.extra.home {
-        map.insert("bound_pos".into(), Tag::IntArray(h.to_vec()));
+    // `storeNullable`/conditional: an unbound vex and one with no limited
+    // life carry neither key, whatever the loaded compound held.
+    match m.extra.home {
+        Some(h) => {
+            map.insert("bound_pos".into(), Tag::IntArray(h.to_vec()));
+        }
+        None => {
+            map.remove(&"bound_pos".into());
+        }
     }
     if m.extra.egg_time > 0 {
         map.insert("life_ticks".into(), Tag::Int(m.extra.egg_time));
+    } else {
+        map.remove(&"life_ticks".into());
     }
     let resolved = if m.extra.counter2 != 0 {
         crate::entity_nbt::who_uuid(Who::Mob(m.extra.counter2 as u32), uuid_of)
@@ -500,5 +509,27 @@ mod owner_save_tests {
             vec![true, false],
             "an alive target is copied; a dead one is not"
         );
+    }
+
+    /// `Vex.tick`: a spent limited life costs a heart through
+    /// `damageSources().starve()`, every twenty ticks.
+    #[test]
+    #[ignore = "daily"]
+    fn a_vex_pays_for_its_spent_limited_life_with_starve_damage() {
+        let ran = crate::mobs::world::with_test_world(&[], |w, _types| {
+            let mut m = vex();
+            m.extra.egg_time = 1;
+            let before = m.health;
+            let mut level = crate::health::TestLevel::new(0);
+            ai_step(&mut m, w, &mut level.level());
+            assert_eq!(m.health, before - 1.0);
+            assert_eq!(
+                m.last_damage.map(|(d, _)| d.kind),
+                Some(DamageKind::Starve),
+                "the spent life hurts with starve, not generic"
+            );
+            assert_eq!(m.extra.egg_time, 20, "the next heart is twenty ticks out");
+        });
+        assert!(ran, "vanilla data is missing");
     }
 }
