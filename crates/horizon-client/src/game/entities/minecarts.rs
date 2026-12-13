@@ -5,8 +5,14 @@
 //! furnace and TNT variants, saving, and `AbstractMinecartRenderer`'s old
 //! rail-following render with the display block.
 #[cfg(test)]
+#[path = "minecarts/dismount_tests.rs"]
+mod dismount_tests;
+#[cfg(test)]
 #[path = "minecarts/lifetime_tests.rs"]
 mod lifetime_tests;
+#[cfg(test)]
+#[path = "minecarts/push_walk_tests.rs"]
+mod push_walk_tests;
 #[path = "minecarts/save_lending.rs"]
 mod save_lending;
 #[path = "minecarts/section_steps.rs"]
@@ -15,16 +21,14 @@ mod section_steps;
 use super::{Game, Hit, InteractTarget, Keys, entity::Entity};
 use horizon_client::actions::Action;
 use horizon_client::entity_rules::EntityRules;
-use horizon_client::fast_hash::FxHashSet;
-use horizon_client::join_seq::{JoinList, ListStamp};
-use horizon_client::mobs::{Mob, seen_grid::SeenGrid};
+use horizon_client::mobs::seen_grid::SeenGrid;
 use horizon_client::{
-    blocks::Fluid,
     containers::BlockEntity,
-    items::{ItemStack, Items},
+    items::ItemStack,
     mesher::Vertex,
-    mobs::{Part, Species, Who, anim::Poses, riders},
+    mobs::{Species, Who, anim::Poses, riders},
     particles::{ParticleOptions, ParticleType},
+    pose::{Dimensions, Pose},
     random_source,
     scoreboard::pushable_by,
     sound_engine::{BLOCKS, CartSound, PlayResult, SoundInstance, Sounds},
@@ -32,596 +36,53 @@ use horizon_client::{
 use horizon_core::{
     geometry::{Aabb, Vec3, trig},
     position::BlockPos,
-    random::{EntityRandom, RandomSource},
+    random::RandomSource,
 };
 use horizon_world::registry::BlockStateId;
-use std::{collections::HashMap, sync::Arc};
+
+/// With more carts than this the players are not prefiltered (`player_may_meet_a_cart` asks each cart):
+/// the walk over every player is the way it was.
+const CART_PREFILTER_MAX: usize = 32;
+
+#[cfg(test)]
+thread_local! {
+    /// A test sets this to push the carts without the prefilter, the reference it is compared with.
+    static CART_PREFILTER_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a player standing at `at` could have a cart among the candidates of its box
+/// (`SeenGrid::candidates`): a box as wide as the widest a player can have (0.6 blocks at the largest scale
+/// of 16 is under 10, so under 5 each side) round the place stands for it, and a cart is a candidate of a box
+/// when its column is among those that box's columns hold, which the bigger box's columns include. True when
+/// the grid cannot say (a place that is no number, a box over more columns than the grid indexes).
+fn player_may_meet_a_cart(cells: &SeenGrid, carts: u32, at: [f64; 3]) -> bool {
+    const REACH: f64 = 5.0;
+    let wide = Aabb::new(
+        Vec3::new(at[0] - REACH, at[1], at[2] - REACH),
+        Vec3::new(at[0] + REACH, at[1] + 2.0, at[2] + REACH),
+    );
+    match cells.admission(wide) {
+        None => true,
+        Some(columns) => (0..carts).any(|cart| cells.in_columns(cart, columns)),
+    }
+}
+
+#[path = "minecarts/fire.rs"]
+mod fire;
+#[cfg(test)]
+use std::sync::Arc;
 #[path = "minecarts/block_effects.rs"]
 mod block_effects;
 #[path = "minecarts/cells.rs"]
 mod cells;
 #[path = "minecarts/hit.rs"]
 mod hit;
-#[path = "minecarts/seat.rs"]
-mod seat;
+#[cfg(test)]
+#[path = "minecarts/near_carts.rs"]
+mod near_carts;
 pub(super) use hit::CartHit;
-use seat::*;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum CartKind {
-    Rideable,
-    Chest,
-    Hopper,
-    Furnace,
-    Tnt,
-    /// `MinecartCommandBlock`: its `BaseCommandBlock` is `Minecart::command`,
-    /// run by a powered activator rail (`game/administration/command_minecarts.rs`).
-    CommandBlock,
-    /// `MinecartSpawner`: a `BaseSpawner` that ticks where the cart is
-    /// (`Minecart::spawner`). Only `/summon` makes one: there is no item.
-    Spawner,
-}
-impl CartKind {
-    pub fn from_id(id: &str) -> Option<Self> {
-        Some(match id.strip_prefix("minecraft:")? {
-            "minecart" => Self::Rideable,
-            "chest_minecart" => Self::Chest,
-            "hopper_minecart" => Self::Hopper,
-            "furnace_minecart" => Self::Furnace,
-            "tnt_minecart" => Self::Tnt,
-            "command_block_minecart" => Self::CommandBlock,
-            "spawner_minecart" => Self::Spawner,
-            _ => return None,
-        })
-    }
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Rideable => "minecraft:minecart",
-            Self::Chest => "minecraft:chest_minecart",
-            Self::Hopper => "minecraft:hopper_minecart",
-            Self::Furnace => "minecraft:furnace_minecart",
-            Self::Tnt => "minecraft:tnt_minecart",
-            Self::CommandBlock => "minecraft:command_block_minecart",
-            Self::Spawner => "minecraft:spawner_minecart",
-        }
-    }
-    /// `AbstractMinecart.getDropItem` and `getPickResult`: the item a cart drops and
-    /// is picked as (a spawner minecart's is a plain minecart: there is no item of its own).
-    pub fn item(self) -> &'static str {
-        match self {
-            Self::Spawner => "minecraft:minecart",
-            kind => kind.id(),
-        }
-    }
-    pub(super) fn slots(self) -> usize {
-        match self {
-            Self::Chest => 27,
-            Self::Hopper => 5,
-            _ => 0,
-        }
-    }
-    /// Whether this cart's `interact` passes on the client, so that
-    /// `Minecraft.startUseItem` uses the held item instead: `MinecartTNT` has
-    /// none of its own (`Entity.interact`), `MinecartCommandBlock.interact`
-    /// needs a game master, and `Minecart.interact` a player not sneaking at
-    /// an empty cart.
-    pub fn interact_passes(self, sneaking: bool, ridden: bool, game_master: bool) -> bool {
-        match self {
-            Self::Tnt | Self::Spawner => true,
-            Self::CommandBlock => !game_master,
-            Self::Rideable => sneaking || ridden,
-            Self::Chest | Self::Hopper | Self::Furnace => false,
-        }
-    }
-}
-#[derive(Clone, Debug)]
-pub(super) struct Minecart {
-    pub(super) attachment_lifetime: horizon_mod_runtime::attachments::AttachmentLifetime,
-    /// When it joined its list (`horizon_client::join_seq`); set by the list.
-    pub(super) join: horizon_client::join_seq::JoinSeq,
-    pub id: u32,
-    pub kind: CartKind,
-    pub position: Vec3,
-    pub previous: Vec3,
-    pub velocity: Vec3,
-    pub yaw: f32,
-    pub previous_yaw: f32,
-    pub pitch: f32,
-    pub previous_pitch: f32,
-    /// Minecart's client-only accumulated turn and the passenger's eased turn.
-    pub rotation_offset: f32,
-    pub player_rotation_offset: f32,
-    pub passenger_yaw_delta: f32,
-    /// Experimental track steps, drained by the server entity tracker.
-    pub lerp_steps: Vec<horizon_protocol::packets::play::MinecartStep>,
-    pub flipped: bool,
-    /// `AbstractMinecart.onRails`: transitions into rails need a position snap.
-    pub(super) on_rails: bool,
-    pub(super) on_ground: bool,
-    pub(super) horizontal_collision: bool,
-    pub(super) fall_distance: f64,
-    /// The squared speed `MinecartTNT.causeFallDamage` blows up with, set by
-    /// a landing of three blocks or more and taken by the cart's next tick
-    /// step (vanilla explodes inside the move itself).
-    pub(super) fall_blast: Option<f64>,
-    /// `Entity.stuckSpeedMultiplier`: set by a cobweb the cart's box is in,
-    /// scaled into its next move.
-    pub(super) stuck: Vec3,
-    pub hurt_time: i32,
-    pub hurt_dir: i32,
-    pub damage: f32,
-    /// `Entity.noGravity` (`NoGravity` in its save).
-    pub no_gravity: bool,
-    /// `Entity.ticksFrozen` (`TicksFrozen` in its save): powder snow builds
-    /// it up (`InsideBlockEffectType.FREEZE`), a cart never melts it.
-    pub ticks_frozen: i32,
-    /// The cactus hits its `applyEffectsFromBlocks` met this tick, taken once it is stored.
-    pub cactus_hits: u32,
-    pub items: Vec<Option<ItemStack>>,
-    /// Furnace minecarts: fuel ticks and `MinecartFurnace.push`. Its y part
-    /// stays between ticks (it sets the push's length), only saving drops it.
-    pub fuel: i32,
-    pub push: Vec3,
-    /// TNT minecarts: ticks until the explosion, -1 when not primed.
-    pub fuse: i32,
-    /// TNT minecarts: `explosionPowerBase` and `explosionSpeedFactor`, the
-    /// blast's power at rest and its gain with the cart's speed.
-    pub explosion_power: f32,
-    pub explosion_speed_factor: f32,
-    /// Hopper minecarts: an unpowered activator rail enables them.
-    pub enabled: bool,
-    /// Chest minecarts: the loot table rolled into `items` on load, saved
-    /// again while the items are still that roll.
-    pub loot: Option<horizon_client::save::PendingContainerLoot>,
-    /// `Entity.firstTick`: not ticked yet (saved as `HasTicked`).
-    pub first_tick: bool,
-    /// `Entity.isInWater` (`wasTouchingWater`): `AbstractMinecart.tick`
-    /// updates it after the move (`updateFluidInteraction`), so the move
-    /// goes by where the cart was a tick before, and a new cart's first
-    /// move is a dry one.
-    pub in_water: bool,
-    /// Command block minecarts: the cart's `BaseCommandBlock` (command,
-    /// success count, last output, output tracking). The block-only flags of
-    /// `CommandBlock` stay unset.
-    pub command: horizon_client::command_block::CommandBlock,
-    /// `Entity.tickCount`, which `MinecartCommandBlock.activateMinecart`
-    /// measures its `ACTIVATION_DELAY` against.
-    pub tick_count: i32,
-    /// `MinecartCommandBlock.lastActivated`.
-    pub last_activated: i32,
-    /// An activator rail asked for the command during this tick; it runs once
-    /// the cart is back in the level (`command_minecarts.rs`).
-    pub command_due: bool,
-    /// Spawner minecarts: the cart's `BaseSpawner` (`Delay`, `SpawnData`,
-    /// `SpawnPotentials` and the rest as a spawner block saves them).
-    pub spawner: Option<Box<horizon_client::mobs::spawner::Spawner>>,
-    /// The synched `DATA_ID_COMMAND_NAME` and `DATA_ID_LAST_OUTPUT`, which
-    /// follow the command block only at `onUpdated`.
-    pub synced_command: String,
-    pub synced_output: String,
-    /// `AbstractMinecart.customDisplayBlockState` (`DisplayState`): the block
-    /// state's NBT form, resolved against the registry where it draws.
-    pub custom_display: Option<horizon_core::nbt::Tag>,
-    /// `AbstractMinecart.customDisplayOffset` (`DisplayOffset`), in sixteenths.
-    pub custom_offset: Option<i32>,
-    pub random: EntityRandom,
-}
-/// `EntityType.MINECART`'s `sized(0.98F, 0.7F)`: float dimensions, widened.
-pub(super) const WIDTH: f64 = 0.98_f32 as f64;
-pub(super) const HEIGHT: f64 = 0.7_f32 as f64;
-/// `EntityEvent.TNT_PRIME`. `MinecartTNT.primeFuse` broadcasts it;
-/// `MinecartTNT.handleEntityEvent` answers by calling `primeFuse`.
-pub(super) const TNT_PRIME_EVENT: i8 = 70;
-/// `AbstractMinecart.getDefaultDisplayOffset` (6), in sixteenths of a block, as
-/// `MinecartChest` (8) and `MinecartHopper` (1) override it.
-pub(super) fn default_display_offset(kind: CartKind) -> f64 {
-    match kind {
-        CartKind::Chest => 8.0,
-        CartKind::Hopper => 1.0,
-        CartKind::Rideable
-        | CartKind::Furnace
-        | CartKind::Tnt
-        | CartKind::CommandBlock
-        | CartKind::Spawner => 6.0,
-    }
-}
-/// `AbstractMinecart.getDisplayOffset`: the saved `DisplayOffset`, else the default.
-pub(super) fn display_offset(c: &Minecart) -> f64 {
-    c.custom_offset
-        .map_or_else(|| default_display_offset(c.kind), f64::from)
-}
-
-/// World-space envelope of the cart model and its optional displayed block,
-/// based on the same root position and display offset used by the renderer.
-fn cart_render_bounds(position: Vec3, offset: f64, has_display: bool) -> Aabb {
-    let (bottom, top) = if has_display {
-        let display_shift = 0.75 * (offset - 8.0) / 16.0;
-        (
-            (position.y - 0.5).min(position.y + 0.375 - 0.4 + display_shift),
-            (position.y + 0.9).max(position.y + 0.375 + 0.4 + display_shift + 0.9),
-        )
-    } else {
-        (position.y - 0.5, position.y + 0.9)
-    };
-    Aabb::new(
-        Vec3::new(position.x - 1.0, bottom, position.z - 1.0),
-        Vec3::new(position.x + 1.0, top, position.z + 1.0),
-    )
-}
-/// A display state that is air shows nothing.
-fn shown_unless_air(
-    state: Option<BlockStateId>,
-    is_air: impl Fn(BlockStateId) -> bool,
-) -> Option<BlockStateId> {
-    state.filter(|&s| !is_air(s))
-}
-/// `readAdditionalSaveData`'s `input.read("DisplayState", CODEC)` is empty
-/// when the state does not decode: the cart forgets it (and no longer saves it).
-pub(super) fn forget_unreadable_display(
-    c: &mut Minecart,
-    resolves: impl Fn(&horizon_core::nbt::Tag) -> bool,
-) {
-    if c.custom_display.as_ref().is_some_and(|t| !resolves(t)) {
-        c.custom_display = None;
-    }
-}
-
-/// The carts' and mobs' boxes for one tick's cart pushes (`push_from_cart`,
-/// `pickup_from_cart`), so a cart reads its neighbours instead of every cart and
-/// every mob of the level. Both answer in slot order, as the scans did.
-///
-/// The cart grid follows each ticked cart ([`CartIndex::moved`]); it is
-/// rebuilt once the list's length changed (a cart gone or added), and dropped
-/// after a command, which can move or replace any cart
-/// ([`CartIndex::forget_carts`]). The mob grid holds until the mob
-/// list's next write ([`ListStamp`]). A native mod's hook can move either kind
-/// unseen, so with mods loaded both scans stay.
-#[derive(Default)]
-pub(super) struct CartIndex {
-    carts: Option<(SeenGrid, Vec<u32>)>,
-    /// The grid, and the carts a mob rides.
-    mobs: Option<(ListStamp, SeenGrid, FxHashSet<u32>)>,
-    near: Vec<u32>,
-}
-impl CartIndex {
-    fn usable() -> bool {
-        mod_api::__private::mods().is_empty()
-    }
-    /// The cart in slot `i` has these bounds now.
-    fn moved(&mut self, i: usize, bounds: Aabb) {
-        if let Some((grid, ids)) = &mut self.carts
-            && i < ids.len()
-        {
-            grid.update(i, bounds);
-        }
-    }
-    fn forget_carts(&mut self) {
-        self.carts = None;
-    }
-    /// The slots of the carts whose box may meet `area`, for the cart in slot
-    /// `i` (just moved); false: scan them all.
-    fn carts_near(&mut self, carts: &[Minecart], i: usize, area: Aabb, out: &mut Vec<u32>) -> bool {
-        if !Self::usable() {
-            return false;
-        }
-        let fresh = |ids: &[u32]| ids.len() == carts.len() && ids[i] == carts[i].id;
-        if !self.carts.as_ref().is_some_and(|(_, ids)| fresh(ids)) {
-            self.carts = Some((
-                SeenGrid::new(carts.iter().map(Minecart::bounds)),
-                carts.iter().map(|c| c.id).collect(),
-            ));
-        }
-        let Some((grid, ids)) = &mut self.carts else {
-            return false;
-        };
-        grid.update(i, carts[i].bounds());
-        if !grid.candidates(area, out) {
-            return false;
-        }
-        if out.iter().any(|&j| ids[j as usize] != carts[j as usize].id) {
-            // A cart was replaced in place: start over next time.
-            self.carts = None;
-            return false;
-        }
-        true
-    }
-    /// The slots of the mobs whose box may meet `area` into `out`, and
-    /// whether a mob rides cart `cart`; None: scan them all.
-    fn mobs_near(
-        &mut self,
-        mobs: &JoinList<Mob>,
-        cart: u32,
-        area: Aabb,
-        out: &mut Vec<u32>,
-    ) -> Option<bool> {
-        if !Self::usable() {
-            return None;
-        }
-        if !self
-            .mobs
-            .as_ref()
-            .is_some_and(|(stamp, ..)| *stamp == mobs.stamp())
-        {
-            let mut mounted = FxHashSet::default();
-            let grid = SeenGrid::new(mobs.iter().map(|m| {
-                if let Some(v) = m.extra.mount {
-                    mounted.insert(v);
-                }
-                m.bounds()
-            }));
-            self.mobs = Some((mobs.stamp(), grid, mounted));
-        }
-        let (_, grid, mounted) = self.mobs.as_ref()?;
-        grid.candidates(area, out).then(|| mounted.contains(&cart))
-    }
-}
-/// Where the cart `id` is in `carts`: at `hint` (where it was a moment ago,
-/// the usual case while carts tick in order) or found by a scan. A world
-/// with hundreds of mineshaft chest carts asked this of every cart several
-/// times a tick.
-pub(in crate::game) fn cart_at(carts: &[Minecart], id: u32, hint: usize) -> Option<usize> {
-    if carts.get(hint).is_some_and(|c| c.id == id) {
-        return Some(hint);
-    }
-    carts.iter().position(|c| c.id == id)
-}
-/// `AbstractMinecart.push(entity)` for a non-cart `entity` at `feet`:
-/// the push the cart loses (the entity gets a quarter of it back).
-pub(super) fn cart_push_from(feet: Vec3, cart: Vec3) -> Option<(f64, f64)> {
-    let (xa, za) = (feet.x - cart.x, feet.z - cart.z);
-    let dd = xa * xa + za * za;
-    if dd < f64::from(1.0e-4f32) {
-        return None;
-    }
-    let d = dd.sqrt();
-    let pow = (1.0 / d).min(1.0);
-    let k = f64::from(0.1f32) * 0.5;
-    Some((xa / d * pow * k, za / d * pow * k))
-}
-/// `MinecartFurnace.calculateNewPushAlong`: project the push onto movement.
-fn push_along(push: Vec3, movement: Vec3) -> Vec3 {
-    if push.horizontal_distance_squared() > 1.0e-4 && movement.horizontal_distance_squared() > 0.001
-    {
-        push.projected_on(movement).normalize().scale(push.length())
-    } else {
-        push
-    }
-}
-/// The minecart's passenger attachment minus Player.DEFAULT_VEHICLE_ATTACHMENT.
-pub(super) const SEAT: f64 = PASSENGER_Y - 0.6;
-/// The placeholder container key under which an open cart's items live.
-pub(super) const CART_KEY_Y: i32 = horizon_client::lan::menu::VEHICLE_KEY_Y;
-
-/// `OldMinecartBehavior.pushAndPickupEntities`: living entities the cart
-/// offers `startRiding` instead of `Entity.push`. Players click to board;
-/// iron golems always push; a cart that already has a rider is `isVehicle`.
-fn pickup_instead_of_push(species: Species, is_passenger: bool, cart_is_vehicle: bool) -> bool {
-    !cart_is_vehicle && !is_passenger && species != Species::IronGolem
-}
-
-/// `EntitySelector.pushableBy` asks `isPushable`: `Shulker` takes no push
-/// (`Mob::pushable` leaves it out) but still counts, so a cart offers it
-/// `startRiding` like any other living entity.
-fn offered_pickup(pushable: bool, species: Species, alive: bool) -> bool {
-    pushable || species == Species::Shulker && alive
-}
-
-/// `Shulker.push(Entity)` is empty, so a shulker that is not picked up (it
-/// already rides something) neither moves nor slows the cart.
-fn takes_push_from_cart(species: Species) -> bool {
-    species != Species::Shulker
-}
-
-/// `Entity.canRide` for a cart: the boarding cooldown, and a warden or the
-/// wither never rides (`canRide` false).
-fn can_ride_cart(species: Species, boarding_cooldown: i32) -> bool {
-    boarding_cooldown <= 0 && !matches!(species, Species::Warden | Species::Wither)
-}
-
-/// `Entity.positionRider` on an `AbstractMinecart`: the seat offset
-/// (`cart_seat_offset`) above the cart.
-fn cart_seat(cart: Vec3, seat_offset: f64) -> Vec3 {
-    Vec3::new(cart.x, cart.y + seat_offset, cart.z)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Shape {
-    NorthSouth,
-    EastWest,
-    AscendingEast,
-    AscendingWest,
-    AscendingNorth,
-    AscendingSouth,
-    SouthEast,
-    SouthWest,
-    NorthWest,
-    NorthEast,
-}
-impl Shape {
-    pub(super) fn parse(s: &str) -> Self {
-        match s {
-            "east_west" => Self::EastWest,
-            "ascending_east" => Self::AscendingEast,
-            "ascending_west" => Self::AscendingWest,
-            "ascending_north" => Self::AscendingNorth,
-            "ascending_south" => Self::AscendingSouth,
-            "south_east" => Self::SouthEast,
-            "south_west" => Self::SouthWest,
-            "north_west" => Self::NorthWest,
-            "north_east" => Self::NorthEast,
-            _ => Self::NorthSouth,
-        }
-    }
-    pub(super) fn is_slope(self) -> bool {
-        matches!(
-            self,
-            Self::AscendingEast | Self::AscendingWest | Self::AscendingNorth | Self::AscendingSouth
-        )
-    }
-    /// `AbstractMinecart.EXITS`.
-    fn exits(self) -> ([i32; 3], [i32; 3]) {
-        let (w, e, n, s) = ([-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]);
-        let below = |v: [i32; 3]| [v[0], -1, v[2]];
-        match self {
-            Self::NorthSouth => (n, s),
-            Self::EastWest => (w, e),
-            Self::AscendingEast => (below(w), e),
-            Self::AscendingWest => (w, below(e)),
-            Self::AscendingNorth => (n, below(s)),
-            Self::AscendingSouth => (below(n), s),
-            Self::SouthEast => (s, e),
-            Self::SouthWest => (s, w),
-            Self::NorthWest => (n, w),
-            Self::NorthEast => (n, e),
-        }
-    }
-}
-pub(super) struct Rail {
-    pub(super) name: Arc<str>,
-    pub(super) shape: Shape,
-    pub(super) powered: bool,
-}
-impl Minecart {
-    /// `Minecart.tick`: stationary rotation does not turn the passenger.
-    pub(super) fn accumulate_rotation(&mut self) {
-        self.passenger_yaw_delta = 0.0;
-        if self.kind == CartKind::Rideable && self.position.subtract(self.previous).length() > 0.01
-        {
-            self.rotation_offset +=
-                ((f64::from(self.yaw) - f64::from(self.previous_yaw)) % 360.0) as f32;
-            self.rotation_offset %= 360.0;
-        }
-    }
-    /// `Minecart.positionRider`: double rotLerp, then round back to float.
-    /// Only yaw follows; the player's pitch and manual look remain their own.
-    pub(super) fn rotate_passenger(&mut self, yaw: &mut f32) {
-        let mut delta =
-            (f64::from(self.rotation_offset) - f64::from(self.player_rotation_offset)) % 360.0;
-        if delta >= 180.0 {
-            delta -= 360.0;
-        }
-        if delta < -180.0 {
-            delta += 360.0;
-        }
-        let next = (f64::from(self.player_rotation_offset) + 0.5 * delta) as f32;
-        let previous = *yaw;
-        *yaw -= next - self.player_rotation_offset;
-        self.passenger_yaw_delta = *yaw - previous;
-        self.player_rotation_offset = next;
-    }
-    /// `Entity.onGround`.
-    pub(super) fn on_ground(&self) -> bool {
-        self.on_ground
-    }
-    pub fn new(id: u32, kind: CartKind, position: Vec3) -> Self {
-        Self {
-            join: Default::default(),
-            attachment_lifetime: Default::default(),
-            id,
-            kind,
-            position,
-            previous: position,
-            velocity: Vec3::ZERO,
-            yaw: 0.0,
-            previous_yaw: 0.0,
-            pitch: 0.0,
-            previous_pitch: 0.0,
-            rotation_offset: 0.0,
-            player_rotation_offset: 0.0,
-            passenger_yaw_delta: 0.0,
-            lerp_steps: Vec::new(),
-            flipped: false,
-            on_rails: false,
-            on_ground: false,
-            horizontal_collision: false,
-            fall_distance: 0.0,
-            fall_blast: None,
-            stuck: Vec3::ZERO,
-            hurt_time: 0,
-            hurt_dir: 1,
-            damage: 0.0,
-            no_gravity: false,
-            ticks_frozen: 0,
-            cactus_hits: 0,
-            items: vec![None; kind.slots()],
-            fuel: 0,
-            push: Vec3::ZERO,
-            fuse: -1,
-            explosion_power: DEFAULT_EXPLOSION_POWER,
-            explosion_speed_factor: DEFAULT_EXPLOSION_SPEED_FACTOR,
-            enabled: true,
-            loot: None,
-            first_tick: true,
-            in_water: false,
-            command: horizon_client::command_block::CommandBlock::default(),
-            tick_count: 0,
-            last_activated: 0,
-            command_due: false,
-            // A fresh `BaseSpawner`, as `MinecartSpawner`'s constructor makes.
-            spawner: (kind == CartKind::Spawner).then(Default::default),
-            synced_command: String::new(),
-            synced_output: String::new(),
-            custom_display: None,
-            custom_offset: None,
-            random: EntityRandom::own(random_source::entity()),
-        }
-    }
-    pub fn bounds(&self) -> Aabb {
-        let (w, p) = (WIDTH / 2.0, self.position);
-        Aabb::new(
-            Vec3::new(p.x - w, p.y, p.z - w),
-            Vec3::new(p.x + w, p.y + HEIGHT, p.z + w),
-        )
-    }
-    fn horizontal(&self) -> f64 {
-        self.velocity.x.hypot(self.velocity.z)
-    }
-    /// `AbstractContainerMenu.getRedstoneSignalFromContainer` of `slots`.
-    pub(super) fn container_signal(slots: &[Option<ItemStack>], items: &Items) -> i32 {
-        let mut total = 0.0f32;
-        for s in slots.iter().flatten() {
-            let max = items.get(&s.item).map_or(64, |i| i.max_stack).min(64);
-            total += s.count as f32 / max as f32;
-        }
-        total /= slots.len().max(1) as f32;
-        // Mth.lerpDiscrete(total, 0, 15)
-        (total * 14.0).floor() as i32 + i32::from(total > 0.0)
-    }
-}
-/// `AbstractMinecartContainer.applyNaturalSlowdown`'s keep factor, in the
-/// float arithmetic vanilla uses: 0.98 plus a thousandth per empty step of the
-/// comparator signal (none while a loot table is still unrolled), times 0.95
-/// in water.
-fn container_keep(signal: i32, loot_pending: bool, in_water: bool) -> f64 {
-    let mut keep = 0.98_f32;
-    if !loot_pending {
-        keep += (15 - signal) as f32 * 0.001_f32;
-    }
-    if in_water {
-        keep *= 0.95_f32;
-    }
-    f64::from(keep)
-}
-pub(super) struct CartModels {
-    pub models: HashMap<CartKind, Part>,
-}
-impl CartModels {
-    pub fn load(document: Option<&horizon_client::mobs::EntityModelDocument>) -> Self {
-        let kinds = [
-            CartKind::Rideable,
-            CartKind::Chest,
-            CartKind::Hopper,
-            CartKind::Furnace,
-            CartKind::Tnt,
-            CartKind::CommandBlock,
-            CartKind::Spawner,
-        ];
-        let models = kinds
-            .into_iter()
-            .filter_map(|k| document?.model(&format!("{}#main", k.id())).map(|m| (k, m)))
-            .collect();
-        Self { models }
-    }
-}
+// The cart state and its pure rules live in horizon-gameplay; the old paths keep working.
+pub(in crate::game) use horizon_gameplay::minecarts::*;
 impl Game<'_> {
     /// `getCurrentBlockPosOrRailBelow`.
     fn rail_block(&self, p: Vec3) -> [i32; 3] {
@@ -709,12 +170,24 @@ impl Game<'_> {
         // Every moving cart asks each tick, and the box turns nearly every entity of
         // the level away: it is tested first, and only the mobs near it are read.
         let close = |b: &Aabb| b.intersects(near);
-        let mut boxes: Vec<Aabb> = self
-            .carts
-            .iter()
-            .filter(|o| o.id != c.id)
-            .map(Minecart::bounds)
-            .filter(close)
+        // The carts near it were taken when its tick began; a move past them asks the list.
+        let carts: Vec<Aabb> = match c.near_carts.as_ref().and_then(|n| n.meeting(near)) {
+            Some(boxes) => {
+                #[cfg(test)]
+                near_carts::tests_support::NEAR_CARTS_ANSWERS
+                    .set(near_carts::tests_support::NEAR_CARTS_ANSWERS.get() + 1);
+                boxes
+            }
+            None => self
+                .carts
+                .iter()
+                .filter(|o| o.id != c.id)
+                .map(Minecart::bounds)
+                .filter(close)
+                .collect(),
+        };
+        let mut boxes: Vec<Aabb> = carts
+            .into_iter()
             .chain(
                 self.boats
                     .iter()
@@ -888,6 +361,8 @@ impl Game<'_> {
         // 🤖 Agent: `AbstractMinecart.move` runs applyEffectsFromBlocks at
         // once, the cart still at the rail's top height (below it is lowered).
         let here = c.position;
+        // Where the fire pass applies the move's block effects.
+        c.fire_move_at = Some(here);
         self.cart_inside_blocks(c, slot, here, here);
         let at = |e: [i32; 3], c: &Minecart| {
             c.position.x.floor() as i32 - pos[0] == e[0]
@@ -1350,7 +825,7 @@ impl Game<'_> {
         movement_left
     }
     /// `comeOffTrack`.
-    fn come_off_track(&self, c: &mut Minecart) {
+    fn come_off_track(&mut self, c: &mut Minecart) {
         let max = self.cart_max_speed(c);
         c.velocity.x = c.velocity.x.clamp(-max, max);
         c.velocity.z = c.velocity.z.clamp(-max, max);
@@ -1364,7 +839,7 @@ impl Game<'_> {
         // the factor changes nothing there (measured on a rail over soul sand).
         let factor = crate::motion::block_speed_factor_at(
             &self.world,
-            &self.motion.blocks,
+            self.world_movement(),
             &self.loop_context,
             c.position,
             None,
@@ -1387,7 +862,7 @@ impl Game<'_> {
             map.remove(&"Fire".into());
         }
     }
-    fn cart_loaded_on_fire(&self, id: u32) -> bool {
+    pub(in crate::game) fn cart_loaded_on_fire(&self, id: u32) -> bool {
         self.persist
             .raw
             .get(&id)
@@ -1424,7 +899,18 @@ impl Game<'_> {
         slot: usize,
         index: &mut CartIndex,
     ) -> bool {
+        #[cfg(not(test))]
+        let cache_enabled = true;
+        #[cfg(test)]
+        let cache_enabled = !near_carts::tests_support::NEAR_CARTS_OFF.get();
+        if cache_enabled {
+            let reach = NEAR_CARTS_REACH;
+            let area = c.bounds().inflate(Vec3::new(reach, reach, reach));
+            c.near_carts = index.near_snapshot(&self.carts, slot, area).map(Box::new);
+        }
+
         c.tick_count += 1;
+        c.last_tick = Some(self.ticks);
         c.previous = c.position;
         c.previous_yaw = c.yaw;
         c.previous_pitch = c.pitch;
@@ -1451,14 +937,19 @@ impl Game<'_> {
         if self.minecart_improvements() {
             self.move_along_track_new(c, intent);
         } else if let Some(rail) = self.rail(Some(c.id), pos[0], pos[1], pos[2]) {
+            c.on_rails = true;
             self.move_along_track(c, pos, &rail, intent, slot);
             self.note_cart_pass(c, pos);
             if &*rail.name == "minecraft:activator_rail" {
                 self.activate_cart(c, rail.powered);
             }
         } else {
+            c.on_rails = false;
             self.come_off_track(c);
+            c.fire_move_at = Some(c.position);
         }
+        // Only the movement above uses the snapshot. Drop it before storing the cart.
+        c.near_carts = None;
         c.first_tick = false;
         // The old behavior derives yaw once per tick; the experiment has
         // already recorded each step's yaw and pitch.
@@ -1487,9 +978,11 @@ impl Game<'_> {
             self.cart_inside_blocks(c, slot, here, here);
         }
         // OldMinecartBehavior.tick ends with pushAndPickupEntities, before
-        // AbstractMinecart.tick's updateFluidInteraction. The experiment still
-        // uses this fallback until its per-move pickup/push retry is ported.
-        self.push_from_ticked_cart(c, slot, index);
+        // AbstractMinecart.tick's updateFluidInteraction. The experiment
+        // instead pushes and picks up after each move (`move_cart`).
+        if !self.minecart_improvements() {
+            self.push_from_ticked_cart(c, slot, index);
+        }
         // AbstractMinecart.tick: updateFluidInteraction, a stream pushes the cart.
         c.in_water = c
             .push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context)
@@ -1669,6 +1162,8 @@ impl Game<'_> {
         if self.carts.is_empty() {
             return;
         }
+        let cells =
+            horizon_client::mobs::seen_grid::SeenGrid::new(self.carts.iter().map(Minecart::bounds));
         // (feet, box)
         let mut pushers: Vec<(Vec3, Aabb)> = Vec::new();
         if self.riding.is_none()
@@ -1677,15 +1172,33 @@ impl Game<'_> {
             pushers.push((p.position, p.bounds()));
         }
         if let Some(host) = self.lan.as_ref() {
+            // A player no cart is near is not looked at: its box is worked out only for a place a cart's
+            // column could meet. The players left out would have found no candidate, so no cart was
+            // written for them either.
+            #[cfg(test)]
+            let prefilter_off = CART_PREFILTER_OFF.get();
+            #[cfg(not(test))]
+            let prefilter_off = false;
+            let carts = self.carts.len();
+            let prefilter = !prefilter_off && carts <= CART_PREFILTER_MAX;
             for g in host.hub.guests.iter().filter(|g| {
                 host.hub.here(g) && g.loaded && !g.dead && !g.spectator() && g.vehicle.is_none()
             }) {
+                if prefilter && !player_may_meet_a_cart(&cells, carts as u32, g.position) {
+                    #[cfg(debug_assertions)]
+                    {
+                        let mut left_out = Vec::new();
+                        debug_assert!(
+                            cells.candidates(g.bounds(), &mut left_out) && left_out.is_empty(),
+                            "a player the prefilter left out has a cart in its columns"
+                        );
+                    }
+                    continue;
+                }
                 let [x, y, z] = g.position;
                 pushers.push((Vec3::new(x, y, z), g.bounds()));
             }
         }
-        let cells =
-            horizon_client::mobs::seen_grid::SeenGrid::new(self.carts.iter().map(Minecart::bounds));
         let mut near = Vec::new();
         for (feet, bb) in pushers {
             if !cells.candidates(bb, &mut near) {
@@ -1927,6 +1440,182 @@ impl Game<'_> {
             }
         }
     }
+    /// `NewMinecartBehavior.pushAndPickupEntities`, run by
+    /// `AbstractMinecart.move` after each experimental move: a rideable
+    /// cart takes the first rider its 0.2-wider box offers; only when
+    /// the move collided does it then push what its own box holds
+    /// (players, iron golems, other carts, anyone riding something).
+    /// Returns whether the move continues: a rider was picked up and
+    /// nothing was pushed.
+    pub(super) fn new_cart_push_and_pickup(
+        &mut self,
+        c: &mut Minecart,
+        horizontal_collision: bool,
+        vertical_collision: bool,
+    ) -> bool {
+        let mut picked_up = false;
+        if c.kind == CartKind::Rideable && !self.cart_is_vehicle(c.id) {
+            let hitbox = c
+                .bounds()
+                .inflate(Vec3::new(f64::from(0.2f32), 0.0, f64::from(0.2f32)));
+            let (teams, own) = (self.mob_teams(), self.team_with_owner(c.id, || None));
+            let candidate = self
+                .mobs
+                .iter()
+                .find(|m| {
+                    !m.removed
+                        && m.extra.mount != Some(c.id)
+                        && hitbox.intersects(m.bounds())
+                        && offered_pickup(m.pushable(), m.species(), m.alive())
+                        && pushable_by(own, teams.of(Who::Mob(m.id)), true)
+                        && pickup_instead_of_push(m.species(), m.extra.mount.is_some(), false)
+                        && &*m.kind.id != "minecraft:player"
+                        && can_ride_cart(m.species(), m.extra.boarding_cooldown)
+                })
+                .map(|m| m.id);
+            if let Some(mob) = candidate
+                && self.native_mob_may_ride(mob, c.id, true)
+                && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
+            {
+                horizon_client::mobs::shulker::on_start_riding(m);
+                m.extra.mount = Some(c.id);
+                m.extra.passenger = true;
+                m.ai.nav.stop();
+                m.needs_sync = true;
+                picked_up = true;
+                self.seat_mob(mob);
+                self.break_leash(mob, true, false);
+                self.note_started_riding(c.id);
+                self.vehicle_picked_up();
+            }
+        }
+        if !horizontal_collision && !vertical_collision {
+            return false;
+        }
+        let mut pushed = false;
+        let reach = f64::from(1.0e-7f32);
+        let hitbox = c.bounds().inflate(Vec3::new(reach, reach, reach));
+        if c.kind == CartKind::Rideable {
+            // `EntitySelector.pushableBy(cart)`, as the pickup query above
+            // and vanilla's push query both apply it.
+            let (teams, own) = (self.mob_teams(), self.team_with_owner(c.id, || None));
+            let ids: Vec<u32> = self
+                .mobs
+                .iter()
+                .filter(|m| {
+                    !m.removed
+                        && hitbox.intersects(m.bounds())
+                        && pushable_by(own, teams.of(Who::Mob(m.id)), true)
+                })
+                .map(|m| m.id)
+                .collect();
+            for mob in ids {
+                let Some(j) = self.mobs.iter().position(|m| m.id == mob) else {
+                    continue;
+                };
+                let (species, player, passenger, own_passenger) = {
+                    let m = &self.mobs[j];
+                    (
+                        m.species(),
+                        &*m.kind.id == "minecraft:player",
+                        m.extra.mount.is_some(),
+                        m.extra.mount == Some(c.id),
+                    )
+                };
+                if !(player
+                    || species == Species::IronGolem
+                    || passenger
+                    || self.cart_is_vehicle(c.id))
+                {
+                    continue;
+                }
+                pushed = true;
+                // `Entity.push(cart)` is a no-op for this cart's own
+                // passenger (`isPassengerOfSameVehicle`), which the
+                // pickup above may just have boarded: vanilla still
+                // counts the push, so the move does not continue, but
+                // no impulse passes either way.
+                if own_passenger {
+                    continue;
+                }
+                // `entity.push(cart)`: `Entity.push(Entity)` both ways.
+                let other = self.mobs[j].position;
+                let Some(v) = super::boat_passengers::push_impulse(c.position, other) else {
+                    continue;
+                };
+                if !self.cart_is_vehicle(c.id) {
+                    c.velocity = c.velocity.subtract(v);
+                }
+                let m = &mut self.mobs[j];
+                if m.pushable() {
+                    m.velocity = m.velocity.add_vector(v);
+                    m.needs_sync = true;
+                }
+            }
+        }
+        // Another cart in the box: `AbstractMinecart.push` on it, whose
+        // `pushOtherMinecart` has no facing gate under the experiment.
+        let others: Vec<usize> = self
+            .carts
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.id != c.id && hitbox.intersects(o.bounds()))
+            .map(|(j, _)| j)
+            .collect();
+        for j in others {
+            pushed = true;
+            let (this, other_pos, other_vel, other_furnace) = (
+                c.velocity,
+                self.carts[j].position,
+                self.carts[j].velocity,
+                self.carts[j].kind == CartKind::Furnace,
+            );
+            let (mut xa, mut za) = (other_pos.x - c.position.x, other_pos.z - c.position.z);
+            let dd = xa * xa + za * za;
+            if dd < f64::from(1.0e-4f32) {
+                continue;
+            }
+            let d = dd.sqrt();
+            xa /= d;
+            za /= d;
+            let pow = (1.0 / d).min(1.0);
+            xa = xa * pow * f64::from(0.1f32) * 0.5;
+            za = za * pow * f64::from(0.1f32) * 0.5;
+            let ft = c.kind == CartKind::Furnace;
+            let (nt, no) = if other_furnace && !ft {
+                (
+                    Vec3::new(
+                        this.x * 0.2 + (other_vel.x - xa),
+                        this.y,
+                        this.z * 0.2 + (other_vel.z - za),
+                    ),
+                    Vec3::new(other_vel.x * 0.95, other_vel.y, other_vel.z * 0.95),
+                )
+            } else if !other_furnace && ft {
+                (
+                    Vec3::new(this.x * 0.95, this.y, this.z * 0.95),
+                    Vec3::new(
+                        other_vel.x * 0.2 + (this.x + xa),
+                        other_vel.y,
+                        other_vel.z * 0.2 + (this.z + za),
+                    ),
+                )
+            } else {
+                let (xdd, zdd) = ((other_vel.x + this.x) / 2.0, (other_vel.z + this.z) / 2.0);
+                (
+                    Vec3::new(this.x * 0.2 + (xdd - xa), this.y, this.z * 0.2 + (zdd - za)),
+                    Vec3::new(
+                        other_vel.x * 0.2 + (xdd + xa),
+                        other_vel.y,
+                        other_vel.z * 0.2 + (zdd + za),
+                    ),
+                )
+            };
+            c.velocity = nt;
+            self.carts.update(j, |o| o.velocity = no);
+        }
+        picked_up && !pushed
+    }
     /// `positionRider` for the mobs in minecarts: each sits on the cart's
     /// passenger attachment, less its own vehicle attachment.
     pub(super) fn seat_cart_mobs(&mut self, riding: &super::passengers::Riders) {
@@ -1994,10 +1683,18 @@ impl Game<'_> {
         let ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
         // A server player's minecart moves with its rider (lan_vehicles.rs).
-        let ridden = self.guest_vehicles();
+        // Only the loop over the carts asks who rides one: with no cart, nobody.
+        let ridden = if self.carts.is_empty() {
+            Vec::new()
+        } else {
+            self.guest_vehicles()
+        };
         // By id: an exploding cart can destroy or prime others mid-loop.
         let ids: Vec<u32> = self.carts.iter().map(|c| c.id).collect();
-        let mut index = CartIndex::default();
+        let mut index = CartIndex {
+            pass: true,
+            ..Default::default()
+        };
         let mut hint = 0;
         for &id in &ids {
             let Some(i) = cart_at(&self.carts, id, hint) else {
@@ -2044,6 +1741,7 @@ impl Game<'_> {
                 hint = i + 1;
                 let p = self.carts[i].position;
                 if ticking(p.x.floor() as i32, p.z.floor() as i32) {
+                    self.cart_fire_tick(id, i);
                     self.cart_cactus_tick(id, i);
                     self.cart_lava_tick(id, i);
                 }
@@ -2166,7 +1864,7 @@ impl Game<'_> {
         true
     }
     /// `getDismountLocationForPassenger`: beside the cart's motion direction,
-    /// else on top.
+    /// else on top, in the pose that fits there (`LivingEntity.setPose`).
     pub(super) fn dismount_cart(&mut self, i: usize) {
         let id = self.carts[i].id;
         if self.riding == Some(id) && !self.native_may_leave(id) {
@@ -2176,46 +1874,101 @@ impl Game<'_> {
         if self.dismount_in_portal(self.carts[i].position) {
             return;
         }
-        let target = self.cart_player_dismount_target(i);
+        let poses = self
+            .player
+            .as_ref()
+            .map_or_else(Vec::new, super::mounts::rider_poses);
+        let (target, pose) = self.cart_player_dismount(i, &poses);
         let from = self.player.as_ref().map(|player| player.position);
         if let Some(p) = self.player.as_mut() {
             p.position = target;
             p.velocity = Vec3::ZERO;
+            if let Some(pose) = pose
+                && let Err(e) = p.set_pose(pose)
+            {
+                log::warn!("cart dismount pose: {e}");
+            }
         }
         section_steps::tell_player(self, from.map(|from| (from, target)));
     }
-    /// Where the cart at `i` lets a player off.
-    pub(super) fn cart_player_dismount_target(&self, i: usize) -> Vec3 {
+    /// `AbstractMinecart.getDismountLocationForPassenger` for a player whose box
+    /// in each of `Player.getDismountPoses` is `poses`: the first pose, then
+    /// height (`POSE_DISMOUNT_HEIGHTS`), then cell beside the cart
+    /// (`DismountHelper.offsetsForDirection`) with a floor under
+    /// `nonClimbableShape` and room for the box (`canDismountTo`: no block
+    /// collision, inside the border; fluids don't count). Else the top of the
+    /// cart (`Entity.getDismountLocationForPassenger`) in the first pose that
+    /// fits under the ceiling there (`findCeilingFrom`). The pose is the one
+    /// to set, `None` when none fits.
+    pub(super) fn cart_player_dismount(
+        &self,
+        i: usize,
+        poses: &[(Pose, Dimensions)],
+    ) -> (Vec3, Option<Pose>) {
+        use horizon_core::geometry::{Axis, VoxelShape, block_floor_height};
         let c = &self.carts[i];
         let (bx, by, bz) = (
             c.position.x.floor() as i32,
             c.position.y.floor() as i32,
             c.position.z.floor() as i32,
         );
-        let mut target = None;
         let face = cart_motion_face(c.yaw, c.flipped, self.minecart_improvements());
-        'search: for dy in [0, 1, -1] {
-            for (dx, dz) in dismount_offsets(face) {
-                let (x, y, z) = (bx + dx, by + dy, bz + dz);
-                let below = self.res.facts().get(self.world.block(x, y - 1, z));
-                let here = self.res.facts().get(self.world.block(x, y, z));
-                let head = self.res.facts().get(self.world.block(x, y + 1, z));
-                if (below.full_collision || below.legacy_solid)
-                    && !here.full_collision
-                    && !head.full_collision
-                    && here.fluid == Fluid::None
-                {
-                    target = Some(Vec3::new(
-                        f64::from(x) + 0.5,
-                        f64::from(y),
-                        f64::from(z) + 0.5,
-                    ));
-                    break 'search;
+        let offsets = dismount_offsets(face);
+        let level = self.stand_up_level();
+        for &(pose, dimensions) in poses {
+            let reach = f64::from(dimensions.width.min(1.0) / 2.0);
+            let heights: &[i32] = if pose == Pose::Swimming {
+                &[0, 1]
+            } else {
+                &[0, 1, -1]
+            };
+            for &dy in heights {
+                for (dx, dz) in offsets {
+                    let p = [bx + dx, by + dy, bz + dz];
+                    let shape = level.non_climbable_shape(p);
+                    let below = std::cell::OnceCell::<VoxelShape>::new();
+                    let floor = block_floor_height(&shape, || {
+                        below.get_or_init(|| level.non_climbable_shape([p[0], p[1] - 1, p[2]]))
+                    });
+                    // DismountHelper.isBlockFloorValid.
+                    if floor.is_infinite() || floor >= 1.0 {
+                        continue;
+                    }
+                    // Vec3.upFromBottomCenterOf.
+                    let at = Vec3::new(
+                        f64::from(p[0]) + 0.5,
+                        f64::from(p[1]) + floor,
+                        f64::from(p[2]) + 0.5,
+                    );
+                    let bounds = Aabb::new(
+                        Vec3::new(at.x - reach, at.y, at.z - reach),
+                        Vec3::new(
+                            at.x + reach,
+                            at.y + f64::from(dimensions.height),
+                            at.z + reach,
+                        ),
+                    );
+                    if self.can_dismount_to(bounds) {
+                        return (at, Some(pose));
+                    }
                 }
             }
         }
         let top = c.bounds().max_position().y;
-        target.unwrap_or(Vec3::new(c.position.x, top, c.position.z))
+        let ty = top.floor() as i32;
+        let fit = poses.iter().find_map(|&(pose, dimensions)| {
+            let height = f64::from(dimensions.height);
+            let blocks = (top - f64::from(ty) + height).ceil() as i32;
+            // DismountHelper.findCeilingFrom with the plain collision shapes.
+            let ceiling = (0..blocks)
+                .find_map(|y| {
+                    let shape = self.block_collision_shape([bx, ty + y, bz]);
+                    (!shape.is_empty()).then(|| f64::from(ty + y) + shape.min(Axis::Y))
+                })
+                .unwrap_or(f64::INFINITY);
+            (top + height <= ceiling).then_some(pose)
+        });
+        (Vec3::new(c.position.x, top, c.position.z), fit)
     }
     /// `MinecartItem.useOn`: a cart on the clicked rail.
     pub(super) fn place_minecart(&mut self, hit: &Hit, stack: &ItemStack) -> bool {
@@ -2255,7 +2008,7 @@ impl Game<'_> {
             Some(below),
         );
         if !self.creative {
-            self.consume_held();
+            self.consume_held_for_transfer();
         }
         // ItemStack.useOn counts the use.
         self.award_stat("used", &stack.item, 1);
@@ -2338,9 +2091,10 @@ impl Game<'_> {
         match self.carts[i].kind {
             CartKind::Rideable => {
                 let id = self.carts[i].id;
-                // isVehicle: a mob already sits in it.
+                // isVehicle: a mob already sits in it. A player in another
+                // vehicle may board: `Entity.startRiding` leaves the old one.
                 let has_mob = !self.seated_passengers(id).is_empty();
-                if sneaking || self.riding.is_some() || self.ridden_by_guest(id) || has_mob {
+                if sneaking || self.ridden_by_guest(id) || has_mob {
                     return false;
                 }
                 self.start_riding_target(
@@ -2351,10 +2105,15 @@ impl Game<'_> {
             }
             // AbstractMinecartContainer.interact: no sneak check.
             CartKind::Chest | CartKind::Hopper => self.open_cart_container(i),
+            // `MinecartFurnace.addFuel`: the held stack `is(#furnace_minecart_fuel)`,
+            // the world's data packs' tag (vanilla's holds coal and charcoal).
             CartKind::Furnace => {
-                let fuel = held
-                    .as_ref()
-                    .is_some_and(|s| matches!(&*s.item, "minecraft:coal" | "minecraft:charcoal"));
+                let fuel = held.as_ref().is_some_and(|s| {
+                    self.items()
+                        .item_tags
+                        .get("minecraft:furnace_minecart_fuel")
+                        .is_some_and(|tag| tag.contains(&*s.item))
+                });
                 // Java int arithmetic: a mod can set any fuel.
                 let fueled = self.carts.update(i, |c| {
                     if !fuel {
@@ -2643,6 +2402,9 @@ impl Game<'_> {
         alpha: f64,
         out: &mut Vec<Vertex>,
     ) {
+        if self.carts.is_empty() {
+            return;
+        }
         let a = alpha as f32;
         let Some(uv) = self
             .gui
@@ -2653,6 +2415,7 @@ impl Game<'_> {
         else {
             return;
         };
+        let mut poses = Poses::pooled();
         // Entity.shouldRenderAtSqrDistance: 64 times the bounding box's mean
         // edge, scaled by the view scale.
         let range = (WIDTH + HEIGHT + WIDTH) / 3.0 * 64.0 * self.view_scale();
@@ -2809,7 +2572,7 @@ impl Game<'_> {
                 }
             }
             let m = base * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
-            let poses = Poses::new(model);
+            poses.reset(model);
             horizon_client::mobs::render::draw(model, m, &poses, uv, 0xFFFF_FFFF, packed, 0, out);
             self.finish_lit_entity(culling, c, out, entity_start);
         }
@@ -2827,7 +2590,7 @@ impl Game<'_> {
             camera: glam::DVec3::ZERO,
             spyglass_outline: self.camera_type.is_first_person() && self.scoping(),
             orientation: glam::Quat::IDENTITY,
-            anim: &|_| horizon_client::block_entity_render::BlockAnim::default(),
+            anim: &|_, _| horizon_client::block_entity_render::BlockAnim::default(),
             texts: None,
             partial: 0.0,
             game_time: self.world.game_time,
@@ -2840,7 +2603,8 @@ impl Game<'_> {
             nether: self.nether_lighting(),
             lid: &|_: [i32; 3]| 0.0,
             sign: &|_| None,
-            banner: &|_| Vec::new(),
+            sign_revision: None,
+            banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|c| self.gui.atlas.glyph_cell(c),
             glyphs: self.gui.atlas.font.epoch(),
@@ -2852,266 +2616,14 @@ impl Game<'_> {
             .render_state(&scene, state.0, m, light, out);
     }
 }
-/// Saving and loading.
-impl Minecart {
-    pub fn to_nbt(
-        &self,
-        uuid: [i32; 4],
-        raw: Option<&horizon_core::nbt::Tag>,
-    ) -> horizon_core::nbt::Tag {
-        use horizon_core::nbt::{JavaString, Tag};
-        let mut tag = horizon_client::entity_nbt::vehicle_to_nbt(
-            self.kind.id(),
-            self.position,
-            self.velocity,
-            [self.yaw, self.pitch],
-            (self.on_ground, self.fall_distance),
-            uuid,
-            raw,
-        );
-        horizon_client::entity_nbt::write_saved_flags(&mut tag, self.on_ground, self.no_gravity);
-        if let Tag::Compound(map) = &mut tag {
-            // ContainerEntity.addChestVehicleSaveData belongs only to the
-            // container subclasses, never to a plain or specialized cart.
-            if self.kind.slots() == 0 {
-                map.remove(&JavaString::from("Items"));
-            }
-            if self.kind == CartKind::CommandBlock {
-                for key in ["LastOutput", "LastExecution"] {
-                    map.remove(&JavaString::from(key));
-                }
-            }
-            map.remove(&JavaString::from("DisplayOffset"));
-            map.remove(&JavaString::from("DisplayState"));
-            map.remove(&JavaString::from("explosion_power"));
-            map.remove(&JavaString::from("explosion_speed_factor"));
-            super::boats::put_ticks_frozen(map, self.ticks_frozen);
-            let loaded_fire = map
-                .get(&JavaString::from("Fire"))
-                .and_then(horizon_client::nbt_path::int_value)
-                .unwrap_or(0) as i16;
-            let mut put = |k: &str, v: Tag| {
-                map.insert(JavaString::from(k), v);
-            };
-            put("FlippedRotation", Tag::Byte(i8::from(self.flipped)));
-            // AbstractMinecart saves firstTick as HasTicked. A cart that is not
-            // on fire never burns: Entity.move sets -getFireImmuneTicks(), 0 for
-            // all but players. One loaded on fire stays so, with no baseTick to
-            // count its fire ticks down.
-            put("HasTicked", Tag::Byte(i8::from(self.first_tick)));
-            put("Fire", Tag::Short(loaded_fire.max(0)));
-            // addAdditionalSaveData: the offset only off its default, the state only when set.
-            if let Some(offset) = self.custom_offset
-                && f64::from(offset) != default_display_offset(self.kind)
-            {
-                put("DisplayOffset", Tag::Int(offset));
-            }
-            if let Some(state) = &self.custom_display {
-                put("DisplayState", state.clone());
-            }
-            match self.kind {
-                CartKind::Chest | CartKind::Hopper => {
-                    put("Items", horizon_client::save::encode_items(&self.items));
-                    if self.kind == CartKind::Hopper {
-                        put("Enabled", Tag::Byte(i8::from(self.enabled)));
-                    }
-                }
-                CartKind::Furnace => {
-                    put("PushX", Tag::Double(self.push.x.to_bits()));
-                    put("PushZ", Tag::Double(self.push.z.to_bits()));
-                    put("Fuel", Tag::Short(self.fuel as i16));
-                }
-                // MinecartTNT.addAdditionalSaveData: the powers only off their defaults.
-                CartKind::Tnt => {
-                    put("fuse", Tag::Int(self.fuse));
-                    for (key, value, default) in [
-                        (
-                            "explosion_power",
-                            self.explosion_power,
-                            DEFAULT_EXPLOSION_POWER,
-                        ),
-                        (
-                            "explosion_speed_factor",
-                            self.explosion_speed_factor,
-                            DEFAULT_EXPLOSION_SPEED_FACTOR,
-                        ),
-                    ] {
-                        if value != default {
-                            put(key, Tag::Float(value.to_bits()));
-                        }
-                    }
-                }
-                // BaseCommandBlock.save (its CustomName shares the entity's key).
-                CartKind::CommandBlock => {
-                    for (key, value) in self.command.save() {
-                        if !matches!(key, "CustomName" | "powered" | "conditionMet" | "auto") {
-                            put(key, value);
-                        }
-                    }
-                }
-                // BaseSpawner.save: the delays, ranges, SpawnData and SpawnPotentials.
-                CartKind::Spawner => {
-                    if let Some(spawner) = &self.spawner {
-                        for (key, value) in
-                            horizon_client::mobs::spawner::SpawnerExt::save(&**spawner)
-                        {
-                            put(key, value);
-                        }
-                    }
-                }
-                CartKind::Rideable => {}
-            }
-            map.remove(&JavaString::from("LootTable"));
-            map.remove(&JavaString::from("LootTableSeed"));
-            if let Some(pending) = &self.loot {
-                let items = map.get(&"Items".into()).cloned();
-                pending.write_tags(map);
-                if self.items.iter().any(Option::is_some) {
-                    map.extend(items.map(|items| ("Items".into(), items)));
-                }
-            }
-        }
-        tag
-    }
-    pub fn from_nbt(tag: &horizon_core::nbt::Tag, id: u32, kind: CartKind) -> Option<Self> {
-        let (position, _, _) = horizon_client::entity_nbt::boat_from_nbt(tag)?;
-        let mut c = Self::new(id, kind, position);
-        c.load(tag)?;
-        Some(c)
-    }
-    /// `Entity.load` on this cart: the saved fields are read over the live
-    /// ones, the rest (riders, lerp, hurt state) stays; its kind never changes.
-    /// `None`, with nothing changed, when the compound has no position.
-    pub fn load(&mut self, tag: &horizon_core::nbt::Tag) -> Option<()> {
-        use horizon_core::nbt::Tag;
-        let (position, velocity, yaw) = horizon_client::entity_nbt::boat_from_nbt(tag)?;
-        let kind = self.kind;
-        let c = self;
-        c.position = position;
-        c.previous = position;
-        c.velocity = velocity;
-        c.yaw = yaw;
-        c.previous_yaw = yaw;
-        c.no_gravity = horizon_client::entity_nbt::flag(tag, "NoGravity");
-        c.on_ground = horizon_client::entity_nbt::flag(tag, "OnGround");
-        c.pitch = horizon_client::entity_nbt::rotation(tag)[1];
-        c.previous_pitch = c.pitch;
-        // ValueInput's numeric getters take any NumericTag: getIntOr is its
-        // intValue, getShortOr the low 16 bits of it, getBooleanOr
-        // `byteValue() != 0` (the low 8), getDoubleOr its doubleValue.
-        let int = |k: &str| {
-            tag.get(k)
-                .and_then(horizon_client_core::nbt_path::int_value)
-        };
-        let flag = |k: &str, default: bool| int(k).map_or(default, |v| v as i8 != 0);
-        let double = |k: &str| match tag.get(k) {
-            Some(Tag::Byte(v)) => f64::from(*v),
-            Some(Tag::Short(v)) => f64::from(*v),
-            Some(Tag::Int(v)) => f64::from(*v),
-            Some(Tag::Long(v)) => *v as f64,
-            Some(Tag::Float(v)) => f64::from(f32::from_bits(*v)),
-            Some(Tag::Double(v)) => f64::from_bits(*v),
-            _ => 0.0,
-        };
-        // Entity.load: OnGround and fall_distance, as saved.
-        (c.on_ground, c.fall_distance) = horizon_client::entity_nbt::ground_from_nbt(tag);
-        c.ticks_frozen = super::boats::saved_ticks_frozen(tag);
-        c.flipped = flag("FlippedRotation", false);
-        c.first_tick = flag("HasTicked", false);
-        if kind.slots() > 0 {
-            c.loot = horizon_client::save::PendingContainerLoot::from_tag(tag);
-            c.items = if c.loot.is_some() {
-                vec![None; kind.slots()]
-            } else {
-                horizon_client::save::decode_items(tag.get("Items"), kind.slots())
-            };
-        }
-        c.enabled = flag("Enabled", true);
-        c.fuel = int("Fuel").map_or(0, |v| i32::from(v as i16));
-        // readAdditionalSaveData: the saved push has no y.
-        c.push = Vec3::new(double("PushX"), 0.0, double("PushZ"));
-        c.fuse = int("fuse").unwrap_or(-1);
-        if kind == CartKind::Tnt {
-            // MinecartTNT.readAdditionalSaveData: getFloatOr, kept to 0..128.
-            let float = |k: &str, default: f32| match tag.get(k) {
-                Some(Tag::Float(v)) => f32::from_bits(*v),
-                Some(Tag::Double(v)) => f64::from_bits(*v) as f32,
-                Some(Tag::Long(v)) => *v as f32,
-                Some(other) => {
-                    horizon_client_core::nbt_path::int_value(other).map_or(default, |v| v as f32)
-                }
-                None => default,
-            };
-            c.explosion_power = float("explosion_power", DEFAULT_EXPLOSION_POWER).clamp(0.0, 128.0);
-            c.explosion_speed_factor =
-                float("explosion_speed_factor", DEFAULT_EXPLOSION_SPEED_FACTOR).clamp(0.0, 128.0);
-        }
-        // readAdditionalSaveData: DisplayState, DisplayOffset (default offset when absent).
-        c.custom_display = tag.get("DisplayState").cloned();
-        c.custom_offset = int("DisplayOffset");
-        if kind == CartKind::CommandBlock {
-            c.command = horizon_client::command_block::CommandBlock::load(tag);
-            // MinecartCommandBlock.readAdditionalSaveData sets the synched command.
-            // A changed value invokes onSyncedDataUpdated -> setCommand, resetting successes.
-            if c.synced_command != c.command.command {
-                c.synced_command.clone_from(&c.command.command);
-                c.command.set_command(&c.synced_command);
-            }
-            c.synced_output = c.command.last_output_string();
-        }
-        // MinecartSpawner.readAdditionalSaveData: BaseSpawner.load.
-        if kind == CartKind::Spawner {
-            c.spawner = Some(Box::new(horizon_client::mobs::spawner::SpawnerExt::load(
-                tag,
-            )));
-        }
-        Some(())
-    }
-}
-
-/// `MinecartTNT` default explosion powers.
-const DEFAULT_EXPLOSION_POWER: f32 = 4.0;
-const DEFAULT_EXPLOSION_SPEED_FACTOR: f32 = 1.0;
-
-/// `VehicleEntity.hurtServer`'s destroy test: a creative player, damage past
-/// 40, or (`MinecartTNT.shouldSourceDestroy`) fire or an explosion hitting a
-/// TNT cart.
-fn cart_is_destroyed(creative: bool, damage: f32, ignites_tnt: bool) -> bool {
-    creative || damage > 40.0 || ignites_tnt
-}
-
-/// `MinecartTNT.tick`'s collision detonation: a cart still moving at a tenth
-/// of a block a tick or more when a block stops it blows up.
-fn tnt_ignites_by_collision(horizontal_collision: bool, speed_sqr: f64) -> bool {
-    horizontal_collision && speed_sqr >= 0.009_999_999_776_482_582
-}
-
-/// NewMinecartBehavior's `(float) (Math.atan2(y, x) * 180.0 / Math.PI)` before
-/// the cast: HotSpot's atan2, multiplied then divided in Java's order.
-fn java_degrees(y: f64, x: f64) -> f64 {
-    horizon_core::jmath::atan2(y, x) * 180.0 / std::f64::consts::PI
-}
 
 #[cfg(test)]
 #[path = "minecarts/minecart_tnt_tests.rs"]
 mod minecart_tnt_tests;
 
-/// `MinecartFurnace.addFuel`: Java int arithmetic, so a fuel a mod set near
-/// `i32::MAX` wraps negative and takes more.
-pub(super) fn furnace_fuel_after(fuel: i32) -> Option<i32> {
-    let next = fuel.wrapping_add(3600);
-    (next <= 32000).then_some(next)
-}
-
-/// `MinecartFurnace.getMaxSpeed`: half the behavior's speed, three quarters
-/// in water.
-fn furnace_speed(c: &Minecart, base: f64) -> f64 {
-    if c.kind == CartKind::Furnace {
-        base * if c.in_water { 0.75 } else { 0.5 }
-    } else {
-        base
-    }
-}
+#[cfg(test)]
+#[path = "minecarts/furnace_fuel_tests.rs"]
+mod furnace_fuel_tests;
 
 /// Local geometry with atlas coordinates resolved for both CPU and GPU consumers.
 #[derive(Clone, Copy)]
@@ -3253,8 +2765,6 @@ pub(in crate::game) fn scale_tint_alpha(
 #[cfg(test)]
 #[path = "minecarts/tests.rs"]
 mod tests;
-horizon_client::impl_joined!(Minecart);
-horizon_mod_runtime::impl_attachment_lifetime!(Minecart);
 
 #[cfg(test)]
 mod tnt_impact_tests {
@@ -3747,6 +3257,110 @@ mod container_drop_tests {
             });
         }
     }
+
+    /// `BaseFireBlock.entityInside`: a cart in a fire block takes `inFire`
+    /// damage every tick (1 damage is 10 on the cart's counter, which decays
+    /// by 1 a tick) and breaks past 40.
+    #[test]
+    #[ignore = "daily"]
+    fn a_cart_in_fire_takes_fire_damage_and_breaks() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            let fire = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:fire")
+                .unwrap();
+            game.world.set(8, 64, 8, fire).unwrap();
+            game.carts.push(Minecart::new(
+                1,
+                CartKind::Rideable,
+                Vec3::new(8.5, 64.0, 8.5),
+            ));
+            game.cart_fire_tick(1, 0);
+            assert_eq!(game.carts[0].damage, 10.0);
+            for _ in 0..3 {
+                game.cart_fire_tick(1, 0);
+            }
+            assert_eq!(game.carts[0].damage, 40.0);
+            game.cart_fire_tick(1, 0);
+            assert!(game.carts.is_empty());
+        });
+    }
+
+    /// `BaseFireBlock.fireIgnite` lights a cart for 8 seconds (160 ticks) and
+    /// `Entity.isInvulnerable` only stops the `inFire` hurt, not the ignition.
+    #[test]
+    #[ignore = "daily"]
+    fn an_invulnerable_cart_in_fire_is_lit_but_not_hurt() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            let fire = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:fire")
+                .unwrap();
+            game.world.set(8, 64, 8, fire).unwrap();
+            game.carts.push(Minecart::new(
+                1,
+                CartKind::Rideable,
+                Vec3::new(8.5, 64.0, 8.5),
+            ));
+            let mut tag = horizon_core::nbt::Compound::new();
+            tag.insert("Invulnerable".into(), horizon_core::nbt::Tag::Byte(1));
+            game.persist
+                .raw
+                .insert(1, horizon_core::nbt::Tag::Compound(tag));
+            game.cart_fire_tick(1, 0);
+            assert_eq!(game.carts[0].damage, 0.0);
+            let fire_ticks = game.persist.raw[&1]
+                .get("Fire")
+                .and_then(horizon_client::nbt_path::int_value);
+            assert_eq!(fire_ticks, Some(160));
+        });
+    }
+
+    /// `AbstractMinecart.move` and `OldMinecartBehavior.tick` apply block
+    /// effects at the position the cart has then: a cart that started in fire
+    /// and ended clear of it is hurt only by the application right after its
+    /// move (once), and one that never touched fire is not hurt at all.
+    #[test]
+    #[ignore = "daily"]
+    fn a_cart_is_hurt_by_fire_at_the_positions_the_effects_apply_at() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            let fire = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:fire")
+                .unwrap();
+            game.world.set(8, 64, 8, fire).unwrap();
+            // Started overlapping the fire, ended a block away: no hurt.
+            let mut cart = Minecart::new(1, CartKind::Rideable, Vec3::new(10.5, 64.0, 8.5));
+            cart.previous = Vec3::new(8.9, 64.0, 8.5);
+            game.carts.push(cart);
+            game.cart_fire_tick(1, 0);
+            assert_eq!(game.carts[0].damage, 0.0);
+            // In the fire only right after the move: one application hurts.
+            game.carts
+                .update(0, |c| c.fire_move_at = Some(Vec3::new(8.5, 64.0, 8.5)));
+            game.cart_fire_tick(1, 0);
+            assert_eq!(game.carts[0].damage, 10.0);
+            assert!(game.carts[0].fire_move_at.is_none());
+        });
+    }
 }
 
 #[cfg(test)]
@@ -4078,136 +3692,64 @@ mod tnt_cart_power_tests {
 }
 
 #[cfg(test)]
-mod cart_cost_bench {
-    use super::{CartKind, Minecart};
-    use crate::game::game_tests::tests::server_game;
-    use horizon_core::geometry::Vec3;
+mod default_on_rails_tests {
+    use super::*;
 
-    /// Times `tick_carts` with many parked carts and some moving ones:
-    /// `CARTS_PARKED` (default 600) carts each on its own rail piece, and
-    /// `CARTS_MOVING` (default 100) on powered tracks. Prints the ms per tick.
     #[test]
-    #[ignore = "a timing, needs prepared resources in HORIZON_TEST_RESOURCES"]
-    fn tick_carts_with_many_parked_carts() {
-        let n = |key: &str, default: usize| {
-            std::env::var(key)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(default)
-        };
-        let (parked, moving) = (n("CARTS_PARKED", 600), n("CARTS_MOVING", 100));
-        let mut resources = None;
-        let mut game = server_game(&mut resources);
-        game.settings.simulation_distance = 6;
-        game.settings.render_distance = 12;
-        game.player = Some(
-            horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(8.5, 80.0, 12.5))
-                .unwrap(),
-        );
-        for cx in -3..=3 {
-            for cz in -3..=3 {
-                if (cx, cz) != (0, 0) {
-                    let mut chunk = horizon_client::chunk::Chunk::empty(cx, cz);
-                    chunk.lit = true;
-                    game.world
-                        .chunks
-                        .insert((cx, cz), std::sync::Arc::new(chunk));
-                    game.block_ticks
-                        .add_empty_chunk(horizon_core::position::ChunkPos::new(cx, cz))
-                        .unwrap();
-                }
-            }
-        }
-        game.update_chunk_tickets();
-        let registry = game.pack.assets.registry;
-        let stone = registry.default_state("minecraft:stone").unwrap();
-        let rail = registry.default_state("minecraft:rail").unwrap();
-        let powered = registry.default_state("minecraft:powered_rail").unwrap();
-        let with = |base: horizon_world::registry::BlockStateId, shape: &str, on: bool| {
-            let mut s = registry.state(base).unwrap().clone();
-            s.properties.insert("shape".into(), shape.into());
-            if on {
-                s.properties.insert("powered".into(), "true".into());
-            }
-            registry.id(&s).unwrap()
-        };
-        let (rail_ns, rail_ew) = (
-            with(rail, "north_south", false),
-            with(powered, "east_west", true),
-        );
-        for x in -30..46 {
-            for z in -30..46 {
-                game.world.set(x, 63, z, stone).unwrap();
-                game.world.set(x, 69, z, stone).unwrap();
-            }
-        }
-        let mut id = 1;
-        'park: for x in (-28..44).step_by(2) {
-            for z in (-28..44).step_by(2) {
-                if id as usize > parked {
-                    break 'park;
-                }
-                game.world.set(x, 64, z, rail_ns).unwrap();
-                let at = Vec3::new(f64::from(x) + 0.5, 64.0, f64::from(z) + 0.5);
-                game.carts.push(Minecart::new(id, CartKind::Rideable, at));
-                id += 1;
-            }
-        }
-        for lane in 0..10 {
-            let z = -28 + lane * 6;
-            for x in -30..46 {
-                game.world.set(x, 70, z, rail_ew).unwrap();
-            }
-            for k in 0..moving.div_ceil(10) {
-                if id as usize > parked + moving {
-                    break;
-                }
-                let at = Vec3::new(-29.5 + f64::from(k as i32) * 3.0, 70.0, f64::from(z) + 0.5);
-                let mut c = Minecart::new(id, CartKind::Rideable, at);
-                c.velocity = Vec3::new(0.3, 0.0, 0.0);
-                game.carts.push(c);
-                id += 1;
-            }
-        }
-        let chicken = game
-            .res
-            .mob_types()
-            .get("minecraft:chicken")
-            .unwrap()
-            .clone();
-        for k in 0..n("MOBS", 3000) {
-            let (x, z) = (
-                -30.0 + (k % 76) as f64 + 0.5,
-                -30.0 + ((k / 76) % 76) as f64 + 0.5,
-            );
-            game.mobs.push(horizon_client::mobs::Mob::new(
-                1000 + k as u32,
-                chicken.clone(),
-                Vec3::new(x, 75.0, z),
-                0.0,
+    #[ignore = "daily"]
+    fn default_behaviour_updates_on_rails_every_tick() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            assert!(!game.minecart_improvements());
+            let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
+            chunk.lit = true;
+            game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+            let rail = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:rail")
+                .expect("minecraft:rail state");
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .expect("minecraft:stone state");
+            game.world.set(4, 63, 4, stone).unwrap();
+            game.world.set(4, 64, 4, rail).unwrap();
+            game.world.set(10, 63, 10, stone).unwrap();
+            game.carts.push(Minecart::new(
+                81,
+                CartKind::Rideable,
+                Vec3::new(4.5, 64.0, 4.5),
             ));
-        }
-        let total = game.carts.len();
-        let (warm, ticks) = (5, n("TICKS", 40));
-        let mut spent = std::time::Duration::ZERO;
-        for t in 0..warm + ticks {
-            game.world.game_time += 1;
-            // Mobs move every tick on a live server: the list is written.
-            if !game.mobs.is_empty() {
-                let _ = &mut game.mobs[0];
-            }
-            let start = std::time::Instant::now();
+            assert!(!game.carts[0].on_rails);
+
             game.tick_carts();
-            if t >= warm {
-                spent += start.elapsed();
-            }
-        }
-        eprintln!(
-            "tick_carts: {total} carts ({parked} parked, {moving} moving): {:.3} ms/tick",
-            spent.as_secs_f64() * 1e3 / ticks as f64
-        );
+            assert!(
+                game.carts[0].on_rails,
+                "default minecart behaviour should mark a cart on a rail as on_rails"
+            );
+
+            let air = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:air")
+                .expect("minecraft:air state");
+            game.world.set(4, 64, 4, air).unwrap();
+            game.tick_carts();
+            assert!(
+                !game.carts[0].on_rails,
+                "default minecart behaviour should clear on_rails when off track"
+            );
+        });
     }
 }
+
+#[cfg(test)]
+#[path = "minecarts/cart_cost_bench.rs"]
+mod cart_cost_bench;
 
 #[cfg(test)]
 #[path = "minecarts/minecart_riders_tests.rs"]

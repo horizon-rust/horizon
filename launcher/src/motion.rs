@@ -1,7 +1,8 @@
 //! The launcher's motion, as the website's launcher plays it (horizon-site's `launcher.css` and
 //! Tailwind's defaults): hovers ease over the design's quick curve (150 ms,
 //! `cubic-bezier(0.4, 0, 0.2, 1)`); toasts and a new page arrive as `hzl-pop` does (a fade and a
-//! 6 px rise over 200 ms); a switch's knob slides for 200 ms. Under reduced motion
+//! 6 px rise over 200 ms); a switch's knob slides for 200 ms; a mouse wheel's notch glides over
+//! `move` ([`GLIDE`], [`crate::glide`]). Under reduced motion
 //! ([`crate::sky::motion`]) nothing moves: everything is drawn where it ends. Menus open at once:
 //! an animation inside a `deferred` menu kept its first frame (invisible) under GPUI Fast.
 use gpui::{px, Animation, AnimationExt, AnyElement, Div, ElementId, IntoElement, Styled};
@@ -32,6 +33,10 @@ const SLIDE: tokens::Motion = tokens::Motion {
     ms: 200,
     curve: tokens::QUICK.curve,
 };
+
+/// A mouse wheel's notch: `move`, the design's ease-out with a long tail (240 ms), so most of the
+/// notch is there within a few frames.
+pub const GLIDE: tokens::Motion = tokens::MOVE;
 
 /// The site's card lift: a spring that settles from a little past where it lands
 /// (`cubic-bezier(.22,.9,.3,1.24)`; `bezier` does not clamp y, so the overshoot plays).
@@ -83,7 +88,8 @@ fn slide(id: &str, on: bool, now: Instant) -> Option<Instant> {
 }
 
 /// A switch's knob at `left` px when off and `left + travel` when on, sliding there when the
-/// switch `id` changed in the last 200 ms.
+/// switch `id` changed in the last 200 ms. `id` must be this switch's own: the slide is tracked
+/// by id alone, so switches sharing an id slide for each other's changes.
 pub fn knob(id: &str, on: bool, knob: Div, left: f32, travel: f32) -> AnyElement {
     let at = move |p: f32| left + travel * if on { p } else { 1. - p };
     match slide(id, on, Instant::now()) {
@@ -160,6 +166,29 @@ mod tests {
         );
         assert_eq!(
             slide("test-a", false, flip + Duration::from_millis(250)),
+            None
+        );
+    }
+
+    #[test]
+    fn switches_in_a_list_slide_apart_from_each_other() {
+        let t0 = Instant::now();
+        // A list drawn top to bottom, on, on and off: nothing has changed, so no knob slides.
+        assert_eq!(slide("test-list-a", true, t0), None);
+        assert_eq!(slide("test-list-b", true, t0), None);
+        assert_eq!(slide("test-list-c", false, t0), None);
+        // The middle switch turns off: only its knob slides, and the switches drawn after it
+        // in the same and later frames stay where they are.
+        let flip = t0 + Duration::from_millis(100);
+        assert_eq!(slide("test-list-a", true, flip), None);
+        assert_eq!(slide("test-list-b", false, flip), Some(flip));
+        assert_eq!(slide("test-list-c", false, flip), None);
+        assert_eq!(
+            slide("test-list-a", true, flip + Duration::from_millis(50)),
+            None
+        );
+        assert_eq!(
+            slide("test-list-c", false, flip + Duration::from_millis(50)),
             None
         );
     }

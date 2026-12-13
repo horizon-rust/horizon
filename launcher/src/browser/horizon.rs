@@ -2,7 +2,8 @@
 //! Horizon, reviewed as pull requests in horizon-rust/horizon-mods. One file lists them all,
 //! `index.json`; every download is checked against it before it reaches the game folder
 //! (`horizon_platform::mod_package::index::check_file`: size, SHA-256, the author's signature, the file's own
-//! manifest), and files the index says were taken down are refused and turned off.
+//! manifest), and files the index says were taken down are refused and turned off. The index itself is the one
+//! Horizon's signed registry list pins ([`list`]).
 use super::{
     details::{Details, GitHub, Link},
     download, installed, java, FileRef, Kind, Project, Query, Source, SourceId, Version, GAME,
@@ -15,19 +16,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Where the registry publishes its index (GitHub Pages of horizon-rust/horizon-mods).
-pub const INDEX_URL: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
 /// The registry's pages on the website, `<SITE>/<id>`.
 const SITE: &str = "https://playhorizon.dev/mods";
 /// The report form of a project.
 const REPORT: &str = "https://github.com/horizon-rust/horizon-mods/issues/new?template=report.yml";
 /// The loader name the browser gives registry versions, so `support` and `pick` know them.
 pub const LOADER: &str = "horizon";
-/// How long a fetched index is used before it is fetched again.
+/// How long the registry list (or a test registry's index) is used before it is fetched again.
 const FRESH: Duration = Duration::from_secs(600);
-/// Larger than any index should be.
-const MAX_INDEX: u64 = 16 << 20;
-/// The last index fetched, kept in the game folder for when the registry can't be reached.
+/// Larger than any index (or ratings file) should be.
+const MAX_INDEX: u64 = index::record::MAX_INDEX;
+/// Where games from before the signed registry list read the index: written for them, never read.
 const CACHE: &str = "mod-browser/horizon-index.json";
 /// Players' ratings of every project (the registry service, crates/horizon-mod-registry).
 const RATINGS_URL: &str = "https://playhorizon.dev/api/mods/ratings";
@@ -35,30 +34,76 @@ const RATINGS_URL: &str = "https://playhorizon.dev/api/mods/ratings";
 /// The launcher has no GitHub account of its own.
 const RATE: &str = "https://playhorizon.dev/api/mods/auth/login?back=/mods/";
 
-/// Where the index comes from: `HORIZON_MOD_INDEX` (a file or an `https://` address, for a
-/// test registry), else [`INDEX_URL`].
-fn location() -> String {
+/// `HORIZON_MOD_INDEX` (a file or an `https://` address, for a test registry); None for
+/// Horizon's registry.
+fn location() -> Option<String> {
     std::env::var("HORIZON_MOD_INDEX")
         .ok()
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| INDEX_URL.to_owned())
 }
 
 /// True when the index is a local file: its files may then be local too (`file://`), for
 /// trying a registry out before it is published.
 pub fn local() -> bool {
-    !location().starts_with("https://")
+    location().is_some_and(|at| !at.starts_with("https://"))
 }
 
-static LOADED: Mutex<Option<(Instant, Arc<Index>)>> = Mutex::new(None);
+/// Where an operation's registry files may come from besides the fixed hosts: `file://` paths for a local test
+/// registry, and the bases of the registry list verified when it started.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Files {
+    local: bool,
+    list: Option<list::Verified>,
+}
+
+impl Files {
+    pub(super) const LOCAL: Files = Files {
+        local: true,
+        list: None,
+    };
+}
+
+/// The index an operation uses, the files it allows, and when it was read.
+#[derive(Clone)]
+pub(super) struct Loaded {
+    pub(super) index: Arc<Index>,
+    pub(super) files: Files,
+    at: Instant,
+}
+
+static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
 
 /// The index read last in this run, without asking the network: for what must not wait.
 pub fn known_index() -> Option<Arc<Index>> {
-    LOADED
-        .lock()
-        .unwrap()
+    known_index_in(&LOADED)
+}
+
+fn known_index_in(slot: &Mutex<Option<Loaded>>) -> Option<Arc<Index>> {
+    slot.lock()
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .map(|(_, index)| index.clone())
+        .map(|l| l.index.clone())
+}
+
+/// Whether `url` is an icon or screenshot the index read last names under a base of the registry list it was
+/// verified by: such an image may come from that base.
+pub fn listed_image(url: &str) -> bool {
+    listed_image_in(&LOADED, url)
+}
+
+fn listed_image_in(slot: &Mutex<Option<Loaded>>, url: &str) -> bool {
+    slot.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|l| names_image(l, url))
+}
+
+fn names_image(l: &Loaded, url: &str) -> bool {
+    l.files.list.as_ref().is_some_and(|v| v.allows(url))
+        && l.index
+            .projects
+            .iter()
+            .any(|p| p.icon.as_deref() == Some(url) || p.screenshots.iter().any(|s| s == url))
 }
 
 /// Whether the registry's project `id` is a native mod, by the index already read (never the
@@ -103,42 +148,73 @@ pub fn github_stars(id: &str) -> Option<u64> {
     (p.stars > 0 && github_repo(&p.source).is_some()).then_some(p.stars)
 }
 
-/// The index: the one fetched in the last ten minutes, else fetched again (and kept in the game
-/// folder), else the copy kept last time.
+/// The index: the one the verified registry list pins (kept in the game folder, else fetched), or a test
+/// registry's.
 pub fn index() -> Result<Arc<Index>, String> {
-    if let Some((at, index)) = LOADED.lock().unwrap().as_ref() {
-        if at.elapsed() < FRESH {
-            return Ok(index.clone());
-        }
-    }
-    let cache = crate::backend::game_home().join(CACHE);
-    let index = match fetch_index() {
-        Ok((index, text)) => {
-            if let Some(dir) = cache.parent() {
-                let _ = fs::create_dir_all(dir);
-            }
-            let _ = fs::write(&cache, text);
-            index
-        }
-        Err(e) => {
-            let kept = fs::read_to_string(&cache).map_err(|_| e.clone())?;
-            match local() {
-                true => Index::parse_local(&kept),
-                false => Index::parse(&kept),
-            }
-            .map_err(|_| e)?
-        }
-    };
-    let index = Arc::new(index);
-    *LOADED.lock().unwrap() = Some((Instant::now(), index.clone()));
-    Ok(index)
+    Ok(loaded()?.index)
 }
 
-fn fetch_index() -> Result<(Index, String), String> {
+/// The index for an operation starting now, and the files it allows. The registry list is read from the local
+/// snapshot every time (the network only every ten minutes), and the index parsed last is used again only while it
+/// is the one that list pins.
+pub(super) fn loaded() -> Result<Loaded, String> {
+    let Some(at) = location() else {
+        let home = crate::backend::game_home();
+        return from_list(&LOADED, list::current(&home), |list| {
+            list::text(&home, list, &list::get, &list::now)
+        });
+    };
+    if let Some(l) = LOADED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if l.files.list.is_none() && l.at.elapsed() < FRESH {
+            return Ok(l.clone());
+        }
+    }
+    let files = match local() {
+        true => Files::LOCAL,
+        false => Files::default(),
+    };
+    let loaded = Loaded {
+        index: Arc::new(fetch_index(&at)?),
+        files,
+        at: Instant::now(),
+    };
+    *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = Some(loaded.clone());
+    Ok(loaded)
+}
+
+/// [`loaded`] by `list` into `slot`: the slot's index when that list pinned it too, else `text`'s. With no verified
+/// list, or no index for it, nothing, and the slot is emptied.
+pub(super) fn from_list(
+    slot: &Mutex<Option<Loaded>>,
+    list: Result<list::Verified, String>,
+    text: impl FnOnce(&list::Verified) -> Result<String, String>,
+) -> Result<Loaded, String> {
+    if let Ok(list) = &list {
+        if let Some(l) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if l.files.list.as_ref() == Some(list) {
+                return Ok(l.clone());
+            }
+        }
+    }
+    let loaded = list.and_then(|list| {
+        Ok(Loaded {
+            index: Arc::new(Index::parse(&text(&list)?)?),
+            files: Files {
+                local: false,
+                list: Some(list),
+            },
+            at: Instant::now(),
+        })
+    });
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = loaded.as_ref().ok().cloned();
+    loaded
+}
+
+/// A test registry's index, at `at`.
+fn fetch_index(at: &str) -> Result<Index, String> {
     use std::io::Read;
-    let at = location();
     let text = if at.starts_with("https://") {
-        let response = download::agent(&at).get(&at).call().map_err(|e| match e {
+        let response = download::agent(at).get(at).call().map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("The mod registry answered {code}."),
             ureq::Error::Transport(t) => format!("The mod registry can't be reached: {t}"),
         })?;
@@ -150,13 +226,12 @@ fn fetch_index() -> Result<(Index, String), String> {
             .map_err(|e| e.to_string())?;
         text
     } else {
-        fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?
+        fs::read_to_string(at).map_err(|e| format!("{at}: {e}"))?
     };
-    let index = match local() {
-        true => Index::parse_local(&text)?,
-        false => Index::parse(&text)?,
-    };
-    Ok((index, text))
+    match local() {
+        true => Index::parse_local(&text),
+        false => Index::parse(&text),
+    }
 }
 
 /// A project's ratings: 1 to 5 stars, their mean and how many.
@@ -173,7 +248,7 @@ static RATINGS: Mutex<Option<(Instant, Ratings)>> = Mutex::new(None);
 /// A project's rating as fetched last, without asking the network: None when the ratings
 /// aren't known (not fetched, or the service didn't answer), `Some(None)` when it has none.
 pub fn rating(id: &str) -> Option<Option<Rating>> {
-    let ratings = RATINGS.lock().unwrap();
+    let ratings = RATINGS.lock().unwrap_or_else(|e| e.into_inner());
     let known = ratings.as_ref()?.1.as_ref()?;
     Some(known.get(id).copied())
 }
@@ -189,7 +264,7 @@ pub fn rate_url(id: &str) -> String {
 fn refresh_ratings() {
     if RATINGS
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(|(at, _)| at.elapsed() < FRESH)
     {
@@ -216,7 +291,7 @@ fn refresh_ratings() {
         fs::read_to_string(&at).ok()
     };
     let fetched = text.map(|t| Arc::new(parse_ratings(&t)));
-    *RATINGS.lock().unwrap() = Some((Instant::now(), fetched));
+    *RATINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), fetched));
 }
 
 /// `{"projects": {"<id>": {"average", "count"}}}`, keeping only well-formed entries.
@@ -502,6 +577,7 @@ fn version_of(index: &Index, p: &index::Project, v: &index::Version) -> Version 
             primary: true,
         }],
         required: v.requires.iter().map(|r| r.id.clone()).collect(),
+        optional: Vec::new(),
         blocked: index
             .revoked(&p.id, &v.file.sha256)
             .map(|r| format!("taken down: {}", r.reason))
@@ -781,7 +857,7 @@ impl Source for Registry {
         folder: &Path,
         progress: &dyn Fn(f32),
     ) -> Result<PathBuf, String> {
-        fetch(file, folder, local(), progress)
+        fetch(file, folder, &loaded()?.files, progress)
     }
 }
 
@@ -793,20 +869,24 @@ pub fn chosen(home: &Path) -> std::collections::BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// Downloads a registry file, checked; `file://` files only from a local index.
+/// Downloads a registry file, checked; `file://` files only from a local index, and from the registry list's bases
+/// only under them.
 fn fetch(
     file: &FileRef,
     folder: &Path,
-    local: bool,
+    files: &Files,
     progress: &dyn Fn(f32),
 ) -> Result<PathBuf, String> {
-    match file.url.strip_prefix("file://").filter(|_| local) {
+    match file.url.strip_prefix("file://").filter(|_| files.local) {
         Some(path) => {
             let path = local_path(path);
             let reader = fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
             download::save_from_anywhere(file, reader, folder, progress)
         }
-        None => download::fetch(file, folder, progress),
+        None => {
+            let listed = |url: &str| files.list.as_ref().is_some_and(|l| l.allows(url));
+            download::fetch_from(file, folder, &listed, progress)
+        }
     }
 }
 
@@ -846,13 +926,14 @@ pub fn install(
     home: &Path,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<installed::Entry>, String> {
-    install_from(&*index()?, local(), project, home, progress)
+    let l = loaded()?;
+    install_from(&l.index, &l.files, project, home, progress)
 }
 
 /// [`install`] from `index`.
 fn install_from(
     index: &Index,
-    local: bool,
+    files: &Files,
     project: &Project,
     home: &Path,
     progress: &dyn Fn(&str, f32),
@@ -861,8 +942,13 @@ fn install_from(
     let p = index
         .project(&project.id)
         .ok_or_else(|| format!("{} isn't in Horizon's registry.", project.title))?;
+    // Before the version is picked: by the launcher's own line, a pack made only for the
+    // game's line would look like one for another game.
+    if p.kind == index::Kind::Shader {
+        crate::game_shader_api::said().map_err(|e| format!("{}: {e}.", p.name))?;
+    }
     let v = newest(index, p)?;
-    install_version(index, local, p, v, home, progress).map(|e| vec![e])
+    install_version(index, files, p, v, home, progress).map(|e| vec![e])
 }
 
 /// Downloads the newest version of the registry's data pack `project` into `folder`, checked
@@ -873,12 +959,13 @@ pub fn fetch_datapack(
     folder: &Path,
     progress: &dyn Fn(f32),
 ) -> Result<(PathBuf, String), String> {
-    fetch_datapack_from(&*index()?, local(), project, folder, progress)
+    let l = loaded()?;
+    fetch_datapack_from(&l.index, &l.files, project, folder, progress)
 }
 
 fn fetch_datapack_from(
     index: &Index,
-    local: bool,
+    files: &Files,
     project: &Project,
     folder: &Path,
     progress: &dyn Fn(f32),
@@ -889,30 +976,34 @@ fn fetch_datapack_from(
         .ok_or_else(|| format!("{} isn't a data pack in Horizon's registry.", project.title))?;
     let v = newest(index, p)?;
     let file = &version_of(index, p, v).files[0];
-    let path = fetch(file, folder, local, progress)?;
+    let path = fetch(file, folder, files, progress)?;
     index::check_file(index, p, v, &path).inspect_err(|_| {
         let _ = fs::remove_file(&path);
     })?;
     Ok((path, v.version.clone()))
 }
 
-/// A project's newest version for this game that wasn't taken down and, for a shader pack, is
-/// for a shader API line the installed game serves.
+/// A project's newest version for this game that wasn't taken down, asks for no capability this
+/// Horizon doesn't know (as [`Index::installable`], which the page and automatic updates go by)
+/// and, for a shader pack, is for a shader API line the installed game serves.
 fn newest<'a>(index: &Index, p: &'a index::Project) -> Result<&'a index::Version, String> {
-    let (mut taken_down, mut other_api) = (None, None);
+    let (mut taken_down, mut other_api, mut earlier) = (None, None, None);
     for v in p.versions.iter().filter(|v| v.game == GAME) {
         if let Some(r) = index.revoked(&p.id, &v.file.sha256) {
             taken_down.get_or_insert(r);
+        } else if let Some(why) = unsupported_capabilities(&v.capabilities) {
+            earlier.get_or_insert(why);
         } else if needs_other_shader_api(p, v) {
             other_api.get_or_insert(v.api.as_str());
         } else {
             return Ok(v);
         }
     }
-    Err(match (taken_down, other_api) {
-        (_, Some(api)) => format!("{} {}.", p.name, other_shader_api(api)),
-        (Some(r), None) => format!("{} was taken down: {}", p.name, r.reason),
-        (None, None) => format!("{} has no version for {GAME} to install.", p.name),
+    Err(match (taken_down, other_api, earlier) {
+        (_, Some(api), _) => format!("{} {}.", p.name, other_shader_api(api)),
+        (_, None, Some(why)) => format!("{}: {why}.", p.name),
+        (Some(r), None, None) => format!("{} was taken down: {}", p.name, r.reason),
+        (None, None, None) => format!("{} has no version for {GAME} to install.", p.name),
     })
 }
 
@@ -938,31 +1029,165 @@ fn other_shader_api(api: &str) -> String {
 /// folder `home`.
 fn install_version(
     index: &Index,
-    local: bool,
+    files: &Files,
     p: &index::Project,
     v: &index::Version,
     home: &Path,
     progress: &dyn Fn(&str, f32),
 ) -> Result<installed::Entry, String> {
-    let entry = install_version_guarded(index, local, p, v, home, &|_| Ok(()), progress)?;
-    // The player asked for this install: the mod starts on. An automatic update installs
-    // through the guarded function alone, so it leaves the player's on/off choice as it was
-    // (#10071).
-    if entry.kind == Kind::Mod {
-        java::set_enabled(home, &p.id, true)?;
+    install_version_guarded(index, files, p, v, home, |_| Ok(Some(true)), progress)
+}
+
+/// An installed entry with nothing behind it that loads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stale {
+    /// Its file isn't there: the install replaces the entry and touches no file.
+    Missing,
+    /// A native mod in the format this Horizon retired (`horizon-native.json`, as `zoom` 2.0.0
+    /// was before the id came back as a wasm mod), where a plain mod now installs. Left in
+    /// `horizon-native-mods/`, it would count as a native mod to build that can't be read.
+    Retired,
+    /// A `.hmod` archive right where the new file goes that this Horizon can't read as a mod
+    /// (as `zoom` 1.0.0 was, made for the earlier mod system): it is moved aside
+    /// ([`displace`]) and the new file takes its place.
+    Outdated,
+}
+
+/// Whether `old`'s file is gone, retired or outdated, where the new file goes to `relative`. Any
+/// other error reading it (a file another program holds, no permission) is none of these: the
+/// install inspects it and refuses.
+fn stale_entry(home: &Path, old: &installed::Entry, native: bool, relative: &str) -> Option<Stale> {
+    let path = home.join(&old.file);
+    let plain = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Stale::Missing),
+        Err(_) => return None,
+        Ok(meta) => meta.file_type().is_file(),
+    };
+    // Only a regular file is opened: a pipe could block here, under the instance's lock.
+    if !plain || native {
+        return None;
     }
-    Ok(entry)
+    let archive = fs::File::open(&path)
+        .ok()
+        .filter(|f| f.metadata().is_ok_and(|m| m.is_file()))
+        .and_then(|f| zip::ZipArchive::new(f).ok())?;
+    if Path::new(&old.file).starts_with(crate::native_mods::INSTALLED) {
+        let retired = archive.index_for_name("horizon-native.json").is_some();
+        return retired.then_some(Stale::Retired);
+    }
+    // An archive that opens and still isn't a mod won't be one on a later try.
+    let outdated = old.kind == Kind::Mod
+        && old.file == relative
+        && horizon_platform::mod_package::Package::read(&path).is_err();
+    outdated.then_some(Stale::Outdated)
+}
+
+/// Allows retiring `old`'s native file, only when it is a plain file (never a link) right in
+/// the instance's `horizon-native-mods/`, and no other entry of the browser's list names it.
+fn check_retired<'a>(
+    home: &Path,
+    old: &installed::Entry,
+    mut others: impl Iterator<Item = &'a installed::Entry>,
+) -> Result<(), String> {
+    let path = home.join(&old.file);
+    let plain = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+    let folder = fs::canonicalize(home.join(crate::native_mods::INSTALLED)).ok();
+    let canonical = fs::canonicalize(&path).ok();
+    let inside = canonical.as_deref().and_then(Path::parent) == folder.as_deref();
+    let shared = others.any(|e| e.file == old.file);
+    if !plain || folder.is_none() || !inside || shared {
+        return Err(format!(
+            "{}'s old native file {} wasn't removed: it isn't a file of its own in {}. Remove {}, then install it again.",
+            old.title,
+            old.file,
+            crate::native_mods::INSTALLED,
+            old.title
+        ));
+    }
+    Ok(())
+}
+
+/// A name beside `file` that nothing has yet, made as an empty file so no later call gets it:
+/// `<name>.replaced-<secs>`, then `-1`, `-2`… The game loads only `.hmod` files and mod folders
+/// (`mod_package::find`), so it never reads one.
+fn reserve_backup(file: &Path, secs: u64) -> Result<PathBuf, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    for n in 0u32.. {
+        let suffix = if n == 0 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let backup = file.with_file_name(format!("{name}.replaced-{secs}{suffix}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+        {
+            Ok(_) => return Ok(backup),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", backup.display())),
+        }
+    }
+    unreachable!("a free name comes before u32 runs out")
+}
+
+/// Copies `old`'s outdated file at `target` aside, so the new one never overwrites it. Refused
+/// when the instance's mod folder leads somewhere else (a link or junction) or the path is no
+/// longer a plain file. The copy stays beside it under a name the game doesn't load.
+/// It stays there for the player: nothing here says it is of no use (an older launcher
+/// may not read a newer mod). `None` when it is gone by now.
+fn displace(home: &Path, old: &installed::Entry, target: &Path) -> Result<Option<PathBuf>, String> {
+    let folder = target.parent().and_then(|dir| fs::canonicalize(dir).ok());
+    let inside = fs::canonicalize(home)
+        .ok()
+        .zip(folder)
+        .is_some_and(|(home, dir)| {
+            let named = |n: &std::ffi::OsStr| n.eq_ignore_ascii_case(java::MODS_DIR);
+            dir.parent() == Some(&home) && dir.file_name().is_some_and(named)
+        });
+    if !inside {
+        return Err(format!(
+            "{}'s old file {} wasn't replaced: {} leads outside the game folder.",
+            old.title,
+            old.file,
+            java::MODS_DIR
+        ));
+    }
+    match fs::symlink_metadata(target) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.file_type().is_file() => {}
+        _ => {
+            return Err(format!(
+                "{}'s old file {} wasn't replaced: it isn't a plain file any more.",
+                old.title, old.file
+            ));
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let backup = reserve_backup(target, secs)?;
+    if let Err(e) = fs::copy(target, &backup) {
+        let _ = fs::remove_file(&backup);
+        return match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err(format!("{}: {e}", target.display())),
+        };
+    }
+    Ok(Some(backup))
 }
 
 /// [`install_version`], with `guard` asked about the downloaded file once it passed the index's
-/// checks and before it replaces anything: its error leaves everything as it was.
+/// checks and before it replaces anything. It can refuse, choose the enabled state
+/// or leave the existing setting alone (automatic updates).
 fn install_version_guarded(
     index: &Index,
-    local: bool,
+    files: &Files,
     p: &index::Project,
     v: &index::Version,
     home: &Path,
-    guard: &dyn Fn(&Path) -> Result<(), String>,
+    guard: impl FnOnce(&Path) -> Result<Option<bool>, String>,
     progress: &dyn Fn(&str, f32),
 ) -> Result<installed::Entry, String> {
     let _lock = crate::browser::lock_home(home).map_err(|e| e.to_string())?;
@@ -972,6 +1197,9 @@ fn install_version_guarded(
         return Err(format!("{} was taken down: {}", p.name, r.reason));
     }
     // Every install comes here, a modpack's pinned ones too: refused before the download.
+    if p.kind == index::Kind::Shader {
+        crate::game_shader_api::said().map_err(|e| format!("{}: {e}.", p.name))?;
+    }
     if needs_other_shader_api(p, v) {
         return Err(format!("{} {}.", p.name, other_shader_api(&v.api)));
     }
@@ -980,13 +1208,16 @@ fn install_version_guarded(
         true => format!("{}/{}.hmod", crate::native_mods::INSTALLED, p.id),
         false => relative(project.kind, &p.id, &v.file.name)?,
     };
-    let mut list = installed::Installed::load(home);
+    let mut list = installed::Installed::load(home)?;
     let ours = |e: &installed::Entry| e.source == SourceId::Horizon && e.project == p.id;
     let old = list.entries.iter().find(|e| ours(e)).cloned();
+    let stale = old
+        .as_ref()
+        .and_then(|old| stale_entry(home, old, native, &relative));
     if let Some(old) = &old {
         let mut different = old.kind != project.kind;
-        if !different && project.kind == Kind::Mod {
-            let path = home.join(&old.file);
+        let path = home.join(&old.file);
+        if !different && stale.is_none() && project.kind == Kind::Mod {
             let installed_native = index::native::holds(&path);
             let kind = if installed_native {
                 index::Kind::NativeMod
@@ -1004,8 +1235,12 @@ fn install_version_guarded(
             ));
         }
     }
-    if old.as_ref().is_some_and(|o| o.version == v.version) {
-        return Ok(old.expect("checked"));
+    if stale.is_none() && old.as_ref().is_some_and(|o| o.version == v.version) {
+        let old = old.expect("checked");
+        if let (Kind::Mod, Some(on)) = (project.kind, guard(&home.join(&old.file))?) {
+            java::set_enabled(home, &p.id, on)?;
+        }
+        return Ok(old);
     }
     let target = home.join(&relative);
     let taken_by = list.entries.iter().find(|e| !ours(e) && e.file == relative);
@@ -1029,8 +1264,8 @@ fn install_version_guarded(
     }
     let line = format!("{} {}", p.name, v.version);
     let file = &version_of(index, p, v).files[0];
-    let staging = home.join("mod-browser/downloads");
-    let path = fetch(file, &staging, local, &|f| progress(&line, f))?;
+    let staging = installed::staging(home)?;
+    let path = fetch(file, staging.path(), files, &|f| progress(&line, f))?;
     // A shader pack for a line the game serves and this launcher doesn't: the game checks it.
     let served = match p.kind {
         index::Kind::Shader => crate::game_shader_api::served(),
@@ -1046,22 +1281,19 @@ fn install_version_guarded(
             false => Ok(trust),
         }
     });
-    let trust = checked
-        .and_then(|t| guard(&path).map(|()| t))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&path);
-        })?;
-    if let Some(dir) = target.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let trust = checked?;
+    let settings = if let (Kind::Mod, Some(on)) = (project.kind, guard(&path)?) {
+        Some(java::settings(home, &[&p.id], on.then_some(&p.id))?)
+    } else {
+        None
+    };
+    if let (Some(Stale::Retired), Some(old)) = (stale, &old) {
+        check_retired(home, old, list.entries.iter().filter(|e| !ours(e)))?;
     }
-    fs::rename(&path, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-    if let Some(old) = old
-        .as_ref()
-        .filter(|o| o.file != relative)
-        .and_then(|o| o.path(home))
-    {
-        let _ = fs::remove_file(old);
-    }
+    let displaced = match (stale, &old) {
+        (Some(Stale::Outdated), Some(old)) => displace(home, old, &target)?,
+        _ => None,
+    };
     let entry = installed::Entry {
         source: SourceId::Horizon,
         project: p.id.clone(),
@@ -1080,7 +1312,26 @@ fn install_version_guarded(
     };
     list.entries.retain(|e| !ours(e));
     list.entries.push(entry.clone());
-    list.save(home)?;
+    list.publish(
+        home,
+        old.as_ref().map(|o| o.file.as_str()),
+        Some((&entry.file, &path)),
+        settings,
+        false,
+    )
+    .inspect_err(|_| {
+        if let Some(backup) = &displaced {
+            let _ = fs::remove_file(backup);
+        }
+    })?;
+    if let Some(backup) = displaced {
+        eprintln!(
+            "{}: kept your previous {} as {}",
+            p.name,
+            entry.file,
+            backup.display()
+        );
+    }
     Ok(entry)
 }
 
@@ -1105,7 +1356,7 @@ pub fn turn_off_revoked(index: &Index, home: &Path) -> Vec<String> {
         }
     };
     let mut out = Vec::new();
-    for e in installed::Installed::load(home).entries {
+    for e in installed::Installed::for_display(home).entries {
         let hash = e.checksum.strip_prefix("SHA-256:").unwrap_or_default();
         let Some(r) = (e.source == SourceId::Horizon)
             .then(|| index.revoked(&e.project, hash))
@@ -1130,23 +1381,37 @@ pub fn turn_off_revoked(index: &Index, home: &Path) -> Vec<String> {
     out
 }
 
-/// Before the game starts: registry files taken down are turned off, by the index kept last
-/// time (no waiting on the network), and the index is fetched again in the background for the
-/// next start. Nothing happens when nothing came from the registry.
+/// Before the game starts in `home`: its copy of the index becomes the one the verified registry list pins, so the
+/// game reads what the launcher last verified (no waiting on the network). Then registry files taken down are
+/// turned off by that index, and the index is fetched again in the background for the next start; nothing more
+/// happens when nothing came from the registry.
 pub fn before_play(home: &Path) {
-    let from_registry = installed::Installed::load(home)
+    before_play_with(home, sync_copy)
+}
+
+/// Makes `home`'s copy of the registry index the one the verified list pins, never by the network: the game started
+/// there reads what the launcher last verified. The index, None for a test registry or when there is none.
+pub fn sync_copy(home: &Path) -> Option<String> {
+    if location().is_some() {
+        return None;
+    }
+    list::sync(home)
+        .inspect_err(|e| eprintln!("Horizon: {e}"))
+        .ok()
+        .map(|(_, text)| text)
+}
+
+/// [`before_play`] with `sync` for [`sync_copy`].
+fn before_play_with(home: &Path, sync: impl FnOnce(&Path) -> Option<String>) {
+    let kept = sync(home);
+    let from_registry = installed::Installed::for_display(home)
         .entries
         .iter()
         .any(|e| e.source == SourceId::Horizon);
     if !from_registry {
         return;
     }
-    let kept = fs::read_to_string(crate::backend::game_home().join(CACHE)).ok();
-    let parse = |t: String| match local() {
-        true => Index::parse_local(&t).ok(),
-        false => Index::parse(&t).ok(),
-    };
-    if let Some(index) = kept.and_then(parse) {
+    if let Some(index) = kept.and_then(|text| Index::parse(&text).ok()) {
         for line in turn_off_revoked(&index, home) {
             eprintln!("{line}");
         }
@@ -1160,6 +1425,7 @@ pub fn before_play(home: &Path) {
 }
 
 pub mod auto;
+pub(super) mod list;
 pub mod pack;
 #[cfg(test)]
 mod tests;

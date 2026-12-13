@@ -26,6 +26,7 @@ use std::{
     time::Instant,
 };
 
+mod location_memo;
 #[cfg(test)]
 mod progress_tests;
 
@@ -127,6 +128,84 @@ pub(super) struct TravelMarks {
     pub(super) effects: Vec<(&'static str, i32)>,
     /// `PlayerEffects::changes` as the last tick saw it.
     pub(super) effect_changes: u32,
+    /// `nether` and `blast` were read from the player's saved compound
+    /// ([`TravelMarks::restore`]).
+    restored: bool,
+}
+/// The keys `ServerPlayer.addAdditionalSaveData` stores `enteredNetherPosition`
+/// and `currentExplosionImpactPos` under.
+const ENTERED_NETHER_KEY: &str = "entered_nether_pos";
+const EXPLOSION_IMPACT_KEY: &str = "last_explosion_impact_pos";
+impl TravelMarks {
+    /// `ServerPlayer.readAdditionalSaveData`: `entered_nether_pos` and
+    /// `last_explosion_impact_pos` (`Vec3.CODEC`, read `orElse(null)`) from the
+    /// player's saved compound, once per player. The blast's cause is not
+    /// saved, so a restored one has none.
+    pub(super) fn restore(&mut self, saved: Option<&horizon_core::nbt::Tag>) {
+        if std::mem::replace(&mut self.restored, true) {
+            return;
+        }
+        let read = |key: &str| saved.and_then(|p| p.get(key)).and_then(read_vec3);
+        self.nether = read(ENTERED_NETHER_KEY);
+        self.blast = read(EXPLOSION_IMPACT_KEY).map(|at| (at, None));
+    }
+    /// `ServerPlayer.addAdditionalSaveData`: `storeNullable` of both positions
+    /// into the compound the player's file is written from; a position that is
+    /// gone drops its key. Marks never restored leave the compound as it is.
+    pub(super) fn store(&self, saved: &mut Option<horizon_core::nbt::Tag>) {
+        if !self.restored {
+            return;
+        }
+        store_vec3(saved, ENTERED_NETHER_KEY, self.nether);
+        store_vec3(
+            saved,
+            EXPLOSION_IMPACT_KEY,
+            self.blast.as_ref().map(|b| b.0),
+        );
+    }
+}
+/// `Vec3.CODEC`: a list of exactly three numbers.
+fn read_vec3(tag: &horizon_core::nbt::Tag) -> Option<[f64; 3]> {
+    use horizon_core::nbt::Tag;
+    let Tag::List(list) = tag else {
+        return None;
+    };
+    let [x, y, z] = list.as_slice() else {
+        return None;
+    };
+    let number = |t: &Tag| match *t {
+        Tag::Byte(v) => Some(f64::from(v)),
+        Tag::Short(v) => Some(f64::from(v)),
+        Tag::Int(v) => Some(f64::from(v)),
+        Tag::Long(v) => Some(v as f64),
+        Tag::Float(bits) => Some(f64::from(f32::from_bits(bits))),
+        Tag::Double(bits) => Some(f64::from_bits(bits)),
+        _ => None,
+    };
+    Some([number(x)?, number(y)?, number(z)?])
+}
+/// `storeNullable(key, Vec3.CODEC, at)`: three doubles (`DoubleTag.valueOf`
+/// saves -0.0 as 0.0), or no key. An unchanged position is not rewritten.
+fn store_vec3(saved: &mut Option<horizon_core::nbt::Tag>, key: &str, at: Option<[f64; 3]>) {
+    use horizon_core::nbt::Tag;
+    let Some(at) = at else {
+        if let Some(Tag::Compound(map)) = saved {
+            map.remove(&key.into());
+        }
+        return;
+    };
+    let bits = at.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+    let current = saved.as_ref().and_then(|p| p.get(key));
+    if let Some(Tag::List(list)) = current
+        && list.len() == 3
+        && list.iter().zip(bits).all(|(t, b)| *t == Tag::Double(b))
+    {
+        return;
+    }
+    let extra = saved.get_or_insert_with(|| Tag::Compound(Default::default()));
+    if let Tag::Compound(map) = extra {
+        map.insert(key.into(), Tag::List(bits.map(Tag::Double).to_vec()));
+    }
 }
 #[derive(Default)]
 pub(super) struct AdvState {
@@ -135,12 +214,16 @@ pub(super) struct AdvState {
     /// place on its tab (`DisplayInfo` x, y), in tree order.
     pub(super) positions: Option<Vec<(f32, f32)>>,
     pub(super) progress: Progress,
+    /// How many times a mod replaced a player's whole progress (`player.set_advancements`), by player
+    /// (the game's own player under 0): a grant that ran a hook which replaced that player's progress
+    /// completed nothing itself.
+    pub(super) replaced: std::collections::HashMap<u128, u32>,
     pub(super) loaded: bool,
     pub(super) toasts: VecDeque<Toast>,
     /// Awards skip the toast (`/advancement grant ... everything`).
     pub(super) quiet: bool,
     /// The inventory last seen by `inventory_changed`.
-    pub(super) last_inventory: u64,
+    pub(super) last_inventory: Option<u64>,
     /// `ServerPlayer.levitationStartPos` and `levitationStartTime`.
     pub(super) levitation: Option<([f64; 3], u64)>,
     /// The fall, lava ride, Nether trip, blast and effects `tick_marks` follows.
@@ -156,6 +239,11 @@ pub(super) struct AdvState {
     pub(super) pending_tree: Option<std::thread::JoinHandle<Arc<Tree>>>,
     /// `inventory_changed`'s criteria by item, built for `tree`.
     inventory_index: Option<(Arc<Tree>, Arc<adv::InventoryIndex>)>,
+    /// Reusable candidate list for `tick_advancements` so matching ticks avoid allocating.
+    tick_candidates: Vec<(usize, usize)>,
+    /// How many `/reload`s the game has applied: the tree stays the same one when the packs add
+    /// no advancements, though the tags the criteria read changed.
+    reloads: u32,
 }
 impl AdvState {
     /// Drop the prefetched tree and the index built for the old one (a
@@ -163,6 +251,7 @@ impl AdvState {
     pub(super) fn reset_tree(&mut self) {
         self.pending_tree = None;
         self.inventory_index = None;
+        self.reloads = self.reloads.wrapping_add(1);
     }
 }
 /// The game's world for predicates.
@@ -243,7 +332,7 @@ impl adv::World for View<'_, '_> {
     }
     /// `CampfireBlock.isSmokeyPos`: share the beehive smoke test.
     fn smokey(&self, p: [i32; 3]) -> bool {
-        horizon_client::beehive::smokey(&self.0.mob_world_base(&[]), p)
+        self.0.smokey_at(p)
     }
     fn block_entity_nbt(&self, p: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
         self.0.block_entity_nbt(p)
@@ -276,6 +365,113 @@ impl adv::World for View<'_, '_> {
                 .is_some_and(|source| self.0.health_resources.damage.in_tag(source, tag)),
             _ => false,
         }
+    }
+}
+/// Predicate world view scoped to a single `trigger_criteria` evaluation: caches
+/// repeated biome and structure queries at the same block position (e.g. the 50+
+/// biome criteria of `minecraft:location` / `adventuring_time`) without allocating.
+struct CachedView<'a, 'g> {
+    game: &'a Game<'g>,
+    biome: std::cell::Cell<Option<([i32; 3], &'a str)>>,
+    structures: std::cell::RefCell<Option<([i32; 3], Vec<String>)>>,
+}
+impl<'a, 'g> CachedView<'a, 'g> {
+    fn new(game: &'a Game<'g>) -> Self {
+        Self {
+            game,
+            biome: std::cell::Cell::new(None),
+            structures: std::cell::RefCell::new(None),
+        }
+    }
+    fn biome_str(&self, p: [i32; 3]) -> &'a str {
+        if let Some((cached_pos, name)) = self.biome.get()
+            && cached_pos == p
+        {
+            return name;
+        }
+        let name = self
+            .game
+            .world
+            .chunks
+            .get(&(p[0] >> 4, p[2] >> 4))
+            .map(|c| {
+                self.game
+                    .res
+                    .biomes()
+                    .get(c.biome(p[0], p[1], p[2]))
+                    .name
+                    .as_str()
+            })
+            .unwrap_or("");
+        self.biome.set(Some((p, name)));
+        name
+    }
+}
+impl adv::World for CachedView<'_, '_> {
+    fn predicate(&self, id: &str) -> Option<&Value> {
+        self.game.fns.store.predicates.get(id)
+    }
+    fn dimension(&self) -> &str {
+        self.game.dim.id()
+    }
+    fn weather(&self) -> (bool, bool) {
+        View(self.game).weather()
+    }
+    fn biome(&self, p: [i32; 3]) -> String {
+        self.biome_str(p).to_owned()
+    }
+    fn check_biome(&self, p: [i32; 3], f: &mut dyn FnMut(&str) -> bool) -> bool {
+        f(self.biome_str(p))
+    }
+    fn structures(&self, p: [i32; 3]) -> Vec<String> {
+        let mut cache = self.structures.borrow_mut();
+        if let Some((cached_pos, list)) = cache.as_ref()
+            && *cached_pos == p
+        {
+            return list.clone();
+        }
+        let list = self.game.structures_at(p);
+        *cache = Some((p, list.clone()));
+        list
+    }
+    fn any_structure(&self, p: [i32; 3], f: &mut dyn FnMut(&str) -> bool) -> bool {
+        let hit = self
+            .structures
+            .borrow()
+            .as_ref()
+            .is_some_and(|(cached_pos, _)| *cached_pos == p);
+        if !hit {
+            *self.structures.borrow_mut() = Some((p, self.game.structures_at(p)));
+        }
+        let cache = self.structures.borrow();
+        let Some((_, list)) = cache.as_ref() else {
+            return false;
+        };
+        list.iter().any(|s| f(s))
+    }
+    fn block(&self, p: [i32; 3]) -> (String, BTreeMap<String, String>) {
+        View(self.game).block(p)
+    }
+    fn block_property_values(&self, block: &str, property: &str) -> Option<Vec<String>> {
+        View(self.game).block_property_values(block, property)
+    }
+    fn fluid(&self, p: [i32; 3]) -> Option<String> {
+        View(self.game).fluid(p)
+    }
+    fn can_see_sky(&self, p: [i32; 3]) -> bool {
+        View(self.game).can_see_sky(p)
+    }
+    fn light(&self, p: [i32; 3]) -> i32 {
+        View(self.game).light(p)
+    }
+    fn smokey(&self, p: [i32; 3]) -> bool {
+        View(self.game).smokey(p)
+    }
+    fn block_entity_nbt(&self, p: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
+        View(self.game).block_entity_nbt(p)
+    }
+    fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
+        View(self.game).in_tag(registry, tag, id)
     }
 }
 type Tags = std::collections::HashMap<String, std::collections::HashSet<String>>;
@@ -344,9 +540,17 @@ pub(super) fn item_view(s: &ItemStack) -> ItemView {
             .iter()
             .map(|(id, l)| (id.to_string(), *l))
             .collect(),
+        stored_enchantments: s
+            .stored_enchantments()
+            .iter()
+            .map(|(id, l)| (id.to_string(), *l))
+            .collect(),
         potion: s.potion().map(str::to_owned),
         custom_name: s.custom_name().is_some(),
-        custom_data: None,
+        custom_data: Some(horizon_core::nbt::Tag::Compound(
+            s.custom_data().cloned().unwrap_or_default(),
+        )),
+        components: horizon_client::item_data::components_tag(s.damage, s.data()),
     }
 }
 impl Game<'_> {
@@ -418,6 +622,10 @@ impl Game<'_> {
             Some(tables) => tables.conditions.clone(),
             None => horizon_world::conditions::LoadConditions::vanilla(),
         };
+        let filters = match &self.world_tables {
+            Some(tables) => tables.filters.clone(),
+            None => super::functions::pack_filters(stack),
+        };
         self.adv.pending_tree = std::thread::Builder::new()
             .name("horizon-advancements".into())
             .spawn(move || {
@@ -426,6 +634,7 @@ impl Game<'_> {
                     &horizon_world::loot::PackOverlay {
                         conditions: &conditions,
                         files: &files,
+                        hidden: &filters,
                     },
                 )
             })
@@ -439,8 +648,7 @@ impl Game<'_> {
         self.advancement_tree();
         let progress = self
             .adv_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|p| super::stats::read_advancements_json(&p))
             .map(|v| Progress::from_json(&v))
             .unwrap_or_default();
         // The known recipes are the player's own (`recipeBook`), not the
@@ -448,15 +656,9 @@ impl Game<'_> {
         let tree = self.adv.tree.clone();
         self.adv.progress = progress;
         self.ui.registries.advancements = tree.list.iter().map(|a| a.id.clone()).collect();
-        // `PlayerAdvancements.checkForAutomaticTriggers`: an advancement with no
-        // criteria is never done (`AdvancementRequirements.test` is false), but
-        // its rewards are granted as the progress loads. Vanilla's `award(holder, "")` finds no `""`
-        // criterion to grant and so returns without a toast or an announcement;
-        // the reward grant is the whole effect, and it happens again on the next
-        // load because there is no criterion to record it.
-        for index in tree.automatic() {
-            self.grant_rewards(&tree.list[index]);
-        }
+        // `PlayerAdvancements.checkForAutomaticTriggers` grants the rewards of advancements with
+        // no criteria, but `Advancement.CRITERIA_CODEC` refuses such a file, so no loaded tree
+        // has one (`advancements::parse`).
     }
     pub(super) fn save_advancements(&self) {
         if !self.adv.loaded || self.remote.is_some() || self.no_player_here() {
@@ -469,11 +671,8 @@ impl Game<'_> {
             .adv
             .progress
             .to_json(&self.adv.tree, horizon_world::DATA_VERSION);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(text) = serde_json::to_string_pretty(&json) {
-            let _ = std::fs::write(path, text);
+        if let Err(e) = super::stats::write_player_json(&path, &json) {
+            log::warn!("{e}");
         }
     }
     /// The player as predicates see it.
@@ -611,7 +810,7 @@ impl Game<'_> {
             level: asked.level.then_some(g.xp_level),
             // The guest's food as last written back from its body.
             food: Some((g.food, g.saturation)),
-            stats: stats.filter(|_| asked.stats).map(|s| s.values.clone()),
+            stats: stats.filter(|_| asked.stats).map(|s| s.merged_values()),
             advancements: asked
                 .advancements
                 .then(|| (self.adv.tree.clone(), g.advancements.clone())),
@@ -653,7 +852,7 @@ impl Game<'_> {
             // `ServerPlayer.getFoodData`, read by every player predicate:
             // two numbers, so always filled.
             food: Some((p.health.food.food, p.health.food.saturation)),
-            stats: (asked.stats && self.stats.loaded).then(|| self.stats.values.clone()),
+            stats: (asked.stats && self.stats.loaded).then(|| self.stats.merged_values()),
             advancements: (asked.advancements && self.adv.loaded)
                 .then(|| (self.adv.tree.clone(), self.adv.progress.clone())),
             recipes: asked
@@ -875,7 +1074,7 @@ impl Game<'_> {
         }
         let mut hits = Vec::new();
         {
-            let view = View(self);
+            let view = CachedView::new(self);
             for &(ai, ci) in list {
                 let a = &tree.list[ai];
                 let c = &a.criteria[ci];
@@ -887,6 +1086,9 @@ impl Game<'_> {
                 }
             }
         }
+        self.award_criteria_hits(tree, hits);
+    }
+    fn award_criteria_hits(&mut self, tree: &Tree, hits: Vec<(usize, usize)>) {
         if hits.is_empty() {
             return;
         }
@@ -894,15 +1096,32 @@ impl Game<'_> {
         for (ai, ci) in hits {
             let a = &tree.list[ai];
             let was = self.adv.progress.done(a);
+            let replaced = self.replacements();
             let criterion = &a.criteria[ci].name;
             if self.adv.progress.grant(&a.id, criterion, &date) {
                 self.advancement_progress(a, criterion, ProgressType::Grant);
             }
             self.progress_changed(ai);
-            if !was && self.adv.progress.done(a) {
+            // A mod's hook that replaced the progress is no grant of this criterion: what it imported
+            // completed the advancement, not this trigger, and nothing is awarded for it.
+            if !was && self.adv.progress.done(a) && self.replacements() == replaced {
                 self.award(ai);
             }
         }
+    }
+    /// How many times a mod replaced the progress of the player the game acts as now.
+    pub(in crate::game) fn replacements(&self) -> u32 {
+        self.replacements_of(self.lan_acting_uuid.unwrap_or(0))
+    }
+    /// How many times a mod replaced the progress of one player.
+    fn replacements_of(&self, player: u128) -> u32 {
+        self.adv.replaced.get(&player).copied().unwrap_or(0)
+    }
+    /// A mod replaced the acting player's whole progress.
+    pub(in crate::game) fn note_replacement(&mut self) {
+        let player = self.lan_acting_uuid.unwrap_or(0);
+        let count = self.adv.replaced.entry(player).or_insert(0);
+        *count = count.wrapping_add(1);
     }
     /// `PlayerAdvancements.award` / `revoke` after a criterion's progress changed.
     fn advancement_progress(
@@ -966,6 +1185,7 @@ impl Game<'_> {
         for task in tasks {
             let mut fresh = Vec::new();
             for grant in &task.grants {
+                let replaced = self.replacements_of(task.player);
                 let Some(was_done) = self
                     .with_advancement_hub(|hub, owners| hub.grant_native_tick(&task, grant, owners))
                     .flatten()
@@ -1012,6 +1232,11 @@ impl Game<'_> {
                     })
                     .flatten()
                     .unwrap_or(false);
+                // A hook that replaced this player's progress during the grant is no grant of this
+                // criterion: what it imported completed the advancement, so nothing is awarded.
+                if self.replacements_of(task.player) != replaced {
+                    continue;
+                }
                 if self.lan_acting == Some(task.conn) {
                     if !was_done && done {
                         self.award_definition(definition);
@@ -1198,7 +1423,7 @@ impl Game<'_> {
                 let name = adv_name(a);
                 // PlayerList.broadcastSystemMessage: everyone hears of a
                 // network player's advancement.
-                match self.lan_acting_name.clone() {
+                match self.lan_acting_name.as_ref() {
                     // Player.getDisplayName.
                     Some(_) => {
                         let player = self.target_name(super::commands::Target::Player);
@@ -1242,15 +1467,24 @@ impl Game<'_> {
             .recipe_book
             .add_recipes(&world_stations!(self).recipe_index, &rewards);
         for table in &a.rewards.loot {
-            let items = world_items!(self).loot_table(table, false, None, &mut self.world.random);
+            let items = self.roll_advancement_loot(table);
             for s in items {
                 // Inventory.add returns false when anything is left, and
                 // AdvancementRewards then drops that remainder with no
                 // pickup sound. A stack the inventory takes whole plays
                 // entity.item.pickup at the player's feet.
                 if let Some(rest) = self.add_stack_to_inventory(s) {
-                    if let Some(eye) = self.eye_position() {
-                        self.spawn_item(rest, eye, [0.0; 3], 0);
+                    // `player.drop(rest, false)`: the main hand swings and
+                    // the stack leaves from the eyes along the view, then
+                    // `setNoPickUpDelay` and `setTarget(player.getUUID())`
+                    // restrict it to the rewarded player.
+                    let target = self.acting_player_uuid();
+                    if let Some(id) = self.drop_stack_from_eyes(rest, false)
+                        && let Some(item) =
+                            self.dropped.iter_mut().rev().find(|d| d.id == id)
+                    {
+                        item.pickup_delay = 0;
+                        item.target = Some(target);
                     }
                 } else {
                     self.advancement_pickup_sound();
@@ -1262,10 +1496,48 @@ impl Game<'_> {
         }
         unlocked
     }
+    /// `AdvancementRewards.grant`'s loot roll: `LootParams` with
+    /// THIS_ENTITY the player and ORIGIN the player's position, on the
+    /// player's level (`LootContextParamSets.ADVANCEMENT_REWARD`), so a
+    /// reward table's location and entity conditions read the player, as
+    /// the predicate-check path already does.
+    fn roll_advancement_loot(&mut self, table: &str) -> Vec<ItemStack> {
+        let Some(at) = self
+            .player
+            .as_ref()
+            .map(|p| [p.position.x, p.position.y, p.position.z])
+        else {
+            return world_items!(self).loot_table(table, false, None, &mut self.world.random);
+        };
+        let place = self.loot_place_at(at, None);
+        let this = self.killer_loot_entity(None);
+        let data = horizon_client::structure_blocks::loot_data(
+            &self.options.resources,
+            &self.pack_files(),
+            self.res.item_defaults(),
+        );
+        let items = world_items!(self);
+        let random = &mut self.world.random;
+        match data {
+            Some(data) => {
+                let matcher = |p: &Value, e: &horizon_world::loot::LootEntity| {
+                    data.entity_matches(p, Some(e))
+                };
+                horizon_world::loot::with_native_loot_place(place, || {
+                    items.loot_table_with_target(table, false, None, &this, &matcher, random)
+                })
+            }
+            None => horizon_world::loot::with_native_loot_place(place, || {
+                items
+                    .roll_loot_table(table, None, true, random)
+                    .unwrap_or_default()
+            }),
+        }
+    }
     /// `InventoryChangeTrigger`, checked when the inventory changes.
     pub(super) fn check_inventory_trigger(&mut self) {
         use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = horizon_core::fast_hash::FxHasher::default();
         for s in self
             .inventory
             .iter()
@@ -1275,10 +1547,10 @@ impl Game<'_> {
             s.as_ref().map(|s| (&s.item, s.count)).hash(&mut h);
         }
         let key = h.finish();
-        if key == self.adv.last_inventory {
+        if self.adv.last_inventory == Some(key) {
             return;
         }
-        self.adv.last_inventory = key;
+        self.adv.last_inventory = Some(key);
         // Native mods hear the change before any criterion is looked at, so
         // they do with no `inventory_changed` advancement in the tree too
         // (`native_player_inventory_changed`, API 579).
@@ -1364,23 +1636,115 @@ impl Game<'_> {
                 )
         });
     }
-    /// `PlayerTrigger.LOCATION` every second, and the other per-tick checks.
+    fn has_open_trigger(&mut self, name: &str) -> bool {
+        if self.lan_acting_fake || self.remote.is_some() || self.no_player_here() {
+            return false;
+        }
+        self.load_advancements();
+        let Some(list) = self.adv.tree.by_trigger.get(name) else {
+            return false;
+        };
+        list.iter().any(|&(ai, ci)| {
+            let a = &self.adv.tree.list[ai];
+            !self.adv.progress.has(&a.id, &a.criteria[ci].name) && !self.adv.progress.done(a)
+        })
+    }
+    fn tick_filter_matches(&self, f: &adv::TickFilter) -> bool {
+        let Some(p) = self.player.as_ref() else {
+            return false;
+        };
+        if f.requires_sneaking && p.pose != horizon_client::pose::Pose::Crouching {
+            return false;
+        }
+        if f.requires_sprinting && !p.sprinting {
+            return false;
+        }
+        if f.requires_swimming && p.pose != horizon_client::pose::Pose::Swimming {
+            return false;
+        }
+        if f.requires_on_fire && p.fire_ticks <= 0 {
+            return false;
+        }
+        if f.requires_vehicle && self.riding.is_none() {
+            return false;
+        }
+        if f.requires_effects && self.potions.effects.list.is_empty() {
+            return false;
+        }
+        let eq = f.requires_equipment_mask;
+        if eq != 0 {
+            if eq & 1 != 0 && self.held().is_none() {
+                return false;
+            }
+            if eq & 2 != 0 && self.offhand.is_none() {
+                return false;
+            }
+            for slot in 0..4 {
+                if eq & (1 << (2 + slot)) != 0 && self.armor[slot].is_none() {
+                    return false;
+                }
+            }
+        }
+        if let Some(wanted) = &f.requires_location_block {
+            let pos = [
+                p.position.x.floor() as i32,
+                p.position.y.floor() as i32,
+                p.position.z.floor() as i32,
+            ];
+            let state = self.world.block(pos[0], pos[1], pos[2]);
+            let name: &str = &self.res.facts().get(state).name;
+            if name != wanted {
+                return false;
+            }
+        }
+        true
+    }
+    /// `PlayerTrigger.LOCATION` every 20 of the player's own ticks (`tickCount % 20`), and the others.
     pub(super) fn tick_advancements(&mut self) {
         if self.player.is_none() || self.remote.is_some() {
             return;
         }
         self.check_inventory_trigger();
-        // ServerPlayer.tick: PlayerTrigger.TICK every tick.
-        let me = self.player_entity_for("minecraft:tick");
-        self.trigger("minecraft:tick", |c, w| {
-            let ctx = adv::Entities {
-                this: Some(&me),
-                origin: me.position,
-                tool: None,
-                block_pos: None,
-            };
-            adv::conditions(&c["player"], &ctx, w)
-        });
+        // ServerPlayer.tick: PlayerTrigger.TICK every tick, pre-filtered against
+        // necessary top-level criteria flags/equipment/blocks before building `EntityView`.
+        if !self.lan_acting_fake && !self.no_player_here() {
+            self.load_advancements();
+            let tree = self.adv.tree.clone();
+            if let Some(list) = tree.by_trigger.get("minecraft:tick") {
+                let filters = tree.tick_filters();
+                let mut candidates = std::mem::take(&mut self.adv.tick_candidates);
+                candidates.clear();
+                for (pos, &(ai, ci)) in list.iter().enumerate() {
+                    let a = &tree.list[ai];
+                    if self.adv.progress.done(a)
+                        || self.adv.progress.has(&a.id, &a.criteria[ci].name)
+                    {
+                        continue;
+                    }
+                    if filters
+                        .get(pos)
+                        .is_some_and(|f| !self.tick_filter_matches(f))
+                    {
+                        continue;
+                    }
+                    candidates.push((ai, ci));
+                }
+                if !candidates.is_empty() {
+                    let me = self.player_entity_for("minecraft:tick");
+                    self.trigger_criteria(&tree, &candidates, |c, w| {
+                        let ctx = adv::Entities {
+                            this: Some(&me),
+                            origin: me.position,
+                            tool: None,
+                            block_pos: None,
+                        };
+                        adv::conditions(&c["player"], &ctx, w)
+                    });
+                }
+                candidates.clear();
+                self.adv.tick_candidates = candidates;
+            }
+        }
         // ServerPlayer.onEffectAdded and onEffectsRemoved keep the start of a
         // levitation; tick fires LEVITATION while there is one.
         let levitating = self
@@ -1404,17 +1768,10 @@ impl Game<'_> {
             self.trigger_levitation(start, (self.ticks - since) as i64);
         }
         self.tick_marks();
-        if self.ticks.is_multiple_of(20) {
-            let me = self.player_entity_for("minecraft:location");
-            self.trigger("minecraft:location", |c, w| {
-                let ctx = adv::Entities {
-                    this: Some(&me),
-                    origin: me.position,
-                    tool: None,
-                    block_pos: None,
-                };
-                adv::conditions(&c["player"], &ctx, w)
-            });
+        if self.own_tick_count().is_some_and(|n| n % 20 == 0)
+            && self.has_open_trigger("minecraft:location")
+        {
+            self.tick_location();
         }
     }
     /// A player condition plus one entity (`player`, `entity` keys).
@@ -1949,17 +2306,31 @@ impl Game<'_> {
         });
     }
     /// `FishingRodHookedTrigger`: the rod, what the hook is in (or the hook)
-    /// and the items it caught.
+    /// and the items it caught. `hooked_stack` is the stack of a hooked
+    /// `ItemEntity`: `TriggerInstance.matches` tests `item` against it as
+    /// well as against the caught items.
     pub(super) fn trigger_fishing_rod_hooked(
         &mut self,
         rod: &ItemStack,
         hooked: &EntityView,
+        hooked_stack: Option<&ItemStack>,
         items: &[ItemStack],
     ) {
         let me = self.player_entity_for("minecraft:fishing_rod_hooked");
         let rod = item_view(rod);
         let hooked = hooked.clone();
-        let items: Vec<ItemView> = items.iter().map(item_view).collect();
+        // `custom_data` projected: an empty compound is the actual absence, so
+        // a `minecraft:custom_data` requirement fails on a stack without it.
+        let items: Vec<ItemView> = hooked_stack
+            .into_iter()
+            .chain(items)
+            .map(|stack| ItemView {
+                custom_data: Some(horizon_core::nbt::Tag::Compound(
+                    stack.custom_data().cloned().unwrap_or_default(),
+                )),
+                ..item_view(stack)
+            })
+            .collect();
         self.trigger("minecraft:fishing_rod_hooked", move |c, w| {
             let pctx = adv::Entities {
                 this: Some(&me),
@@ -2388,7 +2759,7 @@ impl Game<'_> {
             }
         }
     }
-    /// The slots held by shown advancement, recipe, pack and narrator toasts,
+    /// The slots held by shown advancement, recipe, pack, narrator and insecure-chat toasts,
     /// as bits.
     pub(super) fn toast_slots_used(&self) -> u32 {
         let packs = self.server_packs.toast_slots();
@@ -2398,6 +2769,7 @@ impl Game<'_> {
             .filter_map(|t| t.slot)
             .chain(packs)
             .chain(self.narrator_toast.as_ref().and_then(|t| t.slot))
+            .chain(self.insecure_chat.toast.as_ref().and_then(|t| t.slot))
             .fold(self.tutorial_toast_slots(), |used, slot| used | 1 << slot)
     }
     pub(super) fn add_advancement_toast(&mut self, mut toast: Toast) {
@@ -2543,11 +2915,14 @@ impl Game<'_> {
         let mut changed = false;
         for c in names {
             let was = self.adv.progress.done(a);
+            let replaced = self.replacements();
             if self.adv.progress.grant(&a.id, c, &date) {
                 changed = true;
                 self.advancement_progress(a, c, ProgressType::Grant);
                 self.progress_changed(index);
-                if !was && self.adv.progress.done(a) {
+                // A progress hook that replaced this player's progress (a mod's import) completed
+                // nothing by this grant: no reward for it.
+                if !was && self.adv.progress.done(a) && self.replacements() == replaced {
                     self.award(index);
                 }
             }
@@ -2607,6 +2982,7 @@ impl Game<'_> {
         }
         for id in &p.removed {
             self.adv.progress.criteria.remove(id);
+            self.adv.progress.memo = None;
         }
         for a in p.added {
             list.retain(|o| o.id != a.id);
@@ -2664,6 +3040,7 @@ impl Game<'_> {
                 .map(|(name, _)| (name, String::new()))
                 .collect();
             self.adv.progress.criteria.insert(id, obtained);
+            self.adv.progress.memo = None;
             let a = &tree.list[i];
             if !p.reset
                 && p.show
@@ -2735,6 +3112,62 @@ mod tests {
             assert!(game.adv.progress.has(ID, "worn"));
         });
         std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    /// `AdvancementRewards.grant` with a full inventory: the remainder
+    /// leaves by `player.drop(rest, false)` (main-hand swing, from the
+    /// eyes along the view over `eyeY - 0.3`, the player's own random),
+    /// then `setNoPickUpDelay` and `setTarget(player.getUUID())`.
+    #[test]
+    #[ignore = "daily"]
+    fn reward_loot_remainder_drops_targeted_at_the_eyes_with_view_motion() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let at = Vec3::new(8.5, 64.0, 8.5);
+            game.player =
+                Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
+            game.yaw = 90.0;
+            game.pitch = 0.0;
+            for slot in &mut game.inventory {
+                *slot = Some(ItemStack::new("minecraft:stone", 64));
+            }
+            game.offhand = Some(ItemStack::new("minecraft:stone", 64));
+            let uuid = game.acting_player_uuid();
+            let eye = game.eye_position().unwrap();
+            let mut random = game.player.as_ref().unwrap().random.clone();
+            let velocity = horizon_client::entities::drop_motion(
+                &mut random,
+                game.yaw,
+                game.pitch,
+                false,
+            );
+            let before = game.dropped.len();
+            let advancement = adv::Advancement {
+                id: "test:reward_loot".to_owned(),
+                parent: None,
+                display: None,
+                criteria: vec![],
+                requirements: vec![],
+                rewards: adv::Rewards {
+                    loot: vec!["minecraft:gameplay/cat_morning_gift".to_owned()],
+                    ..adv::Rewards::default()
+                },
+            };
+            game.grant_rewards(&advancement);
+            assert_eq!(game.dropped.len(), before + 1, "the remainder drops");
+            let item = game.dropped.iter().last().unwrap();
+            assert_eq!(item.target, Some(uuid), "only the rewarded player");
+            assert_eq!(item.pickup_delay, 0, "setNoPickUpDelay");
+            assert_eq!(
+                [item.position.x, item.position.y, item.position.z],
+                [eye[0], eye[1] - f64::from(0.3f32), eye[2]],
+                "eyeY - 0.3"
+            );
+            assert_eq!(
+                [item.velocity.x, item.velocity.y, item.velocity.z],
+                velocity,
+                "the view motion from the player's random"
+            );
+        });
     }
 
     #[test]
@@ -3785,4 +4218,105 @@ pub(super) fn inventory_slots(
     slots.extend(armor.iter().rev().cloned());
     slots.push(offhand.clone());
     slots
+}
+
+#[cfg(test)]
+mod item_predicate_tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    struct Nowhere;
+    impl adv::World for Nowhere {
+        fn dimension(&self) -> &str {
+            "minecraft:overworld"
+        }
+        fn weather(&self) -> (bool, bool) {
+            (false, false)
+        }
+        fn biome(&self, _: [i32; 3]) -> String {
+            String::new()
+        }
+        fn structures(&self, _: [i32; 3]) -> Vec<String> {
+            Vec::new()
+        }
+        fn block(&self, _: [i32; 3]) -> (String, BTreeMap<String, String>) {
+            ("minecraft:air".into(), BTreeMap::new())
+        }
+        fn fluid(&self, _: [i32; 3]) -> Option<String> {
+            None
+        }
+        fn can_see_sky(&self, _: [i32; 3]) -> bool {
+            true
+        }
+        fn light(&self, _: [i32; 3]) -> i32 {
+            15
+        }
+        fn smokey(&self, _: [i32; 3]) -> bool {
+            false
+        }
+        fn in_tag(&self, _: &str, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+    fn stack(id: &str, components: &[(&str, serde_json::Value)]) -> ItemStack {
+        let mut s = ItemStack::new(id, 1);
+        for (k, v) in components {
+            s.data_mut()
+                .set_loot_component(k, &Some(horizon_client::scoreboard::json_to_tag(v)));
+        }
+        s
+    }
+    fn matches(predicate: &serde_json::Value, s: &ItemStack) -> bool {
+        adv::item(predicate, &item_view(s), &Nowhere)
+    }
+
+    /// `ItemPredicate.test` checks every part it reads: exact `components`
+    /// (`DataComponentExactPredicate`), `custom_data` given as an object
+    /// (`NbtPredicate` reads SNBT text or a structured tag) and
+    /// `stored_enchantments`. Skipping one let a plain stick pass the
+    /// Dungeons and Taverns chart and enchanted-book checks.
+    #[test]
+    fn item_predicates_read_components_custom_data_and_stored_enchantments() {
+        let chart = json!({
+            "components": {"minecraft:custom_model_data": {"strings": ["dnt:chart"]}},
+            "predicates": {"minecraft:custom_data": {"dnt_chart_bundle": false}}
+        });
+        let model = (
+            "minecraft:custom_model_data",
+            json!({"strings": ["dnt:chart"]}),
+        );
+        let map = |bundle: bool| {
+            stack(
+                "minecraft:filled_map",
+                &[
+                    model.clone(),
+                    ("minecraft:custom_data", json!({"dnt_chart_bundle": bundle})),
+                ],
+            )
+        };
+        assert!(matches(&chart, &map(false)));
+        assert!(!matches(&chart, &map(true)));
+        assert!(!matches(
+            &chart,
+            &stack("minecraft:filled_map", std::slice::from_ref(&model))
+        ));
+        assert!(!matches(&chart, &stack("minecraft:stick", &[])));
+
+        let stored = json!({"predicates": {"minecraft:stored_enchantments": [
+            {"enchantments": "minecraft:sharpness", "levels": {"min": 1, "max": 5}}
+        ]}});
+        let levels = json!({"minecraft:sharpness": 2});
+        let book = stack(
+            "minecraft:enchanted_book",
+            &[("minecraft:stored_enchantments", levels.clone())],
+        );
+        let sword = stack(
+            "minecraft:iron_sword",
+            &[("minecraft:enchantments", levels)],
+        );
+        assert!(matches(&stored, &book));
+        assert!(!matches(&stored, &sword));
+        assert!(!matches(&stored, &stack("minecraft:stick", &[])));
+    }
 }

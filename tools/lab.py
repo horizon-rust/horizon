@@ -114,6 +114,10 @@ def game_env(base=None, **extra):
     # Local fixtures use real TCP, but need no inbound access from other machines.
     # Network/discovery suites can explicitly set HORIZON_TEST_LOOPBACK=0.
     env.setdefault("HORIZON_TEST_LOOPBACK", "1")
+    # Large server fixtures overflow the default spawned-thread stack; the parity
+    # harnesses already pass 16 MiB explicitly, so tool-driven runs default to it
+    # here (a caller's own RUST_MIN_STACK, in base or extra, still wins).
+    env.setdefault("RUST_MIN_STACK", "16777216")
     for key, prefix in (("HORIZON_HOME", "horizon-home-"), ("HORIZON_LAUNCHER_HOME", "horizon-launcher-home-"),
                         ("XDG_DATA_HOME", "horizon-xdg-data-"), ("XDG_CONFIG_HOME", "horizon-xdg-config-")):
         if not env.get(key):
@@ -199,13 +203,14 @@ def varint(value):
 def parse_varint(data, pos):
     """The VarInt at data[pos]: (the position after it, its unsigned value)."""
     value = shift = 0
-    while True:
+    for _ in range(5):
         b = data[pos]
         pos += 1
         value |= (b & 0x7F) << shift
         shift += 7
         if not b & 0x80:
             return pos, value
+    raise ValueError("VarInt too big")
 
 
 def fbits(value):

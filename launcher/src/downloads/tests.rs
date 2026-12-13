@@ -375,6 +375,23 @@ async fn metadata_never_follows_an_insecure_redirect() {
         assert!(redirect_target(&secure, target).is_err());
     }
 }
+
+#[test]
+fn an_initial_plain_http_url_is_refused_before_any_request() {
+    let engine = Downloader::new(config()).unwrap();
+    for url in [
+        "http://example.invalid/version.json",
+        "http://maven.example/org/x.jar",
+        "ftp://example.invalid/x",
+    ] {
+        let error = run(engine.metadata(url, &AtomicBool::new(false))).unwrap_err();
+        assert!(error.contains("HTTPS"), "{url}: {error}");
+    }
+    // Loopback http stays fetchable: every fixture server above serves on it.
+    assert!(crate::proxy::secure_url("http://127.0.0.1:8130/file"));
+    assert!(crate::proxy::secure_url("https://example.invalid/file"));
+}
+
 #[tokio::test]
 #[ignore = "daily"]
 async fn missing_or_malformed_hashes_never_reuse_cache_or_start_a_request() {
@@ -555,6 +572,85 @@ async fn global_budget_covers_two_hosts_metadata_and_segment_streams() {
     assert!(a.state.peak.load(Relaxed) <= 2);
     assert!(b.state.peak.load(Relaxed) <= 2);
 }
+#[test]
+fn http_installation_matches_the_existing_layout_and_runtime() {
+    let body = br#"{"objects":{}}"#.to_vec();
+    let server = run(Server::new(body.clone(), Duration::ZERO));
+    let legacy = tempfile::tempdir().unwrap();
+    let concurrent = tempfile::tempdir().unwrap();
+    let hash = format!("{:x}", Sha1::digest(&body));
+    let file = |route: &str| serde_json::json!({"url":format!("{}{route}",server.url),"sha1":hash,"size":body.len(),"path":"org/fake/library.jar"});
+    let manifest=serde_json::json!({"downloads":{"client":file("/client")},"libraries":[{"downloads":{"artifact":file("/library")}}],"assetIndex":{"id":"test","url":format!("{}/index",server.url),"sha1":hash,"size":body.len()}}).to_string();
+    let pins = crate::sources::Pins::for_version(
+        "test",
+        &format!("{:x}", Sha1::digest(manifest.as_bytes())),
+    );
+    let cancel = AtomicBool::new(false);
+    let fetch = |url: &str| {
+        Ok(if url.ends_with("test.json") {
+            manifest.as_bytes().to_vec()
+        } else {
+            body.clone()
+        })
+    };
+    crate::mojang::download(&pins, legacy.path(), "osx", 2, &fetch, &cancel, &|_| {}).unwrap();
+    crate::mojang::download_http(
+        &pins,
+        concurrent.path(),
+        "osx",
+        16,
+        &fetch,
+        &cancel,
+        &|_| {},
+    )
+    .unwrap();
+    for path in [
+        "versions/test/test.json",
+        "versions/test/test.jar",
+        "libraries/org/fake/library.jar",
+        "assets/indexes/test.json",
+    ] {
+        assert_eq!(
+            std::fs::read(legacy.path().join(path)).unwrap(),
+            std::fs::read(concurrent.path().join(path)).unwrap()
+        );
+    }
+    let platform = crate::mojang::java_platform().unwrap();
+    let runtime_manifest=serde_json::json!({"files":{"bin/java":{"type":"file","executable":true,"downloads":{"raw":file("/java")}}}}).to_string();
+    let index=serde_json::json!({platform:{"test-runtime":[{"version":{"name":"test"},"manifest":{"url":"https://manifest.test/runtime","sha1":format!("{:x}",Sha1::digest(runtime_manifest.as_bytes()))}}]}}).to_string();
+    let runtime_fetch = |url: &str| {
+        Ok(if url.ends_with("all.json") {
+            index.as_bytes().to_vec()
+        } else if url == "https://manifest.test/runtime" {
+            runtime_manifest.as_bytes().to_vec()
+        } else {
+            body.clone()
+        })
+    };
+    let old = crate::mojang::java_runtime(
+        "test-runtime",
+        legacy.path(),
+        2,
+        &runtime_fetch,
+        &cancel,
+        &|_| {},
+    )
+    .unwrap();
+    let new = crate::mojang::java_runtime_http(
+        "test-runtime",
+        concurrent.path(),
+        16,
+        &runtime_fetch,
+        &cancel,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(old.join("bin/java")).unwrap(),
+        std::fs::read(new.join("bin/java")).unwrap()
+    );
+}
+
 #[tokio::test]
 #[ignore = "daily"]
 async fn range_probes_honor_retry_after_before_any_followup_request() {
@@ -750,4 +846,50 @@ async fn changing_proxy_routes_never_reuses_a_previous_hosts_keepalive_pool() {
     assert!(engine
         .client_for_proxy(Some("socks3://127.0.0.1:9".into()))
         .is_err());
+}
+
+/// Poisons `lock` with a scoped thread that panics holding it, as a panicking launcher thread would.
+fn poison_lock<T: Send>(lock: &std::sync::Mutex<T>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::thread::scope(|scope| {
+            let thread = scope.spawn(|| {
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                panic!("deliberately poisoned lock");
+            });
+            let _ = thread.join();
+        });
+    }));
+    assert!(lock.lock().is_err(), "the lock is poisoned");
+}
+
+#[test]
+fn a_poisoned_client_cache_recovers_for_the_next_request() {
+    let engine = Downloader::new(config()).unwrap();
+    poison_lock(&engine.clients);
+    // The direct client is read back through the recovered lock.
+    assert!(engine.client_for_proxy(None).is_ok());
+    // And a proxied one is built and cached through it too.
+    let proxied = "http://127.0.0.1:9".to_owned();
+    assert!(engine.client_for_proxy(Some(proxied.clone())).is_ok());
+    assert!(engine.client_for_proxy(Some(proxied)).is_ok());
+    // The visible-metrics slot recovers the same way, on a slot of its own.
+    let metrics = Arc::new(Metrics {
+        counters: Counters::default(),
+        started: Instant::now(),
+    });
+    metrics.counters.active.fetch_add(1, Relaxed);
+    let visible = Mutex::new(Some(Arc::downgrade(&metrics)));
+    assert_eq!(
+        current_progress_in(&visible).map(|p| p.active),
+        Some(1),
+        "shown before the poison"
+    );
+    poison_lock(&visible);
+    assert_eq!(
+        current_progress_in(&visible).map(|p| p.active),
+        Some(1),
+        "still shown through the recovered lock"
+    );
+    *visible.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    assert!(current_progress_in(&visible).is_none());
 }

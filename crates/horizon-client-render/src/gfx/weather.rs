@@ -1,7 +1,7 @@
 //! Weather's unsplit quads, using the entity atlas/lightmap resources.
 use crate::weather::{Time, Vertex};
 
-pub(super) struct Weather {
+pub struct Weather {
     pipeline: wgpu::RenderPipeline,
     /// The layouts of groups 0 (the entities') and 1 (the fall clock), for a native pack's
     /// weather pipeline.
@@ -122,8 +122,17 @@ impl Weather {
             return;
         }
         if vertices.len() > self.capacity {
-            self.capacity = vertices.len().next_power_of_two();
-            self.vertices = Self::buffer(device, self.capacity);
+            let capacity = vertices.len().next_power_of_two();
+            let kind = super::frame_targets::Kind::Buffers;
+            // Without the room (#13624) the frame draws no weather, and the old buffer stays.
+            let Some(buffer) =
+                super::frame_targets::made(device, kind, || Self::buffer(device, capacity))
+            else {
+                self.count = 0;
+                return;
+            };
+            self.capacity = capacity;
+            self.vertices = buffer;
         }
         uploads.buffer(encoder, &self.vertices, 0, bytemuck::cast_slice(vertices));
         uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&time));
@@ -265,30 +274,26 @@ pub(super) fn native_pipeline(
             constants: &present,
             ..Default::default()
         };
-        let attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32x4,3=>Float32];
-        let buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &attributes,
-        })];
-        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        let attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32x4,
+            3=>Float32x4,4=>Uint32x4,5=>Unorm8x4,6=>Uint8x4,7=>Uint32];
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(&stage.label),
+            label: Some("Native shader pack weather"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some("horizon_weather_vs"),
                 compilation_options: options.clone(),
-                buffers: &buffers,
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attributes,
+                })],
             },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_stencil()),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
@@ -296,7 +301,15 @@ pub(super) fn native_pipeline(
                 compilation_options: options,
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendState::ALPHA_BLENDING.color,
+                        // The frame's alpha stays as the surfaces left it.
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),

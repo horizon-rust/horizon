@@ -13,6 +13,7 @@ use horizon_client::{
     text::{self, ClickEvent, InlineObject, Style, Text},
 };
 use horizon_core::nbt::{JavaString, Tag};
+use horizon_gameplay::commands::profiler::filename_date_time;
 use horizon_protocol::packets::{
     Empty,
     play::{self, Clientbound as C, DialogHolder},
@@ -31,9 +32,8 @@ pub(in crate::game) struct ProfileFetch {
 
 /// `ResolvableProfile.CODEC` of a resolved profile as NBT (`id` as an int
 /// array, `name`, and `properties` only when there are some, each with its
-/// `signature` only when signed), and the same as the JSON a head object
-/// draws from.
-fn encode_profile(profile: &ResolvedProfile) -> (Tag, serde_json::Value) {
+/// `signature` only when signed).
+fn encode_profile(profile: &ResolvedProfile) -> Tag {
     let ints = [
         (profile.id >> 96) as i32,
         (profile.id >> 64) as i32,
@@ -44,27 +44,32 @@ fn encode_profile(profile: &ResolvedProfile) -> (Tag, serde_json::Value) {
         ("id", Tag::IntArray(ints.to_vec())),
         ("name", Tag::String(profile.name.as_str().into())),
     ];
-    let mut json = serde_json::json!({ "id": ints, "name": profile.name });
     if !profile.properties.is_empty() {
-        let mut list = Vec::new();
-        let mut json_list = Vec::new();
-        for (name, value, signature) in &profile.properties {
-            let mut entry = vec![
-                ("name", Tag::String(name.as_str().into())),
-                ("value", Tag::String(value.as_str().into())),
-            ];
-            let mut j = serde_json::json!({ "name": name, "value": value });
-            if let Some(signature) = signature {
-                entry.push(("signature", Tag::String(signature.as_str().into())));
-                j["signature"] = signature.clone().into();
-            }
-            list.push(Tag::compound(entry));
-            json_list.push(j);
-        }
+        let list = profile
+            .properties
+            .iter()
+            .map(|(name, value, signature)| {
+                let mut entry = vec![
+                    ("name", Tag::String(name.as_str().into())),
+                    ("value", Tag::String(value.as_str().into())),
+                ];
+                if let Some(signature) = signature {
+                    entry.push(("signature", Tag::String(signature.as_str().into())));
+                }
+                Tag::compound(entry)
+            })
+            .collect();
         fields.push(("properties", Tag::List(list)));
-        json["properties"] = json_list.into();
     }
-    (Tag::compound(fields), json)
+    Tag::compound(fields)
+}
+/// `PlayerSprite.defaultFallback`: `[<name> head]`, or `[unknown player head]`
+/// for a profile with no name.
+fn head_fallback(profile: &Tag) -> String {
+    match profile.get("name") {
+        Some(Tag::String(name)) => format!("[{} head]", name.to_string_lossy()),
+        _ => "[unknown player head]".to_owned(),
+    }
 }
 #[cfg(test)]
 mod fetchprofile_tests {
@@ -76,9 +81,8 @@ mod fetchprofile_tests {
             name: "Steve".into(),
             properties: Vec::new(),
         };
-        let (tag, json) = encode_profile(&profile);
+        let tag = encode_profile(&profile);
         assert_eq!(snbt::to_snbt(&tag), "{id:[I;1,2,3,4],name:\"Steve\"}");
-        assert!(json.get("properties").is_none());
     }
     #[test]
     fn properties_keep_the_signature_only_when_signed() {
@@ -90,7 +94,7 @@ mod fetchprofile_tests {
                 ("other".into(), "w".into(), None),
             ],
         };
-        let (tag, _) = encode_profile(&profile);
+        let tag = encode_profile(&profile);
         assert_eq!(
             snbt::to_snbt(&tag),
             "{id:[I;0,0,0,1],name:\"Alex\",properties:[{name:\"textures\",signature:\"s\",value:\"v\"},{name:\"other\",value:\"w\"}]}"
@@ -108,6 +112,9 @@ pub(in crate::game) struct CommandExtras {
     /// `/spectate` for a guest: connection and the camera's network id
     /// (None to stop), taken in the guests' tick.
     pub camera_requests: Vec<(u32, Option<i32>)>,
+    /// The spectators of entities that went through a portal, taken along in
+    /// the guests' tick (`Entity.teleportSpectators`).
+    pub camera_travels: Vec<super::super::server_travel::CameraTravel>,
     /// ServerPlayer.postEffects, in insertion order.
     pub post_effects: Vec<String>,
     /// MinecraftServer's tick profiler (`/debug start`): when it started and
@@ -142,40 +149,11 @@ pub(in crate::game) struct CommandExtras {
     pub pregen: Option<super::pregen::PregenTask>,
 }
 
-use horizon_core::version::{BUILD_TIME, DATA_VERSION, STABLE, VANILLA_VERSION, VERSION_ID};
-
 fn num(n: impl std::fmt::Display) -> Text {
     Text::literal(n.to_string())
 }
 fn tr_error(key: &str, args: &[Text]) -> CommandError {
     CommandError::new(Text::translate(key, args))
-}
-/// `String.format(Locale.ROOT, "%.2f", v)`.
-fn two_places(v: f64) -> String {
-    super::percent_f(v, 2)
-}
-/// `Util.getFilenameFormattedDateTime` (`yyyy-MM-dd_HH.mm.ss`, local time).
-fn filename_date_time() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let (y, mo, d, h, mi, s) = civil(secs);
-    format!("{y:04}-{mo:02}-{d:02}_{h:02}.{mi:02}.{s:02}")
-}
-/// UTC civil date and time of a Unix timestamp.
-fn civil(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d, rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
 impl Game<'_> {
@@ -208,7 +186,7 @@ impl Game<'_> {
         if target == Some(player) {
             return Err(err("commands.spectate.self", &[]));
         }
-        if !self.spectator() {
+        if !self.target_spectator(player) {
             return Err(tr_error(
                 "commands.spectate.not_spectator",
                 &[self.target_name(player)],
@@ -733,33 +711,33 @@ impl Game<'_> {
 
     // ---- /kick ----------------------------------------------------------
 
-    /// `KickCommand.kickPlayers`: only guests of a published world can be
-    /// kicked; the owner never.
+    /// `KickCommand.kickPlayers`: the players the selector finds, only on a
+    /// published world, and the owner never.
     pub(super) fn cmd_kick(&mut self, ctx: &Context) -> R<i32> {
         let selector = match ctx.get("targets") {
             Some(Arg::Entity(s)) => Some(s.clone()),
             _ => None,
         };
-        // EntityArgument.getPlayers runs before the published check.
-        let host = self.entities(ctx, "targets", true).unwrap_or_default();
-        let guests: Vec<(u32, String)> = match (&self.lan, &selector) {
-            (Some(lan), Some(s)) => lan
-                .hub
-                .guests
-                .iter()
-                .filter(|g| {
-                    (g.participates_online() || g.is_fake())
-                        && lan.hub.singleplayer_owner != Some(g.uuid)
-                })
-                .filter(|g| match &s.player_name {
-                    Some(name) => g.name.eq_ignore_ascii_case(name),
-                    None => s.kind == 'a' || s.kind == 'e',
-                })
-                .map(|g| (g.conn, g.name.clone()))
-                .collect(),
-            _ => Vec::new(),
-        };
-        if host.is_empty() && guests.is_empty() {
+        // EntityArgument.getPlayers, and its not-found error, run before the
+        // published check.
+        let mut targets = self.entities(ctx, "targets", true).unwrap_or_default();
+        // A connectionless player a mod made (`Host::fake_player`) is no
+        // selector's player (`PlayerList`), though `/kick` reaches it as it
+        // reaches a guest.
+        if let Some(s) = &selector {
+            targets.extend(
+                self.lan
+                    .iter()
+                    .flat_map(|lan| lan.hub.guests.iter())
+                    .filter(|g| g.is_fake())
+                    .filter(|g| match &s.player_name {
+                        Some(name) => g.name.eq_ignore_ascii_case(name),
+                        None => s.kind == 'a' || s.kind == 'e',
+                    })
+                    .map(|g| Target::Guest(g.conn)),
+            );
+        }
+        if targets.is_empty() {
             return Err(err("argument.entity.notfound.player", &[]));
         }
         if self.lan.is_none() || (self.serving() && self.published_port().is_none()) {
@@ -781,13 +759,36 @@ impl Game<'_> {
             )]),
         };
         let mut count = 0;
-        for (conn, name) in guests {
+        for target in targets {
+            // A target is a guest of the hub: the one whose turn it is for the
+            // player in place, and none while the host's own player is in
+            // place (a LAN world's is the singleplayer owner).
+            let conn = match target {
+                Target::Guest(conn) => Some(conn),
+                Target::Player => self.lan_acting,
+                _ => None,
+            };
+            let Some(conn) = conn else { continue };
+            let Some((name, uuid)) = self.command_guest(conn).map(|g| (g.name.clone(), g.uuid))
+            else {
+                continue;
+            };
+            // KickCommand.kickPlayers: `isSingleplayerOwner` is never kicked,
+            // and a selector that found only them fails as if it found nobody.
+            if self
+                .lan
+                .as_ref()
+                .is_some_and(|l| l.hub.singleplayer_owner == Some(uuid))
+            {
+                continue;
+            }
             if let Some(lan) = self.lan.as_mut() {
                 lan.hub.kick(conn, tag.clone());
             }
+            // `KickCommand.kickPlayers` names them by `Player.getDisplayName`.
             self.feedback(Text::translate(
                 "commands.kick.success",
-                &[Text::literal(name), reason.clone()],
+                &[self.player_text(&name, uuid), reason.clone()],
             ));
             count += 1;
         }
@@ -802,7 +803,7 @@ impl Game<'_> {
     /// `FetchProfileCommand.resolveName` and `resolveId`: the lookup runs on
     /// background threads (`Util.nonCriticalIoPool`, here the cached profile
     /// resolver's), and the answer is reported by a later tick;
-    /// `printForEntity` reports the player's own profile at once.
+    /// `printForEntity` reports an avatar's own profile at once.
     pub(super) fn cmd_fetchprofile(&mut self, ctx: &Context) -> R<i32> {
         if ctx.literals.iter().any(|l| l == "name") {
             let name = match ctx.get("name") {
@@ -833,25 +834,79 @@ impl Game<'_> {
             return Ok(1);
         }
         let t = self.one_entity(ctx, "entity", false)?;
-        if t != Target::Player {
+        self.print_for_entity(t)
+    }
+    /// `FetchProfileCommand.printForEntity`: an avatar (a player or a
+    /// mannequin) reports its own profile; any other entity has none.
+    fn print_for_entity(&mut self, t: Target) -> R<i32> {
+        if !self.print_for_avatar(t) {
             return Err(tr_error(
                 "commands.fetchprofile.no_profile",
                 &[self.target_name(t)],
             ));
         }
-        // The player in place: a guest's own profile while their command runs.
-        let id = horizon_client::lan::playerdata::ints_uuid(self.acting_uuid());
-        let name = self.acting_player_name().to_owned();
-        self.report_resolved_profile(
-            "commands.fetchprofile.entity.success",
-            Text::literal(&name),
-            &ResolvedProfile {
-                id,
-                name,
-                properties: Vec::new(),
-            },
-        );
         Ok(1)
+    }
+    /// `Avatar.getProfile` as `ResolvableProfile.CODEC` encodes it, or None for
+    /// an entity that is no avatar. A player's is its resolved login profile
+    /// (`ResolvableProfile.createResolved(getGameProfile())`: id, name and the
+    /// skin's signed properties); a mannequin's is the `DATA_PROFILE` it was
+    /// given, as it saves it (`{}` for `DEFAULT_PROFILE`).
+    pub(super) fn avatar_profile(&self, t: Target) -> Option<Tag> {
+        // A guest's `getGameProfile`: the properties its player list entry publishes, which
+        // for the integrated server's owner (who logs in with none) are the signed-in
+        // account's, with a mod's overrides by name.
+        let guest_profile = |conn: u32| {
+            let host = self.lan.as_ref()?;
+            let i = host.hub.guests.iter().position(|g| g.conn == conn)?;
+            let g = &host.hub.guests[i];
+            Some(ResolvedProfile {
+                id: g.uuid,
+                name: g.name.clone(),
+                properties: host
+                    .hub
+                    .listed_profile_properties(i)
+                    .into_iter()
+                    .map(|p| (p.name, p.value, p.signature))
+                    .collect(),
+            })
+        };
+        let profile = match t {
+            // The player in place: a guest's own login profile while their
+            // command runs.
+            Target::Player => match self.lan_acting.and_then(guest_profile) {
+                Some(profile) => profile,
+                None => ResolvedProfile {
+                    id: horizon_client::lan::playerdata::ints_uuid(self.acting_uuid()),
+                    name: self.acting_player_name().to_owned(),
+                    properties: Vec::new(),
+                },
+            },
+            Target::Guest(conn) => guest_profile(conn)?,
+            Target::Mob(id) => {
+                let m = self.mobs.iter().find(|m| m.id == id)?;
+                if m.species() != horizon_client::mobs::Species::Mannequin {
+                    return None;
+                }
+                return Some(m.profile.as_ref().map_or_else(
+                    || Tag::Compound(Default::default()),
+                    horizon_client::entity_nbt::profile_nbt,
+                ));
+            }
+            _ => return None,
+        };
+        Some(encode_profile(&profile))
+    }
+    /// `FetchProfileCommand.printForAvatar`: an avatar's own profile under its
+    /// display name (`Avatar.getDisplayName`), reported as
+    /// `reportResolvedProfile` does. False for an entity that is no avatar.
+    pub(super) fn print_for_avatar(&mut self, t: Target) -> bool {
+        let Some(profile) = self.avatar_profile(t) else {
+            return false;
+        };
+        let name = self.target_name(t);
+        self.report_resolved_profile("commands.fetchprofile.entity.success", name, profile);
+        true
     }
     /// The answers of the profile lookups that have come in
     /// (`server.execute(() -> result.ifPresentOrElse(...))`).
@@ -862,12 +917,12 @@ impl Game<'_> {
         self.cmds
             .profile_fetches
             .iter()
-            .any(|f| matches!(resolver.state(&f.key), Resolve::Pending))
+            .any(|f| matches!(resolver.state_for_game(&f.key), Resolve::Pending))
     }
     fn tick_profile_fetches(&mut self) {
         let fetches = std::mem::take(&mut self.cmds.profile_fetches);
         for fetch in fetches {
-            let state = self.skin_profiles.borrow_mut().state(&fetch.key);
+            let state = self.skin_profiles.borrow_mut().state_for_game(&fetch.key);
             match state {
                 Resolve::Pending => self.cmds.profile_fetches.push(fetch),
                 Resolve::Done(result) => {
@@ -876,7 +931,7 @@ impl Game<'_> {
                         Some(profile) => self.report_resolved_profile(
                             &format!("commands.fetchprofile.{}.success", fetch.kind),
                             fetch.argument,
-                            &profile,
+                            encode_profile(&profile),
                         ),
                         None => self.command_failure(Text::translate(
                             &format!("commands.fetchprofile.{}.failure", fetch.kind),
@@ -888,17 +943,18 @@ impl Game<'_> {
             }
         }
     }
+    /// The profile of the guest `conn`, a player an operator picked with
+    /// `include_data` (`handlePickItemFromEntity` calls `printForAvatar`).
+    pub(in crate::game) fn report_guest_avatar_profile(&mut self, conn: u32) {
+        self.print_for_avatar(Target::Guest(conn));
+    }
     /// `FetchProfileCommand.reportResolvedProfile`: the profile as
     /// `ResolvableProfile.CODEC` encodes it (`id`, `name`, and `properties`
     /// only when there are some), four clickable actions and the head object,
     /// sent with `sendSuccess(..., false)`.
-    fn report_resolved_profile(
-        &mut self,
-        message_id: &str,
-        argument: Text,
-        profile: &ResolvedProfile,
-    ) {
-        let (profile_tag, json) = encode_profile(profile);
+    fn report_resolved_profile(&mut self, message_id: &str, argument: Text, profile_tag: Tag) {
+        let json = horizon_client::scoreboard::tag_to_json(&profile_tag);
+        let fallback = head_fallback(&profile_tag);
         let encoded_profile = snbt::to_snbt(&profile_tag);
         // `Component.object(new PlayerSprite(profile, true))`, encoded: `hat`
         // is left out at its default.
@@ -909,7 +965,7 @@ impl Game<'_> {
                 inline_object: Some(InlineObject::Player {
                     profile: json.into(),
                     hat: true,
-                    fallback: format!("[{} head]", profile.name),
+                    fallback,
                 }),
                 ..Style::default()
             },
@@ -957,101 +1013,20 @@ impl Game<'_> {
 
     /// `PublishCommand.publish` with `IntegratedServer.publishServer`.
     pub(super) fn cmd_publish(&mut self, ctx: &Context) -> R<i32> {
-        let allow = matches!(ctx.get("allowCommands"), Some(Arg::Bool(true)));
-        let port = match ctx.get("port") {
-            Some(Arg::Int(p)) => *p,
-            // HttpUtil.getAvailablePort.
-            _ => std::net::TcpListener::bind((
-                if std::env::var_os("HORIZON_TEST_LOOPBACK").is_some_and(|v| v == "1") {
-                    "127.0.0.1"
-                } else {
-                    "0.0.0.0"
-                },
-                0,
-            ))
-            .and_then(|l| l.local_addr())
-            .map_or(25564, |a| i32::from(a.port())),
-        };
-        let published = if self.serving() {
-            self.published_port()
-        } else {
-            self.lan.as_ref().map(|l| l.settings.port)
-        };
-        if let Some(port) = published {
-            return Err(err("commands.publish.alreadyPublished.lan", &[&port]));
-        }
-        let settings = super::super::lan::LanSettings {
-            port: port as u16,
-            guest_commands: allow,
-            force_game_mode: false,
-        };
-        // A dedicated server is open from the start (`published` above).
-        let started = self.serving() && self.publish(settings).is_ok();
-        if !started {
-            return Err(err("commands.publish.failed", &[]));
-        }
-        let port_text = port.to_string();
-        let link = Text::literal(port_text.clone()).with_style(&Style {
-            color: Some(text::GREEN),
-            hover: Some(std::sync::Arc::new(Text::translate("chat.copy.click", &[]))),
-            ..Style::default()
-        });
-        self.feedback(Text::translate(
-            "commands.publish.started.lan",
-            &[Text::translate("chat.square_brackets", &[link])],
-        ));
-        Ok(port)
+        horizon_gameplay::commands::publish::publish(self, ctx)
     }
     pub(super) fn cmd_unpublish(&mut self) -> R<i32> {
-        if !self.unpublish() {
-            return Err(err("commands.unpublish.notPublished", &[]));
-        }
-        self.feedback(Text::translate("commands.unpublish.success", &[]));
-        Ok(1)
+        horizon_gameplay::commands::publish::unpublish(self)
     }
 
     // ---- /debug, /jfr, /version -----------------------------------------
 
     pub(super) fn cmd_debug(&mut self, ctx: &Context) -> R<i32> {
-        if ctx.literals.iter().any(|l| l == "function") {
-            return self.cmd_debug_function(ctx);
-        }
-        // MinecraftServer.isTimeProfilerRunning / startTimeProfiler /
-        // stopTimeProfiler: a stop before the delayed start took effect
-        // reports empty results and leaves the start pending.
-        let running = self.cmds.profiler_delay || self.cmds.profiler.is_some();
-        if ctx.literals.iter().any(|l| l == "start") {
-            if running {
-                return Err(err("commands.debug.alreadyRunning", &[]));
-            }
-            self.cmds.profiler_delay = true;
-            self.feedback(Text::translate("commands.debug.started", &[]));
-            return Ok(0);
-        }
-        if !running {
-            return Err(err("commands.debug.notRunning", &[]));
-        }
-        let (seconds, ticks) = match self.cmds.profiler.take() {
-            Some((started, ticks)) => (
-                started.elapsed().as_nanos() as f64 / 1.0e9,
-                (self.ticks - ticks) as f64,
-            ),
-            None => (0.0, 0.0),
-        };
-        let tps = ticks / seconds;
-        self.feedback(Text::translate(
-            "commands.debug.stopped",
-            &[
-                Text::literal(two_places(seconds)),
-                num(ticks as i64),
-                Text::literal(two_places(tps)),
-            ],
-        ));
-        Ok(tps as i32)
+        horizon_gameplay::commands::profiler::debug(self, ctx)
     }
     /// `DebugCommand.TraceCustomExecutor`: run the functions with a tracer
     /// writing to `debug/debug-trace-<time>.txt`.
-    fn cmd_debug_function(&mut self, ctx: &Context) -> R<i32> {
+    pub(super) fn cmd_debug_function(&mut self, ctx: &Context) -> R<i32> {
         if !self.exec.functions.is_empty() {
             return Err(err("commands.debug.function.noRecursion", &[]));
         }
@@ -1131,94 +1106,17 @@ impl Game<'_> {
     /// `/jfr start|stop` (JfrCommand). Horizon has no JVM flight recorder:
     /// the recording is its own tick timing, dumped as JSON.
     pub(super) fn cmd_jfr(&mut self, ctx: &Context) -> R<i32> {
-        if ctx.literals.iter().any(|l| l == "start") {
-            if self.cmds.jfr.is_some() {
-                return Err(err("commands.jfr.start.failed", &[]));
-            }
-            let stamp = filename_date_time();
-            self.cmds.jfr = Some((Instant::now(), self.ticks, stamp));
-            self.feedback(Text::translate("commands.jfr.started", &[]));
-            return Ok(1);
-        }
-        let Some((started, ticks, stamp)) = self.cmds.jfr.take() else {
-            return Err(tr_error(
-                "commands.jfr.dump.failed",
-                &[Text::literal("Not currently profiling")],
-            ));
-        };
-        let relative = format!("debug/client-{stamp}.json");
-        let path = std::env::current_dir().unwrap_or_default().join(&relative);
-        let report = serde_json::json!({
-            "environment": "client",
-            "seconds": started.elapsed().as_secs_f64(),
-            "ticks": self.ticks - ticks,
-        });
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, report.to_string()));
-        if let Err(e) = written {
-            return Err(tr_error(
-                "commands.jfr.dump.failed",
-                &[Text::literal(e.to_string())],
-            ));
-        }
-        let file = Text::literal(relative).underlined().with_style(&Style {
-            hover: Some(std::sync::Arc::new(Text::translate("chat.copy.click", &[]))),
-            ..Style::default()
-        });
-        self.feedback(Text::translate("commands.jfr.stopped", &[file]));
-        Ok(1)
+        horizon_gameplay::commands::profiler::jfr(self, ctx)
     }
 
     /// `VersionCommand.dumpVersion`'s lines: Horizon reports the version it
     /// implements.
     pub(in crate::game) fn version_lines(&self) -> Vec<Text> {
-        let protocol = horizon_protocol::PROTOCOL_VERSION;
-        let mut lines: Vec<Text> = [
-            ("commands.version.id", vec![Text::literal(VERSION_ID)]),
-            (
-                "commands.version.name",
-                vec![Text::literal(VANILLA_VERSION)],
-            ),
-            ("commands.version.data", vec![num(DATA_VERSION)]),
-            ("commands.version.series", vec![Text::literal("main")]),
-            (
-                "commands.version.protocol",
-                vec![num(protocol), Text::literal(format!("0x{protocol:x}"))],
-            ),
-            (
-                "commands.version.build_time",
-                vec![Text::literal(BUILD_TIME)],
-            ),
-            (
-                "commands.version.pack.resource",
-                vec![Text::literal("97.1")],
-            ),
-            ("commands.version.pack.data", vec![Text::literal("121.0")]),
-        ]
-        .into_iter()
-        .map(|(key, args)| Text::translate(key, &args))
-        .collect();
-        lines.push(Text::translate(
-            if STABLE {
-                "commands.version.stable.yes"
-            } else {
-                "commands.version.stable.no"
-            },
-            &[],
-        ));
-        lines
+        horizon_gameplay::commands::version::version_lines(horizon_protocol::PROTOCOL_VERSION)
     }
     /// `VersionCommand`.
     pub(super) fn cmd_version(&mut self) -> R<i32> {
-        if !self.command_source.is_some_and(|s| s.silent) {
-            self.system_message(Text::translate("commands.version.header", &[]));
-            for line in self.version_lines() {
-                self.system_message(line);
-            }
-        }
-        Ok(1)
+        horizon_gameplay::commands::version::version(self)
     }
 }
 
@@ -1292,7 +1190,11 @@ impl Game<'_> {
                 .ok()
                 .map(DialogHolder::Direct);
         }
-        // A registry id, written with or without its namespace.
+        self.registry_dialog(text)
+    }
+    /// An entry of the `minecraft:dialog` registry, by its id written with or
+    /// without its namespace.
+    pub(in crate::game) fn registry_dialog(&self, text: &str) -> Option<DialogHolder> {
         let id = if text.contains(':') {
             text.to_owned()
         } else {
@@ -1431,3 +1333,10 @@ mod waypoint_icon_save_tests {
         assert_eq!(Game::waypoint_icon_from_saved(Some(&no_style)), None);
     }
 }
+
+#[cfg(test)]
+#[path = "spectate_tests.rs"]
+mod spectate_tests;
+
+#[cfg(test)]
+mod kick_selector_tests;

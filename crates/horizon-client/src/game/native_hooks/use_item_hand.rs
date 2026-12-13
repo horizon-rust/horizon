@@ -38,12 +38,19 @@ impl Game<'_> {
             player_entity_id,
             result: &mut result,
         });
-        result.filter(|answer| {
+        let answer = result.filter(|answer| {
             !matches!(
                 answer,
                 mod_api::InteractionResult::Pass | mod_api::InteractionResult::TryWithEmptyHand
             )
-        })
+        });
+        // `ItemStack.useOn`: a consuming answer is a SUCCESS item interaction,
+        // so the server counts one use of the stack, as the broadcast
+        // ItemAfterBlock path does. A remote client only predicts here.
+        if answer.is_some_and(|answer| answer.consumes_action()) && self.remote.is_none() {
+            self.award_stat("used", &stack.item, 1);
+        }
+        answer
     }
 
     /// `Player.interactOn`: Fail skips this interaction, not the hand loop.
@@ -55,7 +62,8 @@ impl Game<'_> {
         let kind = self.target_type(entity);
         let stack = self.with_hand(hand, |g| g.held().cloned());
         let mut result = None;
-        self.native_entity_interact(hand, id, &kind, stack.as_ref(), &mut result);
+        let dimension = self.dim.id();
+        self.native_entity_interact(dimension, hand, id, &kind, stack.as_ref(), &mut result);
         match result? {
             mod_api::InteractionResult::Pass | mod_api::InteractionResult::TryWithEmptyHand => None,
             answer => Some(self.with_hand(hand, |g| g.interaction_consumed(answer))),

@@ -11,10 +11,10 @@ BlockScanUtils.findBlocksInSection	inline	crates/horizon-client-render/src/light
 BlockScanUtils.findBlocksWithCache	inline	crates/horizon-client/src/mobs/world.rs::MobWorld::nearest_block	gap: minor: first match in Manhattan box order, used by mob goals; explicit position lists are not generalised
 WorldBorder.getDistanceToBorder	port	crates/horizon-core/src/geometry/border.rs::BorderGeometry::distance_to_border	-
 WorldBorder.lerpSizeBetween	port	crates/horizon-client-render/src/worldborder.rs::WorldBorder::lerp_between	-
-WorldBorder.setSafeZone	port	crates/horizon-client/src/game/administration/commands/terrain_cmds.rs::Game::cmd_worldborder	plain field write in the /worldborder damage buffer arm; no listener notification
-WorldBorder.setDamagePerBlock	port	crates/horizon-client/src/game/administration/commands/terrain_cmds.rs::Game::cmd_worldborder	plain field write in the /worldborder damage amount arm; no listener notification
-WorldBorder.setWarningTime	port	crates/horizon-client/src/game/administration/commands/terrain_cmds.rs::Game::cmd_worldborder	plain field write in the /worldborder warning time arm; no listener notification
-WorldBorder.setWarningBlocks	port	crates/horizon-client/src/game/administration/commands/terrain_cmds.rs::Game::cmd_worldborder	plain field write in the /worldborder warning distance arm; no listener notification
+WorldBorder.setSafeZone	port	crates/horizon-gameplay/src/commands/worldborder.rs::worldborder	plain field write in the /worldborder damage buffer arm; no listener notification
+WorldBorder.setDamagePerBlock	port	crates/horizon-gameplay/src/commands/worldborder.rs::worldborder	plain field write in the /worldborder damage amount arm; no listener notification
+WorldBorder.setWarningTime	port	crates/horizon-gameplay/src/commands/worldborder.rs::worldborder	plain field write in the /worldborder warning time arm; no listener notification
+WorldBorder.setWarningBlocks	port	crates/horizon-gameplay/src/commands/worldborder.rs::worldborder	plain field write in the /worldborder warning distance arm; no listener notification
 WorldBorder.applyInitialSettings	inline	crates/horizon-client-render/src/worldborder.rs::WorldBorder::unpack	saved settings restored on every load; no initialized flag
 WorldBorder.MovingBorderExtent.getMinX	port	crates/horizon-core/src/geometry/border.rs::BorderGeometry::bounds	bounds returns all four edges
 WorldBorder.MovingBorderExtent.getMinZ	port	crates/horizon-core/src/geometry/border.rs::BorderGeometry::bounds	bounds returns all four edges
@@ -48,7 +48,7 @@ ChunkGenerator.getStructureGeneratingAt	port	crates/horizon-client/src/vanillage
 ChunkGenerator.applyBiomeDecoration	port	crates/horizon-world/src/worldgen/generator_decoration.rs::Decoration::decorate	biome feature placement; structure starts are placed in structure/start.rs
 ChunkGenerator.tryGenerateStructure	port	crates/horizon-world/src/worldgen/structure/start.rs::try_generate	-
 ChunkGenerator.fetchReferences	missing	-	minor: unsure: new starts begin at 0 references (start.rs); a previous start's reference count is not read
-ChunkGeneratorStructureState.createForFlat	inline	crates/horizon-world/src/worldgen/generator.rs::OverworldGenerator::flat	the flat generator's structure state: the flat level's minimum Y, structure_overrides narrowed with restrict_to, and stronghold rings on seed 0
+ChunkGeneratorStructureState.createForFlat	inline	crates/horizon-world/src/worldgen/generator/flat.rs::OverworldGenerator::flat	flat_pipeline narrows structure_overrides with restrict_to and sets ring_seed 0 for the stronghold rings, at the flat level's minimum Y
 ChunkGeneratorStructureState.createForNormal	port	crates/horizon-world/src/worldgen/generator_structures.rs::StructureState::new	-
 ChunkGeneratorStructureState.hasBiomesForStructureSet	port	crates/horizon-world/src/worldgen/generator_structures.rs::StructureState::new	keeps the sets with a structure in a possible biome
 ChunkGeneratorStructureState.getRingPositionsFor	port	crates/horizon-world/src/worldgen/generator_structures.rs::StructureState::ring_positions	-
@@ -72,7 +72,7 @@ LevelChunk.getBlockEntityNbtForSaving	port	crates/horizon-client/src/save/block_
 LevelChunk.removeGameEventListener	skip:java	-	listener registry bookkeeping; game events dispatch by position
 LevelChunk.removeBlockEntityTicker	skip:java	-	tickers are rebuilt from block state (block_entities.rs tickers)
 LevelChunk.runPostLoad	missing	-	minor: unsure: no post-load step for block entities found
-LevelChunk.replaceBiomes	port	crates/horizon-client/src/game/administration/commands/terrain_cmds.rs::Game::cmd_fillbiome	the /fillbiome command replaces the biomes of a region
+LevelChunk.replaceBiomes	port	crates/horizon-gameplay/src/commands/fillbiome.rs::fillbiome	the /fillbiome command replaces the biomes of a region
 LevelChunk.postProcessGeneration	port	crates/horizon-client/src/game/world/postprocess.rs::Game::postprocess_chunks	the marked positions are updated once the chunk is live (aquifer fluids, shape-dependent blocks)
 LevelChunk.promotePendingBlockEntity	skip:java	-	pending NBT slot; Horizon decodes block entities when they load (save.rs decode_block_entity)
 LevelChunk.unregisterTickContainerFromLevel	skip:java	-	tick container bookkeeping; scheduled ticks live in level/update.rs
@@ -81,7 +81,7 @@ LevelChunk.clearAllBlockEntities	port	crates/horizon-client-render/src/block_ent
 LevelChunk.registerAllBlockEntitiesAfterLevelLoad	skip:java	-	ticker registration after load; Horizon ticks the block entities it holds
 LevelChunk.addGameEventListener	skip:java	-	listener registry; game events dispatch by position
 LevelChunk.updateBlockEntityTicker	skip:java	-	ticker bookkeeping; tickers are rebuilt from block state (block_entities.rs tickers)
-LevelChunk.BoundTickingBlockEntity.tick	port	crates/horizon-client/src/game/blocks/block_entity_ticks.rs::Game::tick_block_entities	ticks every loaded block entity in one pass
+LevelChunk.BoundTickingBlockEntity.tick	port	crates/horizon-client/src/game/blocks/block_entity_ticks.rs::Game::tick_block_entities_with	tick_block_entities is its thin wrapper; the loop skips non-ticking chunks, removed or asleep tickers and ticks each live block entity; minor: no once-only invalid-state warning or crash-report category as vanilla's tick logs
 LevelChunkSection.recalcBlockCounts	missing	-	minor: unsure: no recount of block counts found; non-air counts are kept while writing
 LevelChunkSection.read	port	crates/horizon-protocol/src/chunk.rs::Section::read	reads block states and biomes together
 LevelChunkSection.readBiomes	inline	crates/horizon-protocol/src/chunk.rs::Section::read	-

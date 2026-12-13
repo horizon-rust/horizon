@@ -25,6 +25,15 @@ pub trait Rules {
     /// The enchantment definitions: what keeps worn armour on (`PREVENT_ARMOR_CHANGE`).
     fn enchantments(&self) -> &Enchantments;
     fn max_stack(&self, item: &str) -> u32;
+    /// `ItemStack.getMaxStackSize`: the stack's own `max_stack_size`
+    /// component, or vanilla's `getOrDefault` default of 1 when it is removed
+    /// (`!minecraft:max_stack_size`), else `max_stack`'s item size.
+    fn max_stack_of(&self, stack: &ItemStack) -> u32 {
+        stack
+            .own_max_stack_size()
+            .unwrap_or_else(|| self.max_stack(&stack.item))
+            .max(1)
+    }
     /// `Slot.mayPickup`: whether the stack in menu slot `slot` may be taken
     /// out. A block container's slots and the player's own allow it; a mod's
     /// menu can refuse.
@@ -83,11 +92,14 @@ pub struct Menu {
 
 /// What a mod menu type's crafting grid makes (`ResultContainer`), and the
 /// grid it was made from, so the game makes it again only when the grid
-/// changed.
+/// changed. `recipe` is that result's `recipeUsed`: a rebuilt menu over the
+/// unchanged grid recomputes with no hint, so it is restored with the result
+/// it shows (a recipe-book placement's, where another recipe matches too).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModCraft {
     pub grid: Vec<Option<ItemStack>>,
     pub result: Option<ItemStack>,
+    pub recipe: Option<String>,
 }
 
 /// Dispatch a mod menu type's `stillValid` answer for a player's block
@@ -104,41 +116,91 @@ pub fn native_menu_still_valid(
     crate::native_client_hooks::menu_still_valid(context, player, menu, pos, eye, valid);
 }
 
-/// Whether a menu of this type asks its parts `menu_still_valid`: only a mod
-/// menu type, and only when a part on it answers. Resolved once, when it opens.
+/// Dispatch a mod menu type's `stillValid` answer for a player's blockless
+/// menu (`Slots::Native`): `pos` is `None` (or the optional position passed when
+/// opened) and `valid` starts `true`; the scoped part may set it to `false`.
+#[inline(always)]
+pub fn native_blockless_menu_still_valid(
+    context: &LoopContext,
+    player: u128,
+    menu: &str,
+    pos: Option<[i32; 3]>,
+    eye: [f64; 3],
+    valid: &mut bool,
+) {
+    crate::native_client_hooks::blockless_menu_still_valid(context, player, menu, pos, eye, valid);
+}
+
+/// Whether a menu of this type asks its parts `menu_still_valid` or
+/// `blockless_menu_still_valid`: only a mod menu type, and only when a part on
+/// it answers. Resolved once, when it opens.
 pub fn asks_still_valid(mod_type: Option<&crate::containers::ModMenuType>, menu: &str) -> bool {
-    mod_type.is_some() && crate::native_client_hooks::menu_still_valid_listens(menu)
+    mod_type.is_some()
+        && (crate::native_client_hooks::menu_still_valid_listens(menu)
+            || crate::native_client_hooks::blockless_menu_still_valid_listens(menu))
 }
 
 impl Menu {
     /// `AbstractContainerMenu.stillValid` of this menu for the guest: its
     /// slots' own answer (`Slots::still_valid`), which the parts on its mod
-    /// menu type may change (`menu_still_valid`). Vanilla menu types, menus
-    /// with no block behind them (a chest vehicle, a native mod's menu) and
-    /// menus whose type no part answers are not asked, nor is one whose block
-    /// entities are gone: it closes.
+    /// menu type may change (`menu_still_valid` for block menus,
+    /// `blockless_menu_still_valid` for blockless `Slots::Native` menus).
+    /// Vanilla menu types, chest vehicles and menus whose type no part answers
+    /// are not asked, nor is a block menu whose block entities are gone: it closes.
     pub fn still_valid(&self, context: &LoopContext, world: &World, guest: &Guest) -> bool {
-        let block = match self.slots {
-            Slots::Block(k) | Slots::Double(k, _) => Some(k),
-            Slots::Ender => self.pos,
-            Slots::Native => None,
-        };
-        let Some(k) = block.filter(|k| self.asks_still_valid && k.1 != VEHICLE_KEY_Y) else {
+        if !self.asks_still_valid {
             return self.slots.still_valid(world, guest, self.pos);
-        };
-        if !self.slots.valid(world) {
-            return false;
         }
-        let mut valid = self.slots.in_reach(guest, self.pos);
-        native_menu_still_valid(
-            context,
-            guest.uuid,
-            &self.registry_id,
-            [k.0, k.1, k.2],
-            guest.eye(),
-            &mut valid,
-        );
-        valid
+        match self.slots {
+            Slots::Block(k) | Slots::Double(k, _) => {
+                if k.1 == VEHICLE_KEY_Y {
+                    return self.slots.still_valid(world, guest, self.pos);
+                }
+                if !self.slots.valid(world) {
+                    return false;
+                }
+                let mut valid = self.slots.in_reach(guest, self.pos);
+                native_menu_still_valid(
+                    context,
+                    guest.uuid,
+                    &self.registry_id,
+                    [k.0, k.1, k.2],
+                    guest.eye(),
+                    &mut valid,
+                );
+                valid
+            }
+            Slots::Ender => {
+                let Some(k) = self.pos.filter(|k| k.1 != VEHICLE_KEY_Y) else {
+                    return self.slots.still_valid(world, guest, self.pos);
+                };
+                if !self.slots.valid(world) {
+                    return false;
+                }
+                let mut valid = self.slots.in_reach(guest, self.pos);
+                native_menu_still_valid(
+                    context,
+                    guest.uuid,
+                    &self.registry_id,
+                    [k.0, k.1, k.2],
+                    guest.eye(),
+                    &mut valid,
+                );
+                valid
+            }
+            Slots::Native => {
+                let mut valid = true;
+                native_blockless_menu_still_valid(
+                    context,
+                    guest.uuid,
+                    &self.registry_id,
+                    self.pos.map(|k| [k.0, k.1, k.2]),
+                    guest.eye(),
+                    &mut valid,
+                );
+                valid
+            }
+        }
     }
 
     /// A mod menu type's linked slots and the containers behind them.
@@ -159,7 +221,7 @@ impl Menu {
     }
 
     /// The container slot of a mod menu type's crafting result, and what it shows.
-    fn craft_result(&self) -> Option<(usize, Option<ItemStack>)> {
+    pub(super) fn craft_result(&self) -> Option<(usize, Option<ItemStack>)> {
         let c = self.mod_type?.crafting?;
         Some((c.result, self.craft.as_ref().and_then(|c| c.result.clone())))
     }
@@ -213,6 +275,40 @@ pub enum SlotBacking {
     Native(usize),
 }
 
+/// A container slot's stack as the menu holds it, so a tick can compare it
+/// with the copy the client was last sent without copying it first.
+#[derive(Debug)]
+pub(super) enum SlotRef<'a> {
+    /// The slot of the menu's own storage (a block entity's, the ender
+    /// chest's, a mod's menu, the player's inventory): the stack where it
+    /// lies, `None` for an empty slot and for one the menu does not have.
+    Borrowed(Option<&'a ItemStack>),
+    /// A slot no storage holds as a list (`Menu::craft_result`, a mod menu
+    /// type's linked containers), read out and copied to be looked at.
+    Owned(Option<ItemStack>),
+}
+
+impl SlotRef<'_> {
+    /// Whether `sent` (the copy the menu keeps of what the client was last
+    /// told, none for a slot it never got) already holds this stack. Both
+    /// sides are compared by value: storages hand out a fresh `ItemStack`
+    /// every read, so the nested contents of a shulker or a book are
+    /// compared too.
+    pub(super) fn matches_sent(&self, sent: Option<&Option<ItemStack>>) -> bool {
+        match self {
+            SlotRef::Borrowed(now) => sent.is_some_and(|sent| sent.as_ref() == *now),
+            SlotRef::Owned(now) => sent == Some(now),
+        }
+    }
+    /// The slot's stack, copied if the menu lent it.
+    pub(super) fn into_stack(self) -> Option<ItemStack> {
+        match self {
+            SlotRef::Borrowed(now) => now.cloned(),
+            SlotRef::Owned(now) => now,
+        }
+    }
+}
+
 impl Slots {
     /// Optional persisted limits in the container's menu order.
     pub fn stack_limits(self, world: &World, size: usize) -> Vec<Option<u32>> {
@@ -253,6 +349,37 @@ impl Slots {
             Slots::Ender => Some(SlotBacking::Ender(n)),
             Slots::Native => Some(SlotBacking::Native(n)),
         }
+    }
+
+    /// Persistent backing for provenance, excluding the preview crafting result.
+    pub fn provenance_backing(
+        self,
+        world: &World,
+        guest: &Guest,
+        slot: usize,
+    ) -> Option<SlotBacking> {
+        if guest
+            .menu
+            .as_ref()
+            .and_then(Menu::craft_result)
+            .is_some_and(|(result, _)| result == slot)
+        {
+            return None;
+        }
+        if let Some((range, links)) = self.links_of(guest)
+            && range.contains(&slot)
+        {
+            let mut within = slot - range.start;
+            for &pos in links {
+                let len = shown(world, pos).map_or(0, <[_]>::len);
+                if within < len {
+                    return Some(SlotBacking::Block(pos, within));
+                }
+                within -= len;
+            }
+            return None;
+        }
+        self.backing(world, slot)
     }
 
     /// The guest's open mod menu's linked slots and their containers, when
@@ -308,35 +435,52 @@ impl Slots {
             .iter()
             .all(|k| k.1 == VEHICLE_KEY_Y || guest.within_block_range([k.0, k.1, k.2], 4.0))
     }
-    /// Container slot `n`.
-    pub fn get(self, world: &World, guest: &Guest, mut n: usize) -> Option<ItemStack> {
+    /// Container slot `n`, borrowed where the menu's storage can lend it: the
+    /// ender chest, a mod's menu and the block entities are, a crafting result
+    /// and the linked containers read out and copied. An empty slot and one
+    /// the menu does not have are both `Borrowed(None)`, as both are `None`
+    /// for [`Self::get`].
+    pub(super) fn get_ref<'a>(
+        self,
+        world: &'a World,
+        guest: &'a Guest,
+        mut n: usize,
+    ) -> SlotRef<'a> {
         if self == Slots::Ender {
-            return guest.ender_items.get(n).cloned().flatten();
+            return SlotRef::Borrowed(guest.ender_items.get(n).and_then(|s| s.as_ref()));
         }
         if self == Slots::Native {
-            return guest.native_menu.get(n).cloned().flatten();
+            return SlotRef::Borrowed(guest.native_menu.get(n).and_then(|s| s.as_ref()));
         }
         if let Some((slot, result)) = guest.menu.as_ref().and_then(Menu::craft_result)
             && slot == n
         {
-            return result;
+            return SlotRef::Owned(result);
         }
         if let Some((range, links)) = self.links_of(guest)
             && range.contains(&n)
         {
-            return read_links(world, links, range.len())
-                .into_iter()
-                .nth(n - range.start)
-                .flatten();
+            return SlotRef::Owned(
+                read_links(world, links, range.len())
+                    .into_iter()
+                    .nth(n - range.start)
+                    .flatten(),
+            );
         }
         for k in self.halves() {
-            let slots = shown(world, k)?;
+            let Some(slots) = shown(world, k) else {
+                return SlotRef::Borrowed(None);
+            };
             if n < slots.len() {
-                return slots[n].clone();
+                return SlotRef::Borrowed(slots[n].as_ref());
             }
             n -= slots.len();
         }
-        None
+        SlotRef::Borrowed(None)
+    }
+    /// Container slot `n`.
+    pub fn get(self, world: &World, guest: &Guest, n: usize) -> Option<ItemStack> {
+        self.get_ref(world, guest, n).into_stack()
     }
     /// Every container slot, in menu order.
     pub fn read(self, world: &World, guest: &Guest) -> Option<Vec<Option<ItemStack>>> {
@@ -584,7 +728,7 @@ impl View<'_> {
         } else {
             u32::MAX
         };
-        let item_max = rules.max_stack(&stack.item).max(1);
+        let item_max = rules.max_stack_of(stack);
         let Some(menu) = self
             .guest
             .menu
@@ -631,7 +775,28 @@ impl View<'_> {
         {
             return false;
         }
-        stack.is_none_or(|s| rules.may_pickup(i, s))
+        stack.is_none_or(|s| rules.may_pickup(i, s) && self.parts_may_pickup(i, s, rules))
+    }
+    /// The parts' `menu_slot_pickup` for `stack` in menu slot `i` of the guest's open container.
+    /// The guest's own inventory menu (window 0) is not asked here: its clicks run through
+    /// `Menu`, which asks as `PLAYER_INVENTORY_MENU`.
+    fn parts_may_pickup(&self, i: usize, stack: &ItemStack, rules: &dyn Rules) -> bool {
+        let Some(menu) = self
+            .guest
+            .menu
+            .as_ref()
+            .filter(|_| self.container.is_some())
+        else {
+            return true;
+        };
+        let (index, context) = self.slot_context(i);
+        crate::menu::apply_menu_slot_pickup(
+            rules.slot_rules(),
+            &menu.registry_id,
+            index,
+            stack,
+            context,
+        )
     }
     /// The ranges quick move uses: (container start..end, main, hotbar).
     fn player_ranges(&self) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
@@ -792,7 +957,7 @@ fn move_to(
                     context,
                     true,
                     u32::MAX,
-                    rules.max_stack(&stack.item).max(1),
+                    rules.max_stack_of(&stack),
                 )
                 .0
                 {
@@ -973,7 +1138,7 @@ pub fn click(
                     && let Ok(i) = usize::try_from(slot)
                     && let Some(stack) = view.get(i)
                 {
-                    let max = rules.max_stack(&stack.item).max(1);
+                    let max = rules.max_stack_of(&stack);
                     view.guest.carried = Some(ItemStack {
                         count: max,
                         ..stack
@@ -1123,7 +1288,7 @@ fn pickup(view: &mut View, slot: i32, button: i32, rules: &dyn Rules) {
                 // A slot that takes nothing gives onto the same carried item,
                 // as far as the hand holds (`tryRemove`).
                 if s.same_item_same_components(&c) {
-                    let max = rules.max_stack(&c.item).max(1).saturating_sub(c.count);
+                    let max = rules.max_stack_of(&c).saturating_sub(c.count);
                     let mut slot = HostedSlotView {
                         view,
                         slot: i,
@@ -1344,6 +1509,7 @@ fn add_to_inventory(
         &mut inventory,
         view.guest.selected,
         view.guest.creative(),
+        None,
         rules.items(),
         &mut stack,
     );
@@ -1370,7 +1536,7 @@ fn pickup_all(view: &mut View, slot: i32, button: i32, rules: &dyn Rules) {
     if view.get(i).is_some() && view.may_pickup(i, rules) {
         return;
     }
-    let max = rules.max_stack(&carried.item).max(1);
+    let max = rules.max_stack_of(&carried);
     // Button 0 walks the slots from the first, button 1 from the last.
     let order: Vec<usize> = if button == 0 {
         (0..view.len()).collect()
@@ -1448,7 +1614,7 @@ fn quick_craft(
                 slots.push(i);
             }
         }
-        _ => {
+        2 => {
             let Some((kind, slots)) = drag.take() else {
                 return;
             };
@@ -1466,7 +1632,7 @@ fn quick_craft(
                 return;
             }
             let mut remaining = i64::from(carried.count);
-            let item_max = rules.max_stack(&carried.item).max(1);
+            let item_max = rules.max_stack_of(&carried);
             let count = slots.len();
             for i in slots {
                 if !view.enabled(i)
@@ -1501,6 +1667,8 @@ fn quick_craft(
             carried.count = remaining.max(0) as u32;
             view.guest.carried = (carried.count > 0).then_some(carried);
         }
+        // `getQuickcraftHeader` 3 is no stage: `resetQuickCraft`, and no stack moves.
+        _ => *drag = None,
     }
 }
 
@@ -1693,6 +1861,61 @@ pub(crate) mod tests {
         assert_eq!(view.get(0).map(|s| s.count), Some(4));
         assert_eq!(view.get(1).map(|s| s.count), Some(4));
         assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(64));
+    }
+
+    /// Stone with its own `max_stack_size`, or with the component removed
+    /// (`!minecraft:max_stack_size`, which vanilla reads as `getOrDefault`'s
+    /// default of one).
+    fn stone(size: Option<i32>, count: u32) -> ItemStack {
+        let mut stack = ItemStack::new("minecraft:stone", count);
+        let data = stack.data_mut();
+        match size {
+            Some(n) => data.set_other(
+                "minecraft:max_stack_size",
+                Some(horizon_core::nbt::Tag::Int(n)),
+            ),
+            None => data.set_other(
+                "!minecraft:max_stack_size",
+                Some(horizon_core::nbt::Tag::Compound(Default::default())),
+            ),
+        };
+        stack.tidy();
+        stack
+    }
+
+    /// `Slot.getMaxStackSize(stack)` in a guest's window is
+    /// `min(container, ItemStack.getMaxStackSize)`: a stack's own
+    /// `max_stack_size` caps the merge, and a removed one leaves one per slot.
+    #[test]
+    fn guest_slot_merges_stop_at_the_stacks_own_size() {
+        let Some(rules) = rules() else {
+            return;
+        };
+        let mut g = guest();
+        let mut chest = vec![Some(stone(Some(4), 2)), Some(stone(None, 1))];
+        let mut drag = None;
+        let mut view = View {
+            guest: &mut g,
+            container: Some(&mut chest),
+            shulker: false,
+            container_limits: Vec::new(),
+            hidden: &[],
+            sounds: Vec::new(),
+            slot_snapshot: Default::default(),
+            loop_context: &crate::test_resources::loop_context(
+                horizon_world::native_load_context::LoopSide::Server,
+            ),
+        };
+        // The slot takes four, two are there: two of the five in hand go in.
+        view.guest.carried = Some(stone(Some(4), 5));
+        click(&mut view, &mut drag, 0, 0, input::PICKUP, &rules);
+        assert_eq!(view.get(0).map(|s| s.count), Some(4));
+        assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(3));
+        // A removed component holds one, so nothing merges into it.
+        view.guest.carried = Some(stone(None, 1));
+        click(&mut view, &mut drag, 1, 0, input::PICKUP, &rules);
+        assert_eq!(view.get(1).map(|s| s.count), Some(1));
+        assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(1));
     }
 
     /// A guest's chest clicks run `BundleItem`'s overrides: a carried
@@ -1921,6 +2144,7 @@ pub(crate) mod tests {
             m.craft = Some(ModCraft {
                 grid: Vec::new(),
                 result: planks.clone(),
+                recipe: None,
             });
         }
         assert_eq!(slots.get(&world, &g, 0), planks);
@@ -2201,6 +2425,32 @@ pub(crate) mod tests {
         );
         assert!(view.guest.carried.is_none());
         assert_eq!(crate::menu::quick_craft_count(0, 8, 2, 8, 3, 64), 3);
+    }
+
+    #[test]
+    fn quick_craft_header_that_is_no_stage_drops_the_drag() {
+        let Some(rules) = rules() else { return };
+        let mut guest = guest();
+        let mut chest = vec![None; 2];
+        let mut view = View {
+            guest: &mut guest,
+            container: Some(&mut chest),
+            shulker: false,
+            container_limits: Vec::new(),
+            hidden: &[],
+            sounds: Vec::new(),
+            slot_snapshot: Default::default(),
+            loop_context: crate::test_resources::server_loop_context(),
+        };
+        view.guest.carried = Some(ItemStack::new("minecraft:stone", 8));
+        let mut drag = Some((0, vec![0, 1]));
+        quick_craft(&mut view, &mut drag, -999, 3, &rules);
+        assert!(drag.is_none());
+        assert!(view.get(0).is_none() && view.get(1).is_none());
+        assert_eq!(
+            view.guest.carried.as_ref().map(|stack| stack.count),
+            Some(8)
+        );
     }
 
     #[test]

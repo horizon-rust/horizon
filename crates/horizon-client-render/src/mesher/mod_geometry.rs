@@ -4,59 +4,40 @@
 //! with it.
 use super::{Mesher, SectionMesh, TerrainSource, TerrainVertex, Tints, mod_tint::Region};
 use crate::connected::TileLayer;
-use mod_api::{BlockAndTintGetter, SectionGeometry, SectionGeometryContext, SectionQuad};
+use mod_api::{
+    __private::render_registrations::{self as render, SectionRenderer},
+    BlockAndTintGetter, SectionGeometry, SectionGeometryContext, SectionQuad,
+};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
 /// One mod renderer, and whether it has panicked (then it is asked no more) or had its quads
 /// refused (logged once).
-pub(super) struct Renderer {
-    renderer: Arc<dyn SectionGeometry>,
-    failed: AtomicBool,
-    refused: AtomicBool,
-}
-
-impl Renderer {
-    pub(super) fn new(renderer: Arc<dyn SectionGeometry>) -> Self {
-        Self {
-            renderer,
-            failed: AtomicBool::new(false),
-            refused: AtomicBool::new(false),
-        }
-    }
-    /// Whether it panicked, so that it is asked no more.
-    #[cfg(test)]
-    pub(super) fn failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
-    }
-}
-
-/// The renderers, in registration order: set once at start, read by every table build.
-static REGISTERED: OnceLock<Arc<[Renderer]>> = OnceLock::new();
+pub(super) type Renderer = SectionRenderer;
 
 /// Sets the native mods' section geometry renderers, once, before the resources first load; each
 /// later [`super::MeshTables::new`] hands them to the meshing workers. False when already set.
 pub fn register_section_geometry(renderers: Vec<Arc<dyn SectionGeometry>>) -> bool {
-    REGISTERED
-        .set(renderers.into_iter().map(Renderer::new).collect())
-        .is_ok()
+    render::register_section_geometry(renderers)
 }
 
 /// Whether any mod renderer is registered, so the game prepares the block values its `level`
 /// reads.
 pub fn has_section_geometry() -> bool {
-    REGISTERED.get().is_some_and(|r| !r.is_empty())
+    render::section_geometry().is_some_and(|r| !r.is_empty())
 }
 
 /// What [`register_section_geometry`] set; none before.
 pub(super) fn registered() -> Arc<[Renderer]> {
-    REGISTERED.get().cloned().unwrap_or_else(|| Arc::new([]))
+    render::section_geometry()
+        .cloned()
+        .unwrap_or_else(|| Arc::new([]))
 }
 
 /// The most quads one section's mesh may hold, its own blocks' and every renderer's together
@@ -271,7 +252,7 @@ pub(super) fn add(mesher: &Mesher<'_>, tints: &mut Tints<'_>, out: &mut SectionM
     };
     let mut budget = Budget::left_after(out);
     for renderer in mesher.tables.section_geometry.iter() {
-        if renderer.failed.load(Ordering::Relaxed) {
+        if renderer.failed() {
             continue;
         }
         let mut context = Context {
@@ -279,12 +260,12 @@ pub(super) fn add(mesher: &Mesher<'_>, tints: &mut Tints<'_>, out: &mut SectionM
             batch: Batch::new(&mesher.render.sprite_layers, &mut budget, &IN_FLIGHT),
         };
         let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            renderer.renderer.add(origin, &mut context)
+            renderer.callback().add(origin, &mut context)
         }));
         let mut batch = context.batch;
         if asked.is_err() {
             batch.refuse(String::new());
-            if !renderer.failed.swap(true, Ordering::Relaxed) {
+            if renderer.mark_failed() {
                 log::warn!("Horizon: a section geometry renderer panicked; it is asked no more");
             }
             continue;
@@ -297,7 +278,7 @@ pub(super) fn add(mesher: &Mesher<'_>, tints: &mut Tints<'_>, out: &mut SectionM
                 }
             }
             Some(why) => {
-                if !renderer.refused.swap(true, Ordering::Relaxed) {
+                if renderer.mark_refused() {
                     log::warn!(
                         "Horizon: section geometry for the section at {origin:?} was refused: {why}"
                     );
@@ -310,6 +291,10 @@ pub(super) fn add(mesher: &Mesher<'_>, tints: &mut Tints<'_>, out: &mut SectionM
 /// `quad` as four section vertices in its pass, drawn with atlas `layer`.
 fn emit(mesher: &Mesher<'_>, quad: &SectionQuad, layer: u16, out: &mut SectionMesh) {
     let [a, r, g, b] = quad.color.to_be_bytes().map(u32::from);
+    // The alpha lands in the HDR tier's bits (`mesher::emitting`), as it always has; no fluid,
+    // and no light level, as the look says. A `shaders/` pack reads the byte as it was before
+    // those were in it (`mesher::for_shaders_format`): the alpha whole.
+    let a = if mesher.shader_pack { a } else { a | 0xF8 };
     let color = r | g << 8 | b << 16 | a << 24;
     let [sky, block] = quad.light.map(|l| u16::from(l.min(15)) * 16);
     let light = sky | block << 8;
@@ -321,6 +306,19 @@ fn emit(mesher: &Mesher<'_>, quad: &SectionQuad, layer: u16, out: &mut SectionMe
         translucent: quad.translucent,
         opaque: false,
     };
+    // A mod's quad says its colour only: unshaded, without ambient occlusion, facing the axis
+    // nearest its normal.
+    let look = match mesher.looks {
+        true => {
+            let [a, b, c] = [0, 1, 2].map(|i| glam::Vec3::from(quad.positions[i]));
+            let n = (b - a).cross(c - a);
+            let axis = n.abs().max_position();
+            // `Direction` order: down, up, north, south, west, east.
+            let face = [4, 0, 2][axis] + u32::from(n[axis] > 0.0);
+            super::QuadLook::new(quad.color & 0xFF_FFFF, 1.0, face, [1.0; 4])
+        }
+        false => super::QuadLook::default(),
+    };
     mesher.quad_as(
         out,
         false,
@@ -328,6 +326,7 @@ fn emit(mesher: &Mesher<'_>, quad: &SectionQuad, layer: u16, out: &mut SectionMe
         vertices,
         false,
         Some(quad.color & 0xFF_FFFF),
+        look,
     );
 }
 

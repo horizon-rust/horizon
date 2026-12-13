@@ -106,8 +106,8 @@ DataPackCommand.enablePack	port	crates/horizon-client/src/game/administration/fu
 DataPackCommand.disablePack	port	crates/horizon-client/src/game/administration/functions.rs::Game::cmd_datapack	disable branch; apply_pack_change reloads
 DataPackCommand.getPack	port	crates/horizon-client/src/game/administration/functions.rs::Game::cmd_datapack	unknown, already enabled or disabled, and feature checks
 DeOpCommands.register	inline	crates/horizon-client/src/game/administration/commands/mod.rs::Game::execute_command	"deop" reaches the deop arm of cmd_profiles on a dedicated server: the op entry goes, commands.deop.success is said, and a player left unlisted is kicked
-DebugCommand.start	port	crates/horizon-client/src/game/administration/commands/extra.rs::Game::cmd_debug	profiler start, already-running error
-DebugCommand.stop	port	crates/horizon-client/src/game/administration/commands/extra.rs::Game::cmd_debug	profiler stop, ticks and tps
+DebugCommand.start	port	crates/horizon-gameplay/src/commands/profiler.rs::debug	profiler start, already-running error
+DebugCommand.stop	port	crates/horizon-gameplay/src/commands/profiler.rs::debug	profiler stop, ticks and tps
 DebugCommand.TraceCustomExecutor.runGuarded	port	crates/horizon-client/src/game/administration/commands/extra.rs::Game::cmd_debug_function	trace file under debug/ with one line per call
 DebugCommand.Tracer.printIndent	inline	crates/horizon-client/src/game/administration/commands/extra.rs::Game::trace_function	indent closure inside trace_function
 DebugCommand.Tracer.onCommand	port	crates/horizon-client/src/game/administration/commands/extra.rs::Game::trace_function	[C] line
@@ -128,7 +128,7 @@ DefaultGameModeCommands.setMode	port	crates/horizon-client/src/game/administrati
 DialogCommand.showDialog	port	crates/horizon-client/src/game/administration/commands/extra.rs::Game::cmd_dialog	gap: player: open_dialog only sets the host's dialog state; other targets are counted but never sent the dialog
 DialogCommand.clearDialog	port	crates/horizon-client/src/game/administration/commands/extra.rs::Game::cmd_dialog	gap: player: close_dialog only closes the host's dialog; guests get no clear packet
 DifficultyCommand.register	port	crates/horizon-command/src/vanilla.rs::registered	difficulty syntax (vanilla.rs line 284)
-DifficultyCommand.setDifficulty	port	crates/horizon-client/src/game/administration/commands/mod.rs::Game::cmd_difficulty	already-same error, set, hostile mobs removed on peaceful
+DifficultyCommand.setDifficulty	port	crates/horizon-client/src/game/administration/commands/difficulty.rs::Game::cmd_difficulty	already-same error, set_difficulty_forced, and the success feedback; the query form answers the current difficulty
 EffectCommands.register	port	crates/horizon-command/src/vanilla.rs::registered	effect syntax
 EffectCommands.computeDurationInTicks	port	crates/horizon-client/src/game/administration/commands/effects.rs::Game::cmd_effect_give	duration arm inside cmd_effect_give
 EffectCommands.clearEffect	port	crates/horizon-client/src/game/administration/commands/effects.rs::Game::cmd_effect_clear	clear one effect; tracker feedback

@@ -1,19 +1,22 @@
 //! `/recipe`, `/damage`, `/rotate`, `/swing`, `/playsound`, `/stopsound`,
-//! `/particle`, `/attribute`, `/ride` and `/spreadplayers`.
+//! `/particle`, `/attribute`, `/ride`, `/spreadplayers` and `/serverpack`.
 use super::{Arg, Context, Game, R, Target, err, wrap_degrees};
 use crate::game::living_attributes::AttributeWrite;
 use crate::game::minecarts::CartHit;
+use crate::game::vehicle_teleport::TeleportMotion;
 use horizon_client::{
-    mobs::{Damage, DamageKind, MobEvent, NamedDamage, Who, finalize},
-    scoreboard_cmd::{Holder, Tracker},
-    settings::SOUND_SOURCES,
-    text::Text,
+    mobs::{Damage, DamageKind, MobEvent, NamedDamage, Who, finalize, spawn_rules},
+    text::{self, Text},
 };
 use horizon_core::nbt::Tag;
 use horizon_core::random::RandomSource;
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use horizon_world::attribute_map::ValueKind;
 use horizon_world::damage_source::Catalog as DamageCatalog;
+
+#[cfg(test)]
+#[path = "playsound_command_tests.rs"]
+mod playsound_command_tests;
 
 /// Queue bookkeeping for synchronous command damage, preserving prior requests
 /// and unrelated events. The existing game policy handles each extracted request.
@@ -36,16 +39,73 @@ fn take_new_reinforcements(events: &mut Vec<MobEvent>, queued: usize) -> Vec<(u3
 fn num(n: impl std::fmt::Display) -> Text {
     Text::literal(n.to_string())
 }
-fn holder(text: Text) -> Holder {
-    Holder {
-        name: String::new(),
-        text,
-        display: None,
-    }
+/// `UUID.nameUUIDFromBytes`: MD5, version 3, IETF variant.
+fn name_uuid_from_bytes(bytes: &[u8]) -> u128 {
+    let mut h = horizon_protocol::crypto::md5(bytes);
+    h[6] = (h[6] & 0x0f) | 0x30;
+    h[8] = (h[8] & 0x3f) | 0x80;
+    u128::from_be_bytes(h)
 }
 /// `ChatFormatting`-free float text as `Component.translatable` prints a `double`.
 fn java_double_text(v: f64) -> Text {
     Text::literal(horizon_core::java_number::double_to_string(v))
+}
+/// `SpawnArmorTrimsCommand.VANILLA_TRIM_PATTERNS`.
+const VANILLA_TRIM_PATTERNS: [&str; 18] = [
+    "minecraft:sentry",
+    "minecraft:dune",
+    "minecraft:coast",
+    "minecraft:wild",
+    "minecraft:ward",
+    "minecraft:eye",
+    "minecraft:vex",
+    "minecraft:tide",
+    "minecraft:snout",
+    "minecraft:rib",
+    "minecraft:spire",
+    "minecraft:wayfinder",
+    "minecraft:shaper",
+    "minecraft:silence",
+    "minecraft:raiser",
+    "minecraft:host",
+    "minecraft:flow",
+    "minecraft:bolt",
+];
+/// `SpawnArmorTrimsCommand.VANILLA_TRIM_MATERIALS`.
+const VANILLA_TRIM_MATERIALS: [&str; 11] = [
+    "minecraft:quartz",
+    "minecraft:iron",
+    "minecraft:netherite",
+    "minecraft:redstone",
+    "minecraft:copper",
+    "minecraft:gold",
+    "minecraft:emerald",
+    "minecraft:diamond",
+    "minecraft:lapis",
+    "minecraft:amethyst",
+    "minecraft:resin",
+];
+/// `Util.createIndexLookup(order)`: a name's place in `order`, -1 outside it.
+fn trim_order(order: &[&str], name: &str) -> i32 {
+    order
+        .iter()
+        .position(|&n| n == name)
+        .map_or(-1, |at| at as i32)
+}
+/// Every `.json` under `dir`, recursively: a trim id may be nested, as in
+/// `example:armor/coast` under `trim_pattern/armor/`.
+fn trim_json_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            trim_json_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "json") {
+            out.push(path);
+        }
+    }
 }
 
 impl Game<'_> {
@@ -67,47 +127,7 @@ impl Game<'_> {
             .collect()
     }
     pub(super) fn cmd_recipe(&mut self, id: &str, ctx: &Context) -> R<i32> {
-        let targets = self.entities(ctx, "targets", true)?;
-        let give = id == "recipe.give";
-        let recipes: Vec<String> = match ctx.get("recipe") {
-            Some(Arg::Resource(r)) => {
-                if !self.learnable_recipes().contains(r) {
-                    return Err(err("recipe.notFound", &[r]));
-                }
-                vec![r.clone()]
-            }
-            _ => self.learnable_recipes(),
-        };
-        let mut tracker = Tracker::default();
-        for &t in &targets {
-            let h = holder(self.target_name(t));
-            // ServerPlayer.awardRecipes / resetRecipes on the target's own
-            // ServerRecipeBook: a guest's is swapped in for the call, and the
-            // packets go to its client.
-            let n = self
-                .for_player(t, |g| g.change_recipes(give, &recipes))
-                .unwrap_or(0);
-            tracker.track(&h, n);
-        }
-        let verb = if give { "give" } else { "take" };
-        let (message, total) = tracker.message(
-            false,
-            Some(err(&format!("commands.recipe.{verb}.failed"), &[])),
-            |h, total| {
-                Text::translate(
-                    &format!("commands.recipe.{verb}.success.single"),
-                    &[num(total), h.text.clone()],
-                )
-            },
-            |count, total| {
-                Text::translate(
-                    &format!("commands.recipe.{verb}.success.multiple"),
-                    &[num(total), num(count)],
-                )
-            },
-        )?;
-        self.feedback(message);
-        Ok(total)
+        horizon_gameplay::commands::recipe::recipe(self, id, ctx)
     }
 
     /// ServerRecipeBook.addRecipes/removeRecipes for the player in place: how
@@ -147,6 +167,7 @@ impl Game<'_> {
             "mob_attack" => DamageKind::MobAttack,
             "mob_attack_no_aggro" => DamageKind::MobAttackNoAggro,
             "arrow" => DamageKind::Arrow,
+            "trident" => DamageKind::Trident,
             "thrown" | "mob_projectile" => DamageKind::Thrown,
             "fireball" | "unattributed_fireball" => DamageKind::Fireball,
             "wither_skull" => DamageKind::WitherSkull,
@@ -159,7 +180,14 @@ impl Game<'_> {
             "lava" => DamageKind::Lava,
             "drown" => DamageKind::Drown,
             "dry_out" => DamageKind::DryOut,
-            "magic" | "indirect_magic" | "dragon_breath" => DamageKind::Magic,
+            "magic" | "indirect_magic" => DamageKind::Magic,
+            // `DamageCommand.damage`: keep `dragonBreath` and its `#no_knockback` tag.
+            "dragon_breath" => DamageKind::Named(horizon_client::mobs::NamedDamage::new(
+                "minecraft:dragon_breath",
+                horizon_client::mobs::NamedDamage::BYPASSES_ARMOR
+                    | horizon_client::mobs::NamedDamage::PANIC_CAUSES
+                    | horizon_client::mobs::NamedDamage::NO_KNOCKBACK,
+            )),
             "sting" => DamageKind::Sting,
             "cactus" => DamageKind::Cactus,
             "sweet_berry_bush" => DamageKind::SweetBerryBush,
@@ -246,9 +274,9 @@ impl Game<'_> {
         cause: Option<Target>,
         from: Option<[f64; 3]>,
     ) -> bool {
-        // Resolve the damage registry at the shared command/API boundary before
-        // any target-specific path can mutate state or map it to a DamageKind.
-        if self.motion.health.damage.id(ty).is_none() {
+        // Check the world's damage registry before a target-specific path can
+        // mutate state or map the source to a DamageKind.
+        if self.health_resources.damage.id(ty).is_none() {
             return false;
         }
         let attacker = cause.or(by).and_then(|t| self.network_entity_id(t));
@@ -298,8 +326,9 @@ impl Game<'_> {
         from: Option<[f64; 3]>,
     ) -> bool {
         match target {
-            // The causing mob is the one the hit is credited to and thorns
-            // answer; the source position gives the knockback its direction.
+            // The causing mob is the one the hit is credited to; the source
+            // position gives the knockback its direction. `DamageCommand` is
+            // `hurtServer` only, so the victim's Thorns don't answer it.
             Target::Player | Target::Guest(_) => {
                 // `DamageSource(type, by, cause)`: the death message names the
                 // causing entity, else the direct one. A mob is noted by
@@ -350,22 +379,61 @@ impl Game<'_> {
                     _ => None,
                 };
                 let damage = Damage {
-                    kind: Self::damage_kind(&self.motion.health.damage, ty),
+                    kind: Self::damage_kind(&self.health_resources.damage, ty),
                     attacker,
                     from,
                     attacker_species,
+                    // The command's cause/by entities are its causing and
+                    // direct entities.
+                    direct: cause.is_some() || by.is_some(),
+                    direct_on_fire: false,
                 };
+                // `Shulker.hurtServer`: damage tagged `is_projectile` whose direct entity is a shulker
+                // bullet is a hit by one, whatever sent it.
+                let bullet = matches!(by, Some(Target::Projectile(p)) if self
+                    .creatures
+                    .projectiles
+                    .iter()
+                    .any(|q| q.id == p
+                        && matches!(q.kind, horizon_client::projectiles::ProjectileKind::ShulkerBullet { .. })))
+                    && self.health_resources.damage.id(ty).is_some_and(|kind| {
+                        self.health_resources
+                            .damage
+                            .in_tag(kind, "minecraft:is_projectile")
+                    });
                 // DamageSource.getEntity is the causing player, even when
                 // another client issued the command or supplied the direct entity.
                 let guest = match cause.or(by) {
                     Some(Target::Guest(conn)) if self.lan_acting != Some(conn) => Some(conn),
                     _ => None,
                 };
-                if let Some(conn) = guest {
+                // `DamageSource.getDirectEntity`: the command's `by` entity, which the
+                // damage type cannot name (`/damage ... trident by @s` has a player direct).
+                let direct_type = match by {
+                    None => Some(None),
+                    Some(t) => {
+                        let ty = self.target_type(t);
+                        (!ty.is_empty()).then_some(Some(ty))
+                    }
+                };
+                // Keep the source in scope across the replaceable mob damage call.
+                let previous_bullet_damage =
+                    std::mem::replace(&mut self.command_damage_by_shulker_bullet, bullet);
+                let hurt = if let Some(conn) = guest {
                     let attack = self.current_attack();
                     let hurt = self
                         .as_guest(conn, |g| {
-                            g.with_attack(attack, |g| g.command_damage_mob(id, amount, damage))
+                            let hurt =
+                                g.with_attack(attack, |g| g.command_damage_mob(id, amount, damage));
+                            // `DamageSource.getDirectEntity` as the command built it, for
+                            // the death message's advancement and loot views.
+                            if hurt
+                                && let Some(direct) = &direct_type
+                                && let Some(m) = g.mobs.iter_mut().find(|m| m.id == id)
+                            {
+                                m.last_direct = Some(direct.clone());
+                            }
+                            hurt
                         })
                         .unwrap_or(false);
                     if hurt && let Some(host) = self.lan.as_mut() {
@@ -373,8 +441,17 @@ impl Game<'_> {
                     }
                     hurt
                 } else {
-                    self.command_damage_mob(id, amount, damage)
-                }
+                    let hurt = self.command_damage_mob(id, amount, damage);
+                    if hurt
+                        && let Some(direct) = &direct_type
+                        && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
+                    {
+                        m.last_direct = Some(direct.clone());
+                    }
+                    hurt
+                };
+                self.command_damage_by_shulker_bullet = previous_bullet_damage;
+                hurt
             }
             Target::Item(id) => self.hurt_item_entity(id, amount, ty, by, cause.or(by), from),
             Target::Boat(_) | Target::Cart(_) => {
@@ -384,7 +461,7 @@ impl Game<'_> {
                 id,
                 amount,
                 ty,
-                Self::damage_kind(&self.motion.health.damage, ty),
+                Self::damage_kind(&self.health_resources.damage, ty),
                 (
                     by,
                     cause.or(by),
@@ -394,7 +471,7 @@ impl Game<'_> {
             Target::Crystal(id) => self.command_damage_crystal(
                 id,
                 ty,
-                Self::damage_kind(&self.motion.health.damage, ty),
+                Self::damage_kind(&self.health_resources.damage, ty),
                 by,
                 cause.or(by),
                 from,
@@ -415,7 +492,7 @@ impl Game<'_> {
         causing: Option<Target>,
         position: Option<[f64; 3]>,
     ) -> bool {
-        let registry = &self.motion.health.damage;
+        let registry = &self.health_resources.damage;
         let Some(kind) = registry.id(damage_type) else {
             return false;
         };
@@ -484,24 +561,40 @@ impl Game<'_> {
     /// `DamageCommand.damage`: retain the accepted hit's player context and run
     /// `Zombie.hurtServer`'s reinforcement requests before the command returns.
     /// Health-changing hits also raise their damage vibration before return.
-    fn command_damage_mob(&mut self, id: u32, amount: f32, damage: Damage) -> bool {
+    pub(super) fn command_damage_mob(&mut self, id: u32, amount: f32, damage: Damage) -> bool {
         let attack = self.combat.attack();
+        let by_shulker_bullet = self.command_damage_by_shulker_bullet;
         let mut reinforcements = Vec::new();
         let mut health_changed = false;
+        let mut dealt = (0, 0);
         let hurt = self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
             let queued = m.outbox.len();
             let old_health = m.health;
+            m.dealt_resisted = 0;
+            m.dealt_absorbed = 0;
             let hurt = m.damage(
                 crate::game::entity::damage_level_of!(self, attack),
                 amount,
                 damage,
             );
+            dealt = (
+                std::mem::take(&mut m.dealt_resisted),
+                std::mem::take(&mut m.dealt_absorbed),
+            );
             health_changed = hurt && m.health != old_health;
+            if hurt && by_shulker_bullet {
+                horizon_client::mobs::shulker::hit_by_bullet(m);
+            }
             if hurt {
                 reinforcements = take_new_reinforcements(&mut m.outbox, queued);
             }
             hurt
         });
+        // `getDamageAfterMagicAbsorb` and `actuallyHurt` credit the causing `ServerPlayer`
+        // (`by <player>`), the player in place here, with what Resistance and absorption took.
+        if damage.attacker == Some(Who::Player) {
+            self.award_dealt_stats(dealt.0, dealt.1);
+        }
         if hurt {
             self.resolve_player_responsible(id, damage);
             if damage.attacker == Some(Who::Player) {
@@ -534,169 +627,252 @@ impl Game<'_> {
     // ---- /rotate and /swing -----------------------------------------------------------
 
     pub(super) fn cmd_rotate(&mut self, ctx: &Context) -> R<i32> {
-        let targets = super::without_knots(self.entities(ctx, "target", false)?)?;
-        let Some(t) = targets.first().copied() else {
-            return Ok(0);
-        };
-        let Some(pos) = self.target_position(t) else {
-            return Ok(0);
-        };
-        let mut look_at_target = None;
-        let rot = if let Some(Arg::Coords(c)) = ctx.get("rotation") {
-            // RotateCommand.rotate: relative parts are offsets from the command
-            // source's rotation (WorldCoordinates.getRotation); the entity's own
-            // rotation cancels out in Entity.forceSetRotation.
-            c.rotation(self.source_rotation())
-        } else {
-            let mut faced_entity = None;
-            let to = if ctx.has("entity") {
-                let faced = self.entities(ctx, "facingEntity", false)?;
-                let Some(f) = faced.first().copied() else {
-                    return Ok(0);
-                };
-                let mut p = self.target_position(f).unwrap_or(pos);
-                let eyes = matches!(ctx.get("facingAnchor"), Some(Arg::Anchor(true)));
-                if eyes {
-                    p[1] += self.target_eye_height(f);
-                }
-                faced_entity = Some((f, eyes));
-                p
-            } else {
-                self.position_arg(ctx, "facingLocation").unwrap_or(pos)
-            };
-            // LookAt.perform: Entity.lookAt from the source's anchor (the
-            // feet, unless `anchored eyes`).
-            let anchored_eyes = self.command_source.is_some_and(|s| s.eyes);
-            let eye = if anchored_eyes {
-                self.target_eye_height(t)
-            } else {
-                0.0
-            };
-            let from = [pos[0], pos[1] + eye, pos[2]];
-            look_at_target = Some((anchored_eyes, to, faced_entity));
-            look_at(from, to)
-        };
-        // RotateCommand: Entity.forceSetRotation, not a teleport.
-        self.set_rotation(t, rot);
-        if let Some((eyes, to, entity)) = look_at_target {
-            self.send_player_look_at(t, eyes, to, entity);
-        }
-        if t == Target::Player {
-            self.pitch = rot[1].clamp(-90.0, 90.0);
-        }
-        let name = self.target_name(t);
-        self.feedback(Text::translate("commands.rotate.success", &[name]));
-        Ok(1)
+        horizon_gameplay::commands::rotate::rotate(self, ctx)
     }
     pub(super) fn cmd_swing(&mut self, ctx: &Context) -> R<i32> {
-        let targets = if ctx.get("targets").is_some() {
-            self.entities(ctx, "targets", false)?
-        } else {
-            vec![self.implied(false)?]
-        };
-        let mut tracker = Tracker::default();
-        for t in targets {
-            match t {
-                Target::Player => self.swing_arm(),
-                Target::Mob(id) => {
-                    if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
-                        m.ai.swinging = true;
-                        m.ai.swing_time = -1;
-                    }
-                }
-                // An armor stand is a LivingEntity: it swings (invisibly).
-                Target::Stand(_) => {}
-                _ => continue,
+        horizon_gameplay::commands::swing::swing(self, ctx)
+    }
+
+    /// `ServerPackCommand.pushPack`/`popPack`: the packet goes to every
+    /// connection, with no feedback and a 0 result. A push without a uuid
+    /// names the pack `UUID.nameUUIDFromBytes` of the url's bytes, and
+    /// without a hash its hash is empty; `ClientboundResourcePackPushPacket`
+    /// refuses a hash over 40 UTF-16 code units, so nothing is sent then —
+    /// the failure is `command.failed` with that message as hover, as
+    /// `Commands`' catch prints a thrown `IllegalArgumentException`.
+    pub(super) fn cmd_serverpack(&mut self, id: &str, ctx: &Context) -> R<i32> {
+        use horizon_protocol::packets::configuration::{ResourcePackPop, ResourcePackPush};
+
+        let packet = if id == "serverpack.push" {
+            let url = match ctx.get("url") {
+                Some(Arg::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let hash = match ctx.get("hash") {
+                Some(Arg::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let hash_len = hash.encode_utf16().count();
+            if hash_len > 40 {
+                let hover = text::Style {
+                    hover: Some(std::sync::Arc::new(Text::literal(format!(
+                        "Hash is too long (max 40, was {hash_len})"
+                    )))),
+                    ..text::Style::default()
+                };
+                return Err(horizon_client::command::CommandError::new(
+                    Text::tr("command.failed", &[]).with_style(&hover),
+                ));
             }
-            let h = holder(self.target_name(t));
-            tracker.mark(&h);
+            let pack_id = match ctx.get("uuid") {
+                Some(Arg::Str(s)) => horizon_core::text::parse_java_uuid(s)
+                    .unwrap_or_else(|| name_uuid_from_bytes(url.as_bytes())),
+                _ => name_uuid_from_bytes(url.as_bytes()),
+            };
+            C::ResourcePackPush(ResourcePackPush {
+                id: pack_id,
+                url,
+                hash,
+                required: false,
+                prompt: None,
+            })
+        } else {
+            let pack_id = match ctx.get("uuid") {
+                Some(Arg::Str(s)) => horizon_core::text::parse_java_uuid(s),
+                _ => None,
+            };
+            // `popPack` always names a uuid (`Optional.of`); fail rather
+            // than pop every pack if it is ever missing here.
+            let Some(pack_id) = pack_id else {
+                return Err(err("command.failed", &[]));
+            };
+            C::ResourcePackPop(ResourcePackPop { id: Some(pack_id) })
+        };
+        // ServerPackCommand.sendToAllConnections: every player in play. The
+        // acting player's copy queues with their other packets, as in
+        // `play_sound_to`.
+        let acting = self.lan_acting;
+        let Some(host) = &self.lan else {
+            return Ok(0);
+        };
+        let conns: Vec<u32> = host.hub.online_players().map(|g| g.conn).collect();
+        for conn in conns {
+            if Some(conn) == acting {
+                self.guest_packets.push(packet.clone());
+            } else {
+                host.hub.send_to(conn, &packet);
+            }
         }
-        let (message, total) = tracker.message(
-            false,
-            Some(err("commands.swing.failed.notliving", &[])),
-            |h, _| {
-                Text::translate(
-                    "commands.swing.success.single",
-                    std::slice::from_ref(&h.text),
-                )
-            },
-            |c, _| Text::translate("commands.swing.success.multiple", &[num(c)]),
-        )?;
-        self.feedback(message);
-        Ok(total)
+        Ok(0)
+    }
+
+    // ---- /spawn_armor_trims (development builds) ------------------------------------
+
+    /// The `trim_pattern` or `trim_material` entries under the resources
+    /// root, in namespace and file order: each id with its description.
+    fn trim_registry_entries(&self, dir: &str) -> Vec<(String, Text)> {
+        let mut out = Vec::new();
+        let data = self.options.resources.join("data");
+        let Ok(namespaces) = std::fs::read_dir(&data) else {
+            return out;
+        };
+        let mut namespaces: Vec<_> = namespaces
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .collect();
+        namespaces.sort_by_key(|e| e.file_name());
+        for ns in namespaces {
+            let ns = ns.file_name().to_string_lossy().into_owned();
+            let dir_path = data.join(&ns).join(dir);
+            let mut files = Vec::new();
+            trim_json_files(&dir_path, &mut files);
+            files.sort();
+            for path in files {
+                let Ok(rel) = path.strip_prefix(&dir_path) else {
+                    continue;
+                };
+                let rel_lossy = rel.to_string_lossy();
+                let Some(rel) = rel_lossy.strip_suffix(".json") else {
+                    continue;
+                };
+                let id = format!("{ns}:{}", rel.replace('\\', "/"));
+                let description = std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .and_then(|v| v.get("description").cloned())
+                    .map(|v| horizon_client::scoreboard::comp_text(&v))
+                    .unwrap_or_else(|| Text::literal(id.clone()));
+                out.push((id, description));
+            }
+        }
+        out
+    }
+
+    /// `SpawnArmorTrimsCommand.spawnArmorTrims`: a grid of armor stands
+    /// around the executing player, each wearing one equippable item with
+    /// one trim material and pattern. The stands wearing the first
+    /// equippable item are named for their trim and stay visible; the rest
+    /// are invisible.
+    pub(super) fn cmd_spawn_armor_trims(&mut self, id: &str, ctx: &Context) -> R<i32> {
+        use horizon_items::equipment::{CHEST, FEET, HEAD, LEGS};
+        use horizon_items::item_data::trim::Holder;
+
+        // `getPlayerOrException`, evaluated before the pattern lookup.
+        self.implied(true)?;
+        let mut materials = self.trim_registry_entries("trim_material");
+        materials.sort_by_key(|(name, _)| trim_order(&VANILLA_TRIM_MATERIALS, name));
+        let mut patterns = self.trim_registry_entries("trim_pattern");
+        patterns.sort_by_key(|(name, _)| trim_order(&VANILLA_TRIM_PATTERNS, name));
+        if id == "spawn_armor_trims.pattern" {
+            let wanted = match ctx.get("pattern") {
+                Some(Arg::Resource(name)) => name.clone(),
+                _ => String::new(),
+            };
+            // `ResourceKeyArgument.getRegistryKey`: an unregistered pattern fails.
+            let Some(at) = patterns.iter().position(|(name, _)| name == &wanted) else {
+                return Err(horizon_client::command::CommandError::new(Text::literal(
+                    format!("Invalid pattern {wanted}"),
+                )));
+            };
+            let only = patterns.remove(at);
+            patterns = vec![only];
+        }
+        // `findEquippableItemsWithAssets`: a humanoid-armor slot and an
+        // equipment asset, in the item registry's order.
+        let equippable: Vec<(String, usize)> = {
+            let items = self.items();
+            let mut out = Vec::new();
+            for item in &items.registry_order {
+                let Some(info) = items.get(item) else {
+                    continue;
+                };
+                let Some(slot) = info.equip_slot.as_deref() else {
+                    continue;
+                };
+                if !info
+                    .equip_asset
+                    .as_deref()
+                    .is_some_and(|asset| !asset.is_empty())
+                {
+                    continue;
+                }
+                let slot = match slot {
+                    "head" => HEAD,
+                    "chest" => CHEST,
+                    "legs" => LEGS,
+                    "feet" => FEET,
+                    _ => continue,
+                };
+                out.push((item.to_string(), slot));
+            }
+            out
+        };
+        let pos = self.source_position();
+        let yaw = self.source_rotation()[0];
+        // `Direction.getNearest(yRot)`: BY_2D south, west, north, east.
+        let (dx, dz) = match ((yaw / 90.0 + 0.5).floor() as i32).rem_euclid(4) {
+            0 => (0, 1),
+            1 => (-1, 0),
+            2 => (0, -1),
+            _ => (1, 0),
+        };
+        let origin = [
+            pos[0].floor() as i32 + dx * 5,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32 + dz * 5,
+        ];
+        for (material_index, (material, material_desc)) in materials.iter().enumerate() {
+            let material_style = material_desc
+                .spans
+                .first()
+                .map(|s| s.style.clone())
+                .unwrap_or_default();
+            for (pattern_index, (pattern, pattern_desc)) in patterns.iter().enumerate() {
+                let trim = (
+                    Holder::Named(material.as_str().into()),
+                    Holder::Named(pattern.as_str().into()),
+                );
+                for (item_index, (item, slot)) in equippable.iter().enumerate() {
+                    let at = horizon_core::geometry::Vec3::new(
+                        f64::from(origin[0]) + 0.5 - item_index as f64 * 3.0,
+                        f64::from(origin[1]) + 0.5 + material_index as f64 * 3.0,
+                        f64::from(origin[2]) + 0.5 + pattern_index as f64 * 10.0,
+                    );
+                    self.next_entity += 1;
+                    let (_, uuid) = horizon_client::mobs::living_random();
+                    self.persist.uuids.insert(self.next_entity, uuid);
+                    let mut stand =
+                        horizon_client::entities::ArmorStand::new(self.next_entity, at, 180.0);
+                    stand.no_gravity = true;
+                    let mut stack = horizon_client::items::ItemStack::new(item, 1);
+                    stack.data_mut().trim = Some(trim.clone());
+                    stand.equipment.set(*slot, Some(stack));
+                    if item_index == 0 {
+                        stand.custom_name = Some(
+                            pattern_desc
+                                .clone()
+                                .with_style(&material_style)
+                                .append(Text::literal(" & "))
+                                .append(material_desc.clone()),
+                        );
+                        stand.name_visible = true;
+                    } else {
+                        stand.invisible = true;
+                    }
+                    self.armor_stands.push(stand);
+                }
+            }
+        }
+        self.feedback(Text::literal(
+            "Armorstands with trimmed armor spawned around you",
+        ));
+        Ok(1)
     }
 
     // ---- sounds -----------------------------------------------------------------------
 
     pub(super) fn cmd_playsound(&mut self, ctx: &Context) -> R<i32> {
-        let Some(Arg::Resource(sound)) = ctx.get("sound").cloned() else {
-            return Ok(0);
-        };
-        let source = ctx
-            .literals
-            .iter()
-            .find_map(|l| SOUND_SOURCES.iter().position(|s| s == l))
-            .unwrap_or(0);
-        let targets = if ctx.get("targets").is_some() {
-            self.entities(ctx, "targets", true)?
-        } else {
-            vec![Target::Player]
-        };
-        let pos = self
-            .position_arg(ctx, "pos")
-            .unwrap_or_else(|| self.source_position());
-        let float = |name: &str, default: f32| match ctx.get(name) {
-            Some(Arg::Float(v)) => *v,
-            _ => default,
-        };
-        let (volume, pitch, min_volume) = (
-            float("volume", 1.0),
-            float("pitch", 1.0),
-            float("minVolume", 0.0),
-        );
-        let range = if volume > 1.0 { 16.0 * volume } else { 16.0 };
-        // PlaySoundCommand: one seed for every player.
-        let seed = self.world.random.next_long();
-        let here = self.dim.id();
-        let mut tracker = Tracker::default();
-        for t in targets {
-            if !matches!(t, Target::Player | Target::Guest(_)) {
-                continue;
-            }
-            // Only players in the source's level hear it.
-            if let Target::Guest(conn) = t
-                && self.command_guest(conn).is_none_or(|g| g.dimension != here)
-            {
-                continue;
-            }
-            let Some(p) = self.target_position(t) else {
-                continue;
-            };
-            let Some((at, v)) = playsound_placement(pos, p, range, volume, min_volume) else {
-                continue;
-            };
-            self.play_sound_to(t, &sound, at, v, pitch, source, seed);
-            tracker.mark(&holder(self.target_name(t)));
-        }
-        let name = Text::literal(sound.clone());
-        let (message, total) = tracker.message(
-            true,
-            Some(err("commands.playsound.failed", &[])),
-            |h, _| {
-                Text::translate(
-                    "commands.playsound.success.single",
-                    &[name.clone(), h.text.clone()],
-                )
-            },
-            |c, _| {
-                Text::translate(
-                    "commands.playsound.success.multiple",
-                    &[name.clone(), num(c)],
-                )
-            },
-        )?;
-        self.feedback(message);
-        Ok(total)
+        horizon_gameplay::commands::sound::playsound(self, ctx)
     }
     /// `ClientboundSoundPacket` to one player: a guest's connection is sent
     /// it; the window's own player plays it. `/playsound` and a native mod's
@@ -726,7 +902,15 @@ impl Game<'_> {
                     host.hub.send_to(conn, &packet);
                 }
             }
-            None => self.audio.play_on(source, sound, Some(at), volume, pitch),
+            None => {
+                // PlaySoundCommand sends one packet per target and never a
+                // level sound: this client's own player plays it from the
+                // same seed, and it is not captured for the guests.
+                let capture = self.audio.capture.take();
+                self.audio
+                    .play_seeded(sound, Some(at), volume, pitch, seed, Some(source));
+                self.audio.capture = capture;
+            }
         }
     }
     /// `StopSoundCommand`: each target's connection gets the packet; the
@@ -758,31 +942,7 @@ impl Game<'_> {
         }
     }
     pub(super) fn cmd_stopsound(&mut self, ctx: &Context) -> R<i32> {
-        let targets = self.entities(ctx, "targets", true)?;
-        let source = ctx
-            .literals
-            .iter()
-            .find_map(|l| SOUND_SOURCES.iter().position(|s| s == l));
-        let sound = match ctx.get("sound") {
-            Some(Arg::Resource(s)) => Some(s.clone()),
-            _ => None,
-        };
-        self.stop_sound_for(&targets, sound.as_deref(), source);
-        let key = match (source, &sound) {
-            (Some(_), Some(_)) => "commands.stopsound.success.source.sound",
-            (Some(_), None) => "commands.stopsound.success.source.any",
-            (None, Some(_)) => "commands.stopsound.success.sourceless.sound",
-            (None, None) => "commands.stopsound.success.sourceless.any",
-        };
-        let mut args = Vec::new();
-        if let Some(s) = &sound {
-            args.push(Text::literal(s.clone()));
-        }
-        if let Some(i) = source {
-            args.push(Text::literal(SOUND_SOURCES[i]));
-        }
-        self.feedback(Text::translate(key, &args));
-        Ok(targets.len() as i32)
+        horizon_gameplay::commands::sound::stopsound(self, ctx)
     }
 
     // ---- /particle ----------------------------------------------------------------------
@@ -1569,7 +1729,9 @@ impl Game<'_> {
             }
             "attribute.modifier.add" => {
                 // LivingEntity.collectEquipmentChanges: the gear's modifiers are in the map too.
-                let taken_by_gear = worn.as_ref().is_some_and(|w| w.has_modifier(key, modifier_id));
+                let taken_by_gear = worn
+                    .as_ref()
+                    .is_some_and(|w| w.has_modifier(key, modifier_id));
                 let write =
                     AttributeWrite::add(modifier_id, value_arg, operation_named(op), true, false)
                         .ok_or_else(no_attribute)?;
@@ -1657,7 +1819,12 @@ impl Game<'_> {
                 Target::Mob(rider) => self.dismount_mob(rider),
                 _ => {
                     if let Some(id) = super::super::native_entities::target_id(target) {
+                        let vehicle = super::super::native_entities::target_id(v);
                         self.unlink_passenger(id);
+                        // `HappyGhast.removePassenger` for the rider getting off.
+                        if let Some(vehicle) = vehicle {
+                            self.happy_ghast_passenger_left(vehicle);
+                        }
                     }
                 }
             }
@@ -1744,6 +1911,11 @@ impl Game<'_> {
             }
             up = self.passenger_vehicle_target(v);
         }
+        // `target.level() != vehicle.level()`: a selector without a place (`@e[limit=1]`)
+        // reaches every loaded level, so the vehicle can be in another one.
+        if self.target_entity_level(target) != self.target_entity_level(vehicle) {
+            return Err(err("commands.ride.mount.failure.wrong_dimension", &[]));
+        }
         let generic = || {
             err(
                 "commands.ride.mount.failure.generic",
@@ -1773,6 +1945,8 @@ impl Game<'_> {
             if !self.native_mob_may_ride(id, parent, true) {
                 return Err(generic());
             }
+            // `HappyGhast.addPassenger`: goggles down for the first rider.
+            self.happy_ghast_goggles_down(parent);
             self.link_loaded_passenger(id, parent);
             self.note_started_riding(parent);
             return Ok(());
@@ -1790,9 +1964,10 @@ impl Game<'_> {
     /// existing command helper (the separate Guest repair owns that method).
     pub(in crate::game) fn passenger_vehicle_target(&self, target: Target) -> Option<Target> {
         match super::super::native_entities::target_id(target) {
-            Some(id) => self
-                .passenger_vehicle(id)
-                .and_then(|parent| self.level_entity(parent as i32)),
+            Some(id) => self.passenger_vehicle(id).and_then(|parent| {
+                self.level_entity(parent as i32)
+                    .or_else(|| self.ride_vehicle(target))
+            }),
             None => self.ride_vehicle(target),
         }
     }
@@ -1805,9 +1980,9 @@ impl Game<'_> {
             Target::Mob(id) => self.mobs.iter().find(|m| m.id == id)?.extra.mount?,
             _ => return None,
         };
-        Some(if self.boats.iter().any(|b| b.id == id) {
+        Some(if self.boat_object(id).is_some() {
             Target::Boat(id)
-        } else if self.carts.iter().any(|c| c.id == id) {
+        } else if self.cart_object(id).is_some() {
             Target::Cart(id)
         } else if self.armor_stands.iter().any(|a| a.id == id) {
             Target::Stand(id)
@@ -1871,6 +2046,8 @@ impl Game<'_> {
             mob.extra.mount = None;
         }
         self.unlink_passenger(rider);
+        // `HappyGhast.removePassenger` for a mob rider getting off.
+        self.happy_ghast_passenger_left(v);
         let remaining = self
             .mob_objects()
             .filter(|m| m.extra.mount == Some(v))
@@ -1879,13 +2056,16 @@ impl Game<'_> {
         if let Some(vehicle) = self.mob_object_mut(v) {
             vehicle.extra.rider = remaining;
         }
-        let at = if let Some(y) = removed_y {
+        let setdown = if let Some(y) = removed_y {
             self.mob_object(rider).map(|mob| {
-                self.removed_vehicle_dismount_point(
-                    mob.position,
-                    f64::from(mob.width()),
-                    f64::from(mob.height()),
-                    y,
+                (
+                    self.removed_vehicle_dismount_point(
+                        mob.position,
+                        f64::from(mob.width()),
+                        f64::from(mob.height()),
+                        y,
+                    ),
+                    None,
                 )
             })
         } else {
@@ -1893,8 +2073,12 @@ impl Game<'_> {
                 Some(cart) => self
                     .mob_object(rider)
                     .and_then(|rider| self.cart_dismount_point_from(cart, rider)),
-                None => self.mob_dismount_point(v, rider),
+                None => self.mob_dismount_setdown(v, rider),
             }
+        };
+        let (at, pose) = match setdown {
+            Some((at, pose)) => (Some(at), pose),
+            None => (None, None),
         };
         let Some(m) = self.mob_object_mut(rider) else {
             return;
@@ -1902,8 +2086,14 @@ impl Game<'_> {
         let at = at.unwrap_or(m.position);
         m.extra.passenger = false;
         m.extra.boarding_cooldown = super::super::boat_passengers::BOARDING_COOLDOWN;
+        // `setPos` after `removePassenger`: a shulker lands centred on its block.
+        let at = horizon_client::mobs::shulker::server_dismount_pos(m, at);
         m.position = at;
         m.previous = at;
+        // `setPose`: the dismount pose the vehicle's search fit.
+        if let Some(pose) = pose {
+            horizon_client::mobs::riders::apply_dismount_pose(m, pose.into());
+        }
         self.snap_mob_passengers(rider);
         self.release_removed_vehicle(v);
     }
@@ -1914,13 +2104,28 @@ impl Game<'_> {
         v: u32,
         rider: u32,
     ) -> Option<horizon_core::geometry::Vec3> {
+        self.mob_dismount_setdown(v, rider).map(|(at, _)| at)
+    }
+
+    /// The same setdown with the pose the rider takes there (`setPose`):
+    /// each vehicle's own search — a boat's, a cart's, a mob vehicle's
+    /// (a strider's lava-avoiding search, a horse's sides, an animal's
+    /// blocks, else on top) — standing only for a mob.
+    pub(in crate::game) fn mob_dismount_setdown(
+        &self,
+        v: u32,
+        rider: u32,
+    ) -> Option<(horizon_core::geometry::Vec3, Option<crate::pose::Pose>)> {
         let mob = self.mob_object(rider)?;
         if let Some(vehicle) = self.mob_object(v).filter(|vehicle| vehicle.removed) {
-            return Some(self.removed_vehicle_dismount_point(
-                mob.position,
-                f64::from(mob.width()),
-                f64::from(mob.height()),
-                vehicle.position.y,
+            return Some((
+                self.removed_vehicle_dismount_point(
+                    mob.position,
+                    f64::from(mob.width()),
+                    f64::from(mob.height()),
+                    vehicle.position.y,
+                ),
+                None,
             ));
         }
         let removed_y = self
@@ -1944,24 +2149,24 @@ impl Game<'_> {
                     })
             });
         if let Some(y) = removed_y {
-            return Some(self.removed_vehicle_dismount_point(
-                mob.position,
-                f64::from(mob.width()),
-                f64::from(mob.height()),
-                y,
+            return Some((
+                self.removed_vehicle_dismount_point(
+                    mob.position,
+                    f64::from(mob.width()),
+                    f64::from(mob.height()),
+                    y,
+                ),
+                None,
             ));
         }
-        let (width, yaw) = (f64::from(mob.width()), mob.yaw);
         if let Some(b) = self.boat_object(v) {
-            return Some(self.boat_dismount_target(b, width, yaw));
+            return Some(self.boat_mob_dismount_full(b, mob));
         }
-        self.horse_dismount_point(v, rider)
-            .or_else(|| self.cart_dismount_point(v, rider))
-            .or_else(|| {
-                // Entity.getDismountLocationForPassenger: on top of the vehicle.
-                let vehicle = self.mob_object(v)?;
-                Some(super::super::mounts::on_top(vehicle))
-            })
+        if let Some(cart) = self.cart_object(v) {
+            return self.cart_dismount_point_from(cart, mob);
+        }
+        let vehicle = self.mob_object(v)?;
+        Some(self.mount_mob_dismount(vehicle, mob))
     }
 
     // ---- /spreadplayers -----------------------------------------------------------------------
@@ -1978,22 +2183,25 @@ impl Game<'_> {
         let respect = matches!(ctx.get("respectTeams"), Some(Arg::Bool(true)));
         let max_y = match ctx.get("maxHeight") {
             Some(Arg::Int(h)) => *h,
-            _ => self.world.top_y(),
+            _ => self.world.shape.max_y(),
         };
-        if max_y < self.world.bottom_y() {
+        let min_y = self.world.shape.min_y;
+        if max_y < min_y {
             return Err(err(
                 "commands.spreadplayers.failed.invalid.height",
-                &[&max_y, &self.world.bottom_y()],
+                &[&max_y, &min_y],
             ));
         }
         let targets = super::without_knots(self.entities(ctx, "targets", false)?)?;
         if targets.is_empty() {
             return Err(err("argument.entity.notfound.entity", &[]));
         }
-        // SpreadPlayersCommand: one position per entity, or per team (every
-        // non-player and team-less player sharing one) with respectTeams.
+        // SpreadPlayersCommand.getNumberOfTeams and setPlayerPositions: one
+        // position per entity, or per team with respectTeams. Every `Player`
+        // (the one in place and a server's other players alike) is keyed by
+        // `getTeam()`; a non-player and a team-less player share one.
         let team_of = |g: &mut Self, t: Target| -> Option<String> {
-            if t != Target::Player {
+            if !matches!(t, Target::Player | Target::Guest(_)) {
                 return None;
             }
             g.holder_name(t)
@@ -2135,7 +2343,9 @@ impl Game<'_> {
                 index - 1
             };
             let p = points[i];
-            let y = self.spread_spawn_y(p, max_y);
+            let y = self
+                .spread_spawn_y(p, max_y)
+                .unwrap_or_else(|| max_y.saturating_add(1));
             let mut to = [p[0].floor() + 0.5, f64::from(y), p[1].floor() + 0.5];
             let mut skip = false;
             if mod_api::__private::listened(mod_api::HookId::SpreadPlayersTeleport)
@@ -2160,7 +2370,16 @@ impl Game<'_> {
                     to = moved;
                 }
             }
-            if !skip {
+            if !skip
+                && !self.teleport_across(
+                    t,
+                    self.source_level(),
+                    to,
+                    None,
+                    false,
+                    TeleportMotion::Stop,
+                )?
+            {
                 self.teleport_to(t, to, None, false);
                 self.teleport_stops(t);
             }
@@ -2194,36 +2413,51 @@ impl Game<'_> {
         Ok(points.len() as i32)
     }
     /// `SpreadPlayersCommand.Position.getSpawnY`.
-    fn spread_spawn_y(&self, p: [f64; 2], max_y: i32) -> i32 {
+    /// Vanilla's `Level.getBlockState` loads the candidate column during this scan.
+    fn spread_spawn_y(&mut self, p: [f64; 2], max_y: i32) -> Option<i32> {
         let (x, z) = (p[0].floor() as i32, p[1].floor() as i32);
+        let chunk = (x >> 4, z >> 4);
+        // Level.isInValidBoundsHorizontal checks ChunkPyramid.MAX_CHUNK_COORDINATE_VALUE.
+        const MAX_CHUNK_COORDINATE: i32 = 2_097_061;
+        if chunk.0.abs().max(chunk.1.abs()) > MAX_CHUNK_COORDINATE {
+            return None;
+        }
+        if !self.streaming.load_full_chunk(&mut self.world, chunk) {
+            return None;
+        }
         let air = |y: i32| {
+            if !self.world.shape.contains_y(y) {
+                return true;
+            }
             let name: &str = &self.res.facts().get(self.world.block(x, y, z)).name;
             matches!(
                 name,
                 "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
             )
         };
-        let mut y = max_y + 1;
+        let mut y = max_y.min(self.world.shape.max_y()) + 1;
         let mut air2 = air(y);
         y -= 1;
         let mut air1 = air(y);
-        while y > self.world.bottom_y() {
+        while y > self.world.shape.min_y {
             y -= 1;
             let current = air(y);
             if !current && air1 && air2 {
-                return y + 1;
+                return Some(y + 1);
             }
             air2 = air1;
             air1 = current;
         }
-        max_y + 1
+        None
     }
     /// `SpreadPlayersCommand.Position.isSafe`.
-    fn spread_safe(&self, p: [f64; 2], max_y: i32) -> bool {
-        let y = self.spread_spawn_y(p, max_y) - 1;
+    fn spread_safe(&mut self, p: [f64; 2], max_y: i32) -> bool {
+        let Some(spawn_y) = self.spread_spawn_y(p, max_y) else {
+            return false;
+        };
+        let y = spawn_y - 1;
         let (x, z) = (p[0].floor() as i32, p[1].floor() as i32);
         let name = self.res.facts().get(self.world.block(x, y, z)).name.clone();
-        let liquid = matches!(&*name, "minecraft:water" | "minecraft:lava");
         let teleportable = self
             .res
             .items()
@@ -2238,47 +2472,21 @@ impl Game<'_> {
             .is_some_and(|set| {
                 set.contains(&*name) || set.contains(name.trim_start_matches("minecraft:"))
             });
-        y < max_y && !liquid && teleportable
+        spread_position_safe(&name, y, max_y, teleportable)
     }
+}
+
+/// `SpreadPlayersCommand.Position.isSafe`'s ground test: the spawn is below
+/// `max_y`, the ground is not `liquid()` (water, lava and the bubble column,
+/// `spawn_rules::liquid_block`), and it is in `entities_can_teleport_to`.
+/// A data pack may add a liquid to that tag; vanilla still rejects it.
+fn spread_position_safe(ground: &str, y: i32, max_y: i32, teleportable: bool) -> bool {
+    y < max_y && !spawn_rules::liquid_block(ground) && teleportable
 }
 
 /// A `CommandError` whose message is a translation with component arguments.
 fn text_error(key: &str, args: &[Text]) -> horizon_client::command::CommandError {
     horizon_client::command::CommandError::new(Text::translate(key, args))
-}
-
-/// `PlaySoundCommand.playSound`: the point and the volume one target hears the
-/// sound at. A target past `range` hears nothing unless `minVolume` is above
-/// zero, and then the point moves two blocks from the target towards the sound
-/// and the volume is `minVolume`; a target exactly at `range` still hears it
-/// (the command's test is `>`, unlike `PlayerList.broadcast`'s `<`).
-fn playsound_placement(
-    pos: [f64; 3],
-    target: [f64; 3],
-    range: f32,
-    volume: f32,
-    min_volume: f32,
-) -> Option<([f64; 3], f32)> {
-    let d = [pos[0] - target[0], pos[1] - target[1], pos[2] - target[2]];
-    let dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    // PlaySoundCommand compares against Mth.square(float range): the square
-    // rounds in float and only then widens, so a point between that square and
-    // the double square is out of range in vanilla.
-    if dist2 <= f64::from(range * range) {
-        return Some((pos, volume));
-    }
-    if min_volume <= 0.0 {
-        return None;
-    }
-    let dist = dist2.sqrt();
-    Some((
-        [
-            target[0] + d[0] / dist * 2.0,
-            target[1] + d[1] / dist * 2.0,
-            target[2] + d[2] / dist * 2.0,
-        ],
-        min_volume,
-    ))
 }
 
 /// `Entity.lookAt`: yaw and pitch from `from` towards `to`, the yaw wrapped
@@ -2314,6 +2522,18 @@ fn command_operation(ctx: &Context) -> horizon_world::attributes::Operation {
 #[cfg(test)]
 #[path = "attribute_missing_tests.rs"]
 mod attribute_missing_tests;
+
+#[cfg(test)]
+#[path = "swing_command_tests.rs"]
+mod swing_command_tests;
+
+#[cfg(test)]
+#[path = "serverpack_command_tests.rs"]
+mod serverpack_command_tests;
+
+#[cfg(test)]
+#[path = "spawn_armor_trims_command_tests.rs"]
+mod spawn_armor_trims_command_tests;
 
 #[cfg(test)]
 mod allay_owner_damage_tests {
@@ -2385,8 +2605,9 @@ mod allay_owner_damage_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{look_at, playsound_placement, take_new_reinforcements};
+    use super::{look_at, spread_position_safe, take_new_reinforcements};
     use horizon_client::mobs::{MobEvent, Who};
+    use horizon_gameplay::commands::sound::playsound_placement;
 
     #[test]
     fn command_reinforcements_leave_prior_requests_and_other_events_queued() {
@@ -2426,6 +2647,20 @@ mod tests {
 
     fn assert_angle(got: f32, want: f32) {
         assert!((got - want).abs() < 1.0e-4, "{got} is not {want}");
+    }
+
+    /// `SpreadPlayersCommand.Position.isSafe` is `y < maxHeight && !liquid() &&
+    /// in entities_can_teleport_to`: even with a liquid in that tag (a data pack
+    /// can put one there; the shipped tag holds none of the three), water, lava
+    /// and a bubble column are unsafe ground, and a solid in the tag is safe.
+    #[test]
+    fn a_liquid_ground_is_unsafe_for_spreadplayers_even_in_the_teleport_tag() {
+        assert!(!spread_position_safe("minecraft:water", 63, 64, true));
+        assert!(!spread_position_safe("minecraft:lava", 63, 64, true));
+        assert!(!spread_position_safe("minecraft:bubble_column", 63, 64, true));
+        assert!(spread_position_safe("minecraft:stone", 63, 64, true));
+        assert!(!spread_position_safe("minecraft:stone", 63, 64, false));
+        assert!(!spread_position_safe("minecraft:stone", 64, 64, true));
     }
 
     /// `Entity.lookAt` wraps the yaw with `Mth.wrapDegrees`, so a target to
@@ -2502,6 +2737,7 @@ mod vehicle_damage_command_tests {
     use horizon_client::chunk::Chunk;
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
+    /// A server game with commands allowed and chunk 0 0 force-loaded.
     pub(super) fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
@@ -3035,3 +3271,7 @@ mod attribute_modifier_command_tests {
 #[cfg(test)]
 #[path = "attribute_equipment_tests.rs"]
 mod attribute_equipment_tests;
+
+#[cfg(test)]
+#[path = "guest_vehicle_relation_tests.rs"]
+mod guest_vehicle_relation_tests;

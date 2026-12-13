@@ -3,7 +3,7 @@
 //! `native_mods::build`). The Mods page shows the answer beside its Build button.
 use crate::{backend, browser::java, native_mods};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A native mod: its id, its version and a digest of its files (None for a build from before
@@ -61,7 +61,7 @@ pub fn state(enabled: &[Mod], built: Option<&[Mod]>) -> State {
 /// A `.hmod`'s digest as a build records it: its files without the uses table, which the
 /// mod tool packs beside the source but the build's own digest of the copied source never holds
 /// (else every mod packed with a uses table read Needs rebuild after each build).
-fn archive_digest<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
+pub(crate) fn archive_digest<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
     use horizon_platform::mod_package::mod_surface::uses::USES_FILE;
     native_mods::digest(files.filter(|(name, _)| *name != USES_FILE))
 }
@@ -138,47 +138,119 @@ pub fn horizon_label(version: &str) -> String {
     }
 }
 
-/// Enabled wasm packages that need the patchable engine, never native compilation.
-pub fn wasm_points(home: &Path) -> Vec<horizon_platform::mod_package::index::native::Bundle> {
-    use std::io::Read;
-    wasm_hmods(home)
+/// The digest a consent for the native mod in the `.hmod` at `path` binds to: the same digest
+/// [`enabled`] computes for it turned on, so one recorded at install time is the one a later
+/// build checks. `None` when the file can't be read as a native mod, which no consent can cover.
+pub fn digest_of_archive(path: &Path) -> Option<String> {
+    use horizon_platform::mod_package::manifest::Rules;
+    let bundle =
+        horizon_platform::mod_package::index::native::Bundle::read_with(path, Rules::Built).ok()?;
+    Some(archive_digest(
+        bundle.files.iter().map(|(n, d)| (n.as_str(), d.as_slice())),
+    ))
+}
+
+/// The digest a consent for native mod `id` in game folder `home` binds to, from its installed
+/// `.hmod` whether turned on or off. `None` when no readable native mod has that id there.
+pub fn digest_of_mod(home: &Path, id: &str) -> Option<String> {
+    use horizon_platform::mod_package::manifest::Rules;
+    hmods(home).into_iter().find_map(|path| {
+        let bundle =
+            horizon_platform::mod_package::index::native::Bundle::read_with(&path, Rules::Built)
+                .ok()?;
+        (bundle.manifest.id == id)
+            .then(|| archive_digest(bundle.files.iter().map(|(n, d)| (n.as_str(), d.as_slice()))))
+    })
+}
+
+/// The mods a consent check for game folder `home` decides on: each native mod turned on as
+/// (`id`, digest), where a mod that can't be read has no digest and so can never match a
+/// recorded consent.
+pub fn enabled_consents(home: &Path) -> Vec<(String, Option<String>)> {
+    enabled(home)
         .into_iter()
-        .filter_map(|path| {
-            let file = fs::File::open(&path).ok()?;
-            let mut zip = zip::ZipArchive::new(file).ok()?;
-            let package = horizon_platform::mod_package::Package::read_zip(&mut zip).ok()?;
-            if package.manifest.wasm.is_none()
-                || package.manifest.inject.is_empty()
-                || !java::is_enabled(home, &package.manifest.id)
-            {
-                return None;
-            }
-            let mut files = std::collections::BTreeMap::new();
-            for i in 0..zip.len() {
-                let mut entry = zip.by_index(i).ok()?;
-                if entry.is_dir() {
-                    continue;
-                }
-                let name = entry.name().ok()?.into_owned();
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes).ok()?;
-                files.insert(name, bytes);
-            }
-            Some(horizon_platform::mod_package::index::native::Bundle {
-                manifest: package.manifest,
-                files,
-            })
-        })
+        .map(|(id, _, digest)| (id, digest))
         .collect()
 }
 
-/// The native mods turned on in game folder `home`, read from their `.hmod`s. One that can't be
-/// read always counts, with its file name and no version, so it needs a build (which says why):
-/// the on/off list is keyed by the manifest id, which an unreadable file can't give.
+/// The one-time migration from the global native permission to per-mod consent: the native
+/// mods turned on in every instance and registry pack profile right now are grandfathered,
+/// recorded as consented as they stand, when that permission was already granted. Runs once
+/// (`native_consents_migrated`); true when `settings` changed and the caller should save.
+/// A mod turned on afterwards — a pack installing one, say — is not grandfathered, because
+/// the migration already ran before it arrived.
+pub fn migrate_native_consents(settings: &mut backend::Settings) -> bool {
+    if settings.native_consents_migrated {
+        return false;
+    }
+    let mut homes: Vec<PathBuf> = crate::instances::list()
+        .into_iter()
+        .map(|instance| instance.home)
+        .collect();
+    homes.extend(
+        crate::browser::horizon::pack::list()
+            .into_iter()
+            .map(|installed| crate::browser::horizon::pack::home(&installed.work)),
+    );
+    let mods: Vec<(String, String)> = homes
+        .iter()
+        .flat_map(|home| enabled_consents(home))
+        .filter_map(|(id, digest)| digest.map(|digest| (id, digest)))
+        .collect();
+    settings.grandfather_native_mods(&mods);
+    true
+}
+
+/// [`migrate_native_consents`] on the saved settings, saving when it changed: for the paths
+/// that never hold a `Settings` in memory (a pack install, the command line). A failed save
+/// is reported, not swallowed: the disk would still say the migration never ran, so a later
+/// run would grandfather mods turned on since, which nobody consented to.
+pub fn migrate_native_consents_on_disk() -> Result<(), String> {
+    let mut settings = backend::Settings::load();
+    if migrate_native_consents(&mut settings) {
+        settings.save()?;
+    }
+    Ok(())
+}
+
+/// The native mods turned on in game folder `home` whose files cannot be read as a native
+/// mod, so no consent can be recorded for them: they are reported for repair or removal,
+/// never asked about.
+pub fn unreadable_enabled(home: &Path) -> Vec<String> {
+    enabled_consents(home)
+        .into_iter()
+        .filter(|(_, digest)| digest.is_none())
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The native mods turned on in game folder `home` that `settings` holds no consent for as
+/// they now stand (see [`enabled_consents`]).
+pub fn unconsented_enabled(settings: &backend::Settings, home: &Path) -> Vec<String> {
+    enabled_consents(home)
+        .into_iter()
+        .filter(|(id, digest)| {
+            digest
+                .as_deref()
+                .is_none_or(|digest| !settings.native_mod_consented(id, digest))
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The native mods turned on in game folder `home`, read from their `.hmod`s as a build that
+/// holds them reads them ([`Rules::Built`](horizon_platform::mod_package::manifest::Rules::Built)):
+/// a mod an older build compiled still matches that build; a new build checks it under every
+/// rule. One that can't be read always counts, with its file name and no version, so it needs a
+/// build (which says why): the on/off list is keyed by the manifest id, which an unreadable file can't give. One that
+/// declares the removed `[[inject]]` gives its id ([`retired_inject`]) and counts only when on. One
+/// in the format from before the SDK never counts: no build can take it
+/// (`native_mods::stage_installed`).
 pub fn enabled(home: &Path) -> Vec<Mod> {
     let mut out = Vec::new();
     for path in hmods(home) {
-        match horizon_platform::mod_package::index::native::Bundle::read(&path) {
+        use horizon_platform::mod_package::{index::native::Bundle, manifest::Rules};
+        match Bundle::read_with(&path, Rules::Built) {
             Ok(b) => {
                 if java::is_enabled(home, &b.manifest.id) {
                     let digest =
@@ -186,13 +258,14 @@ pub fn enabled(home: &Path) -> Vec<Mod> {
                     out.push((b.manifest.id, b.manifest.version, Some(digest)));
                 }
             }
-            Err(_) => out.push((stem(&path), String::new(), None)),
+            Err(_) if legacy_format(&path) => {}
+            Err(_) => match retired_inject(&path) {
+                Some(id) if java::is_enabled(home, &id) => out.push((id, String::new(), None)),
+                Some(_) => {}
+                None => out.push((stem(&path), String::new(), None)),
+            },
         }
     }
-    out.extend(wasm_points(home).into_iter().map(|b| {
-        let digest = native_mods::digest(b.files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
-        (b.manifest.id, b.manifest.version, Some(digest))
-    }));
     out
 }
 
@@ -233,6 +306,16 @@ pub struct Installed {
     pub origin: Option<crate::github_mods::Origin>,
     /// The validated package icon, or the package error (the file remains removable).
     pub icon: Result<Option<Arc<horizon_platform::mod_package::icon::Icon>>, String>,
+    /// Whether its row may switch `mod.<id>`. Not when the manifest can't be read (the id is
+    /// only the file name), nor for a `horizon-mods/` copy whose id another mod has: either
+    /// would switch that other mod. The file stays removable.
+    pub switch: bool,
+    /// Whether it is a native mod in the format from before the `.hmod` SDK
+    /// ([`legacy_format`]): it stays installed but no build takes it.
+    pub legacy: bool,
+    /// Whether it declares the removed `[[inject]]` ([`retired_inject`]): its id comes from its
+    /// manifest, but no build takes it.
+    pub inject: bool,
 }
 
 impl Installed {
@@ -242,37 +325,123 @@ impl Installed {
         self.file.ends_with(".hnmod")
     }
 
+    /// Whether it is a retired `[[inject]]` file whose id another mod has: its row has no switch,
+    /// and removing it leaves `mod.<id>` to that other mod.
+    pub fn shares_id(&self) -> bool {
+        self.inject && !self.switch
+    }
+
     /// Why the file can't load, shown instead of where it came from.
     pub fn note(&self) -> Option<&'static str> {
-        self.retired().then(|| {
-            crate::i18n::tr("Old format (.hnmod): ask its author to republish it as .hmod")
-        })
+        if self.retired() {
+            return Some(crate::i18n::tr(
+                "Old format (.hnmod): ask its author to republish it as .hmod",
+            ));
+        }
+        if self.shares_id() {
+            return Some(crate::i18n::tr(
+                "Uses the removed [[inject]] and shares its id with another mod: remove this file.",
+            ));
+        }
+        self.legacy.then(legacy_note)
+    }
+
+    /// Whether the file is in `horizon-native-mods/`; one in `horizon-mods/` is a wasm or
+    /// content mod, which needs no build and no native permission.
+    pub fn native(&self) -> bool {
+        self.file
+            .strip_prefix(native_mods::INSTALLED)
+            .is_some_and(|rest| rest.starts_with('/'))
     }
 }
 
 /// Whether `files` hold a native mod the build card is for; a retired file is not one.
 pub fn asks_for_build<'a>(files: impl IntoIterator<Item = &'a Installed>) -> bool {
-    files.into_iter().any(|file| !file.retired())
+    files
+        .into_iter()
+        .any(|file| file.native() && !file.retired() && !file.legacy)
+}
+
+/// Whether the native `.hmod` at `path` is in the format from before the `.hmod` SDK.
+pub fn legacy_format(path: &Path) -> bool {
+    horizon_platform::mod_package::index::native::legacy_format(path)
+}
+
+/// The manifest id of the `.hmod` at `path` when it declares the removed `[[inject]]`.
+pub fn retired_inject(path: &Path) -> Option<String> {
+    horizon_platform::mod_package::index::native::retired_inject(path)
+}
+
+/// Whether the browser-tracked `file` (relative to the game folder `home`) is a native mod that
+/// asks for a build: a native `.hmod` not in the format from before the SDK. Reads the archive.
+pub fn tracked_asks_for_build(home: &Path, file: &str) -> bool {
+    is_native_file(file) && !legacy_format(&home.join(file))
+}
+
+/// What the Mods page says of a native mod in the format from before the `.hmod` SDK.
+pub fn legacy_note() -> &'static str {
+    crate::i18n::tr(
+        "Made for the old native mod format: Play leaves it out. It needs a version made for the new SDK.",
+    )
 }
 
 /// Discover the actual files, not just GitHub sidecars. Registry files already have a row.
+/// Besides native files, an `.hmod` copied by hand into `horizon-mods/` is listed too (#18301).
 pub fn untracked(home: &Path) -> Vec<Installed> {
-    let tracked = crate::browser::installed::Installed::load(home);
-    listed(home)
+    untracked_reporting(home, |_| {})
+}
+
+/// Reports names as packages are read. Switches are settled after all ids are known.
+pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Installed> {
+    let tracked = match crate::browser::installed::Installed::load(home) {
+        Ok(list) => list,
+        Err(e) => {
+            eprintln!("{e}");
+            return Vec::new();
+        }
+    };
+    let native = listed(home)
         .into_iter()
-        .filter_map(|path| {
-            let file = format!("{}/{}", native_mods::INSTALLED, path.file_name()?.to_str()?);
-            if !path.is_file() || tracked.entries.iter().any(|e| e.file == file) {
+        .map(|path| (native_mods::INSTALLED, path));
+    let wasm = wasm_hmods(home)
+        .into_iter()
+        .map(|path| (horizon_platform::mod_package::mod_list::DIR, path));
+    // A tracked `ruby.hmod` renamed `Ruby.hmod` on a folder that ignores case is still that file:
+    // both names resolve to the same entry. On a case-sensitive one they stay two files.
+    let tracked_paths: Vec<_> = tracked
+        .entries
+        .iter()
+        .map(|e| (e.file.as_str(), fs::canonicalize(home.join(&e.file)).ok()))
+        .collect();
+    let mut rows: Vec<Installed> = native
+        .chain(wasm)
+        .filter_map(|(folder, path)| {
+            let file = format!("{folder}/{}", path.file_name()?.to_str()?);
+            let canonical = fs::canonicalize(&path).ok();
+            let is_tracked = tracked_paths
+                .iter()
+                .any(|(f, c)| *f == file || (c.is_some() && *c == canonical));
+            if !path.is_file() || is_tracked {
                 return None;
             }
             let package = horizon_platform::mod_package::manifest::Package::read(&path);
+            // A package refused for the removed `[[inject]]` still names its id, so its row can
+            // switch it off, as the build's refusal says to.
+            let retired = package.is_err().then(|| retired_inject(&path)).flatten();
             let (id, version) = package
                 .as_ref()
                 .map(|p| (p.manifest.id.clone(), p.manifest.version.clone()))
-                .unwrap_or_else(|_| (stem(&path), String::new()));
+                .unwrap_or_else(|_| {
+                    (
+                        retired.clone().unwrap_or_else(|| stem(&path)),
+                        String::new(),
+                    )
+                });
             // A GitHub install's Remove deletes `<id>.hmod`: an old `.hnmod` is removed as a file.
+            // GitHub installs only go into the native folder.
             let hmod = path.extension().is_some_and(|e| e == "hmod");
-            let origin = (hmod && path.file_stem()?.to_str()? == id)
+            let github = folder == native_mods::INSTALLED;
+            let origin = (github && hmod && path.file_stem()?.to_str()? == id)
                 .then(|| crate::github_mods::origin(home, &id))
                 .flatten();
             let internals = package
@@ -285,10 +454,37 @@ pub fn untracked(home: &Path) -> Vec<Installed> {
                 version,
                 internals,
                 origin,
+                // A retired `.hnmod` never switches the live mod, even when the archive reads.
+                switch: hmod && (package.is_ok() || retired.is_some()),
+                legacy: github && package.is_err() && legacy_format(&path),
+                inject: retired.is_some(),
                 icon: package.map(|p| p.icon.map(Arc::new)),
             })
         })
-        .collect()
+        .inspect(|row| found(&row.id))
+        .collect();
+    let tracked_ids: Vec<&str> = tracked
+        .entries
+        .iter()
+        .filter_map(crate::browser::horizon::mod_id)
+        .collect();
+    // Only ids read from a manifest: an unreadable file's name says nothing about its id.
+    let ids: Vec<Option<String>> = rows
+        .iter()
+        .map(|r| r.switch.then(|| r.id.clone()))
+        .collect();
+    for (i, row) in rows.iter_mut().enumerate() {
+        let shared = tracked_ids.contains(&row.id.as_str())
+            || ids
+                .iter()
+                .enumerate()
+                .any(|(j, id)| j != i && id.as_ref() == Some(&row.id));
+        // A retired `[[inject]]` file beside its replacement would switch the replacement too.
+        if (!row.native() || row.inject) && shared {
+            row.switch = false;
+        }
+    }
+    rows
 }
 
 /// The mods installed version `version` was built with, or None when it isn't a native build
@@ -500,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn wasm_listeners_select_patchable_build_without_native_compilation() {
+    fn an_enabled_wasm_mod_needs_no_native_build() {
         let home = tempfile::tempdir().unwrap();
         let folder = home
             .path()
@@ -523,32 +719,15 @@ mod tests {
         }
         section(7, &exports);
         section(10, &[1, 2, 0, 0x0b]);
-        for inject in [false, true] {
-            let rows = if inject {
-                "[[inject]]\nid='count'\nat=\"horizon_client::game::Game<'_>::tick\"\nkind='head'\nwith='tick'\n"
-            } else {
-                ""
-            };
-            let manifest = format!("id='wasm_test'\nname='Wasm test'\nversion='1.0.0'\napi='0.2'\ncapabilities=['registries']\n{rows}[wasm]\nsha512='{}'\ntoolchain='1.99.1'\nbuilt_with='selection fixture'\n", horizon_platform::mod_package::manifest::sha512_of(&module));
-            let bytes = horizon_platform::mod_package::Package::write_files(
-                &manifest,
-                &[("mod.wasm", &module)],
-            )
-            .unwrap();
-            fs::write(folder.join("test.hmod"), bytes).unwrap();
-            java::set_enabled(home.path(), "wasm_test", true).unwrap();
-            assert_eq!(enabled(home.path()).len(), usize::from(inject));
-            if inject {
-                let staged = native_mods::stage_installed(home.path(), home.path().join("staged"))
-                    .unwrap()
-                    .unwrap();
-                let bundles = native_mods::bundles(&staged).unwrap();
-                assert_eq!(bundles.len(), 1);
-                assert!(bundles[0].manifest.native.is_none());
-            }
-            java::set_enabled(home.path(), "wasm_test", false).unwrap();
-            assert!(enabled(home.path()).is_empty());
-        }
+        let manifest = format!("id='wasm_test'\nname='Wasm test'\nversion='1.0.0'\napi='0.2'\ncapabilities=['registries']\n[wasm]\nsha512='{}'\ntoolchain='1.99.1'\nbuilt_with='selection fixture'\n", horizon_platform::mod_package::manifest::sha512_of(&module));
+        let bytes = horizon_platform::mod_package::Package::write_files(
+            &manifest,
+            &[("mod.wasm", &module)],
+        )
+        .unwrap();
+        fs::write(folder.join("test.hmod"), bytes).unwrap();
+        java::set_enabled(home.path(), "wasm_test", true).unwrap();
+        assert!(enabled(home.path()).is_empty());
     }
 
     #[test]
@@ -675,6 +854,53 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_copy_has_no_switch_and_a_renamed_tracked_file_no_second_row() {
+        use crate::browser::installed;
+        use std::io::Write;
+        let home = tempfile::tempdir().unwrap();
+        let folder = home
+            .path()
+            .join(horizon_platform::mod_package::mod_list::DIR);
+        fs::create_dir_all(&folder).unwrap();
+        // Its id would be only its file name, which could be another mod's.
+        fs::write(folder.join("ruby.hmod"), b"corrupt").unwrap();
+        fs::write(folder.join("Gem.hmod"), b"corrupt").unwrap();
+        // A valid copy whose id is the corrupt file's name keeps its switch.
+        let mut zip = zip::ZipWriter::new(fs::File::create(folder.join("my-build.hmod")).unwrap());
+        zip.start_file("horizon-mod.toml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(
+            b"id = 'ruby'
+name = 'Ruby'
+version = '1'
+api = '0.2'
+capabilities = ['registries']
+",
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        let entry: installed::Entry = serde_json::from_value(serde_json::json!({"source":"horizon","project":"gem","slug":"gem","title":"Gem","kind":"mod","version":"1","number":"1","file":"horizon-mods/gem.hmod","checksum":"","page":""})).unwrap();
+        installed::Installed {
+            entries: vec![entry],
+        }
+        .save(home.path())
+        .unwrap();
+        let files = untracked(home.path());
+        let seen: Vec<_> = files.iter().map(|f| (f.file.as_str(), f.switch)).collect();
+        // A folder that ignores case: `Gem.hmod` is the tracked `gem.hmod` renamed, not a second
+        // mod. A case-sensitive one holds two files.
+        let renamed = folder.join("gem.hmod").exists();
+        let mut expected = vec![
+            ("horizon-mods/my-build.hmod", true),
+            ("horizon-mods/ruby.hmod", false),
+        ];
+        if !renamed {
+            expected.insert(0, ("horizon-mods/Gem.hmod", false));
+        }
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
     fn a_retired_hnmod_is_listed_to_remove_but_never_built() {
         use std::io::Write;
         let home = tempfile::tempdir().unwrap();
@@ -735,6 +961,190 @@ mod tests {
         }
         assert!(enabled(home.path()).is_empty(), "nothing to build");
         assert!(bundles_on(home.path()).is_empty());
+    }
+
+    #[test]
+    fn an_old_format_hmod_says_it_needs_a_new_sdk_version_and_asks_for_no_build() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join(native_mods::INSTALLED);
+        fs::create_dir_all(&folder).unwrap();
+        let mut zip =
+            zip::ZipWriter::new(fs::File::create(folder.join("fullbright.hmod")).unwrap());
+        zip.start_file(
+            "horizon-native.json",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        std::io::Write::write_all(&mut zip, b"{\"schema\": 1}").unwrap();
+        zip.finish().unwrap();
+        let files = untracked(home.path());
+        assert!(files[0].legacy && !files[0].retired());
+        assert_eq!(files[0].note(), Some(legacy_note()));
+        assert!(!asks_for_build(&files));
+        assert!(enabled(home.path()).is_empty());
+    }
+
+    /// `<file>.hmod` in `home`'s native folder: a package whose id is the TOML value `id`, with
+    /// `[[inject]]` when `inject`.
+    fn write_hmod(home: &Path, file: &str, id: &str, inject: bool) {
+        let rows = if inject {
+            "[[inject]]\nid = 'tick'\nat = 'game::tick'\nkind = 'head'\nwith = 'tick'\n"
+        } else {
+            ""
+        };
+        write_hmod_rows(home, file, id, rows);
+    }
+
+    /// [`write_hmod`] with `rows` after the `[native]` table.
+    fn write_hmod_rows(home: &Path, file: &str, id: &str, rows: &str) {
+        use std::io::Write;
+        let folder = home.join(native_mods::INSTALLED);
+        fs::create_dir_all(&folder).unwrap();
+        let pin = "a".repeat(40);
+        let manifest = format!(
+            "id = {id}\nname = 'Tick'\nversion = '1.0'\napi = '0.2'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n{rows}"
+        );
+        let mut zip =
+            zip::ZipWriter::new(fs::File::create(folder.join(format!("{file}.hmod"))).unwrap());
+        for (name, bytes) in [
+            ("horizon-mod.toml", manifest.as_str()),
+            (
+                "Cargo.toml",
+                "[package]\nname = 'tick'\nversion = '1.0.0'\n",
+            ),
+            ("src/lib.rs", "pub fn hooks() {}\n"),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// A mod an older build compiled with an OVERWRITE mixin that pins no fingerprint (before
+    /// #20554) still matches that build, so Play starts the build instead of making a new one
+    /// that would refuse the mod (#21360).
+    #[test]
+    fn an_older_builds_unpinned_overwrite_mod_matches_its_build() {
+        let home = tempfile::tempdir().unwrap();
+        write_hmod_rows(
+            home.path(),
+            "aerobatica",
+            "'aerobatica'",
+            "[[native.mixin]]\nid = 'turn-handler'\ntarget = 'game::Game::tick'\nkind = 'OVERWRITE'\nhelper = 'src/lib.rs'\n",
+        );
+        java::set_enabled(home.path(), "aerobatica", true).unwrap();
+        let on = enabled(home.path());
+        let digest = on.first().and_then(|m| m.2.clone());
+        assert!(digest.is_some(), "{on:?}");
+        let built = [("aerobatica".to_owned(), "1.0".to_owned(), digest)];
+        assert_eq!(state(&on, Some(built.as_slice())), State::UpToDate);
+        let undigested = [("aerobatica".to_owned(), "1.0".to_owned(), None)];
+        assert_eq!(state(&on, Some(undigested.as_slice())), State::UpToDate);
+
+        // Other files at the same version are another mod than the one built.
+        write_hmod_rows(
+            home.path(),
+            "aerobatica",
+            "'aerobatica'",
+            "[[native.mixin]]\nid = 'turn-handler-2'\ntarget = 'game::Game::tick'\nkind = 'OVERWRITE'\nhelper = 'src/lib.rs'\n",
+        );
+        assert_eq!(
+            state(&enabled(home.path()), Some(built.as_slice())),
+            State::Outdated
+        );
+    }
+
+    #[test]
+    fn a_mod_with_the_removed_inject_keeps_its_id_and_switch() {
+        let home = tempfile::tempdir().unwrap();
+        write_hmod(home.path(), "listener", "'tick_listener'", true);
+        let files = untracked(home.path());
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].id, "tick_listener",
+            "the manifest's id, not the file name"
+        );
+        assert!(files[0].switch, "the Mods page can turn it off");
+        assert_eq!(files[0].note(), None);
+    }
+
+    #[test]
+    fn a_retired_inject_file_beside_its_replacement_switches_only_the_replacement() {
+        let home = tempfile::tempdir().unwrap();
+        write_hmod(home.path(), "old_listener", "'tick_listener'", true);
+        write_hmod(home.path(), "tick_listener", "'tick_listener'", false);
+        let rows: Vec<_> = untracked(home.path())
+            .iter()
+            .map(|f| (f.file.clone(), f.id.clone(), f.switch, f.note().is_some()))
+            .collect();
+        let folder = native_mods::INSTALLED;
+        assert_eq!(
+            rows,
+            [
+                (
+                    format!("{folder}/old_listener.hmod"),
+                    "tick_listener".into(),
+                    false,
+                    true
+                ),
+                (
+                    format!("{folder}/tick_listener.hmod"),
+                    "tick_listener".into(),
+                    true,
+                    false
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn removing_a_github_retired_inject_file_leaves_its_replacement_on() {
+        let home = tempfile::tempdir().unwrap();
+        write_hmod(home.path(), "tick_listener", "'tick_listener'", true);
+        write_hmod(home.path(), "tick_v2", "'tick_listener'", false);
+        let origin = crate::github_mods::Origin {
+            id: "tick_listener".into(),
+            version: "1.0".into(),
+            owner: "acme".into(),
+            repo: "tick".into(),
+            tag: None,
+            commit: "a".repeat(40),
+            asset: None,
+            sha256: String::new(),
+        };
+        let folder = home.path().join(native_mods::INSTALLED);
+        fs::write(
+            folder.join("tick_listener.origin.json"),
+            serde_json::to_string(&origin).unwrap(),
+        )
+        .unwrap();
+        java::set_enabled(home.path(), "tick_listener", true).unwrap();
+        let files = untracked(home.path());
+        let old = files
+            .iter()
+            .find(|f| f.file.ends_with("/tick_listener.hmod"))
+            .unwrap();
+        assert!(old.origin.is_some() && old.shares_id());
+        crate::github_mods::remove_installed(home.path(), old).unwrap();
+        assert!(!folder.join("tick_listener.hmod").exists());
+        assert!(folder.join("tick_v2.hmod").exists());
+        assert!(
+            java::is_enabled(home.path(), "tick_listener"),
+            "the replacement stays on"
+        );
+    }
+
+    #[test]
+    fn a_retired_inject_file_with_an_id_no_manifest_could_have_gets_no_switch() {
+        let home = tempfile::tempdir().unwrap();
+        for (file, id) in [("broken", "\"tick\\nmod.other:true\""), ("upper", "'Tick'")] {
+            write_hmod(home.path(), file, id, true);
+        }
+        for file in untracked(home.path()) {
+            assert!(!file.switch, "{}", file.file);
+            assert!(!file.id.contains('\n'), "{:?}", file.id);
+        }
     }
 
     #[test]
@@ -800,6 +1210,20 @@ mod tests {
             ]
         );
         assert!(asks_for_build(&files));
+
+        // A readable backup of the live mod saved as `.hnmod` still never switches `zoom`.
+        fs::copy(folder.join("zoom.hmod"), folder.join("zoom.hnmod")).unwrap();
+        let switches: Vec<_> = untracked(home.path())
+            .iter()
+            .map(|f| (f.file.clone(), f.switch))
+            .collect();
+        assert_eq!(
+            switches,
+            [
+                ("horizon-native-mods/zoom.hmod".to_owned(), true),
+                ("horizon-native-mods/zoom.hnmod".to_owned(), false)
+            ]
+        );
     }
 
     #[test]

@@ -20,13 +20,14 @@ use horizon_core::{
     geometry::Vec3,
     random::{LegacyRandom, LevelRandom, RandomSource},
 };
+use horizon_gameplay::village_siege::{SiegeLevel, VillageSiege};
 use std::collections::{HashMap, HashSet};
 
 /// Patrol and raid state owned by the game.
 #[derive(Default)]
 pub(super) struct Raiding {
     patrol: PatrolSpawner,
-    siege: Siege,
+    siege: VillageSiege,
     /// The raids of the dimension the player is in, and that dimension.
     pub(super) raids: Raids,
     loaded: Option<Dim>,
@@ -43,17 +44,6 @@ pub(super) struct Raiding {
     /// Beds near each raid's centre, rescanned now and then (`HOME` points
     /// of interest for `RaiderMoveThroughVillageGoal`).
     homes: HashMap<i32, (i64, std::sync::Arc<Vec<[i32; 3]>>)>,
-}
-
-/// `VillageSiege`: whether tonight is a siege, whether the spot is chosen,
-/// and the zombies still to spawn there.
-#[derive(Default)]
-struct Siege {
-    tonight: bool,
-    set_up: bool,
-    zombies_to_spawn: i32,
-    next_spawn_time: i32,
-    spot: [i32; 3],
 }
 
 /// A level's living raid members, in mob-list order.
@@ -85,24 +75,7 @@ impl Raiding {
     }
 }
 
-/// `SectionPos` of a block position.
-pub(super) fn section(p: [i32; 3]) -> (i32, i32, i32) {
-    (p[0] >> 4, p[1] >> 4, p[2] >> 4)
-}
-/// `PoiManager.DistanceTracker`: sections from the nearest village centre,
-/// 7 when farther than 6.
-pub(super) fn sections_to_village(centers: &HashSet<(i32, i32, i32)>, at: (i32, i32, i32)) -> i32 {
-    centers
-        .iter()
-        .map(|c| {
-            (c.0 - at.0)
-                .abs()
-                .max((c.1 - at.1).abs())
-                .max((c.2 - at.2).abs())
-        })
-        .min()
-        .map_or(7, |d| d.min(7))
-}
+pub(super) use horizon_gameplay::custom_spawner::{section, sections_to_village};
 
 /// The level as a raid sees it, with this tick's village data.
 struct Lvl<'a, 'g> {
@@ -327,7 +300,7 @@ impl Game<'_> {
         self.raiding.loaded = Some(self.dim);
         self.raiding.bar_hurts.clear();
         self.raiding.homes.clear();
-        let (raids, order) = match horizon_client::save::read_dat(&self.raids_path(self.dim))
+        let (raids, order) = match horizon_client::save::read_saved_dat(&self.raids_path(self.dim))
             .and_then(|tag| tag.get("data").cloned())
         {
             Some(data) => Raids::from_nbt_unseeded(&data),
@@ -515,6 +488,20 @@ impl Game<'_> {
     /// `ServerLevel.getRaidAt`.
     pub(super) fn raiding_nearby(&self, at: [i32; 3]) -> Option<i32> {
         self.raiding.raids.nearby(at).map(|(id, _)| id)
+    }
+    /// `ServerLevel.getRaidAt(blockPosition())` for `m`: an active raid within
+    /// 96 blocks of its block.
+    pub(super) fn raid_at_mob(&self, m: &Mob) -> bool {
+        self.raiding_nearby(block_of(m.position)).is_some()
+    }
+    /// The loot facts of a live mob (`drops::loot_entity`), its vehicle, and `Raider.hasRaid`.
+    pub(in crate::game) fn mob_loot_entity(&self, m: &Mob) -> horizon_world::loot::LootEntity {
+        let mut e =
+            horizon_client::mobs::drops::loot_entity(m, self.vehicle_loot_entity(m.extra.mount));
+        if e.captain.is_some() && !e.has_raid {
+            e.has_raid = self.raid_at_mob(m);
+        }
+        e
     }
     /// `/raid start`: a raid in the local village at the given omen level.
     /// `RaidCommand.start` reaches it through `Raids.createOrExtendRaid`, so
@@ -860,7 +847,7 @@ impl Game<'_> {
     /// `EntityType.create` then `finalizeSpawn` for a patrol or a raid: the
     /// mob keeps the default rotation; a leader is set before finalizing so
     /// it wears the banner.
-    fn spawn_event_mob(
+    pub(super) fn spawn_event_mob(
         &mut self,
         kind: &str,
         at: [f64; 3],
@@ -886,6 +873,37 @@ impl Game<'_> {
         if self.finalize_with(&mut mob, spawn_reason, None) == Finalized::Cancelled {
             return None;
         }
+        let id = mob.id;
+        self.mobs.push(mob);
+        self.native_mobs_joined(self.mobs.len() - 1, false);
+        Some(id)
+    }
+
+    /// `VillageSiege.trySpawn`'s zombie. `new Zombie(level)` stands at the
+    /// world origin and `finalizeSpawn` runs before it moves, so its gear,
+    /// loot pickup, door breaking and leader bonuses roll against the
+    /// origin's local difficulty, not the siege spot's (#20758); a baby's
+    /// jockey chicken is looked for and placed there too. Then
+    /// `snapTo(at, level.random.nextFloat() * 360, 0)`, and it joins the level.
+    pub(super) fn spawn_siege_zombie(&mut self, at: [f64; 3]) -> Option<u32> {
+        let t = self.res.mob_types().get("minecraft:zombie").cloned()?;
+        self.next_entity += 1;
+        let mut mob = Mob::new(self.next_entity, t, Vec3::ZERO, 0.0);
+        let reason = spawn_rules::Reason::Event;
+        if self.finalize_with(&mut mob, reason, None) == Finalized::Cancelled {
+            return None;
+        }
+        let yaw = self.world.random.next_float() * 360.0;
+        let p = Vec3::new(at[0], at[1], at[2]);
+        (mob.position, mob.previous) = (p, p);
+        (
+            mob.yaw,
+            mob.previous_yaw,
+            mob.body_yaw,
+            mob.previous_body_yaw,
+        ) = (yaw, yaw, yaw, yaw);
+        (mob.head_yaw, mob.previous_head_yaw) = (yaw, yaw);
+        (mob.head_pitch, mob.previous_head_pitch) = (0.0, 0.0);
         let id = mob.id;
         self.mobs.push(mob);
         self.native_mobs_joined(self.mobs.len() - 1, false);
@@ -1404,115 +1422,21 @@ impl Game<'_> {
     /// `VillageSiege.tick`: at midnight one night in ten, 20 zombies spawn
     /// two ticks apart near a village 32 blocks from a player standing in it.
     pub(super) fn tick_village_siege(&mut self) {
-        if self.dim != Dim::Overworld {
-            return;
-        }
-        let enemies = self
-            .ui
-            .rules
-            .bool_at(horizon_client::gamerules::vanilla::SPAWN_MOBS)
-            && self
-                .ui
-                .rules
-                .bool_at(horizon_client::gamerules::vanilla::SPAWN_MONSTERS);
-        if self.sky_darken() < 4 || !enemies {
-            self.raiding.siege.tonight = false;
-            self.raiding.siege.set_up = false;
-            return;
-        }
-        // ClockTimeMarkers.ROLL_VILLAGE_SIEGE: tick 18000 of the 24000 tick day.
-        if self.world.day_time.rem_euclid(24000) == 18000 {
-            self.raiding.siege.tonight = self.world.random.next_int_bound(10).unwrap_or(1) == 0;
-        }
-        if !self.raiding.siege.tonight {
-            return;
-        }
-        if !self.raiding.siege.set_up {
-            if !self.try_to_setup_siege() {
-                return;
-            }
-            self.raiding.siege.set_up = true;
-        }
-        if self.raiding.siege.next_spawn_time > 0 {
-            self.raiding.siege.next_spawn_time -= 1;
-            return;
-        }
-        self.raiding.siege.next_spawn_time = 2;
-        if self.raiding.siege.zombies_to_spawn > 0 {
-            self.try_spawn_siege_zombie();
-            self.raiding.siege.zombies_to_spawn -= 1;
-        } else {
-            self.raiding.siege.tonight = false;
-        }
+        horizon_gameplay::village_siege::tick(self);
     }
     /// `ServerLevel.isVillage`: within one section of a village.
     fn is_village(centers: &HashSet<(i32, i32, i32)>, pos: [i32; 3]) -> bool {
-        sections_to_village(centers, section(pos)) <= 1
+        horizon_gameplay::village_siege::is_village(centers, pos)
     }
     /// `VillageSiege.tryToSetupSiege`: the first player standing in a village
     /// picks a spot 32 blocks away (ten tries); true when one stood in a
     /// village, even if no spot was found.
     fn try_to_setup_siege(&mut self) -> bool {
-        let centers = self.village_centers();
-        for player in self.level_players() {
-            if player.spectator {
-                continue;
-            }
-            let center = block_of(player.position);
-            if !Self::is_village(&centers, center)
-                || self.natural_level().biome_tag(
-                    "minecraft:without_zombie_sieges",
-                    center[0],
-                    center[1],
-                    center[2],
-                )
-            {
-                continue;
-            }
-            for _ in 0..10 {
-                let angle = self.world.random.next_float() * std::f32::consts::TAU;
-                let spot = [
-                    center[0] + (angle.cos() * 32.0).floor() as i32,
-                    center[1],
-                    center[2] + (angle.sin() * 32.0).floor() as i32,
-                ];
-                if let Some(attempted_pos) = self.find_siege_spawn_pos(&centers, spot) {
-                    let mut canceled = false;
-                    self.native_village_siege(
-                        self.dim.id(),
-                        player.uuid,
-                        attempted_pos,
-                        &mut canceled,
-                    );
-                    if canceled {
-                        return false;
-                    }
-                    self.raiding.siege.spot = spot;
-                    self.raiding.siege.next_spawn_time = 0;
-                    self.raiding.siege.zombies_to_spawn = 20;
-                    break;
-                }
-            }
-            return true;
-        }
-        false
+        horizon_gameplay::village_siege::try_to_setup(self)
     }
     /// `VillageSiege.trySpawn`: one zombie, in a random yaw.
     fn try_spawn_siege_zombie(&mut self) {
-        let centers = self.village_centers();
-        let spot = self.raiding.siege.spot;
-        let Some(at) = self.find_siege_spawn_pos(&centers, spot) else {
-            return;
-        };
-        let Some(id) = self.spawn_event_mob("minecraft:zombie", at, false, raider::Reason::Event)
-        else {
-            return;
-        };
-        let yaw = self.world.random.next_float() * 360.0;
-        if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
-            (m.yaw, m.previous_yaw, m.body_yaw, m.previous_body_yaw) = (yaw, yaw, yaw, yaw);
-            (m.head_yaw, m.previous_head_yaw) = (yaw, yaw);
-        }
+        horizon_gameplay::village_siege::try_spawn(self);
     }
     /// `VillageSiege.findRandomSpawnPos`: ten tries within 8 blocks of the
     /// spot for a village column where a zombie may spawn.
@@ -1521,34 +1445,7 @@ impl Game<'_> {
         centers: &HashSet<(i32, i32, i32)>,
         spot: [i32; 3],
     ) -> Option<[f64; 3]> {
-        let mut random = std::mem::replace(
-            &mut self.world.random,
-            LevelRandom::for_level(LegacyRandom::new(0)),
-        );
-        let mut found = None;
-        for _ in 0..10 {
-            let x = spot[0] + random.next_int_bound(16).unwrap_or(0) - 8;
-            let z = spot[2] + random.next_int_bound(16).unwrap_or(0) - 8;
-            if !self.world.chunks.contains_key(&(x >> 4, z >> 4)) {
-                continue;
-            }
-            let y = self.surface_height(x, z);
-            if Self::is_village(centers, [x, y, z])
-                && spawn_rules::check_spawn_rules(
-                    "minecraft:zombie",
-                    Species::Zombie,
-                    &self.natural_level(),
-                    spawn_rules::Reason::Event,
-                    &mut random,
-                    [x, y, z],
-                )
-            {
-                found = Some([f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5]);
-                break;
-            }
-        }
-        self.world.random = random;
-        found
+        horizon_gameplay::village_siege::find_spawn_pos(self, centers, spot)
     }
     /// A raider's ominous banner (drop chance 2.0: always dropped) and a
     /// patrol captain's ominous bottle (`entities/pillager`).
@@ -1586,6 +1483,31 @@ impl Game<'_> {
     }
 }
 
+impl SiegeLevel for Game<'_> {
+    fn is_village(centers: &HashSet<(i32, i32, i32)>, pos: [i32; 3]) -> bool {
+        Game::is_village(centers, pos)
+    }
+    fn siege(&mut self) -> &mut VillageSiege {
+        &mut self.raiding.siege
+    }
+    fn try_to_setup_siege(&mut self) -> bool {
+        Game::try_to_setup_siege(self)
+    }
+    fn try_spawn_siege_zombie(&mut self) {
+        Game::try_spawn_siege_zombie(self);
+    }
+    fn spawn_siege_zombie(&mut self, at: [f64; 3]) -> Option<u32> {
+        Game::spawn_siege_zombie(self, at)
+    }
+    fn find_siege_spawn_pos(
+        &mut self,
+        centers: &HashSet<(i32, i32, i32)>,
+        spot: [i32; 3],
+    ) -> Option<[f64; 3]> {
+        Game::find_siege_spawn_pos(self, centers, spot)
+    }
+}
+
 /// `Raid.raidEvent`'s name: the raid title, the remaining-raiders line, or
 /// the victory and defeat lines.
 fn raid_name_tag(name: BarName) -> Tag {
@@ -1613,22 +1535,6 @@ fn raid_name_tag(name: BarName) -> Tag {
                 ]),
             ),
         ]),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sections_to_village_is_a_chebyshev_distance_capped_at_seven() {
-        let mut centers = HashSet::new();
-        assert_eq!(sections_to_village(&centers, (0, 0, 0)), 7);
-        centers.insert(section([40, 64, 40]));
-        assert_eq!(sections_to_village(&centers, (2, 4, 2)), 0);
-        assert_eq!(sections_to_village(&centers, (4, 4, 2)), 2);
-        assert_eq!(sections_to_village(&centers, (-10, 4, 2)), 7);
-        assert_eq!(section([-1, -17, 15]), (-1, -2, 0));
     }
 }
 
@@ -1727,6 +1633,13 @@ mod bed_loss_tests;
 #[cfg(test)]
 #[path = "tests/bar_players.rs"]
 mod bar_players_tests;
+
+#[cfg(test)]
+#[path = "tests/siege_origin.rs"]
+mod siege_origin_tests;
+#[cfg(test)]
+#[path = "tests/walk_to_village.rs"]
+mod walk_to_village_tests;
 
 #[cfg(test)]
 mod entity_ticking_tests {

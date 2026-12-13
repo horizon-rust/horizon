@@ -34,8 +34,12 @@ pub mod preset_editors;
 mod splash;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod title_request_tests;
 mod world_folder;
 pub mod world_management;
+#[cfg(test)]
+mod world_request_tests;
 mod world_toast;
 pub use buffet::State as BuffetEditor;
 pub use create_world::{DIFFICULTIES, WorldOptions};
@@ -109,13 +113,14 @@ fn recover_issues(dir: &Path) -> [Option<crate::save::DatIssue>; 2] {
 /// `LogoRenderer.extractRenderState`: the logo's top 44 of 64 rows, then the
 /// edition banner's top 14 of 16 rows overlapping its bottom by 7.
 fn draw_logo(atlas: &HudAtlas, batch: &mut HudBatch, w: f32) {
-    batch.sprite_region(
+    batch.texture_blit(
         atlas,
         "gui/title/minecraft",
         [(w / 2.0).floor() - 128.0, 30.0, 256.0, 44.0],
-        256.0,
-        64.0,
+        [0.0; 2],
+        [256.0, 64.0],
     );
+    // The edition banner is generated in the atlas for Horizon's branding.
     batch.sprite_region(
         atlas,
         crate::title_edition::SPRITE,
@@ -136,7 +141,7 @@ fn dimension_color(level: &str) -> u32 {
 }
 
 /// English text of the status keys `UpgradeStatusTranslator` returns.
-fn status_fallback(key: &str) -> &'static str {
+pub fn status_fallback(key: &str) -> &'static str {
     match key {
         "optimizeWorld.stage.failed" => "Failed! :(",
         "optimizeWorld.stage.upgrading.chunks" => "Upgrading all chunks...",
@@ -170,7 +175,7 @@ pub enum StemIssue {
     Experimental,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WorldEntry {
     pub folder: String,
     pub name: String,
@@ -196,6 +201,18 @@ pub struct WorldEntry {
     pub experimental: bool,
 }
 impl WorldEntry {
+    /// Whether `other` is the same save as this one: its folder, and the level data that names and dates it
+    /// (name, version, modified time, game mode, hardcore, corrupted). Play's own state (locked, files to fix)
+    /// is not part of it.
+    pub fn is_same_save(&self, other: &WorldEntry) -> bool {
+        self.folder == other.folder
+            && self.name == other.name
+            && self.modified == other.modified
+            && self.game_mode == other.game_mode
+            && self.hardcore == other.hardcore
+            && self.version == other.version
+            && self.corrupted == other.corrupted
+    }
     /// `LevelSummary.isCompatible`: the saved series is this build's.
     fn compatible(&self) -> bool {
         self.incompatible.is_none()
@@ -294,6 +311,15 @@ pub enum Mode {
     /// `openWorldCheckDiskSpace`'s ConfirmScreen: little space is left on the device.
     LowDiskSpace {
         world: WorldEntry,
+    },
+    /// A native mod's `request_world`, asked of the player before anything opens: Yes goes through
+    /// Play's own checks (`play_from`) when the save is still the one shown, otherwise it is asked again with
+    /// the save as it is now; No or Escape returns to the main page with nothing touched.
+    WorldRequest {
+        /// The save as the question shows it: Yes compares it with the save on disk.
+        world: WorldEntry,
+        /// The calling mod, by its manifest name.
+        mods: String,
     },
     /// Edit World's opt-in to the installed mods' biome regions (`edit_world`).
     AdoptBiomeRegions {
@@ -402,6 +428,9 @@ pub enum Action {
         address: String,
         lan: bool,
         realm: bool,
+        /// The joined saved row's name (`None` for a direct, friend or Realm
+        /// join): the row the server's resource-pack answer is saved to.
+        server_name: Option<String>,
     },
     /// Create World's Data Packs screen on the new world's pack folder.
     DataPacks {
@@ -445,6 +474,9 @@ pub struct Title {
     credits_button: Cell<[f32; 4]>,
     /// `Minecraft.allowsMultiplayer()` once the account's attributes are known.
     pub allows_multiplayer: bool,
+    /// `TitleScreen.getMultiplayerDisabledReason` (a key), read with
+    /// `allows_multiplayer`: the tooltip of the greyed Multiplayer and Realms buttons.
+    multiplayer_disabled: &'static str,
     /// The ban screens `Gui.addInitialScreens` queued, shown once the title is up.
     ban_queue: std::collections::VecDeque<crate::ban_notice::Notice>,
     /// A ban notice's three buttons as last drawn (`ConfirmLinkScreen`'s row).
@@ -462,12 +494,18 @@ pub struct Title {
     /// The backup `RecoverWorldDataScreen.attemptRestore` makes first; the restore runs when it
     /// is done, whether the backup worked or not.
     restore_after_backup: bool,
+    /// Where a native mod request's open returns to after a recovery (`Main`): set by Yes of
+    /// `Mode::WorldRequest`, used by Continue of `Mode::Recovered`, cleared by any ordinary Play.
+    recover_return: Option<Mode>,
     /// The running `WorldUpgrader` of `Mode::Optimize`.
     optimize: Option<WorldUpgrader>,
     /// The Erase Cached Data box as last drawn: x, y, width, height.
     erase_check: Cell<[f32; 4]>,
     /// The folder to open next, once that backup has finished.
     open_request: Option<String>,
+    /// The save a native mod's request is taking through Play's checks (Yes was answered): the alerts and the
+    /// backup questions of that open return to the main page, not to the world list.
+    request_folder: Option<String>,
     /// A Realm's checked address, once the Realms screen's join came back.
     connect_request: Option<String>,
     /// EditWorldScreen's and WorldOpenFlows' `SystemToast` and its slide.
@@ -502,6 +540,7 @@ pub(crate) struct Button {
     label: String,
     enabled: bool,
     id: u8,
+    agent_id: Option<&'static str>,
     icon: Option<(&'static str, f32)>,
     /// `SpriteIconButton.TextAndIcon`: the icon at the right end, the text
     /// centred in the room left of it.
@@ -510,6 +549,11 @@ pub(crate) struct Button {
     action: Option<crate::widgets::Action>,
 }
 impl Button {
+    fn identified(mut self, id: &'static str) -> Self {
+        self.agent_id = Some(id);
+        self
+    }
+
     fn does(mut self, action: crate::widgets::Action) -> Self {
         self.action = Some(action);
         self
@@ -559,18 +603,11 @@ impl Button {
     }
 }
 
-/// Java String.hashCode for text seeds (WorldOptions.parseSeed).
+/// `WorldOptions.parseSeed`, as `WorldCreationUiState.updateSeed` calls it: `String.trim`
+/// (chars `<= ' '` only), `Long.parseLong` (any Unicode decimal digit), else the text's
+/// `String.hashCode`. The same function reads `server.properties`' `level-seed`.
 pub fn parse_seed(text: &str) -> Option<i64> {
-    let t = text.trim();
-    if t.is_empty() {
-        return None;
-    }
-    Some(t.parse::<i64>().unwrap_or_else(|_| {
-        i64::from(
-            t.encode_utf16()
-                .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))),
-        )
-    }))
+    horizon_server_files::properties::parse_seed(text)
 }
 pub fn list_worlds(saves: &Path) -> Vec<WorldEntry> {
     let mut worlds: Vec<WorldEntry> = std::fs::read_dir(saves)
@@ -578,46 +615,63 @@ pub fn list_worlds(saves: &Path) -> Vec<WorldEntry> {
         .flatten()
         .flatten()
         .filter_map(|e| {
-            let path = e.path();
-            // findLevelCandidates: a folder with a level.dat or a level.dat_old.
-            let file = |name: &str| std::fs::metadata(path.join(name)).ok().filter(|m| m.is_file());
-            // getFileModificationTime: level.dat's, else level.dat_old's.
-            let file = file("level.dat").or_else(|| file("level.dat_old"))?;
-            let modified = file.modified().unwrap_or(std::time::UNIX_EPOCH);
             let folder = e.file_name().to_string_lossy().into_owned();
-            // readLevelSummary reads level.dat alone; when it fails the world is
-            // still listed, as a CorruptedLevelSummary named after its folder.
-            let level = Level::read_summary(&path);
-            let root = crate::save::read_dat(&path.join("level.dat"));
-            let (Some(level), Some(root)) = (level, root) else {
-                return Some(WorldEntry::corrupted(folder, modified));
-            };
-            let data = root.get("Data")?;
-            let modified = match data.get("LastPlayed") {
-                Some(horizon_core::nbt::Tag::Long(millis)) if *millis >= 0 => std::time::UNIX_EPOCH + std::time::Duration::from_millis(*millis as u64),
-                _ => modified,
-            };
-            Some(WorldEntry {
-                folder,
-                name: level.name,
-                game_mode: level.game_mode,
-                hardcore: level.hardcore,
-                modified,
-                commands: matches!(data.get("allowCommands"), Some(horizon_core::nbt::Tag::Byte(v)) if *v != 0),
-                version: data.get("Version").and_then(|v| v.get("Name"))
-                    .and_then(|v| match v { horizon_core::nbt::Tag::String(s) => Some(s.to_string_lossy()), _ => None })
-                    .unwrap_or_else(|| lang::get_or("selectWorld.versionUnknown", "Unknown")),
-                locked: crate::save::SessionLock::is_locked(&path),
-                corrupted: false,
-                incompatible: crate::save::incompatible_version(&path),
-                file_fixing: crate::save::needs_file_fixes(&path),
-                downgrade: crate::save::downgraded_from(&path).is_some(),
-                experimental: experimental_features(data),
-            })
+            read_world(&e.path(), folder)
         })
         .collect();
     worlds.sort_by_key(|w| std::cmp::Reverse(w.modified));
     worlds
+}
+/// The save in `path` (a folder under `saves`, named `folder`) as the title's list shows it, read on its own:
+/// None unless the folder holds a level.dat or a level.dat_old.
+fn read_world(path: &Path, folder: String) -> Option<WorldEntry> {
+    // findLevelCandidates: a folder with a level.dat or a level.dat_old.
+    let file = |name: &str| {
+        std::fs::metadata(path.join(name))
+            .ok()
+            .filter(|m| m.is_file())
+    };
+    // getFileModificationTime: level.dat's, else level.dat_old's.
+    let file = file("level.dat").or_else(|| file("level.dat_old"))?;
+    let modified = file.modified().unwrap_or(std::time::UNIX_EPOCH);
+    // readLevelSummary reads level.dat alone; when it fails the world is
+    // still listed, as a CorruptedLevelSummary named after its folder.
+    let level = Level::read_summary(path);
+    let root = crate::save::read_dat(&path.join("level.dat"));
+    let (Some(level), Some(root)) = (level, root) else {
+        return Some(WorldEntry::corrupted(folder, modified));
+    };
+    let data = root.get("Data")?;
+    let modified = match data.get("LastPlayed") {
+        // Past the year 9999 it can't be a time an edited or corrupt level.dat meant, and a huge
+        // value overflows `SystemTime` on Windows: the file's time stands in, as for a negative one.
+        Some(horizon_core::nbt::Tag::Long(millis @ 0..=253_402_300_799_999)) => {
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(*millis as u64)
+        }
+        _ => modified,
+    };
+    Some(WorldEntry {
+        folder,
+        name: level.name,
+        game_mode: level.game_mode,
+        hardcore: level.hardcore,
+        modified,
+        commands: matches!(data.get("allowCommands"), Some(horizon_core::nbt::Tag::Byte(v)) if *v != 0),
+        version: data
+            .get("Version")
+            .and_then(|v| v.get("Name"))
+            .and_then(|v| match v {
+                horizon_core::nbt::Tag::String(s) => Some(s.to_string_lossy()),
+                _ => None,
+            })
+            .unwrap_or_else(|| lang::get_or("selectWorld.versionUnknown", "Unknown")),
+        locked: crate::save::SessionLock::is_locked(path),
+        corrupted: false,
+        incompatible: crate::save::incompatible_version(path),
+        file_fixing: crate::save::needs_file_fixes(path),
+        downgrade: crate::save::downgraded_from(path).is_some(),
+        experimental: experimental_features(data),
+    })
 }
 /// `FeatureFlags.isExperimental` of `LevelStorageSource.parseFeatureFlagsFromSummary`:
 /// level.dat's `enabled_features` name a known flag other than `minecraft:vanilla`
@@ -762,6 +816,7 @@ impl Mode {
             Self::OptimizeConfirm { .. } => "world_optimize_confirm",
             Self::Optimize { .. } => "world_optimize",
             Self::LowDiskSpace { .. } => "low_disk_space",
+            Self::WorldRequest { .. } => "world_request",
             Self::MissingBiomeRegions { .. } => "missing_biome_regions",
             Self::MissingMods { .. } => "missing_mods",
             Self::AdoptBiomeRegions { .. } => "adopt_biome_regions",
@@ -777,11 +832,64 @@ impl Mode {
     }
 }
 
+/// The account-status fetch `poll_account` starts once per launch, at module
+/// level so the game can still apply its result after the title has closed
+/// (a player who joins before the fetch lands never polls the title again).
+/// `poll_account`'s started flag keeps the production fetch single; the lock
+/// lets a test land (and clear) a status without a real account session.
+static ACCOUNT_STATUS: std::sync::RwLock<Option<crate::ban_notice::AccountStatus>> =
+    std::sync::RwLock::new(None);
+static ACCOUNT_FETCH_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static ACCOUNT_NOTICES_QUEUED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn account_status() -> Option<crate::ban_notice::AccountStatus> {
+    ACCOUNT_STATUS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn store_account_status(status: crate::ban_notice::AccountStatus) {
+    *ACCOUNT_STATUS.write().unwrap_or_else(|e| e.into_inner()) = Some(status);
+}
+
+/// Land a fetched status in tests, as the fetch thread would.
+#[cfg(any(test, feature = "test-account-status"))]
+pub fn set_account_status_for_test(status: crate::ban_notice::AccountStatus) {
+    store_account_status(status);
+}
+
+/// Forget the landed status in tests, so no later poll in the process applies it.
+#[cfg(any(test, feature = "test-account-status"))]
+pub fn clear_account_status_for_test() {
+    *ACCOUNT_STATUS.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Apply the fetched account's social properties (`Minecraft`'s constructor:
+/// the friends service and the `CHAT_FRIENDS_ONLY` user flag) whenever the
+/// fetch has landed, from owner code that runs during play too. Idempotent:
+/// `social::init` starts once and the flag is a plain store.
+pub fn apply_fetched_account_properties() {
+    let Some(status) = account_status() else {
+        return;
+    };
+    crate::social::init(
+        status.properties.friends_enabled,
+        status.properties.accept_friend_invites,
+    );
+    crate::social::set_chat_friends_only(status.properties.chat_friends_only);
+}
+
 impl Title {
     /// Opens `mode` (`Minecraft.setScreen`). While `gated`, a screen with a
     /// different id waits in `requested` for the game; the same screen again
     /// (its id unchanged) is applied at once.
     pub fn set_mode(&mut self, mut mode: Mode) {
+        if matches!(mode, Mode::Main) {
+            self.request_folder = None;
+        }
         if let Mode::Create { options, .. } = &mut mode {
             options.set_additional_data_packs(self.additional_data_packs.clone());
             options.refresh_presets(&self.resources, self.preset_data.as_deref());
@@ -827,6 +935,27 @@ impl Title {
         }
         self
     }
+    /// The selected splash, if the main title is showing and splash text is enabled.
+    pub fn visible_splash(&self, hide_splash: bool) -> Option<&str> {
+        let splash = self.splash_text(hide_splash)?;
+        if !matches!(self.mode, Mode::Main)
+            || self.preparing
+            || self.rules.borrow().is_some()
+            || self.confirm_experiments.borrow().is_some()
+            || self.experiments.borrow().is_some()
+        {
+            return None;
+        }
+        Some(splash)
+    }
+
+    fn splash_text(&self, hide_splash: bool) -> Option<&str> {
+        if hide_splash {
+            return None;
+        }
+        self.splash.as_deref()
+    }
+
     /// `splashes` is the pool `crate::splashes::pool` built for the current resources.
     pub fn new(saves: PathBuf, resources: &Path, splashes: &str) -> Self {
         use chrono::Datelike;
@@ -863,6 +992,7 @@ impl Title {
             warning_check: Cell::new([0.0; 4]),
             credits_button: Cell::new([0.0; 4]),
             allows_multiplayer: true,
+            multiplayer_disabled: "title.multiplayer.disabled",
             ban_queue: Default::default(),
             ban_buttons: Cell::new([(0.0, 0.0); 3]),
             backup: None,
@@ -871,9 +1001,11 @@ impl Title {
             open_after_mods_backup: false,
             optimize_after_backup: None,
             restore_after_backup: false,
+            recover_return: None,
             optimize: None,
             erase_check: Cell::new([0.0; 4]),
             open_request: None,
+            request_folder: None,
             connect_request: None,
             toast: None,
             pending_toast: None,
@@ -916,6 +1048,37 @@ impl Title {
                 selected: None,
             }
         });
+    }
+    /// Multiplayer: TitleScreen.init opens SafetyScreen first, unless it was turned off.
+    pub fn open_server_list(&mut self) {
+        self.set_mode(if self.skip_multiplayer_warning {
+            Mode::Multiplayer(crate::multiplayer::Screen::list(&self.saves))
+        } else {
+            Mode::MultiplayerWarning { check: false }
+        });
+    }
+    /// Create New World from the main page (a native mod's `request_title`): the world generation data is read
+    /// first, as the world list's Create button does (`preparing`), and its Cancel comes back to the main page.
+    pub fn open_new_world(&mut self) {
+        self.create_return_to_main = true;
+        self.preparing = true;
+    }
+    /// Direct Connection's Join for `address` (a native mod's `request_title`): None for an address it would not
+    /// join; otherwise the address is kept as the last direct one and the join is the game's to run.
+    pub fn direct_join(&mut self, address: &str) -> Option<Action> {
+        if !horizon_protocol::servers::is_valid_address(address) {
+            return None;
+        }
+        // Direct Connection keeps what was typed for its next opening (`remember_direct_address`).
+        self.last_server = address.to_owned();
+        let address = crate::multiplayer::direct_address(address);
+        crate::multiplayer::remember_direct_join(&self.saves, &address);
+        Some(Action::Connect {
+            address,
+            lan: false,
+            realm: false,
+            server_name: None,
+        })
     }
     pub(crate) fn new_world(&self) -> Mode {
         Mode::Create {
@@ -1051,6 +1214,7 @@ impl Title {
             if apply {
                 options.world_type = crate::save::WorldPreset::SingleBiomeSurface;
                 options.single_biome = buffet.biome.clone();
+                options.apply_builtin_overworld_edit();
             }
             self.set_mode(Mode::Create {
                 name,
@@ -1077,6 +1241,7 @@ impl Title {
             if apply {
                 options.world_type = crate::save::WorldPreset::Flat;
                 options.flat_settings = Some(flat.settings);
+                options.apply_builtin_overworld_edit();
             }
             self.set_mode(Mode::Create {
                 name,
@@ -1111,26 +1276,6 @@ impl Title {
         }
         if let Mode::Create { options, .. } = &mut self.mode {
             options.refresh_presets(&self.resources, self.preset_data.as_deref());
-        }
-    }
-    /// `PackSelectionScreen.onFilesDrop`: a pack dropped on the window joins
-    /// the Create New World screen's data packs (the screen's watcher lists
-    /// it within a second).
-    pub fn drop_file(&mut self, path: std::path::PathBuf) {
-        let Mode::Create { options, .. } = &mut self.mode else {
-            return;
-        };
-        if options.pack_dir.is_none() {
-            options.pack_dir = crate::datapack::temp_folder().ok();
-        }
-        let Some(dir) = options.pack_dir.clone() else {
-            return;
-        };
-        if !crate::datapack::copy_pack(&path, &dir) {
-            log::warn!(
-                "Horizon: {} is not a data pack that could be copied",
-                path.display()
-            );
         }
     }
     /// The world's data pack selection, for the game to reoffer.
@@ -1254,6 +1399,11 @@ impl Title {
             buffet::drag(buffet, cursor, size);
             return;
         }
+        if let Some(screen) = self.experiments.get_mut().as_mut()
+            && screen.drag_scroll(cursor, size)
+        {
+            return;
+        }
         if self.drag_missing_mods(cursor, size) {
             return;
         }
@@ -1264,13 +1414,18 @@ impl Title {
             self.scroll.set(scroll);
         }
     }
-    /// The button was released (`onRelease`).
-    pub fn release(&mut self) {
+    /// The button was released (`onRelease`). True when a Realms slider was let
+    /// go, so the caller plays its down sound.
+    pub fn release(&mut self) -> bool {
         if let Some(rules) = self.rules.get_mut() {
             rules.release();
         }
+        if let Some(screen) = self.experiments.get_mut().as_mut() {
+            screen.release_scroll();
+        }
+        let mut slider_released = false;
         if let Mode::Realms(screen) = &mut self.mode {
-            screen.release();
+            slider_released = screen.release();
         }
         if let Mode::Multiplayer(screen) = &mut self.mode {
             screen.release(&self.saves);
@@ -1282,11 +1437,16 @@ impl Title {
             buffet::release(buffet);
         }
         self.scroll.get_mut().release();
+        slider_released
     }
     /// Mouse wheel over the classic world and server lists, or cycle buttons. Returns true if a button was cycled.
     pub fn scroll_worlds(&mut self, delta: f32, cursor: (f32, f32), size: (f32, f32)) -> bool {
         if let Some(rules) = self.rules.get_mut() {
             rules.wheel(delta, size.1.ceil());
+            return false;
+        }
+        if let Some(screen) = self.experiments.get_mut().as_mut() {
+            screen.wheel(delta, size);
             return false;
         }
         if let Mode::Multiplayer(screen) = &mut self.mode {
@@ -1404,10 +1564,63 @@ impl Title {
             address,
             lan: false,
             realm: true,
+            server_name: None,
         })
     }
     pub fn take_open_request(&mut self) -> Option<String> {
         self.open_request.take()
+    }
+    /// The title's turn for a native mod's request (`request_world`) on the main page: asks the player
+    /// whether `mods` may open `folder`. Returns false, and changes nothing, when `folder` is not an
+    /// existing save any more or never was one.
+    pub fn ask_world_request(&mut self, folder: &str, mods: String) -> bool {
+        let Some(world) = world_request_entry(&self.saves, folder) else {
+            return false;
+        };
+        self.request_folder = None;
+        self.set_mode(Mode::WorldRequest { world, mods });
+        self.scroll.set(Default::default());
+        true
+    }
+    /// Yes of `Mode::WorldRequest`: the save is looked up again. The same save as the question named opens
+    /// through Play's own checks (`play_from`), whose alerts return to the main page. A save replaced since
+    /// the question is asked again with its fresh details, and one that is gone returns to the main page;
+    /// neither opens anything, and nothing is created.
+    fn answer_world_request(&mut self) -> Action {
+        let Mode::WorldRequest { world: shown, mods } = &self.mode else {
+            return Action::None;
+        };
+        let (shown, mods) = (shown.clone(), mods.clone());
+        match world_request_entry(&self.saves, &shown.folder) {
+            Some(fresh) if fresh.is_same_save(&shown) => {
+                self.set_mode(Mode::Main);
+                self.request_folder = Some(fresh.folder.clone());
+                self.recover_return = Some(Mode::Main);
+                let action = self.play_from(fresh, Mode::Main);
+                if matches!(action, Action::Play { .. }) {
+                    self.request_folder = None;
+                }
+                action
+            }
+            Some(fresh) => {
+                self.set_mode(Mode::WorldRequest { world: fresh, mods });
+                self.scroll.set(Default::default());
+                Action::None
+            }
+            None => {
+                self.set_mode(Mode::Main);
+                Action::None
+            }
+        }
+    }
+    /// Back from a world's question or recovery screen: the world list with the world selected, or, for the
+    /// save a native mod's request is taking through Play's checks, the main page.
+    fn back_from_world(&mut self, folder: &str) {
+        if self.request_folder.as_deref() == Some(folder) {
+            self.set_mode(Mode::Main);
+        } else {
+            self.return_to_list(Some(folder));
+        }
     }
     /// `WorldOpenFlows.openWorldLoadLevelData` for a world opened without the list (the control
     /// socket): level data that does not read shows RecoverWorldDataScreen. False when the world
@@ -1433,6 +1646,13 @@ impl Title {
     /// another series is an alert, one whose file fixes are due or that a newer version
     /// saved asks for a backup first; any other opens at once.
     fn play(&mut self, world: WorldEntry) -> Action {
+        self.recover_return = None;
+        let back = self.mode.clone();
+        self.play_from(world, back)
+    }
+    /// `play`, with `return_to` as the main page an alert returns to (a request's Yes returns to Main, not to
+    /// its question).
+    fn play_from(&mut self, world: WorldEntry, return_to: Mode) -> Action {
         // LevelSummary.primaryActionActive: a world another copy has open cannot be joined.
         if world.locked {
             return Action::None;
@@ -1440,19 +1660,27 @@ impl Title {
         // `LevelStorageSource.validateAndCreateAccess`: a world folder holding
         // a symbolic link is refused before an access is made over it, and
         // `WorldOpenFlows.createWorldAccess` puts the symlink warning where
-        // the world would have gone.
-        if world_management::symlinks(&self.saves, &world.folder)
-            .is_ok_and(|links| !links.is_empty())
-        {
-            self.set_mode(Mode::Error {
-                message: lang::get_or(
-                    "symlink_warning.message.world",
-                    "You are trying to open a world whose folder holds links to other files. That can be a risk to the rest of your files, so the world stays closed.",
-                ),
-                return_to: Box::new(self.mode.clone()),
-                alert: Some(Alert::Symlink),
-            });
-            return Action::None;
+        // the world would have gone. A folder whose links cannot be checked
+        // is refused too — no access is made over a folder of unknown links —
+        // but as vanilla routes that io failure: the access-failure toast,
+        // not the symlink warning.
+        match world_management::symlinks(&self.saves, &world.folder) {
+            Ok(links) if links.is_empty() => {}
+            Ok(_) => {
+                self.set_mode(Mode::Error {
+                    message: lang::get_or(
+                        "symlink_warning.message.world",
+                        "You are trying to open a world whose folder holds links to other files. That can be a risk to the rest of your files, so the world stays closed.",
+                    ),
+                    return_to: Box::new(return_to.clone()),
+                    alert: Some(Alert::Symlink),
+                });
+                return Action::None;
+            }
+            Err(_) => {
+                self.pending_toast = Some(WorldToast::AccessFailure(world.folder));
+                return Action::None;
+            }
         }
         if crate::save::SessionLock::acquire(&self.saves.join(&world.folder)).is_err() {
             self.pending_toast = Some(WorldToast::AccessFailure(world.folder));
@@ -1478,7 +1706,7 @@ impl Title {
                     "This world cannot be opened in this version.\nIt was last played in version %s.",
                     &[&version],
                 ),
-                return_to: Box::new(self.mode.clone()),
+                return_to: Box::new(return_to),
                 alert: Some(Alert::Incompatible),
             });
             return Action::None;
@@ -1811,11 +2039,27 @@ impl Title {
         let (name, seed, creative, options) =
             (name.clone(), seed.clone(), *creative, options.clone());
         let enabled_features = options.enabled_features(&self.resources);
-        let disabled: Vec<String> = crate::datapack::feature_packs(&self.resources)
-            .iter()
-            .map(|pack| pack.id.clone())
+        // The DataPackConfig the screen chose, as `prepare_world` builds it for a
+        // local world: the built-in and feature packs left out, and the world
+        // packs of the Create World folder left unselected (`install` moves them
+        // into the uploaded world, so their ids are read here while the folder
+        // is still there).
+        let mut disabled: Vec<String> = std::iter::once("vanilla".to_owned())
+            .chain(
+                crate::datapack::feature_packs(&self.resources)
+                    .iter()
+                    .map(|pack| pack.id.clone()),
+            )
             .filter(|id| !options.data_packs.contains(id))
             .collect();
+        if let Some(dir) = options.pack_dir.as_deref() {
+            disabled.extend(
+                horizon_client::packs::folder(dir, horizon_core::version::DATA_PACK_FORMAT)
+                    .into_iter()
+                    .map(|p| p.id)
+                    .filter(|id| !options.data_packs.contains(id)),
+            );
+        }
         // `WorldOptions.randomSeed` when no seed was entered.
         let seed = parse_seed(&seed).unwrap_or_else(|| {
             let t = std::time::SystemTime::now()
@@ -1941,6 +2185,13 @@ impl Title {
                     "Optimizing World '%s'",
                     &[&world.name],
                 ),
+            ),
+            Mode::WorldRequest { world, mods } => ScreenInfo::new(
+                "world_request",
+                join(&[
+                    &get("horizon.world_request.title", "Open a world for a mod?"),
+                    &world_request_text(mods, world),
+                ]),
             ),
             // openWorldCheckDiskSpace's ConfirmScreen.
             Mode::LowDiskSpace { .. } => ScreenInfo::new(
@@ -2099,7 +2350,12 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             5 => icon("gui.friends.open.narration"),
             6 => icon("options.language.narration"),
             7 => icon("accessibility.onboarding.accessibility.button.narration"),
-            _ => Narratable::button(b.label.clone(), rect, b.enabled),
+            // `Tooltip.updateNarration`: the reason multiplayer is off, as a hint.
+            _ => match self.button_tooltip(b.id) {
+                Some(tooltip) => Narratable::button(b.label.clone(), rect, b.enabled)
+                    .hint(narration_text(tooltip, &[])),
+                None => Narratable::button(b.label.clone(), rect, b.enabled),
+            },
         };
         // TitleScreen.init adds the icon row after Minecraft Realms and before
         // Options... and Quit Game, which Horizon draws first.
@@ -2113,9 +2369,12 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
     /// The `Tooltip` vanilla sets on a button of the open screen, as its key:
     /// `CommonButtons.language` and `accessibility` on the title's icon row and
     /// the onboarding screen, and `FriendsButton` while friends are available
-    /// (always, for Horizon's Join a Friend).
+    /// (always, for Horizon's Join a Friend), and
+    /// `TitleScreen.createNormalMenuOptions`' reason on Multiplayer and Minecraft
+    /// Realms while multiplayer is off (drawn on the disabled buttons too).
     fn button_tooltip(&self, id: u8) -> Option<&'static str> {
         match (&self.mode, id) {
+            (Mode::Main, 4 | 8) if !self.allows_multiplayer => Some(self.multiplayer_disabled),
             (Mode::Main, 9) => Some("horizon.pages.mods.tooltip"),
             (Mode::Main, 5) => Some("gui.friends.open.tooltip"),
             (Mode::Main, 6) | (Mode::Onboarding(_), onboarding::LANGUAGE) => {
@@ -2368,12 +2627,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 }
             }
             (Mode::Main, Some(4)) => {
-                // TitleScreen.init: SafetyScreen first, unless it was turned off.
-                self.set_mode(if self.skip_multiplayer_warning {
-                    Mode::Multiplayer(crate::multiplayer::Screen::list(&self.saves))
-                } else {
-                    Mode::MultiplayerWarning { check: false }
-                });
+                self.open_server_list();
                 Action::None
             }
             (Mode::MultiplayerWarning { check }, Some(70)) => {
@@ -2408,6 +2662,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                         address,
                         lan: false,
                         realm: true,
+                        server_name: None,
                     },
                     crate::realms::Outcome::OpenUri(uri) => Action::OpenUri(uri),
                     crate::realms::Outcome::Copy(text) => Action::CopyText(text),
@@ -2431,11 +2686,36 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     self.set_mode(Mode::Main);
                     Action::None
                 }
-                crate::multiplayer::Outcome::Connect { address, lan } => Action::Connect {
+                crate::multiplayer::Outcome::Connect {
+                    address,
+                    lan,
+                    server_name,
+                } => Action::Connect {
                     address,
                     lan,
                     realm: false,
+                    server_name,
                 },
+                // ConfirmLinkScreen's callback: the parent screen returns, then the link opens
+                // or is copied.
+                crate::multiplayer::Outcome::OpenUri(url, back) => {
+                    self.set_mode(Mode::Multiplayer(*back));
+                    Action::OpenUri(url)
+                }
+                crate::multiplayer::Outcome::CopyText(url, back) => {
+                    self.set_mode(Mode::Multiplayer(*back));
+                    Action::CopyText(url)
+                }
+                crate::multiplayer::Outcome::OpenFolder(dir) => {
+                    if let Err(e) = crate::desktop::open_path(&dir) {
+                        log::warn!("Horizon: could not open {}: {e}", dir.display());
+                    }
+                    Action::None
+                }
+                crate::multiplayer::Outcome::Realms => {
+                    self.open_realms_after_disconnect();
+                    Action::None
+                }
                 crate::multiplayer::Outcome::None | crate::multiplayer::Outcome::Open(_) => {
                     Action::None
                 }
@@ -2472,6 +2752,12 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             (Mode::BackupBeforeUpgrade { world, stem, .. }, Some(41)) => {
                 let (world, stem_asked) = (world.clone(), stem.is_some());
                 self.after_prompt(world, stem_asked)
+            }
+            // A native mod's request (`request_world`): Yes runs Play's checks, No goes back.
+            (Mode::WorldRequest { .. }, Some(104)) => self.answer_world_request(),
+            (Mode::WorldRequest { .. }, Some(105)) => {
+                self.escape();
+                Action::None
             }
             // ConfirmScreen: Continue loads the world, Back (or Escape) leaves it closed.
             (Mode::LowDiskSpace { world }, Some(94)) => Action::Play {
@@ -2534,7 +2820,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             }
             (Mode::BackupBeforeUpgrade { world, .. }, Some(42)) => {
                 let folder = world.folder.clone();
-                self.return_to_list(Some(&folder));
+                self.back_from_world(&folder);
                 Action::None
             }
             (Mode::Select { .. }, Some(11)) => {
@@ -2591,7 +2877,9 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 self.set_mode(Mode::Main);
                 Action::None
             }
-            (Mode::MissingMods { .. }, None) => self.press_missing_mods((x, y), (w, h)),
+            (Mode::MissingMods { .. } | Mode::WorldRequest { .. }, None) => {
+                self.press_missing_mods((x, y), (w, h))
+            }
             (Mode::Select { .. }, None) => {
                 self.search_focused =
                     (21.0..41.0).contains(&y) && (x - (w / 2.0).floor()).abs() < 100.0;
@@ -2689,7 +2977,11 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             }
             (Mode::Recovered { world, .. }, Some(92)) => {
                 let world = world.clone();
-                self.play(world)
+                // A request's open keeps its return target through the recovery.
+                match self.recover_return.take() {
+                    Some(back) => self.play_from(world, back),
+                    None => self.play(world),
+                }
             }
             (Mode::Recover { .. } | Mode::Recovered { .. }, Some(91 | 93)) => {
                 self.escape();
@@ -2976,6 +3268,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                         address,
                         lan: false,
                         realm: true,
+                        server_name: None,
                     },
                     true,
                 ),
@@ -3002,7 +3295,11 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         }
         match &self.mode {
             Mode::Multiplayer(screen) => match screen.confirm() {
-                crate::multiplayer::Outcome::Connect { address, lan } => {
+                crate::multiplayer::Outcome::Connect {
+                    address,
+                    lan,
+                    server_name,
+                } => {
                     if matches!(screen, crate::multiplayer::Screen::Direct { .. }) {
                         crate::multiplayer::remember_direct_join(&self.saves, &address);
                     }
@@ -3011,6 +3308,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                             address,
                             lan,
                             realm: false,
+                            server_name,
                         },
                         true,
                     )
@@ -3468,6 +3766,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             }
         }
         if self.experiments.borrow().is_some() {
+            // A press that holds the scrollbar takes no switch and sounds
+            // no button.
+            if self
+                .experiments
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.press_scroll(atlas, cursor, size))
+            {
+                return false;
+            }
             let click = self
                 .experiments
                 .borrow()
@@ -3549,47 +3857,58 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         };
         self.set_mode(mode);
     }
+    /// `DisconnectedScreen.init`: while the account may not play multiplayer, the disconnect
+    /// screen's button is "Back to Title Screen" and opens the title, whatever its parent.
+    pub fn disconnected_without_multiplayer(&mut self) {
+        if !self.allows_multiplayer
+            && let Mode::Multiplayer(crate::multiplayer::Screen::Disconnected { back, .. }) =
+                &mut self.mode
+        {
+            *back = crate::multiplayer::DisconnectBack::NoMultiplayer;
+        }
+    }
+    /// A Realm's disconnect screen's Back: `RealmsConnect.onlineScreen`, the Realms screen
+    /// the player joined from. Its `lastScreen` is not the screen showing, so
+    /// `redirectToPdpIfNoRealms` stays off. Through `set_mode`: a gated title asks for it.
+    fn open_realms_after_disconnect(&mut self) {
+        self.set_mode(Mode::Realms(crate::realms::Screen::with_saves(Some(
+            self.saves.clone(),
+        ))));
+    }
     /// The account fetches vanilla starts in `Minecraft`'s constructor
     /// (`userPropertiesFuture`, `profileFuture`), run once per launch on a thread, only
     /// for a real online session (offline and demo have none). Their result decides
     /// `allowsMultiplayer` and queues `Gui.addInitialScreens`' ban notices, which open
     /// as soon as the title is showing.
     fn poll_account(&mut self) {
-        use crate::ban_notice::{AccountStatus, initial_notices};
-        use std::sync::{
-            OnceLock,
-            atomic::{AtomicBool, Ordering},
-        };
-        static STATUS: OnceLock<AccountStatus> = OnceLock::new();
-        static STARTED: AtomicBool = AtomicBool::new(false);
-        static QUEUED: AtomicBool = AtomicBool::new(false);
+        use crate::ban_notice::initial_notices;
+        use std::sync::atomic::Ordering;
         let Some(session) = crate::auth::current() else {
             return;
         };
-        if !STARTED.swap(true, Ordering::Relaxed) {
+        if !ACCOUNT_FETCH_STARTED.swap(true, Ordering::Relaxed) {
             let session = session.clone();
             let spawned = std::thread::Builder::new()
                 .name("Account status".into())
                 .spawn(move || {
-                    let _ = STATUS.set(crate::auth::fetch_account_status(&session));
+                    store_account_status(crate::auth::fetch_account_status(&session));
                 });
             if spawned.is_err() {
                 log::warn!("Horizon: could not start the account status fetch");
             }
         }
-        let Some(status) = STATUS.get() else {
+        let Some(status) = account_status() else {
             return;
         };
         self.allows_multiplayer = status.allows_multiplayer();
-        // `Minecraft`'s constructor: the account's `friendsPreferences` decide whether
-        // the friends service starts (`Minecraft.friendsEnabled`).
-        crate::social::init(
-            status.properties.friends_enabled,
-            status.properties.accept_friend_invites,
-        );
-        if !QUEUED.swap(true, Ordering::Relaxed) {
+        if let Some(reason) = status.multiplayer_disabled_reason() {
+            self.multiplayer_disabled = reason;
+        }
+        self.disconnected_without_multiplayer();
+        apply_fetched_account_properties();
+        if !ACCOUNT_NOTICES_QUEUED.swap(true, Ordering::Relaxed) {
             self.ban_queue
-                .extend(initial_notices(status, &session.name));
+                .extend(initial_notices(&status, &session.name));
         }
         if matches!(self.mode, Mode::Main) {
             self.next_ban_notice();
@@ -3615,11 +3934,18 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             return;
         }
         self.remember_direct_address();
-        if let Mode::Multiplayer(screen) = &self.mode
-            && let crate::multiplayer::Outcome::Open(next) = screen.escape(&self.saves)
-        {
-            self.set_mode(Mode::Multiplayer(*next));
-            return;
+        if let Mode::Multiplayer(screen) = &self.mode {
+            match screen.escape(&self.saves) {
+                crate::multiplayer::Outcome::Open(next) => {
+                    self.set_mode(Mode::Multiplayer(*next));
+                    return;
+                }
+                crate::multiplayer::Outcome::Realms => {
+                    self.open_realms_after_disconnect();
+                    return;
+                }
+                _ => {}
+            }
         }
         if let Mode::Realms(screen) = &mut self.mode
             && !screen.escape()
@@ -3642,7 +3968,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             | Mode::MissingBiomeRegions { world, .. }
             | Mode::BackupBeforeUpgrade { world, .. } => {
                 let folder = world.folder.clone();
-                self.return_to_list(Some(&folder));
+                self.back_from_world(&folder);
             }
             Mode::Error { return_to, .. } => self.set_mode(*return_to.clone()),
             Mode::CreateFlat { .. } => {
@@ -3673,6 +3999,69 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             *screen = crate::multiplayer::Screen::list(&self.saves);
         }
     }
+}
+/// Whether `saves/<folder>` is a save as the title's list sees it (a level.dat or level.dat_old), with no
+/// containment check: ordinary Play meets a link out of `saves/` at its own symlink alert.
+pub fn is_save_folder(saves: &Path, folder: &str) -> bool {
+    read_world(&saves.join(folder), folder.to_owned()).is_some()
+}
+/// The save `folder` names under `saves`, for a native mod's request: a world as the title's list sees
+/// it (`list_worlds`: a level.dat or level.dat_old in the folder), whose folder resolves inside `saves`,
+/// so a link pointing out of it does not count. Nothing is created: a folder that is not a save is None.
+pub fn world_request_entry(saves: &Path, folder: &str) -> Option<WorldEntry> {
+    let (Ok(root), Ok(dir)) = (
+        std::fs::canonicalize(saves),
+        std::fs::canonicalize(saves.join(folder)),
+    ) else {
+        return None;
+    };
+    if !dir.is_dir() || dir == root || !dir.starts_with(&root) {
+        return None;
+    }
+    read_world(&saves.join(folder), folder.to_owned())
+}
+/// The question of `Mode::WorldRequest`: the mod, then the save by its name and folder.
+fn world_request_text(mods: &str, world: &WorldEntry) -> String {
+    translate(
+        "horizon.world_request.message",
+        "%s asks to open the world \"%s\" (saves/%s).",
+        &[&mods, &world.name, &world.folder],
+    )
+}
+/// Where the question of `Mode::WorldRequest` lays out in a viewport `w` by `h` GUI pixels: its title, the
+/// message in the `top..bottom` area (which scrolls when the message is longer), and the row of Yes and No at
+/// `buttons_y`, each `button_w` wide, left edges `yes_x` and `no_x`. The row stays inside the viewport whatever
+/// the message holds, and in a viewport narrower than two full buttons the buttons narrow instead of leaving it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WorldRequestLayout {
+    pub(crate) title_y: f32,
+    pub(crate) top: f32,
+    pub(crate) bottom: f32,
+    pub(crate) buttons_y: f32,
+    pub(crate) button_w: f32,
+    pub(crate) yes_x: f32,
+    pub(crate) no_x: f32,
+}
+pub(crate) fn world_request_layout((w, h): (f32, f32)) -> WorldRequestLayout {
+    let top = 36.0;
+    let buttons_y = h.ceil() - 52.0;
+    let centre = (w.ceil() / 2.0).floor();
+    // Two buttons 4 apart around the centre, 6 from the edges at the narrowest, 150 wide when there is room.
+    let button_w = (centre - 6.0).clamp(20.0, 150.0);
+    WorldRequestLayout {
+        title_y: 12.0,
+        top,
+        bottom: (buttons_y - 8.0).max(top + 9.0),
+        buttons_y,
+        button_w,
+        yes_x: centre - 2.0 - button_w,
+        no_x: centre + 2.0,
+    }
+}
+/// How far the question's message is drawn up, in pixels, for a scroll amount: exact, so that the last line
+/// of a message that does not fill whole lines still reaches the bottom of its area.
+pub(crate) fn world_request_offset(amount: f32) -> f32 {
+    amount.floor()
 }
 fn centered(atlas: &HudAtlas, batch: &mut HudBatch, text: &str, y: f32, color: u32) {
     batch.text(
@@ -3945,8 +4334,18 @@ mod classic_tests {
                 .enabled
         };
         assert!(multiplayer(&title));
+        assert_eq!(title.button_tooltip(4), None);
         title.allows_multiplayer = false;
         assert!(!multiplayer(&title));
+        // TitleScreen.getMultiplayerDisabledReason's tooltip, on Multiplayer and Realms.
+        title.multiplayer_disabled = "title.multiplayer.disabled.banned.temporary";
+        for id in [4, 8] {
+            assert_eq!(
+                title.button_tooltip(id),
+                Some("title.multiplayer.disabled.banned.temporary")
+            );
+        }
+        assert_eq!(title.button_tooltip(1), None);
         // Gui.buildInitialScreens: each notice runs `next`, the last one opens the title.
         let ban = BanDetails {
             expires_ms: None,

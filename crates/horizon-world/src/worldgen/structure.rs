@@ -242,6 +242,24 @@ fn qualified(id: &str) -> String {
     }
 }
 
+/// `dir/<namespace>/<path>.nbt` for a template id, or `None` when the resolved path
+/// leaves `dir`. `Identifier` allows `.` and `/`, so a saved piece's `Template` could
+/// otherwise name `structure/../../.../foo.nbt` and read a file outside the template
+/// root (the prepared-files reader falls back to the disk). Nested paths stay valid.
+fn template_path(dir: &Path, id: &str) -> Option<PathBuf> {
+    let (namespace, path) = id.split_once(':')?;
+    let file = dir.join(namespace).join(format!("{path}.nbt"));
+    for component in file.strip_prefix(dir).ok()?.components() {
+        // A template name never contains a whole `.` or `..` segment; refusing them
+        // keeps the resolved file under the template root even when `dir` itself is
+        // relative.
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return None;
+        }
+    }
+    Some(file)
+}
+
 /// The template files and the ones loaded so far, shared by the resources and
 /// their lazy templates.
 struct TemplateStore {
@@ -257,11 +275,10 @@ impl TemplateStore {
         if let Some(found) = self.loaded.read().unwrap().get(id) {
             return found.clone();
         }
-        let (namespace, path) = id.split_once(':').unwrap();
-        let file = self.dir.join(namespace).join(format!("{path}.nbt"));
         let bytes = match self.pack_templates.get(id) {
             Some(resource) => resource.read().ok(),
-            None => horizon_core::prepared_files::read(&file).ok(),
+            None => template_path(&self.dir, id)
+                .and_then(|file| horizon_core::prepared_files::read(&file).ok()),
         };
         let loaded = bytes.and_then(|bytes| {
             let mut raw = Vec::new();
@@ -341,6 +358,8 @@ pub struct StructureResources {
     sources: BTreeSet<BlockStateId>,
     /// Block names in each block tag, for processors matching tags by block.
     pub block_tags: BTreeMap<String, BTreeSet<String>>,
+    /// The pool elements of saved jigsaw pieces, by their saved JSON ([`Self::saved_element`]).
+    saved_elements: RwLock<HashMap<String, Arc<jigsaw::PoolElement>>>,
 }
 impl std::fmt::Debug for StructureResources {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -410,7 +429,25 @@ impl StructureResources {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
                 .collect(),
+            saved_elements: RwLock::default(),
         }
+    }
+    /// The pool element a saved jigsaw piece names (`pool_element`), decoded once and shared by
+    /// every piece that saved the same one. A village's houses all save the same few elements,
+    /// each with its processor lists: decoded per piece, the starts of an old world's chunks
+    /// took tens of kilobytes each, and a server kept hundreds of megabytes of copies.
+    pub(crate) fn saved_element(
+        &self,
+        element: &serde_json::Value,
+        decode: impl FnOnce(&serde_json::Value) -> Result<jigsaw::PoolElement, super::DecodeError>,
+    ) -> Result<Arc<jigsaw::PoolElement>, super::DecodeError> {
+        let key = element.to_string();
+        if let Some(found) = self.saved_elements.read().unwrap().get(&key) {
+            return Ok(found.clone());
+        }
+        let decoded = Arc::new(decode(element)?);
+        let mut kept = self.saved_elements.write().unwrap();
+        Ok(kept.entry(key).or_insert(decoded).clone())
     }
     pub fn with_templates(
         mut self,
@@ -470,5 +507,38 @@ impl StructureResources {
     }
     pub fn is_jigsaw(&self, state: BlockStateId) -> bool {
         self.jigsaw_states.contains_key(&state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::template_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn template_paths_stay_inside_the_template_root() {
+        let root = Path::new("/templates");
+        assert_eq!(
+            template_path(root, "minecraft:shipwreck/with_mast"),
+            Some(PathBuf::from(
+                "/templates/minecraft/shipwreck/with_mast.nbt"
+            )),
+            "a valid nested path stays"
+        );
+        assert_eq!(
+            template_path(root, "modid:path/to/nested/template"),
+            Some(PathBuf::from(
+                "/templates/modid/path/to/nested/template.nbt"
+            ))
+        );
+        for escape in [
+            "minecraft:../secret",
+            "minecraft:a/../../secret",
+            "minecraft:/etc/passwd",
+            "../templates/secret",
+            "minecraft:sub/../../../secret",
+        ] {
+            assert_eq!(template_path(root, escape), None, "{escape} escapes");
+        }
     }
 }

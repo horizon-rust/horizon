@@ -734,7 +734,7 @@ fn block_use_wasm_replace(
     };
     let setter =
         horizon_mod_wasm::fixture::import_id("BackendMut", "living_set_hand_item").unwrap();
-    let bytes = wat::parse_str(format!(r#"(module
+    let bytes = wat::parse_str(horizon_mod_wasm::fixture::by_name(&format!(r#"(module
       (@custom "dylink.0" "\01\04\00\00\00\00")
       (import "env" "memory" (memory 1))
       (import "env" "__indirect_function_table" (table 1 funcref))
@@ -747,7 +747,7 @@ fn block_use_wasm_replace(
       (func (export "horizon_hook") (param i32) (result i64)
         i32.const {setter} i32.const 4096 i32.const {input_len} i32.const 16384 i32.const 4096 call $host drop
         i64.const 8192 i64.const 32 i64.shl i64.const {output_len} i64.or)
-    )"#, layout=*mod_api::wire::LAYOUT, input=escape(input.bytes()), output=escape(output.bytes()), input_len=input.bytes().len(), output_len=output.bytes().len())).unwrap();
+    )"#, layout=*mod_api::wire::LAYOUT, input=escape(input.bytes()), output=escape(output.bytes()), input_len=input.bytes().len(), output_len=output.bytes().len()), &[("BackendMut", "living_set_hand_item")])).unwrap();
     let module = horizon_mod_wasm::fixture::module(&bytes).unwrap();
     module.right_click_block(mod_api::HostSide::Server(host), event)
 }
@@ -880,6 +880,71 @@ fn block_use_lodestone_reports_component_edit_on_both_routes() {
             );
             g.as_guest(12, |g| assert_eq!(g.held(), Some(&expected)))
                 .unwrap();
+        }
+    });
+}
+
+/// `FlintAndSteelItem.useOn` fires `PLACED_BLOCK` at the placed fire, before
+/// the stack is hurt; `FireChargeItem.useOn` has no such trigger.
+#[test]
+#[ignore = "daily"]
+fn flint_and_steel_fire_placement_fires_placed_block_but_a_fire_charge_does_not() {
+    mod_platform::__private::install(Arc::from([]));
+    let _recording = Recording::start();
+    crate::game::native_guest_turn_tests::with_guests(|g| {
+        g.build_registries();
+        g.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+        let stone = g
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        let air = g
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:air")
+            .unwrap();
+        for packet in [false, true] {
+            g.world.set(3, 64, 4, stone).unwrap();
+            g.world.set(3, 65, 4, air).unwrap();
+            run_block_use_regression(g, packet, ItemStack::new("minecraft:flint_and_steel", 1));
+            assert_ne!(
+                g.world.block(3, 65, 4),
+                air,
+                "the fire is placed: packet={packet}"
+            );
+            SEEN.with_borrow(|seen| {
+                let placed: Vec<&ItemStack> = seen
+                    .iter()
+                    .filter(|(name, _)| name == "minecraft:placed_block")
+                    .map(|(_, stack)| stack.as_ref().unwrap())
+                    .collect();
+                assert_eq!(placed.len(), 1, "packet={packet}: {seen:?}");
+                // The trigger fires before `hurtAndBreak`: the stack is undamaged.
+                assert_eq!(
+                    placed[0],
+                    &ItemStack::new("minecraft:flint_and_steel", 1),
+                    "packet={packet}"
+                );
+            });
+            g.world.set(3, 65, 4, air).unwrap();
+            run_block_use_regression(g, packet, ItemStack::new("minecraft:fire_charge", 1));
+            assert_ne!(
+                g.world.block(3, 65, 4),
+                air,
+                "the fire charge also places fire: packet={packet}"
+            );
+            SEEN.with_borrow(|seen| {
+                assert!(
+                    seen.iter()
+                        .all(|(name, _)| name != "minecraft:placed_block"),
+                    "packet={packet}: {seen:?}"
+                );
+            });
         }
     });
 }

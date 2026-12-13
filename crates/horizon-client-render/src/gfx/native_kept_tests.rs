@@ -350,7 +350,8 @@ fn frame_events_move_the_epochs_they_reset() {
     let hud = crate::hud::HudBatch::scratch([4, 4]);
     let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
     let mut native =
-        super::super::NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false);
+        super::super::NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false)
+            .unwrap();
     native.epochs = Some(Epochs::new(Some(64)));
     let mut next = |frame: &crate::gfx::Frame, size, hdr| epochs_of(&mut native, frame, size, hdr);
     assert_eq!(next(&frame, [4, 4], false), [1, 1, REASON_LOAD]);
@@ -375,6 +376,7 @@ fn frame_events_move_the_epochs_they_reset() {
     // teleport across it still resets.
     let new = || {
         super::super::NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false)
+            .unwrap()
     };
     let mut rebuilt = new();
     rebuilt.carry(&mut native);
@@ -552,7 +554,7 @@ impl Screen {
         let mut encoder = device.create_command_encoder(&Default::default());
         let world = (&self.color, &self.depth, surface);
         let view = self.screen.create_view(&Default::default());
-        post.run(device, &mut encoder, world, &view, size, false, None, None);
+        post.run(device, &mut encoder, world, &view, size, None, None);
         let buffer = crate::gfx::copy_frame(device, &mut encoder, &self.screen, [4, 4]);
         queue.submit([encoder.finish()]);
         (buffer.slice(..)).map_async(wgpu::MapMode::Read, |r| r.unwrap());
@@ -571,7 +573,8 @@ impl Chain {
             Default::default(),
             None,
             false,
-        );
+        )
+        .unwrap();
         let inputs = horizon_shader_api::Frame {
             headroom: 1.0,
             ..Default::default()
@@ -654,6 +657,81 @@ impl Chain {
         let surface = &self.frame.surface_view;
         (self.screen).show((device, queue), &mut self.post, surface, size)
     }
+}
+
+#[test]
+fn post_view_direction_ignores_bob_translation_and_keeps_view_rotation() {
+    use glam::{Mat4, Vec3};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let frame = Chain::frame(&device, &queue);
+    // An existing pack's unprefixed view_direction can coexist with the new helper.
+    let shader = "
+        fn view_direction() -> vec3<f32> { return normalize(vec3<f32>(-1.0, 0.5, -0.5)); }
+        fn post(input: PostInput) -> vec4<f32> {
+            let uv = vec2<f32>(0.75, 0.25);
+            let expected = view_direction();
+            let ray_ok = distance(horizon_view_direction(uv), expected) < 0.001;
+            let point_ok = distance(normalize(view_position(uv, 1.0)), expected) < 0.001;
+            return vec4<f32>(f32(ray_ok), f32(point_ok), 0.0, 1.0);
+        }
+    ";
+    let post = Chain::post(
+        &device,
+        &frame,
+        "[[post]]\nfile = \"ray.wgsl\"\n",
+        &[("ray.wgsl", shader)],
+    );
+    let mut chain = Chain::new(&device, frame, post);
+    let view_inverse = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    for projection in [
+        crate::gfx::world_projection(90.0, 1.0, 16.0),
+        Mat4::perspective_infinite_reverse_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.05),
+    ] {
+        for (translation, legacy) in [(Vec3::ZERO, 255), (Vec3::new(0.03, -0.04, 0.02), 0)] {
+            let inputs = horizon_shader_api::Frame {
+                headroom: 1.0,
+                resolution: [4.0; 2],
+                projection_inverse: (projection * Mat4::from_translation(translation))
+                    .inverse()
+                    .to_cols_array_2d(),
+                view_inverse: view_inverse.to_cols_array_2d(),
+                ..Default::default()
+            };
+            queue.write_buffer(&chain.frame.buffer, 0, bytemuck::bytes_of(&inputs));
+            let got = chain.run(&device, &queue, [4, 4]);
+            assert_eq!(got, [255, legacy, 0, 255], "translation {translation:?}");
+        }
+    }
+    eprintln!("post ray direction and legacy near-point control pixels checked");
+}
+
+/// A chain whose targets find no video memory at a new size drops them and
+/// its groups, so no later frame binds a group left invalid; the next frame makes them again.
+#[test]
+fn a_chain_without_room_for_its_targets_makes_them_again_next_frame() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let frame = Chain::frame(&device, &queue);
+    let two = "fn post(input: PostInput) -> vec4<f32> { return vec4<f32>(0.5, 0.25, 1.0, 1.0); }\n";
+    let post = Chain::post(
+        &device,
+        &frame,
+        "[[post]]\nfile = \"a.wgsl\"\n[[post]]\nfile = \"b.wgsl\"\n",
+        &[("a.wgsl", two), ("b.wgsl", two)],
+    );
+    let mut chain = Chain::new(&device, frame, post);
+    let drawn = chain.run(&device, &queue, [4, 4]);
+    crate::gfx::frame_targets::NO_ROOM.set(1);
+    chain.run(&device, &queue, [2, 2]);
+    let p = &chain.post;
+    assert!(p.groups.is_none() && p.targets.is_none() && p.display.scene.is_none());
+    crate::gfx::frame_targets::begin_frame();
+    assert_eq!(chain.run(&device, &queue, [2, 2]), drawn);
+    assert!(chain.post.groups.is_some());
 }
 
 /// A pass writing `hist` (R-relative, adding a quarter to last frame's), one writing the
@@ -1169,6 +1247,68 @@ fn a_pack_s_own_frames_run_its_before_world_pass() {
     through_pack(manifest, &files, &[0.25, 0.5, 0.75]);
 }
 
+/// A pack without the video memory for its kept resources (`NO_ROOM`) is refused through the
+/// hook the renderer installs every pipeline with (`ExternalPipeline::take_over`, from
+/// `Renderer::replace_executor`), which says why: the pack that ran keeps running, its store
+/// made again, unless there is no room for that either.
+#[test]
+fn a_pack_without_room_is_refused_through_the_pipeline_hook() {
+    use crate::gfx::external::{ExternalPipeline, Refused};
+    use crate::gfx::native_pack::{NativePack, tests};
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let (globals, empty) = tests::terrain_layouts(&device);
+    let terrain = tests::terrain_shape(&globals, &empty);
+    // Two packs that keep the same buffer, its pass at another stage: no rebuild of the other,
+    // so neither carries the other's store.
+    let pack = |(manifest, files): (&str, [(&str, &str); 2])| {
+        let manifest = format!("{manifest}[tonemap]\nfile = \"t.wgsl\"\n");
+        let report = report(&manifest, &[&files[..], &[("t.wgsl", IDENTITY)]].concat());
+        let built = NativePack::new(&device, &queue, &terrain, report, &[], Default::default());
+        Box::new(built.unwrap().0)
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut running: Box<dyn ExternalPipeline> = pack(SUMMING);
+    running.take_over(&device, None, [4, 4]).unwrap();
+    let held = |p: &mut Box<dyn ExternalPipeline>| {
+        let p = (p.as_mut() as &mut dyn std::any::Any).downcast_mut::<NativePack>();
+        p.and_then(|p| p.post.kept.as_ref()).map(|k| k.held.len())
+    };
+    assert_eq!(held(&mut running), Some(1));
+    let mut other: Box<dyn ExternalPipeline> = pack(BEFORE_SUMMING);
+    NO_ROOM.set(1);
+    let refused = other.take_over(&device, Some(running.as_mut()), [4, 4]);
+    let why = "its kept resources (1 MiB) don't fit in video memory (no room (test))";
+    let still = Refused {
+        why: why.into(),
+        old_runs: true,
+    };
+    assert_eq!(refused, Err(still));
+    assert_eq!(held(&mut running), Some(1));
+    assert_eq!(held(&mut other), Some(0));
+    // Without room for either store, the running pack can't keep running.
+    NO_ROOM.set(2);
+    let refused = other.take_over(&device, Some(running.as_mut()), [4, 4]);
+    assert!(
+        matches!(
+            refused,
+            Err(Refused {
+                old_runs: false,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    // With room, it takes over.
+    other
+        .take_over(&device, Some(running.as_mut()), [4, 4])
+        .unwrap();
+    assert_eq!(held(&mut other), Some(1));
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
 /// A `[[before_world]]` pass writes this frame's version of an R-relative kept texture (adding
 /// to `_previous`), after the frame's swap, and the post pass shows it in the same frame. Its
 /// `"pixels"` dispatch and `input.size` are R (blue: R's width / 16), and it reads the frame:
@@ -1391,7 +1531,7 @@ fn a_pack_without_kept_resources_makes_the_layouts_and_groups_it_made_before() {
     assert_eq!(before, [[3, 0, 1], [0, 6, 0], [0, 0, 0]]);
 }
 
-/// #16011 item 4: a pack's kept resources are made at install (`replace_native`), not while it
+/// #16011 item 4: a pack's kept resources are made at install (`replace_executor`), not while it
 /// builds, so one that fails to build makes none; a reload destroys the old store before it
 /// makes the new one, and a carried store stays; a pack whose kept formats the device can't make
 /// is refused while it builds, and the running store stays. Counted with
@@ -1414,7 +1554,8 @@ fn a_reload_never_holds_two_stores() {
         return;
     }
     let frame =
-        super::super::NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false);
+        super::super::NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false)
+            .unwrap();
     let build = |resources: &str, colour: &str| {
         let pass = format!("fn post(input: PostInput) -> vec4<f32> {{ return {colour}; }}\n");
         let report = report(
@@ -1561,7 +1702,6 @@ fn a_timed_frame_times_each_compute_pass_under_its_name() {
             world,
             &view,
             [4, 4],
-            false,
             Some(&mut timing),
             None,
         );

@@ -3,12 +3,12 @@ use crate::{
     Error, Result,
     buf::{
         Bool, Byte, BytesN, ChunkPos, Codec, Double, Float, Ident, Int, List, Long, LpVec3, Nbt,
-        Opt, OptVarInt, Pos, Reader, SectionPos, Short, Str, StrN, UByte, Uuid, VarInt, VarLong,
-        VarVec3i, Vec3d, Writer,
+        Opt, OptVarInt, Pos, Reader, SectionPos, Short, Str, StrN, TrustedNbt, UByte, Uuid, VarInt,
+        VarLong, VarVec3i, Vec3d, Writer,
     },
     chunk::{ChunkData, LightData},
     entity_data::{EntityData, Particle, Value},
-    item::{Component, DelimitedSlot, Hashed, HashedSlot, Slot, Stack},
+    item::{DelimitedSlot, Hashed, HashedSlot, Slot, Stack},
     packet, packet_enum,
     packets::{
         Empty,
@@ -24,14 +24,20 @@ use horizon_core::nbt::Tag;
 mod advancements;
 mod commands;
 mod hud;
+mod maps;
+mod merchant;
 mod player_info;
+mod waypoints;
 pub use advancements::{Advancement, AdvancementDisplay, SeenAdvancements, UpdateAdvancements};
-pub use commands::{ARGUMENT_TYPES, ArgumentProperties, CommandNode, Commands};
+pub use commands::{ARGUMENT_TYPES, ArgumentProperties, CommandNode, Commands, MAX_COMMAND_NODES};
 pub use hud::{
     BossAction, BossEvent, NumberFormat, ResetScore, SetDisplayObjective, SetObjective,
     SetPlayerTeam, SetScore, TeamParameters,
 };
+pub use maps::{MapDecoration, MapItemData, MapPatch, MapPatchOpt};
+pub use merchant::{MerchantOffers, NetCost, NetOffer, Offers};
 pub use player_info::{PlayerInfo, PlayerInfoRemove, PlayerInfoUpdate};
+pub use waypoints::{TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation};
 
 // ---- shared structures -------------------------------------------------
 
@@ -90,7 +96,7 @@ packet!(
     SelectAdvancementsTab { tab: Option<String> => Opt<Ident> }
 );
 packet!(BlockDestruction { id: i32 => VarInt, pos: [i32; 3] => Pos, progress: u8 => UByte });
-packet!(BlockEntityData { pos: [i32; 3] => Pos, kind: i32 => VarInt, tag: Tag => Nbt });
+packet!(BlockEntityData { pos: [i32; 3] => Pos, kind: i32 => VarInt, tag: Tag => TrustedNbt });
 packet!(BlockUpdate { pos: [i32; 3] => Pos, state: i32 => VarInt });
 // ClientboundAddTransientBlockPacket: a block the client shows for a moment
 // while its section mesh catches up (a falling block that landed).
@@ -107,126 +113,6 @@ packet!(ContainerSetContent {
     items: Vec<Option<Stack>> => List<Slot>,
     carried: Option<Stack> => Slot,
 });
-/// ItemCost.STREAM_CODEC: item, count, then the exact component predicate
-/// (a list of typed component values, with no patch removal count).
-#[derive(Clone, Debug, PartialEq)]
-pub struct NetCost {
-    pub item: i32,
-    pub count: i32,
-    pub components: Vec<(i32, Component)>,
-}
-impl From<Stack> for NetCost {
-    fn from(stack: Stack) -> Self {
-        Self {
-            item: stack.item,
-            count: stack.count,
-            components: stack.added,
-        }
-    }
-}
-impl From<NetCost> for Stack {
-    fn from(cost: NetCost) -> Self {
-        Self {
-            item: cost.item,
-            count: cost.count,
-            added: cost.components,
-            removed: Vec::new(),
-            wire: Default::default(),
-        }
-    }
-}
-/// MerchantOffer.STREAM_CODEC.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NetOffer {
-    pub cost_a: NetCost,
-    pub result: Stack,
-    pub cost_b: Option<NetCost>,
-    pub out_of_stock: bool,
-    pub uses: i32,
-    pub max_uses: i32,
-    pub xp: i32,
-    pub special_price: i32,
-    pub price_multiplier: f32,
-    pub demand: i32,
-}
-pub struct Offers;
-impl Codec<Vec<NetOffer>> for Offers {
-    fn read(r: &mut Reader) -> Result<Vec<NetOffer>> {
-        fn cost(r: &mut Reader) -> Result<NetCost> {
-            let item = r.varint()?;
-            let count = r.varint()?;
-            let n = r.count(r.remaining())?;
-            let mut components = Vec::with_capacity(n.min(64));
-            for _ in 0..n {
-                let kind = r.varint()?;
-                components.push((kind, Component::read(kind, r)?));
-            }
-            Ok(NetCost {
-                item,
-                count,
-                components,
-            })
-        }
-        let n = r.count(r.remaining())?;
-        let mut out = Vec::with_capacity(n.min(64));
-        for _ in 0..n {
-            let cost_a = cost(r)?;
-            let result = Slot::read(r)?.ok_or_else(|| Error::new("empty merchant result"))?;
-            let cost_b = if r.bool()? { Some(cost(r)?) } else { None };
-            out.push(NetOffer {
-                cost_a,
-                result,
-                cost_b,
-                out_of_stock: r.bool()?,
-                uses: r.i32()?,
-                max_uses: r.i32()?,
-                xp: r.i32()?,
-                special_price: r.i32()?,
-                price_multiplier: r.f32()?,
-                demand: r.i32()?,
-            });
-        }
-        Ok(out)
-    }
-    fn write(v: &Vec<NetOffer>, w: &mut Writer) {
-        fn cost(c: &NetCost, w: &mut Writer) {
-            w.varint(c.item);
-            w.varint(c.count);
-            w.varint(c.components.len() as i32);
-            for (kind, value) in &c.components {
-                w.varint(*kind);
-                value.write(*kind, w);
-            }
-        }
-        w.varint(v.len() as i32);
-        for o in v {
-            cost(&o.cost_a, w);
-            Slot::write(&Some(o.result.clone()), w);
-            w.bool(o.cost_b.is_some());
-            if let Some(b) = &o.cost_b {
-                cost(b, w);
-            }
-            w.bool(o.out_of_stock);
-            w.i32(o.uses);
-            w.i32(o.max_uses);
-            w.i32(o.xp);
-            w.i32(o.special_price);
-            w.f32(o.price_multiplier);
-            w.i32(o.demand);
-        }
-    }
-}
-packet!(
-    /// ClientboundMerchantOffersPacket.
-    MerchantOffers {
-        container: i32 => VarInt,
-        offers: Vec<NetOffer> => Offers,
-        level: i32 => VarInt,
-        xp: i32 => VarInt,
-        show_progress: bool => Bool,
-        can_restock: bool => Bool,
-    }
-);
 packet!(ContainerSetData { container: i32 => VarInt, id: i16 => Short, value: i16 => Short });
 // ClientboundCooldownPacket: the cooldown group (an identifier) and the ticks
 // its entry lasts (0 ends it).
@@ -268,7 +154,7 @@ pub enum DialogHolder {
 impl Codec<DialogHolder> for DialogHolder {
     fn read(r: &mut Reader) -> Result<Self> {
         Ok(match r.varint()? {
-            0 => Self::Direct(r.nbt()?),
+            0 => Self::Direct(r.nbt_trusted()?),
             id => Self::Registry(id.wrapping_sub(1)),
         })
     }
@@ -286,11 +172,125 @@ packet!(
     /// ClientboundShowDialogPacket.
     ShowDialog { dialog: DialogHolder => DialogHolder }
 );
+/// `ChatTypeDecoration` (`translation_key`, `parameters`, `style`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatTypeDecoration {
+    pub translation_key: String,
+    pub parameters: Vec<i32>,
+    pub style: Tag,
+}
+impl Codec<ChatTypeDecoration> for ChatTypeDecoration {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            translation_key: Str::read(r)?,
+            parameters: List::<VarInt>::read(r)?,
+            style: r.nbt_trusted()?,
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        Str::write(&v.translation_key, w);
+        List::<VarInt>::write(&v.parameters, w);
+        Nbt::write(&v.style, w);
+    }
+}
+impl ChatTypeDecoration {
+    fn to_tag(&self) -> Tag {
+        use horizon_core::nbt::JavaString;
+        let params: Vec<Tag> = self
+            .parameters
+            .iter()
+            .filter_map(|p| match p {
+                0 => Some(Tag::String(JavaString::from("sender"))),
+                1 => Some(Tag::String(JavaString::from("target"))),
+                2 => Some(Tag::String(JavaString::from("content"))),
+                _ => None,
+            })
+            .collect();
+        Tag::Compound(
+            [
+                (
+                    JavaString::from("translation_key"),
+                    Tag::String(JavaString::from(self.translation_key.as_str())),
+                ),
+                (JavaString::from("parameters"), Tag::List(params)),
+                (JavaString::from("style"), self.style.clone()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+/// Inline `ChatType` (`chat` and `narration` decorations).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineChatType {
+    pub chat: ChatTypeDecoration,
+    pub narration: ChatTypeDecoration,
+}
+impl Codec<InlineChatType> for InlineChatType {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            chat: ChatTypeDecoration::read(r)?,
+            narration: ChatTypeDecoration::read(r)?,
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        ChatTypeDecoration::write(&v.chat, w);
+        ChatTypeDecoration::write(&v.narration, w);
+    }
+}
+impl InlineChatType {
+    pub fn to_tag(&self) -> Tag {
+        use horizon_core::nbt::JavaString;
+        Tag::Compound(
+            [
+                (JavaString::from("chat"), self.chat.to_tag()),
+                (JavaString::from("narration"), self.narration.to_tag()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+/// `Holder<ChatType>` as `ChatType.STREAM_CODEC` sends it: a `minecraft:chat_type`
+/// registry entry, or an inline `ChatType` (`0` followed by `chat` and `narration`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatTypeHolder {
+    Registry(i32),
+    Direct(InlineChatType),
+}
+impl ChatTypeHolder {
+    pub fn registry_id(&self) -> i32 {
+        match self {
+            Self::Registry(id) => *id,
+            Self::Direct(_) => 0,
+        }
+    }
+}
+impl Codec<ChatTypeHolder> for ChatTypeHolder {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(match r.varint()? {
+            0 => Self::Direct(InlineChatType::read(r)?),
+            id => Self::Registry(id.wrapping_sub(1)),
+        })
+    }
+    fn write(v: &Self, w: &mut Writer) {
+        match v {
+            Self::Registry(id) => w.varint(id + 1),
+            Self::Direct(inline) => {
+                w.varint(0);
+                InlineChatType::write(inline, w);
+            }
+        }
+    }
+}
+
 packet!(
     /// ChatType.Bound.
-    ChatTypeBound { chat_type: i32 => HolderId, name: Tag => Nbt, target: Option<Tag> => Opt<Nbt> }
+    ChatTypeBound { chat_type: ChatTypeHolder => ChatTypeHolder, name: Tag => TrustedNbt, target: Option<Tag> => Opt<TrustedNbt> }
 );
-packet!(DisguisedChat { message: Tag => Nbt, chat_type: ChatTypeBound => ChatTypeBound });
+packet!(DisguisedChat { message: Tag => TrustedNbt, chat_type: ChatTypeBound => ChatTypeBound });
 packet!(EntityEvent { id: i32 => Int, event: i8 => Byte });
 /// PositionPath: Linear(end position) or Stepped(list of (position, tick offset)).
 #[derive(Clone, Debug, PartialEq)]
@@ -309,14 +309,9 @@ impl PositionPath {
 impl Codec<PositionPath> for PositionPath {
     fn read(r: &mut Reader) -> Result<Self> {
         Ok(match r.varint()? {
-            1 => {
-                let n = r.count(r.remaining() / 25)?;
-                Self::Stepped(
-                    (0..n)
-                        .map(|_| Ok((Vec3d::read(r)?, r.varint()?)))
-                        .collect::<Result<_>>()?,
-                )
-            }
+            1 => Self::Stepped(
+                r.collect(r.remaining() / 25, |r| Ok((Vec3d::read(r)?, r.varint()?)))?,
+            ),
             _ => Self::Linear(Vec3d::read(r)?),
         })
     }
@@ -402,68 +397,6 @@ packet!(Login {
     spawn: SpawnInfo => SpawnInfo,
     online_mode: bool => Bool,
     enforces_secure_chat: bool => Bool,
-});
-packet!(
-/// MapDecoration: a registry holder, its map position and rotation, and an
-/// optional name.
-MapDecoration {
-    kind: i32 => VarInt,
-    x: i8 => Byte,
-    y: i8 => Byte,
-    rot: i8 => Byte,
-    name: Option<Tag> => Opt<Nbt>,
-}
-);
-
-/// MapItemSavedData.MapPatch: an empty patch is a zero width.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MapPatch {
-    pub start_x: i32,
-    pub start_y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub colors: Vec<u8>,
-}
-pub struct MapPatchOpt;
-impl Codec<Option<MapPatch>> for MapPatchOpt {
-    fn read(r: &mut Reader) -> Result<Option<MapPatch>> {
-        let width = i32::from(r.u8()?);
-        if width == 0 {
-            return Ok(None);
-        }
-        let height = i32::from(r.u8()?);
-        let start_x = i32::from(r.u8()?);
-        let start_y = i32::from(r.u8()?);
-        let n = r.count(r.remaining())?;
-        let colors = r.bytes(n)?.to_vec();
-        Ok(Some(MapPatch {
-            start_x,
-            start_y,
-            width,
-            height,
-            colors,
-        }))
-    }
-    fn write(patch: &Option<MapPatch>, w: &mut Writer) {
-        let Some(patch) = patch else {
-            w.u8(0);
-            return;
-        };
-        w.u8(patch.width as u8);
-        w.u8(patch.height as u8);
-        w.u8(patch.start_x as u8);
-        w.u8(patch.start_y as u8);
-        w.varint(patch.colors.len() as i32);
-        w.bytes(&patch.colors);
-    }
-}
-
-packet!(MapItemData {
-    map_id: i32 => VarInt,
-    scale: i8 => Byte,
-    locked: bool => Bool,
-    decorations: Option<Vec<MapDecoration>> => Opt<List<MapDecoration>>,
-    patch: Option<MapPatch> => MapPatchOpt,
 });
 /// VecDelta: per-axis deltas in 1/4096 blocks, linear or in timed steps.
 #[derive(Clone, Debug, PartialEq)]
@@ -594,7 +527,7 @@ macro_rules! move_entity {
 move_entity!(MoveEntityPos, pos: true, rot: false);
 move_entity!(MoveEntityPosRot, pos: true, rot: true);
 move_entity!(MoveEntityRot, pos: false, rot: true);
-packet!(OpenScreen { container: i32 => VarInt, menu: i32 => VarInt, title: Tag => Nbt });
+packet!(OpenScreen { container: i32 => VarInt, menu: i32 => VarInt, title: Tag => TrustedNbt });
 // ClientboundMountScreenOpenPacket: a horse's or llama's inventory, with its
 // chest's columns (`getInventoryColumns`).
 packet!(MountScreenOpen { container: i32 => VarInt, columns: i32 => VarInt, entity: i32 => Int });
@@ -612,17 +545,32 @@ packet!(PlayerAbilities { flags: i8 => Byte, flying_speed: f32 => Float, walking
 pub struct PackedSignature;
 impl Codec<(i32, Option<Vec<u8>>)> for PackedSignature {
     fn read(r: &mut Reader) -> Result<(i32, Option<Vec<u8>>)> {
-        let id = r.varint()?.wrapping_sub(1);
-        Ok(if id == -1 {
-            (-1, Some(r.bytes(256)?.to_vec()))
-        } else {
-            (id, None)
-        })
+        // MessageSignature.Packed.read: 0 means a full signature follows, anything else is an index
+        // (one less than what is written). A negative index is one vanilla never sends, and taking
+        // it as it came would make the writer's `index + 1` overflow.
+        match r.varint()? {
+            0 => Ok((-1, Some(r.bytes(256)?.to_vec()))),
+            id if id > 0 => Ok((id - 1, None)),
+            id => Err(Error::new(format!("message signature index {id}"))),
+        }
     }
     fn write(v: &(i32, Option<Vec<u8>>), w: &mut Writer) {
         w.varint(v.0 + 1);
         if let Some(sig) = &v.1 {
             w.bytes(sig);
+        }
+    }
+    fn validate(v: &(i32, Option<Vec<u8>>)) -> Result<()> {
+        // The marker and the signature go together: an index carries no bytes, and a full signature
+        // carries exactly 256 of them, which is what the reader expects after a 0.
+        if v.0 < -1 || v.0 == i32::MAX {
+            return Err(Error::new(format!("message signature index {}", v.0)));
+        }
+        match (&v.1, v.0) {
+            (Some(sig), -1) if sig.len() == 256 => Ok(()),
+            (None, -1) => Err(Error::new("a full signature carries its bytes")),
+            (Some(_), _) => Err(Error::new("an index carries no signature bytes")),
+            (None, _) => Ok(()),
         }
     }
 }
@@ -666,7 +614,7 @@ packet!(PlayerChat {
     timestamp: i64 => Long,
     salt: i64 => Long,
     last_seen: Vec<(i32, Option<Vec<u8>>)> => List<PackedSignature>,
-    unsigned_content: Option<Tag> => Opt<Nbt>,
+    unsigned_content: Option<Tag> => Opt<TrustedNbt>,
     filter: (i32, Vec<i64>) => FilterMask,
     chat_type: ChatTypeBound => ChatTypeBound,
 });
@@ -675,7 +623,12 @@ packet!(
     /// named by its packed signature.
     DeleteChat { signature: (i32, Option<Vec<u8>>) => PackedSignature }
 );
-packet!(PlayerCombatKill { id: i32 => VarInt, message: Tag => Nbt });
+packet!(PlayerCombatKill { id: i32 => VarInt, message: Tag => TrustedNbt });
+packet!(
+    /// ClientboundPlayerCombatEndPacket: how long the fight it ends lasted,
+    /// in ticks (`CombatTracker.getCombatDuration`), one VarInt.
+    PlayerCombatEnd { duration: i32 => VarInt }
+);
 packet!(PlayerPosition {
     teleport: i32 => VarInt,
     position: [f64; 3] => Vec3d,
@@ -715,7 +668,7 @@ packet!(
     /// Each change is `state << 12 | x << 8 | z << 4 | y` within the section.
     SectionBlocksUpdate { section: [i32; 3] => SectionPos, changes: Vec<i64> => List<VarLong> }
 );
-packet!(Text { text: Tag => Nbt });
+packet!(Text { text: Tag => TrustedNbt });
 packet!(SetChunkCacheCenter { x: i32 => VarInt, z: i32 => VarInt });
 packet!(
     /// ClientboundTickingStatePacket: the tick rate and whether the level is frozen.
@@ -837,7 +790,7 @@ packet!(Sound {
     pitch: f32 => Float,
     seed: i64 => Long,
 });
-packet!(SystemChat { content: Tag => Nbt, overlay: bool => Bool });
+packet!(SystemChat { content: Tag => TrustedNbt, overlay: bool => Bool });
 packet!(
     /// ClientboundTagQueryPacket: the answer to a debug NBT query (F3+I), with
     /// the transaction it answers; `Tag::End` when there was no block entity.
@@ -868,7 +821,7 @@ packet!(
         warning_time: i32 => VarInt,
     }
 );
-packet!(TabList { header: Tag => Nbt, footer: Tag => Nbt });
+packet!(TabList { header: Tag => TrustedNbt, footer: Tag => TrustedNbt });
 packet!(
     /// ClientboundSetBorderCenterPacket.
     SetBorderCenter { x: f64 => Double, z: f64 => Double }
@@ -1000,7 +953,7 @@ impl Codec<Explode> for Explode {
         w.bool(v.play_sound);
     }
 }
-packet!(ServerData { motd: Tag => Nbt, icon: Option<Vec<u8>> => Opt<crate::buf::Bytes> });
+packet!(ServerData { motd: Tag => TrustedNbt, icon: Option<Vec<u8>> => Opt<crate::buf::Bytes> });
 packet!(
     /// ClientboundUpdateMobEffectPacket; flags: 1 ambient, 2 visible, 4 icon, 8 blend.
     UpdateMobEffect { id: i32 => VarInt, effect: i32 => VarInt, amplifier: i32 => VarInt, duration: i32 => VarInt, flags: i8 => Byte }
@@ -1081,10 +1034,41 @@ packet!(
 pub struct StatList;
 impl Codec<Vec<(i32, i32, i32)>> for StatList {
     fn read(r: &mut Reader) -> Result<Vec<(i32, i32, i32)>> {
-        let n = r.count(r.remaining())?;
-        (0..n)
-            .map(|_| Ok((r.varint()?, r.varint()?, r.varint()?)))
-            .collect()
+        let raw: Vec<(i32, i32, i32)> = r.collect(r.remaining(), |r| {
+            Ok((r.varint()?, r.varint()?, r.varint()?))
+        })?;
+        // While an older server's packet is decoded, its stat type and
+        // value ids are its own numbering: renumber them to the pinned
+        // version's, as the 26.2 down-conversion in `layout_26_2` does in
+        // the other direction. A stat with no pinned counterpart is
+        // dropped, as there. The value's registry follows the stat type:
+        // mined blocks are blocks, kills are entity types, custom stats
+        // are custom stats, and the rest are items.
+        if !matches!(
+            crate::adapter::ids::active(),
+            Some((_, crate::adapter::ids::Way::Up))
+        ) {
+            return Ok(raw);
+        }
+        let mut out = Vec::with_capacity(raw.len());
+        for (kind, value, count) in raw {
+            let kind = crate::adapter::ids::stat_type(kind);
+            if kind < 0 {
+                continue;
+            }
+            let value = match kind {
+                crate::adapter::ids::STAT_MINED => crate::adapter::ids::block(value),
+                crate::adapter::ids::STAT_KILLED | crate::adapter::ids::STAT_KILLED_BY => {
+                    crate::adapter::ids::entity_type(value)
+                }
+                crate::adapter::ids::STAT_CUSTOM => crate::adapter::ids::custom_stat(value),
+                _ => crate::adapter::ids::item(value),
+            };
+            if value >= 0 {
+                out.push((kind, value, count));
+            }
+        }
+        Ok(out)
     }
     fn write(v: &Vec<(i32, i32, i32)>, w: &mut Writer) {
         w.varint(v.len() as i32);
@@ -1157,6 +1141,9 @@ packet_enum!(Clientbound, crate::ids::play::clientbound {
     PongResponse(crate::packets::status::Ping) = PONG_RESPONSE,
     PlayerAbilities(PlayerAbilities) = PLAYER_ABILITIES,
     PlayerChat(PlayerChat) = PLAYER_CHAT,
+    // ClientboundPlayerCombatEnterPacket: a unit codec (`StreamCodec.unit`).
+    PlayerCombatEnter(Empty) = PLAYER_COMBAT_ENTER,
+    PlayerCombatEnd(PlayerCombatEnd) = PLAYER_COMBAT_END,
     PlayerCombatKill(PlayerCombatKill) = PLAYER_COMBAT_KILL,
     PlayerInfoRemove(PlayerInfoRemove) = PLAYER_INFO_REMOVE,
     PlayerInfoUpdate(PlayerInfoUpdate) = PLAYER_INFO_UPDATE,
@@ -1240,119 +1227,6 @@ packet!(
     Bool1 { value: bool => Bool }
 );
 
-/// ClientboundTrackedWaypointPacket.Operation, by ordinal.
-pub mod waypoint_operation {
-    pub const TRACK: i32 = 0;
-    pub const UNTRACK: i32 = 1;
-    pub const UPDATE: i32 = 2;
-}
-
-/// TrackedWaypoint's identifier: `Either<UUID, String>`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum WaypointId {
-    Uuid(u128),
-    Name(String),
-}
-
-/// What a TrackedWaypoint points at (its `Type` and contents).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum WaypointTarget {
-    /// `TrackedWaypoint.empty`: an untracked waypoint.
-    Empty,
-    /// A block position (`Vec3iWaypoint`).
-    Block([i32; 3]),
-    /// A chunk (`ChunkWaypoint`).
-    Chunk([i32; 2]),
-    /// An angle in radians (`AzimuthWaypoint`).
-    Azimuth(f32),
-}
-
-/// ClientboundTrackedWaypointPacket: the locator bar's waypoints.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TrackedWaypoint {
-    /// `waypoint_operation`.
-    pub operation: i32,
-    pub id: WaypointId,
-    /// Waypoint.Icon: the style (a `waypoint_style_asset` key) and an RGB colour.
-    pub style: String,
-    pub color: Option<i32>,
-    pub target: WaypointTarget,
-}
-
-impl Codec<TrackedWaypoint> for TrackedWaypoint {
-    fn read(r: &mut Reader) -> Result<TrackedWaypoint> {
-        let operation = r.varint()?;
-        if !(0..=2).contains(&operation) {
-            return Err(Error::new(format!("waypoint operation {operation}")));
-        }
-        let id = if r.bool()? {
-            WaypointId::Uuid(r.uuid()?)
-        } else {
-            WaypointId::Name(r.string(32767)?)
-        };
-        let style = Ident::read(r)?;
-        // ByteBufCodecs.RGB_COLOR: three bytes, read back as an opaque ARGB colour.
-        let color = if r.bool()? {
-            let [red, green, blue] = [r.u8()?, r.u8()?, r.u8()?].map(i32::from);
-            Some(-16_777_216 | red << 16 | green << 8 | blue)
-        } else {
-            None
-        };
-        let target = match r.varint()? {
-            0 => WaypointTarget::Empty,
-            1 => WaypointTarget::Block([r.varint()?, r.varint()?, r.varint()?]),
-            2 => WaypointTarget::Chunk([r.varint()?, r.varint()?]),
-            3 => WaypointTarget::Azimuth(r.f32()?),
-            other => return Err(Error::new(format!("waypoint type {other}"))),
-        };
-        Ok(TrackedWaypoint {
-            operation,
-            id,
-            style,
-            color,
-            target,
-        })
-    }
-    fn write(v: &TrackedWaypoint, w: &mut Writer) {
-        w.varint(v.operation);
-        match &v.id {
-            WaypointId::Uuid(uuid) => {
-                w.bool(true);
-                w.uuid(*uuid);
-            }
-            WaypointId::Name(name) => {
-                w.bool(false);
-                w.string(name);
-            }
-        }
-        w.string(&v.style);
-        w.bool(v.color.is_some());
-        if let Some(color) = v.color {
-            for shift in [16, 8, 0] {
-                w.u8((color >> shift) as u8);
-            }
-        }
-        match v.target {
-            WaypointTarget::Empty => w.varint(0),
-            WaypointTarget::Block([x, y, z]) => {
-                w.varint(1);
-                w.varint(x);
-                w.varint(y);
-                w.varint(z);
-            }
-            WaypointTarget::Chunk([x, z]) => {
-                w.varint(2);
-                w.varint(x);
-                w.varint(z);
-            }
-            WaypointTarget::Azimuth(angle) => {
-                w.varint(3);
-                w.f32(angle);
-            }
-        }
-    }
-}
-
 // ---- serverbound -------------------------------------------------------
 
 packet!(AcceptTeleportation { id: i32 => VarInt, x: f64 => Double, y: f64 => Double, z: f64 => Double, yaw: f32 => Float, pitch: f32 => Float });
@@ -1392,10 +1266,7 @@ packet!(ChatAck { offset: i32 => VarInt });
 pub struct ArgumentSignatures;
 impl Codec<Vec<(String, Vec<u8>)>> for ArgumentSignatures {
     fn read(r: &mut Reader) -> Result<Vec<(String, Vec<u8>)>> {
-        let n = r.count(8)?;
-        (0..n)
-            .map(|_| Ok((r.string(16)?, r.bytes(256)?.to_vec())))
-            .collect()
+        r.collect(8, |r| Ok((r.string(16)?, r.bytes(256)?.to_vec())))
     }
     fn write(v: &Vec<(String, Vec<u8>)>, w: &mut Writer) {
         w.varint(v.len() as i32);
@@ -1432,14 +1303,13 @@ packet!(
     /// ServerboundClientCommandPacket.Action: 0 respawn, 1 request stats, 2 request game rules.
     ClientCommand { action: i32 => VarInt }
 );
+/// The most changed slots a container click may carry, as vanilla decodes it.
+pub const MAX_CHANGED_SLOTS: usize = 128;
 /// Changed slots: (slot, hashed stack) pairs.
 pub struct ChangedSlots;
 impl Codec<Vec<(i16, Option<Hashed>)>> for ChangedSlots {
     fn read(r: &mut Reader) -> Result<Vec<(i16, Option<Hashed>)>> {
-        let n = r.count(128)?;
-        (0..n)
-            .map(|_| Ok((r.i16()?, HashedSlot::read(r)?)))
-            .collect()
+        r.collect(MAX_CHANGED_SLOTS, |r| Ok((r.i16()?, HashedSlot::read(r)?)))
     }
     fn write(v: &Vec<(i16, Option<Hashed>)>, w: &mut Writer) {
         w.varint(v.len() as i32);
@@ -1579,8 +1449,12 @@ impl SetStructureBlock {
     const FLAG_STRICT: i8 = 8;
 }
 impl Codec<SetStructureBlock> for SetStructureBlock {
-    /// `ServerboundSetStructureBlockPacket(FriendlyByteBuf)`: the offsets,
-    /// sizes and integrity are clamped as they are read.
+    /// `ServerboundSetStructureBlockPacket(FriendlyByteBuf)`: the offsets are
+    /// read raw and only the sizes are clamped from below (negative sizes are
+    /// nonsense and the vanilla `Mth.clamp(size, 0, 48)` lower bound), so the
+    /// upper bound is left for the `structure_block_size_limit` hook to enforce
+    /// — Horizon intentionally reads sizes beyond 48 to let that hook widen the
+    /// vanilla limit. `integrity` is clamped as it is read.
     fn read(r: &mut Reader) -> Result<Self> {
         let pos = Pos::read(r)?;
         let update_type = r.varint()?;
@@ -1588,11 +1462,11 @@ impl Codec<SetStructureBlock> for SetStructureBlock {
         let name = r.string(32767)?;
         let mut offset = [0; 3];
         for v in &mut offset {
-            *v = i32::from(r.i8()?).clamp(-48, 48);
+            *v = i32::from(r.i8()?);
         }
         let mut size = [0; 3];
         for v in &mut size {
-            *v = i32::from(r.i8()?).clamp(0, 48);
+            *v = i32::from(r.i8()?).max(0);
         }
         let mirror = r.varint()?;
         let rotation = r.varint()?;
@@ -1839,54 +1713,6 @@ packet_enum!(Serverbound, crate::ids::play::serverbound {
 });
 
 // Generated retained-allocation traversals; regenerate with protocol-retained-gen.
-impl crate::retained::OwnedHeap for NetCost {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            item,
-            count,
-            components,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(item))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(count))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(components))
-    }
-}
-impl crate::retained::OwnedHeap for NetOffer {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            cost_a,
-            result,
-            cost_b,
-            out_of_stock,
-            uses,
-            max_uses,
-            xp,
-            special_price,
-            price_multiplier,
-            demand,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(cost_a))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(result))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(cost_b))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(out_of_stock))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(uses))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(max_uses))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(xp))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(special_price))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
-                price_multiplier,
-            ))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(demand))
-    }
-}
-impl crate::retained::OwnedHeap for Offers {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self = self;
-        0usize
-    }
-}
 impl crate::retained::OwnedHeap for HolderId {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
@@ -1894,6 +1720,39 @@ impl crate::retained::OwnedHeap for HolderId {
     }
 }
 impl crate::retained::OwnedHeap for DialogHolder {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Registry(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Direct(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+        }
+    }
+}
+impl crate::retained::OwnedHeap for ChatTypeDecoration {
+    fn owned_heap_bytes(&self) -> usize {
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.translation_key,
+            ))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.parameters,
+            ))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.style))
+    }
+}
+impl crate::retained::OwnedHeap for InlineChatType {
+    fn owned_heap_bytes(&self) -> usize {
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(&self.chat))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
+                &self.narration,
+            ))
+    }
+}
+impl crate::retained::OwnedHeap for ChatTypeHolder {
     fn owned_heap_bytes(&self) -> usize {
         match self {
             Self::Registry(field_0) => {
@@ -1915,29 +1774,6 @@ impl crate::retained::OwnedHeap for PositionPath {
                 0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
             }
         }
-    }
-}
-impl crate::retained::OwnedHeap for MapPatch {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            start_x,
-            start_y,
-            width,
-            height,
-            colors,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(start_x))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(start_y))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(width))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(height))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(colors))
-    }
-}
-impl crate::retained::OwnedHeap for MapPatchOpt {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self = self;
-        0usize
     }
 }
 impl crate::retained::OwnedHeap for VecDelta {
@@ -1985,41 +1821,6 @@ impl crate::retained::OwnedHeap for FilterMask {
         0usize
     }
 }
-impl crate::retained::OwnedHeap for PlayerInfo {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            uuid,
-            name,
-            properties,
-            chat_session,
-            game_mode,
-            listed,
-            latency,
-            display_name,
-            list_order,
-            show_hat,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(uuid))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(properties))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(chat_session))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(game_mode))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(listed))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(latency))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(display_name))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(list_order))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(show_hat))
-    }
-}
-impl crate::retained::OwnedHeap for PlayerInfoUpdate {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self { actions, entries } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(actions))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(entries))
-    }
-}
 impl crate::retained::OwnedHeap for Equipment {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
@@ -2030,32 +1831,6 @@ impl crate::retained::OwnedHeap for SoundHolder {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
         0usize
-    }
-}
-impl crate::retained::OwnedHeap for NumberFormat {
-    fn owned_heap_bytes(&self) -> usize {
-        match self {
-            Self::Blank => 0usize,
-            Self::Styled(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Fixed(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-        }
-    }
-}
-impl crate::retained::OwnedHeap for SetObjective {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            name,
-            method,
-            display,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(method))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(display))
     }
 }
 impl crate::retained::OwnedHeap for LevelParticles {
@@ -2123,44 +1898,6 @@ impl crate::retained::OwnedHeap for Explode {
             .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(play_sound))
     }
 }
-impl crate::retained::OwnedHeap for TeamParameters {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            display_name,
-            prefix,
-            suffix,
-            name_tag_visibility,
-            collision_rule,
-            color,
-            options,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(display_name))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(prefix))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(suffix))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(
-                name_tag_visibility,
-            ))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(collision_rule))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(color))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(options))
-    }
-}
-impl crate::retained::OwnedHeap for SetPlayerTeam {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            name,
-            method,
-            parameters,
-            players,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(method))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(parameters))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(players))
-    }
-}
 impl crate::retained::OwnedHeap for StopSound {
     fn owned_heap_bytes(&self) -> usize {
         let Self { source, sound } = self;
@@ -2169,158 +1906,10 @@ impl crate::retained::OwnedHeap for StopSound {
             .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(sound))
     }
 }
-impl crate::retained::OwnedHeap for AdvancementDisplay {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            title,
-            description,
-            icon,
-            frame,
-            show_toast,
-            hidden,
-            background,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(title))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(description))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(icon))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(frame))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(show_toast))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(hidden))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(background))
-    }
-}
-impl crate::retained::OwnedHeap for Advancement {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            id,
-            parent,
-            display,
-            requirements,
-            telemetry,
-            x,
-            y,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(id))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(parent))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(display))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(requirements))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(telemetry))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(x))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(y))
-    }
-}
-impl crate::retained::OwnedHeap for UpdateAdvancements {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            reset,
-            added,
-            removed,
-            progress,
-            show,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(reset))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(added))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(removed))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(progress))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(show))
-    }
-}
 impl crate::retained::OwnedHeap for StatList {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
         0usize
-    }
-}
-impl crate::retained::OwnedHeap for BossAction {
-    fn owned_heap_bytes(&self) -> usize {
-        match self {
-            Self::Add {
-                name,
-                progress,
-                color,
-                overlay,
-                darken,
-                music,
-                fog,
-            } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(progress))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(color))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(overlay))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(darken))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(music))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(fog)),
-            Self::Remove => 0usize,
-            Self::UpdateProgress { progress } => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(progress))
-            }
-            Self::UpdateName { name } => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
-            }
-            Self::UpdateStyle { color, overlay } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(color))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(overlay)),
-            Self::UpdateProperties { darken, music, fog } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(darken))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(music))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(fog)),
-        }
-    }
-}
-impl crate::retained::OwnedHeap for BossEvent {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self { id, action } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(id))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(action))
-    }
-}
-impl crate::retained::OwnedHeap for WaypointId {
-    fn owned_heap_bytes(&self) -> usize {
-        match self {
-            Self::Uuid(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Name(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-        }
-    }
-}
-impl crate::retained::OwnedHeap for WaypointTarget {
-    fn owned_heap_bytes(&self) -> usize {
-        match self {
-            Self::Empty => 0usize,
-            Self::Block(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Chunk(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Azimuth(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-        }
-    }
-}
-impl crate::retained::OwnedHeap for TrackedWaypoint {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self {
-            operation,
-            id,
-            style,
-            color,
-            target,
-        } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(operation))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(id))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(style))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(color))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(target))
     }
 }
 impl crate::retained::OwnedHeap for Fixed3 {
@@ -2339,14 +1928,6 @@ impl crate::retained::OwnedHeap for ChangedSlots {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
         0usize
-    }
-}
-impl crate::retained::OwnedHeap for SeenAdvancements {
-    fn owned_heap_bytes(&self) -> usize {
-        let Self { action, tab } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(action))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(tab))
     }
 }
 impl crate::retained::OwnedHeap for SetStructureBlock {

@@ -39,8 +39,9 @@ EFFECTS = [
                             "keep shipping the last green commit or nothing.",
      "Nothing to do on GitHub: the harnesses need the maintainer's Minecraft. Merge on `verify` as usual; label "
      "risky pull requests `needs-proof`."),
-    ("horizon-nightly", "The Nightly's macOS builds wait, so no Nightly is published.",
-     "Players keep the last Nightly. Nothing to do on GitHub until a Mac runner is back."),
+    ("horizon-nightly", "A job still asks for the old Mac Nightly runner (the Nightly's macOS builds run on GitHub's "
+                        "macos-15 now).",
+     "Point the job at a hosted runner or cancel it."),
     ("horizon-release", "The launcher's macOS builds wait, so no launcher release is published.",
      "Players keep their launcher. Nothing to do on GitHub until a Mac runner is back."),
     ("horizon-game", "A pull request's own parity job waits (it isn't required: merging still works).",
@@ -112,10 +113,14 @@ def gh(*arguments):
 def all_jobs(repo, since):
     jobs = []
     for status in ("queued", "in_progress"):
-        runs = json.loads(gh("api", f"repos/{repo}/actions/runs?status={status}&per_page=100&created=%3E%3D{since}",
-                             "--jq", "[.workflow_runs[].id]") or "[]")
-        for run in runs:
-            jobs += json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100", "--jq", ".jobs") or "[]")
+        pages = json.loads(gh("api", "--paginate", "--slurp",
+                              f"repos/{repo}/actions/runs?status={status}&per_page=100&created=%3E%3D{since}"))
+        for page in pages:
+            for run in page["workflow_runs"]:
+                job_pages = json.loads(gh("api", "--paginate", "--slurp",
+                                          f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"))
+                for job_page in job_pages:
+                    jobs += job_page["jobs"]
     return jobs
 
 
