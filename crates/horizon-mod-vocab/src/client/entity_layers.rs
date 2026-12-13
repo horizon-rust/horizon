@@ -32,6 +32,13 @@ pub struct PlayerSkinOverride {
     pub model: PlayerModel,
 }
 
+impl PlayerSkinOverride {
+    /// The override naming texture `texture` drawn with player model `model`.
+    pub fn new(texture: Identifier, model: PlayerModel) -> Self {
+        Self { texture, model }
+    }
+}
+
 /// What a layer is added to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: a closed set the game matches without a wildcard
