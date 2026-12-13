@@ -80,6 +80,7 @@ impl EntityRenderStateModifiers for EntityRenderStateModifierRegistry {
 
 impl EntityRenderStateModifierRegistry {
     /// Each entity type's modifiers with their registering mod, in registration order.
+    // hidden: exposes internal owner indices used by the game-side renderer bridge.
     #[doc(hidden)]
     pub fn into_owned_modifiers(
         self,
