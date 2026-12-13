@@ -297,7 +297,10 @@ impl Game<'_> {
             Some(vehicle) => own.union_bounds(vehicle).inflate(Vec3::new(1.0, 0.0, 1.0)),
             None => own.inflate(Vec3::new(1.0, 0.5, 1.0)),
         };
-        let touching = crate::game::item_entities::touching_orbs(&self.orbs, area);
+        let touching: Vec<usize> = crate::game::item_entities::touching_orbs(&self.orbs, area)
+            .into_iter()
+            .filter(|&i| !self.target_removed(&crate::game::commands::Target::Orb(self.orbs[i].id)))
+            .collect();
         if touching.is_empty() {
             return;
         }
@@ -321,7 +324,8 @@ impl Game<'_> {
             return;
         };
         // A merged orb gives its value once per count and goes at zero.
-        let index = touching[pick as usize];
+        let mut index = touching[pick as usize];
+        let orb_id = self.orbs[index].id;
         let mut orb = self.orbs[index].clone();
         let mut canceled = false;
         // Swapping the guest in costs: only when a mod hears the pickup.
@@ -334,19 +338,26 @@ impl Game<'_> {
                 game.native_pickup_xp(
                     player,
                     dimension,
-                    orb.id,
+                    orb_id,
                     &mut orb.value,
                     &mut orb.count,
                     &mut canceled,
                 );
             });
-            if called.is_none() || canceled {
+            if called.is_none()
+                || canceled
+                || self.target_removed(&crate::game::commands::Target::Orb(orb_id))
+            {
                 return;
             }
-
+            let Some(live_index) = self.orbs.iter().position(|o| o.id == orb_id) else {
+                return;
+            };
+            index = live_index;
             orb.count = orb.count.max(1);
             self.orbs[index].value = orb.value;
             self.orbs[index].count = orb.count;
+            orb.position = self.orbs[index].position;
         }
         if orb.count <= 1 {
             self.remove_orb(index);
@@ -378,6 +389,72 @@ impl Game<'_> {
             }
         });
     }
+
+    /// Completes a local player's pickup of orb `orb_id`, firing `pickup_xp` and rechecking
+    /// orb presence by ID before applying write-back, removal, cooldown, mending, or XP.
+    pub(in crate::game) fn take_local_orb(&mut self, orb_id: u32) {
+        if self.target_removed(&crate::game::commands::Target::Orb(orb_id)) {
+            return;
+        }
+        let Some(mut index) = self.orbs.iter().position(|o| o.id == orb_id) else {
+            return;
+        };
+        let mut orb = self.orbs[index].clone();
+        if mod_api::__private::listened(mod_api::HookId::PickupXp) {
+            let mut canceled = false;
+            let player = self.native_acting_id();
+            let dimension = self.dim.id();
+            self.native_pickup_xp(
+                player,
+                dimension,
+                orb_id,
+                &mut orb.value,
+                &mut orb.count,
+                &mut canceled,
+            );
+            if canceled || self.target_removed(&crate::game::commands::Target::Orb(orb_id)) {
+                return;
+            }
+            let Some(live_index) = self.orbs.iter().position(|o| o.id == orb_id) else {
+                return;
+            };
+            index = live_index;
+            orb.count = orb.count.max(1);
+            self.orbs[index].value = orb.value;
+            self.orbs[index].count = orb.count;
+        }
+        self.xp_delay = 2;
+        // The particle uses a detached snapshot so a removed orb's attachments retire now.
+        let taken = self.orbs[index].clone();
+        // A merged orb gives its value once per count.
+        if taken.count <= 1 {
+            drop(self.remove_orb(index));
+        } else {
+            self.orbs.update(index, |orb| orb.count -= 1);
+        }
+        let mut gained = taken.points();
+        if gained > 0 {
+            gained = self.mending(gained);
+        }
+        // ClientPacketListener.handleTakeItemEntity: every orb taken sounds
+        // at the orb, whether mending took its points or not.
+        let mut r = horizon_client::random_source::create();
+        let pitch = (r.next_float() - r.next_float()) * 0.35 + 0.9;
+        let at = [taken.position.x, taken.position.y, taken.position.z];
+        self.audio.play(
+            "minecraft:entity.experience_orb.pickup",
+            Some(at),
+            0.1,
+            pitch,
+        );
+        self.add_pickup(
+            crate::game::pickups::Taken::Orb(Box::new(taken)),
+            crate::game::pickups::Collector::Player,
+        );
+        if gained > 0 {
+            self.give_experience_points(gained.min(i32::MAX as u32) as i32);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -391,6 +468,10 @@ mod pickup_reach_tests;
 #[cfg(test)]
 #[path = "tests/orb_merge_contract_tests.rs"]
 mod orb_merge_contract_tests;
+
+#[cfg(test)]
+#[path = "tests/orb_pickup_recheck_tests.rs"]
+mod orb_pickup_recheck_tests;
 
 #[cfg(test)]
 #[path = "tests/arrow_column_tests.rs"]
