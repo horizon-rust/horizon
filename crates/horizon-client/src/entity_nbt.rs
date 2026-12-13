@@ -3745,12 +3745,67 @@ pub fn falling_block_from_nbt(tag: &Tag) -> Option<(Tag, Vec3, Vec3, i32, f64)> 
     ))
 }
 
-/// `FallingBlockEntity.readAdditionalSaveData` uses the modern state codec,
-/// resolved with [`BlockRegistry::tolerant_state_id`] after normalizing the
-/// block name as an identifier. Sand is kept only for a missing or
-/// unparseable state or one naming an unknown block.
+/// `FallingBlockEntity`'s `BlockState` field (#23310): a compound naming the
+/// block and carrying its properties, so properties survive a save. Both key
+/// spellings are written -- `Name`/`Properties` and the modern
+/// `id`/`properties` -- and every spelling (plus the bare-name string older
+/// saves used) is read back by [`falling_state_from_nbt`].
+pub fn falling_state_to_nbt(registry: &BlockRegistry, state: BlockStateId) -> Tag {
+    let Some(s) = registry.state(state) else {
+        return Tag::compound([
+            ("Name", string("minecraft:air")),
+            ("id", string("minecraft:air")),
+        ]);
+    };
+    let properties = if s.properties.is_empty() {
+        None
+    } else {
+        Some(Tag::compound(
+            s.properties
+                .iter()
+                .map(|(key, value)| (key.as_str(), string(value.as_str()))),
+        ))
+    };
+    let mut fields = vec![("Name", string(&s.name))];
+    if let Some(properties) = &properties {
+        fields.push(("Properties", properties.clone()));
+    }
+    fields.push(("id", string(&s.name)));
+    if let Some(properties) = properties {
+        fields.push(("properties", properties));
+    }
+    Tag::compound(fields)
+}
+/// The block name and string properties of a falling block's `BlockState`
+/// entry, in any saved spelling: a bare block name, the modern
+/// `{id, properties}` compound, or the legacy `{Name, Properties}` compound
+/// (vanilla `/summon` NBT). `None` when the entry carries no readable name.
+fn falling_name_properties(tag: &Tag) -> Option<(String, Vec<(String, String)>)> {
+    match tag {
+        Tag::String(name) => Some((name.to_string_lossy(), Vec::new())),
+        _ => {
+            let name = match tag.get("id") {
+                Some(Tag::String(name)) => name.to_string_lossy(),
+                _ => match tag.get("Name") {
+                    Some(Tag::String(name)) => name.to_string_lossy(),
+                    _ => return None,
+                },
+            };
+            let mut properties = string_properties(tag, "properties");
+            if properties.is_empty() {
+                properties = string_properties(tag, "Properties");
+            }
+            Some((name, properties))
+        }
+    }
+}
+/// `FallingBlockEntity.readAdditionalSaveData`: the saved state in any of the
+/// spellings [`falling_name_properties`] accepts, resolved with
+/// [`BlockRegistry::tolerant_state_id`] after normalizing the block name as
+/// an identifier. Sand is kept only for a missing or unparseable state or one
+/// naming an unknown block.
 pub fn falling_state_from_nbt(registry: &BlockRegistry, tag: &Tag) -> Option<BlockStateId> {
-    modern_name_properties(tag)
+    falling_name_properties(tag)
         .and_then(|(name, properties)| {
             let name = horizon_core::identifier::Identifier::parse(&name)
                 .ok()?

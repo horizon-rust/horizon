@@ -1819,6 +1819,10 @@ impl Game<'_> {
     pub(in crate::game) fn state_to_nbt(&self, state: BlockStateId) -> Tag {
         entity_nbt::state_to_nbt(self.pack.assets.registry, state)
     }
+    /// A falling block's `BlockState` field: the `{Name, Properties}` compound.
+    pub(in crate::game) fn falling_state_to_nbt(&self, state: BlockStateId) -> Tag {
+        entity_nbt::falling_state_to_nbt(self.pack.assets.registry, state)
+    }
     pub(super) fn collect_entity_provenance(
         &mut self,
         keys: &HashSet<ChunkKey>,
@@ -2559,7 +2563,7 @@ impl Game<'_> {
         };
         let uuid = saved_uuid(&self.persist, f.id);
         let tag = entity_nbt::falling_block_to_nbt(
-            self.state_to_nbt(f.state),
+            self.falling_state_to_nbt(f.state),
             f.position,
             f.velocity,
             f.age,

@@ -2084,7 +2084,7 @@ impl Game<'_> {
             |saved| saved.0,
         );
         let modelled = horizon_client::entity_nbt::falling_block_to_nbt(
-            self.state_to_nbt(f.state),
+            self.falling_state_to_nbt(f.state),
             f.position,
             f.velocity,
             f.age,

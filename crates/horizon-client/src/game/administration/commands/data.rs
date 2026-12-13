@@ -303,7 +303,7 @@ impl Game<'_> {
                     None => (self.uuid_for(id), None),
                 };
                 let tag = entity_nbt::falling_block_to_nbt(
-                    self.state_to_nbt(f.state),
+                    self.falling_state_to_nbt(f.state),
                     f.position,
                     f.velocity,
                     f.age,
@@ -2910,7 +2910,10 @@ mod falling_live_adoption_tests {
             assert_eq!(saved.get("DropItem"), Some(&Tag::Byte(0)));
             assert_eq!(
                 saved.get("BlockState"),
-                Some(&Tag::String("minecraft:gravel".into()))
+                Some(&Tag::compound([
+                    ("Name", Tag::String("minecraft:gravel".into())),
+                    ("id", Tag::String("minecraft:gravel".into())),
+                ]))
             );
             assert_eq!(
                 saved.get("Tags"),
