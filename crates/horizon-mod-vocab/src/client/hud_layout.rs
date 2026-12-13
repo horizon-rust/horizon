@@ -39,7 +39,7 @@ impl Blend {
 }
 /// One corner of a coloured GUI triangle: a position in GUI pixels and a straight-alpha ARGB
 /// colour (`0xAARRGGBB`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 // exhaustive: plain value of two public fields
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct GuiVertex {
