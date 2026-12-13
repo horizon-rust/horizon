@@ -115,6 +115,7 @@ fn a_written_slot_is_what_the_open_ender_chest_menu_shows_and_clicks() {
         hub.open_container(
             13,
             "minecraft:generic_9x3",
+            None,
             horizon_core::nbt::Tag::String("test".into()),
             (1, 64, 1),
             Slots::Ender,
@@ -205,7 +206,11 @@ fn an_ender_chest_open_is_heard_and_a_chest_open_is_not() {
         struct Enders(Arc<Mutex<Vec<(u128, [i32; 3])>>>);
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for Enders {
-            fn ender_chest_opened(&self, _: &mut dyn mod_api::ServerHost, event: &mut mod_api::EnderChestOpenedEvent) {
+            fn ender_chest_opened(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::EnderChestOpenedEvent,
+            ) {
                 self.0.lock().unwrap().push((event.player, event.pos));
             }
         }

@@ -98,7 +98,7 @@ pub enum GuiDraw {
 pub type Pose = [f32; 6];
 pub const IDENTITY: Pose = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
-/// Applies `op` like JOML's `translate` / `scale` (same float order).
+/// Applies `op` like JOML's `translate` / `scale` / `rotate` (same float order).
 pub fn pose_apply(m: &mut Pose, op: PoseOp) {
     match op {
         PoseOp::Translate(x, y) => {
@@ -110,6 +110,14 @@ pub fn pose_apply(m: &mut Pose, op: PoseOp) {
             m[1] *= x;
             m[2] *= y;
             m[3] *= y;
+        }
+        PoseOp::Rotate(angle) => {
+            let (sin, cos) = angle.sin_cos();
+            let (m00, m01, m10, m11) = (m[0], m[1], m[2], m[3]);
+            m[0] = m00 * cos + m10 * sin;
+            m[1] = m01 * cos + m11 * sin;
+            m[2] = m10 * cos - m00 * sin;
+            m[3] = m11 * cos - m01 * sin;
         }
     }
 }
@@ -916,15 +924,37 @@ fn paint_translated_with_scratch(
                         .is_some_and(|(_, path)| path.starts_with("mob_effect/"));
                 let key: &str = if effect {
                     sprite
-                } else if GUI_SPRITE_PREFIX.len() + sprite.len() <= name_buf.len() {
-                    let end = GUI_SPRITE_PREFIX.len() + sprite.len();
-                    name_buf[GUI_SPRITE_PREFIX.len()..end].copy_from_slice(sprite.as_bytes());
-                    std::str::from_utf8(&name_buf[..end]).expect("valid utf-8 sprite key")
                 } else {
-                    name_overflow.clear();
-                    name_overflow.push_str(GUI_SPRITE_PREFIX);
-                    name_overflow.push_str(sprite);
-                    name_overflow.as_str()
+                    let (ns, path) = match sprite.split_once(':') {
+                        Some(("minecraft", path)) => ("", path),
+                        Some((ns, path)) => (ns, path),
+                        None => ("", sprite),
+                    };
+                    let ns_len = if ns.is_empty() { 0 } else { ns.len() + 1 };
+                    let end = ns_len + GUI_SPRITE_PREFIX.len() + path.len();
+                    if end <= name_buf.len() {
+                        let mut pos = 0;
+                        if !ns.is_empty() {
+                            name_buf[..ns.len()].copy_from_slice(ns.as_bytes());
+                            pos += ns.len();
+                            name_buf[pos] = b':';
+                            pos += 1;
+                        }
+                        name_buf[pos..pos + GUI_SPRITE_PREFIX.len()]
+                            .copy_from_slice(GUI_SPRITE_PREFIX.as_bytes());
+                        pos += GUI_SPRITE_PREFIX.len();
+                        name_buf[pos..pos + path.len()].copy_from_slice(path.as_bytes());
+                        std::str::from_utf8(&name_buf[..end]).expect("valid utf-8 sprite key")
+                    } else {
+                        name_overflow.clear();
+                        if !ns.is_empty() {
+                            name_overflow.push_str(ns);
+                            name_overflow.push(':');
+                        }
+                        name_overflow.push_str(GUI_SPRITE_PREFIX);
+                        name_overflow.push_str(path);
+                        name_overflow.as_str()
+                    }
                 };
                 let found = match effect {
                     true => atlas.sprite_or_missing(key),
@@ -1094,6 +1124,47 @@ fn opaque(color: u32) -> u32 {
 #[cfg(test)]
 #[path = "hud_layout_gradient_tests.rs"]
 mod gradient_tests;
+
+#[cfg(test)]
+mod pose_tests {
+    use super::*;
+
+    /// A quarter turn about a pivot (`translate`, then `rotate`, as a mod's compass needle
+    /// would push it) lays a fill's corners clockwise round that pivot on the screen.
+    #[test]
+    fn a_rotated_fill_turns_about_the_pivot() {
+        let atlas =
+            crate::hud::HudAtlas::build(&crate::resource_source::ResourceSource::directory(
+                "/nonexistent/horizon-test-assets".into(),
+            ))
+            .unwrap();
+        let mut batch = crate::hud::HudBatch::scratch([854, 480]);
+        let draws = [
+            GuiDraw::Push(vec![
+                PoseOp::Translate(100.0, 50.0),
+                PoseOp::Rotate(std::f32::consts::FRAC_PI_2),
+            ]),
+            GuiDraw::Fill {
+                x0: 0,
+                y0: 0,
+                x1: 10,
+                y1: 4,
+                color: WHITE,
+            },
+            GuiDraw::Pop,
+        ];
+        paint(&mut batch, &atlas, &draws);
+        let mut corners: Vec<[i32; 2]> = batch
+            .vertices
+            .iter()
+            .map(|v| [v.pos[0].round() as i32, v.pos[1].round() as i32])
+            .collect();
+        corners.sort();
+        corners.dedup();
+        // (0,0) stays at the pivot, (10,0) goes 10 down, (0,4) 4 to the left.
+        assert_eq!(corners, [[96, 50], [96, 60], [100, 50], [100, 60]]);
+    }
+}
 
 #[cfg(test)]
 mod heart_blink_tests {
@@ -1724,5 +1795,43 @@ mod tests {
             bytemuck::cast_slice::<HudVertex, u8>(&with_scratch.vertices),
             bytemuck::cast_slice::<HudVertex, u8>(&plain_short.vertices),
         );
+    }
+
+    #[test]
+    fn custom_namespace_sprite_paints_from_gui_sprites_key() {
+        let mut atlas = test_atlas();
+        let rect = atlas.white;
+        atlas
+            .sprites
+            .insert("rina:gui/sprites/hud/locator_bar_dot/wild".to_owned(), rect);
+        atlas
+            .sprites
+            .insert("gui/sprites/hud/locator_bar_dot/default".to_owned(), rect);
+
+        let draws = [
+            GuiDraw::Sprite {
+                sprite: Cow::Borrowed("rina:hud/locator_bar_dot/wild"),
+                x: 10,
+                y: 20,
+                w: 9,
+                h: 9,
+                region: None,
+                color: 0xFFFF_FFFF,
+                blend: Blend::Textured,
+            },
+            GuiDraw::Sprite {
+                sprite: Cow::Borrowed("minecraft:hud/locator_bar_dot/default"),
+                x: 20,
+                y: 20,
+                w: 9,
+                h: 9,
+                region: None,
+                color: 0xFFFF_FFFF,
+                blend: Blend::Textured,
+            },
+        ];
+        let mut batch = HudBatch::scratch([854, 480]);
+        paint(&mut batch, &atlas, &draws);
+        assert_eq!(batch.vertices.len(), 12);
     }
 }

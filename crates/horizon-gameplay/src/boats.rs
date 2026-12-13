@@ -67,6 +67,8 @@ pub struct Boat {
     pub eject_riders: bool,
     /// `Entity.tickCount`, counted where the wobble is (a client's tick).
     pub tick_count: i32,
+    /// Server tick in which the boat last moved under its own tick.
+    pub last_tick: Option<u64>,
     /// `AbstractBoat.bubbleMultiplier`, `bubbleAngle` and `bubbleAngleO`
     /// (a client's).
     pub bubble_multiplier: f32,
@@ -96,6 +98,9 @@ pub struct Boat {
     /// `Entity.fallDistance`: counted by `AbstractBoat.checkFallDamage`, saved
     /// and loaded (`fall_distance`).
     pub fall_distance: f64,
+    /// `AbstractBoat.lastYd`: the vertical velocity `checkFallDamage` saw,
+    /// before the move's collisions zeroed it; `getWaterLevelAbove` scans with it.
+    pub last_yd: f64,
     /// `Entity.stuckSpeedMultiplier`: set where the boat sits in powder snow
     /// (`PowderSnowBlock.entityInside`) or a cobweb (`WebBlock.entityInside`),
     /// spent by the next move.
@@ -184,6 +189,7 @@ impl Boat {
             bubble_down: false,
             eject_riders: false,
             tick_count: 0,
+            last_tick: None,
             bubble_multiplier: 0.0,
             bubble_angle: 0.0,
             bubble_angle_old: 0.0,
@@ -200,6 +206,7 @@ impl Boat {
             input: [false; 4],
             on_ground: false,
             fall_distance: 0.0,
+            last_yd: 0.0,
             stuck: Vec3::ZERO,
             chest: false,
             items: Vec::new(),

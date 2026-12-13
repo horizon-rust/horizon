@@ -40,6 +40,14 @@ impl<'a, 'g> GameDrawContext<'a, 'g> {
         let [dx, dy] = self.translation();
         [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
     }
+
+    fn translated_entity_view(&self, mut view: GuiEntityView) -> GuiEntityView {
+        view.rect = self.translated_corners(view.rect);
+        if let GuiEntityLook::At(at) = view.look {
+            view.look = GuiEntityLook::At(self.translated_at(at));
+        }
+        view
+    }
 }
 impl Drop for GameDrawContext<'_, '_> {
     fn drop(&mut self) {
@@ -183,6 +191,27 @@ impl DrawContext for GameDrawContext<'_, '_> {
         )?;
         Ok(())
     }
+    fn draw_scene_with_overlays(
+        &mut self,
+        rect: [f32; 4],
+        scene: &mod_api::Scene,
+        view: SceneView,
+        overlays: &[SceneOverlay],
+    ) -> Result<(), SceneOverlayError> {
+        if !self.game.native_window() {
+            return Err(SceneError::Unavailable.into());
+        }
+        let rect = self.translated_corners(rect);
+        let frame = SceneFrame::new(rect, view).with_overlays(overlays)?;
+        let blocks = crate::game::api_values::aggregates::scene_blocks(&scene.blocks)?;
+        self.game.native_draw_scene(
+            &mut *self.surface,
+            &SceneBlocks::stationary(&blocks),
+            scene,
+            frame,
+        )?;
+        Ok(())
+    }
     fn push_clip(&mut self, rect: [f32; 4]) -> Result<(), GuiClipRefusal> {
         let rect = self.translated_rect(rect);
         self.clips.push(self.surface, rect)
@@ -190,17 +219,29 @@ impl DrawContext for GameDrawContext<'_, '_> {
     fn pop_clip(&mut self) -> Result<(), GuiClipRefusal> {
         self.clips.pop(self.surface)
     }
-    fn entity(
-        &mut self,
-        entity: &GuiEntity,
-        mut view: GuiEntityView,
-    ) -> Result<(), GuiEntityError> {
-        view.rect = self.translated_corners(view.rect);
-        if let GuiEntityLook::At(at) = view.look {
-            view.look = GuiEntityLook::At(self.translated_at(at));
-        }
+    fn entity(&mut self, entity: &GuiEntity, view: GuiEntityView) -> Result<(), GuiEntityError> {
+        let view = self.translated_entity_view(view);
         self.game
             .native_draw_entity(&mut *self.surface, entity, view)
+    }
+    fn player_skin(
+        &mut self,
+        texture: &Identifier,
+        model: PlayerModel,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerSkinError> {
+        let view = self.translated_entity_view(view);
+        self.game
+            .native_draw_player_skin(&mut *self.surface, texture, model, view)
+    }
+    fn player_profile(
+        &mut self,
+        profile: &GuiPlayerProfile,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerProfileError> {
+        let view = self.translated_entity_view(view);
+        self.game
+            .native_draw_player_profile(&mut *self.surface, profile, view)
     }
     fn draw_menu_background(&mut self, rect: [f32; 4], in_world: bool) {
         let rect = self.translated_rect(rect);
@@ -288,6 +329,10 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_gui_draw_item_decorations_with(&mut *self.surface, &stack, at, text)
     }
+    fn input_glyph(&mut self, glyph: &InputGlyph, at: [f32; 2], argb: u32) -> bool {
+        self.game
+            .native_input_glyph_draw(&mut *self.surface, glyph, at, argb)
+    }
 }
 /// [`BlockEntityDrawContext`] on the game's `crate::game::native_block_entity_draw::BlockEntityDraw`.
 pub(crate) struct GameBlockEntityDrawContext<'a, 'g> {
@@ -339,6 +384,9 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
     }
     fn set_glint(&mut self, glint: bool) {
         self.game.native_draw_set_glint(&mut *self.surface, glint)
+    }
+    fn model_frame(&mut self) -> bool {
+        self.game.native_draw_model_frame(&mut *self.surface)
     }
     fn quad(&mut self, sprite: &str, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32) -> bool {
         self.game

@@ -394,7 +394,13 @@ impl Game<'_> {
         let grid: Vec<Option<ItemStack>> = (0..n * n).map(|i| self.craft_grid[i].clone()).collect();
         let scale = |id: i32| self.maps.data.get(&id).map(|m| m.scale);
         self.recipes()
-            .find_with(&self.loop_context, &grid, n, &scale)
+            .find_for(
+                &self.loop_context,
+                horizon_client::crafting::Crafter::player(self.menu_env().player),
+                &grid,
+                n,
+                &scale,
+            )
             .map(|(name, result)| (name.to_owned(), result))
     }
     pub(super) fn draw_inventory_slots(&mut self, batch: &mut HudBatch, ox: f32, oy: f32) {
@@ -470,7 +476,14 @@ impl Game<'_> {
                             ("gui/container/smoker", "container.smoker", "Smoker")
                         }
                     };
-                    part(batch, tex, 0.0, 0.0, 176.0, 166.0, ox, oy);
+                    // `AbstractFurnaceScreen.extractBackground`: a standalone texture.
+                    batch.texture_blit_baked(
+                        atlas,
+                        tex,
+                        [ox, oy, 176.0, 166.0],
+                        [0.0; 2],
+                        [256.0; 2],
+                    );
                     self.draw_screen_phase(
                         batch,
                         horizon_client::screen_draw::RenderPhase::Background,
@@ -566,7 +579,14 @@ impl Game<'_> {
                     } else {
                         "gui/container/inventory"
                     };
-                    part(batch, texture, 0.0, 0.0, 176.0, 166.0, ox, oy);
+                    // `InventoryScreen.extractBackground` / `CraftingScreen.extractBackground`.
+                    batch.texture_blit_baked(
+                        atlas,
+                        texture,
+                        [ox, oy, 176.0, 166.0],
+                        [0.0; 2],
+                        [256.0; 2],
+                    );
                     self.draw_screen_phase(
                         batch,
                         horizon_client::screen_draw::RenderPhase::Background,

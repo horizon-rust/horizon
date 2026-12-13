@@ -170,25 +170,13 @@ pub(super) fn import_resource_packs(
     paths: &[PathBuf],
     additional: &[Pack],
 ) {
-    let dir = packs_dir();
-    let mut failed = false;
-    for path in paths {
-        match packs::copy_pack(path, &dir) {
-            Ok(()) => log::info!("Horizon: added resource pack {}", path.display()),
-            Err(error) => {
-                log::warn!(
-                    "Horizon: could not copy resource pack {}: {error}",
-                    path.display()
-                );
-                failed = true;
-            }
-        }
+    let outcome = packs::import_dropped(paths, &packs_dir(), &packs::DirectoryValidator::game());
+    // `onFilesDrop` reloads only when it copied something.
+    if outcome.copied {
+        ui.update_pack_infos(pack_infos(vanilla, server, additional));
+        ui.pack_configs = pack_configs(vanilla);
     }
-    ui.update_pack_infos(pack_infos(vanilla, server, additional));
-    ui.pack_configs = pack_configs(vanilla);
-    if failed {
-        ui.resource_error = Some(Text::translate("pack.copyFailure", &[]).plain());
-    }
+    ui.show_drop_outcome(&outcome);
 }
 /// The player changed Pack Options: `chosen` replaces their choices for `entries`, kept in
 /// `polytone-configs.json`.
@@ -207,16 +195,11 @@ pub(super) fn save_pack_options(
 impl Game<'_> {
     pub(super) fn drop_pack_file(&mut self, path: &Path) {
         let size = self.gui_size();
-        let handled = self.screen == super::Screen::Options
-            && self
-                .ui
+        // `Screen.onFilesDrop` does nothing but on a pack screen.
+        if self.screen == super::Screen::Options {
+            self.ui
                 .options
-                .drop_resource_pack(path.to_path_buf(), &self.gui.atlas, size);
-        if !handled
-            && self.title_input_active()
-            && let Some(title) = &mut self.title
-        {
-            title.drop_file(path.to_path_buf());
+                .drop_pack(path.to_path_buf(), &self.gui.atlas, size);
         }
     }
     pub(super) fn resource_pack_infos(&mut self) -> Vec<PackInfo> {
@@ -367,6 +350,7 @@ impl Game<'_> {
             self.ui.vanilla_root = vanilla.clone();
         }
         let enabled = self.applied_mods();
+        self.mods.startup_packages = None;
         // Only content-only packages are selectable on reload. Keep code packages' validated
         // startup manifests: changing their content must not install code or registries live.
         let content = horizon_mod_package::selection::content_packages(
@@ -388,14 +372,7 @@ impl Game<'_> {
             .selected
             .iter()
             .filter(|p| p.package.manifest.wasm.is_some())
-            .map(|p| horizon_mod_package::selection::SelectedPackage {
-                path: p.path.clone(),
-                package: horizon_mod_package::Package {
-                    manifest: p.package.manifest.clone(),
-                    icon: p.package.icon.clone(),
-                    layouts: p.package.layouts.clone(),
-                },
-            });
+            .cloned();
         self.mods.selected = content.chain(code).collect();
         self.mods.refused = Default::default();
         let mod_sources = self.mods.clone();
@@ -469,6 +446,7 @@ impl Game<'_> {
     pub(super) fn apply_staged_pack(&mut self, staged: StagedPack) -> horizon_client::Result<()> {
         let StagedPack {
             root,
+            root_feature_flags,
             client_applies,
             gui,
             pack,
@@ -543,12 +521,15 @@ impl Game<'_> {
         self.armor_stand_assets.apply_resources(armor_stand_assets);
         self.random_tick_sections.clear();
         self.portals.sections.clear();
+        self.portals.travel_sections.clear();
         self.forget_stand_rests();
         // Each level keeps its own portal answers: the parked ones are stale too.
         for level in self.levels.parked.values_mut() {
             level.portal_sections.clear();
+            level.travel_sections.clear();
         }
         self.options.resources = root.clone();
+        self.mods.root_feature_flags = root_feature_flags;
         self.falling_vertices.get_mut().clear();
         self.pack = pack;
         let skip = self
@@ -556,6 +537,9 @@ impl Game<'_> {
             .extras
             .skip_modded_splashes_if_vanilla_modified;
         self.gui = gui.with_splashes(&self.pack.source, &self.vanilla_root(), skip);
+        // Client mods' dynamic textures keep their names and places in the new atlas's page,
+        // and their kept pixels upload with the next frame: no mod uploads them again.
+        self.dynamic_textures.rebind(&mut self.gui.atlas);
         self.standalone_geometry = standalone_geometry;
         self.instance_groups.borrow_mut().clear();
         // The new atlas's skin and map slots are blank: players and maps
@@ -765,6 +749,7 @@ pub(super) fn stage_pack(
     progress.set(3);
     Ok(StagedPack {
         root,
+        root_feature_flags: mod_sources.candidate_feature_flags(),
         client_applies,
         gui,
         pack,
@@ -784,6 +769,7 @@ pub(super) fn stage_pack(
 /// it on the render thread).
 pub(super) struct StagedPack {
     pub root: PathBuf,
+    root_feature_flags: Option<Arc<[String]>>,
     pub waypoint_styles: horizon_client::locator_bar::WaypointStyles,
     pub armor_stand_assets: super::armor_stands::ArmorStandAssets,
     pub frame_models: [super::frames::FrameModel; 4],
@@ -898,6 +884,13 @@ pub(super) fn reload_files(
 ) -> ReloadFiles {
     let mut selected = std::collections::BTreeMap::new();
     for pack in packs {
+        // `FallbackResourceManager.listResources`: a pack's filter drops the
+        // lower packs' files it matches.
+        if top == "data"
+            && let Some(filter) = pack.filter()
+        {
+            selected.retain(|_, (_, file): &mut (&DataPack, String)| !filter.hides_file(file));
+        }
         for file in pack.list_under(top, &[converter.directory()]) {
             if let Some(id) = file
                 .strip_prefix(&format!("{top}/"))

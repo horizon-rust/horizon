@@ -329,7 +329,19 @@ fn resolve_block_tags(
         &horizon_protocol::registry::Dynamic,
     )>,
 ) -> BlockIds {
-    let tags = synced.and_then(|(builtin, dynamic)| {
+    let tags = synced_block_tags(synced);
+    ids.with_block_tags(tags.as_ref().unwrap_or(fallback))
+}
+
+/// The world's block tags as a connection synced them, by name; `None` without a connection or
+/// its block tags (the world's own, `fallback` above, then hold).
+pub(in crate::game) fn synced_block_tags(
+    synced: Option<(
+        &horizon_protocol::registry::Builtin,
+        &horizon_protocol::registry::Dynamic,
+    )>,
+) -> Option<HashMap<String, HashSet<String>>> {
+    synced.and_then(|(builtin, dynamic)| {
         let names = builtin.get("minecraft:block")?;
         let tags = dynamic.tags.get("minecraft:block")?;
         Some(
@@ -346,8 +358,7 @@ fn resolve_block_tags(
                 })
                 .collect(),
         )
-    });
-    ids.with_block_tags(tags.as_ref().unwrap_or(fallback))
+    })
 }
 
 #[cfg(test)]
@@ -509,10 +520,11 @@ impl Game<'_> {
                 // Stopped because it isn't wanted any more: not the pack's failure.
                 Err(refused) if refused.is_cancelled() => {}
                 Err(refused) => {
+                    let no_room = refused.is_no_room();
                     for note in refused.notes {
                         log::warn!("shader pack {name}: {note}");
                     }
-                    self.shader_pack_failed(&name, dimension, &refused.reason);
+                    self.shader_pack_failed(&name, dimension, &refused.reason, no_room);
                 }
             }
         }
@@ -559,6 +571,7 @@ impl Game<'_> {
             let started = std::time::Instant::now();
             // A pack is not the game's own code: one that makes the shader compiler (or our
             // translation of it) panic is turned off instead of crashing every world load (#3525).
+            let mut no_room = false;
             let loaded = horizon_client::crash::contain(|| {
                 match Pack::open(&path).map(|p| p.with_chosen(chosen_shader_options(name))) {
                     Ok(pack) => {
@@ -592,7 +605,11 @@ impl Game<'_> {
                                 .collect(),
                         );
                         let folder = dimension_folder_named(&pack, self.dim.id(), dimension);
-                        let inputs = renderer.pack_inputs();
+                        // Without room in video memory for its block atlas it is not loaded.
+                        let inputs = renderer.pack_inputs().map_err(|refused| {
+                            no_room = refused.is_no_room();
+                            refused.reason
+                        })?;
                         let mut post = load_post(&pack, &folder, &properties, &macros, &inputs);
                         // Textures that name one of the game's: from the resource packs over
                         // the game's own resources.
@@ -703,7 +720,7 @@ impl Game<'_> {
             });
             // A pack that can't run is turned off like one that panics.
             if let Err(error) = loaded.flatten() {
-                self.shader_pack_failed(name, dimension, &error);
+                self.shader_pack_failed(name, dimension, &error, no_room);
             }
         }
         self.sync_block_layers();
@@ -737,6 +754,7 @@ impl Game<'_> {
             .get(&(at.x >> 4, at.z >> 4))
             .map(|c| c.biome(at.x, at.y, at.z));
         let (held_items, held_light) = self.held_for_pack();
+        let bolts = self.bolt_instances(camera);
         let status = self.pack_player_status();
         let (end_flash, end_flash_direction) = self.end_flash_for_pack(partial);
         let info = biome.map(|b| world_biomes!(self).get(b));
@@ -795,7 +813,17 @@ impl Game<'_> {
             end_flash,
             end_flash_direction,
             ambient_light: dimension.map_or(0.0, |d| d.ambient_light),
+            dimension: match self.dim {
+                Dim::Overworld => 0,
+                Dim::Nether => -1,
+                Dim::End => 1,
+                Dim::Extra(_) => 2,
+            },
             mood: self.ambience.moodiness,
+            boss_battle: self.boss_overlay.boss_battle(),
+            lightning_bolt_position: horizon_client::gfx::pack_uniforms::lightning_bolt_position(
+                camera, &bolts,
+            ),
             still_ticks: self.clock.still().then(|| self.visual_ticks()),
             frame_timing: None,
         }
@@ -852,6 +880,15 @@ impl Game<'_> {
     /// Tag-dependent ID tables and cached block entity IDs must be rebuilt after a
     /// world's data packs or a remote server replace their tags.
     pub(super) fn invalidate_tagged_shader_ids(&mut self) {
+        // A Horizon pack whose `[[materials]] blocks` name a tag is built again with the new tags,
+        // one still building too: the new build cancels the one that took the old tags.
+        if self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.native_pack_name().is_some() || r.native_pack_loading())
+        {
+            self.native_shaders.retag();
+        }
         if self
             .pack_ids
             .as_ref()
@@ -859,7 +896,7 @@ impl Game<'_> {
         {
             self.pack_ids = None;
             if let Some(renderer) = &mut self.renderer {
-                renderer.drop_shader_packs();
+                renderer.unload_shader_pack();
             }
         }
     }
@@ -882,16 +919,20 @@ impl Game<'_> {
         write_shader_options(&options);
         self.pack_ids = None;
         if let Some(renderer) = &mut self.renderer {
-            renderer.drop_shader_packs();
+            // The block atlases stay: no option of the pack changes them.
+            renderer.unload_shader_pack();
         }
     }
 
     /// Turns off the pack `name` after loading it panicked or failed: nothing runs in its place,
     /// it is no longer the picked pack (so the next start does not load it again), and the chat
-    /// says so.
-    fn shader_pack_failed(&mut self, name: &str, dimension: i32, error: &str) {
+    /// says so. Its files are remembered as refused, so they are not tried again as they are,
+    /// unless only video memory was full (`no_room`): picked again, the same files may load.
+    fn shader_pack_failed(&mut self, name: &str, dimension: i32, error: &str, no_room: bool) {
         let path = Self::shader_packs_dir().join(name);
-        remember(&path, fingerprint(&path), false);
+        if !no_room {
+            remember(&path, fingerprint(&path), false);
+        }
         let said = format!("Shader pack {name} could not be loaded and was turned off");
         self.shader_pack_off(name, dimension, error, said);
     }
@@ -968,6 +1009,7 @@ impl Game<'_> {
     }
 
     fn mark_entity_part(&self, start: usize, name: &str, translucent: bool) {
+        self.mark_entity_material(start, name, false);
         let id = match &self.pack_ids {
             Some(ids) => ids
                 .entities
@@ -988,6 +1030,14 @@ impl Game<'_> {
 
     /// Starts a span for the block entity of block state `state`.
     pub(super) fn mark_block_entity(&self, start: usize, state: u32) {
+        let block = self
+            .pack
+            .assets
+            .registry
+            .state(horizon_world::registry::BlockStateId(state));
+        if let Some(block) = block {
+            self.mark_entity_material(start, &block.name, true);
+        }
         let Some(ids) = &self.pack_ids else {
             if native_spans() {
                 self.push_span(start, "BLOCK_ENTITIES", state as i32);
