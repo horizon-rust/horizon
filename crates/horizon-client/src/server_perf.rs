@@ -182,6 +182,8 @@ struct Session {
     gpu_log: perf_gpu::FrameLog,
     gpu_block_t: f64,
     timeline: Option<TimelineRecorder>,
+    warned_def_drop: bool,
+    warned_writer_closed: bool,
 }
 
 enum Ending {
@@ -202,6 +204,8 @@ pub struct ServerPerf {
     frame_medians: (Option<f32>, Option<f32>),
     session: Option<Session>,
     ending: Vec<Ending>,
+    sampler_failures: u64,
+    writer_failures: u64,
 }
 
 impl ServerPerf {
@@ -223,7 +227,19 @@ impl ServerPerf {
             frame_medians: (None, None),
             session: None,
             ending: Vec::new(),
+            sampler_failures: 0,
+            writer_failures: 0,
         }
+    }
+
+    /// Number of times the CPU/heap sampler failed to start or stop on this side.
+    pub fn sampler_failures(&self) -> u64 {
+        self.sampler_failures
+    }
+
+    /// Number of finished captures whose writer failed to flush or close cleanly.
+    pub fn writer_failures(&self) -> u64 {
+        self.writer_failures
     }
 
     pub fn slow_threshold_ms(&self) -> f32 {
@@ -411,6 +427,9 @@ impl ServerPerf {
                 )
             })
             .flatten();
+        if options.samples && sampling.is_none() {
+            self.sampler_failures += 1;
+        }
         self.health.advance(t);
         let (_, pushed) = self.health.samples_since(u64::MAX, t);
         let partial = (t - self.base).fract() > 1e-9;
@@ -436,6 +455,8 @@ impl ServerPerf {
             gpu_log: perf_gpu::FrameLog::default(),
             gpu_block_t: 0.0,
             timeline,
+            warned_def_drop: false,
+            warned_writer_closed: false,
         };
         let mut start = options.start;
         if let Some((used, total)) = system::disk_mb() {
@@ -498,7 +519,16 @@ impl ServerPerf {
         session.pump(&self.health, t);
         let stop_t = t - session.origin;
         let overhead = session.close(stop_t, end);
-        let stopped = session.sampling.take().and_then(Sampling::stop);
+        let stopped = match session.sampling.take() {
+            Some(sampling) => {
+                let stopped = sampling.stop();
+                if stopped.is_none() {
+                    self.sampler_failures += 1;
+                }
+                stopped
+            }
+            None => None,
+        };
         // The file's owner waits for the sides that joined it, so it never finishes on the caller's thread.
         let ending = if stopped.is_none() && session.writer.is_none() {
             Ending::Done(session.finish(None, stop_t, reason, overhead))
@@ -528,13 +558,22 @@ impl ServerPerf {
         let mut saved = Vec::new();
         for ending in std::mem::take(&mut self.ending) {
             match ending {
-                Ending::Done(result) => saved.push(result),
+                Ending::Done(result) => {
+                    if result.is_err() {
+                        self.writer_failures += 1;
+                    }
+                    saved.push(result);
+                }
                 Ending::Running(handle) if wait || handle.is_finished() => {
-                    saved.push(handle.join().unwrap_or_else(|_| {
+                    let result = handle.join().unwrap_or_else(|_| {
                         Err(std::io::Error::other(
                             "the capture's finishing thread panicked",
                         ))
-                    }))
+                    });
+                    if result.is_err() {
+                        self.writer_failures += 1;
+                    }
+                    saved.push(result);
                 }
                 running => self.ending.push(running),
             }
@@ -632,9 +671,39 @@ fn overhead(spans: &SpanRecorder, end: &CaptureEnd) -> Overhead {
 }
 
 impl Session {
-    fn entries(&mut self) {
-        for entry in self.strings.take_new(self.side) {
-            self.tx.send(Field::String(entry));
+    /// Flushes pending string definitions in order before any field that references them.
+    fn entries(&mut self) -> bool {
+        let ok = self.strings.flush(self.side, &self.tx);
+        if !ok {
+            self.note_definition_failure();
+        }
+        ok
+    }
+
+    fn send_definition(&mut self, field: Field) -> bool {
+        let ok = self.tx.send(field);
+        if !ok {
+            self.note_definition_failure();
+        }
+        ok
+    }
+
+    fn note_definition_failure(&mut self) {
+        if self.tx.is_closed() {
+            if !self.warned_writer_closed {
+                self.warned_writer_closed = true;
+                log::warn!(
+                    "Horizon: capture writer for {} closed early; profiler definitions and samples are being dropped",
+                    self.path.display()
+                );
+            }
+        } else if !self.warned_def_drop {
+            self.warned_def_drop = true;
+            log::warn!(
+                "Horizon: capture definition queue overflowed for {} ({} definitions dropped so far)",
+                self.path.display(),
+                self.tx.dropped_definitions(self.side),
+            );
         }
     }
 
@@ -768,7 +837,7 @@ impl Session {
             .report(registry, &mut self.strings, t - self.origin);
         self.entries();
         for def in report.defs {
-            self.tx.send(Field::CounterDef(def));
+            self.send_definition(Field::CounterDef(def));
         }
         self.tx.send(Field::Counters(report.sample));
     }
@@ -783,8 +852,17 @@ impl Session {
     ) -> std::io::Result<Saved> {
         if let Some(stopped) = stopped {
             let done = stopped.finish(self.side, self.unit, &self.block_names, &mut self.strings);
-            self.entries();
-            self.tx.send(Field::Samples(done.samples));
+            if !self.strings.flush_blocking(self.side, &self.tx) {
+                log::warn!(
+                    "Horizon: capture writer closed while flushing sample string definitions for {}; CPU/allocation samples were lost",
+                    self.path.display()
+                );
+            } else if !self.tx.send_blocking(Field::Samples(done.samples)) {
+                log::warn!(
+                    "Horizon: capture writer closed while writing CPU/allocation samples for {}",
+                    self.path.display()
+                );
+            }
             overhead = Overhead {
                 spans_ms_per_tick: overhead.spans_ms_per_tick,
                 spans_share: overhead.spans_share,
@@ -793,13 +871,25 @@ impl Session {
                 timeline_stopped_t: overhead.timeline_stopped_t,
                 ..done.overhead
             };
+        } else if !self.strings.flush_blocking(self.side, &self.tx) {
+            log::warn!(
+                "Horizon: capture writer closed while flushing pending string definitions for {}",
+                self.path.display()
+            );
         }
-        self.tx.send(Field::Stop(Stop {
+        let stop_sent = self.tx.send_blocking(Field::Stop(Stop {
             side: self.side as i32,
             t: stop_t,
             reason: reason as i32,
             overhead: Some(overhead),
         }));
+        let dropped_defs = self.tx.dropped_definitions(self.side);
+        if dropped_defs > 0 {
+            log::warn!(
+                "Horizon: capture {} dropped {dropped_defs} definition fields while the writer channel was saturated",
+                self.path.display()
+            );
+        }
         let Session {
             writer,
             tx,
@@ -809,12 +899,21 @@ impl Session {
         } = self;
         drop(tx);
         let Some(writer) = writer else {
+            if !stop_sent {
+                return Err(std::io::Error::other(format!(
+                    "capture writer closed before {} finished",
+                    path.display()
+                )));
+            }
             return Ok(Saved {
                 path,
                 deleted: Vec::new(),
             });
         };
-        writer.finish()?;
+        if let Err(e) = writer.finish() {
+            log::warn!("Horizon: capture writer failed for {}: {e}", path.display());
+            return Err(e);
+        }
         let deleted = match dir {
             Some(dir) => files::retain(&dir, &path, files::KEEP_FILES, files::KEEP_BYTES)?,
             None => Vec::new(),
