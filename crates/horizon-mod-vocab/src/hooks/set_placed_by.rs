@@ -9,7 +9,7 @@ pub trait Hooks {
     /// optional read-only stack the block was placed from. Writes through the
     /// `ServerHost` join the active transaction, if any. Only Parts attached to the
     /// placed block hear this server notice.
-    #[notes = r##"### After a block is placed (`Block.setPlacedBy`)
+    #[notes = r##"## After a block is placed (`Block.setPlacedBy`)
 
 `BlockPart::set_placed_by` is the server-side `Block.setPlacedBy` callback (hook version 1)
 for the block standing at `pos`. It runs after the block write, block-entity creation,
