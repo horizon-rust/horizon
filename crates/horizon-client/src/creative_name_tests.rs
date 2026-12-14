@@ -1,12 +1,18 @@
 #[test]
 fn item_names_read_selected_namespace_resources_without_files() {
     use horizon_assets::resource_source::{Resource, ResourceSource};
-    let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
-        "assets/reader/lang/en_us.json".into(),
-        Resource::bytes(br#"{"item.reader.widget":"Selected widget"}"#.to_vec()),
-    )]));
+    let source = ResourceSource::indexed(std::collections::BTreeMap::from([
+        (
+            "assets/aaa/lang/en_us.json".into(),
+            Resource::bytes(br#"{"item.aaa.widget":"Selected widget"}"#.to_vec()),
+        ),
+        (
+            "assets/minecraft/lang/en_us.json".into(),
+            Resource::bytes(br#"{"item.aaa.widget":"Base widget"}"#.to_vec()),
+        ),
+    ]));
     let names = super::Names::load(&source);
-    assert_eq!(names.item("reader:widget"), "Selected widget");
+    assert_eq!(names.item("aaa:widget"), "Selected widget");
 }
 
 #[test]

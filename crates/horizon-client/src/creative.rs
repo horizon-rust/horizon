@@ -200,9 +200,19 @@ pub struct Names {
 }
 impl Names {
     pub fn load(root: &horizon_assets::resource_source::ResourceSource) -> Self {
-        Self {
-            map: crate::lang::Language::english(&[root]),
+        let mut map = HashMap::new();
+        let mut load = |ns: &str| {
+            if let Ok(bytes) = root.read(&format!("assets/{ns}/lang/en_us.json")) {
+                horizon_client_core::lang::read_lang_file(&bytes, &mut map);
+            }
+        };
+        load("minecraft");
+        for ns in root.namespaces("assets") {
+            if ns != "minecraft" {
+                load(&ns);
+            }
         }
+        Self { map }
     }
     pub fn item(&self, id: &str) -> String {
         if let Some(name) = crate::item_data::default_names::of(id) {

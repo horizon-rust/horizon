@@ -1558,6 +1558,7 @@ fn unpack_budget(packs: &[Pack]) -> u64 {
 enum Merge {
     /// `ClientLanguage.appendFrom`: later packs override keys.
     Lang,
+    Deprecated,
     /// `SoundManager.Preparations.handleRegistration`: sounds add up unless
     /// an event says `replace`.
     Sounds,
@@ -1581,14 +1582,11 @@ pub fn merge_stacks(name: &str) -> bool {
 
 fn merge_kind(name: &str) -> Option<Merge> {
     let (_, rest) = name.strip_prefix("assets/")?.split_once('/')?;
+    if name == "assets/minecraft/lang/deprecated.json" {
+        return Some(Merge::Deprecated);
+    }
     if rest == "sounds.json" {
         return Some(Merge::Sounds);
-    }
-    // `deprecated.json` holds translation metadata (removed/renamed lists),
-    // not strings: merging it through the lang loader would drop the lists.
-    // It stacks like any other file, so the topmost pack's copy wins whole.
-    if rest == "lang/deprecated.json" {
-        return None;
     }
     let dir = rest.strip_suffix(".json")?.split_once('/')?.0;
     match dir {
@@ -1625,6 +1623,7 @@ fn merge(kind: Merge, layers: &[Vec<u8>]) -> Option<Vec<u8>> {
     };
     let out = match kind {
         Merge::Lang => unreachable!("handled above"),
+        Merge::Deprecated => Value::Object(parsed.into_iter().flatten().collect()),
         Merge::Sounds => {
             let mut events = Map::new();
             for (event, def) in parsed.into_iter().flatten() {
@@ -2636,6 +2635,12 @@ mod tests {
             parse(alone.unwrap()),
             serde_json::json!({"variants":{"":{"model":"p"}}})
         );
+        let metadata = json(r#"{"removed":["old"],"renamed":{"before":"after"}}"#);
+        let kind = merge_kind("assets/minecraft/lang/deprecated.json").unwrap();
+        assert_eq!(
+            parse(merge(kind, &[metadata, json("{}")]).unwrap()),
+            serde_json::json!({"removed":["old"],"renamed":{"before":"after"}})
+        );
         assert_eq!(
             merge_kind("assets/minecraft/blockstates/oak_fence_gate.json"),
             Some(Merge::BlockStates)
@@ -2644,8 +2649,6 @@ mod tests {
             merge_kind("assets/minecraft/lang/en_us.json"),
             Some(Merge::Lang)
         );
-        // Translation metadata, not strings: never merged through the lang loader.
-        assert_eq!(merge_kind("assets/minecraft/lang/deprecated.json"), None);
         assert_eq!(
             merge_kind("assets/minecraft/sounds.json"),
             Some(Merge::Sounds)
