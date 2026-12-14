@@ -12,7 +12,7 @@ pub fn sound_type_game_thread() {
     }
     #[mod_api::horizon_part]
     impl BlockPart for Answer {
-        fn sound_type(&self, _: LevelSide<'_>, event: &mut SoundTypeEvent<'_>) {
+        fn sound_type(&self, _: &dyn LoopContext, event: &mut SoundTypeEvent<'_>) {
             let player = |(_, kind): (u32, &str)| kind == "minecraft:player";
             if self.players_only && !event.entity.is_some_and(player)
                 || self.at_y.is_some_and(|y| event.pos.y != y)
@@ -35,15 +35,14 @@ pub fn sound_type_game_thread() {
     struct TorchOnStone;
     #[mod_api::horizon_part]
     impl BlockPart for TorchOnStone {
-        fn sound_type(&self, level: LevelSide<'_>, event: &mut SoundTypeEvent<'_>) {
+        fn sound_type_v2(&self, level: LevelSide<'_>, event: &mut SoundTypeV2Event<'_>) {
             let host = match level {
                 LevelSide::Server(host) | LevelSide::Client(host) => host,
             };
             let below = [event.pos.x, event.pos.y - 1, event.pos.z];
             let is_stone = host
-                .block_state(below)
-                .and_then(|state| host.state_block(state))
-                == Some("minecraft:stone");
+                .block_state_id("minecraft:stone")
+                .is_some_and(|stone| host.block_state(below) == Some(stone));
             if is_stone {
                 *event.sound = BlockSoundType {
                     volume: 1.0,
@@ -54,6 +53,19 @@ pub fn sound_type_game_thread() {
                     hit: "minecraft:block.stone.hit".into(),
                     fall: "minecraft:block.stone.fall".into(),
                 };
+            }
+        }
+    }
+    struct Layered;
+    #[mod_api::horizon_part]
+    impl BlockPart for Layered {
+        fn sound_type(&self, _: &dyn LoopContext, event: &mut SoundTypeEvent<'_>) {
+            event.sound.volume += 1.0;
+        }
+        fn sound_type_v2(&self, _: LevelSide<'_>, event: &mut SoundTypeV2Event<'_>) {
+            event.sound.volume *= 3.0;
+            if event.cause == crate::BlockSoundCause::Break {
+                event.sound.pitch = f32::NAN;
             }
         }
     }
@@ -88,6 +100,8 @@ pub fn sound_type_game_thread() {
             }
             let torch = r.block_key("minecraft:torch");
             r.block_part(torch, TorchOnStone);
+            let yellow_wool = r.block_key("minecraft:yellow_wool");
+            r.block_part(yellow_wool, Layered);
         }
     }
     let mods: crate::Mods = vec![ModEntry::new("sound_type_test", Box::new(SoundTypeMod))].into();

@@ -2,17 +2,17 @@
 //! The `sound_type` Part method (`IBlockExtension.getSoundType`). The client library asks through
 //! `native_client_hooks`; only a state whose block has a subscribing part is converted, and only
 //! then is its own sound type kept to fall back on.
-use super::api_values::block_state;
+use super::api_values::{TryIntoApi, block_state};
 use super::{Game, GameLevel};
 use horizon_client::block_sounds::SoundLevel;
 use horizon_core::{identifier::Identifier, position::BlockPos};
-use horizon_world::{level::data::Sounds, registry::BlockStateId};
+use horizon_world::{level::data::Sounds, native_load_context::LoopContext, registry::BlockStateId};
 use mod_api::{BlockSoundCause, BlockSoundType};
 use std::sync::Arc;
 
 /// The game's side of `horizon_client::block_sounds::native_sound_type`.
 pub(crate) fn sound_type(
-    level: &SoundLevel<'_>,
+    context: &LoopContext,
     pos: BlockPos,
     state: BlockStateId,
     entity: Option<(u32, &str)>,
@@ -22,10 +22,47 @@ pub(crate) fn sound_type(
     if !block_state::block_listens(mod_api::HookId::SoundType, state) {
         return;
     }
+    let Ok(api_state) = state.try_into_api() else {
+        return;
+    };
     let own = sound.clone();
-    super::native_hooks::SoundView(level).native_sound_type(pos, state, entity, cause, sound);
+    mod_api::dispatch_sound_type(
+        &horizon_client_render::api_context::LoopReader(context).context(),
+        pos,
+        api_state,
+        entity,
+        cause,
+        sound,
+    );
     if !playable(sound) {
         *sound = own;
+    }
+}
+
+/// Run legacy listeners first. An invalid contextual answer discards the entire
+/// chain, not just the fields changed by the level-aware listeners.
+pub(crate) fn sound_type_v2(
+    level: &SoundLevel<'_>,
+    pos: BlockPos,
+    state: BlockStateId,
+    entity: Option<(u32, &str)>,
+    cause: BlockSoundCause,
+    sound: &mut BlockSoundType,
+) {
+    let own = block_state::block_listens(mod_api::HookId::SoundTypeV2, state).then(|| sound.clone());
+    horizon_client::block_sounds::native_sound_type(
+        level.loop_context,
+        pos,
+        state,
+        entity,
+        cause,
+        sound,
+    );
+    if let Some(own) = own {
+        super::native_hooks::SoundView(level).native_sound_type_v2(pos, state, entity, cause, sound);
+        if !playable(sound) {
+            *sound = own;
+        }
     }
 }
 
@@ -48,7 +85,7 @@ fn playable(sound: &BlockSoundType) -> bool {
 }
 
 impl Game<'_> {
-    /// Read-only view of this side's level for `BlockPart::sound_type`.
+    /// Read-only view of this side's level for `BlockPart::sound_type_v2`.
     fn sound_level(&self) -> SoundLevel<'_> {
         let (rain, _) = self.weather_levels(1.0);
         SoundLevel {
@@ -79,7 +116,7 @@ impl Game<'_> {
         cause: BlockSoundCause,
     ) -> BlockSoundType {
         let level = self.sound_level();
-        horizon_client::block_sounds::sound_type(
+        horizon_client::block_sounds::sound_type_v2(
             &level,
             self.res.facts(),
             BlockPos::new(x, y, z),
@@ -129,14 +166,16 @@ impl GameLevel<'_> {
         state: BlockStateId,
         sounds: Arc<Sounds>,
     ) -> Arc<Sounds> {
-        if !block_state::block_listens(mod_api::HookId::SoundType, state) {
+        if !block_state::block_listens(mod_api::HookId::SoundType, state)
+            && !block_state::block_listens(mod_api::HookId::SoundTypeV2, state)
+        {
             return sounds;
         }
         let entity = self
             .native_player_entity
             .map(|id| (id as u32, "minecraft:player"));
         let own = horizon_client::block_sounds::own(&self.facts.get(state).sounds);
-        let mut answer = own.clone();
+
         let level = SoundLevel {
             loop_context: self.loop_context,
             world: self.world,
@@ -153,13 +192,13 @@ impl GameLevel<'_> {
             raining: self.raining,
             client_side: self.client_side,
         };
-        horizon_client::block_sounds::native_sound_type(
+        let answer = horizon_client::block_sounds::sound_type_v2(
             &level,
+            self.facts,
             pos,
             state,
             entity,
             BlockSoundCause::Place,
-            &mut answer,
         );
         if answer == own {
             return sounds;
@@ -282,6 +321,16 @@ mod tests {
             );
             assert_eq!(
                 sound(game, "minecraft:white_wool", None, Break),
+                wool("break")
+            );
+            // Each generation runs once, in order. An invalid final answer also rolls
+            // back the valid volume change from the original listener.
+            assert_eq!(
+                sound(game, "minecraft:yellow_wool", creeper, Step),
+                ("minecraft:block.wool.step".to_owned(), 6.0, 1.0)
+            );
+            assert_eq!(
+                sound(game, "minecraft:yellow_wool", None, Break),
                 wool("break")
             );
             // Answers that can't be played are dropped whole for the state's own.

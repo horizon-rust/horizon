@@ -3702,6 +3702,8 @@ pub struct MobWorld<'a> {
     /// The owning side's block behaviours, for a mob-side sound query's rain and fluid reads
     /// (`SoundLevel::from_mob_world`); None where the host keeps none.
     pub behaviours: Option<&'a horizon_world::level::Behaviours>,
+    /// Resolve block state strings in a mob's read-only sound level.
+    pub block_registries: Option<&'a crate::command::args::Registries>,
     /// The world's enabled feature flags, for a mob-side sound query; None: the vanilla default.
     pub enabled_features: Option<&'a std::sync::Arc<[String]>>,
     /// The owning level as the mod API names it, for a mob-side sound query's block-entity

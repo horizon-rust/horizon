@@ -219,13 +219,25 @@ pub(crate) fn install() {
             fluid_flow: |context, _, _, flow| {
                 flow[0] += context.setting("rules_mod", "stack").map_or(0.0, |_| 1.0);
             },
-            sound_type: |level, _, _, entity, cause, sound| {
-                if level.loop_context.setting("rules_mod", "stack").is_some()
+            sound_type: |context, _, _, entity, cause, sound| {
+                if context.setting("rules_mod", "stack").is_some()
                     && entity.is_some_and(|(_, kind)| kind == "minecraft:player")
                     && cause == mod_api::BlockSoundCause::Step
                 {
                     sound.step = "rules_mod:block.rules.step".into();
-                    sound.volume = 2.0;
+                }
+            },
+            sound_type_v2: |level, pos, state, entity, cause, sound| {
+                crate::block_sounds::native_sound_type(
+                    level.loop_context,
+                    pos,
+                    state,
+                    entity,
+                    cause,
+                    sound,
+                );
+                if sound.step.as_ref() == "rules_mod:block.rules.step" {
+                    sound.volume *= 2.0;
                 }
             },
             can_grindstone_repair: |context, stack, can_repair| {
