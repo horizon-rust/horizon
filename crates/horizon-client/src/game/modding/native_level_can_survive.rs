@@ -208,6 +208,13 @@ impl LevelHost for SurvivalView<'_, '_> {
             .state(state.try_into_engine(&()).ok()?)
             .map(|s| &*s.name)
     }
+    fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {
+        super::native_hooks::state_property(
+            self.game.pack.assets.registry,
+            state.try_into_engine(&()).ok()?,
+            key,
+        )
+    }
     fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
         self.game.block_state_id(name)?.try_into_api().ok()
     }
@@ -476,6 +483,12 @@ mod tests {
                     Some(true)
                 } else if name == "minecraft:obsidian" {
                     Some(false)
+                } else if name == "minecraft:oak_stairs"
+                    && host.state_property(below, "facing").is_some()
+                {
+                    // Exercises LevelHost::state_property on SurvivalView (the
+                    // trait default panics); vanilla sapling-on-stairs is false.
+                    Some(true)
                 } else {
                     None
                 }
@@ -519,6 +532,7 @@ mod tests {
                 let obsidian = registry.default_state("minecraft:obsidian").unwrap();
                 let grass = registry.default_state("minecraft:grass_block").unwrap();
                 let stone = registry.default_state("minecraft:stone").unwrap();
+                let oak_stairs = registry.default_state("minecraft:oak_stairs").unwrap();
                 let glass = registry.default_state("minecraft:glass").unwrap();
                 let sapling = registry
                     .default_state("minecraft:oak_sapling")
@@ -542,6 +556,10 @@ mod tests {
                 assert_eq!(overworld.can_survive(game, [0, 65, 0], sapling), Ok(true));
                 game.world.set(0, 64, 0, stone).unwrap();
                 assert_eq!(overworld.can_survive(game, [0, 65, 0], sapling), Ok(false));
+                // Part reads a state property through SurvivalView; vanilla
+                // sapling-on-stairs is false, so only the Part can say true.
+                game.world.set(0, 64, 0, oak_stairs).unwrap();
+                assert_eq!(overworld.can_survive(game, [0, 65, 0], sapling), Ok(true));
 
                 // Face-sensitive fire_odds Part callback works through can_survive.
                 game.world
