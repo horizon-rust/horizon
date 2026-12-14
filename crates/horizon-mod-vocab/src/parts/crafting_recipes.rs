@@ -399,6 +399,7 @@ pub(super) fn typed_handler_v2<K: CraftingRecipeKindV2>(
 
 // no wire: engine-only storage; only the selected handler crosses the boundary.
 /// Engine-side dispatch; a serializer has exactly one ABI and one owner.
+// hidden: the engine selects the registered ABI; mods implement the corresponding recipe handler.
 #[doc(hidden)]
 #[derive(Clone)]
 #[non_exhaustive]
