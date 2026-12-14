@@ -1,6 +1,7 @@
 //! A superflat world (`FlatLevelSource`): its layers where the noise terrain would be, moved out
 //! of `generator.rs` unchanged.
 use super::*;
+use crate::worldgen::structure::mod_candidates;
 
 /// `FlatLevelGeneratorSettings.getLayers` as `FlatLevelSource` reads them: the states from the
 /// level's minimum Y up, with the layers `adjustGenerationSettings` replaced by `null`
@@ -21,6 +22,8 @@ pub struct FlatSettings {
     pub biome: String,
     /// `structure_overrides`: the structure sets that may generate (all of them when `None`).
     pub structure_overrides: Option<Vec<String>>,
+    /// Optional `horizon:structure_candidates` from the level stem's generator.
+    pub structure_candidates: Option<Value>,
     /// `features`: the biome's own placed features decorate the world.
     pub features: bool,
     /// `lakes`: the lava lakes (`createLakesList`) take the biome's lakes step.
@@ -45,6 +48,7 @@ impl OverworldGenerator {
             flat,
             structures,
             &Value::from("minecraft:overworld"),
+            "minecraft:overworld",
         )
     }
     /// A flat level of dimension type `level_type` (a level stem's `type`, a name or inline),
@@ -55,15 +59,16 @@ impl OverworldGenerator {
         flat: &FlatSettings,
         structures: bool,
         level_type: &Value,
+        dimension: &str,
     ) -> Result<Self, GeneratorError> {
         Ok(Self {
             pipeline: Arc::new(Self::flat_pipeline_of_type(
-                data, seed, flat, structures, level_type,
+                data, seed, flat, structures, level_type, dimension,
             )?),
             noise_clamped: None,
             chunk_shaper: None,
         }
-        .with_chunk_shaper("minecraft:overworld", seed))
+        .with_chunk_shaper(dimension, seed))
     }
     /// The settings of a level stem's `minecraft:flat` generator, read as
     /// `FlatLevelGeneratorSettings.CODEC` reads them: `layers` is required, each layer a
@@ -114,6 +119,7 @@ impl OverworldGenerator {
                 .as_str()
                 .map_or_else(|| "minecraft:plains".to_owned(), id),
             structure_overrides,
+            structure_candidates: None,
             features: settings["features"].as_bool().unwrap_or(false),
             lakes: settings["lakes"].as_bool().unwrap_or(false),
         })
@@ -127,7 +133,14 @@ impl OverworldGenerator {
         structures: bool,
     ) -> Result<Pipeline<XoroshiroRandom>, GeneratorError> {
         let overworld = Value::from("minecraft:overworld");
-        Self::flat_pipeline_of_type(data, seed, flat, structures, &overworld)
+        Self::flat_pipeline_of_type(
+            data,
+            seed,
+            flat,
+            structures,
+            &overworld,
+            "minecraft:overworld",
+        )
     }
     fn flat_pipeline_of_type(
         data: Arc<GeneratorData>,
@@ -135,6 +148,7 @@ impl OverworldGenerator {
         flat: &FlatSettings,
         structures: bool,
         level_type: &Value,
+        dimension: &str,
     ) -> Result<Pipeline<XoroshiroRandom>, GeneratorError> {
         let registry = data.registry;
         let (level_min_y, level_height) =
@@ -169,12 +183,15 @@ impl OverworldGenerator {
         } else {
             "minecraft:plains"
         };
-        let generator = serde_json::json!({
-            "type": "minecraft:noise",
+        let mut generator = serde_json::json!({
+            "type": "minecraft:flat",
             "settings": "minecraft:overworld",
             "biome_source": { "type": "minecraft:fixed", "biome": biome },
             "structure_overrides": flat.structure_overrides,
         });
+        if let Some(selectors) = &flat.structure_candidates {
+            generator[mod_candidates::FIELD] = selectors.clone();
+        }
         let mut pipeline = Pipeline::new(
             data.clone(),
             seed,
@@ -184,7 +201,8 @@ impl OverworldGenerator {
             structures,
             Some((level_min_y, level_height)),
             None,
-        )?;
+        )?
+        .with_structure_candidates(Some(dimension), &generator)?;
         let mut states = Vec::new();
         let mut null = Vec::new();
         for (block, height) in &flat.layers {

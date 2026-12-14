@@ -835,6 +835,16 @@ where
         }
         Ok(pipeline)
     }
+    fn with_structure_candidates(
+        mut self,
+        level: Option<&str>,
+        generator: &Value,
+    ) -> Result<Self, GeneratorError> {
+        if let (Some(level), Some(state)) = (level, &mut self.structures) {
+            state.registry.bind_candidate_selectors(level, generator)?;
+        }
+        Ok(self)
+    }
     /// `NoiseBasedChunkGenerator.getOrigin`'s spawn column: the
     /// NoiseSpawnFinder position, or 0 0 when the noise settings have no
     /// spawn target (`ChunkGenerator.getOrigin`). Cached.
@@ -3362,8 +3372,19 @@ impl OverworldGenerator {
             Some("minecraft:noise") => {}
             // `FlatLevelSource`: a data pack's level stem may be superflat too.
             Some("minecraft:flat") => {
-                let flat = Self::flat_settings_of(&stem["generator"]["settings"])?;
-                return Self::flat_of_type(data, seed, &flat, with_structures, &stem["type"]);
+                let generator = &stem["generator"];
+                let mut flat = Self::flat_settings_of(&generator["settings"])?;
+                flat.structure_candidates = generator
+                    .get(super::structure::mod_candidates::FIELD)
+                    .cloned();
+                return Self::flat_of_type(
+                    data,
+                    seed,
+                    &flat,
+                    with_structures,
+                    &stem["type"],
+                    dimension,
+                );
             }
             other => {
                 return Err(resource(format!(
@@ -3457,6 +3478,7 @@ impl OverworldGenerator {
                     level,
                     regions.as_deref(),
                 )?
+                .with_structure_candidates(dimension, generator)?
                 .with_mod_terrain(terrain)?
                 .with_recipe(recipe),
             )
@@ -3472,6 +3494,7 @@ impl OverworldGenerator {
                     level,
                     regions.as_deref(),
                 )?
+                .with_structure_candidates(dimension, generator)?
                 .with_mod_terrain(terrain)?
                 .with_recipe(recipe),
             )
@@ -4929,6 +4952,7 @@ mod tests {
             ],
             biome: "minecraft:plains".into(),
             structure_overrides: None,
+            structure_candidates: None,
             features: false,
             lakes: false,
         };
