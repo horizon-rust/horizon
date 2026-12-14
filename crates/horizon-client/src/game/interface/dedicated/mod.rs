@@ -1629,7 +1629,7 @@ mod preset_dimensions_tests {
         path.iter().try_fold(tag, |tag, key| tag.get(key))
     }
 
-    fn first<'a>(tag: &'a Tag) -> Option<&'a Tag> {
+    fn first(tag: &Tag) -> Option<&Tag> {
         match tag {
             Tag::List(entries) => entries.first(),
             _ => None,
