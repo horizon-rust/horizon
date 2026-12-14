@@ -60,6 +60,8 @@ fn json_to_datapack(value: &Value) -> Result<DatapackValue, String> {
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 Ok(DatapackValue::Int(i))
+            } else if n.is_u64() {
+                Err(format!("holder set integer {n} exceeds i64::MAX"))
             } else if let Some(f) = n.as_f64() {
                 Ok(DatapackValue::Float(f))
             } else {
@@ -118,11 +120,11 @@ fn datapack_to_json(value: &DatapackValue) -> Result<Value, HolderSetError> {
 pub(in crate::game) fn installed_holder_set_kinds() -> CustomHolderSetKinds {
     mod_api::__private::holder_set_type_declarations()
         .iter()
-        .map(|info| {
+        .map(|(id, _, kind)| {
             (
-                info.id.to_string(),
+                id.to_string(),
                 Arc::new(Adapter {
-                    kind: Arc::clone(&info.kind),
+                    kind: Arc::clone(kind),
                 }) as Arc<dyn CustomHolderSetKind>,
             )
         })
@@ -142,8 +144,8 @@ pub(in crate::game) fn registered_ids() -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect();
-    for info in mod_api::__private::holder_set_type_declarations() {
-        ids.push(info.id.to_string());
+    for (id, _, _) in mod_api::__private::holder_set_type_declarations() {
+        ids.push(id.to_string());
     }
     ids
 }
@@ -160,6 +162,11 @@ mod tests {
     use horizon_world::holder_set::{StringLookup, resolve, with_custom_holder_set_kinds};
     use mod_api::{Hooks, ModEntry, Registrar, RegistrationContext};
     use serde_json::json;
+
+    #[test]
+    fn oversized_integers_are_not_rounded_to_floats() {
+        assert!(json_to_datapack(&json!(u64::MAX)).is_err());
+    }
 
     struct WrapNested;
     impl mod_api::HolderSetKind for WrapNested {

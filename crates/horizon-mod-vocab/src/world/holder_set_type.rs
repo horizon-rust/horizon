@@ -5,10 +5,7 @@
 //! Data packs and other mods can then write `{"type": "<ns>:<name>", ...}`
 //! wherever the game decodes a holder set (loot, enchantments, biomes, blocks,
 //! fluids, structures).
-use crate::{
-    wire::{Reader, Wire, WireError, Writer},
-    world::datapack_registry::DatapackValue,
-};
+use crate::world::datapack_registry::DatapackValue;
 use std::{
     any::Any,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -46,7 +43,7 @@ impl From<&str> for HolderSetError {
 
 /// Read-only registry and tag lookup passed to [`HolderSetKind::resolve`].
 pub trait HolderSetLookup {
-    /// Canonical registry identifier being resolved (for example `"minecraft:biome"`,
+    /// Canonical registry identifier being resolved (for example `"minecraft:worldgen/biome"`,
     /// `"minecraft:item"`, `"minecraft:block"`, `"minecraft:fluid"`).
     fn registry(&self) -> &str;
 
@@ -56,11 +53,12 @@ pub trait HolderSetLookup {
     /// The entry identifiers in `tag` (with or without leading `#`), in tag order.
     ///
     /// A missing tag returns `Err` (`"Missing tag: '...' in '...'"`); a defined
-    /// empty tag returns `Ok(vec![])`.
+    /// empty tag returns `Ok(vec![])`. Structure processors also treat undefined
+    /// block tags as empty.
     fn tag(&self, tag: &str) -> Result<Vec<String>, HolderSetError>;
 
     /// Resolve a nested holder-set value through the same decoder as top-level
-    /// sets, with cycle detection.
+    /// sets, with cycle detection and a limit of 32 active custom callbacks.
     fn resolve_nested(&self, value: &DatapackValue) -> Result<Vec<String>, HolderSetError>;
 }
 
@@ -99,8 +97,6 @@ pub trait ErasedHolderSetKind: Send + Sync + 'static {
         lookup: &dyn HolderSetLookup,
     ) -> Result<Vec<String>, HolderSetError>;
 }
-
-crate::wire::wire_handlers::handler!(dyn ErasedHolderSetKind, "ErasedHolderSetKind");
 
 struct TypedHolderSetKind<K>(K);
 
@@ -147,11 +143,8 @@ pub(crate) fn erase_holder_set_kind<K: HolderSetKind>(kind: K) -> Arc<dyn Erased
 /// One registered custom holder-set kind, kept in the installed table.
 // hidden: game-side registration record, not a mod-facing type.
 #[doc(hidden)]
-pub struct HolderSetTypeInfo {
-    pub id: Box<str>,
-    pub mod_id: &'static str,
-    pub kind: Arc<dyn ErasedHolderSetKind>,
-}
+// no wire: native callback and its owning mod, shared only with the engine.
+pub type HolderSetTypeInfo = (Box<str>, &'static str, Arc<dyn ErasedHolderSetKind>);
 
 /// The custom holder-set kinds registered at startup, as a borrowed slice.
 // hidden: read by the executable's engine adapter and registry exposure.

@@ -110,9 +110,10 @@ impl Binding {
             }
             fn entry_key(&self, id: &str) -> Result<String, String> {
                 let key = horizon_core::identifier::parse_or_keep(id);
-                if let Some(universe) = self.universe
-                    && !universe.iter().any(|known| known == &key)
-                {
+                let universe = self
+                    .universe
+                    .ok_or_else(|| format!("{} universe is unavailable", self.registry))?;
+                if !universe.iter().any(|known| known == &key) {
                     return Err(format!("unknown {} {key}", self.registry));
                 }
                 Ok(key)
@@ -483,7 +484,32 @@ mod tests {
         });
         let mut kinds: CustomHolderSetKinds = std::collections::BTreeMap::new();
         kinds.insert("test:except_first".into(), std::sync::Arc::new(ExceptFirst));
+        struct Missing;
+        impl CustomHolderSetKind for Missing {
+            fn resolve(
+                &self,
+                _: &serde_json::Map<String, Value>,
+                _: &dyn CustomHolderSetLookup,
+            ) -> Result<Vec<String>, String> {
+                Ok(vec!["test:missing".into()])
+            }
+        }
+        kinds.insert("test:missing".into(), std::sync::Arc::new(Missing));
         let changed = with_custom_holder_set_kinds(kinds, || {
+            let empty = Binding {
+                universes: HashMap::new(),
+            };
+            let mut missing = json!({
+                "type": "minecraft:location_check",
+                "predicate": {"biomes": {"type": "test:missing"}}
+            });
+            assert!(
+                empty
+                    .walk("predicate test:custom", &mut missing, &tags)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("universe is unavailable")
+            );
             binding
                 .walk("predicate test:custom", &mut location, &tags)
                 .unwrap()

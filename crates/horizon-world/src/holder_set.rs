@@ -403,7 +403,12 @@ fn eval_custom_keys<L: HolderLookup + ?Sized>(
     let Some(handler) = kinds.get(kind) else {
         return Err(format!("{} set type {kind:?} is not read", lookup.what()));
     };
-    let cycle_key = canonical_object_key(object);
+    // Built-ins use frames, but each nested custom callback consumes native stack.
+    if active.len() >= 32 {
+        return Err(format!("custom holder set depth limit exceeded in {kind}"));
+    }
+    let mut cycle_key = String::new();
+    write_canonical_object(object, &mut cycle_key);
     if active.contains(&cycle_key) {
         return Err(format!(
             "cyclic {} holder set reference in {kind}",
@@ -466,10 +471,19 @@ impl<L: HolderLookup + ?Sized> CustomHolderSetLookup for NestedLookup<'_, L> {
     }
 }
 
-fn canonical_object_key(object: &serde_json::Map<String, Value>) -> String {
-    let mut out = String::new();
-    write_canonical_value(&Value::Object(object.clone()), &mut out);
-    out
+fn write_canonical_object(map: &serde_json::Map<String, Value>, out: &mut String) {
+    out.push('{');
+    let mut keys: Vec<_> = map.keys().collect();
+    keys.sort_unstable();
+    for (i, k) in keys.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&serde_json::to_string(k).unwrap_or_default());
+        out.push(':');
+        write_canonical_value(&map[k], out);
+    }
+    out.push('}');
 }
 
 fn write_canonical_value(value: &Value, out: &mut String) {
@@ -488,20 +502,7 @@ fn write_canonical_value(value: &Value, out: &mut String) {
             }
             out.push(']');
         }
-        Value::Object(map) => {
-            out.push('{');
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            for (i, k) in keys.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(k).unwrap_or_default());
-                out.push(':');
-                write_canonical_value(&map[k], out);
-            }
-            out.push('}');
-        }
+        Value::Object(map) => write_canonical_object(map, out),
     }
 }
 
@@ -563,6 +564,7 @@ impl HolderLookup for StringLookup<'_> {
             if !universe.iter().any(|known| known == &canonical) {
                 return Err(format!("unknown {} {canonical}", self.what));
             }
+            self.entry(id)?;
             return Ok(canonical);
         }
         let resolved = self.entry(id)?;
@@ -781,6 +783,31 @@ mod tests {
         kinds.insert("example:panic".into(), Arc::new(Panicker));
         kinds.insert("example:unknown_entry".into(), Arc::new(UnknownEntry));
         kinds.insert("example:tag_check".into(), Arc::new(TagCheck));
+
+        let mut deep = json!("minecraft:plains");
+        for _ in 0..40 {
+            deep = json!({"type": "example:reverse", "inner": deep});
+        }
+        assert!(
+            resolve_with_kinds(&deep, &Biomes, &kinds)
+                .unwrap_err()
+                .contains("depth limit")
+        );
+
+        let refused = StringLookup {
+            what: "biome",
+            ids: Some(&|| vec!["minecraft:plains".into()]),
+            tag: &|_| Ok(Vec::new()),
+            entry: &|_| Err("refused biome".into()),
+        };
+        assert_eq!(
+            resolve_with_kinds(
+                &json!({"type": "example:reverse", "inner": "minecraft:plains"}),
+                &refused,
+                &kinds,
+            ),
+            Err("refused biome".into())
+        );
 
         // Recursive resolution + preserved order.
         let reversed = resolve_with_kinds(

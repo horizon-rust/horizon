@@ -1,8 +1,11 @@
 //! Concrete authoring and validation for custom holder-set kinds.
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use mod_vocab::__private::ErasedHolderSetKind as NativeHolderSetKind;
 
 impl HolderSetTypesRegistrar for PartRegistrar {
-    fn add_holder_set_type(&mut self, name: &str, kind: Arc<dyn ErasedHolderSetKind>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn add_holder_set_type(&mut self, name: &str, kind: Arc<dyn NativeHolderSetKind>) {
         if mod_vocab::__private::parts_installation::loaded_mods()
             .get(self.mod_id)
             .is_some_and(|package| package.side() != crate::Side::Both)
@@ -27,18 +30,14 @@ impl HolderSetTypesRegistrar for PartRegistrar {
             ));
             return;
         }
-        if self.holder_set_types.iter().any(|t| *t.id == *id) {
+        if self.holder_set_types.iter().any(|(key, ..)| **key == *id) {
             self.refused.push(format!(
                 "{} registered holder set type {id} twice",
                 self.mod_id
             ));
             return;
         }
-        self.holder_set_types.push(HolderSetTypeInfo {
-            id: id.into(),
-            mod_id: self.mod_id,
-            kind,
-        });
+        self.holder_set_types.push((id.into(), self.mod_id, kind));
     }
 }
 
@@ -100,14 +99,14 @@ mod tests {
     struct EmptyLookup;
     impl HolderSetLookup for EmptyLookup {
         fn registry(&self) -> &str {
-            "minecraft:biome"
+            "minecraft:worldgen/biome"
         }
         fn all(&self) -> Result<Vec<String>, HolderSetError> {
             Ok(vec!["minecraft:plains".into(), "test:meadow".into()])
         }
         fn tag(&self, tag: &str) -> Result<Vec<String>, HolderSetError> {
             Err(HolderSetError(format!(
-                "Missing tag: '{tag}' in 'minecraft:biome'"
+                "Missing tag: '{tag}' in 'minecraft:worldgen/biome'"
             )))
         }
         fn resolve_nested(&self, _: &DatapackValue) -> Result<Vec<String>, HolderSetError> {
@@ -128,11 +127,11 @@ mod tests {
             .unwrap();
         let kinds = crate::__private::holder_set_type_declarations();
         assert_eq!(kinds.len(), 1);
-        assert_eq!(&*kinds[0].id, "test:prefix");
-        assert_eq!(kinds[0].mod_id, "test");
+        assert_eq!(&*kinds[0].0, "test:prefix");
+        assert_eq!(kinds[0].1, "test");
 
         let resolved = kinds[0]
-            .kind
+            .2
             .resolve_value(
                 &DatapackValue::Object(vec![(
                     "prefix".into(),
@@ -155,16 +154,28 @@ mod tests {
                 r.register_holder_set_type("", PrefixKind);
             }
         }
-        let errors = install_parts(
-            &[ModEntry::new("test", Box::new(Invalid))],
-            &crate::parts::tests::rule_schema(),
-            |_| false,
-        )
-        .unwrap_err();
+        let errors = crate::load_state::with_test_package_inventory(
+            vec![PackageInfo::new(
+                "test".into(),
+                "1".into(),
+                PackageKind::Code,
+                Side::Both,
+                vec!["test".into(), "minecraft".into(), "neoforge".into()],
+                vec![],
+            )],
+            || {
+                install_parts(
+                    &[ModEntry::new("test", Box::new(Invalid))],
+                    &crate::parts::tests::rule_schema(),
+                    |_| false,
+                )
+                .unwrap_err()
+            },
+        );
         assert_eq!(errors.len(), 5, "{errors:?}");
         assert!(errors[0].contains("test registered holder set type test:prefix twice"));
-        assert!(errors[1].contains("namespace"));
-        assert!(errors[2].contains("namespace"));
+        assert!(errors[1].contains("minecraft:custom in reserved namespace"));
+        assert!(errors[2].contains("neoforge:custom in reserved namespace"));
         assert!(errors[3].contains("namespace"));
         assert!(errors[4].contains("invalid identifier"));
 
@@ -209,15 +220,9 @@ mod tests {
             .unwrap();
         let kinds = crate::__private::holder_set_type_declarations();
         let data = DatapackValue::Object(Vec::new());
-        let err_decode = kinds[0]
-            .kind
-            .resolve_value(&data, &EmptyLookup)
-            .unwrap_err();
+        let err_decode = kinds[0].2.resolve_value(&data, &EmptyLookup).unwrap_err();
         assert!(err_decode.0.contains("boom in decode"), "{err_decode}");
-        let err_resolve = kinds[1]
-            .kind
-            .resolve_value(&data, &EmptyLookup)
-            .unwrap_err();
+        let err_resolve = kinds[1].2.resolve_value(&data, &EmptyLookup).unwrap_err();
         assert!(err_resolve.0.contains("boom in resolve"), "{err_resolve}");
     }
 }

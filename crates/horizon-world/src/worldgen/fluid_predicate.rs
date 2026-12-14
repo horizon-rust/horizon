@@ -99,14 +99,14 @@ impl crate::holder_set::HolderLookup for FluidPredicateBindings {
         Ok(bits(u8::MAX))
     }
     fn all_keys(&self) -> Result<Vec<String>, String> {
-        // Vanilla `BuiltInRegistries.FLUID` registration order.
-        Ok(vec![
-            "minecraft:empty".into(),
-            "minecraft:flowing_water".into(),
-            "minecraft:water".into(),
-            "minecraft:flowing_lava".into(),
-            "minecraft:lava".into(),
-        ])
+        let mods = crate::fluid::mod_fluids();
+        let mut keys = Vec::with_capacity(FluidKind::ALL.len() + 2 * mods.len());
+        keys.extend(FluidKind::ALL.map(|kind| kind.name().to_owned()));
+        for (_, fluid) in mods {
+            keys.push(fluid.id.clone());
+            keys.push(fluid.flowing_id.clone());
+        }
+        Ok(keys)
     }
     fn tag_keys(&self, tag: &str) -> Result<Vec<String>, String> {
         let key = super::tags::identifier(tag).map_err(|e| e.to_string())?;
@@ -161,8 +161,8 @@ mod tests {
             ) -> Result<Vec<String>, String> {
                 assert_eq!(lookup.registry(), "minecraft:fluid");
                 assert_eq!(
-                    lookup.all()?,
-                    vec![
+                    &lookup.all()?[..FluidKind::ALL.len()],
+                    [
                         "minecraft:empty",
                         "minecraft:flowing_water",
                         "minecraft:water",
@@ -186,8 +186,8 @@ mod tests {
             )]))
             .unwrap();
         assert_eq!(
-            bindings.all_keys().unwrap(),
-            vec![
+            &bindings.all_keys().unwrap()[..FluidKind::ALL.len()],
+            [
                 "minecraft:empty",
                 "minecraft:flowing_water",
                 "minecraft:water",

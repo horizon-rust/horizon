@@ -16,6 +16,13 @@ impl dyn Registrar + '_ {
     /// (`minecraft:`, `neoforge:`), foreign namespaces, malformed names,
     /// duplicates, and non-both-side packages are refused at startup, naming
     /// the mod.
+    ///
+    /// For example, implement `HolderSetKind` for `Filtered`, then call
+    /// `registrar.register_holder_set_type("filtered", Filtered)` in `Hooks::register`.
+    /// Its `decode` reads the object fields and `resolve` can filter `lookup.all()?`.
+    ///
+    /// Not on wasm: the registry lookup is borrowed by the native callback.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn register_holder_set_type<K: crate::HolderSetKind>(&mut self, name: &str, kind: K) {
         self.add_holder_set_type(
             name,
@@ -28,9 +35,12 @@ impl dyn Registrar + '_ {
 pub trait HolderSetTypesRegistrar {
     /// Register custom holder-set kind `name` with `kind`; mods reach it through
     /// `register_holder_set_type`.
+    ///
+    /// Not on wasm: the registry lookup is borrowed by the native callback.
+    #[cfg(not(target_arch = "wasm32"))]
     fn add_holder_set_type(
         &mut self,
         name: &str,
-        kind: Arc<dyn crate::world::holder_set_type::ErasedHolderSetKind>,
+        kind: Arc<dyn crate::__private::ErasedHolderSetKind>,
     );
 }
