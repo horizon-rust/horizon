@@ -1532,19 +1532,24 @@ impl Game<'_> {
     /// a minecart crosses as a vehicle tree with its riders.
     pub(super) fn lone_traveller_box(&self, id: u32) -> Option<(Vec3, f32, f32)> {
         if let Some(e) = self.dropped.iter().find(|e| e.id == id) {
-            return Some((e.position, 0.25, 0.25));
+            let [width, height, _] = e.dims();
+            return Some((e.position, width, height));
         }
         if let Some(t) = self.tnts.iter().find(|t| t.id == id) {
-            return Some((t.position, 0.98, 0.98));
+            let [width, height, _] = t.dims();
+            return Some((t.position, width, height));
         }
         if let Some(t) = self.tridents.iter().find(|t| t.id == id) {
-            return Some((t.position, 0.5, 0.5));
+            let [width, height, _] = t.dims();
+            return Some((t.position, width, height));
         }
         if let Some(r) = self.rockets.iter().find(|r| r.id == id) {
-            return Some((r.position, 0.25, 0.25));
+            let [width, height, _] = r.dims();
+            return Some((r.position, width, height));
         }
         if let Some(o) = self.orbs.iter().find(|o| o.id == id) {
-            return Some((o.position, 0.5, 0.5));
+            let [width, height, _] = o.dims();
+            return Some((o.position, width, height));
         }
         let entity = self.entity(id)?;
         let target = self.native_entity_target(entity)?;

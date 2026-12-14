@@ -283,6 +283,7 @@ impl Game<'_> {
             // `EntityType.createDefaultStackConfig`: `Entity.applyImplicitComponents`
             // copies the stack's `CUSTOM_NAME` onto the placed cushion.
             custom_name: stack.data().and_then(|d| d.custom_name.clone()),
+            size_answer: None,
         };
         // `createDefaultStackConfig`'s other half: the stack's `custom_data`
         // and its `entity_data` merged over the cushion (`TypedEntityData.loadInto`),

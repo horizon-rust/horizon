@@ -217,10 +217,12 @@ impl Game<'_> {
                     position: Some([block.position.x, block.position.y, block.position.z]),
                     ..Default::default()
                 };
+                let bounds = block.bounds();
                 falling_block::hurt_mobs_with_kind(
                     crate::game::entity::damage_level_of!(self, &attack),
                     &mut self.mobs,
                     block.position,
+                    bounds,
                     impact.amount,
                     mob_kind,
                 );
@@ -235,9 +237,8 @@ impl Game<'_> {
                 } else {
                     "minecraft:falling_block"
                 };
-                self.falling_hurt_player(block.id, block.position, impact.amount, kind);
+                self.falling_hurt_player(block.id, block.position, bounds, impact.amount, kind);
                 if let Some(host) = self.lan.as_ref() {
-                    let bounds = block.bounds();
                     let conns = host
                         .hub
                         .guests
@@ -254,7 +255,13 @@ impl Game<'_> {
                         .collect::<Vec<_>>();
                     for conn in conns {
                         self.guest_hit_by(conn, |g| {
-                            g.falling_hurt_player(block.id, block.position, impact.amount, kind)
+                            g.falling_hurt_player(
+                                block.id,
+                                block.position,
+                                bounds,
+                                impact.amount,
+                                kind,
+                            )
                         });
                     }
                 }
@@ -418,13 +425,22 @@ impl Game<'_> {
             self.drop_falling_block(block.state, block.position);
         }
     }
-    fn falling_hurt_player(&mut self, entity: u32, position: Vec3, amount: f32, kind: &str) {
+    fn falling_hurt_player(
+        &mut self,
+        entity: u32,
+        position: Vec3,
+        bounds: Aabb,
+        amount: f32,
+        kind: &str,
+    ) {
         if self.creative || self.spectator() {
             return;
         }
-        if self.player.as_ref().is_none_or(|p| {
-            p.health.dead_or_dying() || !falling_block::bounds(position).intersects(p.bounds())
-        }) {
+        if self
+            .player
+            .as_ref()
+            .is_none_or(|p| p.health.dead_or_dying() || !bounds.intersects(p.bounds()))
+        {
             return;
         }
         let Some(id) = self.health_resources.damage.id(kind) else {
@@ -800,7 +816,13 @@ mod tests {
         *log.lock().unwrap() = Log::default();
     }
     fn hit(game: &mut Game<'_>) {
-        game.falling_hurt_player(241, Vec3::ZERO, 8.0, ANVIL);
+        game.falling_hurt_player(
+            241,
+            Vec3::ZERO,
+            horizon_client::falling_block::bounds(Vec3::ZERO),
+            8.0,
+            ANVIL,
+        );
     }
     fn health(game: &Game<'_>) -> f32 {
         game.player.as_ref().unwrap().health.health()

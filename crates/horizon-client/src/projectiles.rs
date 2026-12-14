@@ -166,6 +166,7 @@ pub fn thrown_by_item(item: &str) -> Option<&'static ThrownType> {
 /// sweep that used all 16 steps checks the end position once more.
 pub fn swept_cells(from: Vec3, to: Vec3, deflated: Aabb) -> Vec<BlockPos> {
     let mut cells: Vec<BlockPos> = Vec::new();
+    let mut seen = crate::fast_hash::FxHashSet::default();
     let mut used = 0;
     let _ = horizon_core::geometry::sweep_intersected_blocks(
         from,
@@ -193,7 +194,7 @@ pub fn swept_cells(from: Vec3, to: Vec3, deflated: Aabb) -> Vec<BlockPos> {
                 if step >= 1 {
                     return false;
                 }
-                if !cells.contains(&p) {
+                if seen.insert(p) {
                     cells.push(p);
                 }
                 true

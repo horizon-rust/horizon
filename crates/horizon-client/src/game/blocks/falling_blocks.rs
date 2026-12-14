@@ -281,10 +281,14 @@ impl Game<'_> {
         let facts = self.res.facts();
         let (registry, collision) = (self.pack.assets.registry, self.collision);
         let mut tops = Vec::new();
-        let stuck = horizon_client::falling_block::apply_effects_from_blocks(
-            from,
-            f.position,
-            recorded.then_some(wanted),
+        let dims = horizon_client::pose::Dimensions::from_array(f.dims());
+        let stuck = horizon_client::falling_block::apply_effects_from_blocks_of(
+            horizon_client::falling_block::Effects {
+                bounds: move |p| dims.bounds(p),
+                from,
+                to: f.position,
+                original: recorded.then_some(wanted),
+            },
             &mut f.velocity,
             &mut f.fall_distance,
             &mut tops,

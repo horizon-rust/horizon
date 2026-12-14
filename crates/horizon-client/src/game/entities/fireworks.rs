@@ -194,6 +194,7 @@ impl Game<'_> {
             was_touching_water: false,
             first_tick: true,
             fire_ticks: 0,
+            size_answer: None,
         }
     }
     /// `FireworkRocketItem.useOn`: launch from the clicked point.

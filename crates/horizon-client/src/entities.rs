@@ -601,6 +601,33 @@ impl ItemEntity {
     /// Vanilla's `eyeHeight` is a `float`, widened to `double` by
     /// `Entity.getEyeY`, so this is the widened `f32`, not the `f64` literal.
     pub const EYE_HEIGHT: f64 = 0.2125f32 as f64;
+    /// Vanilla `[width, height, eye_height]` (`EntityType.ITEM`).
+    pub fn vanilla_dims(&self) -> [f32; 3] {
+        [
+            Self::WIDTH as f32,
+            Self::WIDTH as f32,
+            Self::EYE_HEIGHT as f32,
+        ]
+    }
+    /// Effective `[width, height, eye_height]`, applying a holding `entity_size` answer.
+    pub fn dims(&self) -> [f32; 3] {
+        let vanilla = self.vanilla_dims();
+        self.size_answer
+            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
+            .unwrap_or(vanilla)
+    }
+    pub fn width(&self) -> f32 {
+        self.dims()[0]
+    }
+    pub fn height(&self) -> f32 {
+        self.dims()[1]
+    }
+    pub fn eye_height(&self) -> f64 {
+        let vanilla = self.vanilla_dims();
+        self.size_answer
+            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
+            .map_or(Self::EYE_HEIGHT, |[_, _, e]| f64::from(e))
+    }
     /// `Entity.getLightProbePosition(partialTick)` for a dropped item: the eye
     /// position (`getEyePosition`) over the position drawn this frame
     /// (`getPosition(partialTick)`), not this tick's own.
@@ -1456,20 +1483,27 @@ impl ExperienceOrb {
         // after the move counted it (the caller's `OrbMove::reset_fall`).
         let mut reset_fall = false;
         let mut velocity = self.velocity;
-        orb_inside_blocks(self.previous, self.position, wanted, |p, _, _, precise| {
-            // A bubble column's inside shape is the whole block: reaching it is inside it
-            // (and counts it), but `BubbleColumnBlock.entityInside` pushes only on a precise
-            // visit.
-            let Some(column) =
-                crate::motion::bubble_column_at_fluids(world, fluids, facts, collision, p)
-            else {
-                return false;
-            };
-            if precise {
-                reset_fall |= column.push(&mut velocity);
-            }
-            true
-        });
+        let dims = crate::pose::Dimensions::from_array(self.dims());
+        orb_inside_blocks(
+            dims,
+            self.previous,
+            self.position,
+            wanted,
+            |p, _, _, precise| {
+                // A bubble column's inside shape is the whole block: reaching it is inside it
+                // (and counts it), but `BubbleColumnBlock.entityInside` pushes only on a precise
+                // visit.
+                let Some(column) =
+                    crate::motion::bubble_column_at_fluids(world, fluids, facts, collision, p)
+                else {
+                    return false;
+                };
+                if precise {
+                    reset_fall |= column.push(&mut velocity);
+                }
+                true
+            },
+        );
         self.velocity = velocity;
         let discarded = server
             && !burnt_out
@@ -1545,7 +1579,8 @@ impl ExperienceOrb {
         on_sound: &mut dyn FnMut([f64; 3], f32),
         invulnerable: &mut dyn FnMut(&mut W, &str) -> bool,
     ) -> bool {
-        let contacts = orb_lava_contacts(self.previous, self.position, wanted, |p| {
+        let dims = crate::pose::Dimensions::from_array(self.dims());
+        let contacts = orb_lava_contacts(dims, self.previous, self.position, wanted, |p| {
             let fluid = fluids.fluid(world.block(p.x, p.y, p.z));
             if !fluid
                 .kind()
@@ -1806,10 +1841,9 @@ impl Painting {
             f64::from(self.pos[1]) + 0.5 + v,
             f64::from(self.pos[2]) + 0.5 - s[2] * 0.46875 + l[2] * h,
         ];
-        if let Some([w, height, _]) = self
-            .size_answer
-            .and_then(|answer| answer.holds(mod_api::Pose::Standing, self.vanilla_dims()))
-        {
+        let [w, height, _] = self.dims();
+        let vanilla = self.vanilla_dims();
+        if w != vanilla[0] || height != vanilla[1] {
             let size = [f64::from(w), f64::from(height), f64::from(w)];
             return (
                 std::array::from_fn(|i| c[i] - size[i] / 2.0),
@@ -1988,10 +2022,9 @@ impl ItemFrame {
     pub fn bounds(&self) -> ([f64; 3], [f64; 3]) {
         let s = self.step().map(f64::from);
         let c: [f64; 3] = std::array::from_fn(|i| f64::from(self.pos[i]) + 0.5 - s[i] * 0.46875);
-        if let Some([w, height, _]) = self
-            .size_answer
-            .and_then(|answer| answer.holds(mod_api::Pose::Standing, self.vanilla_dims()))
-        {
+        let [w, height, _] = self.dims();
+        let vanilla = self.vanilla_dims();
+        if w != vanilla[0] || height != vanilla[1] {
             let size = [f64::from(w), f64::from(height), f64::from(w)];
             return (
                 std::array::from_fn(|i| c[i] - size[i] / 2.0),
@@ -5582,7 +5615,8 @@ mod render_light_tests {
     fn an_orb_is_lit_from_the_block_its_eye_is_in() {
         assert_eq!(orb(64.6).light_probe_y().floor(), 65.0);
         assert_eq!(orb(64.6).position.y.floor(), 64.0);
-        assert!((orb(64.0).light_probe_y() - 64.425).abs() < 1e-9);
+        // EntityDimensions stores the eye height as a float, widened by getEyeY.
+        assert_eq!(orb(64.0).light_probe_y(), 64.0 + f64::from(0.425_f32));
     }
 
     /// `ExperienceOrbRenderer.submit`'s quad: a block tall about the orb's
@@ -6622,18 +6656,20 @@ mod orb_lava_tests {
 /// `Entity.checkInsideBlocks` and `collidedWithFluid`: fluid AABB contacts
 /// along Entity.move's axis-ordered path, each block visited once.
 fn orb_lava_contacts(
+    dims: crate::pose::Dimensions,
     from: Vec3,
     to: Vec3,
     wanted: Vec3,
     mut lava_height: impl FnMut(BlockPos) -> Option<f64>,
 ) -> usize {
-    orb_inside_blocks(from, to, wanted, |p, start, end, _| {
+    orb_inside_blocks(dims, from, to, wanted, |p, start, end, _| {
         let Some(height) = lava_height(p) else {
             return false;
         };
         let min = Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
         let fluid = Aabb::new(min, min.add_vector(Vec3::new(1.0, height, 1.0)));
-        ExperienceOrb::box_at(start).collided_along_vector(end.subtract(start), &[fluid])
+        dims.bounds(start)
+            .collided_along_vector(end.subtract(start), &[fluid])
     })
 }
 
@@ -6646,6 +6682,7 @@ fn orb_lava_contacts(
 /// more. Returns the count. The lava contact and the bubble-column push both walk it, so they
 /// reach the same blocks.
 fn orb_inside_blocks(
+    dims: crate::pose::Dimensions,
     from: Vec3,
     to: Vec3,
     wanted: Vec3,
@@ -6658,7 +6695,9 @@ fn orb_inside_blocks(
     let mut segment = |start: Vec3, end: Vec3, budget: i32| {
         let mut iterations = 0;
         let epsilon = f64::from(1.0e-5_f32);
-        let target = ExperienceOrb::box_at(end).deflate(Vec3::new(epsilon, epsilon, epsilon));
+        let target = dims
+            .bounds(end)
+            .deflate(Vec3::new(epsilon, epsilon, epsilon));
         // Mth.square(0.9999900000002526): a long leg makes every block it crosses precise.
         let far = 0.999_990_000_000_252_6_f64;
         let moved_far = start.distance_squared(end) > far * far;
@@ -6716,8 +6755,12 @@ fn orb_inside_blocks(
 mod orb_lava_shape_tests {
     use super::*;
 
+    fn orb_dims() -> crate::pose::Dimensions {
+        crate::pose::Dimensions::from_array([0.5, 0.5, 0.425])
+    }
+
     fn contacts(from: Vec3, to: Vec3) -> usize {
-        orb_lava_contacts(from, to, to.subtract(from), |p| {
+        orb_lava_contacts(orb_dims(), from, to, to.subtract(from), |p| {
             (p == BlockPos::new(0, 0, 0)).then_some(f64::from(8.0_f32 / 9.0))
         })
     }
@@ -6741,11 +6784,34 @@ mod orb_lava_shape_tests {
         let to = Vec3::new(0.7, 0.2, 0.7);
         assert_eq!(contacts(from, to), 1);
         assert_eq!(
-            orb_lava_contacts(from, to, Vec3::new(0.1, 0.1, 0.9), |p| {
+            orb_lava_contacts(orb_dims(), from, to, Vec3::new(0.1, 0.1, 0.9), |p| {
                 (p == BlockPos::new(0, 0, 0)).then_some(1.0)
             }),
             1
         );
+    }
+
+    #[test]
+    fn an_eye_height_override_keeps_a_painting_clear_of_its_support() {
+        let mut painting = Painting {
+            attachment_lifetime: Default::default(),
+            join: Default::default(),
+            id: 1,
+            pos: [0; 3],
+            facing: 0,
+            variant: "minecraft:kebab".into(),
+            width: 1,
+            height: 1,
+            check_interval: 0,
+            size_answer: None,
+        };
+        painting.size_answer = Some(crate::pose::SizeAnswer {
+            pose: mod_api::Pose::Standing,
+            vanilla: painting.vanilla_dims(),
+            size: Some([0.5, 0.5, 0.125]),
+        });
+        assert_eq!(painting.eye_height(), 0.125);
+        assert_eq!(painting.bounds(), ([0.0; 3], [1.0, 1.0, 0.0625]));
     }
 
     #[test]

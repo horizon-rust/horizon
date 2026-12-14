@@ -135,7 +135,13 @@ impl Game<'_> {
         self.ask_list_sizes(
             |g| &g.armor_stands,
             |e| (e.id, e.vanilla_dims(), e.size_answer),
-            |g, i, answer| g.armor_stands.update(i, |e| e.size_answer = Some(answer)),
+            |g, i, answer| {
+                g.armor_stands.update(i, |e| {
+                    e.size_answer = Some(answer);
+                    // A new box can reach fluid without changing the section stamp.
+                    e.rest = None;
+                })
+            },
         );
     }
 

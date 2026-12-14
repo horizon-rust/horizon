@@ -501,3 +501,83 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod entity_size_tests {
+    use super::*;
+    use crate::{
+        fireworks::Rocket,
+        minecarts::{CartKind, Minecart},
+        tnt::PrimedTnt,
+        trident::ThrownTrident,
+    };
+    use horizon_client::pose::SizeAnswer;
+
+    fn doubled(vanilla: [f32; 3]) -> Option<SizeAnswer> {
+        Some(SizeAnswer {
+            pose: mod_api::Pose::Standing,
+            vanilla,
+            size: Some([vanilla[0] * 2.0, vanilla[1] * 2.0, vanilla[2]]),
+        })
+    }
+
+    #[test]
+    fn entity_size_answer_resizes_gameplay_families_and_bounds() {
+        let at = Vec3::new(1.0, 64.0, 2.0);
+
+        let mut boat = Boat::new(1, "oak".into(), at, 0.0);
+        let boat_v = boat.vanilla_dims();
+        boat.size_answer = doubled(boat_v);
+        let bb = boat.bounds().size();
+        assert!((bb.x - f64::from(boat_v[0] * 2.0)).abs() < 1e-6);
+        assert!((bb.y - f64::from(boat_v[1] * 2.0)).abs() < 1e-6);
+
+        let mut cart = Minecart::new(2, CartKind::Rideable, at);
+        let cart_v = cart.vanilla_dims();
+        cart.size_answer = doubled(cart_v);
+        let bb = cart.bounds().size();
+        assert!((bb.x - f64::from(cart_v[0] * 2.0)).abs() < 1e-6);
+        assert!((bb.y - f64::from(cart_v[1] * 2.0)).abs() < 1e-6);
+
+        let mut tnt = PrimedTnt {
+            attachment_lifetime: Default::default(),
+            rotation: [0.0, 0.0],
+            join: Default::default(),
+            id: 3,
+            position: at,
+            previous: at,
+            velocity: Vec3::ZERO,
+            fuse: 80,
+            on_ground: true,
+            fall_distance: 0.0,
+            stuck: Vec3::ZERO,
+            in_water: false,
+            owner: None,
+            guest: None,
+            no_gravity: false,
+            power: 4.0,
+            used_portal: false,
+            block_state: None,
+            size_answer: None,
+        };
+        let tnt_v = tnt.vanilla_dims();
+        tnt.size_answer = doubled(tnt_v);
+        let bb = tnt.bounds().size();
+        assert!((bb.x - f64::from(tnt_v[0] * 2.0)).abs() < 1e-6);
+        assert!((bb.y - f64::from(tnt_v[1] * 2.0)).abs() < 1e-6);
+
+        let mut rocket = Rocket::remote(4, at, Vec3::ZERO);
+        let rocket_v = rocket.vanilla_dims();
+        rocket.size_answer = doubled(rocket_v);
+        let bb = rocket.bounds().size();
+        assert!((bb.x - f64::from(rocket_v[0] * 2.0)).abs() < 1e-6);
+        assert!((bb.y - f64::from(rocket_v[1] * 2.0)).abs() < 1e-6);
+
+        let mut trident = ThrownTrident::remote(5, at, 0.0, 0.0);
+        let trident_v = trident.vanilla_dims();
+        trident.size_answer = doubled(trident_v);
+        let bb = trident.bounds().size();
+        assert!((bb.x - f64::from(trident_v[0] * 2.0)).abs() < 1e-6);
+        assert!((bb.y - f64::from(trident_v[1] * 2.0)).abs() < 1e-6);
+    }
+}
