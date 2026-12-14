@@ -15,6 +15,7 @@ mod __private {
         dimension_key, effect_id as effect_key_id, enchantment_key_id, entity_type_key_id,
         item_id as item_key_id, menu_key_id,
     };
+    pub use crate::content::registry_keys::declared_fluid_ids;
     pub use crate::content::registry_keys::{
         block_keys, effect_key, effect_key_by_index, enchantment_keys, entity_type_keys, fluid_id,
         fluid_key, fluid_key_utf16, item_key, item_key_by_identifier, item_keys, menu_keys,

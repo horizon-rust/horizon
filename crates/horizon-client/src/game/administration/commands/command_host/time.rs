@@ -23,6 +23,8 @@ impl TimeHost for Game<'_> {
             clock: clock.to_owned(),
             total,
         });
+        // `modifyClock` tells the guests the instance as it now stands.
+        self.note_clock_mutation();
     }
     fn clock_paused(&mut self, clock: &str) -> bool {
         self.command_clock_state(clock).paused
@@ -33,6 +35,7 @@ impl TimeHost for Game<'_> {
             clock: clock.to_owned(),
             paused,
         });
+        self.note_clock_mutation();
     }
     fn clock_rate(&mut self, clock: &str) -> f32 {
         self.command_clock_state(clock).rate
@@ -43,12 +46,14 @@ impl TimeHost for Game<'_> {
             clock: clock.to_owned(),
             rate,
         });
+        self.note_clock_mutation();
     }
     fn reset_clock_partial(&mut self, clock: &str) {
         self.command_clock_state(clock).partial = 0.0;
         self.global_change(Change::ClockPartial {
             clock: clock.to_owned(),
         });
+        self.note_clock_mutation();
     }
     fn time_skip_canceled(&mut self, from: i64, to: i64) -> bool {
         let mut cancel = false;

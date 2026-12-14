@@ -1076,7 +1076,7 @@ impl Game<'_> {
         {
             g.exit_portal = Some(exit);
             g.exact_teleport = exact;
-            self.world.modified.insert(chunk);
+            self.world.mark_dirty(chunk);
         }
         Ok(())
     }

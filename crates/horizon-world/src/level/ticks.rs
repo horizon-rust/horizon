@@ -37,7 +37,6 @@ pub struct Ticks {
     /// (`PistonMovingBlockEntity.tick`'s `moveCollidedEntities` call). The
     /// caller moves entities by these; `Ticks` has no entities of its own.
     pub piston_pushes: Vec<(BlockPos, super::pistons::MovingPiston, f32)>,
-    pub(crate) next_block_entity_id: u64,
     /// `ServerLevel.blockEvents`, run by `Behaviours::run_block_events`.
     /// Changed only through [`Ticks::queue_block_event`], [`Ticks::pop_block_event`]
     /// and [`Ticks::retain_block_events`], which keep `block_event_keys` in step.
@@ -57,6 +56,9 @@ pub struct Ticks {
     /// `TntBlock.prime(level, pos)`): a game event posted there has no source
     /// (`Sim::game_event`).
     pub(crate) sourceless: u32,
+    /// Last observed `mods_switched()` count, used by the caller to wake
+    /// parked deferred ticks when a mod is switched back on.
+    pub last_mods_switched: u64,
 }
 /// A tick scheduled while `Ticks::capture` is set.
 #[derive(Clone, Copy, Debug)]
@@ -87,13 +89,24 @@ impl Ticks {
             moving_pistons: Vec::new(),
             moving_piston_ids: FxHashMap::default(),
             piston_pushes: Vec::new(),
-            next_block_entity_id: 0,
             block_events: Default::default(),
             block_event_keys: Default::default(),
             handling_tick: 0,
             capture: None,
             sourceless: 0,
+            last_mods_switched: 0,
         }
+    }
+    /// Wake parked deferred block and fluid ticks across all loaded chunks.
+    pub fn wake_deferred(&mut self) {
+        self.blocks.wake_deferred();
+        self.fluids.wake_deferred();
+    }
+    /// Drain chunks whose block or fluid tick queues changed via insert, dequeue, or clear.
+    pub fn drain_dirty_chunks(&mut self) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.blocks
+            .drain_dirty_chunks()
+            .chain(self.fluids.drain_dirty_chunks())
     }
     /// `MinecraftServer.getMaxChainedNeighborUpdates`, the limit of this level's
     /// neighbour update chains (`max-chained-neighbor-updates`); negative is no limit.
@@ -165,8 +178,9 @@ impl Ticks {
         mut piston: super::pistons::MovingPiston,
     ) {
         self.take_moving_piston(pos);
-        self.next_block_entity_id += 1;
-        piston.id = self.next_block_entity_id;
+        // The shared ticker sequence: the id also orders this ticker against
+        // the other block entities' tickers in `Level.blockEntityTickers`.
+        piston.id = horizon_core::ticker_seq::next();
         self.moving_pistons.push((pos, piston));
         self.moving_piston_ids.insert(pos, piston.id);
     }
@@ -229,8 +243,10 @@ impl Ticks {
         (self.blocks.remove_chunk(pos), self.fluids.remove_chunk(pos))
     }
     /// Each region's chunks' ticks moved into a `Ticks` of its own, for the region's block ticks on a thread of
-    /// its own. Each region counts sub-ticks and block entity ids in a range of its own, so nothing it makes
-    /// clashes with another's (`first`: the number of the first, when only a later region is lent); `seeds` give each its own random tick draws. [`Ticks::take_back`] returns it all.
+    /// its own. Each region counts sub-ticks in a range of its own, so nothing it makes
+    /// clashes with another's (`first`: the number of the first, when only a later region is lent);
+    /// `seeds` give each its own random tick draws. Moving-piston ids come from the shared ticker
+    /// sequence (see `add_moving_piston`), so they need no range. [`Ticks::take_back`] returns it all.
     pub fn lend(&mut self, chunks: &[Vec<ChunkPos>], seeds: &[i32], first: usize) -> Vec<Ticks> {
         let mut region_of: horizon_core::fast_hash::FxHashMap<(i32, i32), usize> =
             Default::default();
@@ -242,7 +258,6 @@ impl Ticks {
                 let mut t =
                     Ticks::new(seeds.get(r).copied().unwrap_or(r as i32) ^ self.random_tick_value);
                 t.sub_tick = self.sub_tick.wrapping_add(band);
-                t.next_block_entity_id = self.next_block_entity_id.wrapping_add(band as u64);
                 for &pos in keys {
                     region_of.insert((pos.x, pos.z), r);
                     if let Some(ticks) = self.blocks.remove_chunk(pos) {
@@ -301,7 +316,6 @@ impl Ticks {
             }
         }
         self.sub_tick = self.sub_tick.max(region.sub_tick & ((1 << 40) - 1));
-        self.next_block_entity_id = self.next_block_entity_id.max(region.next_block_entity_id);
         self.comparator_outputs.extend(region.comparator_outputs);
         self.torch_toggles.extend(region.torch_toggles);
         for (pos, piston) in region.moving_pistons {
@@ -591,6 +605,25 @@ mod tests {
         let id = ticks.moving_pistons[scan(&ticks, at(2)).unwrap()].1.id;
         assert!(ticks.moving_piston_has(at(2), id));
         assert!(!ticks.moving_piston_has(at(2), id + 1));
+    }
+
+    /// A moving piston's id comes from the shared ticker sequence, so it
+    /// orders against ticker requests made between two pistons' starts,
+    /// across `Ticks` stores too.
+    #[test]
+    fn moving_piston_ids_rise_across_stores() {
+        let mut first = Ticks::default();
+        let mut second = Ticks::default();
+        first.load_moving_piston(at(1), piston(0.0));
+        let between = horizon_core::ticker_seq::next();
+        second.load_moving_piston(at(2), piston(0.0));
+        first.load_moving_piston(at(3), piston(0.0));
+        let ids = [
+            first.moving_pistons[0].1.id,
+            second.moving_pistons[0].1.id,
+            first.moving_pistons[1].1.id,
+        ];
+        assert!(ids[0] > 0 && ids[0] < between && between < ids[1] && ids[1] < ids[2]);
     }
 }
 
