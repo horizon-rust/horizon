@@ -2036,7 +2036,13 @@ impl GameLevel<'_> {
             return false;
         }
         let b = self.behaviours;
-        b.neighbour_update(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), b.block(source), update);
+        b.neighbour_update(
+            self,
+            ticks,
+            BlockPos::new(pos[0], pos[1], pos[2]),
+            b.block(source),
+            update,
+        );
         true
     }
     /// `LevelWriteHost::neighbor_changed`: `Level.neighborChanged` at `pos` for `source`'s
@@ -2054,7 +2060,12 @@ impl GameLevel<'_> {
             return false;
         }
         let b = self.behaviours;
-        b.neighbor_changed_at(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), b.block(source));
+        b.neighbor_changed_at(
+            self,
+            ticks,
+            BlockPos::new(pos[0], pos[1], pos[2]),
+            b.block(source),
+        );
         true
     }
     pub(super) fn native_set_block(

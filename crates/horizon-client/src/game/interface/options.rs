@@ -1111,10 +1111,18 @@ mod parallel_tick_tests {
                     horizon_client::parallel::set_setting(ParallelTickMode::Auto);
                     game.options.dedicated = Some(Vec::new());
                     game.apply_ui_settings();
-                    assert_eq!(horizon_client::parallel::status().0, "auto", "the server's Auto");
+                    assert_eq!(
+                        horizon_client::parallel::status().0,
+                        "auto",
+                        "the server's Auto"
+                    );
                     game.options.dedicated = None;
                     game.apply_ui_settings();
-                    assert_eq!(horizon_client::parallel::status().0, "off", "a window's setting");
+                    assert_eq!(
+                        horizon_client::parallel::status().0,
+                        "off",
+                        "a window's setting"
+                    );
                 });
             },
         );

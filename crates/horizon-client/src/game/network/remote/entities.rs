@@ -229,8 +229,7 @@ impl Game<'_> {
                 let at = Vec3::new(position[0], position[1], position[2]);
                 match own_kind {
                     TrackedKind::Item => {
-                        if let Some(i) =
-                            self.dropped_index.find(&self.dropped, |d| d.id, id as u32)
+                        if let Some(i) = self.dropped_index.find(&self.dropped, |d| d.id, id as u32)
                         {
                             self.dropped.update(i, |d| {
                                 d.set_position(at);
@@ -240,8 +239,7 @@ impl Game<'_> {
                         }
                     }
                     TrackedKind::FallingBlock => {
-                        if let Some(i) =
-                            self.falling_index.find(&self.falling, |f| f.id, id as u32)
+                        if let Some(i) = self.falling_index.find(&self.falling, |f| f.id, id as u32)
                         {
                             self.falling.update(i, |f| f.position = at);
                             return;

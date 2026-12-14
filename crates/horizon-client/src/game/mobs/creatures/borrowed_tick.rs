@@ -212,11 +212,8 @@ impl Game<'_> {
                 // All but the snapshot is the same for every mob of the tick, so
                 // build it once: the player view and the teams scan every UUID.
                 self.leash_boats.clear();
-                self.leash_boats.extend(
-                    self.boats
-                        .iter()
-                        .map(super::super::boat_leads::boat_state),
-                );
+                self.leash_boats
+                    .extend(self.boats.iter().map(super::super::boat_leads::boat_state));
                 self.stand_targets = self.armor_stand_targets();
                 let mut base = self.mob_world_base(&[]);
                 // Install the shared observer only on the per-mob view below; keeping the

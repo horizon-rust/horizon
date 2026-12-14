@@ -272,7 +272,11 @@ fn orphan_remote_advancements_are_not_inserted() {
                     Some("horizon_test:late_parent"),
                     (1.0, 1.0),
                 ),
-                wire("horizon_test:orphan", Some("horizon_test:missing"), (2.0, 2.0)),
+                wire(
+                    "horizon_test:orphan",
+                    Some("horizon_test:missing"),
+                    (2.0, 2.0),
+                ),
                 wire(
                     "horizon_test:orphan_child",
                     Some("horizon_test:orphan"),
@@ -291,13 +295,7 @@ fn orphan_remote_advancements_are_not_inserted() {
             ],
             show: true,
         });
-        let ids: Vec<&str> = game
-            .adv
-            .tree
-            .list
-            .iter()
-            .map(|a| a.id.as_str())
-            .collect();
+        let ids: Vec<&str> = game.adv.tree.list.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             ids,
             [

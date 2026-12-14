@@ -223,7 +223,8 @@ impl Game<'_> {
         // Delay is dropped and one unblocked during it shows. Disguised
         // chat (`sender` 0, never an error line) has neither check in
         // vanilla; an error line keeps them even for a nil sender.
-        if (sender != 0 || error) && (self.social_hides(sender) || self.friend_only_restricted(sender))
+        if (sender != 0 || error)
+            && (self.social_hides(sender) || self.friend_only_restricted(sender))
         {
             return false;
         }
@@ -550,7 +551,10 @@ mod tests {
             queue(game, Event::Reconfigured(1, registries));
             game.poll_remote().unwrap();
             list(game);
-            queue(game, Event::Packet(Box::new(player_chat(0, "after restart"))));
+            queue(
+                game,
+                Event::Packet(Box::new(player_chat(0, "after restart"))),
+            );
             game.poll_remote().unwrap();
             horizon_client::social::set_chat_friends_only(was_only);
             assert!(game.remote.is_some(), "still connected");

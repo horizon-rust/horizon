@@ -1122,10 +1122,9 @@ impl Game<'_> {
                 // A rejected (non-finite) push leaves the velocity standing
                 // and is not reported: no packet knockback for a push that
                 // never applied. The hurt above still stands.
-                if let Some(summed) = finite_velocity_add(
-                    p.velocity,
-                    Vec3::new(push[0], push[1], push[2]),
-                ) {
+                if let Some(summed) =
+                    finite_velocity_add(p.velocity, Vec3::new(push[0], push[1], push[2]))
+                {
                     p.velocity = summed;
                     if !(creative && flying) {
                         // ServerExplosion.hitPlayers: the packet carries the push even when the hurt
@@ -2233,7 +2232,7 @@ impl Game<'_> {
                 &mut self.world.random,
                 self.res.core.facts.experience(&name),
             )
-                .unwrap_or(0);
+            .unwrap_or(0);
             if xp > 0
                 && self
                     .ui
@@ -3100,7 +3099,10 @@ mod tests {
         }
         // Finite + finite overflowing to infinity is rejected whole too.
         assert_eq!(
-            finite_velocity_add(Vec3::new(f64::MAX, 2.0, 3.0), Vec3::new(f64::MAX, 0.25, -0.5)),
+            finite_velocity_add(
+                Vec3::new(f64::MAX, 2.0, 3.0),
+                Vec3::new(f64::MAX, 0.25, -0.5)
+            ),
             None
         );
         // An already non-finite current velocity stays as it is: no finite

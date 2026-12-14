@@ -34,9 +34,7 @@ pub(super) const MAX_MOUNT_COLUMNS: usize = 85;
 /// slots only `if (inventoryColumns > 0)`) and an absurd count held to
 /// [`MAX_MOUNT_COLUMNS`].
 pub(super) fn remote_mount_columns(columns: i32) -> usize {
-    usize::try_from(columns)
-        .unwrap_or(0)
-        .min(MAX_MOUNT_COLUMNS)
+    usize::try_from(columns).unwrap_or(0).min(MAX_MOUNT_COLUMNS)
 }
 
 /// `AbstractHorse.getInventoryColumns`: five for a donkey's or mule's chest,

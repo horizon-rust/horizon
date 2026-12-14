@@ -1311,10 +1311,7 @@ impl Game<'_> {
     /// first appears between ticks. A remote copy keeps its tracking, as
     /// its events are not posted from here.
     pub(super) fn sculk_prime_if_listening(&mut self) {
-        if self.remote.is_none()
-            && !self.sculk.trackers_primed
-            && !self.sculk_no_listeners()
-        {
+        if self.remote.is_none() && !self.sculk.trackers_primed && !self.sculk_no_listeners() {
             self.sculk_prime_entity_trackers();
             self.sculk.trackers_primed = true;
         }
@@ -1384,10 +1381,7 @@ impl Game<'_> {
         for i in 0..self.dropped.len() {
             let (at, on_ground) = {
                 let d = &self.dropped[i];
-                (
-                    [d.position.x, d.position.y, d.position.z],
-                    d.on_ground,
-                )
+                ([d.position.x, d.position.y, d.position.z], d.on_ground)
             };
             if on_ground && ticking(at[0].floor() as i32, at[2].floor() as i32) {
                 self.step_on_redstone_ore(at, false, false);
@@ -3617,10 +3611,11 @@ mod tests {
             game.score.board.add_team("red");
             let player_name = game.acting_player_name().to_owned();
             assert!(game.score.board.add_to_team(&player_name, "red"));
-            assert!(game
-                .score
-                .board
-                .add_to_team(&crate::save::uuid_text(words), "red"));
+            assert!(
+                game.score
+                    .board
+                    .add_to_team(&crate::save::uuid_text(words), "red")
+            );
             let at = [0.5, 64.0, 0.5];
             game.apply_darkness(at, 20.0, Some(77));
             assert!(
@@ -3821,8 +3816,9 @@ mod tests {
             let mut other = SculkState::default();
             for tick in 0..10 {
                 game.sculk_prime_if_listening();
-                game.carts
-                    .update(0, |c| c.position = Vec3::new(0.5 + 0.4 * f64::from(tick), 64.0625, 1.5));
+                game.carts.update(0, |c| {
+                    c.position = Vec3::new(0.5 + 0.4 * f64::from(tick), 64.0625, 1.5)
+                });
                 game.tick_entity_events();
                 game.sculk.swap_level(&mut other);
                 game.sculk_prime_if_listening();
@@ -4017,7 +4013,8 @@ mod tests {
             game.sculk_prime_if_listening();
             assert!(game.sculk.trackers_primed, "activation primes the trackers");
             assert_eq!(
-                game.sculk.steps[&Who::Mob(1)].move_dist, 0.9,
+                game.sculk.steps[&Who::Mob(1)].move_dist,
+                0.9,
                 "primed from the pig's own counter, before it moves"
             );
             assert_eq!(
@@ -4086,8 +4083,14 @@ mod tests {
             let mut pig = Mob::new(1, pig_kind, Vec3::new(2.5, 65.0, 2.5), 0.0);
             pig.on_ground = true;
             game.mobs.push(pig);
-            assert!(game.sculk.index.set.is_empty(), "no sculk listener anywhere");
-            assert_eq!(game.state_property(game.world.block(2, 64, 2), "lit"), Some("false"));
+            assert!(
+                game.sculk.index.set.is_empty(),
+                "no sculk listener anywhere"
+            );
+            assert_eq!(
+                game.state_property(game.world.block(2, 64, 2), "lit"),
+                Some("false")
+            );
 
             game.tick_sculk_entities();
             assert_eq!(

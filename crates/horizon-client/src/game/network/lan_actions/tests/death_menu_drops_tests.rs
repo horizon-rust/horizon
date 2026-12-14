@@ -350,7 +350,8 @@ fn a_dead_players_held_cursor_and_grid_stay_in_custody_while_the_rest_drops() {
                 at: Location::PlayerSlot { player: 1, slot: 0 },
             });
             assert!(
-                sink.query_as(0, &Query::Quarantine(stack.stack_id), 1, Actor::Server).lines[0]
+                sink.query_as(0, &Query::Quarantine(stack.stack_id), 1, Actor::Server)
+                    .lines[0]
                     .ends_with("held.")
             );
             stack

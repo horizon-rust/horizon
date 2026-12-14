@@ -385,9 +385,9 @@ impl super::GameLevel<'_> {
         let packed = loaded.then(|| self.world.light(at.0, at.1, at.2));
         horizon_world::loot::LootPlace {
             origin: Some(origin),
-            block_entity_components: block_entity.as_ref().map(|tag| {
-                Tag::Compound(crate::block_entity_item::collected_components(tag))
-            }),
+            block_entity_components: block_entity
+                .as_ref()
+                .map(|tag| Tag::Compound(crate::block_entity_item::collected_components(tag))),
             block_entity,
             level: Some(horizon_world::loot::LootLevel {
                 dimension: self.dimension.key().id().to_owned(),
@@ -405,9 +405,8 @@ impl super::GameLevel<'_> {
                     .map(|definition| definition.properties.clone())
                     .unwrap_or_default(),
             }),
-            light: packed.map(|packed| {
-                i32::from(packed & 15).max(i32::from(packed >> 4) - self.darken)
-            }),
+            light: packed
+                .map(|packed| i32::from(packed & 15).max(i32::from(packed >> 4) - self.darken)),
             can_see_sky: packed.map(|packed| packed >> 4 >= 15),
             fluid,
             fluid_captured: state.is_some(),
@@ -510,13 +509,10 @@ impl super::GameLevel<'_> {
         // block's centre); only the entity and luck are absent.
         let state = self.world.block(key.0, key.1, key.2);
         let name = self.facts.get(state).name.to_string();
-        let block_entity = crate::save::full_block_entity_data(key, entity, &name, None, None, None);
+        let block_entity =
+            crate::save::full_block_entity_data(key, entity, &name, None, None, None);
         let place = self.unpack_place(
-            [
-                key.0 as f64 + 0.5,
-                key.1 as f64 + 0.5,
-                key.2 as f64 + 0.5,
-            ],
+            [key.0 as f64 + 0.5, key.1 as f64 + 0.5, key.2 as f64 + 0.5],
             key,
             biome.clone(),
             Some(block_entity),

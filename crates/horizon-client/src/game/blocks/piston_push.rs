@@ -2099,7 +2099,10 @@ mod h255_mob_piston_ground_tests {
             let age = game.mobs[pig].age;
             game.tick_creature_entities().unwrap();
             let pig = mob_index(game, 3);
-            assert_eq!(game.mobs[pig].age, age, "the lazy cart's passenger does not tick");
+            assert_eq!(
+                game.mobs[pig].age, age,
+                "the lazy cart's passenger does not tick"
+            );
             assert_eq!(game.mobs[pig].position, displaced);
             assert_eq!(game.mobs[pig].velocity, velocity);
             assert_eq!(game.mobs[pig].extra.mount, Some(cart));
@@ -2157,7 +2160,10 @@ mod h255_mob_piston_ground_tests {
             let age = game.mobs[rider].age;
             game.tick_creature_entities().unwrap();
             let rider = mob_index(game, 5);
-            assert_eq!(game.mobs[rider].age, age, "a lazy mount's rider does not tick");
+            assert_eq!(
+                game.mobs[rider].age, age,
+                "a lazy mount's rider does not tick"
+            );
             assert_eq!(game.mobs[rider].position, displaced);
             assert_eq!(game.mobs[rider].extra.mount, Some(horse));
 

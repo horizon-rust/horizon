@@ -4,8 +4,8 @@
 //! A renderer draws every entity of one entity type, named by its id (`mymod:bolt`). The game
 //! keeps the registrations from start and resolves each type's renderer on every resource load, so
 //! a frame hands an entity to the renderer of its type's slot and to no other mod.
-use crate::{BlockEntityDrawContext, ClientHost, EntityRef};
 use crate::wire::{Reader, Wire, WireError, Writer};
+use crate::{BlockEntityDrawContext, ClientHost, EntityRef};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Values a mod adds to one entity's extracted render state.

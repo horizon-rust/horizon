@@ -168,8 +168,10 @@ impl Game<'_> {
                         })
                     })
                     .collect();
-                self.player_autosaves
-                    .save_disk_sealed_live(players, &self.world_root, |player, held| {
+                self.player_autosaves.save_disk_sealed_live(
+                    players,
+                    &self.world_root,
+                    |player, held| {
                         provenance.census(tick, Pass::Save, Place::Player(player.uuid), &held)
                     },
                 );

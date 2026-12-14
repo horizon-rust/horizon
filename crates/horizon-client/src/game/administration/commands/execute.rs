@@ -210,9 +210,7 @@ impl Game<'_> {
                 .as_ref()
                 .map_or(1.62, |p| f64::from(p.dimensions.eye_height)),
             Target::Guest(conn) => self.command_guest(conn).map_or(1.62, |g| g.eye_height()),
-            Target::Mob(id) => self
-                .mob_by_id(id)
-                .map_or(0.0, |m| m.eye_y() - m.position.y),
+            Target::Mob(id) => self.mob_by_id(id).map_or(0.0, |m| m.eye_y() - m.position.y),
             // ArmorStand.getDefaultDimensions: a marker's are empty, a small
             // stand's are BABY_DIMENSIONS, whose eye height is 0.9875F.
             Target::Stand(id) => match self.armor_stands.iter().find(|a| a.id == id) {

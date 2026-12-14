@@ -423,10 +423,7 @@ impl Game<'_> {
         let Some(index) = self.mobs.iter().position(|m| m.id == mob) else {
             return;
         };
-        let (game_time, day) = (
-            self.world.game_time,
-            self.world.day_time.div_euclid(24000),
-        );
+        let (game_time, day) = (self.world.game_time, self.world.day_time.div_euclid(24000));
         // Vanilla `shouldRestock` rolls a not-yet-made offer list only when
         // it asks for the offers: catch-up demand on a new day, or
         // `needsToRestock` when restocking is allowed. Otherwise the offers
@@ -449,12 +446,7 @@ impl Game<'_> {
             return;
         }
         self.ensure_offers(index);
-        let Some(t) = self.mobs[index]
-            .extra
-            .trade
-            .as_mut()
-            .filter(|t| !t.unset)
-        else {
+        let Some(t) = self.mobs[index].extra.trade.as_mut().filter(|t| !t.unset) else {
             return;
         };
         let before = t.offers.clone();
@@ -464,10 +456,7 @@ impl Game<'_> {
             t.restock(game_time);
         }
         // shouldRestock also catches up missed demand on a new day.
-        if restock
-            || t.offers != before
-            || (t.last_restock, t.restocks_today) != before_restock
-        {
+        if restock || t.offers != before || (t.last_restock, t.restocks_today) != before_restock {
             self.merchant_restocked(mob);
         }
     }

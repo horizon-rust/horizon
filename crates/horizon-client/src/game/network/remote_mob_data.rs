@@ -10,9 +10,7 @@ use horizon_client::mobs::{
     phantom, raider, sniffer, species::can_be_a_baby, sync, tame, witch, zombie_villager,
 };
 use horizon_client::particles::{ParticleOptions, ParticleType};
-use horizon_protocol::entity_data::{
-    Particle, ParticleData, Value, decode_optional_unsigned_int,
-};
+use horizon_protocol::entity_data::{Particle, ParticleData, Value, decode_optional_unsigned_int};
 use horizon_protocol::registry::{Builtin, Dynamic};
 use horizon_world::registry::BlockStateId;
 
@@ -1018,8 +1016,8 @@ mod tests {
         server.extra.using_item = 32;
         let (meta, defaults) = meta_of(&server);
         assert!(
-            meta.iter().all(|(index, _, value)| *index != 8
-                || *value == Value::Byte(0)),
+            meta.iter()
+                .all(|(index, _, value)| *index != 8 || *value == Value::Byte(0)),
             "no living item use for a drinking witch: {meta:?}"
         );
         assert!(
@@ -1053,7 +1051,10 @@ mod tests {
             .collect();
         assert_eq!(clear, vec![(17, s::BOOLEAN, Value::Bool(false))]);
         let _ = super::apply(&mut client, &clear, &Builtin::default(), 99);
-        assert!(!witch::is_drinking(&client), "the drink ended on the client");
+        assert!(
+            !witch::is_drinking(&client),
+            "the drink ended on the client"
+        );
         assert_eq!(client.extra.using_item, 0);
     }
 

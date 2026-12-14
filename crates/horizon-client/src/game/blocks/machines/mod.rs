@@ -3029,19 +3029,14 @@ mod furnace_fuel_transfer_tests {
                 (fuel_bucket, true),
                 (ItemStack::new("minecraft:bucket", 1), false),
             ] {
-                game.world.block_entities.insert(
-                    hopper_pos,
-                    BlockEntity::Chest(vec![Some(stack.clone()); 5]),
-                );
+                game.world
+                    .block_entities
+                    .insert(hopper_pos, BlockEntity::Chest(vec![Some(stack.clone()); 5]));
                 game.world.block_entities.insert(
                     furnace_pos,
                     BlockEntity::Furnace(crate::containers::Furnace {
                         kind: crate::containers::FurnaceKind::Furnace,
-                        items: [
-                            None,
-                            Some(ItemStack::new("minecraft:bucket", 1)),
-                            None,
-                        ],
+                        items: [None, Some(ItemStack::new("minecraft:bucket", 1)), None],
                         lit_remaining: 0,
                         lit_total: 0,
                         cooking_timer: 0,

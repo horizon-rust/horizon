@@ -107,10 +107,9 @@ impl Game<'_> {
     pub(in crate::game) fn is_redirectable_type(&self, type_name: &str) -> bool {
         if let Some(host) = &self.lan {
             let sync = host.hub.lan.shared.sync();
-            if let Some(in_tag) = redirectable_in_sent(
-                &sync.tags,
-                sync.id("minecraft:entity_type", type_name),
-            ) {
+            if let Some(in_tag) =
+                redirectable_in_sent(&sync.tags, sync.id("minecraft:entity_type", type_name))
+            {
                 return in_tag;
             }
         }
@@ -132,10 +131,7 @@ impl Game<'_> {
             return false;
         };
         let sync = host.hub.lan.shared.sync();
-        redirectable_in_sent(
-            &sync.tags,
-            sync.id("minecraft:entity_type", type_name),
-        ) == Some(false)
+        redirectable_in_sent(&sync.tags, sync.id("minecraft:entity_type", type_name)) == Some(false)
     }
 
     /// The member type names of `#minecraft:redirectable_projectile` in this
@@ -399,7 +395,10 @@ mod tests {
         );
         let mut stuck_arrow = arrow.clone();
         stuck_arrow.stuck = true;
-        assert!(!redirectable_in(&stuck_arrow, &packed), "stuck is no target");
+        assert!(
+            !redirectable_in(&stuck_arrow, &packed),
+            "stuck is no target"
+        );
 
         // A spectral arrow is its own entity type, not an arrow's: the tag
         // is asked by entity type, so each answers independently.

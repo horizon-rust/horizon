@@ -862,10 +862,7 @@ impl Game<'_> {
         let Ok(namespaces) = std::fs::read_dir(&data) else {
             return out;
         };
-        let mut namespaces: Vec<_> = namespaces
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .collect();
+        let mut namespaces: Vec<_> = namespaces.flatten().filter(|e| e.path().is_dir()).collect();
         namespaces.sort_by_key(|e| e.file_name());
         for ns in namespaces {
             let ns = ns.file_name().to_string_lossy().into_owned();
@@ -2803,7 +2800,12 @@ mod tests {
     fn a_liquid_ground_is_unsafe_for_spreadplayers_even_in_the_teleport_tag() {
         assert!(!spread_position_safe("minecraft:water", 63, 64, true));
         assert!(!spread_position_safe("minecraft:lava", 63, 64, true));
-        assert!(!spread_position_safe("minecraft:bubble_column", 63, 64, true));
+        assert!(!spread_position_safe(
+            "minecraft:bubble_column",
+            63,
+            64,
+            true
+        ));
         assert!(spread_position_safe("minecraft:stone", 63, 64, true));
         assert!(!spread_position_safe("minecraft:stone", 63, 64, false));
         assert!(!spread_position_safe("minecraft:stone", 64, 64, true));

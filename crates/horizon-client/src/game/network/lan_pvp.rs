@@ -298,8 +298,7 @@ impl Game<'_> {
                 .find(|g| g.entity_id == victim as i32)
                 .map(|g| g.position)
         });
-        let (strength, knockback_attack) =
-            self.extra_knockback("minecraft:player", origin, scale);
+        let (strength, knockback_attack) = self.extra_knockback("minecraft:player", origin, scale);
         let (xd, zd) = self.extra_knockback_direction();
         self.attack_ticks = 0;
         self.swing_arm();

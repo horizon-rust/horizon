@@ -926,7 +926,11 @@ impl Game<'_> {
         // steady: the tick gets their heading, whose keys are exactly those.
         let held = stick.map(|_| keys);
         if external_server {
-            return (gamepad::heading(keys), false, held.filter(|k| *k != [false; 4]));
+            return (
+                gamepad::heading(keys),
+                false,
+                held.filter(|k| *k != [false; 4]),
+            );
         }
         (stick, false, held)
     }

@@ -956,7 +956,11 @@ impl Game<'_> {
         if self.block_is_empty_lectern_at(pos) {
             return false;
         }
-        let id = &*self.res.facts().get(self.world.block(pos[0], pos[1], pos[2])).name;
+        let id = &*self
+            .res
+            .facts()
+            .get(self.world.block(pos[0], pos[1], pos[2]))
+            .name;
         let name = id.trim_start_matches("minecraft:");
         match name {
             // BlockBehaviour.getMenuProvider.

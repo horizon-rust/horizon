@@ -310,7 +310,8 @@ mod mod_parrot_tests {
                 .get("minecraft:zombie")
                 .cloned()
                 .expect("the zombie type");
-            game.mobs.push(Mob::new(41, zombie, Vec3::new(0.5, 100.0, 0.5), 0.0));
+            game.mobs
+                .push(Mob::new(41, zombie, Vec3::new(0.5, 100.0, 0.5), 0.0));
             let parrot = Tag::compound([("id", Tag::String("minecraft:parrot".into()))]);
             for (silent, expected) in [
                 (false, "minecraft:entity.parrot.imitate.zombie"),

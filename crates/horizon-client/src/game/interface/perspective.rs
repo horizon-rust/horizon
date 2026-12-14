@@ -805,7 +805,11 @@ impl Game<'_> {
     /// `LevelExtractor`'s skip of the camera entity: the body shows for
     /// detached views, sleepers and Horizon's free camera.
     pub(super) fn own_body_in_view(&self) -> bool {
-        body_visible_in_view(self.view.detached, self.sleeping.is_some(), self.studio.flying())
+        body_visible_in_view(
+            self.view.detached,
+            self.sleeping.is_some(),
+            self.studio.flying(),
+        )
     }
     /// Whether the player's own model shows in the world view (its body or,
     /// while invisible, only its armour and held items).

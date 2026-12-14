@@ -566,7 +566,9 @@ impl Game<'_> {
         self.station_changed();
         self.beacon_opened();
         // The block's interaction statistic.
-        if award_stat && let Some(stat) = station_open_stat(name) { self.award_custom_stat(stat, 1); }
+        if award_stat && let Some(stat) = station_open_stat(name) {
+            self.award_custom_stat(stat, 1);
+        }
         true
     }
     /// `AbstractContainerMenu.clearContainer`: inputs go back to the player.

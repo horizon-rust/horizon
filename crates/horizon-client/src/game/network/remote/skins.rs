@@ -43,10 +43,7 @@ pub(in crate::game) struct SpectatorLive<'a> {
     atlas: &'a horizon_client::hud::HudAtlas,
 }
 impl horizon_client::spectator_menu::LivePlayers for SpectatorLive<'_> {
-    fn live_player(
-        &self,
-        uuid: u128,
-    ) -> Option<horizon_client::spectator_menu::LivePlayer> {
+    fn live_player(&self, uuid: u128) -> Option<horizon_client::spectator_menu::LivePlayer> {
         let r = self.remote?;
         if !r.listed.contains(&uuid) {
             return None;

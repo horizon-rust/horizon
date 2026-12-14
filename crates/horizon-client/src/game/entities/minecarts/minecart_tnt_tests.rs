@@ -235,7 +235,10 @@ fn a_tnt_cart_blasts_as_whoever_lit_it() {
         None,
         556,
     );
-    assert!(game.carts[0].fuse >= 0, "the destroying hit primed the cart");
+    assert!(
+        game.carts[0].fuse >= 0,
+        "the destroying hit primed the cart"
+    );
     assert_eq!(
         game.carts[0].ignition.as_ref().map(|i| i.entity),
         Some(556),
@@ -387,7 +390,10 @@ fn a_blast_from_an_ownerless_arrow_lit_cart_primes_the_next_cart_as_the_arrow() 
     game.tick_carts();
     assert_eq!(game.carts.len(), 1, "only the primed neighbour remains");
     let ignition = game.carts[0].ignition.clone().expect("the blast primed it");
-    assert_eq!(ignition.entity, 557, "the neighbour took the arrow as igniter");
+    assert_eq!(
+        ignition.entity, 557,
+        "the neighbour took the arrow as igniter"
+    );
     assert_eq!(ignition.who, Who::Mob(557), "the species-less carrier");
     assert_eq!(ignition.species, None, "no mob species for an arrow");
     assert_eq!(

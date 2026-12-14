@@ -80,7 +80,10 @@ fn actual_player_save_tracks_mutable_body_and_keeps_guest_context() {
             initial.get("warden_spawn_tracker").is_some(),
             "the owner's getter stores its tracker"
         );
-        assert!(game.sculk.tracker_loaded, "the owner's getter loaded its tracker");
+        assert!(
+            game.sculk.tracker_loaded,
+            "the owner's getter loaded its tracker"
+        );
         let tracker = (game.sculk.tracker, game.sculk.tracker_loaded);
         assert_eq!(
             initial.get("UUID"),

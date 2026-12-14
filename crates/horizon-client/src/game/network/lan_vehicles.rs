@@ -1211,10 +1211,9 @@ mod controller_tests {
         .unwrap();
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();
-        options.game_dir = Some(std::env::temp_dir().join(format!(
-            "horizon-mounted-spear-unit-{}",
-            std::process::id()
-        )));
+        options.game_dir = Some(
+            std::env::temp_dir().join(format!("horizon-mounted-spear-unit-{}", std::process::id())),
+        );
         options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
         let mut game = Game::new(
             &loaded.resources,
@@ -1251,12 +1250,7 @@ mod controller_tests {
             .find(|m| m.species() == Species::Pig)
             .unwrap()
             .id;
-        let pig_health = game
-            .mobs
-            .iter()
-            .find(|m| m.id == pig)
-            .unwrap()
-            .health;
+        let pig_health = game.mobs.iter().find(|m| m.id == pig).unwrap().health;
         game.lan_host(
             super::super::lan::LanSettings {
                 port: 0,

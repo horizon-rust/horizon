@@ -1254,18 +1254,11 @@ impl Game<'_> {
                 .menu
                 .as_ref()
                 .map(|m| m.window)
-                .or_else(|| {
-                    menus
-                        .and_then(|m| m.crafting.table.as_ref())
-                        .map(|t| t.0)
-                })
+                .or_else(|| menus.and_then(|m| m.crafting.table.as_ref()).map(|t| t.0))
                 .or_else(|| menus.and_then(|m| m.station.as_ref()).map(|s| s.window))
                 .or_else(|| play.and_then(|p| p.merchant.as_ref()).map(|m| m.window))
                 .or_else(|| play.and_then(|p| p.lectern.as_ref()).map(|l| l.window))
-                .or_else(|| {
-                    play.and_then(|p| p.mount_window.as_ref())
-                        .map(|m| m.window)
-                })
+                .or_else(|| play.and_then(|p| p.mount_window.as_ref()).map(|m| m.window))
                 .unwrap_or(0)
         };
         if container == current {

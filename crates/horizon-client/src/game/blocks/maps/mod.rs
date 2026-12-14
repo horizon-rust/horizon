@@ -1131,12 +1131,14 @@ impl Game<'_> {
     }
     fn loaded_last_id(&mut self) -> i32 {
         *self.maps.last_id.get_or_insert_with(|| {
-            horizon_client::save::read_saved_dat(&self.world_root.join("data/minecraft/maps/last_id.dat"))
-                .and_then(|t| match t.get("data")?.get("map")? {
-                    Tag::Int(v) => Some(*v),
-                    _ => None,
-                })
-                .unwrap_or(-1)
+            horizon_client::save::read_saved_dat(
+                &self.world_root.join("data/minecraft/maps/last_id.dat"),
+            )
+            .and_then(|t| match t.get("data")?.get("map")? {
+                Tag::Int(v) => Some(*v),
+                _ => None,
+            })
+            .unwrap_or(-1)
         })
     }
     fn next_map_id(&mut self) -> i32 {

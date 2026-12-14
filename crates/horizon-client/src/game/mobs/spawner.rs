@@ -387,9 +387,7 @@ impl Game<'_> {
             if self.spawner_tree_uuid_refused(&tag) {
                 return None;
             }
-            let bounds = horizon_client::mobs::spawn_selection::spawn_box(
-                x, y, z, width, height,
-            );
+            let bounds = horizon_client::mobs::spawn_selection::spawn_box(x, y, z, width, height);
             let key = l.provisional_id();
             planned.push(Planned::LoadedEntity(tag, key));
             (bounds, key, false)

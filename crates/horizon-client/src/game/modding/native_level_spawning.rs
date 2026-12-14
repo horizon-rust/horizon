@@ -47,8 +47,12 @@ impl Game<'_> {
         pos: [f64; 3],
         spawn: &EntitySpawn,
     ) -> Option<EntityRef> {
-        let rotation_finite = spawn.rotation.is_none_or(|r| r.iter().all(|v| v.is_finite()));
-        if spawn.owner.is_some() || !spawn.velocity.iter().all(|v| v.is_finite()) || !rotation_finite
+        let rotation_finite = spawn
+            .rotation
+            .is_none_or(|r| r.iter().all(|v| v.is_finite()));
+        if spawn.owner.is_some()
+            || !spawn.velocity.iter().all(|v| v.is_finite())
+            || !rotation_finite
         {
             return None;
         }

@@ -1981,7 +1981,9 @@ impl Game<'_> {
                     };
                     host.hub.guests.update(i, |g| {
                         g.saved_vehicle_waited += 1;
-                        if g.saved_vehicle_waited > crate::game::region_entities::ARRIVAL_STUCK_TICKS {
+                        if g.saved_vehicle_waited
+                            > crate::game::region_entities::ARRIVAL_STUCK_TICKS
+                        {
                             if let Some(horizon_core::nbt::Tag::Compound(p)) = &mut g.saved {
                                 p.remove(&"RootVehicle".into());
                             }
@@ -6918,7 +6920,8 @@ mod guest_recipe_retain_tests {
                 .unwrap()
                 .hub
                 .update_guest(12, |guest| {
-                    guest.recipe_book.recipes = [known.into(), unknown.into()].into_iter().collect();
+                    guest.recipe_book.recipes =
+                        [known.into(), unknown.into()].into_iter().collect();
                     guest.recipe_book.to_be_displayed =
                         [known.into(), unknown.into()].into_iter().collect();
                     playerdata::save_now_disk(guest, &game.world_root, true).unwrap();

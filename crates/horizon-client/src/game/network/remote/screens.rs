@@ -17,7 +17,8 @@ impl Game<'_> {
         if let Some(title) = self.remote.as_ref().and_then(|r| r.menu_title.clone()) {
             return Some(title);
         }
-        self.detached_menu().and_then(|detached| detached.title.clone())
+        self.detached_menu()
+            .and_then(|detached| detached.title.clone())
     }
     /// A language change reaches the server-sent components too: their titles
     /// are resolved when the packet arrives, with the session's language.

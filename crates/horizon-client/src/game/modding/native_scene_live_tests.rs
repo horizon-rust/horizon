@@ -1030,11 +1030,18 @@ fn a_scene_mod_particle_draws_its_own_sprite_set() {
                     .expect("the scene draws");
             }
             captured = Some((
-                game.gui.atlas.sprites.get("scenespark:particle/spark_a").cloned(),
-                game.gui.atlas.sprites.get("scenespark:particle/spark_b").cloned(),
+                game.gui
+                    .atlas
+                    .sprites
+                    .get("scenespark:particle/spark_a")
+                    .cloned(),
+                game.gui
+                    .atlas
+                    .sprites
+                    .get("scenespark:particle/spark_b")
+                    .cloned(),
                 batch.vertices.iter().map(|v| v.uv).collect(),
-                game
-                    .gui
+                game.gui
                     .atlas
                     .sprites
                     .keys()
@@ -1048,7 +1055,9 @@ fn a_scene_mod_particle_draws_its_own_sprite_set() {
     let _ = std::fs::remove_dir_all(&ns);
     let (spark_a, spark_b, uvs, spark_keys, positions) = captured.expect("the scene drew");
     assert!(
-        positions.iter().any(|(pos, _, _)| (pos[1] - 5.0).abs() < 1e-6),
+        positions
+            .iter()
+            .any(|(pos, _, _)| (pos[1] - 5.0).abs() < 1e-6),
         "the provider ticked the scene particle: {positions:?}"
     );
     let b = spark_b.expect("spark_b packed into the atlas");

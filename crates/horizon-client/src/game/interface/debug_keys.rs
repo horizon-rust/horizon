@@ -1531,7 +1531,10 @@ mod tests {
         assert_eq!(delta.start, [0.5, 64.0, 0.5]);
         assert_eq!(delta.end, [0.5, 64.0, 0.75]);
         // The rider slab is drawn in both passes.
-        assert_eq!(g.lines.iter().filter(|l| l.color == YELLOW).count(), 12 + 12 + 5);
+        assert_eq!(
+            g.lines.iter().filter(|l| l.color == YELLOW).count(),
+            12 + 12 + 5
+        );
         // Flag off (its default), or no local server: client view only.
         for both in [(true, false), (false, true), (false, false)] {
             let g = draw(both.0, both.1);

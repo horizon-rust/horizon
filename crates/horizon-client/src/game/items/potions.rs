@@ -2157,7 +2157,8 @@ impl Game<'_> {
             }
             keep
         });
-        self.breath_clouds.restore(clouds, RestoreOrder::SpawnsFirst);
+        self.breath_clouds
+            .restore(clouds, RestoreOrder::SpawnsFirst);
         // A cloud that expired on its own takes its `noPhysics` write with it.
         for id in expired {
             self.forget_entity(id);
@@ -2187,11 +2188,13 @@ impl Game<'_> {
                 Vec3::new(c.at[0] + r, c.at[1] + 0.5, c.at[2] + r),
             );
             if self.bounds_in_water(bounds)
-                && let Some(horizon_core::nbt::Tag::Compound(raw)) =
-                    self.persist.raw.get_mut(&c.id)
+                && let Some(horizon_core::nbt::Tag::Compound(raw)) = self.persist.raw.get_mut(&c.id)
                 && raw.contains_key(&"fall_distance".into())
             {
-                raw.insert("fall_distance".into(), horizon_core::nbt::Tag::Double(0.0_f64.to_bits()));
+                raw.insert(
+                    "fall_distance".into(),
+                    horizon_core::nbt::Tag::Double(0.0_f64.to_bits()),
+                );
             }
         }
         c.age = c.age.wrapping_add(1);
@@ -2250,7 +2253,8 @@ impl Game<'_> {
                 inside.push((Victim::Player(p.who), p.position.x, p.position.z));
             }
         }
-        if first_mob.is_some_and(|first| first < c.join) && !self.cloud_dose_needs_mods(&potion.effects)
+        if first_mob.is_some_and(|first| first < c.join)
+            && !self.cloud_dose_needs_mods(&potion.effects)
         {
             // A mob joined before this cloud: its mob doses wait for their place in the
             // mob loop. The players' are given here, as `ServerPlayer.doTick` runs
@@ -2272,7 +2276,14 @@ impl Game<'_> {
                 break;
             };
             let looks = (&p.hidden[..], &p.ambient[..], p.settings.duration_scale);
-            self.cloud_affect(victim, &p.effects, looks, c.at, &p.source, (p.owner, p.guest));
+            self.cloud_affect(
+                victim,
+                &p.effects,
+                looks,
+                c.at,
+                &p.source,
+                (p.owner, p.guest),
+            );
             if !used(c) {
                 return false;
             }
@@ -2406,10 +2417,8 @@ impl Game<'_> {
                                 ) && owner == Some(Who::Player)
                                     && let Some(uuid) = self.player_uuid_of(guest)
                                 {
-                                    self.last_hurt_by_player.insert(
-                                        mob,
-                                        PlayerCredit(ints_uuid(uuid)),
-                                    );
+                                    self.last_hurt_by_player
+                                        .insert(mob, PlayerCredit(ints_uuid(uuid)));
                                 }
                                 // What the mob's Resistance and absorption took goes to the
                                 // cloud's owner, as a projectile's does.

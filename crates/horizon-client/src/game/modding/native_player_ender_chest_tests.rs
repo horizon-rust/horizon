@@ -202,10 +202,7 @@ fn an_over_max_stack_written_to_an_ender_slot_is_limited_to_the_container_max() 
             "minecraft:max_stack_size",
             Some(horizon_core::nbt::Tag::Byte(99)),
         );
-        assert!(game.slot_set(
-            &super::commands::items::Slot::Ender(2),
-            Some(wide),
-        ));
+        assert!(game.slot_set(&super::commands::items::Slot::Ender(2), Some(wide),));
         assert_eq!(game.ender_items[2].as_ref().map(|s| s.count), Some(99));
     });
 }

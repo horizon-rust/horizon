@@ -61,7 +61,8 @@ impl Game<'_> {
             self.hurt_armor(&hit_source, damage);
             self.refresh_armor_protection();
         }
-        let outcome = self.player
+        let outcome = self
+            .player
             .as_mut()
             .ok_or("missing damage target")?
             .finish_hurt(
@@ -74,9 +75,7 @@ impl Game<'_> {
         // health later can miss a complete simulation step, and a guest's damage belongs to that
         // guest rather than the host's controller.
         if self.lan_acting.is_none() && outcome.dealt > 0.0 {
-            self.input_feedback(horizon_client::input_source::Feedback::Hurt(
-                outcome.dealt,
-            ));
+            self.input_feedback(horizon_client::input_source::Feedback::Hurt(outcome.dealt));
         }
         Ok(outcome)
     }

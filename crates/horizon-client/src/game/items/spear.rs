@@ -161,11 +161,7 @@ impl Game<'_> {
             .filter(|(_, m)| {
                 m.alive()
                     && !m.removed
-                    && !shares_root_vehicle(
-                        &self.mobs,
-                        (own, self.riding),
-                        (m.id, m.extra.mount),
-                    )
+                    && !shares_root_vehicle(&self.mobs, (own, self.riding), (m.id, m.extra.mount))
             })
             .map(|(i, m)| (i, m.bounds()))
             .collect()
@@ -351,11 +347,8 @@ impl Game<'_> {
             let level = crate::game::entity::damage_level_of!(self, &attack);
             self.mobs[index].knockback_full(level, 0.4, xd, zd, &source, total, false);
             let victim = self.mobs[index].position;
-            let (strength, _) = self.extra_knockback(
-                &kind,
-                Some([victim.x, victim.y, victim.z]),
-                0.0,
-            );
+            let (strength, _) =
+                self.extra_knockback(&kind, Some([victim.x, victim.y, victim.z]), 0.0);
             if strength > 0.0 {
                 let level = crate::game::entity::damage_level_of!(self, &attack);
                 self.mobs[index].knockback_full(
@@ -373,7 +366,10 @@ impl Game<'_> {
         }
         // `Player.stabAttack`: `!target.is(CANNOT_BE_DISMOUNTED_BY_ITEM_USAGE)`.
         let dismounted = dismounts
-            && !self.mobs[index].kind.flags.cannot_be_dismounted_by_item_usage
+            && !self.mobs[index]
+                .kind
+                .flags
+                .cannot_be_dismounted_by_item_usage
             && self.mobs[index].extra.mount.is_some();
         if dismounted {
             self.dismount_mob(id);

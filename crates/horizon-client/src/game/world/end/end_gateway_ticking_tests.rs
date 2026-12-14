@@ -124,8 +124,7 @@ fn a_fast_item_crosses_an_end_gateway_with_no_other_portal_loaded() {
         .insert((2, 0), Arc::new(Chunk::empty(2, 0)));
     game.load_ticking_neighbourhood(2, 0);
     game.world.set(40, 64, 8, gateway).unwrap();
-    game.dropped
-        .push(item(1, Vec3::new(38.5, 64.2, 8.5)));
+    game.dropped.push(item(1, Vec3::new(38.5, 64.2, 8.5)));
     game.update_chunk_tickets();
     assert!(
         game.entity_ticking_area()(40, 8),

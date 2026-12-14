@@ -228,9 +228,7 @@ fn merging_id_cannot_change_an_arrows_class_and_removing_owner_clears_it() {
         assert!(p.is_spectral_arrow());
         assert!(p.arrow.as_deref().unwrap().spectral);
         assert_eq!(p.arrow.as_deref().unwrap().spectral_duration, 600);
-        assert!(game.run_command(
-            "data remove entity 00001234-0000-0000-0000-000000000004 item"
-        ));
+        assert!(game.run_command("data remove entity 00001234-0000-0000-0000-000000000004 item"));
         let p = game
             .creatures
             .projectiles

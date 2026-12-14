@@ -609,13 +609,13 @@ impl Game<'_> {
             });
             *stack = written;
         } else {
-            stack.data_mut().set_writable_pages(
-                if pages.iter().all(String::is_empty) {
+            stack
+                .data_mut()
+                .set_writable_pages(if pages.iter().all(String::is_empty) {
                     Vec::new()
                 } else {
                     pages
-                },
-            );
+                });
             stack.tidy();
         }
     }
@@ -1224,7 +1224,9 @@ impl Game<'_> {
         if let Some(BlockEntity::Lectern(l)) = self.world.block_entities.get_mut(&key) {
             l.book = Some(book);
         }
-        if award_stat { self.award_custom_stat("interact_with_lectern", 1); }
+        if award_stat {
+            self.award_custom_stat("interact_with_lectern", 1);
+        }
         self.open_book(BookScreen::View {
             pages,
             page,

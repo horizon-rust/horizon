@@ -6,9 +6,7 @@
 //! layers, each through the guard renderers draw through ([`Game::guarded_entity_draw`]). With no
 //! layer at all, a frame checks one flag per entity and builds nothing.
 use super::{
-    Game,
-    entity_type_rows::EntityTypeRows,
-    native_entity_renderers::Resolved,
+    Game, entity_type_rows::EntityTypeRows, native_entity_renderers::Resolved,
     native_mob_draw::mob_pose,
 };
 use glam::{DVec3, Mat4};

@@ -2151,7 +2151,11 @@ impl Game<'_> {
                 // The mods hear the teleport into another level, with the
                 // player's state swapped in.
                 // Only a pearl's owner leaves a level that is not the one in place.
-                let cause = if t.from.is_some() { "ender_pearl" } else { "command" };
+                let cause = if t.from.is_some() {
+                    "ender_pearl"
+                } else {
+                    "command"
+                };
                 g.teleported_because(uuid, &name, origin, t.at, t.dim.id(), cause);
                 // A pearl hurts its owner after the move, in the level arrived
                 // in (`ThrownEnderpearl.onHit` hurts the returned player).

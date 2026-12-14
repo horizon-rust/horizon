@@ -137,8 +137,7 @@ fn a_custom_levels_biome_sets_its_moon() {
     game.build_registries();
     game.world.health_rules.difficulty = Difficulty::Normal;
     let at = [8.5, 100.0, 8.5];
-    let biome_file =
-        serde_json::json!({"attributes": {"minecraft:visual/moon_phase": "new_moon"}});
+    let biome_file = serde_json::json!({"attributes": {"minecraft:visual/moon_phase": "new_moon"}});
     let biomes = game
         .res
         .biomes()

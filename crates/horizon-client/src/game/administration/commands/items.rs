@@ -2031,10 +2031,7 @@ mod ender_mint_tests {
         fn alerts(&self, _: &mut Vec<Alert>) {}
         fn flush(&self, _: Flush) {}
         fn minted(&self, m: &Minted) {
-            self.0
-                .lock()
-                .unwrap()
-                .push((m.item.to_string(), m.count));
+            self.0.lock().unwrap().push((m.item.to_string(), m.count));
         }
     }
 
@@ -2048,11 +2045,7 @@ mod ender_mint_tests {
         with_guests(|game| {
             let mints = Arc::new(Mutex::new(Vec::new()));
             let sink: Arc<Mints> = Arc::new(Mints(mints.clone()));
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .set_provenance(Some(sink));
+            game.lan.as_mut().unwrap().hub.set_provenance(Some(sink));
             game.ender_items = vec![None; 27];
             assert!(game.slot_set_minted_by_command(
                 &Slot::Ender(0),
