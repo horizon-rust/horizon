@@ -543,12 +543,9 @@ impl Game<'_> {
                     };
                     self.own_sound(conn, &sounds.step, volume, pitch);
                 }
-                MotionEvent::Chime { volume, pitch } => self.own_sound(
-                    conn,
-                    "minecraft:block.amethyst_block.chime",
-                    volume,
-                    pitch,
-                ),
+                MotionEvent::Chime { volume, pitch } => {
+                    self.own_sound(conn, "minecraft:block.amethyst_block.chime", volume, pitch)
+                }
                 MotionEvent::Swim { volume, pitch } => {
                     self.own_sound(conn, "minecraft:entity.player.swim", volume, pitch);
                 }

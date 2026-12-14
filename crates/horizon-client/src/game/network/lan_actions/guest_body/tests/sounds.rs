@@ -64,7 +64,8 @@ fn scene() -> (Game<'static>, mpsc::Receiver<Out>, mpsc::Receiver<Out>) {
 fn scene_of(
     walker_address: std::net::SocketAddr,
 ) -> (Game<'static>, mpsc::Receiver<Out>, mpsc::Receiver<Out>) {
-    let mut g = crate::game::native_machines::tests::server_game();
+    // The returned game borrows its resources slot for the test's whole run.
+    let mut g = crate::game::native_machines::tests::server_game(Box::leak(Box::new(None)));
     let (walker, listener) = prepare(&mut g, walker_address, "minecraft:stone");
     (g, walker, listener)
 }
@@ -77,13 +78,7 @@ fn prepare(
 ) -> (mpsc::Receiver<Out>, mpsc::Receiver<Out>) {
     g.build_registries();
     g.set_allow_commands(true);
-    let floor = g
-        .pack
-        .assets
-        .registry
-        .default_state(floor)
-        .unwrap()
-        .0;
+    let floor = g.pack.assets.registry.default_state(floor).unwrap().0;
     let water = g
         .pack
         .assets
