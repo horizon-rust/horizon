@@ -71,12 +71,12 @@ fn resolve_fluid_visual(
     light_level: impl FnOnce(FluidKey) -> u8,
 ) -> Result<FluidBoxVisual, FluidBoxError> {
     let id = mod_api::__private::fluid_id(key).ok_or(FluidBoxError::UnsupportedFluid)?;
-    fluid_visual(id, sprite_layer, look, move || light_level(key))
+    visual_for_id(id, sprite_layer, look, move || light_level(key))
 }
 
 /// [`resolve_fluid_visual`] by fluid id, so a flowing form's resolution can be pinned without
 /// a registered flowing key.
-fn fluid_visual(
+fn visual_for_id(
     id: &str,
     sprite_layer: impl FnOnce(&str) -> Option<u32>,
     look: impl Fn(&str) -> Option<FluidLook>,
@@ -311,7 +311,7 @@ mod tests {
     fn flowing_fluids_draw_their_sources_look_and_vanilla_still() {
         // A mod fluid's flowing form has no look of its own: it draws its source's. No
         // flowing mod key is registered in the test fixture, so resolve by id.
-        let visual = fluid_visual(
+        let visual = visual_for_id(
             "test:flowing_oil",
             |sprite| (sprite == "test:block/oil_still").then_some(5),
             |id| {
