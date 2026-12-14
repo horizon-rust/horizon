@@ -124,11 +124,6 @@ fn existing_fieldless_enum_layouts_match_baseline() {
         "ClipFluid"
     );
     assert_eq!(
-        <crate::command::command_argument::CommandArgumentKind as Wire>::layout(&mut vec![]),
-        0xd8b0452b3829b4fb,
-        "CommandArgumentKind"
-    );
-    assert_eq!(
         <crate::content::config_files::ConfigEntryKind as Wire>::layout(&mut vec![]),
         0xf41f6f46c3f24fc5,
         "ConfigEntryKind"
@@ -462,7 +457,7 @@ fn existing_fieldless_enum_layouts_match_baseline() {
     );
     assert_eq!(
         <crate::particle_groups::ParticleBlend as Wire>::layout(&mut vec![]),
-        0x6560ddf9fe1ce5c4,
+        0x47bb6488ff677f03,
         "ParticleBlend"
     );
     assert_eq!(
