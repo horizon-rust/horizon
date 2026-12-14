@@ -11,10 +11,11 @@
 //! `LivingEntity.onAttributeUpdated` does; joining or leaving a team remakes the
 //! connections with the team's colour (`ServerScoreboard.updatePlayerWaypoint`).
 use crate::fast_hash::FxHashMap as HashMap;
+use horizon_core::identifier::Identifier;
 use horizon_protocol::packets::play::{
     Clientbound as C, TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation,
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 /// A waypoint packet encoded once, for every receiver it goes to.
 pub struct Encoded {
@@ -115,14 +116,16 @@ pub fn team_rgb(color: &str) -> Option<i32> {
 /// Waypoint.Icon.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Icon {
-    pub style: String,
+    pub style: Identifier,
     pub color: Option<i32>,
 }
 
 impl Default for Icon {
     fn default() -> Self {
+        static DEFAULT: LazyLock<Identifier> =
+            LazyLock::new(|| Identifier::parse("minecraft:default").unwrap());
         Self {
-            style: "minecraft:default".into(),
+            style: DEFAULT.clone(),
             color: None,
         }
     }
@@ -1491,7 +1494,7 @@ mod tests {
     }
 
     /// What a connection to `source` shows, as (operation, style, colour).
-    fn icons(out: &[(u32, Sent)], conn: u32) -> Vec<(i32, String, Option<i32>)> {
+    fn icons(out: &[(u32, Sent)], conn: u32) -> Vec<(i32, Identifier, Option<i32>)> {
         out.iter()
             .filter(|(c, _)| *c == conn)
             .map(|(_, p)| match p.packet() {
@@ -1511,29 +1514,22 @@ mod tests {
         let out = w.tick(&[a.clone(), b.clone()], &[], true);
         assert_eq!(
             icons(&out, 10),
-            [(0, "minecraft:default".into(), None)],
+            [(0, Identifier::parse("minecraft:default").unwrap(), None)],
             "A sees B's default icon"
         );
         assert!(w.tick(&[a.clone(), b.clone()], &[], true).is_empty());
 
+        let flag = Identifier::parse("example:flag").unwrap();
         b.icon = Icon {
-            style: "example:flag".into(),
+            style: flag.clone(),
             color: Some(0x12_34AB),
         };
         let out = w.tick(&[a.clone(), b.clone()], &[], true);
         assert_eq!(
             icons(&out, 10),
             [
-                (
-                    waypoint_operation::UNTRACK,
-                    "minecraft:default".into(),
-                    None
-                ),
-                (
-                    waypoint_operation::TRACK,
-                    "example:flag".into(),
-                    Some(0x12_34AB)
-                ),
+                (waypoint_operation::UNTRACK, Icon::default().style, None),
+                (waypoint_operation::TRACK, flag.clone(), Some(0x12_34AB)),
             ]
         );
         // B's own bar shows A as before: B's icon is not A's.
@@ -1545,11 +1541,7 @@ mod tests {
         let out = w.tick(&[a.clone(), b.clone()], &[], true);
         assert_eq!(
             icons(&out, 10).last(),
-            Some(&(
-                waypoint_operation::TRACK,
-                "example:flag".into(),
-                Some(0x12_34AB)
-            ))
+            Some(&(waypoint_operation::TRACK, flag, Some(0x12_34AB)))
         );
     }
 
@@ -1562,15 +1554,13 @@ mod tests {
         b.transmit_range = 0.0;
         let mut w = Waypoints::default();
         w.tick(&[a.clone(), b.clone()], &[], true);
-        b.icon.style = "example:flag".into();
+        let flag = Identifier::parse("example:flag").unwrap();
+        b.icon.style = flag.clone();
         assert!(w.tick(&[a.clone(), b.clone()], &[], true).is_empty());
         // Showing again carries the new style.
         b.transmit_range = PLAYER_RANGE;
         let out = w.tick(&[a, b], &[], true);
-        assert_eq!(
-            icons(&out, 10),
-            [(waypoint_operation::TRACK, "example:flag".into(), None)]
-        );
+        assert_eq!(icons(&out, 10), [(waypoint_operation::TRACK, flag, None)]);
     }
 
     #[test]
@@ -1785,7 +1775,7 @@ mod tests {
                             5 => {
                                 p.icon = if p.icon == Icon::default() {
                                     Icon {
-                                        style: "example:flag".into(),
+                                        style: Identifier::parse("example:flag").unwrap(),
                                         color: Some(0x12_34AB),
                                     }
                                 } else {
