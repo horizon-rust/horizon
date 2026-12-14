@@ -413,11 +413,16 @@ impl Game<'_> {
             Target::Player => self
                 .player
                 .as_ref()
-                .map(|p| (p.fall_distance, p.fall_flying)),
+                .map(|p| (p.fall_distance, p.fall_flying || p.flying)),
             Target::Guest(conn) => self
                 .command_guest(conn)
                 .and_then(|g| g.motion.as_ref())
-                .map(|p| (p.fall_distance, p.fall_flying)),
+                .map(|p| (p.fall_distance, p.fall_flying || p.flying)),
+            Target::Trident(id) => self
+                .tridents
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| (t.fall_distance, false)),
             Target::Mob(id) => self
                 .mob_by_id(id)
                 .map(|m| (m.fall_distance, m.extra.fall_flying)),
@@ -548,6 +553,7 @@ impl Game<'_> {
         let direct_kind = direct.and_then(|(e, _)| self.entity_kind(e).map(|k| k.id(self)));
         let causing_kind = causing.and_then(|(e, _)| self.entity_kind(e).map(|k| k.id(self)));
         let origin = self.target_position(victim_target);
+        let place = origin.map(|origin| self.loot_place_at(origin, None));
         let this_motion = self.enchantment_target_motion(victim_target);
         let direct_motion = direct.and_then(|(_, t)| self.enchantment_target_motion(t));
         let attacker_motion = causing.and_then(|(_, t)| self.enchantment_target_motion(t));
@@ -563,6 +569,7 @@ impl Game<'_> {
             direct_motion,
             items: Some(world_items!(self)),
             origin,
+            place: place.as_ref(),
             ..Default::default()
         };
         let mut level_random = self.world.random.clone();

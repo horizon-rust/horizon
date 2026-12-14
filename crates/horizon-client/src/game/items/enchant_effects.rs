@@ -301,6 +301,7 @@ impl Game<'_> {
             is_direct: true,
             damage_type: Some(damage_type),
             direct_motion,
+            attacker_motion: direct_motion,
             items: None,
             ..Default::default()
         };
