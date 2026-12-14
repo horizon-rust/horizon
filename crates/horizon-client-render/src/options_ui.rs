@@ -1931,7 +1931,7 @@ pub struct OptionsUi {
     /// Controller Settings, on the settings shell.
     controller: shell::Shell<crate::controller_ui::ControllerScreen>,
     /// Horizon Extras, on the settings shell.
-    extras: shell::Shell<crate::extras_ui::ExtrasScreen>,
+    pub(crate) extras: shell::Shell<crate::extras_ui::ExtrasScreen>,
     /// The radial menu's pages, on the settings shell.
     radial: shell::Shell<crate::radial_editor::RadialScreen>,
     /// The list of actions for one of the radial menu's slots.
@@ -4109,7 +4109,9 @@ impl OptionsUi {
                         // `PackSelectionModel.commit` already drops `server/…`
                         // ids; keep the same filter if the screen is rebuilt.
                         let ids = crate::packs::player_pack_ids(ids);
-                        s.resource_packs = ids.clone();
+                        // The High Contrast option follows this list: a pack
+                        // removed here must not leave the option reading on.
+                        s.set_resource_packs(ids.clone());
                         self.pack_selection = ids.clone();
                         events.push(Event::Packs(ids));
                     }
@@ -9495,4 +9497,4 @@ fn preset_from_slider(v: f32) -> usize {
 #[path = "options_ui_graphics_tests.rs"]
 mod graphics_tests;
 #[path = "options_ui_pages.rs"]
-mod pages;
+pub(crate) mod pages;
