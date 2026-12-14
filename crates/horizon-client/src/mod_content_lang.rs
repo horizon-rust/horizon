@@ -1,20 +1,44 @@
-use horizon_mod_package::content::Content;
 use std::collections::BTreeMap;
 
-pub(super) struct ModLangSource<'a>(pub(super) &'a Content);
+/// One mod's English lang files, read once up front: the shared loader probes
+/// every source for every namespace, and reopening the mod archive per probe
+/// would cost far more than the files themselves.
+pub(super) struct ModLangSource {
+    namespaces: Vec<String>,
+    files: BTreeMap<String, Vec<u8>>,
+}
 
-impl crate::lang::ResourceSource for ModLangSource<'_> {
+impl ModLangSource {
+    fn preload(namespaces: Vec<String>, read: impl Fn(&str) -> Option<Vec<u8>>) -> Self {
+        let files = namespaces
+            .iter()
+            .filter_map(|ns| {
+                let path = format!("assets/{ns}/lang/en_us.json");
+                read(&path).map(|bytes| (path, bytes))
+            })
+            .collect();
+        Self { namespaces, files }
+    }
+}
+
+impl crate::lang::ResourceSource for ModLangSource {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        self.0.file(path).ok()
+        self.files.get(path).cloned()
     }
     fn namespaces(&self) -> Vec<String> {
-        self.0.namespaces.clone()
+        self.namespaces.clone()
     }
 }
 
 pub(super) fn for_mods(mods: &[&super::ContentMod]) -> BTreeMap<String, String> {
-    let mod_sources: Vec<ModLangSource<'_>> =
-        mods.iter().map(|m| ModLangSource(&m.content)).collect();
+    let mod_sources: Vec<ModLangSource> = mods
+        .iter()
+        .map(|m| {
+            ModLangSource::preload(m.content.namespaces.clone(), |path| {
+                m.content.file(path).ok()
+            })
+        })
+        .collect();
     let sources: Vec<&dyn crate::lang::ResourceSource> = mod_sources
         .iter()
         .map(|s| s as &dyn crate::lang::ResourceSource)

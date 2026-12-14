@@ -1584,6 +1584,12 @@ fn merge_kind(name: &str) -> Option<Merge> {
     if rest == "sounds.json" {
         return Some(Merge::Sounds);
     }
+    // `deprecated.json` holds translation metadata (removed/renamed lists),
+    // not strings: merging it through the lang loader would drop the lists.
+    // It stacks like any other file, so the topmost pack's copy wins whole.
+    if rest == "lang/deprecated.json" {
+        return None;
+    }
     let dir = rest.strip_suffix(".json")?.split_once('/')?.0;
     match dir {
         "lang" => Some(Merge::Lang),
@@ -2638,6 +2644,8 @@ mod tests {
             merge_kind("assets/minecraft/lang/en_us.json"),
             Some(Merge::Lang)
         );
+        // Translation metadata, not strings: never merged through the lang loader.
+        assert_eq!(merge_kind("assets/minecraft/lang/deprecated.json"), None);
         assert_eq!(
             merge_kind("assets/minecraft/sounds.json"),
             Some(Merge::Sounds)
