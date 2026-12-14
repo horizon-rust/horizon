@@ -443,7 +443,16 @@ pub fn villager_reputation_tick<L: VillagerLevel + ?Sized>(l: &mut L) {
             std::mem::take(&mut villager::ext_mut(&mut l.parts().mobs[i]).pending_hurt_by);
         let resolved: Vec<(Who, [i32; 4])> = pending
             .into_iter()
-            .filter_map(|attacker| l.hurt_by_uuid(at, attacker).map(|uuid| (attacker, uuid)))
+            .filter_map(|(attacker, stamped)| {
+                // A player hit stamped when it landed names its own attacker;
+                // only an unstamped one falls back to the victim's last
+                // remembered player credit.
+                let uuid = match attacker {
+                    Who::Player => stamped.or_else(|| l.hurt_by_uuid(at, attacker)),
+                    Who::Mob(_) => l.hurt_by_uuid(at, attacker),
+                };
+                uuid.map(|uuid| (attacker, uuid))
+            })
             .collect();
         let count = apply_hurt_gossip(&mut l.parts().mobs[i], &resolved);
         angry.extend(std::iter::repeat_n(at, count));
@@ -633,22 +642,30 @@ mod tests {
             0.0,
         );
         let player_uuid = [1, 2, 3, 4];
+        let other_player_uuid = [9, 10, 11, 12];
         let zombie_uuid = [5, 6, 7, 8];
 
         let mut test_level = TestLevel::new(0);
-        // Player hit (1.0) followed by a stronger mob hit (3.0) in the same tick,
-        // plus a no-anger hit (4.0) which must not queue gossip.
-        assert!(villager_mob.damage(
-            &mut test_level.level(),
-            1.0,
-            Damage {
-                kind: DamageKind::PlayerAttack,
-                attacker: Some(Who::Player),
-                from: Some([1.5, 64.0, 0.5]),
-                attacker_species: None,
-                direct: true,
-            },
-        ));
+        // Player hit (1.0), a stronger mob hit (3.0), a second player's hit
+        // (5.0), plus a no-anger hit (6.0) which must not queue gossip. Each
+        // player hit is stamped with its attacker's UUID as it lands, as the
+        // game does in `remember_mob_player_credit`.
+        let player_hit = |amount, mob: &mut Mob, level: &mut _| {
+            assert!(mob.damage(
+                level,
+                amount,
+                Damage {
+                    kind: DamageKind::PlayerAttack,
+                    attacker: Some(Who::Player),
+                    from: Some([1.5, 64.0, 0.5]),
+                    attacker_species: None,
+                    direct: true,
+                    direct_on_fire: false,
+                },
+            ));
+        };
+        player_hit(1.0, &mut villager_mob, &mut test_level.level());
+        villager::ext_mut(&mut villager_mob).stamp_pending_hurt_by_player(player_uuid);
         assert!(villager_mob.damage(
             &mut test_level.level(),
             3.0,
@@ -658,28 +675,42 @@ mod tests {
                 from: Some([1.5, 64.0, 0.5]),
                 attacker_species: Some(Species::Zombie),
                 direct: true,
+                direct_on_fire: false,
             },
         ));
+        player_hit(5.0, &mut villager_mob, &mut test_level.level());
+        villager::ext_mut(&mut villager_mob)
+            .stamp_pending_hurt_by_player(other_player_uuid);
         assert!(villager_mob.damage(
             &mut test_level.level(),
-            4.0,
+            6.0,
             Damage {
                 kind: DamageKind::MobAttackNoAggro,
                 attacker: Some(Who::Mob(zombie.id)),
                 from: Some([1.5, 64.0, 0.5]),
                 attacker_species: Some(Species::Goat),
                 direct: true,
+                direct_on_fire: false,
             },
         ));
 
         let pending = std::mem::take(&mut villager::ext_mut(&mut villager_mob).pending_hurt_by);
-        assert_eq!(pending, vec![Who::Player, Who::Mob(zombie.id)]);
+        assert_eq!(
+            pending,
+            vec![
+                (Who::Player, Some(player_uuid)),
+                (Who::Mob(zombie.id), None),
+                (Who::Player, Some(other_player_uuid)),
+            ]
+        );
 
+        // The tick's resolution: a stamped player hit keeps its own attacker,
+        // a mob hit resolves through the mob.
         let resolved: Vec<(Who, [i32; 4])> = pending
             .into_iter()
-            .filter_map(|attacker| {
+            .filter_map(|(attacker, stamped)| {
                 let uuid = match attacker {
-                    Who::Player => Some(player_uuid),
+                    Who::Player => stamped,
                     Who::Mob(id) if id == zombie.id => Some(zombie_uuid),
                     Who::Mob(_) => None,
                 }?;
@@ -688,12 +719,18 @@ mod tests {
             .collect();
         let angry_events = apply_hurt_gossip(&mut villager_mob, &resolved);
 
-        assert_eq!(angry_events, 1, "only the player hit emits angry particles");
+        assert_eq!(angry_events, 2, "only the player hits anger the villager");
         let ext = villager::ext(&villager_mob).expect("villager ext present");
         assert!(ext.pending_hurt_by.is_empty(), "drained queue stays empty");
         assert_eq!(
             ext.gossips.get(player_uuid, GossipType::MinorNegative),
-            gossip::REPUTATION_CHANGE_PER_EVENT
+            gossip::REPUTATION_CHANGE_PER_EVENT,
+            "the first player's hit counts against the first player only"
+        );
+        assert_eq!(
+            ext.gossips.get(other_player_uuid, GossipType::MinorNegative),
+            gossip::REPUTATION_CHANGE_PER_EVENT,
+            "the second player's hit counts against the second player only"
         );
         assert_eq!(
             ext.gossips.get(zombie_uuid, GossipType::MinorNegative),

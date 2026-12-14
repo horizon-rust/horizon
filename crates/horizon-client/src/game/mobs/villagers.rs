@@ -516,6 +516,10 @@ mod off_level_tests {
 mod witness_tests;
 
 #[cfg(test)]
+#[path = "tests/villager_hurt_gossip_tests.rs"]
+mod hurt_gossip_tests;
+
+#[cfg(test)]
 mod birth_tests {
     use super::*;
     use horizon_client::mobs::MobEvent;
