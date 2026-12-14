@@ -529,6 +529,25 @@ fn spawn_test_falling_block(
     });
 }
 
+/// An entity spawned straight into a local list still needs the remote
+/// client's tracked-entity entry for `Game::entity` handles (and
+/// `targeting_entity_hit`) to resolve it, as a server-sent AddEntity would.
+fn track_test_entity(game: &mut Game<'_>, id: u32, kind: &str, position: [f64; 3]) {
+    if let Some(r) = game.remote.as_mut() {
+        r.entities.insert(
+            id as i32,
+            crate::game::remote::Tracked {
+                kind: kind.to_owned(),
+                uuid: u128::from(id),
+                position,
+                codec_base: position,
+                silent: false,
+                vehicle: None,
+            },
+        );
+    }
+}
+
 fn check_falling_blocks_and_camera_vehicle_chain() {
     let spy = ClickSpy::default();
     let mods = vec![mod_api::ModEntry::new(
@@ -574,6 +593,7 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
 
             let falling_id = 801_u32;
             spawn_test_falling_block(game, falling_id, sand, Vec3::new(0.5, 65.0, 5.5));
+            track_test_entity(game, falling_id, "minecraft:falling_block", [0.5, 65.0, 5.5]);
             let falling_ref = game.entity(falling_id).unwrap();
 
             // Open view: falling block is picked by crosshair, remote object hit, and client targeting.
@@ -683,14 +703,22 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
             game.add_primed_tnt(BlockPos::new(0, 65, 5), 0.0, 80, None, None);
             let chained_tnt_id = game.tnts[0].id;
             game.tnts[0].position = Vec3::new(0.5, 65.0, 5.3);
+            track_test_entity(game, chained_tnt_id, "minecraft:tnt", [0.5, 65.0, 5.3]);
             game.mobs.push(horizon_client::mobs::Mob::new(
                 902,
                 cow,
                 Vec3::new(0.5, 65.0, 5.4),
                 0.0,
             ));
+            track_test_entity(game, 902, "minecraft:cow", [0.5, 65.0, 5.4]);
             let outside_falling_id = 804_u32;
             spawn_test_falling_block(game, outside_falling_id, sand, Vec3::new(0.5, 65.0, 6.0));
+            track_test_entity(
+                game,
+                outside_falling_id,
+                "minecraft:falling_block",
+                [0.5, 65.0, 6.0],
+            );
 
             game.riding = Some(901);
             if let Some(r) = game.remote.as_mut() {
