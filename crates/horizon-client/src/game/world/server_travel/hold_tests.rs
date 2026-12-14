@@ -680,8 +680,21 @@ fn a_gateway_jump_holds_the_player_until_its_exit_is_found() {
         "the player waits at the tentative destination {want:?}, at {at:?}"
     );
     // A falling move while held is not heard: the player cannot fall out of
-    // the world from a spot with no ground under it yet.
+    // the world from a spot with no ground under it yet. Accept the jump's
+    // teleport first, so the move is not merely ignored as one sent before
+    // the client accepted it.
     game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+        guest.inbox.push_back(InboxItem::Packet(
+            S::AcceptTeleportation(play::AcceptTeleportation {
+                id: guest.teleport_counter,
+                x: at[0],
+                y: at[1],
+                z: at[2],
+                yaw: guest.yaw,
+                pitch: guest.pitch,
+            }),
+            None,
+        ));
         guest.inbox.push_back(InboxItem::Packet(
             S::MovePlayerPos(play::MovePlayerPos {
                 x: at[0],

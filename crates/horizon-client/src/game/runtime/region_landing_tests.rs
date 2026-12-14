@@ -199,6 +199,14 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
             let handed = a.regions.tasks.take_handoffs(|_| true);
             assert_eq!(handed.len(), 1);
             assert_eq!(handed[0].kit.guest.conn, 12);
+            // The jump's hold travels in the kit: wherever this game (or the
+            // server game, while the player is a stray) next places them at
+            // the tentative spot, none of their moves is heard there until
+            // the adopted trip lands them at the found exit.
+            assert!(
+                handed[0].kit.guest.landing && handed[0].kit.guest.tp_held,
+                "the handed-off player carries the jump's hold"
+            );
             assert_eq!(handed[0].arrival.dim, dim);
             assert_eq!(handed[0].arrival.position, [-3999.5, 64.0, 0.5]);
             // Where they arrive, the game holding them finishes the jump: a trip that waits for the exit's chunks.
