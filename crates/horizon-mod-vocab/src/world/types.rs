@@ -1147,10 +1147,10 @@ pub enum SpawnSource {
     Block(BlockPos),
 }
 
-/// The spawner that asked for a spawn check (`MobSpawnEvent.PositionCheck.getSpawner`) or
-/// activity check (`spawner_active`): `Block` for a monster spawner block, `Trial` for a trial
-/// spawner block, and `Minecart` for a spawner minecart. Natural spawning, chunk generation,
-/// patrols, sieges, reinforcements and a spawner minecart pass `None` to the spawn checks.
+/// The spawner block that asked for a spawn check (`MobSpawnEvent.PositionCheck.getSpawner`):
+/// what `mob_spawn_placement_check` and `mob_spawn_position_check` get when a block spawns the
+/// mob. Natural spawning, chunk generation, patrols, sieges, reinforcements and a spawner
+/// minecart have none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -1162,6 +1162,21 @@ pub enum Spawner {
     },
     /// A trial spawner block (`TrialSpawnerBlockEntity`).
     Trial {
+        /// Where the block is.
+        pos: BlockPos,
+    },
+}
+
+/// The monster spawner whose activity `spawner_active` asks about (`BaseSpawner.isNearPlayer`):
+/// `Block` for a monster spawner block, `Minecart` for a spawner minecart. Its own type, not
+/// [`Spawner`]: `Spawner` is what the spawn checks are told, and a variant added there would
+/// change its wire layout for every mod built before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum ActiveSpawner {
+    /// A monster spawner block (`SpawnerBlockEntity`).
+    Block {
         /// Where the block is.
         pos: BlockPos,
     },

@@ -935,7 +935,7 @@ mod tests {
         });
 
         // With a listener: invert near/far blocks and activate a far spawner minecart.
-        type Heard = Arc<Mutex<Vec<(String, mod_api::Spawner, bool)>>>;
+        type Heard = Arc<Mutex<Vec<(String, mod_api::ActiveSpawner, bool)>>>;
         struct ActiveControl {
             near_pos: mod_api::BlockPos,
             far_pos: mod_api::BlockPos,
@@ -954,13 +954,13 @@ mod tests {
                     event.active,
                 ));
                 match event.spawner {
-                    mod_api::Spawner::Block { pos } if pos == self.near_pos => {
+                    mod_api::ActiveSpawner::Block { pos } if pos == self.near_pos => {
                         event.active = false;
                     }
-                    mod_api::Spawner::Block { pos } if pos == self.far_pos => {
+                    mod_api::ActiveSpawner::Block { pos } if pos == self.far_pos => {
                         event.active = true;
                     }
-                    mod_api::Spawner::Minecart { .. } => {
+                    mod_api::ActiveSpawner::Minecart { .. } => {
                         event.active = true;
                     }
                     _ => {}
@@ -1055,29 +1055,29 @@ mod tests {
                     &[
                         (
                             "minecraft:overworld".to_owned(),
-                            mod_api::Spawner::Block { pos: near_pos },
+                            mod_api::ActiveSpawner::Block { pos: near_pos },
                             true,
                         ),
                         (
                             "minecraft:overworld".to_owned(),
-                            mod_api::Spawner::Block { pos: far_pos },
+                            mod_api::ActiveSpawner::Block { pos: far_pos },
                             false,
                         ),
                         (
                             "minecraft:overworld".to_owned(),
-                            mod_api::Spawner::Minecart {
+                            mod_api::ActiveSpawner::Minecart {
                                 entity: mod_api::EntityRef::new(epoch, cart_id),
                             },
                             false,
                         ),
                         (
                             "minecraft:overworld".to_owned(),
-                            mod_api::Spawner::Block { pos: near_pos },
+                            mod_api::ActiveSpawner::Block { pos: near_pos },
                             true,
                         ),
                         (
                             "minecraft:overworld".to_owned(),
-                            mod_api::Spawner::Block { pos: far_pos },
+                            mod_api::ActiveSpawner::Block { pos: far_pos },
                             false,
                         ),
                     ],
