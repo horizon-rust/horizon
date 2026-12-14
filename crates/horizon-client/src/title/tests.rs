@@ -3391,6 +3391,7 @@ fn optimize_entry(folder: &str) -> WorldEntry {
         file_fixing: false,
         downgrade: false,
         experimental: false,
+        manual_conversion: false,
     }
 }
 fn saved_version(f: &Fixture, folder: &str) -> i32 {
