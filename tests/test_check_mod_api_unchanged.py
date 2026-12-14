@@ -28,7 +28,8 @@ class Snapshots:
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in (files or {}).items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
-            (folder / name).write_text(text)
+            # Match the Rust generator's bytes on every host.
+            (folder / name).write_text(text, encoding="utf-8", newline="\n")
 
     def run(self, base_files=None, head_files=None, **kwargs):
         self.write(self.base, base_files)
@@ -309,6 +310,13 @@ class CompareTests(unittest.TestCase):
             with self.subTest(allow_added=allowed):
                 status, text = self.run_compare(base, head, allow_added=allowed)
                 self.assertEqual(status, 0 if allowed else 1, text)
+        # Modifying an existing scoped-part arm must still be flagged even when allow_added=True.
+        part_base = {"catalog.json": json.dumps({"hooks": [new_hook]}), "hook-notes.md": NOTES,
+                     "wire_guest_generated.rs": new_name + "\n" + new_arm + fallback}
+        part_modified = {**part_base, "wire_guest_generated.rs":
+                         part_base["wire_guest_generated.rs"].replace("(&mut p)", "(&mut other)")}
+        status, _ = self.run_compare(part_base, part_modified, allow_added=True)
+        self.assertEqual(status, 1)
         # An added hook explains new note sections, not an edit to an existing hook's or the general notes.
         for notes in (NOTES.replace("Old.", "Edited.") + "\n## Added\n", NOTES.replace("General.", "Edited.")
                       + "\n## Added\n", "# Hook notes\n\n## Added\n"):
@@ -914,13 +922,15 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.store.iterdir()), ["c2", "c3"])
 
     def test_a_pull_request_never_stores(self):
-        self.assertFalse(gate.may_store({"SAVE_BUILD_DISK": "true", "GITHUB_EVENT_NAME": "pull_request"}))
+        pull_request_env = {"SAVE_BUILD_DISK": "true", "GITHUB_EVENT_NAME": "pull_request"}
+        self.assertFalse(gate.may_store(pull_request_env))
         self.assertFalse(gate.may_store({"SAVE_BUILD_DISK": "false", "GITHUB_EVENT_NAME": "workflow_dispatch"}))
         self.assertFalse(gate.may_store({}))
         self.assertTrue(gate.may_store({"SAVE_BUILD_DISK": "true", "GITHUB_EVENT_NAME": "push"}))
         self.assertTrue(gate.may_store({"SAVE_BUILD_DISK": "true", "GITHUB_EVENT_NAME": "merge_group"}))
         built = mock.Mock(side_effect=AssertionError("built"))
-        with mock.patch.dict(os.environ, {"SAVE_BUILD_DISK": "true", "GITHUB_EVENT_NAME": "pull_request"}), \
+        # Restoring the real environment loses inherited empty variables on Windows.
+        with mock.patch.object(gate, "os", mock.Mock(wraps=os, environ=pull_request_env)), \
                 mock.patch.object(gate, "cargo", built), contextlib.redirect_stdout(io.StringIO()):
             status = gate.main(["--store-snapshot", str(self.store)])
         self.assertEqual(status, 2)

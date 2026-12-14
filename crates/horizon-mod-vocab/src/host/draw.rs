@@ -81,6 +81,15 @@ pub trait DrawContext {
     fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
         unimplemented!("DrawContext::text")
     }
+    /// [`text`](Self::text) scaled by `scale` about `at`, so a text-size setting
+    /// scales the glyphs (and the shadow) as vanilla's pose scale does: `scale`
+    /// 2.0 draws them twice as wide and tall, with `at` still the line's top
+    /// left. A scale of 1.0 draws exactly as `text` does. A scale that is not
+    /// finite, zero or negative draws nothing. The drawn width is
+    /// `text_width(text) * scale`.
+    fn text_scaled(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool, scale: f32) {
+        unimplemented!("DrawContext::text_scaled")
+    }
     /// Stack drawing does not enforce resident count or damage maxima. Unknown
     /// item identities or unrepresentable component payloads still refuse drawing.
     /// Draw a stack and its slot decorations, except the count, at `at`,
@@ -323,6 +332,29 @@ pub trait DrawContext {
         text: Option<&str>,
     ) {
         unimplemented!("DrawContext::gui_draw_item_decorations_with")
+    }
+    /// Draws a player preview with the normal skin layers and the same lighting, look and
+    /// clipping as [`Self::entity`]. Works on the title screen once the player model is loaded,
+    /// with no player entity or world. `texture` must name a 64 by 64 dynamic RGBA texture created
+    /// by the calling mod. `model` selects the wide or slim arms.
+    fn player_skin(
+        &mut self,
+        texture: &Identifier,
+        model: PlayerModel,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerSkinError> {
+        Err(GuiPlayerSkinError::Unavailable)
+    }
+    /// Draws a Minecraft player profile without a world, with the skin and arm width chosen
+    /// by the profile. The client resolves names and UUIDs through its bounded profile cache.
+    /// Until resolution and upload finish, returns [`GuiPlayerProfileError::Pending`].
+    /// An offline local profile uses the launcher's local skin or its usual default model.
+    fn player_profile(
+        &mut self,
+        profile: &GuiPlayerProfile,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerProfileError> {
+        Err(GuiPlayerProfileError::Unavailable)
     }
 }
 /// What a block entity, mob or player submit hook draws with, in blocks under a pose stack (`PoseStack`): one per hook call.
