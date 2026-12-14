@@ -75,6 +75,14 @@ pub fn validate_cert_file(path_str: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The ring-backed provider for the shared TLS config we build ourselves.
+/// rustls deprecated `ClientConfig::builder` in favour of an explicit
+/// provider; ring is the provider this crate enables.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 fn update_shared_tls_config(path_str: Option<&str>) {
     let mut root_store = RootCertStore::empty();
 
@@ -106,9 +114,17 @@ fn update_shared_tls_config(path_str: Option<&str>) {
         }
     }
 
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let config = match rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+        .with_safe_default_protocol_versions()
+    {
+        Ok(builder) => builder
+            .with_root_certificates(root_store)
+            .with_no_client_auth(),
+        Err(e) => {
+            eprintln!("Warning: Failed to build TLS config: {e}. Using default roots.");
+            return;
+        }
+    };
 
     *SHARED_TLS_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(config));
 }
@@ -410,7 +426,8 @@ v+c=
 
     #[test]
     fn test_validate_cert_file() {
-        let dir = std::env::temp_dir();
+        let dir = std::env::temp_dir().join(format!("horizon-cert-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
 
         // 1. Missing file
         let missing = dir.join("missing_cert.pem");
@@ -442,5 +459,6 @@ v+c=
         let _ = std::fs::remove_file(&invalid);
         let _ = std::fs::remove_file(&valid_pem);
         let _ = std::fs::remove_file(&valid_der);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

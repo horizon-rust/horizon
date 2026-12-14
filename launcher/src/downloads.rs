@@ -277,7 +277,12 @@ impl Downloader {
         let cert_path = crate::proxy::cert_config();
 
         if proxy.is_none() && cert_path.is_none() {
-            return Ok(self.clients.lock().unwrap_or_else(|e| e.into_inner()).direct.clone());
+            return Ok(self
+                .clients
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .direct
+                .clone());
         }
 
         let key = format!("{:?}|{:?}", proxy, cert_path);

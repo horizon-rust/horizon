@@ -27,7 +27,7 @@ static TLS_CONFIG: Mutex<Option<Arc<rustls::ClientConfig>>> = Mutex::new(None);
 static CONFIG_VERSION: AtomicU64 = AtomicU64::new(0);
 
 pub fn set_tls_config(config: Option<Arc<rustls::ClientConfig>>) {
-    *TLS_CONFIG.lock().unwrap() = config;
+    *lock(&TLS_CONFIG) = config;
     CONFIG_VERSION.fetch_add(1, Ordering::Relaxed);
     *lock(&KEPT) = None;
 }
