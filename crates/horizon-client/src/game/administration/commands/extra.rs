@@ -782,7 +782,11 @@ impl Game<'_> {
             {
                 continue;
             }
-            if let Some(lan) = self.lan.as_mut() {
+            if self.is_dedicated_server() {
+                // The dedicated server's kick event, as its console recorded
+                // it (`Game::kick_conn`).
+                self.kick_conn(conn, tag.clone());
+            } else if let Some(lan) = self.lan.as_mut() {
                 lan.hub.kick(conn, tag.clone());
             }
             // `KickCommand.kickPlayers` names them by `Player.getDisplayName`.
