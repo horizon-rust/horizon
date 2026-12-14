@@ -1073,7 +1073,7 @@ pub struct BreathingPause {
     known_speed: Vec3,
     fire: f32,
     lava: bool,
-    contact_at: Vec3,
+    contact_at: (Aabb, u64),
 }
 
 /// A tick either completed or paused at an inline owning-host boundary.
@@ -2545,9 +2545,9 @@ fn base_tick_until_breathing(
     if m.species() == Species::Drowned {
         super::undead::drowned_update_swimming(m, w);
     }
-    let fire = crate::motion::environment::fire_contact(w.world, w.registry, m.bounds());
+    let contact_at = (m.bounds(), w.world.revision);
+    let fire = crate::motion::environment::fire_contact(w.world, w.registry, contact_at.0);
     let lava = m.fluids.in_lava;
-    let contact_at = m.position;
     if fire > 0.0 {
         m.ticks_frozen = 0;
     }
@@ -2606,7 +2606,7 @@ fn finish_base_tick(
     events: &mut Vec<MobEvent>,
     fire: f32,
     lava: bool,
-    contact_at: Vec3,
+    contact_at: (Aabb, u64),
 ) -> bool {
     if m.species() == Species::Illusioner {
         super::illusioner::tick(m, events);
@@ -2626,7 +2626,8 @@ fn finish_base_tick(
     // lava ignites to the full 160 / 300 ticks and its hit lands after the
     // invulnerable time of that tick has already dropped.
     let was_on_fire = m.fire_ticks > 0;
-    let (fire, lava) = if m.position == contact_at {
+    // A breathing callback can change a block, teleport or resize the mob.
+    let (fire, lava) = if (m.bounds(), w.world.revision) == contact_at {
         (fire, lava)
     } else {
         (

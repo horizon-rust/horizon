@@ -12,7 +12,8 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
 - a path a native mod could declare without a kind that gains a second kind (E_INTERNAL_AMBIGUOUS), always;
 - any other difference in the generated files, except an added hook's own catalog, note sections and dispatch,
   or an added host call's guest forwarder and generated numbering, with --allow-added. An additive change
-  may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
+  may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt. A hook migration
+  needs both exact revisions (notes and dispatch arm) and a new surface note.
 The injection points' outputs (points.json, points_generated.rs) are never compared: `[[inject]]` and its points are
 removed (#19576), and a base that still writes them compares without them. The mod API's types and calls are the surface report's
 (tools/ci/surface_report.py), which runs beside this check.
@@ -54,6 +55,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = "docs/layers.md#the-mod-api-stays-put"
@@ -303,7 +305,7 @@ def note_sections(page):
 
 
 def load_note_updates(path):
-    """Read `OLD_SHA256 NEW_SHA256 #ISSUE ## Heading` entries for exact prose changes."""
+    """Read the exact pairs for generated prose and individually reviewed hook dispatch arms."""
     revisions = set()
     if not path.is_file():
         return revisions
@@ -311,9 +313,10 @@ def load_note_updates(path):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        entry = re.fullmatch(r"([0-9a-f]{64})\s+([0-9a-f]{64})\s+#[1-9]\d*\s+(## .+)", line)
+        entry = re.fullmatch(r"([0-9a-f]{64})\s+([0-9a-f]{64})\s+#[1-9]\d*\s+"
+                             r"(## .+|dispatch:\w+ [\w-]+\.toml)", line)
         if not entry:
-            raise ValueError(f"{path}:{number}: write `OLD_SHA256 NEW_SHA256 #ISSUE ## Heading`")
+            raise ValueError(f"{path}:{number}: expected hash pair, issue and heading or dispatch entry")
         old, new, heading = entry.groups()
         key = (heading, old, new)
         if old == new or key in revisions:
@@ -452,6 +455,49 @@ def records_in_order(guest):
     return WIRE_RECORD.sub(lambda match: f"__wire_record_{rank[int(match[1])]}", guest)
 
 
+def reviewed_dispatch(base, head, revisions, base_root, head_root, base_revision):
+    """Match only the reviewed arm in place. Never excuse another edit, even to a neighbouring arm."""
+    if not head_root or not (base_root or base_revision):
+        return set()
+
+    def arms(wire):
+        for arm in GUEST_ARM.finditer(wire, max(wire.find(GUEST_DISPATCH), 0)):
+            if GUEST_HOOK_ARM.match(arm[0]) and (call := GUEST_HOOK_CALL.search(arm[0])):
+                yield call[1], arm
+
+    def digest(arm):
+        return hashlib.sha256(records_in_order(arm[0]).encode()).hexdigest()
+
+    approved = {(key.split()[0].removeprefix("dispatch:"), old, new): key.split()[1]
+                for key, old, new in revisions if key.startswith("dispatch:")}
+    if not approved:
+        return set()
+    for before, after in zip(arms(base), arms(head)):
+        name, old = before
+        other, new = after
+        if old[0] == new[0]:
+            continue
+        filename = approved.get((name, digest(old), digest(new)))
+        if (not filename or name != other or base[:old.start()] != head[:new.start()]
+                or base[old.end():] != head[new.end():]):
+            return set()
+        path = Path("crates/horizon-mod-vocab/changes") / filename
+        if base_revision:
+            if git("ls-tree", "--name-only", base_revision, "--", path.as_posix()):
+                return set()
+        elif (Path(base_root) / path).exists():
+            return set()
+        note_path = Path(head_root) / path
+        if not note_path.is_file():
+            return set()
+        note = tomllib.loads(note_path.read_text(encoding="utf-8"))
+        if ({f"hook:{name}", f"method:Hooks::{name}"}.issubset(note.get("ids", ()))
+                and note.get("why") and note.get("migrate")):
+            return {name}
+        break
+    return set()
+
+
 def first_difference(head, base):
     """The first line of `head` that differs from `base`, for the report."""
     for new, old in zip(head.splitlines(), base.splitlines()):
@@ -491,9 +537,8 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
 
 
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
-    """The catalog hooks, host calls, handler traits and parts modules the head adds, when they explain every
-    generated difference; four empty sets when they don't."""
-    nothing = set(), set(), set(), set()
+    """The additions and reviewed migrations explaining every generated difference, otherwise empty sets."""
+    nothing = set(), set(), set(), set(), set()
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
         return nothing
@@ -517,6 +562,10 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
     if GUEST_WIRE in changed:
         base = read_text(base_dir / GUEST_WIRE, [base_root] if base_root else [])
         head = read_text(head_dir / GUEST_WIRE, [head_root] if head_root else [])
+        if changed == {"hook-notes.md", GUEST_WIRE}:
+            migrated = reviewed_dispatch(base, head, revisions, base_root, head_root, base_revision)
+            if migrated:
+                return hooks, calls, handlers, parts, migrated
         full = head
         head, base, calls = guest_wire_without_calls(head, base)
         if head is None:
@@ -542,7 +591,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 print(f"{GUEST_WIRE} differs after the added hooks and host calls, first at: "
                       + first_difference(explained, base)[:300])
             return nothing
-    return hooks, calls, handlers, parts
+    return hooks, calls, handlers, parts, set()
 
 
 def internal_entries(text):
@@ -762,9 +811,8 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     accepted, failing, stale = removed_internals(internals, listed,
                                                  head_internal_keys(head_dir, head_root) if listed else set())
     explained = False
-    # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
-        hook_additions, call_additions, handler_additions, parts_additions = explained_additions(
+        hook_additions, call_additions, handler_additions, parts_additions, migrated = explained_additions(
             base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
@@ -774,7 +822,9 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
             print("Handler traits added with them (accepted): " + ", ".join(sorted(handler_additions)))
         if parts_additions:
             print("Parts modules added (accepted): " + ", ".join(sorted(parts_additions)))
-        explained = bool(hook_additions or call_additions or parts_additions)
+        if migrated:
+            print("Reviewed guest hook migration (accepted): " + ", ".join(sorted(migrated)))
+        explained = bool(hook_additions or call_additions or parts_additions or migrated)
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)

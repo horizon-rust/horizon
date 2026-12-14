@@ -760,6 +760,41 @@ class CompareTests(unittest.TestCase):
                 )
                 self.assertEqual(status, allowed, text)
 
+    def test_migration_requires_both_exact_revisions_and_a_new_surface_note(self):
+        root = Snapshots(self)
+        source = Path(root.tmp.name, "source")
+        before = Path(root.tmp.name, "old-source")
+        updated = NOTES.replace("Old.", "Use the owned event.")
+        old, new = (page[page.index("## Existing"):].rstrip("\n") for page in (NOTES, updated))
+
+        def digests(a, b):
+            return f"{sha256(a.encode()).hexdigest()} {sha256(b.encode()).hexdigest()}"
+
+        notes = f"{digests(old, new)} #1 ## Existing\n"
+        pair = digests(gate.records_in_order(self.BORROWED_ARM), self.OWNED_ARM)
+        listing = notes + f"{pair} #1 dispatch:dragon_fight_won dragon.toml\n"
+        note = 'ids = ["hook:dragon_fight_won", "method:Hooks::dragon_fight_won"]\nwhy = "Owned"\nmigrate = "Rebuild"\n'
+        path = "crates/horizon-mod-vocab/changes/dragon.toml"
+        wire = self.guest_dispatch((857, 859, 863, 862), self.BORROWED_ARM, True)
+        upgraded = wire.replace(self.BORROWED_ARM, self.OWNED_ARM)
+        for label, revisions, text, arm, base_note, expected in [
+            ("migration", listing, note, upgraded, False, 0),
+            ("notes only", notes, note, upgraded, False, 1),
+            ("missing method", listing, note.replace("Hooks::", "Other::"), upgraded, False, 1),
+            ("stale note", listing, note, upgraded, True, 1),
+            ("different arm", listing, note, upgraded.replace("out.put(&p1);", ""), False, 1),
+            ("another hook", listing, note, upgraded.replace("out.put(&p1.reason);", ""), False, 1),
+        ]:
+            with self.subTest(label):
+                root.write(source, {gate.NOTE_UPDATES: revisions, path: text})
+                base_root = before / label
+                root.write(base_root, {path: note} if base_note else {})
+                status, report = root.run(
+                    {"hook-notes.md": NOTES, gate.GUEST_WIRE: wire},
+                    {"hook-notes.md": updated, gate.GUEST_WIRE: arm},
+                    base_root=base_root, head_root=source, allow_added=True)
+                self.assertEqual(status, expected, report)
+
     def test_an_added_native_only_unsupported_stub_passes_with_the_flag(self):
         stub = ('#[cfg(not(target_arch = "wasm32"))]\n'
                 'fn tool_break_block(&mut self, p0: u32) -> bool '

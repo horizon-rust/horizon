@@ -4,6 +4,7 @@ use horizon_client::breathing::{AirStep, Breath};
 impl Game<'_> {
     /// An entity's breathing this tick (`LivingBreatheEvent`, posted from
     /// `LivingEntity.baseTick` every tick on a server).
+    #[inline(never)]
     pub(in crate::game) fn native_living_breathe(
         &mut self,
         entity: LivingRef,
@@ -14,97 +15,66 @@ impl Game<'_> {
         self.fire_living_breathe(entity, can_breathe, consume, refill);
     }
 
-    /// Fire `living_breathe` for a paused mob inside one transaction.
-    ///
-    /// Returns `Some(answer)` when the update should be applied to the decided
-    /// air, or `None` when the mob is no longer eligible or the listener changed
-    /// its air (rolling back transactional writes while leaving the mob's air as
-    /// the listener left it).
-    pub(in crate::game) fn fire_mob_breathing(
+    /// The listener and the check that accepts its writes share a transaction.
+    /// Closing it may dispatch deferred joins, so check the same actor again
+    /// before returning an answer to the suspended tick.
+    fn fire_breathing(
         &mut self,
-        mob_id: u32,
-        step: AirStep,
+        id: u32,
+        mut breath: Breath,
+        eligible: impl Fn(&Self) -> bool,
     ) -> Option<Breath> {
-        let eligible = self
-            .mobs
-            .iter()
-            .any(|m| m.id == mob_id && m.alive() && !m.removed && m.air == step.air);
-        if !eligible {
-            return None;
-        }
         if !self.is_logical_server() {
-            return Some(step.breath);
+            return Some(breath);
         }
-        let Some(entity) = self.entity(mob_id).and_then(|e| self.living(e)) else {
-            return Some(step.breath);
-        };
+        let entity = self.living(EntityRef::new(self.native_lifecycle.epoch()?, id))?;
         let dim = self.dim;
-        let expected_air = step.air;
-        let result: Result<Breath, ()> = mod_api::run_transaction(self, |game, _| {
-            let mut can_breathe = step.breath.can_breathe;
-            let mut consume = step.breath.consume;
-            let mut refill = step.breath.refill;
-            game.native_living_breathe(entity, &mut can_breathe, &mut consume, &mut refill);
-            let valid = game.dim == dim
-                && game.entity(mob_id) == Some(entity.entity())
-                && game
-                    .mobs
-                    .iter()
-                    .any(|m| m.id == mob_id && m.alive() && !m.removed && m.air == expected_air);
-            if !valid {
-                return Err(());
-            }
-            Ok(Breath {
-                can_breathe,
-                consume,
-                refill,
-            })
-        });
-        result.ok()
+        let valid = |game: &Self| {
+            game.dim == dim
+                && game.native_lifecycle.epoch() == Some(entity.entity().epoch())
+                && eligible(game)
+        };
+        mod_api::run_transaction(self, |game, _| {
+            game.native_living_breathe(
+                entity,
+                &mut breath.can_breathe,
+                &mut breath.consume,
+                &mut breath.refill,
+            );
+            valid(game).then_some(()).ok_or(())
+        })
+        .ok()?;
+        valid(self).then_some(breath)
     }
 
-    /// Fire `living_breathe` for the acting server guest player inside one
-    /// transaction.
-    ///
-    /// Returns `Some(answer)` when the update should be applied to the decided
-    /// air, or `None` when the player is gone, dead, in another dimension, or
-    /// has different air after the listener returns (rolling back transactional
-    /// writes while leaving the player's air as the listener left it).
-    pub(in crate::game) fn fire_player_breathing(&mut self, step: AirStep) -> Option<Breath> {
-        let entity_id = self
-            .player
-            .as_ref()
-            .filter(|p| !p.health.dead_or_dying() && p.air == step.air)
-            .map(|p| p.entity_id as u32)?;
-        if !self.is_logical_server() {
-            return Some(step.breath);
+    pub(in crate::game) fn fire_mob_breathing(
+        &mut self,
+        index: usize,
+        id: u32,
+        step: AirStep,
+    ) -> Option<Breath> {
+        // A callback can reorder the list. Only search when the old slot
+        // no longer holds the paused mob, and never accept a replacement.
+        let mob = self.mobs.get(index).filter(|m| m.id == id)?;
+        if !mob.alive() || mob.removed || mob.air != step.air {
+            return None;
         }
-        let Some(entity) = self.entity(entity_id).and_then(|e| self.living(e)) else {
-            return Some(step.breath);
-        };
-        let dim = self.dim;
-        let expected_air = step.air;
-        let result: Result<Breath, ()> = mod_api::run_transaction(self, |game, _| {
-            let mut can_breathe = step.breath.can_breathe;
-            let mut consume = step.breath.consume;
-            let mut refill = step.breath.refill;
-            game.native_living_breathe(entity, &mut can_breathe, &mut consume, &mut refill);
-            let valid = game.dim == dim
-                && game.entity(entity_id) == Some(entity.entity())
-                && game.player.as_ref().is_some_and(|p| {
-                    p.entity_id as u32 == entity_id
-                        && !p.health.dead_or_dying()
-                        && p.air == expected_air
-                });
-            if !valid {
-                return Err(());
-            }
-            Ok(Breath {
-                can_breathe,
-                consume,
-                refill,
+        let join = mob.join;
+        self.fire_breathing(id, step.breath, |game| {
+            game.mobs
+                .get(index)
+                .filter(|m| m.id == id)
+                .or_else(|| game.mobs.iter().find(|m| m.id == id))
+                .is_some_and(|m| m.join == join && m.alive() && !m.removed && m.air == step.air)
+        })
+    }
+
+    pub(in crate::game) fn fire_player_breathing(&mut self, step: AirStep) -> Option<Breath> {
+        let id = self.player.as_ref()?.entity_id as u32;
+        self.fire_breathing(id, step.breath, |game| {
+            game.player.as_ref().is_some_and(|p| {
+                p.entity_id as u32 == id && !p.health.dead_or_dying() && p.air == step.air
             })
-        });
-        result.ok()
+        })
     }
 }

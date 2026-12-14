@@ -290,18 +290,28 @@ impl Game<'_> {
             let _ = w.server_block_damage(start);
             let _ = w.update_soul_speed_block();
             let mut w = if !w.player.client_side
+                && !w.player.health.dead_or_dying()
                 && mod_api::__private::listened(mod_api::HookId::LivingBreathe)
             {
-                let step = w.decide_air().ok();
+                let step = w.decide_air();
                 let mut early_events = std::mem::take(&mut w.player.events);
-                let answer = step.and_then(|s| game.fire_player_breathing(s));
+                let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    step.map(|step| (step, game.fire_player_breathing(step)))
+                }));
+                // Guest-turn cleanup drains these events on unwind too.
+                if !early_events.is_empty()
+                    && let Some(player) = game.player.as_mut()
+                {
+                    early_events.append(&mut player.events);
+                    player.events = std::mem::take(&mut early_events);
+                }
+                let answer = match answer {
+                    Ok(answer) => answer,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                };
                 let Some(player) = game.player.as_mut() else {
                     return (early_events, None);
                 };
-                if !early_events.is_empty() {
-                    early_events.append(&mut player.events);
-                    player.events = early_events;
-                }
                 let mut w = MotionWorld {
                     entities: &[],
                     player,
@@ -315,10 +325,12 @@ impl Game<'_> {
                     damage_hooks: &game.damage_hooks,
                     block_registries: Some(&game.pack.block_registries),
                 };
-                if let (Some(step), Some(breath)) = (step, answer) {
-                    let _ = w.apply_air(step, breath);
-                }
-                let _ = w.tick_lava_damage();
+                let _ = answer.and_then(|(step, answer)| {
+                    if let Some(breath) = answer {
+                        w.apply_air(step, breath)?;
+                    }
+                    w.tick_lava_damage()
+                });
                 w
             } else {
                 let _ = w.tick_environment_damage();

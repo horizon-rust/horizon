@@ -85,6 +85,79 @@ mod tests {
         game.mobs.push(mob);
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn breathing_overrides_species_air_and_resumes_fox_consumption() {
+        struct Breathe;
+        #[mod_api::__subscriptions]
+        impl Hooks for Breathe {
+            fn living_breathe(&self, host: &mut dyn ServerHost, event: &mut LivingBreatheEvent) {
+                let entity = event.entity.entity();
+                match entity.id() {
+                    31..=33 => {
+                        // Cod, axolotl and nautilus are dry. Let them breathe instead.
+                        assert!(!event.can_breathe);
+                        assert_eq!(event.consume, 1);
+                        let max = if entity.id() == 32 { 6000 } else { 300 };
+                        assert_eq!(event.refill, max);
+                        assert_eq!(entity.max_air_supply(host), Some(max));
+                        event.can_breathe = true;
+                    }
+                    34 | 35 => {
+                        event.can_breathe = false;
+                        event.consume = 2;
+                    }
+                    36 => event.refill = 7,
+                    _ => {}
+                }
+            }
+        }
+        let mods = vec![ModEntry::new("breathe-species", Box::new(Breathe))].into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                for (id, name) in [
+                    (31, "minecraft:cod"),
+                    (32, "minecraft:axolotl"),
+                    (33, "minecraft:nautilus"),
+                    (34, "minecraft:salmon"),
+                    (35, "minecraft:dolphin"),
+                    (36, "minecraft:fox"),
+                ] {
+                    let x = 2 * (id - 30);
+                    game.world.set(x, 63, 4, stone).unwrap();
+                    let kind = game.res.mob_types().get(name).unwrap().clone();
+                    let pos = Vec3::new(f64::from(x) + 0.5, 64.0, 4.5);
+                    let mut mob = Mob::new(id as u32, kind, pos, 0.0);
+                    mob.persistent = true;
+                    mob.air = -18;
+                    if id == 36 {
+                        mob.air = 100;
+                        mob.on_ground = true;
+                        mob.extra.ints[1] = 600;
+                        mob.extra
+                            .set_main_hand_stack(Some(ItemStack::new("minecraft:apple", 2)));
+                    }
+                    game.mobs.push(mob);
+                }
+                game.tick_creature_entities().unwrap();
+                let mob = |id| game.mobs.iter().find(|m| m.id == id).unwrap();
+                assert_eq!((mob(31).air, mob(32).air, mob(33).air), (300, 6000, 300));
+                assert_eq!((mob(34).air, mob(35).air), (0, 0));
+                assert_eq!((mob(36).age, mob(36).air), (1, 107));
+                assert_eq!(mob(36).extra.main_hand_stack().unwrap().count, 1);
+            });
+        });
+    }
+
     fn helmet_custom_name(stack: Option<&ItemStack>) -> Option<String> {
         stack
             .and_then(|s| s.data())
@@ -268,7 +341,8 @@ mod tests {
                         g.adv.progress.done(&g.adv.tree.list[idx]),
                         "criterion should be granted"
                     );
-                });
+                })
+                .expect("guest turn after accepted breathing update");
             });
         });
     }
@@ -334,7 +408,8 @@ mod tests {
                         g.adv.progress.done(&g.adv.tree.list[idx]),
                         "criterion is immediate by design and stays granted"
                     );
-                });
+                })
+                .expect("guest turn after refused breathing update");
             });
         });
     }
@@ -378,15 +453,42 @@ mod tests {
         .into();
         mod_platform::testing::with_mods(mods, || {
             crate::game::native_entity_refs::tests::with_game(|game| {
+                use horizon_core::random::RandomSource;
+                use horizon_mod_runtime::attachments::Holder;
+                spawn_helmeted_zombie(game, 9202, 120);
                 spawn_helmeted_zombie(game, 9203, 150);
+                game.mobs[0].position.x = 1.5;
+                game.mobs[0].no_ai = true;
+                game.mobs[1].no_ai = true;
+                game.world.attachment_syncs.insert(Holder::Level);
+                game.world.path_writes = Some(Vec::new());
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                game.world.set(8, 63, 4, stone).unwrap();
+                let writes = game.world.path_writes.clone();
+                let rows = game.mobs.iter().map(|m| (m.id, m.join)).collect::<Vec<_>>();
+                let draw = game.world.random.clone().next_long();
                 let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = game.tick_creatures();
+                    let _ = game.tick_creature_entities();
                 }))
                 .expect_err("panicking listener must unwind with its payload");
                 let token = payload
                     .downcast_ref::<BreathePanicToken>()
                     .expect("typed panic payload must be preserved");
                 assert_eq!(token.0, 0xB4EA7E);
+                assert_eq!(
+                    game.mobs.iter().map(|m| (m.id, m.join)).collect::<Vec<_>>(),
+                    rows
+                );
+                assert_eq!(game.mobs[0].air, 124, "earlier mob progress was lost");
+                assert!(game.world.attachment_syncs.contains(&Holder::Level));
+                assert_eq!(game.world.path_writes, writes);
+                assert_eq!(game.world.random.clone().next_long(), draw);
+                assert!(game.entity(9202).is_some() && game.entity(9203).is_some());
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
                 assert_eq!(
                     game.mobs.iter().find(|m| m.id == 9203).unwrap().air,
