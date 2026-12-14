@@ -624,9 +624,10 @@ mod tests {
             );
 
             // An entity outside set_custom_name's write kinds reads saved CustomName.
-            assert!(game.run_command(
+            game.build_registries();
+            assert!(game.as_console(|game| game.run_command(
                 r##"summon minecraft:experience_orb 0.5 70 0.5 {CustomName:{text:"Spark",color:"#55ff55"}}"##
-            ));
+            )));
             let orb_id = game.orbs.last().unwrap().id;
             let orb = game.entity(orb_id).unwrap();
             let mut orb_style = TextStyle::default();
