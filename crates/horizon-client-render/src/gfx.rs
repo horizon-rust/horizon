@@ -785,6 +785,7 @@ pub(crate) mod upload;
 mod upload_retry;
 use upload_retry::UploadRetries;
 pub mod cube_capture;
+mod fsr3_upscale;
 mod view;
 mod view_sections;
 mod visbuffer;
@@ -5305,7 +5306,9 @@ impl Renderer {
         crate::graphics::offer_gpu_culling(gpu_culling_offer);
         crate::mesher::meshlet::pack_meshlets(mesh_terrain.is_some());
         let depth = Self::depth(&device, &config);
-        let world_post = world_post::Post::new(&device, frame_format);
+        let mut world_post = world_post::Post::new(&device, frame_format);
+        world_post.init_fsr3(&device, adapter.get_info().backend);
+        crate::graphics::offer_fsr3_upscaling(world_post.supports_fsr3());
         let uploads = upload::Uploads::new(&device);
         let section_uploads = upload::Uploads::with_chunk(&device, SECTION_UPLOAD_CHUNK);
         let stars = stars::Stars::new(&device, (frame_format, linear_light));
@@ -7811,6 +7814,10 @@ impl Renderer {
         self.world_post.antialias = antialias && !taa;
         self.world_post.taa = taa;
         self.world_post.upscale = if taa { upscale.clamp(1.0, 4.0) } else { 1.0 };
+    }
+
+    pub fn set_upscaling_backend(&mut self, backend: crate::graphics::UpscalingBackend) {
+        self.world_post.set_upscaling_backend(backend);
     }
     /// Runs `post` over the world from now on (`None`: no pack), for the dimension `dimension`;
     /// `block_ids` gives each source state its model and fluid material ids (two values

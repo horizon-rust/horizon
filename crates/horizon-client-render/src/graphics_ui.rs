@@ -10,6 +10,7 @@ use crate::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
         HdrMode, HdrSetup as Setup, LeafCullingMode, Overlay, Pacing, ParallelTickMode,
         ParticleCullingMode, PresentMode, Preset, RayTracingMode, TerrainPipelineMode, Upscaling,
+        UpscalingBackend, fsr3_upscaling_offered,
     },
     graphics_style::Cost,
     lang,
@@ -137,6 +138,7 @@ pub enum H {
     TargetFps,
     Antialiasing,
     Upscaling,
+    UpscalingBackend,
     UpscalingSharpness,
     ScreenshotQuality,
     FrameGeneration,
@@ -423,6 +425,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             H::Upscaling,
                             High,
                             "Renders the world smaller and rebuilds it with TAA. Faster, softer.",
+                        ),
+                        h(
+                            H::UpscalingBackend,
+                            High,
+                            "Temporal upscaler used with TAA: TAA (default) or built-in AMD FSR 3.1.4.",
                         ),
                         h(
                             H::UpscalingSharpness,
@@ -1030,6 +1037,14 @@ impl H {
                 },
             ),
             H::Upscaling => labelled("Upscaling", g.upscaling.label()),
+            H::UpscalingBackend => labelled(
+                "Upscaling Backend",
+                if fsr3_upscaling_offered() {
+                    g.upscaling_backend.label()
+                } else {
+                    "TAA (FSR unavailable)"
+                },
+            ),
             H::UpscalingSharpness => {
                 labelled("Upscaling Sharpness", format!("{}%", g.upscaling_sharpness))
             }
@@ -1196,6 +1211,11 @@ impl H {
                 let next = step(&Upscaling::ALL, g.upscaling, back);
                 set_upscaling(g, next);
             }
+            H::UpscalingBackend => {
+                if fsr3_upscaling_offered() {
+                    g.upscaling_backend = step(&UpscalingBackend::ALL, g.upscaling_backend, back);
+                }
+            }
             H::ScreenshotQuality => {
                 g.screenshot_quality = step(
                     &crate::graphics::SCREENSHOT_QUALITIES,
@@ -1329,6 +1349,7 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "targetFps" => H::TargetFps,
         "fxaa" | "taa" | "msaa4x" => H::Antialiasing,
         "upscaling" => H::Upscaling,
+        "upscalingBackend" => H::UpscalingBackend,
         "upscalingSharpness" => H::UpscalingSharpness,
         "screenshotQuality" => H::ScreenshotQuality,
         "frameGeneration" => H::FrameGeneration,
@@ -1409,6 +1430,7 @@ pub fn set_key(s: &mut Settings, key: &str, value: &str) -> Result<(), String> {
             }
         }
         "upscaling" => set_upscaling(&mut s.horizon, parsed.upscaling),
+        "upscalingBackend" => s.horizon.upscaling_backend = parsed.upscaling_backend,
         "hdr" => set_hdr(&mut s.horizon, parsed.hdr),
         "graphicsApi" => set_graphics_api(s, parsed.api),
         _ => {
@@ -1683,7 +1705,7 @@ impl Item {
 /// Whether a setting is on the screen now: Upscaling only while TAA is, which does it.
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
-        Item::Horizon(H::Upscaling) => s.horizon.taa,
+        Item::Horizon(H::Upscaling | H::UpscalingBackend) => s.horizon.taa,
         Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
     }
@@ -1805,6 +1827,7 @@ impl Screen for GraphicsScreen {
             g::gpu_culling_offer(),
             g::mesh_pipeline_offer(),
             g::mesh_pipeline_auto_pick(),
+            g::fsr3_upscaling_offered(),
             // What the OS reports, not whether it reports something: a reason that changes without a
             // moment of nothing (the saver, then the CPU's heat) has to rebuild the sheets too.
             os_limit(),
@@ -2057,7 +2080,9 @@ mod tests {
         let on = |page| -> Vec<(Page, Item)> {
             items()
                 .into_iter()
-                .filter(|(p, i)| *p == page && *i != Item::Horizon(H::Upscaling))
+                .filter(|(p, i)| {
+                    *p == page && !matches!(*i, Item::Horizon(H::Upscaling | H::UpscalingBackend))
+                })
                 .collect()
         };
         assert_eq!(settings(&mut ui, &s), on(Page::General));
@@ -3323,7 +3348,9 @@ mod tests {
         let missed: Vec<_> = missed
             .into_iter()
             .filter(|m| !m.starts_with(|c: char| c.is_ascii_digit()) && !m.starts_with("Auto ("))
-            .filter(|m| !["An", "Aus", "FSR 3.1", "key.keyboard.unknown"].contains(&m.as_str()))
+            .filter(|m| {
+                !["An", "Aus", "FSR 3.1", "FSR 3.1.4", "key.keyboard.unknown"].contains(&m.as_str())
+            })
             .collect();
         assert_eq!(missed, Vec::<String>::new());
     }
