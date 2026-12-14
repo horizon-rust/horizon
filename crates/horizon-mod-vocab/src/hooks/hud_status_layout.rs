@@ -1,5 +1,8 @@
 //! The `hud_status_layout` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
 
+// Keep this additive hook after the existing unnumbered declarations so retained wire records stay stable.
+// catalog-order: append
+
 pub trait Hooks {
     /// The vanilla HUD status-row layout decisions for this frame. `facts` is the read-only
     /// vanilla state; `layout` starts with vanilla's positions, visibility gates and contextual
