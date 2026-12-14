@@ -331,6 +331,7 @@ impl Game<'_> {
 
     pub(in crate::game) fn craft_grid_remainders(&self, recipe: &str) -> Vec<Option<ItemStack>> {
         self.recipes().remainders(
+            &self.loop_context,
             recipe,
             &self.craft_grid[..self.craft_size * self.craft_size],
             self.craft_size,
@@ -1209,9 +1210,11 @@ mod crafting_remainder_tests {
                     Some(ItemStack::new("minecraft:stone", 1)),
                     None,
                 ];
-                let remaining = game
-                    .recipes()
-                    .remainders("missing", &grid, 2, &|s| game.crafting_remainder(s));
+                let remaining =
+                    game.recipes()
+                        .remainders(&game.loop_context, "missing", &grid, 2, &|s| {
+                            game.crafting_remainder(s)
+                        });
                 assert_eq!(
                     remaining,
                     vec![
@@ -1297,9 +1300,11 @@ mod crafting_remainder_tests {
                     &|s| game.crafting_remainder(s),
                 );
                 let grid = [Some(fuel), None, None, None];
-                let crafted = game
-                    .recipes()
-                    .remainders("missing", &grid, 2, &|s| game.crafting_remainder(s));
+                let crafted =
+                    game.recipes()
+                        .remainders(&game.loop_context, "missing", &grid, 2, &|s| {
+                            game.crafting_remainder(s)
+                        });
                 assert_eq!(furnace.items[1], crafted[0]);
                 assert_eq!(
                     furnace.items[1].as_ref().map(|s| (s.damage, s.count)),

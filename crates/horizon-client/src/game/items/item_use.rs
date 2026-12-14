@@ -497,7 +497,10 @@ impl Game<'_> {
                 .as_ref()
                 .is_some_and(|p| p.health.food.food < 20);
         let mut answer = None;
-        self.native_can_eat(stack, vanilla, &mut answer);
+        self.native_can_eat_v2(stack, vanilla, &mut answer);
+        if answer.is_none() {
+            self.native_can_eat(stack.or_else(|| self.held()), vanilla, &mut answer);
+        }
         answer.unwrap_or(vanilla)
     }
 }
@@ -1386,7 +1389,7 @@ pub(super) mod interact_vibration_tests {
     #[test]
     #[ignore = "daily"]
     fn cake_context_uses_can_eat_instead_of_raw_hunger() {
-        use mod_api::{CanEatEvent, Hooks};
+        use mod_api::{CanEatV2Event, Hooks};
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -1394,15 +1397,16 @@ pub(super) mod interact_vibration_tests {
         struct Reverse(Arc<AtomicUsize>);
         #[mod_api::__subscriptions]
         impl Hooks for Reverse {
-            fn can_eat(
+            fn can_eat_v2(
                 &self,
-                host: &dyn mod_api::Host,
-                event: &mut CanEatEvent<'_>,
+                _: &dyn mod_api::Host,
+                event: &mut CanEatV2Event<'_>,
             ) -> Option<bool> {
                 self.0.fetch_add(1, Ordering::Relaxed);
-                if let Some(stack) = event.stack {
-                    assert_eq!(stack.item().id(host), "minecraft:stick");
-                }
+                assert!(
+                    event.stack.is_none(),
+                    "cake bites ask can_eat with no stack"
+                );
                 Some(!event.vanilla_can_eat)
             }
         }

@@ -168,6 +168,8 @@ const EXPORTS: &[&str] = &[
     "PlaceProvider",
     "TooltipAppender",
     "CriterionTest",
+    // Registration sends the owner to the game, never back to another mod.
+    "CraftingRecipeHandlerV2",
 ];
 
 /// Every exported trait: [`EXPORTS`], then the handler traits `mod_api`'s capability keys name
