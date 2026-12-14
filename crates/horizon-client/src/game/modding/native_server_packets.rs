@@ -9,7 +9,7 @@
 //! hands the packets over and ends the staging. A player is delayed only in a tick in which they are
 //! sent a watched packet, and then by the rest of that tick.
 use super::Game;
-use horizon_client::lan::{Ruling, outgoing_watch};
+use horizon_client::lan::{Body, Ruling, outgoing_watch};
 use mod_api::ClientPacket;
 
 /// What the mods rule on one encoded packet (`body`: its id as a varint, then its bytes). `hook` is
@@ -83,7 +83,15 @@ impl Game<'_> {
                 let Some(g) = host.hub.guest(conn) else {
                     continue;
                 };
-                let staged = g.sender.take_staged();
+                // A run staged whole (a mod started watching its packet id after it was
+                // queued) is its packets ruled on one by one, not one concatenated
+                // payload; each packet goes out as its own body again.
+                let staged: Vec<Body> = g
+                    .sender
+                    .take_staged()
+                    .into_iter()
+                    .flat_map(Body::unpack)
+                    .collect();
                 if !listened || staged.is_empty() {
                     // Nobody listens any more: they go out as they were.
                     g.sender

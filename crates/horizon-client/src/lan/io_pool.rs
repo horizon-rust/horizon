@@ -693,7 +693,7 @@ impl Conn {
         for body in bodies.drain(..) {
             // A run's packets are framed one by one, each as a body of its own was: the
             // same frames in the same order, shared as a shared body was.
-            let (result, framed) = if body.prepared {
+            let (result, _framed) = if body.prepared {
                 self.writer.frame_into(&body.body, &mut self.out);
                 (Ok(()), 1)
             } else if let super::Body::Run(run) = &body.body {
@@ -730,11 +730,10 @@ impl Conn {
                 self.end(now, e.to_string());
                 return false;
             }
-            let _ = framed;
             #[cfg(any(test, feature = "test-payload-probe"))]
             {
-                self.outbox.probe[6].fetch_add(framed, Ordering::Relaxed);
-                self.outbox.probe[7].fetch_add(framed, Ordering::Relaxed);
+                self.outbox.probe[6].fetch_add(_framed, Ordering::Relaxed);
+                self.outbox.probe[7].fetch_add(_framed, Ordering::Relaxed);
                 self.outbox.probe[5].store(self.out.len() - self.written, Ordering::Relaxed);
             }
         }

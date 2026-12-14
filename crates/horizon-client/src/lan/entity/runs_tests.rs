@@ -220,3 +220,99 @@ fn ranges_hold_the_packets_bodies_did() {
         "ranges queued far fewer bodies than packets ({bodies} bodies for {compared} packets)"
     );
 }
+
+/// A client tracking every other entity of a chunk is queued a run per tracked entity
+/// (the untracked ones are another client's, interleaved in the chunk): its charges sum
+/// to the chunk it keeps alive (plus its ranges, disjoint parts of it), not to the chunk
+/// once per run, which at `MAX_PENDING` disconnects the client for memory it does not hold.
+#[test]
+fn scattered_runs_charge_their_chunk_once() {
+    let chunks: crate::fast_hash::FxHashSet<(i32, i32)> =
+        (-4..4).flat_map(|x| (-4..4).map(move |z| (x, z))).collect();
+    let mut all: Vec<EntityState> = vec![
+        entity(1, "minecraft:player", [0.0, 0.0]),
+        entity(2, "minecraft:player", [0.0, 0.0]),
+    ];
+    for i in 0..40 {
+        all.push(entity(
+            3 + i,
+            "minecraft:cow",
+            [(i % 5) as f64 * 0.25, (i / 5) as f64 * 0.25],
+        ));
+    }
+    let mut level = Entities::default();
+    let mut trackers = [Tracker::default(), Tracker::default()];
+    let mut outs: [Vec<crate::lan::Body>; 2] = [Vec::new(), Vec::new()];
+    for tick in 0..2 {
+        if tick == 1 {
+            // Each client keeps every other cow; both turn so every cow changes.
+            for e in &mut all[2..] {
+                e.yaw = 90.0;
+                e.head_yaw = 90.0;
+                e.position[0] += 0.25;
+            }
+            for i in 0..40 {
+                if i % 2 == 0 {
+                    trackers[0].forget(3 + i);
+                } else {
+                    trackers[1].forget(3 + i);
+                }
+            }
+        }
+        for out in &mut outs {
+            out.clear();
+        }
+        let refs: Vec<&EntityState> = all.iter().collect();
+        let mut viewers: Vec<Viewer> = trackers
+            .iter_mut()
+            .zip(outs.iter_mut())
+            .enumerate()
+            .map(|(k, (tracker, out))| Viewer {
+                entity_id: 1 + k as i32,
+                horizon: true,
+                sources: None,
+                spectator: false,
+                permission: 0,
+                moved: tick == 0,
+                position: all[k].position,
+                view_distance: 10,
+                chunks: &chunks,
+                tracker,
+                out,
+                gone: None,
+            })
+            .collect();
+        level.tick(&refs, &Riding::default(), &mut viewers, |_| Some(5));
+        drop(viewers);
+    }
+    // One client, its runs into the one chunk all the cows' changes share.
+    let mut buffers: Vec<&std::sync::Arc<crate::lan::body::RunBuf>> = Vec::new();
+    let mut runs = 0;
+    let mut charged = 0;
+    for body in &outs[0] {
+        if let crate::lan::Body::Run(run) = body {
+            runs += 1;
+            charged += body.retained();
+            if !buffers
+                .iter()
+                .any(|b| std::sync::Arc::ptr_eq(b, run.parts().0))
+            {
+                buffers.push(run.parts().0);
+            }
+        }
+    }
+    assert_eq!(buffers.len(), 1, "the cows' changes share one chunk");
+    let chunk = buffers[0].retained();
+    assert!(
+        runs >= 10,
+        "scattered tracking queued a run per tracked cow ({runs})"
+    );
+    assert!(
+        charged >= chunk,
+        "the runs keep the chunk alive and are charged for it ({charged} < {chunk})"
+    );
+    assert!(
+        charged <= chunk * 2,
+        "the chunk is charged once, not per run ({charged} for {runs} runs of a {chunk} chunk)"
+    );
+}

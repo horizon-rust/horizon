@@ -13,7 +13,7 @@ use super::config_payloads::{
     send_payload_control,
 };
 use super::{
-    Body, Joined, NetEvent, Out, Shared, chunk_cache,
+    Body, Joined, NetEvent, OneOrMany, Out, Shared, chunk_cache,
     data::{CORE_PACK, SyncData},
     forwarding,
     io_pool::{self, Session as _},
@@ -940,11 +940,35 @@ impl PlayerSender {
             self.set_staging(true);
         }
     }
-    /// The packets held for the ruling, in order, taken out of the queue.
+    /// The packets held for the ruling, in order, taken out of the queue. A run held
+    /// whole (no watch matched it when it was queued, but one may match a packet in it
+    /// by ruling time) is taken as its packets, each ruled on its own: the run's charge
+    /// is handed back and its packets' taken instead, and `taken` counts packets, so
+    /// the ruling's counts and charges match the send path's expansion of a watched run.
     pub fn take_staged(&self) -> Vec<Body> {
-        let mut held = self.held();
-        self.taken.store(held.len(), Ordering::Relaxed);
-        std::mem::take(&mut *held)
+        let held_bodies = {
+            let mut held = self.held();
+            std::mem::take(&mut *held)
+        };
+        let mut staged = Vec::with_capacity(held_bodies.len());
+        for body in held_bodies {
+            if matches!(body, Body::Run(_)) {
+                let cost = io_pool::charge(body.retained());
+                let unpacked = body.unpack();
+                self.pending.fetch_sub(cost, Ordering::AcqRel);
+                let sum = unpacked.iter().fold(0usize, |sum, packet| {
+                    sum.saturating_add(io_pool::charge(packet.retained()))
+                });
+                if !self.reserve_body(sum) {
+                    self.close();
+                }
+                staged.extend(unpacked);
+            } else {
+                staged.push(body);
+            }
+        }
+        self.taken.store(staged.len(), Ordering::Relaxed);
+        staged
     }
     /// The mods' ruling on packets [`Self::take_staged`] took: kept ones go out as they were,
     /// cancelled ones are dropped, replaced ones go out with their new bytes (id included), all
@@ -1083,14 +1107,14 @@ fn sent_by_mod() -> bool {
 /// one packet was. That is when a packet in it is of a watched id, or it was sent while a
 /// mod's hook was running (its packets must carry the mark a run cannot). With nothing
 /// watched this costs one atomic read.
-fn expand_run_for_ruling(body: Body, from_mod: bool) -> Vec<Body> {
+fn expand_run_for_ruling(body: Body, from_mod: bool) -> OneOrMany {
     if !matches!(body, Body::Run(_)) || !super::outgoing_watch::any() {
-        return vec![body];
+        return OneOrMany::One(Some(body));
     }
     if !from_mod && !body_watched(&body) {
-        return vec![body];
+        return OneOrMany::One(Some(body));
     }
-    body.unpack()
+    OneOrMany::Many(body.unpack().into_iter())
 }
 
 /// Whether any packet of `body` is of an id a mod watches.

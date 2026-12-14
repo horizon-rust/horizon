@@ -26,14 +26,43 @@ pub enum Body {
     Run(Run),
 }
 
+/// One body, or several, or none: the common one goes by without allocating (a `Vec` for
+/// every single packet sent, chunks and chat included, was the alternative). Several only
+/// when a body comes back as its packets (see `conn`'s projection and ruling).
+pub enum OneOrMany {
+    /// The one body, or none when there is nothing to send.
+    One(Option<Body>),
+    /// Several bodies, each its own packet.
+    Many(std::vec::IntoIter<Body>),
+}
+
+impl Iterator for OneOrMany {
+    type Item = Body;
+
+    fn next(&mut self) -> Option<Body> {
+        match self {
+            Self::One(one) => one.take(),
+            Self::Many(many) => many.next(),
+        }
+    }
+}
+
+impl From<Body> for OneOrMany {
+    fn from(body: Body) -> Self {
+        Self::One(Some(body))
+    }
+}
+
 /// One chunk of a tick's tracked entities' changes: the packets back to back, with where
 /// each ends. Bounded by [`RUN_MAX_BYTES`] when built through [`RunBuilder`] (a single
 /// packet past the cap sits alone in its chunk). Several clients hold ranges of the same
-/// chunk at once, which is what makes [`Body::retained`] charge for the whole chunk: the
-/// sum of the charges of the ranges queued for one client covers the chunk exactly once
-/// per distinct chunk it references, so a slow client's charges always bound the memory
-/// its queue keeps alive (densely tracked ranges coalesce to one run per chunk, sparse
-/// ones overcharge rather than undercharge).
+/// chunk at once. Per client only its last run into a chunk pays for the whole chunk
+/// ([`Run::set_charges_buffer`], set by the send pass): earlier runs pay for their own
+/// range only, so a client tracking scattered entities in one chunk is charged the chunk
+/// (plus its ranges' bytes, disjoint parts of it) once, not once per run. Outbox frames
+/// are dropped in order, so that last run is dropped last: the chunk stays charged from
+/// the first queued run to the last, and a slow client's charges bound the memory its
+/// queue keeps alive.
 #[derive(Default)]
 pub struct RunBuf {
     bytes: Vec<u8>,
@@ -64,6 +93,11 @@ impl RunBuf {
     /// of it keeps alive.
     pub fn retained(&self) -> usize {
         self.bytes.capacity() + self.ends.capacity() * std::mem::size_of::<u32>()
+    }
+    /// Drops spare capacity: charges count capacity, not length.
+    fn shrink_to_fit(&mut self) {
+        self.bytes.shrink_to_fit();
+        self.ends.shrink_to_fit();
     }
     fn is_empty(&self) -> bool {
         self.ends.is_empty()
@@ -108,7 +142,9 @@ impl RunBuilder {
     }
     fn flush(&mut self) {
         if !self.cur.is_empty() {
-            self.chunks.push(Arc::new(std::mem::take(&mut self.cur)));
+            let mut done = std::mem::take(&mut self.cur);
+            done.shrink_to_fit();
+            self.chunks.push(Arc::new(done));
         }
     }
     /// The chunks built, in order.
@@ -124,16 +160,26 @@ pub struct Run {
     buf: Arc<RunBuf>,
     from: u32,
     to: u32,
+    /// Whether `retained` pays for the whole chunk: set only on one client's last run
+    /// into the chunk (see [`RunBuf`]); every other run pays for its range.
+    charges_buffer: bool,
 }
 
 impl Run {
-    /// The packets `from..to` of `buf`.
+    /// The packets `from..to` of `buf`, paying for the whole chunk until
+    /// [`Self::set_charges_buffer`] says a later run of the same client pays instead.
     pub fn new(buf: &Arc<RunBuf>, from: u32, to: u32) -> Self {
         Self {
             buf: Arc::clone(buf),
             from,
             to,
+            charges_buffer: true,
         }
+    }
+    /// Whether this run pays for its whole chunk in [`Self::retained`]: the send pass
+    /// clears it on every run into a chunk but the client's last (see [`RunBuf`]).
+    pub fn set_charges_buffer(&mut self, charges_buffer: bool) {
+        self.charges_buffer = charges_buffer;
     }
     /// Adds the packets `from..to` of `buf` to this run when they come right after it in the
     /// same buffer: whether they did.
@@ -160,9 +206,14 @@ impl Run {
     fn range(&self) -> &[u8] {
         &self.buf.bytes[self.buf.start_of(self.from)..self.buf.start_of(self.to)]
     }
-    /// The whole chunk this run keeps alive, not only its own bytes (see [`RunBuf`]).
+    /// What this run is charged: the whole chunk it keeps alive when it is the run that
+    /// pays for it (see [`RunBuf`]), otherwise only its own range's bytes.
     pub fn retained(&self) -> usize {
-        self.buf.retained()
+        if self.charges_buffer {
+            self.buf.retained()
+        } else {
+            self.range().len()
+        }
     }
     /// This run as a body.
     pub fn into_body(self) -> Body {
@@ -190,8 +241,8 @@ impl Body {
         matches!(self, Self::FromMod(_))
     }
     /// The bytes this body keeps alive: an owned vector's capacity, a shared copy's length,
-    /// a run's whole chunk (its range alone would undercharge a slow client's queue by
-    /// everything else the chunk holds).
+    /// a run's whole chunk when it pays for it and only its range's bytes when a later run
+    /// into the same chunk pays (see [`RunBuf`]).
     pub fn retained(&self) -> usize {
         match self {
             Self::Owned(bytes) | Self::FromMod(bytes) => bytes.capacity(),

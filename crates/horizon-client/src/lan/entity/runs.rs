@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::lan::Body;
-use crate::lan::body::{Run, RunBuilder, RunMark};
+use crate::lan::body::{Run, RunBuf, RunBuilder, RunMark};
 use std::sync::Arc;
 
 impl Entities {
@@ -52,6 +52,11 @@ impl Entities {
             changes: Bodies,
             pairing: Option<Bodies>,
             synced: bool,
+            /// Any client tracks it / sees it this tick (from the flags): narrower than
+            /// `active`, which also holds entities with a change to advance their state
+            /// by but nobody to send it to. Untracked and unseen entities are not encoded.
+            tracked: bool,
+            sees: bool,
             /// Its changes' packets in the run chunks (marks in the Horizon and vanilla
             /// builders), set when the chunks are built.
             span: [(RunMark, RunMark); 2],
@@ -64,16 +69,34 @@ impl Entities {
             flags,
             ..
         } = self;
+        // Who wants what, from the flags: an entity some client tracks (or sees, for its
+        // pairing and synced first changes) is encoded; one nobody wants only has its
+        // state advanced in phase one. And a builder is built only when a client of its
+        // kind is being sent to.
+        let any_horizon = viewers.iter().any(|v| v.horizon);
+        let any_vanilla = viewers.iter().any(|v| !v.horizon);
+        let needs: Vec<(bool, bool)> = active
+            .iter()
+            .map(|&index| {
+                flags.iter().fold((false, false), |(tracks, sees), viewer| {
+                    let flag = viewer.get(index).copied().unwrap_or(0);
+                    (tracks || flag & TRACKS != 0, sees || flag & SEES != 0)
+                })
+            })
+            .collect();
         let mut made: Vec<Made> = states
             .of_indices_mut(active)
             .into_iter()
             .zip(active)
-            .map(|(state, &index)| Made {
+            .zip(&needs)
+            .map(|((state, &index), &(tracked, sees))| Made {
                 index,
                 state,
                 changes: Bodies::default(),
                 pairing: None,
                 synced: false,
+                tracked,
+                sees,
                 span: [(RunMark::default(), RunMark::default()); 2],
             })
             .collect();
@@ -99,8 +122,14 @@ impl Entities {
                     }
                 }
                 s.added = false;
-                m.changes.encode(&packets);
-                if pairs[m.index]
+                // The state advanced above whatever anybody is sent; the packets are
+                // encoded only for a client that gets them (tracking, or seeing a
+                // synced entity's first changes).
+                if m.tracked || (m.sees && m.synced) {
+                    m.changes.encode(&packets);
+                }
+                if m.sees
+                    && pairs[m.index]
                     && !e.bare
                     && let Some(kind) = s.kind
                 {
@@ -124,11 +153,15 @@ impl Entities {
         if runs {
             for m in &mut made {
                 let (a, v) = (builders.0.mark(), builders.1.mark());
-                for b in &m.changes.all {
-                    builders.0.push(b);
+                if any_horizon {
+                    for b in &m.changes.all {
+                        builders.0.push(b);
+                    }
                 }
-                for b in m.changes.vanilla.as_ref().unwrap_or(&m.changes.all) {
-                    builders.1.push(b);
+                if any_vanilla {
+                    for b in m.changes.vanilla.as_ref().unwrap_or(&m.changes.all) {
+                        builders.1.push(b);
+                    }
                 }
                 m.span = [(a, builders.0.mark()), (v, builders.1.mark())];
             }
@@ -138,6 +171,7 @@ impl Entities {
         let mut clients: Vec<(&mut Viewer, &Vec<u8>)> = viewers.iter_mut().zip(&*flags).collect();
         let phase_two = |part: &mut [(&mut Viewer, &Vec<u8>)]| {
             for (v, flags) in part {
+                let out_start = v.out.len();
                 for m in made {
                     let f = flags[m.index];
                     if f & TRACKS != 0 {
@@ -188,6 +222,24 @@ impl Entities {
                                 entity: id,
                                 tracked: Arc::clone(&m.state.tracked),
                             });
+                        }
+                    }
+                }
+                if runs && v.sources.is_none() {
+                    // Only this client's last run into each chunk pays for the whole
+                    // chunk; its earlier runs into it pay for their range only, so
+                    // scattered tracking is not charged per run. Frames drop in order:
+                    // the last run is dropped last, which keeps the chunk charged
+                    // while any run into it is queued (see `RunBuf`).
+                    let mut paid: Vec<*const RunBuf> = Vec::new();
+                    for body in v.out[out_start..].iter_mut().rev() {
+                        if let Body::Run(run) = body {
+                            let buf = Arc::as_ptr(run.parts().0);
+                            if paid.contains(&buf) {
+                                run.set_charges_buffer(false);
+                            } else {
+                                paid.push(buf);
+                            }
                         }
                     }
                 }
