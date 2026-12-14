@@ -553,6 +553,7 @@ fn client_entity_piston_push_reaction_and_hanging_reads() {
         game.remote.as_mut().unwrap().entities.insert(
             26,
             super::Tracked {
+                uuid: 26,
                 kind: "testmod:anchored".into(),
                 position: [3.5, 64.0, 2.5],
                 codec_base: [3.5, 64.0, 2.5],

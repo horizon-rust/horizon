@@ -1553,7 +1553,21 @@ mod tests {
 
     #[test]
     fn non_body_piston_reaction_and_hanging_kind_follow_vanilla_and_general_catalog() {
+        use super::super::entity::Entity as _;
+        use horizon_client::entities::ArmorStand;
+        use horizon_core::geometry::Vec3;
         use mod_api::PushReaction;
+
+        // Consumed by tools/test_entity_piston_parity.py, in oracle order.
+        fn report(kind: &str, reaction: PushReaction) {
+            let name = kind.strip_prefix("minecraft:").unwrap();
+            let reaction = match reaction {
+                PushReaction::PushPull => "PUSH_PULL",
+                PushReaction::IgnoreEntity => "IGNORE_ENTITY",
+                other => panic!("unexpected {other:?} for {kind}"),
+            };
+            println!("piston: {name} {reaction} {}", is_hanging_kind(kind));
+        }
         for kind in [
             "minecraft:area_effect_cloud",
             "minecraft:block_display",
@@ -1569,6 +1583,7 @@ mod tests {
                 "{kind}"
             );
             assert!(!is_hanging_kind(kind), "{kind}");
+            report(kind, push_reaction_for_non_body_kind(kind));
         }
         for kind in [
             "minecraft:painting",
@@ -1581,19 +1596,28 @@ mod tests {
                 "{kind}"
             );
             assert!(is_hanging_kind(kind), "{kind}");
+            report(kind, push_reaction_for_non_body_kind(kind));
         }
-        for kind in [
-            "minecraft:leash_knot",
-            "minecraft:cushion",
-            "minecraft:armor_stand",
-            "minecraft:pig",
-        ] {
+        for kind in ["minecraft:leash_knot", "minecraft:cushion", "minecraft:pig"] {
             assert_eq!(
                 push_reaction_for_non_body_kind(kind),
                 PushReaction::PushPull,
                 "{kind}"
             );
             assert!(!is_hanging_kind(kind), "{kind}");
+            report(kind, push_reaction_for_non_body_kind(kind));
+        }
+        let mut stand = ArmorStand::new(41, Vec3::ZERO, 0.0);
+        for marker in [false, true, false] {
+            stand.marker = marker;
+            let reaction = world_push_reaction_to_api(stand.get_piston_push_reaction());
+            if !marker {
+                assert_eq!(
+                    reaction,
+                    push_reaction_for_non_body_kind("minecraft:armor_stand")
+                );
+            }
+            report("minecraft:armor_stand", reaction);
         }
         let default_row = mod_api::__private::GeneralEntityTypeDeclaration {
             mod_id: "testmod".into(),
@@ -1738,6 +1762,7 @@ mod tests {
                         velocity: [0.0; 3],
                         rotation: [0.0, 0.0],
                         uuid,
+                        base: Default::default(),
                         envelope: GeneralTypeEnvelope {
                             type_key: kind.to_owned(),
                             payload_version: 1,
