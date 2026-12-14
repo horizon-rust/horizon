@@ -515,48 +515,87 @@ mod tests {
         });
     }
 
-    /// Re-entrant `PlayerRef::destroy_progress` calls from inside `player_harvest_check` or
-    /// `player_break_speed` return `None` instead of recursing without bound.
+    /// Neither the block's harvest part nor the global harvest and break-speed listeners
+    /// can re-enter `PlayerRef::destroy_progress`.
     #[test]
     #[ignore = "daily"]
     fn player_destroy_progress_from_inside_hooks_returns_none() {
-        use std::sync::{Arc, Mutex};
+        use super::super::native_entity_refs::tests::{run_fresh_cases, with_game_at};
+        use horizon_world::registry::BlockStateId;
+        use mod_api::{BlockPart, HostSide, Registrar};
+        use std::sync::Mutex;
 
-        struct ReentrantProbe {
-            state: BlockState,
-            answers: Arc<Mutex<Vec<(&'static str, Option<f32>)>>>,
+        if run_fresh_cases(
+            "game::native_block_state_reads::tests::player_destroy_progress_from_inside_hooks_returns_none",
+            "HORIZON_DESTROY_PROGRESS_CHILD",
+            &["game"],
+        ) {
+            return;
         }
 
+        static ANSWERS: Mutex<Vec<(&str, Option<f32>)>> = Mutex::new(Vec::new());
+        fn probe(hook: &'static str, host: HostSide<'_>, pos: [i32; 3], state: BlockState) {
+            if let HostSide::Server(host) = host {
+                let player = host.players().acting_player().unwrap();
+                let level = player.level(host).unwrap();
+                let answer = player.destroy_progress(host, level, pos, state);
+                ANSWERS.lock().unwrap().push((hook, answer));
+            }
+        }
+
+        struct HarvestPart;
+        #[mod_api::horizon_part]
+        impl BlockPart for HarvestPart {
+            fn can_harvest_block(
+                &self,
+                host: HostSide<'_>,
+                event: &mut mod_api::CanHarvestBlockEvent,
+            ) {
+                probe("can_harvest_block", host, event.pos, event.state);
+            }
+        }
+
+        struct ReentrantProbe;
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for ReentrantProbe {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                let stone = r.block_key("minecraft:stone");
+                r.block_part(stone, HarvestPart);
+            }
+
             fn player_harvest_check(
                 &self,
-                host: mod_api::HostSide<'_>,
+                host: HostSide<'_>,
                 event: &mut mod_api::PlayerHarvestCheckEvent,
             ) {
-                if let mod_api::HostSide::Server(host) = host {
-                    let player = host.players().acting_player().unwrap();
-                    let level = player.level(host).unwrap();
-                    let ans = player.destroy_progress(host, level, event.pos, self.state);
-                    self.answers.lock().unwrap().push(("harvest_check", ans));
-                }
+                let state = BlockStateId(event.state).try_into_api().unwrap();
+                probe("harvest_check", host, event.pos, state);
             }
+
             fn player_break_speed(
                 &self,
-                host: mod_api::HostSide<'_>,
+                host: HostSide<'_>,
                 event: &mut mod_api::PlayerBreakSpeedEvent,
             ) -> mod_api::Flow {
-                if let mod_api::HostSide::Server(host) = host {
-                    let player = host.players().acting_player().unwrap();
-                    let level = player.level(host).unwrap();
-                    let ans = player.destroy_progress(host, level, event.pos, self.state);
-                    self.answers.lock().unwrap().push(("break_speed", ans));
-                }
+                let state = BlockStateId(event.state).try_into_api().unwrap();
+                probe("break_speed", host, event.pos, state);
                 mod_api::Flow::Continue
             }
         }
 
-        super::super::native_entity_refs::tests::with_game(|game| {
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "reentrant_probe",
+            Box::new(ReentrantProbe),
+        )]
+        .into();
+        mod_platform::__private::install(mods.clone());
+        crate::game::api_values::install_parts(&mods).unwrap();
+        let base = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let root = crate::game::mods::content_root(&base, &Default::default())
+            .unwrap()
+            .prepared()
+            .to_path_buf();
+        with_game_at(root, |game| {
             use horizon_client::motion::PlayerMotion;
             use horizon_core::geometry::Vec3;
 
@@ -581,24 +620,15 @@ mod tests {
             let level = game.level(game.dim.id()).unwrap();
             let player = game.native_acting_player().unwrap();
 
-            let answers = Arc::new(Mutex::new(Vec::new()));
-            let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
-                "reentrant-probe",
-                Box::new(ReentrantProbe {
-                    state: stone,
-                    answers: answers.clone(),
-                }),
-            )]
-            .into();
-            mod_platform::testing::with_mods(mods, || {
-                let outer = player.destroy_progress(game, level, [5, 64, 5], stone);
-                assert!(outer.is_some_and(|p| p > 0.0));
-            });
-
-            let seen = answers.lock().unwrap();
+            let outer = player.destroy_progress(game, level, [5, 64, 5], stone);
+            assert!(outer.is_some_and(|p| p > 0.0));
             assert_eq!(
-                seen.as_slice(),
-                &[("harvest_check", None), ("break_speed", None)]
+                ANSWERS.lock().unwrap().as_slice(),
+                &[
+                    ("can_harvest_block", None),
+                    ("harvest_check", None),
+                    ("break_speed", None),
+                ]
             );
         });
     }
