@@ -1178,6 +1178,7 @@ pub(super) fn content_root(
             .filter_map(|(id, text)| horizon_client::mobs::axolotl_variants::parse(id, text).ok())
             .collect(),
     );
+    horizon_client::mod_content::install_end_biome_variants(&overlay.mods);
     Ok(overlay.root)
 }
 

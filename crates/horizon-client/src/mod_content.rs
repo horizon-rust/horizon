@@ -131,10 +131,15 @@ pub fn block_menus(mods: &[ContentMod]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The axolotl variants the mods declare (`data/<ns>/axolotl_variant/<name>.json`), as
-/// `(<ns>:<name>, file text)`; a file `axolotl_variants::parse` refuses is left out and logged.
-pub fn axolotl_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
+/// The files the mods ship under `data/<ns>/<dir>/<name>.json`, as `(<ns>:<name>, file text)`;
+/// a file `accept` refuses is left out and logged.
+fn data_dir_files(
+    mods: &[ContentMod],
+    dir: &str,
+    accept: impl Fn(&str, &str) -> std::result::Result<(), String>,
+) -> Vec<(String, String)> {
     use horizon_assets::resource_source::ResourceSource;
+    let marker = format!("/{dir}/");
     let mut out = Vec::new();
     for m in mods {
         let source = m.content.source();
@@ -144,7 +149,7 @@ pub fn axolotl_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
             match horizon_assets::zip::Zip::open_exact(source) {
                 Ok(zip) => ResourceSource::opened_archive(zip),
                 Err(e) => {
-                    log::warn!("Horizon: mod {}: axolotl variants unread: {e}", m.id);
+                    log::warn!("Horizon: mod {}: {dir} files unread: {e}", m.id);
                     continue;
                 }
             }
@@ -152,7 +157,7 @@ pub fn axolotl_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
         for file in files.list("data/") {
             let Some((ns, name)) = file
                 .strip_prefix("data/")
-                .and_then(|r| r.split_once("/axolotl_variant/"))
+                .and_then(|r| r.split_once(marker.as_str()))
                 .filter(|(ns, _)| !ns.contains('/'))
             else {
                 continue;
@@ -162,8 +167,8 @@ pub fn axolotl_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
             };
             let id = format!("{ns}:{name}");
             match files.read_to_string(&file) {
-                Ok(text) => match crate::mobs::axolotl_variants::parse(&id, &text) {
-                    Ok(_) => out.push((id, text)),
+                Ok(text) => match accept(&id, &text) {
+                    Ok(()) => out.push((id, text)),
                     Err(e) => log::warn!("Horizon: mod {}: {file}: {e}", m.id),
                 },
                 Err(e) => log::warn!("Horizon: mod {}: {file}: {e}", m.id),
@@ -171,6 +176,27 @@ pub fn axolotl_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The axolotl variants the mods declare (`data/<ns>/axolotl_variant/<name>.json`), as
+/// `(<ns>:<name>, file text)`; a file `axolotl_variants::parse` refuses is left out and logged.
+pub fn axolotl_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
+    data_dir_files(mods, "axolotl_variant", |id, text| {
+        crate::mobs::axolotl_variants::parse(id, text).map(|_| ())
+    })
+}
+
+/// The End biome variants the mods declare (`data/<ns>/end_biome/<name>.json`, see
+/// `horizon_world::worldgen::biome_source::end_variants`), installed for the End's biome source.
+pub fn install_end_biome_variants(mods: &[ContentMod]) {
+    use horizon_world::worldgen::biome_source::end_variants;
+    let files = data_dir_files(mods, "end_biome", |_, text| end_variants::parse(text).map(|_| ()));
+    end_variants::install(
+        files
+            .iter()
+            .filter_map(|(_, text)| end_variants::parse(text).ok())
+            .collect(),
+    );
 }
 
 static FLUID_LOOKS: std::sync::RwLock<BTreeMap<String, FluidLook>> =

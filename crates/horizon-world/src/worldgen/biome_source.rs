@@ -6,6 +6,8 @@ mod region_selector_tests;
 pub mod region_layers;
 pub mod regions;
 mod runtime;
+pub mod end_variants;
+pub use end_variants::{EndVariant, EndZone};
 pub use codec::{BiomeSet, BiomeSourceCatalog, BiomeSourceDefinition, MappedBiomeSource};
 use horizon_core::density::{DensitySampler, SampleError, SamplerContext};
 pub use runtime::{BiomeSourceError, BiomeSourceResolver, ResolvedBiomeSource};
@@ -61,6 +63,10 @@ pub struct EndBiomeSource<T> {
     pub midlands: T,
     pub islands: T,
     pub barrens: T,
+    /// A content mod's biomes that stand in for a zone's own in some places (`end_variants`).
+    pub variants: Vec<end_variants::EndVariantOf<T>>,
+    /// The world seed the variants' cells are drawn from.
+    pub seed: i64,
 }
 impl<T> EndBiomeSource<T> {
     /// The central 64-chunk circle bypasses erosion. Outside it, sample erosion
@@ -83,14 +89,19 @@ impl<T> EndBiomeSource<T> {
             z.wrapping_mul(2).wrapping_add(1).wrapping_mul(8),
         ];
         let value = erosion.sample_value(context, position)?;
-        Ok(if value > 0.25 {
-            &self.highlands
+        let (zone, base) = if value > 0.25 {
+            (end_variants::EndZone::Highlands, &self.highlands)
         } else if value >= -0.0625 {
-            &self.midlands
+            (end_variants::EndZone::Midlands, &self.midlands)
         } else if value < -0.21875 {
-            &self.islands
+            (end_variants::EndZone::Islands, &self.islands)
         } else {
-            &self.barrens
+            (end_variants::EndZone::Barrens, &self.barrens)
+        };
+        Ok(if self.variants.is_empty() {
+            base
+        } else {
+            end_variants::pick(&self.variants, self.seed, zone, base, x, z)
         })
     }
 }

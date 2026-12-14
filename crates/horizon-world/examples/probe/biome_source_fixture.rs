@@ -50,6 +50,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             midlands: 2,
             islands: 3,
             barrens: 4,
+            variants: Vec::new(),
+            seed: 0,
         };
         let trace = Arc::new(Mutex::new(Vec::new()));
         let erosion = Erosion {

@@ -103,6 +103,15 @@ impl BiomeSourceDefinition {
                 midlands: "minecraft:end_midlands".into(),
                 islands: "minecraft:small_end_islands".into(),
                 barrens: "minecraft:end_barrens".into(),
+                variants: super::end_variants::installed()
+                    .into_iter()
+                    .map(|v| super::end_variants::EndVariantOf {
+                        zone: v.zone,
+                        biome: v.biome,
+                        weight: v.weight,
+                    })
+                    .collect(),
+                seed,
             }),
             Self::MultiNoise(entries) => {
                 ResolvedBiomeSource::MultiNoise(MultiNoiseBiomeSource::new(entries.clone())?)
@@ -139,7 +148,9 @@ impl ResolvedBiomeSource {
                 source.islands.as_str(),
                 source.barrens.as_str(),
             ]
-            .into(),
+            .into_iter()
+            .chain(source.variants.iter().map(|v| v.biome.as_str()))
+            .collect(),
             Self::MultiNoise(source) => source
                 .parameters()
                 .entries()
