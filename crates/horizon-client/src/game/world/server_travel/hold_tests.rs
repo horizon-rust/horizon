@@ -328,9 +328,11 @@ fn a_cross_level_tp_stops_the_item_in_use() {
     game.level_teleports.push(LevelTeleport {
         conn: CONN,
         dim: crate::game::Dim::Nether,
+        from: None,
         at: [8.5, 64.0, 8.5],
         rotation: None,
         vehicle: None,
+        hurt: None,
     });
     game.run_level_teleports();
     assert!(
@@ -354,9 +356,11 @@ fn a_cross_level_tp_wakes_the_sleeper_it_moves() {
     game.level_teleports.push(LevelTeleport {
         conn: CONN,
         dim: crate::game::Dim::Nether,
+        from: None,
         at: [8.5, 64.0, 8.5],
         rotation: None,
         vehicle: None,
+        hurt: None,
     });
     game.run_level_teleports();
     let g = &game.lan.as_ref().unwrap().hub.guests[0];
@@ -549,9 +553,11 @@ fn a_cross_level_tp_finds_the_sleeper_again_after_a_listener_removes_a_fake() {
         game.level_teleports.push(LevelTeleport {
             conn: CONN,
             dim: crate::game::Dim::Nether,
+            from: None,
             at: [8.5, 64.0, 8.5],
             rotation: None,
             vehicle: None,
+            hurt: None,
         });
         game.run_level_teleports();
         let guests = &game.lan.as_ref().unwrap().hub.guests;

@@ -36,8 +36,10 @@ impl Hooks for Recorder {
 }
 
 /// A server in the Overworld with one guest, alive, standing in the Nether.
-fn server_with_a_guest_in_the_nether() -> (Game<'static>, LanHost) {
-    let mut game = crate::game::native_machines::tests::server_game();
+fn server_with_a_guest_in_the_nether<'a>(
+    resources: &'a mut Option<Arc<crate::game::Resources>>,
+) -> (Game<'a>, LanHost) {
+    let mut game = crate::game::native_machines::tests::server_game(resources);
     for x in -2..=2 {
         for z in -2..=2 {
             game.streaming
@@ -116,7 +118,8 @@ fn a_pearl_in_the_overworld_takes_its_owner_out_of_the_nether() {
     )]
     .into();
     mod_platform::testing::with_mods(mods, || {
-        let (mut game, host) = server_with_a_guest_in_the_nether();
+        let mut resources = None;
+        let (mut game, host) = server_with_a_guest_in_the_nether(&mut resources);
         assert_eq!(game.dim, crate::game::Dim::Overworld);
         let landed = Vec3::new(8.5, 64.0, 8.5);
         let mut pearl = Projectile::new(ProjectileKind::EnderPearl, landed, Some(Who::Player));
