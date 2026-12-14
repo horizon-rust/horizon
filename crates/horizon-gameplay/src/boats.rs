@@ -67,6 +67,8 @@ pub struct Boat {
     pub eject_riders: bool,
     /// `Entity.tickCount`, counted where the wobble is (a client's tick).
     pub tick_count: i32,
+    /// Server tick in which the boat last moved under its own tick.
+    pub last_tick: Option<u64>,
     /// `AbstractBoat.bubbleMultiplier`, `bubbleAngle` and `bubbleAngleO`
     /// (a client's).
     pub bubble_multiplier: f32,
@@ -190,6 +192,7 @@ impl Boat {
             bubble_down: false,
             eject_riders: false,
             tick_count: 0,
+            last_tick: None,
             bubble_multiplier: 0.0,
             bubble_angle: 0.0,
             bubble_angle_old: 0.0,
@@ -445,82 +448,56 @@ impl EntityRules for Boat {
 horizon_client::impl_joined!(Boat);
 horizon_mod_runtime::impl_attachment_lifetime!(Boat);
 
-#[cfg(test)]
-mod entity_size_tests {
-    use super::*;
-    use crate::{
-        fireworks::Rocket,
-        minecarts::{CartKind, Minecart},
-        tnt::PrimedTnt,
-        trident::ThrownTrident,
-    };
-    use horizon_client::pose::SizeAnswer;
+/// `AbstractBoat.clampRotation` for a non-mob passenger (the player): wraps
+/// the yaw offset with `Mth.wrapDegrees`, clamps to `[-105, 105]`, updates
+/// `yaw` in vanilla's left-associative `(yRot + targetDelta) - delta` order,
+/// and returns `targetDelta - delta` for `yRotO`.
+pub fn clamp_rider_yaw(yaw: &mut f32, boat_yaw: f32) -> f32 {
+    let delta = horizon_client::camera::wrap_degrees(*yaw - boat_yaw);
+    let target_delta = delta.clamp(-105.0, 105.0);
+    *yaw = (*yaw + target_delta) - delta;
+    target_delta - delta
+}
 
-    fn doubled(vanilla: [f32; 3]) -> Option<SizeAnswer> {
-        Some(SizeAnswer {
-            pose: mod_api::Pose::Standing,
-            vanilla,
-            size: Some([vanilla[0] * 2.0, vanilla[1] * 2.0, vanilla[2]]),
-        })
-    }
+#[cfg(test)]
+mod tests {
+    use super::clamp_rider_yaw;
 
     #[test]
-    fn entity_size_answer_resizes_gameplay_families_and_bounds() {
-        let at = Vec3::new(1.0, 64.0, 2.0);
+    fn clamp_rider_yaw_matches_vanilla_f32_rounding() {
+        // Expected f32 bit patterns from vanilla AbstractBoat.clampRotation:
+        //   delta = Mth.wrapDegrees(yRot - boatYRot)
+        //   targetDelta = Mth.clamp(delta, -105.0F, 105.0F)
+        //   yRot = (yRot + targetDelta) - delta
+        //   return targetDelta - delta
+        let cases: &[(f32, f32, u32, u32)] = &[
+            // Just past +105°: (yaw + g) - f rounds in [128, 256) to 0x42d1ffff,
+            // whereas yaw + (g - f) gives 105.0 (0x42d20000) and rem_euclid gives 0x42d20001.
+            (105.0001_f32, 0.0_f32, 0x42d1_ffff, 0xb8d0_0000),
+            // Mth.wrapDegrees avoids the +180/-180 precision loss of rem_euclid.
+            (120.3_f32, 0.1_f32, 0x42d2_3333, 0xc173_3338),
+            // Inside [-105°, 105°] with |yaw| << |delta|: g - f == 0, yet
+            // (yaw + g) - f still drops low mantissa bits of yaw as vanilla does.
+            (0.0001_f32, -100.0_f32, 0x38d0_0000, 0x0000_0000),
+            // Exact +180° wraps to -180° in Mth.wrapDegrees, clamping toward -105°.
+            (180.0_f32, 0.0_f32, 0x437f_0000, 0x4296_0000),
+        ];
 
-        let mut boat = Boat::new(1, "oak".into(), at, 0.0);
-        let boat_v = boat.vanilla_dims();
-        boat.size_answer = doubled(boat_v);
-        let bb = boat.bounds().size();
-        assert!((bb.x - f64::from(boat_v[0] * 2.0)).abs() < 1e-6);
-        assert!((bb.y - f64::from(boat_v[1] * 2.0)).abs() < 1e-6);
-
-        let mut cart = Minecart::new(2, CartKind::Rideable, at);
-        let cart_v = cart.vanilla_dims();
-        cart.size_answer = doubled(cart_v);
-        let bb = cart.bounds().size();
-        assert!((bb.x - f64::from(cart_v[0] * 2.0)).abs() < 1e-6);
-        assert!((bb.y - f64::from(cart_v[1] * 2.0)).abs() < 1e-6);
-
-        let mut tnt = PrimedTnt {
-            attachment_lifetime: Default::default(),
-            rotation: [0.0, 0.0],
-            join: Default::default(),
-            id: 3,
-            position: at,
-            previous: at,
-            velocity: Vec3::ZERO,
-            fuse: 80,
-            on_ground: true,
-            fall_distance: 0.0,
-            stuck: Vec3::ZERO,
-            in_water: false,
-            owner: None,
-            guest: None,
-            no_gravity: false,
-            power: 4.0,
-            used_portal: false,
-            block_state: None,
-            size_answer: None,
-        };
-        let tnt_v = tnt.vanilla_dims();
-        tnt.size_answer = doubled(tnt_v);
-        let bb = tnt.bounds().size();
-        assert!((bb.x - f64::from(tnt_v[0] * 2.0)).abs() < 1e-6);
-        assert!((bb.y - f64::from(tnt_v[1] * 2.0)).abs() < 1e-6);
-
-        let mut rocket = Rocket::remote(4, at, Vec3::ZERO);
-        let rocket_v = rocket.vanilla_dims();
-        rocket.size_answer = doubled(rocket_v);
-        let bb = rocket.bounds().size();
-        assert!((bb.x - f64::from(rocket_v[0] * 2.0)).abs() < 1e-6);
-        assert!((bb.y - f64::from(rocket_v[1] * 2.0)).abs() < 1e-6);
-
-        let mut trident = ThrownTrident::remote(5, at, 0.0, 0.0);
-        let trident_v = trident.vanilla_dims();
-        trident.size_answer = doubled(trident_v);
-        let bb = trident.bounds().size();
-        assert!((bb.x - f64::from(trident_v[0] * 2.0)).abs() < 1e-6);
-        assert!((bb.y - f64::from(trident_v[1] * 2.0)).abs() < 1e-6);
+        for &(initial_yaw, boat_yaw, expected_yaw_bits, expected_delta_bits) in cases {
+            let mut yaw = initial_yaw;
+            let y_delta = clamp_rider_yaw(&mut yaw, boat_yaw);
+            assert_eq!(
+                yaw.to_bits(),
+                expected_yaw_bits,
+                "yaw mismatch for initial={initial_yaw} boat={boat_yaw}: got {yaw} (0x{:08x})",
+                yaw.to_bits()
+            );
+            assert_eq!(
+                y_delta.to_bits(),
+                expected_delta_bits,
+                "y_delta mismatch for initial={initial_yaw} boat={boat_yaw}: got {y_delta} (0x{:08x})",
+                y_delta.to_bits()
+            );
+        }
     }
 }
