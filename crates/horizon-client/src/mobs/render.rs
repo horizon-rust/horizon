@@ -2558,6 +2558,7 @@ fn posed_body(
     m: &Mob,
     alpha: f32,
     data: &MobData,
+    posed: Option<&mod_api::PosedParts>,
 ) -> (
     std::sync::Arc<Part>,
     anim::PooledPoses,
@@ -2582,6 +2583,11 @@ fn posed_body(
     };
     let mut poses = Poses::pooled();
     pose_layer(&model, custom, m, &s, data, None, &mut poses);
+    if let Some(posed) = posed
+        && anim::extracts_humanoid(m)
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     let anchors = custom.map_or(Vec::new(), |c| c.anchors.clone());
     (model, poses, anchors)
 }
@@ -3360,7 +3366,7 @@ pub fn scaled_part_transform(
     scale: glam::Vec3,
 ) -> Option<glam::Mat4> {
     let base = base_transform(m, alpha, camera) * glam::Mat4::from_scale(scale);
-    let (model, poses, _) = posed_body(m, alpha, data);
+    let (model, poses, _) = posed_body(m, alpha, data, None);
     part_matrix(&model, base, &poses, part, 0.0)
 }
 /// `PlayerItemInHandLayer.renderItemHeldToEye` up to the item: the root and
@@ -3375,7 +3381,7 @@ pub fn held_to_eye_matrix(
 ) -> Option<glam::Mat4> {
     use glam::{Mat4, Vec3};
     let base = base_transform(m, alpha, camera);
-    let (model, mut poses, _) = posed_body(m, alpha, data);
+    let (model, mut poses, _) = posed_body(m, alpha, data, None);
     let pitch =
         poses.get("head")[3].clamp(-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_2);
     poses.xrot("head", pitch);
@@ -3394,7 +3400,7 @@ pub fn held_to_eye_matrix(
 fn fox_item_transform(m: &Mob, alpha: f32, camera: glam::DVec3, data: &MobData) -> glam::Mat4 {
     use glam::{Mat4, Vec3};
     let s = anim::state(m, alpha);
-    let (model, mut poses, anchors) = posed_body(m, alpha, data);
+    let (model, mut poses, anchors) = posed_body(m, alpha, data, None);
     let head = *poses.get("head");
     let fox = super::fox::pose(m, alpha);
     let baby = m.is_baby();
@@ -3491,7 +3497,7 @@ pub fn held_item_transform(
     }
     let base = base_transform(m, alpha, camera);
     let s = anim::state(m, alpha);
-    let (model, poses, anchors) = posed_body(m, alpha, data);
+    let (model, poses, anchors) = posed_body(m, alpha, data, None);
     // WitchItemLayer.applyTranslation: a potion is held at the nose, any other
     // item as CrossedArmsItemLayer holds it; only the main hand's item is drawn.
     if m.species() == Species::Witch {
