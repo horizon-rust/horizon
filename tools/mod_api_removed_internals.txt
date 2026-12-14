@@ -228,3 +228,5 @@ horizon_client_render::audio::Muffle  #21122
 horizon_client_render::audio::Samples  #21122
 horizon_client_render::audio::SoundCache  #21122
 horizon_client_render::gfx::MeshFacts<'_>::translucent  kind=field  #20493
+horizon_client::game::recipe_book::CHECK_REFRESHES  #22539
+horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
