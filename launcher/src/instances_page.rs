@@ -775,7 +775,9 @@ impl Launcher {
             let chosen = !pictured && icon == Some(Icon::Texture(name.into()));
             tiles.push(
                 tile(format!("instance-icon-{name}"), chosen)
-                    .bg(t.well)
+                    // The well under the picture, unless it is the chosen one: the tile's tint
+                    // marks it.
+                    .when(!chosen, |d| d.bg(t.well))
                     .child(gpui::img(image).size(px(28.)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(d) = &mut this.instances.dialog {

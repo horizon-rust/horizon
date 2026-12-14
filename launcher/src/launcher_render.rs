@@ -207,7 +207,16 @@ impl Render for Launcher {
                         f32::from(handle.max_offset().y),
                     );
                     let precise = matches!(ev.delta, gpui::ScrollDelta::Pixels(_));
-                    if this.rubber.scroll(dy, ev.touch_phase, precise, offset, max) {
+                    let redraw = this.rubber.scroll(dy, ev.touch_phase, precise, offset, max);
+                    // A drag back that went to giving back the pull: the page, which gpui
+                    // already moved by the whole step, keeps only what was left of it.
+                    let held = this.rubber.take_held();
+                    if held != 0. {
+                        let x = handle.offset().x;
+                        let y = (offset + dy - held).clamp(-max.max(0.), 0.);
+                        handle.set_offset(gpui::point(x, px(y)));
+                    }
+                    if redraw || held != 0. {
                         // Asked for on the next frame: a notify sent while this event
                         // scrolled the page counts as part of that scroll and draws from
                         // the page's layer, so a flick meeting the edge would not bounce.
@@ -225,7 +234,8 @@ impl Render for Launcher {
             )
             .flex_1()
             .min_h_0()
-            .when(t.glass, |d| d.mt(px(crate::glass::CONTENT_INSET)));
+            .when(t.glass, |d| d.mt(px(crate::glass::CONTENT_INSET)))
+            .child(self.rubber_lift(cx));
         let mut root = div()
             .id("root")
             .track_focus(&self.root_focus)
@@ -420,6 +430,35 @@ pub(crate) struct Pushed {
 }
 
 impl Launcher {
+    /// Hears the finger leave the trackpad wherever the pointer is: the page's own scroll
+    /// listener hears only what lands over it, and a pull let go over the rail must still
+    /// spring back ([`glide::Rubber::lift`]). Paints nothing.
+    fn rubber_lift(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let this = this.clone();
+                window.on_mouse_event(move |ev: &gpui::ScrollEvent, phase, _, cx| {
+                    if phase.bubble()
+                        && matches!(
+                            ev.touch_phase,
+                            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+                        )
+                    {
+                        let _ = this.update(cx, |l, cx| {
+                            if l.rubber.lift() {
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size(px(0.))
+    }
+
     /// `horizon-launcher benchmark`: scroll the page a little on every frame, back to the top at
     /// the bottom, so the frame times measure scrolling.
     pub(crate) fn bench_scroll(&mut self, window: &mut Window) {

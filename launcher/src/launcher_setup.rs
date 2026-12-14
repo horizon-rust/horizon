@@ -489,6 +489,8 @@ impl Launcher {
             self.page = page;
             self.switches += 1;
             self.content_scroll = Scrollbar::default();
+            // A bounce on the page left behind isn't carried to the new one.
+            self.rubber = glide::Rubber::default();
             self.long_list = cull::Cull::default();
             self.mods_sticky.reset();
             if page == Page::Mods {

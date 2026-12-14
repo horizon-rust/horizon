@@ -119,33 +119,44 @@ fn played(since: Instant, motion: tokens::Motion) -> f32 {
 /// How far `key` has come in, 0 to 1 on `motion`, since the first frame it showed: call it on
 /// every frame the thing shows (a menu, a dialog). A frame without it starts it over.
 pub fn appear(key: &str, motion: tokens::Motion) -> f32 {
-    if still() {
-        return 1.;
-    }
     let frame = FRAME.get();
+    let now = Instant::now();
+    // Under reduced motion it is there at once, and stays noted as in: motion coming back on
+    // while it shows doesn't play it in again.
+    let still = still();
     let since = SHOWN.with_borrow_mut(|shown| {
-        let seen = shown
-            .entry(key.to_owned())
-            .or_insert((Instant::now(), frame));
+        let arrived = if still { ago(now, motion) } else { now };
+        let seen = shown.entry(key.to_owned()).or_insert((arrived, frame));
         seen.1 = frame;
         seen.0
     });
+    if still {
+        return 1.;
+    }
     played(since, motion)
+}
+
+/// A time `motion` has already played out by at `now`.
+fn ago(now: Instant, motion: tokens::Motion) -> Instant {
+    now.checked_sub(motion.duration()).unwrap_or(now)
 }
 
 /// How far `key` has come into its state `on`, 0 to 1 on `motion`, since it last changed. One
 /// seen for the first time (a row scrolled into view) is already there.
 pub fn became(key: &str, on: bool, motion: tokens::Motion) -> f32 {
-    if still() {
-        return 1.;
-    }
+    let still = still();
     let since = STATES.with_borrow_mut(|states| {
         let seen = states.entry(key.to_owned()).or_insert((on, None));
         if seen.0 != on {
-            *seen = (on, Some(Instant::now()));
+            // Under reduced motion the change is noted as done, so motion coming back on
+            // doesn't play it.
+            *seen = (on, (!still).then(Instant::now));
         }
         seen.1
     });
+    if still {
+        return 1.;
+    }
     since.map_or(1., |since| played(since, motion))
 }
 
@@ -165,6 +176,15 @@ pub fn settle(key: &str, on: bool, motion: tokens::Motion) -> f32 {
 
 fn eased_toward(key: &str, on: bool, motion: tokens::Motion, there: bool) -> f32 {
     if still() {
+        // Drawn where it ends, and noted there: motion coming back on starts from here.
+        TOWARD.with_borrow_mut(|states| {
+            let goal = if on { 1. } else { 0. };
+            if on || there {
+                states.insert(key.to_owned(), (on, goal, ago(Instant::now(), motion)));
+            } else {
+                states.remove(key);
+            }
+        });
         return if on { 1. } else { 0. };
     }
     let (value, moving) =
@@ -193,8 +213,9 @@ fn toward_in(
         let (p, done) = progress(since, now, motion);
         (from + (goal - from) * p, done)
     };
-    // At rest and off: nothing to keep (a long list's rows cost no entries).
-    if !on && !states.contains_key(key) {
+    // At rest and off: nothing to keep (a long list's rows cost no entries). [`settle`] keeps
+    // its off states, so turning on later eases instead of being taken as first drawn on.
+    if !on && !there && !states.contains_key(key) {
         return (0., false);
     }
     let done = now.checked_sub(motion.duration()).unwrap_or(now);
@@ -208,11 +229,17 @@ fn toward_in(
         *seen = (on, at(*seen).0, now);
     }
     let (value, settled) = at(*seen);
-    if !on && settled {
+    if !on && settled && !there {
         states.remove(key);
         return (0., false);
     }
     (value, !settled)
+}
+
+/// Forgets what [`follow`] showed for `key`: the next value is shown as it is, as a new
+/// operation's first (an install starts from its own fill, not the last one's).
+pub fn forget(key: &str) {
+    VALUES.with_borrow_mut(|values| values.remove(key));
 }
 
 /// `to`, eased over `motion` from wherever `key` was shown when it last changed, so a progress
@@ -220,6 +247,9 @@ fn toward_in(
 /// as it is.
 pub fn follow(key: &str, to: f32, motion: tokens::Motion) -> f32 {
     if still() {
+        // Noted where it is, so motion coming back on glides on from here.
+        let now = Instant::now();
+        VALUES.with_borrow_mut(|values| values.insert(key.to_owned(), (to, to, ago(now, motion))));
         return to;
     }
     VALUES.with_borrow_mut(|values| {
@@ -299,6 +329,27 @@ mod tests {
         assert_eq!(at(&mut states, "a", true, 100 + PAGE.ms / 2), 1.);
         assert_eq!(at(&mut states, "c", false, 100 + PAGE.ms / 2), 0.);
         assert_eq!(at(&mut states, "b", false, 100 + PAGE.ms + 1), 0.);
+    }
+
+    #[test]
+    fn a_switch_drawn_off_eases_when_turned_on() {
+        let mut states = HashMap::new();
+        let t0 = Instant::now();
+        let at = |states: &mut HashMap<String, Toward>, on: bool, ms: u64| {
+            toward_in(
+                states,
+                "switch",
+                on,
+                PAGE,
+                true,
+                t0 + Duration::from_millis(ms),
+            )
+            .0
+        };
+        assert_eq!(at(&mut states, false, 0), 0.);
+        assert_eq!(at(&mut states, true, 10), 0., "it sets out from off");
+        let partway = at(&mut states, true, 10 + PAGE.ms / 2);
+        assert!(partway > 0. && partway < 1., "{partway}");
     }
 
     #[test]

@@ -1057,6 +1057,10 @@ impl Launcher {
         let tag = tag_id
             .and_then(|id| w.items.get(id))
             .filter(|i| i.tag.is_some());
+        // The tag's own line under the name: part of what the player wears, not an outline.
+        let line = tag
+            .and_then(|i| i.tag)
+            .map(|g| gpui::rgb(u32::from_be_bytes([0, g.line[0], g.line[1], g.line[2]])));
         let mark = tag.zip(tag_id).map(|(i, id)| {
             let scale = self.scale;
             // The catalogue's hash names the item's file: a new file under the id is a new mark.
@@ -1093,7 +1097,8 @@ impl Launcher {
                     .text_color(gpui::white())
                     .child(me.name.clone()),
             )
-            .children(mark.map(|m| gpui::img(m).size(px(16.))));
+            .children(mark.map(|m| gpui::img(m).size(px(16.))))
+            .when_some(line, |d, c| d.border_b_2().border_color(c));
         let reset = button("wardrobe-reset", "Reset view", Kind::Ghost, &t).on_click(cx.listener(
             |this, _: &ClickEvent, _, cx| {
                 if let Some(v) = this.wardrobe.as_ref().and_then(|w| w.viewer.clone()) {

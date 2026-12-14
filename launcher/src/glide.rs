@@ -178,7 +178,7 @@ fn step(window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{motion, Run};
+    use super::{motion, Rubber, Run};
     use gpui::{point, px, Pixels, Point};
     use std::time::{Duration, Instant};
 
@@ -189,6 +189,29 @@ mod tests {
     /// Where the pointer was for a run's first notch.
     fn here() -> Point<Pixels> {
         point(px(400.), px(300.))
+    }
+
+    #[test]
+    fn a_drag_back_gives_back_the_pull_before_the_page_moves() {
+        use gpui::TouchPhase::{Moved, Started};
+        let mut r = Rubber::default();
+        let (top, max) = (0., 500.);
+        r.scroll(0., Started, true, top, max);
+        // Pulled 100 px past the top: nothing for the page to give back yet.
+        r.scroll(100., Moved, true, top, max);
+        assert_eq!(r.take_held(), 0.);
+        // 20 px back all goes to the pull.
+        r.scroll(-20., Moved, true, top, max);
+        assert_eq!(r.take_held(), -20.);
+        // 100 px more: the 80 left of the pull, and the other 20 move the page.
+        r.scroll(-100., Moved, true, top, max);
+        assert_eq!(r.take_held(), -80.);
+        r.scroll(-10., Moved, true, -20., max);
+        assert_eq!(
+            r.take_held(),
+            0.,
+            "the pull is gone: the page scrolls on its own"
+        );
     }
 
     #[test]
@@ -308,6 +331,9 @@ pub struct Rubber {
     /// The scrolls of the last [`Self::WINDOW`], px, for the speed they arrive with.
     recent: VecDeque<(Instant, f32)>,
     tick: Option<Instant>,
+    /// The part of the last scroll, px, that went to giving back the pull: the page must not
+    /// move by it too ([`Self::take_held`]).
+    held: f32,
 }
 
 impl Rubber {
@@ -373,7 +399,17 @@ impl Rubber {
             return false;
         }
         let now = Instant::now();
+        // A wheel step after a pause starts a new gesture, which may bounce again even if the
+        // last one's spring settled while the wheel was still turning.
+        if !precise
+            && self
+                .last
+                .is_some_and(|t| now.saturating_duration_since(t).as_millis() > 120)
+        {
+            self.spent = false;
+        }
         self.last = Some(now);
+        self.held = 0.;
         while self
             .recent
             .front()
@@ -391,11 +427,7 @@ impl Rubber {
                 self.v = 0.;
                 return self.x != 0.;
             }
-            TouchPhase::Ended | TouchPhase::Cancelled => {
-                self.finger = false;
-                self.tick = None;
-                return self.x != 0.;
-            }
+            TouchPhase::Ended | TouchPhase::Cancelled => return self.lift(),
             _ => {}
         }
         self.recent.push_back((now, dy));
@@ -418,6 +450,15 @@ impl Rubber {
             // Dragging back towards the page gives back the pull first; a drag that only just
             // crosses the edge pulls by the part past it.
             let raw = self.raw + if self.raw == 0. { over } else { dy };
+            if self.raw != 0. && dy.signum() != self.raw.signum() {
+                // Giving back: the pull takes the scroll up to where it lets go, and only what
+                // is left moves the page.
+                self.held = if raw.signum() != self.raw.signum() {
+                    -self.raw
+                } else {
+                    dy
+                };
+            }
             self.raw = if self.raw != 0. && raw.signum() != self.raw.signum() {
                 0.
             } else {
@@ -434,6 +475,22 @@ impl Rubber {
         self.spent = true;
         self.v += Self::bounce(self.speed(now));
         true
+    }
+
+    /// The finger left the trackpad: a pull springs back. Returns whether the page must be
+    /// drawn again. Also heard outside the page ([`Self::scroll`] only hears it over it).
+    pub fn lift(&mut self) -> bool {
+        if !self.finger {
+            return false;
+        }
+        self.finger = false;
+        self.tick = None;
+        self.x != 0.
+    }
+
+    /// The part of the last scroll, px, that gave back the pull instead of moving the page.
+    pub fn take_held(&mut self) -> f32 {
+        std::mem::take(&mut self.held)
     }
 
     /// How far the page is pulled now, in px (positive down from the top), stepping the spring

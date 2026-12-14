@@ -591,6 +591,12 @@ impl Launcher {
     }
 
     pub(super) fn switch_mod(&mut self, row: &ModRow) {
+        // A row kept up while the folder is read again may be stale: a registry mod's switch
+        // flips what is on disk, which could be the other way from what the row shows. It
+        // waits for the read.
+        if !self.instance_mods.fresh {
+            return;
+        }
         self.mods.message = None;
         let home = self.instance_mods.home.clone().unwrap_or_default();
         let java_instance = self.selected_instance().is_some_and(|i| i.java.is_some());

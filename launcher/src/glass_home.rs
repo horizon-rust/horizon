@@ -924,6 +924,11 @@ impl Launcher {
                     item
                 } else {
                     item.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // Easing out, the menu is already closed: a key that reaches an item
+                        // (Enter again on the focused one) does nothing.
+                        if this.home_menu != HomeMenu::Play {
+                            return;
+                        }
                         this.home_menu = HomeMenu::None;
                         match what {
                             PlayItem::Prepare => this.prepare(backend::MinecraftFrom::Install),
@@ -1118,6 +1123,11 @@ impl Launcher {
             for (key, label, note, path) in items {
                 menu = menu.child(ui::menu_item(key, label.into(), note, false, &t).on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // Easing out, the menu is already closed: a key that reaches an item
+                        // (Enter again on the focused one) does nothing.
+                        if this.home_menu != HomeMenu::Folder {
+                            return;
+                        }
                         this.home_menu = HomeMenu::None;
                         match &path {
                             Some(p) => {
@@ -1141,6 +1151,9 @@ impl Launcher {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.home_menu != HomeMenu::Folder {
+                        return;
+                    }
                     this.home_menu = HomeMenu::None;
                     this.open_instance_sheet(edit.clone(), glass_sheet::SheetTab::General);
                     cx.notify();
