@@ -5099,6 +5099,7 @@ pub(crate) mod tests {
             can_equip: None,
             known_recipes: None,
             slot_rules: None,
+            item_names: None,
         };
         let mut menu = Menu::new(Kind::Anvil);
         menu.creative = false;
