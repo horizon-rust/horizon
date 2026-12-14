@@ -25,6 +25,7 @@ pub(crate) enum Kind {
     FrameGeneration,
     ShadowDraws,
     Buffers,
+    SceneDepth,
     PackAtlas,
     Pack,
 }
@@ -46,6 +47,9 @@ impl Kind {
                  is room for its indirect draws"
             }
             Kind::Buffers => "a frame that needs a larger buffer is skipped",
+            Kind::SceneDepth => {
+                "mod pipelines read the scene depth as sky until there is room for it"
+            }
             Kind::PackAtlas => "no room for the shader pack's block atlas; the pack is not loaded",
             Kind::Pack => {
                 "no room for what the shader pack draws into; frames are skipped until there is"
@@ -82,8 +86,9 @@ pub(crate) fn in_screenshot<T>(draw: impl FnOnce() -> T) -> T {
     drawn
 }
 
-/// Whether a scaled screenshot's frame is being drawn, in which `made` checks nothing: what it
-/// makes is checked by the frame's own scopes.
+/// Whether a scaled screenshot's frame is being drawn ([`in_screenshot`]), in which `made` checks
+/// nothing: what it makes is checked by the frame's own scopes, and a target kept past the frame
+/// is made again by the next window frame.
 pub(crate) fn screenshot_frame() -> bool {
     SCREENSHOT.get()
 }
