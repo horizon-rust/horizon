@@ -3623,6 +3623,8 @@ pub struct RocketNbt {
     pub has_been_shot: bool,
     /// `Entity.isSilent`: no launch sound.
     pub silent: bool,
+    /// `Entity.load`'s `Fire` (remaining fire ticks).
+    pub fire_ticks: i32,
     /// `Entity.load`'s fall_distance.
     pub fall_distance: f64,
 }
@@ -3642,6 +3644,7 @@ pub fn firework_rocket_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<R
         rotation: rotation(tag),
         has_been_shot: flag(tag, "HasBeenShot"),
         silent: flag(tag, "Silent"),
+        fire_ticks: number(tag.get("Fire")).unwrap_or(0) as i16 as i32,
         fall_distance: float(tag.get("fall_distance")).unwrap_or(0.0),
     })
 }
@@ -3661,6 +3664,8 @@ pub struct RocketSave<'a> {
     /// `Entity.onGround`, from the rocket's last `Entity.move`.
     pub on_ground: bool,
     pub has_been_shot: bool,
+    /// `Entity.remainingFireTicks`, the saved `Fire`.
+    pub fire_ticks: i32,
     /// `Entity.fallDistance`.
     pub fall_distance: f64,
 }
@@ -3681,6 +3686,7 @@ pub fn firework_rocket_to_nbt(r: &RocketSave, uuid: [i32; 4], raw: Option<&Tag>)
         ("FireworksItem", item_to_nbt(r.item)),
         ("ShotAtAngle", Tag::Byte(i8::from(r.angled))),
         ("HasBeenShot", Tag::Byte(i8::from(r.has_been_shot))),
+        ("Fire", Tag::Short(r.fire_ticks as i16)),
     ] {
         put(&mut tag, key, value);
     }
@@ -3950,8 +3956,19 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
         );
     }
     put(&mut tag, "Health", Tag::Float(a.health.to_bits()));
-    // LivingEntity.addAdditionalSaveData: `(short) deathTime`, live.
+    // LivingEntity.addAdditionalSaveData and Entity.saveWithoutId: the live
+    // counters, `(short)` casts, over whatever the loaded compound held.
     put(&mut tag, "DeathTime", Tag::Short(a.death_time as i16));
+    put(&mut tag, "HurtTime", Tag::Short(a.hurt_time as i16));
+    put(
+        &mut tag,
+        "AbsorptionAmount",
+        Tag::Float(a.absorption_amount.to_bits()),
+    );
+    put(&mut tag, "FallFlying", Tag::Byte(i8::from(a.fall_flying)));
+    put(&mut tag, "Air", Tag::Short(a.air_supply as i16));
+    // PortalCooldown is not written here: the game layer's portal state
+    // (`Game::portals`) owns it and overwrites it at save (`save_portal_cooldown`).
     put(&mut tag, "Fire", Tag::Short(a.fire_ticks as i16));
     // ArmorStand.addAdditionalSaveData: the `Pose` parts that are not default.
     let pose: Vec<(&str, Tag)> = ArmorStand::POSE_KEYS
@@ -3965,9 +3982,6 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
     // LivingEntity.addAdditionalSaveData and ArmorStand's own fields.
     if let Tag::Compound(map) = &mut tag {
         for (key, value) in [
-            ("HurtTime", Tag::Short(0)),
-            ("AbsorptionAmount", Tag::Float(0)),
-            ("FallFlying", Tag::Byte(0)),
             ("current_impulse_context_reset_grace_time", Tag::Int(0)),
             ("attributes", Tag::List(Vec::new())),
             (
@@ -4019,8 +4033,15 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
     // LivingEntity.setHealth clamps at 0: a negative saved health loads as 0.
     let health = float(tag.get("Health")).unwrap_or(20.0) as f32;
     a.health = if health < 0.0 { 0.0 } else { health };
-    // LivingEntity.readAdditionalSaveData: `(short) DeathTime`.
+    // LivingEntity.readAdditionalSaveData: `(short)` counters, unclamped absorption.
     a.death_time = i32::from(number(tag.get("DeathTime")).unwrap_or(0) as i16);
+    a.hurt_time = i32::from(number(tag.get("HurtTime")).unwrap_or(0) as i16);
+    a.absorption_amount = float(tag.get("AbsorptionAmount")).unwrap_or(0.0) as f32;
+    // Entity.load: `getIntOr("Air", getMaxAirSupply())`. PortalCooldown is
+    // restored by the game layer's portal state (`restore_portal_cooldown`),
+    // not by the stand.
+    a.air_supply = number(tag.get("Air")).map_or(300, |air| air as i32);
+    a.fall_flying = flag(tag, "FallFlying");
     a.fire_ticks = i32::from(number(tag.get("Fire")).unwrap_or(0) as i16);
     a.custom_name = tag.get("CustomName").map(name_text);
     a.name_visible = flag(tag, "CustomNameVisible");
