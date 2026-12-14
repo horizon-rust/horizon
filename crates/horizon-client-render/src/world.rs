@@ -114,6 +114,10 @@ pub struct World {
     /// The level's build range and skylight (its dimension type); its
     /// chunks hold `shape.column()`.
     pub shape: LevelShape,
+    /// The chunk generator that built this server level (`BuiltInRegistries.CHUNK_GENERATOR`:
+    /// `minecraft:noise`, `minecraft:flat`, `minecraft:debug`, or a mod's registered generator
+    /// id). `None` before a server level is built or on a client.
+    pub generator_type: Option<horizon_core::identifier::Identifier>,
     pub fast_lava: bool,
     pub chunks: crate::chunk_map::ChunkMap,
     pub random: LevelRandom,
@@ -370,6 +374,7 @@ impl World {
             path_type_cache: OnceLock::new(),
             infiniburn: None,
             shape: LevelShape::OVERWORLD,
+            generator_type: None,
             chunks: Default::default(),
             random: LevelRandom::for_level(LegacyRandom::new(seed)),
             revision: 0,
@@ -734,6 +739,57 @@ impl World {
             Some(chunk) => chunk.block(x & 15, y, z & 15),
             None => self.air,
         }
+    }
+    /// The six cardinal neighbours of `(x, y, z)` in [`horizon_core::geometry::Direction::ALL`]
+    /// order (`Down, Up, North, South, West, East`). Interior cells resolve with a single chunk
+    /// and section lookup (and an instant uniform-section fast path).
+    #[inline]
+    pub fn cardinal_blocks(&self, x: i32, y: i32, z: i32) -> [BlockStateId; 6] {
+        let lx = x & 15;
+        let lz = z & 15;
+        if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+            let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) else {
+                return [self.air; 6];
+            };
+            let rel_y = y.wrapping_sub(chunk.min_y());
+            let ly = rel_y & 15;
+            if (1..=14).contains(&ly) && (chunk.min_y() & 15) == 0 {
+                let s = (rel_y as u32 >> 4) as usize;
+                return match chunk.sections.get(s) {
+                    Some(section) if section.blocks.bits() == 0 => {
+                        [BlockStateId(section.get(0)); 6]
+                    }
+                    Some(section) => {
+                        let base = (ly << 8 | lz << 4 | lx) as usize;
+                        [
+                            BlockStateId(section.get(base - 256)),
+                            BlockStateId(section.get(base + 256)),
+                            BlockStateId(section.get(base - 16)),
+                            BlockStateId(section.get(base + 16)),
+                            BlockStateId(section.get(base - 1)),
+                            BlockStateId(section.get(base + 1)),
+                        ]
+                    }
+                    None => [BlockStateId(0); 6],
+                };
+            }
+            return [
+                chunk.block(lx, y - 1, lz),
+                chunk.block(lx, y + 1, lz),
+                chunk.block(lx, y, lz - 1),
+                chunk.block(lx, y, lz + 1),
+                chunk.block(lx - 1, y, lz),
+                chunk.block(lx + 1, y, lz),
+            ];
+        }
+        [
+            self.block(x, y - 1, z),
+            self.block(x, y + 1, z),
+            self.block(x, y, z - 1),
+            self.block(x, y, z + 1),
+            self.block(x - 1, y, z),
+            self.block(x + 1, y, z),
+        ]
     }
     /// What a reader that looked at the blocks of the box `lo..=hi` (block coordinates) keeps to
     /// know later that none of them was written: the identity and write count of each block
