@@ -147,12 +147,6 @@
       "canonical_path": "crate::world::types::ClipFluid"
     },
     {
-      "name": "CommandArgumentKind",
-      "path": "crate::command::command_argument::CommandArgumentKind",
-      "hash": "a5907557541253ff",
-      "canonical_path": "crate::command::command_argument::CommandArgumentKind"
-    },
-    {
       "name": "ConfigEntryKind",
       "path": "crate::content::config_files::ConfigEntryKind",
       "hash": "f41f6f46c3f24fc5",
@@ -898,6 +892,7 @@
   "retired_identities": [
     "crate::client::keyframe_animation::AnimationTarget",
     "crate::client::keyframe_animation::Interpolation",
+    "crate::command::command_argument::CommandArgumentKind",
     "crate::content::payloads::ConnectionPhase",
     "crate::content::payloads::PayloadDirection",
     "crate::content::payloads::PayloadPhase",
