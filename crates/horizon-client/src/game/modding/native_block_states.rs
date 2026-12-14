@@ -14,8 +14,8 @@ use horizon_world::registry::{BlockRegistry, BlockStateId};
 use mod_api::{
     BlockEntityTypeKey, BlockKey, BlockSoundType, BlockStateError, BlockStateRange,
     BlockStateRecord, EffectKey, EnchantmentKey, EntityTypeKey, FluidDefinition, FluidKey,
-    FluidState, FluidStateError, FluidTypeProperties, ItemKey, MenuKey, StateConstraint,
-    StateMatchError, StateProperty,
+    FluidState, FluidStateError, FluidTypeProperties, ItemKey, MenuKey, PushReaction,
+    StateConstraint, StateMatchError, StateProperty,
 };
 use std::sync::{Arc, Mutex};
 
@@ -246,6 +246,37 @@ impl BlockTables<'_> {
         let name = &self.facts.get(state).name;
         Some(self.items.correct_for_drops(Some(stack), name))
     }
+
+    pub(super) fn block_state_push_reaction(&self, state: BlockStateId) -> Option<PushReaction> {
+        if Game::piston_push_reaction_active() {
+            return None;
+        }
+        self.registry.state(state)?;
+        Some(match self.behaviours.piston_reaction(state) {
+            horizon_world::level::PushReaction::PushPull => PushReaction::PushPull,
+            horizon_world::level::PushReaction::Push => PushReaction::Push,
+            horizon_world::level::PushReaction::Popped => PushReaction::Popped,
+            horizon_world::level::PushReaction::Immoveable => PushReaction::Immoveable,
+            horizon_world::level::PushReaction::IgnoreEntity => PushReaction::IgnoreEntity,
+        })
+    }
+
+    pub(super) fn block_state_enchant_power_bonus(&self, state: BlockStateId) -> Option<f32> {
+        self.registry.state(state)?;
+        if Game::enchant_power_bonus_active() {
+            return None;
+        }
+        // The tables answer is the block's own power; a provider's override is
+        // dispatched by the Game host backend, which a level's borrowed tables
+        // cannot reach, so a listening block answers None here instead.
+        if super::api_values::block_state::block_listens(
+            mod_api::HookId::EnchantPowerBonus,
+            state,
+        ) {
+            return None;
+        }
+        Some(self.items.default_enchant_power(&self.facts.get(state).name))
+    }
 }
 
 impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
@@ -451,6 +482,20 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
         let state = state.try_into_engine(&()).ok()?;
         let stack = stack.try_into_engine(self.items).ok()?;
         self.block_state_correct_tool_for_drops(state, &stack)
+    }
+    fn block_state_push_reaction(&self, state: mod_api::BlockState) -> Option<PushReaction> {
+        mod_api::__private::check_access(
+            "block_state_push_reaction",
+            mod_api::__private::LoadAccess::Metadata,
+        );
+        self.block_state_push_reaction(state.try_into_engine(&()).ok()?)
+    }
+    fn block_state_enchant_power_bonus(&self, state: mod_api::BlockState) -> Option<f32> {
+        mod_api::__private::check_access(
+            "block_state_enchant_power_bonus",
+            mod_api::__private::LoadAccess::Metadata,
+        );
+        self.block_state_enchant_power_bonus(state.try_into_engine(&()).ok()?)
     }
 }
 

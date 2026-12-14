@@ -2,7 +2,7 @@
 //! Queries consume owned API block states, never world numeric IDs. Both sides read the
 //! game's published tables; definitions are copied out and property values are borrowed.
 use crate::{
-Backend, BackendRef, BlockKey, BlockMetadata, BlockSoundType, BlockState, BlockStateError,
+BackendRef, BlockKey, BlockMetadata, BlockSoundType, BlockState, BlockStateError,
     BlockStateRange, BlockStateRecord, FluidDefinition, FluidKey, FluidState, FluidStateError,
     FluidTypeProperties, Host, PushReaction,
 };
@@ -161,6 +161,12 @@ impl crate::prelude::BlockStatesBackend for NoBlockTables {
         _state: BlockState,
         _stack: &crate::ItemStack,
     ) -> Option<bool> {
+        None
+    }
+    fn block_state_push_reaction(&self, _state: BlockState) -> Option<PushReaction> {
+        None
+    }
+    fn block_state_enchant_power_bonus(&self, _state: BlockState) -> Option<f32> {
         None
     }
 }
@@ -353,13 +359,13 @@ impl BlockStates<'_> {
     /// already-resolved per-state reaction cache without loading chunks or running providers
     /// again. None as for `replaceable`, or while a `piston_push_reaction` provider is active.
     pub fn push_reaction(&self, state: BlockState) -> Option<PushReaction> {
-        self.backend?.block_state_push_reaction(state)
+        self.backend.block_state_push_reaction(state)
     }
     /// `IBlockExtension.getEnchantPowerBonus` for `state` alone (with the fixed origin position),
     /// keeping a provider's non-finite answer unchanged. None as for `replaceable`, or while an
     /// `enchant_power_bonus` provider is active.
     pub fn enchant_power_bonus(&self, state: BlockState) -> Option<f32> {
-        self.backend?.block_state_enchant_power_bonus(state)
+        self.backend.block_state_enchant_power_bonus(state)
     }
 }
 

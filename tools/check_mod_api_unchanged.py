@@ -101,6 +101,7 @@ NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
 
 # The guest implementation of an area trait begins on its own line and each forwarder occupies one line.
 GUEST_HOST_IMPL = re.compile(r"^impl (?:\w+\s*::\s*)*\w+ for Guest \{\n", re.MULTILINE)
+GUEST_FN = re.compile(r"^fn (\w+)\(")
 # A handler trait's two generated places: the line that turns the guest's `Arc<dyn Trait>` into a handler, and one
 # dispatch arm per method, beside the hooks' arms.
 GUEST_HANDLER_VIEW = re.compile(r"^if value\.is::<std::sync::Arc<dyn crate :: (\w+)>>\(\) \{.*\n", re.MULTILINE)
@@ -344,8 +345,54 @@ def guest_wire_without_calls(guest, base):
     A wasm guest links a host call by its name, which carries the call's signature hash (`Area::method#hash`); the
     number beside it is the generator's position of the call among all imports, used only by a native guest built
     with the game. An added call takes a position, so every later import's number moves by one. A changed or removed
-    call loses its base name, and the base's forwarder for it is then missing from the head."""
+    call loses its base name, and the base's forwarder for it is then missing from the head.
+
+    An added default method on an area trait (one whose guest forwarder is a local construction such as
+    `crate::BlockStates::of(self)`, with no host import) is stripped the same way and named `Area::method`
+    (no hash) in the returned set: the surface report is what checks its signature, as for an added call's
+    types. A changed body of a method the base already had is not stripped, except a frame accessor the base
+    left an unsupported stub (`{ &Guest }` now crosses): its base stub goes with its head forwarder. A local
+    forwarder the head only moves within its impl (same line, another place) goes with it too: impl order
+    is not surface, and the surface report checks the signature."""
     known = set(HOST_IMPORT.findall(base))
+
+    def local_orders(text):
+        # Every fn name in impl order (for moved detection), and the no-import lines by name.
+        orders, lines, impl = {}, {}, None
+        for text_line in text.splitlines(keepends=True):
+            if GUEST_HOST_IMPL.fullmatch(text_line):
+                impl = text_line
+                orders.setdefault(impl, [])
+            elif text_line == "}\n":
+                impl = None
+            elif impl is not None and (m := GUEST_FN.match(text_line)):
+                if m.group(1) not in orders[impl]:
+                    orders[impl].append(m.group(1))
+                if not HOST_IMPORT.findall(text_line):
+                    lines[(impl, m.group(1))] = text_line
+        return orders, lines
+
+    # The method names each guest impl had in the base, keyed by the impl's header line.
+    base_fns, base_stub_lines, base_impl = {}, {}, None
+    for base_line in base.splitlines(keepends=True):
+        if GUEST_HOST_IMPL.fullmatch(base_line):
+            base_impl = base_line
+            base_fns.setdefault(base_impl, set())
+        elif base_line == "}\n":
+            base_impl = None
+        elif base_impl is not None and (fn := GUEST_FN.match(base_line)):
+            base_fns[base_impl].add(fn.group(1))
+            if GUEST_UNSUPPORTED.match(base_line):
+                base_stub_lines[(base_impl, fn.group(1))] = base_line
+    base_local_orders, base_local_lines = local_orders(base)
+    head_local_orders, _ = local_orders(guest)
+    moved_locals = {}
+    for impl in base_local_orders.keys() | head_local_orders.keys():
+        in_head = set(head_local_orders.get(impl, ()))
+        in_base = set(base_local_orders.get(impl, ()))
+        base_order = [n for n in base_local_orders.get(impl, ()) if n in in_head]
+        head_order = [n for n in head_local_orders.get(impl, ()) if n in in_base]
+        moved_locals[impl] = {n for n in base_order if base_order.index(n) != head_order.index(n)}
     known_unsupported = {
         match.group(1)
         for line in base.splitlines(keepends=True)
@@ -353,9 +400,12 @@ def guest_wire_without_calls(guest, base):
     }
     known_impls = set(GUEST_HOST_IMPL.findall(base))
     kept, added = [], set()
+    base_lines_to_remove = set()
     new_impl, removed_forwarder = None, False
+    current_impl = None
     for line in guest.splitlines(keepends=True):
         if GUEST_HOST_IMPL.fullmatch(line):
+            current_impl = line
             new_impl = len(kept) if line not in known_impls else None
             removed_forwarder = False
         names = HOST_IMPORT.findall(line)
@@ -373,6 +423,29 @@ def guest_wire_without_calls(guest, base):
             if new_impl is not None:
                 removed_forwarder = True
             continue
+        if (current_impl is not None and not names and (fn := GUEST_FN.match(line))
+                and line.rstrip("\r\n").endswith("}")
+                and (fn.group(1) not in base_fns.get(current_impl, set())
+                     or ((current_impl, fn.group(1)) in base_stub_lines
+                         and line.rstrip("\r\n").endswith("{ &Guest }"))
+                     or (fn.group(1) in moved_locals.get(current_impl, set())
+                         and base_local_lines.get((current_impl, fn.group(1))) == line))):
+            # An added default method's local forwarder, e.g. `BlockStates::of(self)`, a frame
+            # accessor crossing from the base's unsupported stub (`{ &Guest }` now), or a local
+            # forwarder the head only moved within its impl.
+            if kept and kept[-1].rstrip("\r\n") == NATIVE_ONLY_CFG:
+                kept.pop()
+            trait = current_impl.split(" for Guest")[0].split("::")[-1].strip()
+            added.add(f"{trait.removeprefix('impl ')}::{fn.group(1)}")
+            if (current_impl, fn.group(1)) in base_stub_lines:
+                base_lines_to_remove.add((current_impl, base_stub_lines[(current_impl, fn.group(1))]))
+            elif fn.group(1) in moved_locals.get(current_impl, set()):
+                base_lines_to_remove.add((current_impl, base_local_lines[(current_impl, fn.group(1))]))
+            if new_impl is not None:
+                removed_forwarder = True
+            continue
+        if line == "}\n":
+            current_impl = None
         if line == "}\n" and new_impl is not None:
             # A new area with only added forwarders leaves its empty impl after stripping.
             omit = removed_forwarder and len(kept) == new_impl + 1
@@ -385,7 +458,22 @@ def guest_wire_without_calls(guest, base):
     def blank(text):
         return HOST_IMPORT.sub(lambda match: f'host_import!("{match[1]}", 0u32', text)
 
-    return blank("".join(kept)), blank(base), added
+    base_text = blank(base)
+    if base_lines_to_remove:
+        kept_base = []
+        base_impl = None
+        for base_line in base_text.splitlines(keepends=True):
+            if GUEST_HOST_IMPL.fullmatch(base_line):
+                base_impl = base_line
+            elif base_line == "}\n":
+                base_impl = None
+            if base_impl is not None and (base_impl, base_line) in base_lines_to_remove:
+                if kept_base and kept_base[-1].rstrip("\r\n") == NATIVE_ONLY_CFG:
+                    kept_base.pop()
+                continue
+            kept_base.append(base_line)
+        base_text = "".join(kept_base)
+    return blank("".join(kept)), base_text, added
 
 
 def handlers_taken_by_calls(guest, calls):
@@ -741,7 +829,12 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
         if call_additions:
-            print("Host calls added (accepted): " + ", ".join(sorted(call_additions)))
+            with_hash = sorted(c for c in call_additions if "#" in c)
+            if with_hash:
+                print("Host calls added (accepted): " + ", ".join(with_hash))
+            defaults = sorted(c for c in call_additions if "#" not in c)
+            if defaults:
+                print("Guest default methods added (accepted): " + ", ".join(defaults))
         if handler_additions:
             print("Handler traits added with them (accepted): " + ", ".join(sorted(handler_additions)))
         if parts_additions:
