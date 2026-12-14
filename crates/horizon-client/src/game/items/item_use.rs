@@ -487,7 +487,7 @@ impl Game<'_> {
         self.mob_use_vibration(id, &stack, "minecraft:item_interact_finish");
         true
     }
-    /// The resident player whose eating eligibility `can_eat` asks about: the
+    /// The resident player whose eating eligibility `can_eat_with_player` asks about: the
     /// logged-in local player on a client, or the acting guest/fake player (or
     /// integrated server host outside a guest turn) on a server. Returns `None`
     /// without a resident body, usable identity, or open lifecycle epoch.
@@ -529,15 +529,22 @@ impl Game<'_> {
                 .player
                 .as_ref()
                 .is_some_and(|p| p.health.food.food < 20);
-        if !mod_api::__private::listened(mod_api::HookId::CanEat) {
-            return vanilla;
-        }
-        let Some(player) = self.can_eat_player() else {
-            return vanilla;
-        };
         let mut answer = None;
-        self.native_can_eat(player, stack, vanilla, &mut answer);
-        answer.unwrap_or(vanilla)
+        self.native_can_eat(stack, vanilla, &mut answer);
+        let current = answer.unwrap_or(vanilla);
+        // The additive sibling hook carries the eating player; can_eat above
+        // is unchanged and keeps vanilla's answer when no resident eater or
+        // open lifecycle epoch resolves for it.
+        if mod_api::__private::listened(mod_api::HookId::CanEatWithPlayer)
+            && let Some(player) = self.can_eat_player()
+        {
+            let mut with_player = None;
+            self.native_can_eat_with_player(player, stack, current, &mut with_player);
+            if let Some(answer) = with_player {
+                return answer;
+            }
+        }
+        current
     }
 }
 
@@ -1425,21 +1432,30 @@ pub(super) mod interact_vibration_tests {
     #[test]
     #[ignore = "daily"]
     fn cake_context_uses_can_eat_instead_of_raw_hunger() {
-        use mod_api::{CanEatEvent, Hooks, PlayerRef};
+        use mod_api::{CanEatEvent, CanEatWithPlayerEvent, Hooks, PlayerRef};
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         };
         struct Reverse {
             calls: Arc<AtomicUsize>,
+            legacy_calls: Arc<AtomicUsize>,
             seen: Arc<Mutex<Vec<(PlayerRef, Option<i32>)>>>,
         }
         #[mod_api::__subscriptions]
         impl Hooks for Reverse {
             fn can_eat(
                 &self,
+                _host: &dyn mod_api::Host,
+                _event: &mut CanEatEvent<'_>,
+            ) -> Option<bool> {
+                self.legacy_calls.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            fn can_eat_with_player(
+                &self,
                 host: &dyn mod_api::Host,
-                event: &mut CanEatEvent<'_>,
+                event: &mut CanEatWithPlayerEvent<'_>,
             ) -> Option<bool> {
                 self.calls.fetch_add(1, Ordering::Relaxed);
                 self.seen
@@ -1453,11 +1469,13 @@ pub(super) mod interact_vibration_tests {
             }
         }
         let calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
             "cake-refusal",
             Box::new(Reverse {
                 calls: calls.clone(),
+                legacy_calls: legacy_calls.clone(),
                 seen: seen.clone(),
             }),
         )]
@@ -1465,13 +1483,16 @@ pub(super) mod interact_vibration_tests {
         mod_platform::testing::with_mods(mods, || {
             with_game("minecraft:stick", |game| {
                 // Without an open lifecycle epoch or resident player identity,
-                // `can_eat` skips dispatch and keeps vanilla's answer.
+                // `can_eat` still fires (and defers here) but
+                // `can_eat_with_player` is skipped, keeping vanilla's answer.
                 game.creative = false;
                 game.player.as_mut().unwrap().health.food.food = 10;
                 assert!(game.can_eat(None, false));
                 game.player.as_mut().unwrap().health.food.food = 20;
                 assert!(!game.can_eat(None, false));
+                assert_eq!(legacy_calls.load(Ordering::Relaxed), 2);
                 assert_eq!(calls.load(Ordering::Relaxed), 0);
+                assert!(seen.lock().unwrap().is_empty());
 
                 game.native_lifecycle
                     .begin_open(super::super::native_lifecycle::Authority::IntegratedServer);
@@ -1567,7 +1588,7 @@ pub(super) mod interact_vibration_tests {
                 assert!(!game.can_eat(None, false));
                 assert_eq!(seen.lock().unwrap().as_slice(), &[(guest_eater, Some(7))]);
 
-                // Missing lifecycle epoch skips dispatch and keeps vanilla's answer.
+                // Missing lifecycle epoch skips `can_eat_with_player` and keeps vanilla's answer.
                 seen.lock().unwrap().clear();
                 game.native_lifecycle = super::super::native_lifecycle::NativeLifecycle::default();
                 assert!(game.can_eat(None, false));
@@ -1575,8 +1596,9 @@ pub(super) mod interact_vibration_tests {
             })
             .expect("HORIZON_TEST_RESOURCES must name prepared resources");
 
-            // Client prediction path: skips before login / without epoch, carries
-            // the logged-in local player and reads their food level once logged in.
+            // Client prediction path: `can_eat_with_player` skips before login /
+            // without epoch, carries the logged-in local player and reads their
+            // food level once logged in.
             crate::game::native_entity_refs::tests::with_client_game(|game| {
                 seen.lock().unwrap().clear();
                 game.player = Some(
@@ -1591,10 +1613,22 @@ pub(super) mod interact_vibration_tests {
                 assert!(game.can_eat(None, false));
                 assert!(
                     seen.lock().unwrap().is_empty(),
-                    "pre-login client skips can_eat"
+                    "pre-login client skips can_eat_with_player"
                 );
 
                 let _server = crate::game::native_client_session::tests::logged_client(game);
+                // `logged_client` connects a remote session, which removes the
+                // local player body; recreate it (food 14, the session's entity
+                // ID 7) before asking again.
+                game.player = Some(
+                    horizon_client::motion::PlayerMotion::new(
+                        game.motion,
+                        horizon_core::geometry::Vec3::ZERO,
+                    )
+                    .unwrap(),
+                );
+                game.player.as_mut().unwrap().health.food.food = 14;
+                game.player.as_mut().unwrap().entity_id = 7;
                 let local = game.local_player().unwrap();
                 assert!(!game.can_eat(None, false));
                 assert_eq!(seen.lock().unwrap().as_slice(), &[(local, Some(14))]);
