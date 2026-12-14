@@ -118,8 +118,15 @@ class VocabularyStateGate(unittest.TestCase):
         self.assertEqual(len(violations(files, {})), 1)
 
     def test_unsafe_exception_cannot_spread_to_other_source(self):
-        files = {'lib.rs': '#![deny(unsafe_code)]',
-                 '__private/points.rs': '#[expect(unsafe_code)] unsafe impl Send for Raw {}'}
+        files = {'lib.rs': '#![deny(unsafe_code)]'}
+        self.assertEqual(unsafe_violations(files), [])
+        # The injection-points module is gone (#19576): its former exception no longer admits unsafe.
+        self.assertTrue(unsafe_violations(
+            {'lib.rs': '#![deny(unsafe_code)]',
+             '__private/points.rs': '#[expect(unsafe_code)] unsafe impl Send for Raw {}'}))
+        # A cfg(test)-only item (the test hooks symbol in lib.rs) is not production source.
+        files['lib.rs'] = ('#![deny(unsafe_code)]\n#[cfg(test)] #[allow(unsafe_code)] '
+                           '#[unsafe(no_mangle)] fn hooks() {}')
         self.assertEqual(unsafe_violations(files), [])
         files['value.rs'] = '#[allow(unsafe_code)] unsafe fn added() {}'
         self.assertEqual(len(unsafe_violations(files)), 2)

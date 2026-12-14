@@ -147,6 +147,7 @@ fn hosted(game: &mut Game<'static>) -> mpsc::Receiver<crate::lan::Out> {
 }
 
 #[test]
+#[ignore = "daily"]
 fn give_splits_by_the_max_stack_size_component() {
     let Some(mut game) = game() else { return };
     // `ItemInput.createItemStack(1)`'s component: 16 a stack, so 40 is 16+16+8.
@@ -163,6 +164,7 @@ fn give_splits_by_the_max_stack_size_component() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn enchant_reaches_a_mobs_main_hand() {
     let Some(mut game) = game() else { return };
     assert!(game.run_command("difficulty normal"));
@@ -221,6 +223,7 @@ fn enchant_reaches_a_mobs_main_hand() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn clear_empties_the_menu_grid_and_tells_the_player() {
     let Some(mut game) = game() else { return };
     let rx = hosted(&mut game);
@@ -274,6 +277,7 @@ fn clear_empties_the_menu_grid_and_tells_the_player() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn clear_uses_the_inventory_grid_not_an_open_table() {
     let Some(mut game) = game() else { return };
     let log = ItemStack::new("minecraft:oak_log", 1);
@@ -301,6 +305,7 @@ fn clear_uses_the_inventory_grid_not_an_open_table() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn clear_broadcasts_the_mods_craft_result() {
     let Some(mut game) = game() else { return };
     let rx = hosted(&mut game);
