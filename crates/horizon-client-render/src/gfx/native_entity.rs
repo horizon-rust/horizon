@@ -297,7 +297,7 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
     let full = u32(light.x == 240u && light.y == 240u);
     // Blended: a translucent render type, and a translucent item (overlays 32 and 33), which
     // blends without taking the transparency path.
-    let blended = ((layer >> 24u) & 1u) | u32(o == 32u || o == 33u);
+    let blended = ((layer >> 24u) & 1u) | u32(o == 32u || o == 33u || o == 46u);
     out.flags = v.cull | (full << 1u) | (blended << 2u) | (staged << 3u)
         | (((layer >> 16u) & 0xffu) << 8u)@entity_material_flags@;
     return out;
@@ -395,6 +395,12 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
 const GLINT: &str = "    if o == 7u || o == 8u || o == 33u {
         color = horizon_vanilla_glint_over(color, textureSample(horizon_vanilla_glint_tex,
             horizon_vanilla_glint_sampler, in.glint_uv));
+    } else if o == 46u {
+        // A foil item faded by its caller: glint shimmer without its alpha floor.
+        let faded_alpha = color.a;
+        color = horizon_vanilla_glint_over(color, textureSample(horizon_vanilla_glint_tex,
+            horizon_vanilla_glint_sampler, in.glint_uv));
+        color.a = faded_alpha;
     } else if o == 36u {
         color = horizon_vanilla_glint_over(color, textureSample(horizon_vanilla_glint_armor_tex,
             horizon_vanilla_glint_sampler, horizon_vanilla_armor_glint_uv(in.glint_uv)));

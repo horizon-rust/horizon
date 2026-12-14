@@ -532,8 +532,10 @@ pub trait BlockEntityDrawContext {
     /// straight-alpha `argb` (`0xAARRGGBB`), tinted layers included.
     ///
     /// When the alpha byte is below `255`, plain and foil item quads move to the translucent
-    /// item sheet so they draw alpha-blended and sorted far to near; quads already on the
-    /// translucent sheet or using special overlays keep their material and take only the colour.
+    /// item sheet so they draw alpha-blended (in submission order, like the other translucent
+    /// items); foil quads take a faded-glint sheet whose alpha follows the tint rather than
+    /// stopping at the glint strength. Quads already on the translucent plain sheet or using
+    /// special overlays keep their material and take only the colour.
     /// `0xFFFFFFFF` draws identically to `item`. A zero alpha draws nothing and returns `false`.
     fn item_tinted(
         &mut self,

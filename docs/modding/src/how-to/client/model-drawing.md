@@ -312,8 +312,10 @@ before it keep loading.
 `BlockEntityDrawContext::item_tinted` draws an item stack under the current pose like
 `BlockEntityDrawContext::item`, multiplying every vertex colour by a straight-alpha `0xAARRGGBB`
 tint (including tinted model layers). Below full alpha (`argb >> 24 < 255`), plain and foil item
-quads move to the translucent item sheet so they draw alpha-blended and sorted far to near;
-`0xFFFFFFFF` matches `item` with no extra pass, and alpha `0` draws nothing and returns `false`.
+quads move to the translucent item sheet so they draw alpha-blended (in submission order, like
+the other translucent items); foil quads take a faded-glint sheet whose alpha follows the tint
+rather than stopping at the glint strength. `0xFFFFFFFF` matches `item` with no extra pass, and
+alpha `0` draws nothing and returns `false`.
 
 `BlockEntityDrawContext::text` draws a component under the current pose in font pixels,
 with its styles and the frame's light. Its RGB colour is opaque. Glowing text uses full
