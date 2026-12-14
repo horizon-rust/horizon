@@ -91,6 +91,8 @@ impl GuestStation {
             kind: StationKind::Loom,
             pos: [0, 64, 0],
             menu: Box::new(Menu::new(Kind::Loom)),
+            sent: Vec::new(),
+            sent_carried: None,
             sent_data: Vec::new(),
             last_sound: 0,
         }
