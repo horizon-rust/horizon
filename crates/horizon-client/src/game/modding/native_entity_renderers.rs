@@ -389,7 +389,20 @@ impl Game<'_> {
                 at.y.floor() as i32,
                 at.z.floor() as i32,
             ];
-            let light = self.world.light(block[0], block[1], block[2]);
+            // A hanging decoration's box sits inside the block it hangs on, which is dark: light it
+            // by the brightest of its block and the six around it, per channel.
+            let mut light = self.world.light(block[0], block[1], block[2]);
+            for [dx, dy, dz] in [
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 1, 0],
+                [0, -1, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+            ] {
+                let near = self.world.light(block[0] + dx, block[1] + dy, block[2] + dz);
+                light = (light & 0xF0).max(near & 0xF0) | (light & 0x0F).max(near & 0x0F);
+            }
             let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
             let mut entity: EntityRenderState = mod_api::__private::built::EntityRenderState {
                 id: row.id,
