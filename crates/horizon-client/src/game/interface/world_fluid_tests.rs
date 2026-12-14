@@ -196,7 +196,40 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
             assert_eq!(host.fluid_bucket("oily:tank_only_xp"), None);
             assert_eq!(host.fluid_pickup_sound("oily:tank_only_xp"), None);
             assert_eq!(host.fluid_empty_sound("oily:tank_only_xp"), None);
-            // Light level from FluidLook is reported by FluidTypeProperties for both source and flowing.
+            // Load appearance data in this test's isolated game, including a tank-only
+            // fluid whose filled item already exists.
+            let mut content = horizon_mod_package::Content::declared("oily");
+            let mut xp = horizon_client::mod_content::fluid_look("oily:xp_still").unwrap();
+            xp.light_level = 12;
+            content.fluids.push(xp);
+            content
+                .fluids
+                .push(horizon_mod_package::content::FluidLook {
+                    id: "oily:tank_only_xp".into(),
+                    sprite: None,
+                    tint: None,
+                    bucket_item: Some("minecraft:glass_bottle".into()),
+                    light_level: 7,
+                    world: None,
+                });
+            horizon_client::mod_content::set_fluid_looks(&[
+                horizon_client::mod_content::ContentMod {
+                    id: "oily".into(),
+                    content,
+                    jars: Vec::new(),
+                },
+            ]);
+            let tank = host.fluid_key("oily:tank_only_xp").unwrap();
+            let bottle = mod_api::__private::item_key("minecraft:glass_bottle").unwrap();
+            assert_eq!(host.fluid_bucket("oily:tank_only_xp"), Some(bottle));
+            assert_eq!(host.bucket_fluid(bottle), Some(tank));
+            assert_eq!(
+                host.fluid_states()
+                    .type_properties(tank)
+                    .unwrap()
+                    .light_level,
+                7
+            );
             let xp_key = host.fluid_key("oily:xp_still").unwrap();
             let xp_flowing_key = host.fluid_key("oily:xp_flowing").unwrap();
             assert_eq!(
@@ -204,14 +237,14 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
                     .type_properties(xp_key)
                     .unwrap()
                     .light_level,
-                0
+                12
             );
             assert_eq!(
                 host.fluid_states()
                     .type_properties(xp_flowing_key)
                     .unwrap()
                     .light_level,
-                0
+                12
             );
         });
     }

@@ -265,6 +265,13 @@ mod tests {
             .slots
             .insert(0, stack("minecraft:bucket", 1));
 
+        host.registries
+            .fluid_bucket("mymod:missing", "minecraft:water_bucket");
+        assert_eq!(
+            crate::prelude::TagsHost::fluid_bucket(&host, "mymod:missing"),
+            None
+        );
+
         // Empty bucket fills from tank into the mod fluid's bucket with the fill sound.
         assert!(click(&mut host));
         assert_eq!(hand(&host), Some(stack("mymod:xp_bucket", 1)));

@@ -114,6 +114,7 @@ impl FakeRegistries {
     /// The bucket item registered for `fluid`, or vanilla's water/lava default.
     pub(super) fn fluid_bucket_item(&self, fluid: &str) -> Option<&str> {
         if let Some(item) = self.fluid_buckets.get(fluid) {
+            crate::content::registry_keys::fluid_key(fluid)?;
             return Some(item.as_str());
         }
         match fluid {

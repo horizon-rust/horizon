@@ -55,8 +55,8 @@ pub trait TagsHost {
     /// Side: both.
     /// The fluid a game-registered bucket item holds (`BucketItem.content`): `minecraft:water`
     /// for `minecraft:water_bucket`, `minecraft:lava` for `minecraft:lava_bucket`, and a mod
-    /// world fluid's source id for its generated bucket. None for the empty bucket, mob buckets,
-    /// non-bucket items, and `bucket: false` items a mod names itself.
+    /// fluid's source id for its generated or uniquely declared bucket. None for the empty
+    /// bucket, mob buckets, non-bucket items, and ambiguous declarations.
     #[access(Metadata)]
     fn bucket_fluid(&self, item: ItemKey) -> Option<FluidKey>;
     /// Side: both.

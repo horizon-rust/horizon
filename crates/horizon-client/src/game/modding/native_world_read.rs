@@ -355,14 +355,23 @@ impl Game<'_> {
 
     /// The fluid a game-registered bucket item holds (`BucketItem.content`): `minecraft:water`
     /// for `minecraft:water_bucket`, `minecraft:lava` for `minecraft:lava_bucket`, and a mod
-    /// world fluid's source id for its generated bucket. None for the empty bucket, mob buckets,
-    /// non-bucket items, and `bucket: false` items a mod names itself.
+    /// fluid's source id for its generated or uniquely declared bucket. None for the empty
+    /// bucket, mob buckets, non-bucket items, and ambiguous declarations.
     pub(super) fn bucket_fluid(&self, item: mod_api::ItemKey) -> Option<mod_api::FluidKey> {
         let id = mod_api::__private::item_key_id(item)?;
         let fluid = match id {
             "minecraft:water_bucket" => "minecraft:water",
             "minecraft:lava_bucket" => "minecraft:lava",
-            _ => &horizon_world::fluid::mod_fluid_of_bucket(id)?.get().id,
+            _ => {
+                if let Some(fluid) = horizon_world::fluid::mod_fluid_of_bucket(id) {
+                    return mod_api::__private::fluid_key(&fluid.get().id);
+                }
+                self.mod_declared_bucket(id)?;
+                return horizon_client::mod_content::declared_bucket_fluid(
+                    id,
+                    mod_api::__private::fluid_key,
+                );
+            }
         };
         mod_api::__private::fluid_key(fluid)
     }

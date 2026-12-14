@@ -356,8 +356,14 @@ impl GameBucket {
         if fluid.0.has_components() {
             return None;
         }
-        let id = crate::content::registry_keys::fluid_id(fluid.fluid().key()?)?;
-        host.fluid_bucket(id)
+        let key = fluid.fluid().key()?;
+        let id = crate::content::registry_keys::fluid_id(key)?;
+        let bucket = host.fluid_bucket(id)?;
+        let held = host.bucket_fluid(bucket)?;
+        if held != key && !host.fluid_is_same(id, crate::content::registry_keys::fluid_id(held)?) {
+            return None;
+        }
+        Some(bucket)
     }
     /// One bucket here exchanged for `bucket`: `BUCKET` when that goes through, else 0.
     fn exchange(&self, host: &mut dyn ServerHost, tx: &Transaction, bucket: crate::ItemKey) -> u32 {
