@@ -183,6 +183,7 @@ impl Game<'_> {
                 can_equip: None,
                 known_recipes: Some(&known),
                 slot_rules: None,
+                item_names: None,
                 limited_crafting: limited,
                 ..self.menu_env()
             };
@@ -245,6 +246,7 @@ impl Game<'_> {
                 .collect(),
             result: menu.slot(crafting.result).cloned(),
             hook,
+            recipe: menu.recipe_used().map(str::to_owned),
         });
         let host = self.lan.as_mut().ok_or(R::Changed)?;
         let gi = host

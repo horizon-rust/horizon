@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from tools import crowdin_import, lang_coverage
@@ -51,9 +52,15 @@ class TableTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("xx_yy", problems[0])
 
+    def test_en_pt_is_exact_and_en_gb_is_not_portuguese(self):
+        table = crowdin_import.index()
+        self.assertEqual(crowdin_import.language("en_PT", table), "pt_pt")
+        self.assertIsNone(crowdin_import.language("en_GB", table))
+        self.assertIsNone(crowdin_import.language("en", table))
+
     def test_crowdin_writes_a_locale_with_underscores(self):
         table = crowdin_import.index()
-        for locale, code in [("sv_SE", "sv_se"), ("pt_BR", "pt_br"), ("zh_CN", "zh_cn")]:
+        for locale, code in [("sv_SE", "sv_se"), ("pt_BR", "pt_br"), ("zh_CN", "zh_cn"), ("en_PT", "pt_pt")]:
             with self.subTest(locale=locale):
                 self.assertEqual(crowdin_import.language(locale, table), code)
 
@@ -142,6 +149,140 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(entries["horizon.b"], "Plátano %s")
             self.assertIn("horizon.b", err)
 
+    def test_a_translation_the_game_cannot_format_or_with_a_control_character_is_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, lang, review, export = self.fixture(tmp)
+            write(export, "es-ES.json", {"horizon.a": "Manzana\x1b[0m", "horizon.b": "%s %q",
+                                         "horizon.c": "Cereza \u202eazerec"})
+            code, _, err = run("--translations", export, "--approved", root / "approved",
+                               "--lang", lang, "--review", review)
+            self.assertEqual(code, 0)
+            entries = json.loads((lang / "es_es.json").read_text(encoding="utf-8"))
+            self.assertEqual(entries, {"horizon.a": "Manzana", "horizon.b": "Plátano %s",
+                                       "horizon.c": "Cereza"})
+            self.assertIn("3 translations", err)
+
+    def test_a_translation_with_codes_breaks_or_length_english_lacks_is_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, lang, review, export = self.fixture(tmp)
+            write(export, "es-ES.json", {"horizon.a": "§kManzana", "horizon.b": "Plátano\n%s",
+                                         "horizon.c": "Cereza " * 20})
+            code, _, err = run("--translations", export, "--approved", root / "approved",
+                               "--lang", lang, "--review", review)
+            self.assertEqual(code, 0)
+            entries = json.loads((lang / "es_es.json").read_text(encoding="utf-8"))
+            self.assertEqual(entries, {"horizon.a": "Manzana", "horizon.b": "Plátano %s",
+                                       "horizon.c": "Cereza"})
+            self.assertIn("3 translations", err)
+
+    def test_a_broken_export_fails_the_run_naming_its_language_and_writes_nothing(self):
+        bounds = {"MAX_EXPORT_BYTES": 64, "MAX_TEXT_CHARS": 8}
+        good = json.dumps({"horizon.a": "Manzana"}).encode()
+        cases = {  # (translations export, approved export, what the message says)
+            "not a map": (b'["Manzana"]', None, "export/es-ES.json): not a flat map"),
+            "a repeated key": (b'{"horizon.a": "Manzana", "horizon.a": "Pera"}', None, "repeats"),
+            "a broken approved export": (good, b'{"horizon.a": ', "approved/es-ES.json): not JSON"),
+            "a lone surrogate": (b'{"horizon.a": "\\ud800"}', None, "lone surrogate"),
+            # Not UTF-8 either: the size is refused before the file is read.
+            "larger than the bound": (b"\xff" * 65, None, "more than the 64"),
+            "a string longer than the bound": (json.dumps({"horizon.a": "M" * 9}).encode(), None,
+                                               "more than the 8"),
+        }
+        for name, (body, approved, message) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root, lang, review, export = self.fixture(tmp)
+                write(export, "de-DE.json", {"horizon.a": "Apfel"})  # read first, never written
+                (export / "es-ES.json").write_bytes(body)
+                (root / "approved").mkdir()
+                if approved is not None:
+                    (root / "approved/es-ES.json").write_bytes(approved)
+                before = {path.name: path.read_bytes() for path in lang.iterdir()}
+                with mock.patch.multiple(crowdin_import, **bounds):
+                    code, _, err = run("--translations", export, "--approved", root / "approved",
+                                       "--lang", lang, "--review", review)
+                self.assertEqual(code, 1)
+                self.assertIn("es_es (", err)
+                self.assertIn(message, err)
+                self.assertEqual({path.name: path.read_bytes() for path in lang.iterdir()}, before)
+                self.assertFalse(review.exists())
+
+    def test_a_broken_proofread_export_without_translations_fails_before_anything_is_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, lang, review, export = self.fixture(tmp)
+            write(export, "de-DE.json", {"horizon.a": "Apfel"})
+            (root / "approved").mkdir()
+            (root / "approved/es-ES.json").write_bytes(b'{"horizon.a": ')
+            code, _, err = run("--translations", export, "--approved", root / "approved",
+                               "--lang", lang, "--review", review)
+            self.assertEqual(code, 1)
+            self.assertIn("es_es (approved/es-ES.json): not JSON", err)
+            self.assertFalse((lang / "de_de.json").exists())
+            self.assertFalse(review.exists())
+
+    def test_an_export_nested_too_deep_for_the_tool_fails_naming_its_language(self):
+        # Valid JSON past the tool's own limit, and the unterminated brackets `json` used to run out of stack on:
+        # both are the tool's refusal, not the interpreter's.
+        depth = crowdin_import.MAX_NESTING + 1
+        for body in (b"[" * depth + b"]" * depth, b"[" * 100_000):
+            with self.subTest(bytes=len(body)), tempfile.TemporaryDirectory() as tmp:
+                root, lang, review, export = self.fixture(tmp)
+                export.mkdir()
+                (export / "es-ES.json").write_bytes(body)
+                code, _, err = run("--translations", export, "--approved", root / "approved",
+                                   "--lang", lang, "--review", review)
+                self.assertEqual(code, 1)
+                self.assertIn("es_es (export/es-ES.json): not JSON: nested too deep", err)
+
+    def test_a_bracket_in_a_translation_is_not_nesting(self):
+        # At a limit of 1 the flat map is still taken, while a scanner that counted the brackets inside the
+        # translation would measure 2 and refuse it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root, lang, review, export = self.fixture(tmp)
+            write(export, "es-ES.json", {"horizon.a": "Manzana [1]", "horizon.b": "Plátano %s",
+                                         "horizon.c": "Cereza"})
+            with mock.patch.object(crowdin_import, "MAX_NESTING", 1):
+                code, _, err = run("--translations", export, "--approved", root / "approved",
+                                   "--lang", lang, "--review", review)
+            self.assertEqual(code, 0, err)
+            entries = json.loads((lang / "es_es.json").read_text(encoding="utf-8"))
+            self.assertEqual(entries["horizon.a"], "Manzana [1]")
+
+    def test_an_unknown_or_doubled_language_in_either_folder_fails_before_anything_is_written(self):
+        cases = {  # file name, folder, what the message says
+            "unknown, proofread only": ("klingon.json", "approved", "approved/klingon.json"),
+            "doubled": ("es.json", "export", "es-ES.json and es.json are both es_es"),
+            "doubled, proofread only": ("es.json", "approved", "es-ES.json and es.json are both"),
+        }
+        for name, (stray, folder, message) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root, lang, review, export = self.fixture(tmp)
+                write(export, "de-DE.json", {"horizon.a": "Apfel"})  # mapped, never written
+                write(export, "es-ES.json", {"horizon.c": "Picota"})
+                write(root / "approved", "es-ES.json", {"horizon.c": "Picota"})
+                write(root / folder, stray, {"horizon.c": "Guinda"})
+                before = {path.name: path.read_bytes() for path in lang.iterdir()}
+                code, _, err = run("--translations", export, "--approved", root / "approved",
+                                   "--lang", lang, "--review", review)
+                self.assertEqual(code, 1)
+                self.assertIn(message, err)
+                self.assertEqual({path.name: path.read_bytes() for path in lang.iterdir()}, before)
+                self.assertFalse(review.exists())
+
+    def test_an_export_with_nothing_in_it_is_an_empty_language(self):
+        for body in (b"", b"[]\n", b"{}"):
+            with self.subTest(body), tempfile.TemporaryDirectory() as tmp:
+                root, lang, review, export = self.fixture(tmp)
+                export.mkdir()
+                (export / "es-ES.json").write_bytes(body)
+                (root / "approved").mkdir()
+                (root / "approved/es-ES.json").write_bytes(body)
+                before = (lang / "es_es.json").read_text(encoding="utf-8")
+                code, out, err = run("--translations", export, "--approved", root / "approved",
+                                     "--lang", lang, "--review", review)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads((lang / "es_es.json").read_text(encoding="utf-8")),
+                                 json.loads(before))
+
     def test_a_language_the_table_does_not_name_fails_the_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, lang, review, export = self.fixture(tmp)
@@ -206,20 +347,67 @@ class SyncTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root, lang, review, export = self.fixture(tmp)
             approved = root / "approved"
-            write(export, "es-ES.json", {"horizon.c": "Picota"})
-            write(approved, "es-ES.json", {"horizon.c": "Picota"})
+            write(export, "es-ES.json", {"horizon.a": "Manzana", "horizon.c": "Picota"})
+            write(approved, "es-ES.json", {"horizon.a": "Manzana", "horizon.c": "Picota"})
             run("--translations", export, "--approved", approved, "--lang", lang, "--review", review)
             record = json.loads((review / "es_es.json").read_text(encoding="utf-8"))
-            self.assertEqual(record, {"horizon.c": "Picota"})
+            self.assertEqual(record, {"horizon.a": "Manzana", "horizon.c": "Picota"})
 
-            # the proofread is withdrawn in Crowdin, the text stays what it was
-            for path in approved.glob("*.json"):
-                path.unlink()
+            # one proofread is withdrawn in Crowdin, the text stays what it was
+            write(approved, "es-ES.json", {"horizon.a": "Manzana"})
             run("--translations", export, "--approved", approved, "--lang", lang, "--review", review)
-            self.assertFalse((review / "es_es.json").exists())
+            record = json.loads((review / "es_es.json").read_text(encoding="utf-8"))
+            self.assertEqual(record, {"horizon.a": "Manzana"})
             rows = lang_coverage.game_rows(lang, set(), review)[1]
             row = next(row for row in rows if row["code"] == "es_es")
             self.assertIn("horizon.c", row["unreviewed"])
+
+    def test_a_last_approval_withdrawn_takes_its_mark_back(self):
+        for body in (None, b"", b"{}"):
+            with self.subTest(body), tempfile.TemporaryDirectory() as tmp:
+                root, lang, review, export = self.fixture(tmp)
+                approved = root / "approved"
+                write(export, "es-ES.json", {"horizon.c": "Picota"})
+                write(approved, "es-ES.json", {"horizon.c": "Picota"})
+                run("--translations", export, "--approved", approved, "--lang", lang,
+                    "--review", review)
+                if body is None:
+                    (approved / "es-ES.json").unlink()
+                else:
+                    (approved / "es-ES.json").write_bytes(body)
+                code, _, err = run("--translations", export, "--approved", approved, "--lang", lang,
+                                   "--review", review)
+                self.assertEqual(code, 0, err)
+                self.assertFalse((review / "es_es.json").exists())
+
+    def test_more_withdrawals_than_one_run_may_fail_unless_allowed(self):
+        english = {f"horizon.k{n}": f"Key {n}" for n in range(40)}
+        spanish = {name: f"Clave {name[-2:]}" for name in english}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lang, review, export, approved = (root / "lang", root / "review", root / "export",
+                                              root / "approved")
+            write(lang, "en_us.json", english)
+            write(lang, "es_es.json", spanish)
+            write(export, "es-ES.json", spanish)
+            write(approved, "es-ES.json", spanish)
+            arguments = ("--translations", export, "--approved", approved, "--lang", lang,
+                         "--review", review)
+            self.assertEqual(run(*arguments)[0], 0)
+            # 40 recorded marks: max(3, 10% of 40) = 4 may go in one run. A partial export keeps 35.
+            write(approved, "es-ES.json", dict(list(spanish.items())[:35]))
+            before = {path: path.read_bytes() for path in [*lang.iterdir(), *review.iterdir()]}
+            code, _, err = run(*arguments)
+            self.assertEqual(code, 1)
+            self.assertIn("es_es (approved): would take back 5 of its 40 proofread marks, more than "
+                          "the 4", err)
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
+            # Four is within the cap; five with the flag a run by hand passes.
+            write(approved, "es-ES.json", dict(list(spanish.items())[:36]))
+            self.assertEqual(run(*arguments)[0], 0)
+            write(approved, "es-ES.json", dict(list(spanish.items())[:30]))
+            self.assertEqual(run(*arguments, "--allow-withdrawals")[0], 0)
+            self.assertEqual(len(json.loads((review / "es_es.json").read_text(encoding="utf-8"))), 30)
 
     def test_a_persons_own_entry_survives_the_sync(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,5 +432,99 @@ class SyncTests(unittest.TestCase):
                              list(ENGLISH))
 
 
+
+LAUNCHER_ENGLISH = {
+    "Settings": "Settings",
+    "Hello {name}": "Hello {name}",
+    "Plain": "Plain",
+}
+
+
+class LauncherTests(unittest.TestCase):
+    def fixture(self, tmp: str):
+        root = Path(tmp)
+        lang, review = root / "launcher/lang", root / "review/launcher"
+        export, approved = root / "export", root / "approved"
+        write(lang, "en.json", LAUNCHER_ENGLISH)
+        write(lang, "fr.json", {"Settings": "Paramètres", "Hello {name}": "Bonjour {name}",
+                                "Plain": "Simple", "Stale key": "Périmé"})
+        write(lang, "lmo.json", {"Settings": "Impostazioni"})
+        review.mkdir(parents=True, exist_ok=True)
+        return root, lang, review, export, approved
+
+    def sync_launcher(self, lang: Path, review: Path, export: Path, approved: Path):
+        return run("--scope", "launcher", "--lang", str(lang), "--review", str(review),
+                   "--translations", str(export), "--approved", str(approved))
+
+    def test_launcher_scope_writes_translations_and_marks_only_proofread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, lang, review, export, approved = self.fixture(tmp)
+            write(export, "fr_FR.json", {"Settings": "Paramètres", "Hello {name}": "Salut {name}",
+                                         "Plain": "Simple"})
+            write(approved, "fr_FR.json", {"Hello {name}": "Salut {name}"})
+            code, out, err = self.sync_launcher(lang, review, export, approved)
+            self.assertEqual(code, 0, err)
+            french = json.loads((lang / "fr.json").read_text(encoding="utf-8"))
+            self.assertEqual(french["Hello {name}"], "Salut {name}")
+            # A key the source never had is the file's own business, as for the game.
+            self.assertEqual(french["Stale key"], "Périmé")
+            record = json.loads((review / "fr.json").read_text(encoding="utf-8"))
+            self.assertEqual(record, {"Hello {name}": "Salut {name}"})
+
+    def test_a_launcher_translation_that_drops_a_hole_is_not_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, lang, review, export, approved = self.fixture(tmp)
+            write(export, "fr_FR.json", {"Hello {name}": "Bonjour"})
+            code, out, err = self.sync_launcher(lang, review, export, approved)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Hello {name}", err)
+            french = json.loads((lang / "fr.json").read_text(encoding="utf-8"))
+            self.assertEqual(french["Hello {name}"], "Bonjour {name}")
+
+    def test_launcher_staging_filters_to_the_source_and_leaves_hand_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, lang, review, export, approved = self.fixture(tmp)
+            rows, hand_kept = crowdin_import.stage(lang, root / "staged", launcher=True)
+            self.assertEqual({row["code"] for row in rows}, {"fr"})
+            self.assertEqual(hand_kept, ["lmo"])
+            staged = json.loads((root / "staged" / "fr_FR.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(staged), list(LAUNCHER_ENGLISH))
+
+    def test_every_launcher_file_has_a_crowdin_language_and_the_other_way_round(self):
+        self.assertEqual(crowdin_import.check(crowdin_import.LAUNCHER_LANG, launcher=True), [])
+        codes = {path.stem for path in crowdin_import.LAUNCHER_LANG.glob("*.json")} - {"en"}
+        self.assertEqual(codes, set(crowdin_import.LAUNCHER_LOCALES)
+                         | set(crowdin_import.NOT_IN_CROWDIN))
+
+    def test_the_project_names_for_the_launcher_resolve(self):
+        table = crowdin_import.index(crowdin_import.LAUNCHER_LOCALES)
+        for locale, code in [("en_PT", "pt"), ("pt_BR", "pt-br"), ("fr_FR", "fr"), ("zu_ZA", "zu")]:
+            with self.subTest(locale=locale):
+                self.assertEqual(crowdin_import.language(locale, table), code)
+    def test_a_launcher_translation_with_an_extra_hyphen_hole_is_not_written(self):
+        # The Rust catalog test reads {unused-hole} as a hole (hyphen included); the
+        # importer must drop the translation instead of writing a string the launcher
+        # tests will reject.
+        with tempfile.TemporaryDirectory() as tmp:
+            _, lang, review, export, approved = self.fixture(tmp)
+            write(export, "fr_FR.json", {"Hello {name}": "Bonjour {name} {unused-hole}"})
+            code, out, err = self.sync_launcher(lang, review, export, approved)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Hello {name}", err)
+            french = json.loads((lang / "fr.json").read_text(encoding="utf-8"))
+            self.assertEqual(french["Hello {name}"], "Bonjour {name}")
+
+    def test_serbian_exports_do_not_collide_in_the_launcher(self):
+        # Crowdin exports both Serbian variants for every file; the launcher's one sr
+        # catalog is sr_sp's text, and sr_cs is skipped instead of failing the sync.
+        with tempfile.TemporaryDirectory() as tmp:
+            _, lang, review, export, approved = self.fixture(tmp)
+            write(lang, "sr.json", {"Settings": "Podešavanja"})
+            write(export, "sr_SP.json", {"Settings": "Podešavanja SP"})
+            write(export, "sr_CS.json", {"Settings": "Podešavanja CS"})
+            code, out, err = self.sync_launcher(lang, review, export, approved)
+            self.assertEqual(code, 0, err)
+            serbian = json.loads((lang / "sr.json").read_text(encoding="utf-8"))
+            self.assertEqual(serbian["Settings"], "Podešavanja SP")
 if __name__ == "__main__":
     unittest.main()

@@ -54,6 +54,10 @@ impl DirtySections {
         }
         had
     }
+    /// The dirty section indexes of column (x, z).
+    pub fn column(&self, x: i32, z: i32) -> SectionMask {
+        self.columns.get(&(x, z)).copied().unwrap_or_default()
+    }
     /// The dirty section indexes of column (x, z), removed.
     pub fn take_column(&mut self, x: i32, z: i32) -> SectionMask {
         self.columns.remove(&(x, z)).unwrap_or_default()
@@ -77,11 +81,25 @@ impl DirtySections {
         self.columns.values().map(SectionMask::len).sum()
     }
 }
+/// The most writes [`World::recorder_writes`] holds between two takes.
+pub const RECORDER_WRITES_KEPT: usize = 1 << 16;
+
+/// The order of the anticheat recorder's writes and chunks put in whole, which it is told of in
+/// two lists ([`World::recorder_writes`], `ChunkMap::recorder_loads`) and must read as one.
+static RECORDER_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next place in [`RECORDER_ORDER`].
+pub fn recorder_order() -> u64 {
+    RECORDER_ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct World {
     // Initialized only for a logical server level, then borrowed by every AI worker.
     path_type_cache: OnceLock<path_type_cache::PathTypeCache>,
     /// The dimension type's fire-source tag, resolved at entry and data reload.
     pub infiniburn: Option<Arc<horizon_world::level::data::BlockSet>>,
+    /// The `#horizon:golem_heads` block tag, resolved at entry and data reload.
+    pub golem_heads: Option<Arc<horizon_world::level::data::BlockSet>>,
     /// Server-owned mod data attached to this dimension.
     pub attachments: horizon_mod_runtime::attachments::Attachments,
     /// Mod-owned watered areas; never serialized with the world.
@@ -98,10 +116,17 @@ pub struct World {
     /// The level's build range and skylight (its dimension type); its
     /// chunks hold `shape.column()`.
     pub shape: LevelShape,
+    /// The chunk generator that built this server level (`BuiltInRegistries.CHUNK_GENERATOR`:
+    /// `minecraft:noise`, `minecraft:flat`, `minecraft:debug`, or a mod's registered generator
+    /// id). `None` before a server level is built or on a client.
+    pub generator_type: Option<horizon_core::identifier::Identifier>,
     pub fast_lava: bool,
     pub chunks: crate::chunk_map::ChunkMap,
     pub random: LevelRandom,
     pub revision: u64,
+    /// For a region's world: the level's `revision` when it was lent, so that what the region wrote adds to the
+    /// level's count on its way back instead of hiding behind another region's.
+    pub lent_revision: u64,
     pub health_rules: HealthRules,
     pub air: BlockStateId,
     /// Sections whose geometry changed and need remeshing.
@@ -115,6 +140,11 @@ pub struct World {
     player_edit_depth: u32,
     /// Chunks whose light must be recomputed.
     pub dirty_light: crate::fast_hash::FxHashSet<(i32, i32)>,
+    /// Chunks where a block edit was lit while a chunk next to them was not in this world (the edge of a region's
+    /// part of the level): the light the edit sent that way was not applied. When the world gets the missing
+    /// chunk (the region merges with its neighbour or comes home), the chunks around are lit again
+    /// ([`World::take_back`]).
+    pub seam_light: crate::fast_hash::FxHashSet<(i32, i32)>,
     /// Edits on lit chunks (position, old state, new state), relit
     /// incrementally by streaming.
     pub light_edits: Vec<((i32, i32, i32), u32, u32)>,
@@ -178,6 +208,10 @@ pub struct World {
     /// for `ServerLevel.sendBlockUpdated`'s path recomputing; kept only while
     /// the mobs of this world tick (`game/mobs/creatures/mod.rs`).
     pub path_writes: Option<Vec<((i32, i32, i32), u32, u32)>>,
+    /// Every write since the anticheat's recorder last took them (position, old and new state,
+    /// [`recorder_order`]), at most [`RECORDER_WRITES_KEPT`]; kept only while it runs
+    /// (`lan::recorder`).
+    pub recorder_writes: Option<Vec<((i32, i32, i32), u32, u32, u64)>>,
     /// The chunks changed in bulk (`edit_runs`) since the log was last
     /// drained, kept while `block_log` is: sent to the players whole.
     pub bulk_log: FxHashSet<(i32, i32)>,
@@ -197,6 +231,21 @@ pub struct World {
     /// from the block entities after each tick: the collision queries read it
     /// (`ShulkerBoxBlockEntity.getBoundingBox`), as `moving_pistons` for pistons.
     pub shulkers: FxHashMap<[i32; 3], crate::block_entity_anim::Shulker>,
+}
+/// See [`World::region_stamp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionStamp {
+    n: u8,
+    items: [(i32, i32, i32, u64, u32); RegionStamp::MOST],
+}
+impl RegionStamp {
+    /// The most sections (or missing columns) a stamp holds: a box of 16 blocks a side reaches 8.
+    pub const MOST: usize = 8;
+    fn push(&mut self, item: (i32, i32, i32, u64, u32)) -> Option<()> {
+        *self.items.get_mut(usize::from(self.n))? = item;
+        self.n += 1;
+        Some(())
+    }
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Weather {
@@ -334,10 +383,13 @@ impl World {
         Self {
             path_type_cache: OnceLock::new(),
             infiniburn: None,
+            golem_heads: None,
             shape: LevelShape::OVERWORLD,
+            generator_type: None,
             chunks: Default::default(),
             random: LevelRandom::for_level(LegacyRandom::new(seed)),
             revision: 0,
+            lent_revision: 0,
             health_rules: HealthRules::default(),
             air,
             fast_lava: false,
@@ -345,6 +397,7 @@ impl World {
             immediate_sections: Default::default(),
             player_edit_depth: 0,
             dirty_light: Default::default(),
+            seam_light: Default::default(),
             light_edits: Vec::new(),
             light_checks: Default::default(),
             loaded_entities: Vec::new(),
@@ -372,12 +425,259 @@ impl World {
             block_log_held: Vec::new(),
             block_previous: None,
             path_writes: None,
+            recorder_writes: None,
             bulk_log: Default::default(),
             light_log: None,
             moving_piston_fallback: Vec::new(),
             moving_pistons: Vec::new(),
             shulkers: FxHashMap::default(),
             pois: Default::default(),
+        }
+    }
+    /// A world for each region, holding the region's chunks and their block entities, moved out of this one, and
+    /// copies of the level-wide values, for a region's ticks on a thread of its own. What the ticks change comes
+    /// back with [`World::take_back`]. To a region every chunk not lent to it is not loaded.
+    pub fn lend(
+        &mut self,
+        regions: usize,
+        region_of: impl Fn((i32, i32)) -> Option<usize>,
+        seeds: &[i64],
+        scope: Option<&[(i32, i32)]>,
+    ) -> Vec<World> {
+        let chunks = self.chunks.lend(regions, &region_of, scope);
+        let mut entities =
+            self.block_entities
+                .lend(regions, |p| region_of((p.0 >> 4, p.2 >> 4)), scope);
+        let mut inhabited: Vec<FxHashMap<(i32, i32), i64>> =
+            (0..regions).map(|_| FxHashMap::default()).collect();
+        match scope {
+            Some(keys) => {
+                for &key in keys {
+                    if let Some(r) = region_of(key)
+                        && let Some(t) = self.inhabited.remove(&key)
+                    {
+                        inhabited[r].insert(key, t);
+                    }
+                }
+            }
+            None => {
+                for (key, t) in self
+                    .inhabited
+                    .extract_if(|key, _| region_of(*key).is_some())
+                {
+                    if let Some(r) = region_of(key) {
+                        inhabited[r].insert(key, t);
+                    }
+                }
+            }
+        }
+        let mut out: Vec<World> = chunks
+            .into_iter()
+            .enumerate()
+            .map(|(r, chunks)| {
+                let mut w = self.stand_in();
+                w.random = LevelRandom::for_level(LegacyRandom::new(
+                    seeds.get(r).copied().unwrap_or(r as i64),
+                ));
+                w.lent_revision = self.revision;
+                w.chunks = chunks;
+                w.block_entities = std::mem::take(&mut entities[r]);
+                w.inhabited = std::mem::take(&mut inhabited[r]);
+                w.watched = self.watched.clone();
+                w.block_log = self.block_log.as_ref().map(|_| Vec::new());
+                w.path_writes = self.path_writes.as_ref().map(|_| Vec::new());
+                w.light_log = self.light_log.as_ref().map(|_| FxHashMap::default());
+                w
+            })
+            .collect();
+        // A lent chunk changed since the last save is the region's to save (each region saves its own chunks): left
+        // here, the server's next save found no such chunk, dropped the mark, and the change was never written.
+        let changed: Vec<(usize, (i32, i32))> = self
+            .modified
+            .iter()
+            .filter_map(|&key| {
+                let r = region_of(key)?;
+                out[r].chunks.contains_key(&key).then_some((r, key))
+            })
+            .collect();
+        for (r, key) in changed {
+            self.modified.remove(&key);
+            out[r].modified.insert(key);
+        }
+        // The light still to work out in a region's chunks goes with them: edits made and columns marked since the
+        // last streaming pass (a landed region's players' commands) are the region's streamer's to light.
+        let mut kept = Vec::new();
+        for (p, old, new) in std::mem::take(&mut self.light_edits) {
+            match region_of((p.0 >> 4, p.2 >> 4)) {
+                Some(r) => out[r].light_edits.push((p, old, new)),
+                None => kept.push((p, old, new)),
+            }
+        }
+        if kept.len() != self.light_edits.len() {
+            self.light_checks.clear();
+        }
+        self.light_edits = kept;
+        for key in self.dirty_light.extract_if(|key| region_of(*key).is_some()) {
+            if let Some(r) = region_of(key) {
+                out[r].dirty_light.insert(key);
+            }
+        }
+        for key in self.seam_light.extract_if(|key| region_of(*key).is_some()) {
+            if let Some(r) = region_of(key) {
+                out[r].seam_light.insert(key);
+            }
+        }
+        // What a region's ticks read of these, by position: copies of the region's own.
+        for (&pos, &v) in &self.chest_openers {
+            if let Some(r) = region_of((pos.0 >> 4, pos.2 >> 4)) {
+                out[r].chest_openers.insert(pos, v);
+            }
+        }
+        for (pos, name) in &self.block_names {
+            if let Some(r) = region_of((pos.0 >> 4, pos.2 >> 4)) {
+                out[r].block_names.insert(*pos, name.clone());
+            }
+        }
+        // The block and light changes not sent yet (a command's, made on the server's thread) go with their
+        // chunks: a region's thread sends its own players its chunks' changes.
+        if let Some(log) = self.block_log.as_mut() {
+            for p in log.extract_if(.., |p| region_of((p.0 >> 4, p.2 >> 4)).is_some()) {
+                if let Some(r) = region_of((p.0 >> 4, p.2 >> 4)) {
+                    out[r].block_log.get_or_insert_with(Vec::new).push(p);
+                }
+            }
+        }
+        for p in self
+            .block_log_held
+            .extract_if(.., |p| region_of((p.0 >> 4, p.2 >> 4)).is_some())
+        {
+            if let Some(r) = region_of((p.0 >> 4, p.2 >> 4)) {
+                out[r].block_log_held.push(p);
+            }
+        }
+        for key in self.bulk_log.extract_if(|key| region_of(*key).is_some()) {
+            if let Some(r) = region_of(key) {
+                out[r].bulk_log.insert(key);
+            }
+        }
+        if let Some(log) = self.light_log.as_mut() {
+            for (key, mask) in log.extract_if(|key, _| region_of(*key).is_some()) {
+                if let Some(r) = region_of(key) {
+                    out[r]
+                        .light_log
+                        .get_or_insert_with(Default::default)
+                        .insert(key, mask);
+                }
+            }
+        }
+        out
+    }
+    /// The chunks that had an edit lit beside a missing chunk ([`World::seam_light`]) whose neighbours are all here
+    /// now are lit again with their neighbours, from the blocks as they are: the light the edit sent into the chunk
+    /// that was missing is there. Those still beside a gap wait.
+    fn light_the_seams(&mut self) {
+        let chunks = &self.chunks;
+        self.seam_light.retain(|c| chunks.contains_key(c));
+        let mut ready = Vec::new();
+        self.seam_light.retain(|&(x, z)| {
+            let whole =
+                (-1..=1).all(|dz| (-1..=1).all(|dx| chunks.contains_key(&(x + dx, z + dz))));
+            if whole {
+                ready.push((x, z));
+            }
+            !whole
+        });
+        for (x, z) in ready {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    self.dirty_light.insert((x + dx, z + dz));
+                }
+            }
+        }
+    }
+    /// An empty world with this one's level-wide values (shape, time, weather, rules), to stand in its place
+    /// while a region's world is in use: whatever reads the level's time or weather meanwhile reads the same.
+    pub fn stand_in(&self) -> World {
+        let mut w = World::new(self.air, 0);
+        w.shape = self.shape;
+        w.fast_lava = self.fast_lava;
+        w.infiniburn.clone_from(&self.infiniburn);
+        w.health_rules = self.health_rules;
+        w.game_time = self.game_time;
+        w.day_time = self.day_time;
+        w.end_clock = self.end_clock;
+        w.weather = self.weather;
+        w.revision = self.revision;
+        w
+    }
+    /// A region's world from [`World::lend`] back in this one: its chunks and block entities, and what its
+    /// ticks logged (sections to remesh, light to redo, writes), after this world's own.
+    pub fn take_back(&mut self, region: World) {
+        let World {
+            chunks,
+            revision,
+            lent_revision,
+            dirty_sections,
+            dirty_light,
+            seam_light,
+            light_edits,
+            modified,
+            block_entities,
+            chest_openers,
+            block_names,
+            watched_writes,
+            inhabited,
+            block_log,
+            block_log_held,
+            path_writes,
+            bulk_log,
+            light_log,
+            attachment_syncs,
+            attachment_landings,
+            ..
+        } = region;
+        // Each region counted its own writes from the same start: the total adds them, so no region's writes hide
+        // behind another's (a cache keyed on the count sees every landing that changed something).
+        let wrote = revision.wrapping_sub(lent_revision);
+        let changed = wrote > 0 || !modified.is_empty() || !dirty_light.is_empty();
+        self.revision = self
+            .revision
+            .wrapping_add(if changed { wrote.max(1) } else { 0 });
+        // The region's maps replace the server's copies for its chunks: a chest closed or a container name
+        // dropped by the region's ticks must not stay on the server (an "open" chest forever, a name that passes
+        // to the next block placed there).
+        let lent: FxHashSet<(i32, i32)> = chunks.keys().copied().collect();
+        let in_region = |p: &(i32, i32, i32)| lent.contains(&(p.0 >> 4, p.2 >> 4));
+        self.chest_openers.retain(|p, _| !in_region(p));
+        self.block_names.retain(|p, _| !in_region(p));
+        self.chunks.take_back(chunks);
+        self.block_entities.take_back(block_entities);
+        for ((x, z), mask) in dirty_sections.columns() {
+            self.dirty_sections.insert_column_mask((x, z), mask);
+        }
+        self.dirty_light.extend(dirty_light);
+        self.seam_light.extend(seam_light);
+        self.light_the_seams();
+        self.light_edits.extend(light_edits);
+        self.modified.extend(modified.iter().copied());
+        self.chest_openers.extend(chest_openers);
+        self.block_names.extend(block_names);
+        self.watched_writes.extend(watched_writes);
+        self.inhabited.extend(inhabited);
+        self.block_log_held.extend(block_log_held);
+        self.bulk_log.extend(bulk_log);
+        self.attachment_syncs.extend(attachment_syncs);
+        self.attachment_landings.extend(attachment_landings);
+        if let (Some(all), Some(log)) = (self.block_log.as_mut(), block_log) {
+            all.extend(log);
+        }
+        if let (Some(all), Some(log)) = (self.path_writes.as_mut(), path_writes) {
+            all.extend(log);
+        }
+        if let (Some(all), Some(log)) = (self.light_log.as_mut(), light_log) {
+            for (key, mask) in log {
+                *all.entry(key).or_default() |= mask;
+            }
         }
     }
     /// A controlled blockstate scene for the native scene probes: material
@@ -469,15 +769,25 @@ impl World {
     /// write, which `set` makes real at the root commit or which this takes back on an abort,
     /// so nothing outside sees it. False outside the resident chunks or the world's height.
     pub fn set_stored(&mut self, x: i32, y: i32, z: i32, state: BlockStateId) -> bool {
-        self.chunks
+        let Some(previous) = self
+            .chunks
             .mutate_chunk((x >> 4, z >> 4), |chunk| {
-                if chunk.section_index(y).is_none() {
-                    return false;
-                }
-                Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
-                true
+                chunk.section_index(y)?;
+                Some(Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0))
             })
-            .unwrap_or(false)
+            .flatten()
+        else {
+            return false;
+        };
+        // Players move against the stored blocks, so the anticheat's recorder hears it; the
+        // commit's `set` then finds the state already there and adds nothing.
+        if previous != state.0
+            && let Some(writes) = &mut self.recorder_writes
+            && writes.len() < RECORDER_WRITES_KEPT
+        {
+            writes.push(((x, y, z), previous, state.0, recorder_order()));
+        }
+        true
     }
     /// Enter a local player block-edit scope so writes mark `immediate_sections`.
     pub fn begin_player_edit(&mut self) {
@@ -487,22 +797,32 @@ impl World {
     pub fn end_player_edit(&mut self) {
         self.player_edit_depth = self.player_edit_depth.saturating_sub(1);
     }
-    /// Copy dirty sections whose center is within `max_dist_sq` of `camera_block` into
-    /// `immediate_sections` (vanilla `PrioritizeChunkUpdates.NEARBY`, 768.0 squared blocks),
-    /// stopping once `immediate_sections.len() > limit`.
-    pub fn mark_nearby_dirty_immediate(
-        &mut self,
+    /// Dirty sections whose center is within `max_dist_sq` of `camera_block` (vanilla
+    /// `PrioritizeChunkUpdates.NEARBY`, 768.0 squared blocks), nearest first, at most `limit`.
+    /// Returned apart from `immediate_sections` so the player's own edits are never budgeted.
+    pub fn nearby_dirty_sections(
+        &self,
         camera_block: [i32; 3],
         max_dist_sq: f64,
         limit: usize,
-    ) {
+    ) -> Vec<(i32, i32, i32)> {
         let bottom_y = self.bottom_y();
         let (cx0, cy0, cz0) = (
             f64::from(camera_block[0]),
             f64::from(camera_block[1]),
             f64::from(camera_block[2]),
         );
-        for ((cx, cz), sections) in self.dirty_sections.columns() {
+        // Only the columns whose centre can be within reach, not every dirty column loaded.
+        let reach = max_dist_sq.sqrt();
+        let columns = |c0: f64| {
+            ((c0 - 8.0 - reach) / 16.0).ceil() as i32..=((c0 - 8.0 + reach) / 16.0).floor() as i32
+        };
+        let mut nearby = Vec::new();
+        for (cx, cz) in columns(cx0).flat_map(|cx| columns(cz0).map(move |cz| (cx, cz))) {
+            let sections = self.dirty_sections.column(cx, cz);
+            if sections.is_empty() {
+                continue;
+            }
             let sx = f64::from(cx * 16 + 8) - cx0;
             let sz = f64::from(cz * 16 + 8) - cz0;
             let horiz = sx * sx + sz * sz;
@@ -511,14 +831,16 @@ impl World {
             }
             for sy in sections.iter().map(|s| s as i32) {
                 let sy_d = f64::from(bottom_y + sy * 16 + 8) - cy0;
-                if horiz + sy_d * sy_d <= max_dist_sq {
-                    self.immediate_sections.insert((cx, sy, cz));
-                    if self.immediate_sections.len() > limit {
-                        return;
-                    }
+                let dist_sq = horiz + sy_d * sy_d;
+                if dist_sq <= max_dist_sq {
+                    nearby.push((dist_sq, (cx, sy, cz)));
                 }
             }
         }
+        // Hash order differs run to run; the key breaks distance ties deterministically.
+        nearby.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        nearby.truncate(limit);
+        nearby.into_iter().map(|(_, key)| key).collect()
     }
     /// Resident storage write; marks the touched sections (and neighbours on
     /// section borders) for remeshing and the surrounding chunks for relighting.
@@ -565,7 +887,12 @@ impl World {
             if let Some(writes) = &mut self.path_writes {
                 writes.push(((x, y, z), previous, state.0));
             }
-            self.modified.insert((x >> 4, z >> 4));
+            if let Some(writes) = &mut self.recorder_writes
+                && writes.len() < RECORDER_WRITES_KEPT
+            {
+                writes.push(((x, y, z), previous, state.0, recorder_order()));
+            }
+            self.mark_dirty((x >> 4, z >> 4));
             // The mesher reads a 3x3x3 neighbourhood for AO, so a write marks
             // the sections it can reach: this section, the one above/below
             // only on a section face, and a neighbour column only on a chunk
@@ -672,6 +999,83 @@ impl World {
             None => self.air,
         }
     }
+    /// The six cardinal neighbours of `(x, y, z)` in [`horizon_core::geometry::Direction::ALL`]
+    /// order (`Down, Up, North, South, West, East`). Interior cells resolve with a single chunk
+    /// and section lookup (and an instant uniform-section fast path).
+    #[inline]
+    pub fn cardinal_blocks(&self, x: i32, y: i32, z: i32) -> [BlockStateId; 6] {
+        let lx = x & 15;
+        let lz = z & 15;
+        if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+            let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) else {
+                return [self.air; 6];
+            };
+            let rel_y = y.wrapping_sub(chunk.min_y());
+            let ly = rel_y & 15;
+            if (1..=14).contains(&ly) && (chunk.min_y() & 15) == 0 {
+                let s = (rel_y as u32 >> 4) as usize;
+                return match chunk.sections.get(s) {
+                    Some(section) if section.blocks.bits() == 0 => {
+                        [BlockStateId(section.get(0)); 6]
+                    }
+                    Some(section) => {
+                        let base = (ly << 8 | lz << 4 | lx) as usize;
+                        [
+                            BlockStateId(section.get(base - 256)),
+                            BlockStateId(section.get(base + 256)),
+                            BlockStateId(section.get(base - 16)),
+                            BlockStateId(section.get(base + 16)),
+                            BlockStateId(section.get(base - 1)),
+                            BlockStateId(section.get(base + 1)),
+                        ]
+                    }
+                    None => [BlockStateId(0); 6],
+                };
+            }
+            return [
+                chunk.block(lx, y - 1, lz),
+                chunk.block(lx, y + 1, lz),
+                chunk.block(lx, y, lz - 1),
+                chunk.block(lx, y, lz + 1),
+                chunk.block(lx - 1, y, lz),
+                chunk.block(lx + 1, y, lz),
+            ];
+        }
+        [
+            self.block(x, y - 1, z),
+            self.block(x, y + 1, z),
+            self.block(x, y, z - 1),
+            self.block(x, y, z + 1),
+            self.block(x - 1, y, z),
+            self.block(x + 1, y, z),
+        ]
+    }
+    /// What a reader that looked at the blocks of the box `lo..=hi` (block coordinates) keeps to
+    /// know later that none of them was written: the identity and write count of each block
+    /// container the box reaches, and which chunk columns it found missing. `None` when the box
+    /// reaches more than [`RegionStamp::MOST`] sections. Equal stamps mean the same containers
+    /// with the same entries, so every read of the box answers as it did.
+    pub fn region_stamp(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<RegionStamp> {
+        let mut stamp = RegionStamp {
+            n: 0,
+            items: [(0, 0, 0, 0, 0); RegionStamp::MOST],
+        };
+        for cx in lo[0] >> 4..=hi[0] >> 4 {
+            for cz in lo[2] >> 4..=hi[2] >> 4 {
+                let Some(chunk) = self.chunks.get_chunk(cx, cz) else {
+                    stamp.push((cx, cz, i32::MIN, 0, 0))?;
+                    continue;
+                };
+                for sy in lo[1] >> 4..=hi[1] >> 4 {
+                    if let Some(s) = chunk.section_index(sy << 4) {
+                        let (uid, edits) = chunk.sections[s].blocks.stamp();
+                        stamp.push((cx, cz, s as i32, uid, edits))?;
+                    }
+                }
+            }
+        }
+        Some(stamp)
+    }
     /// Whether a block of the box `lo..=hi` may match, from the palettes of
     /// the sections it reaches (a palette of the whole registry may hold
     /// anything): `false` means [`Self::block`] matches in none of its cells,
@@ -719,6 +1123,18 @@ impl World {
                 .0
         })
     }
+    /// Awake subset of [`Self::block_entity_tickers`], cached until tickers or sleep set changes.
+    pub fn awake_block_entity_tickers(
+        &mut self,
+    ) -> std::sync::Arc<Vec<(crate::block_entities::Pos, u32, u64)>> {
+        let (chunks, air) = (&self.chunks, self.air);
+        self.block_entities.awake_tickers(|(x, y, z)| {
+            chunks
+                .get_chunk(x >> 4, z >> 4)
+                .map_or(air, |chunk| chunk.block(x & 15, y, z & 15))
+                .0
+        })
+    }
     #[inline(always)]
     pub fn light(&self, x: i32, y: i32, z: i32) -> u8 {
         match self.chunks.get_chunk(x >> 4, z >> 4) {
@@ -733,6 +1149,16 @@ impl World {
     #[inline(always)]
     pub fn loaded(&self, x: i32, z: i32) -> bool {
         self.chunks.contains_key(&(x >> 4, z >> 4))
+    }
+    /// `SectionStorage.setDirty`: mark the chunk column dirty for the next
+    /// save when its data is loaded; with no data loaded for the position
+    /// the mark is dropped with vanilla's warning instead of queued.
+    pub fn mark_dirty(&mut self, key: (i32, i32)) {
+        if self.chunks.contains_key(&key) {
+            self.modified.insert(key);
+        } else {
+            log::warn!("No data for position: chunk ({}, {})", key.0, key.1);
+        }
     }
     /// Takes chunk `key` out of the level as it unloads, with the capability generations its
     /// positions held.
@@ -784,45 +1210,97 @@ impl World {
             .1
             .get("lock")
     }
-    /// `LockCode.addToTag` for a tag a command gives a container (`setblock`,
-    /// `data merge`): the tag it was set with keeps the lock, so `data get`
-    /// shows it, a player's open checks it and the save writes it.
+    /// The tag a modelled block entity was loaded or set with: the fields
+    /// Horizon keeps outside its model (`components`, `lock`, a container's
+    /// name) survive on it for a save or a loot roll.
+    pub fn block_entity_source(&self, key: (i32, i32, i32)) -> Option<&horizon_core::nbt::Tag> {
+        self.chunks
+            .get(&(key.0 >> 4, key.2 >> 4))?
+            .saved
+            .as_ref()?
+            .block_entity_sources
+            .iter()
+            .find(|(p, _)| *p == key)
+            .map(|(_, tag)| tag)
+    }
+    /// Updates a container's lock without changing its stored components.
     pub fn set_block_lock(&mut self, key: (i32, i32, i32), tag: &horizon_core::nbt::Tag) {
+        self.update_block_entity_metadata(key, tag, false);
+    }
+
+    /// `BlockEntity.loadWithComponents`: keep the explicit map beside the model.
+    /// An absent or empty map clears the previous one.
+    pub fn set_block_entity_metadata(
+        &mut self,
+        key: (i32, i32, i32),
+        tag: &horizon_core::nbt::Tag,
+    ) -> bool {
+        self.update_block_entity_metadata(key, tag, true)
+    }
+
+    fn update_block_entity_metadata(
+        &mut self,
+        key: (i32, i32, i32),
+        tag: &horizon_core::nbt::Tag,
+        load_components: bool,
+    ) -> bool {
         use horizon_core::nbt::Tag;
-        let lock = tag.get("lock").and_then(|lock| match lock {
-            Tag::Compound(_) => Some(lock.clone()),
-            _ => None,
-        });
-        let mut tag = tag.clone();
-        if let Tag::Compound(map) = &mut tag {
-            map.remove(&"LootTable".into());
-            map.remove(&"LootTableSeed".into());
+        let lock = tag
+            .get("lock")
+            .filter(|lock| matches!(lock, Tag::Compound(_)));
+        let components = tag
+            .get("components")
+            .filter(|map| matches!(map, Tag::Compound(map) if !map.is_empty()));
+        let source = self.block_entity_source(key);
+        let lock_changed = source.and_then(|tag| tag.get("lock")) != lock;
+        let components_changed = load_components
+            && source
+                .and_then(|tag| tag.get("components"))
+                .filter(|map| matches!(map, Tag::Compound(map) if !map.is_empty()))
+                != components;
+        if !lock_changed && !components_changed {
+            return false;
         }
         self.with_chunk_extras(key, |extras| {
             let at = extras
                 .block_entity_sources
                 .iter()
                 .position(|(p, _)| *p == key);
-            match at {
-                Some(i) => {
-                    if let Tag::Compound(source) = &mut extras.block_entity_sources[i].1 {
-                        match lock {
-                            Some(lock) => {
-                                source.insert("lock".into(), lock);
-                            }
-                            None => {
-                                source.remove(&"lock".into());
+            if let Some(i) = at {
+                if let Tag::Compound(source) = &mut extras.block_entity_sources[i].1 {
+                    for (field, value, changed) in [
+                        ("lock", lock, lock_changed),
+                        ("components", components, components_changed),
+                    ] {
+                        if changed {
+                            match value {
+                                Some(value) => {
+                                    source.insert(field.into(), value.clone());
+                                }
+                                None => {
+                                    source.remove(&field.into());
+                                }
                             }
                         }
                     }
+                    // A runtime stack-limit override may have created a source
+                    // record with no type or position yet.
+                    for field in ["id", "x", "y", "z"] {
+                        if let Some(value) = tag.get(field) {
+                            source.entry(field.into()).or_insert_with(|| value.clone());
+                        }
+                    }
                 }
-                // A container set at runtime has no source yet: the tag the
-                // command gave is the one it was set with, `id` and position
-                // included (the save checks the id before merging).
-                None if lock.is_some() => extras.block_entity_sources.push((key, tag.clone())),
-                None => {}
+            } else {
+                let mut source = tag.clone();
+                if let Tag::Compound(map) = &mut source {
+                    map.remove(&"LootTable".into());
+                    map.remove(&"LootTableSeed".into());
+                }
+                extras.block_entity_sources.push((key, source));
             }
         });
+        true
     }
     /// The fields Horizon keeps beside a block entity's model, for a journal: the tag it was
     /// loaded or set with (its `lock`) and its pending loot metadata.
@@ -841,6 +1319,33 @@ impl World {
             pending_loot: saved.and_then(|s| s.pending_loot.get(&key).cloned()),
         }
     }
+    pub fn block_stack_id(&self, key: (i32, i32, i32)) -> horizon_core::provenance::StackId {
+        self.chunks
+            .get_chunk(key.0 >> 4, key.2 >> 4)
+            .and_then(|chunk| chunk.saved.as_ref())
+            .and_then(|extras| extras.block_stack_ids.iter().find(|(pos, _)| *pos == key))
+            .map_or(horizon_core::provenance::StackId::NONE, |(_, id)| *id)
+    }
+
+    pub fn set_block_stack_id(
+        &mut self,
+        key: (i32, i32, i32),
+        id: horizon_core::provenance::StackId,
+    ) {
+        self.with_chunk_extras(key, |extras| {
+            extras.block_stack_ids.retain(|(pos, _)| *pos != key);
+            if id.is_tracked() {
+                extras.block_stack_ids.push((key, id));
+            }
+        });
+    }
+
+    pub fn clear_block_stack_id(&mut self, key: (i32, i32, i32)) {
+        if self.block_stack_id(key).is_tracked() {
+            self.set_block_stack_id(key, horizon_core::provenance::StackId::NONE);
+        }
+    }
+
     /// Puts back what [`World::block_entity_extras`] kept.
     pub fn set_block_entity_extras(&mut self, key: (i32, i32, i32), kept: BlockEntityExtras) {
         self.with_chunk_extras(key, |extras| {
@@ -857,10 +1362,26 @@ impl World {
     /// `LevelChunk.removeBlockEntity`: the tag a block entity was loaded or set
     /// with goes with it, so a container placed there later starts unlocked.
     pub fn forget_block_entity_source(&mut self, key: (i32, i32, i32)) {
+        self.take_block_entity_source_stack_id(key);
+    }
+
+    pub fn take_block_entity_source_stack_id(
+        &mut self,
+        key: (i32, i32, i32),
+    ) -> horizon_core::provenance::StackId {
+        let mut id = horizon_core::provenance::StackId::NONE;
         self.with_chunk_extras(key, |extras| {
+            if let Some(index) = extras
+                .block_stack_ids
+                .iter()
+                .position(|(pos, _)| *pos == key)
+            {
+                id = extras.block_stack_ids.swap_remove(index).1;
+            }
             extras.block_entity_sources.retain(|(p, _)| *p != key);
             extras.pending_loot.remove(&key);
         });
+        id
     }
     /// Run `f` on the keep-as-loaded data of the chunk holding `key`, put back
     /// for the next save (`block_entity_sources` is where Horizon restores the
@@ -902,7 +1423,7 @@ impl World {
             })
             .is_some()
         {
-            self.modified.insert(chunk_key);
+            self.mark_dirty(chunk_key);
         }
     }
 }
@@ -939,6 +1460,18 @@ mod tests {
     use crate::chunk::{Chunk, MIN_Y, SECTIONS};
     use horizon_world::registry::BlockStateId;
     use std::sync::Arc;
+
+    /// `SectionStorage.setDirty`: a loaded column is marked, a column with
+    /// no data loaded is dropped (and warned) instead of queued.
+    #[test]
+    fn mark_dirty_drops_a_column_with_no_data_loaded() {
+        let mut world = World::new(BlockStateId(0), 0);
+        world.mark_dirty((4, -2));
+        assert!(!world.modified.contains(&(4, -2)));
+        world.chunks.insert((4, -2), Arc::new(Chunk::empty(4, -2)));
+        world.mark_dirty((4, -2));
+        assert!(world.modified.contains(&(4, -2)));
+    }
 
     #[test]
     fn block_entity_neighbor_far_read_keeps_chunk_unloaded() {
@@ -1118,4 +1651,159 @@ mod tests {
 pub struct BlockEntityExtras {
     pub source: Option<horizon_core::nbt::Tag>,
     pub pending_loot: Option<crate::chunk::PendingContainerLoot>,
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+    use crate::chunk::Chunk;
+    use std::sync::Arc;
+
+    /// An edit lit at the edge of a region's part of the level, beside a chunk another region holds, sent light
+    /// that way that was not applied. When the chunk comes into the world, the chunks around the edit are lit
+    /// again; an edit still beside a gap waits for the chunk it lacks.
+    #[test]
+    fn light_from_an_edit_beside_a_gap_is_redone_when_the_chunk_beside_it_arrives() {
+        let mut region = World::new(BlockStateId(0), 1);
+        for x in 0..2 {
+            region.chunks.insert((x, 0), Arc::new(Chunk::empty(x, 0)));
+        }
+        // Chunk 1's edit had no chunk 2 to light; chunk 0's edit had no chunk -1 either, and still has none.
+        region.seam_light.insert((1, 0));
+        region.seam_light.insert((0, 0));
+        let mut next = World::new(BlockStateId(0), 1);
+        next.chunks.insert((2, 0), Arc::new(Chunk::empty(2, 0)));
+        for z in [-1, 1] {
+            for x in 0..3 {
+                region.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
+            }
+        }
+        region.take_back(next);
+        // Chunk 1's 3 x 3 is whole now: it and its neighbours are lit again.
+        for x in 0..3 {
+            for z in -1..=1 {
+                assert!(region.dirty_light.contains(&(x, z)), "{x},{z}");
+            }
+        }
+        assert!(!region.seam_light.contains(&(1, 0)));
+        // Chunk 0 still lacks chunk -1: it waits.
+        assert!(region.seam_light.contains(&(0, 0)));
+    }
+
+    /// Two regions' worlds go out with their chunks and per-chunk records, log what their ticks changed, and
+    /// everything comes back to the one world.
+    #[test]
+    fn lent_worlds_come_back_with_what_their_ticks_logged() {
+        let mut world = World::new(BlockStateId(0), 1);
+        for x in 0..4 {
+            world.chunks.insert((x, 0), Arc::new(Chunk::empty(0, 0)));
+            world.inhabited.insert((x, 0), 10 + i64::from(x));
+        }
+        world.game_time = 77;
+        world.chest_openers.insert((1, 64, 1), (2, 3.0));
+        world.chest_openers.insert((33, 64, 1), (1, 4.0));
+        let mut parts = world.lend(2, |(x, _)| Some((x / 2) as usize), &[5, 6], None);
+        assert_eq!(world.chunks.len(), 0);
+        assert_eq!(parts[0].chunks.len(), 2);
+        assert_eq!(parts[1].game_time, 77);
+        assert_eq!(parts[0].chest_openers.len(), 1);
+        assert_eq!(parts[0].inhabited.len(), 2);
+        // Region 1's tick edits something in its chunk 3.
+        parts[1].modified.insert((3, 0));
+        parts[1].dirty_light.insert((3, 0));
+        parts[1].revision += 1;
+        // Region 0 wrote one block too: both count.
+        parts[0].revision += 1;
+        for part in parts {
+            world.take_back(part);
+        }
+        assert_eq!(world.chunks.len(), 4);
+        assert_eq!(world.inhabited[&(3, 0)], 13);
+        assert!(world.modified.contains(&(3, 0)));
+        assert!(world.dirty_light.contains(&(3, 0)));
+        assert_eq!(world.revision, 2);
+        assert_eq!(world.chest_openers.len(), 2);
+    }
+
+    /// A chest the region closed, and a name it dropped, are gone from the world when it comes back.
+    #[test]
+    fn a_closed_chest_and_a_dropped_name_do_not_come_back() {
+        let mut world = World::new(BlockStateId(0), 1);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        world.chunks.insert((5, 0), Arc::new(Chunk::empty(0, 0)));
+        world.chest_openers.insert((1, 64, 1), (2, 3.0));
+        world
+            .block_names
+            .insert((2, 64, 2), horizon_core::nbt::Tag::String("old".into()));
+        // Another chunk, not lent: stays.
+        world.chest_openers.insert((81, 64, 1), (1, 4.0));
+        let mut parts = world.lend(1, |(x, _)| (x == 0).then_some(0), &[5], None);
+        parts[0].chest_openers.clear();
+        parts[0].block_names.clear();
+        world.take_back(parts.remove(0));
+        assert_eq!(world.chest_openers.len(), 1);
+        assert!(world.chest_openers.contains_key(&(81, 64, 1)));
+        assert!(world.block_names.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod region_stamp_tests {
+    use super::*;
+    use crate::chunk::Chunk;
+    use std::sync::Arc;
+
+    fn world() -> World {
+        let mut w = World::new(BlockStateId(0), 0);
+        for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1), (5, 5)] {
+            w.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
+        }
+        w
+    }
+
+    /// A stamp changes when a block of the box is written (even to the same value's neighbour in
+    /// its section), when a chunk of the box is replaced or appears, and not for a write in a
+    /// section the box does not reach.
+    #[test]
+    fn a_region_stamp_follows_the_writes_of_its_sections() {
+        let mut w = world();
+        let (lo, hi) = ([10, 0, 10], [20, 3, 20]);
+        let a = w.region_stamp(lo, hi).unwrap();
+        assert_eq!(a, w.region_stamp(lo, hi).unwrap(), "nothing written");
+        w.set(80, 0, 80, BlockStateId(1)).unwrap();
+        assert_eq!(a, w.region_stamp(lo, hi).unwrap(), "a write in chunk 5,5");
+        w.set(12, 100, 12, BlockStateId(1)).unwrap();
+        assert_eq!(
+            a,
+            w.region_stamp(lo, hi).unwrap(),
+            "a write in another section of the column"
+        );
+        w.set(12, 1, 12, BlockStateId(1)).unwrap();
+        let b = w.region_stamp(lo, hi).unwrap();
+        assert_ne!(a, b, "a write in the box's section");
+        w.set(12, 1, 12, BlockStateId(0)).unwrap();
+        assert_ne!(
+            b,
+            w.region_stamp(lo, hi).unwrap(),
+            "written back is still a write"
+        );
+        // A chunk replaced by an equal copy is another container.
+        let before = w.region_stamp(lo, hi).unwrap();
+        let copy = Arc::new(Chunk::empty(0, 0));
+        w.chunks.insert((0, 0), copy);
+        assert_ne!(before, w.region_stamp(lo, hi).unwrap(), "a chunk replaced");
+        // A column that is missing, then loaded.
+        let far = ([200, 0, 200], [201, 3, 201]);
+        let missing = w.region_stamp(far.0, far.1).unwrap();
+        w.chunks.insert((12, 12), Arc::new(Chunk::empty(12, 12)));
+        assert_ne!(
+            missing,
+            w.region_stamp(far.0, far.1).unwrap(),
+            "a column loaded"
+        );
+        assert!(
+            w.region_stamp([0, -64, 0], [40, 300, 40]).is_none(),
+            "a box of too many sections"
+        );
+    }
 }
