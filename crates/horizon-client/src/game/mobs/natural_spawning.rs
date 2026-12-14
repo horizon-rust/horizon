@@ -1643,6 +1643,19 @@ impl<'a> Game<'a> {
         if self.world_debug {
             return;
         }
+        // `ServerChunkCache.tickChunks` runs the natural pass only with the
+        // `spawn_mobs` rule (`RULE_DOMOBSPAWNING`) on: with it off there are no
+        // categories either way (`natural_categories`), so bail before the
+        // player list, the spawning-chunk union, the inhabited bookkeeping and
+        // the spawn state. The mod-facing `natural_categories` keeps its own
+        // check for the state it builds directly.
+        if !self
+            .ui
+            .rules
+            .bool_at(horizon_client::gamerules::vanilla::SPAWN_MOBS)
+        {
+            return;
+        }
         let mut laps = horizon_client::spans::laps();
         let mut players = self.level_players();
         // Fake players (mods' bots) do not anchor natural spawning.
@@ -2089,6 +2102,34 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn spawn_mobs_off_skips_the_whole_natural_pass() {
+        use horizon_client::{chunk::Chunk, gamerules::Value};
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            // The fixture has its own player; give it a candidate chunk the
+            // pass would otherwise inhale as a spawning chunk.
+            let mut chunk = Chunk::empty(0, 0);
+            chunk.lit = true;
+            game.world.chunks.insert((0, 0), Arc::new(chunk));
+            assert!(!game.level_players().is_empty());
+            game.world.inhabited.clear();
+            game.world.random.set_seed(12345);
+            // `ServerChunkCache.tickChunks` runs the whole natural pass only
+            // with the `spawn_mobs` rule on: with it off there is no player
+            // list, no spawning-chunk union, no inhabited bookkeeping and no
+            // random draws.
+            assert!(game.ui.rules.set("spawn_mobs", Value::Bool(false)));
+            game.spawn_natural();
+            assert!(game.world.inhabited.is_empty());
+            assert_eq!(
+                game.world.random.next_long(),
+                LegacyRandom::new(12345).next_long()
+            );
+        });
+    }
+
     fn player(x: f64, y: f64, z: f64, spectator: bool) -> LevelPlayer {
         LevelPlayer {
             uuid: 0,
