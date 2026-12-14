@@ -254,6 +254,8 @@ mod motion_tests {
         use mod_api::{EntityRef, WorldEpoch};
 
         with_guests(|game| {
+            let _serving = crate::game::integrated::tests::install_serving(game, false);
+            super::super::native_guest_turn_tests::place_host(game);
             // Integrated-server host player: retained collision flags and support are copied
             // directly without rescanning world blocks.
             let host_uuid = horizon_client::lan::playerdata::ints_uuid(
@@ -402,11 +404,13 @@ mod motion_tests {
     fn player_collision_flags_and_support_reads_on_client() {
         use super::super::native_client_session::tests::logged_client;
         use super::super::native_entity_refs::tests::with_client_game;
+        use horizon_client::motion::PlayerMotion;
         use horizon_core::position::BlockPos;
         use horizon_world::entity_move::CollisionFlags;
 
         with_client_game(|game| {
             let _server = logged_client(game);
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let local = game.local_player().expect("local client player");
             {
                 let body = game.player.as_mut().expect("local player body");
