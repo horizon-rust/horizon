@@ -1002,12 +1002,12 @@ impl Game<'_> {
                 // its own host too (`lan.rs:165`), so this one path covers
                 // both single player and a LAN guest.
                 let mut carried = original_carried.clone();
-                let context = mod_api::item::menu::MenuButtonClickContext {
-                    player: uuid,
-                    player_entity_id: entity_id,
-                    pos: context_pos,
+                let context = mod_api::item::menu::MenuButtonClickContext::new(
+                    uuid,
+                    entity_id,
+                    context_pos,
                     id,
-                };
+                );
                 // As that player: `native_acting_player` and `native_acting_id`
                 // answer for the one who pressed.
                 self.as_guest(conn, |game| {

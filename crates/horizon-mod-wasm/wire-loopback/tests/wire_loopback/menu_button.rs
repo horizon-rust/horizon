@@ -51,12 +51,7 @@ fn menu_button_click_optional_entity_and_pos_round_trip_through_wire() {
     };
 
     // Block-backed menu: entity is Some, pos is Some.
-    let ctx_block = MenuButtonClickContext {
-        player: 77,
-        player_entity_id: 11,
-        pos: Some([1, 64, 2]),
-        id: 5,
-    };
+    let ctx_block = MenuButtonClickContext::new(77, 11, Some([1, 64, 2]), 5);
     let mut native_entity = ModBlockEntity::new("test:machine".into(), Default::default());
     let mut wasm_entity = ModBlockEntity::new("test:machine".into(), Default::default());
     let mut native_carried = None;
@@ -86,12 +81,7 @@ fn menu_button_click_optional_entity_and_pos_round_trip_through_wire() {
 
     // Blockless menu with no pos and with optional pos: entity stays None in both cases.
     for (pos, expected_count) in [(None, 3), (Some([3, 65, 4]), 2)] {
-        let ctx = MenuButtonClickContext {
-            player: 77,
-            player_entity_id: 11,
-            pos,
-            id: 2,
-        };
+        let ctx = MenuButtonClickContext::new(77, 11, pos, 2);
         let mut native_carried = None;
         let mut wasm_carried = None;
         ButtonPart.menu_button_click(
