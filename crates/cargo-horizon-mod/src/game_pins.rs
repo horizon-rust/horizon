@@ -230,6 +230,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "daily"]
     fn the_excluding_transitive_requirement_is_attributed_to_its_group_member() {
         let temp = tempfile::tempdir().unwrap();
         let stage = temp.path();

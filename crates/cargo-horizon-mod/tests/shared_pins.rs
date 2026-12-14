@@ -20,6 +20,7 @@ fn pin(version: &str) -> String {
 }
 
 #[test]
+#[ignore = "daily"]
 fn native_stage_uses_the_prebuilt_game_line_but_not_for_a_private_minor() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
