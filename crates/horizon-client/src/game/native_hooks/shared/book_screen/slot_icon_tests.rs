@@ -131,6 +131,23 @@ fn empty_slot_icon_draws_at_16x16_only_when_slot_is_empty_and_refuses_unknown_sp
         game.draw_slot_item(&mut zero, Some(&drag), 300, &None, 60.0, 54.0);
         assert!(batch_has_sprite_quad(&zero, rect, 60.0, 54.0, 16.0, 16.0));
 
+        // A filled slot hidden as a single-slot drag's only slot draws
+        // neither its item nor the empty-slot icon.
+        drag.slots.insert(300, None);
+        let mut hidden_batch = horizon_client::hud::HudBatch::scratch([640, 480]);
+        game.draw_slot_item(
+            &mut hidden_batch,
+            Some(&drag),
+            300,
+            &stack,
+            60.0,
+            54.0,
+        );
+        assert!(
+            !batch_has_sprite_quad(&hidden_batch, rect, 60.0, 54.0, 16.0, 16.0),
+            "filled slot hidden by the drag must not draw no_item_icon"
+        );
+
         // Unknown sprite id is refused before drawing.
         let bad_screen = mod_api::Screen {
             slots: vec![Some(ScreenSlot {
@@ -183,6 +200,10 @@ fn block_screen_draw_delivers_open_block_position_and_none_for_positionless_menu
     let mods: mod_api::Mods = vec![ModEntry::new("pos_mod", Box::new(PosMod))].into();
     mod_platform::testing::with_mods(mods, || {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
+            // The client host names its shown level only once logged in.
+            let remote = game.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.level = "minecraft:overworld".into();
             let pos = (4, 65, 2);
             game.world
                 .chunks
@@ -227,12 +248,23 @@ fn block_screen_draw_delivers_open_block_position_and_none_for_positionless_menu
             });
             assert!(game.draw_native_screen(&mut batch, 20.0, 20.0));
 
+            // A legacy connection (no menu-extra) for a block with no
+            // container of its own keeps its slots under the sentinel key;
+            // the stored block origin still delivers the block position.
+            let sentinel = (i32::MIN, 0, 0);
+            game.container = Some(sentinel);
+            let shown = game.mod_screen.as_mut().unwrap();
+            shown.key = sentinel;
+            shown.extra = None;
+            assert!(game.draw_native_screen(&mut batch, 20.0, 20.0));
+
             let seen = SEEN_POSITIONS.lock().unwrap().clone();
             assert_eq!(
                 seen,
                 vec![
                     (Some([4, 65, 2]), Some("minecraft:stone".into())),
                     (None, None),
+                    (Some([4, 65, 2]), Some("minecraft:stone".into())),
                 ]
             );
         });
