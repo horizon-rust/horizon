@@ -7,9 +7,7 @@
 //! ([`Game::guarded_entity_draw`]). With no layer or stock hide at all, a frame checks one flag per
 //! entity and builds nothing.
 use super::{
-    Game,
-    entity_type_rows::EntityTypeRows,
-    native_entity_renderers::Resolved,
+    Game, entity_type_rows::EntityTypeRows, native_entity_renderers::Resolved,
     native_mob_draw::mob_pose,
 };
 use glam::{DVec3, Mat4};
@@ -26,8 +24,8 @@ use horizon_client::{
 };
 use mod_api::{
     __private::game::RegistrationContextNew, EntityLayers, EntityRenderLayer, EntityRenderer,
-    HiddenParts, LayerTarget, PlayerModel, PosedParts, RegistrationContext, StockLayer,
-    StockEntityRenderLayer, StockLayerDraw,
+    HiddenParts, LayerTarget, PlayerModel, PosedParts, RegistrationContext, StockEntityRenderLayer,
+    StockLayer, StockLayerDraw,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -239,7 +237,11 @@ impl EntityLayers for LayerRegistration<'_> {
         self.register(target, RegisteredLayer::Plain(Resolved::new(layer)))
     }
 
-    fn add_with_stock(&mut self, target: LayerTarget, layer: Arc<dyn StockEntityRenderLayer>) -> Result<(), String> {
+    fn add_with_stock(
+        &mut self,
+        target: LayerTarget,
+        layer: Arc<dyn StockEntityRenderLayer>,
+    ) -> Result<(), String> {
         self.register(target, RegisteredLayer::Stock(Resolved::new(layer)))
     }
 }
@@ -461,9 +463,16 @@ impl Game<'_> {
         for layer in layers.iter() {
             let layer = match layer {
                 RegisteredLayer::Plain(layer) => {
-                    self.guarded_entity_draw(&layer.failed, partial, block, pose, step, light, out, |draw| {
-                        layer.inner.submit(&entity, parts, draw)
-                    });
+                    self.guarded_entity_draw(
+                        &layer.failed,
+                        partial,
+                        block,
+                        pose,
+                        step,
+                        light,
+                        out,
+                        |draw| layer.inner.submit(&entity, parts, draw),
+                    );
                     continue;
                 }
                 RegisteredLayer::Stock(layer) => layer,
@@ -515,7 +524,11 @@ impl Game<'_> {
             StockLayer::Deadmau5Ears => Some(Body::Ears),
             _ => None,
         };
-        if let (Some(body), Some(filter)) = (context.first_person, filter) && body.layer_hidden(filter) { return; }
+        if let (Some(body), Some(filter)) = (context.first_person, filter)
+            && body.layer_hidden(filter)
+        {
+            return;
+        }
         let _scope = StockLayerScope::enter(StockLayerMask::ALL.without(layer));
         let is_player = &*mob.kind.id == PLAYER;
         match layer {

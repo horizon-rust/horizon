@@ -371,7 +371,9 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<Vertex>,
     ) -> Vec<std::ops::Range<usize>> {
-        let Some(layers) = layers else { return Vec::new() };
+        let Some(layers) = layers else {
+            return Vec::new();
+        };
         let local = who.as_ref().is_some_and(|who| who.local);
         let id = render_id(mob.id, local, self.own_entity_id());
         let parts = parts.as_ref();

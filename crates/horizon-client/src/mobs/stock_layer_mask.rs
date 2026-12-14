@@ -167,12 +167,13 @@ pub const fn supported_for_species(species: Species) -> StockLayerMask {
         | Species::Parched
         | Species::Piglin
         | Species::PiglinBrute
-        | Species::ZombifiedPiglin
-        => StockLayerMask::ALL_ARMOR
+        | Species::ZombifiedPiglin => StockLayerMask::ALL_ARMOR
             .with(StockLayer::Wings)
             .with(StockLayer::CustomHead)
             .union(StockLayerMask::BOTH_HANDS),
-        Species::Mannequin => StockLayerMask::ALL_ARMOR.with(StockLayer::CustomHead).union(StockLayerMask::BOTH_HANDS),
+        Species::Mannequin => StockLayerMask::ALL_ARMOR
+            .with(StockLayer::CustomHead)
+            .union(StockLayerMask::BOTH_HANDS),
         Species::Giant => StockLayerMask::ALL_ARMOR.union(StockLayerMask::BOTH_HANDS),
         Species::Pillager
         | Species::Vindicator

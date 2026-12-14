@@ -206,7 +206,11 @@ pub trait EntityLayers {
     /// load.
     fn hide(&mut self, target: LayerTarget, layer: StockLayer) -> Result<(), String>;
     /// Like [`Self::add`], with a stock redraw context for the submitted layer.
-    fn add_with_stock(&mut self, target: LayerTarget, layer: Arc<dyn StockEntityRenderLayer>) -> Result<(), String>;
+    fn add_with_stock(
+        &mut self,
+        target: LayerTarget,
+        layer: Arc<dyn StockEntityRenderLayer>,
+    ) -> Result<(), String>;
     /// `addLayer`: `layer` draws over every entity of `target`, after the layers added to it
     /// before, whichever mod added them. A target that can't take layers is refused: not an entity
     /// type, a type whose renderer isn't a living one, `minecraft:player` (whose layers go to a

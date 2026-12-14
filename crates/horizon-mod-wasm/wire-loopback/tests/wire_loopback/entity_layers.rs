@@ -2,14 +2,22 @@ use super::*;
 use mod_api::__private::game::RegistrationContextNew;
 use mod_api::{
     ArmorLayerPass, ArmorLayerSlot, BlockEntityDrawContext, EntityLayers, EntityRenderLayer,
-    EntityRenderState, LayerTarget, PlayerModel, PosedParts, StockEntityRenderLayer, StockLayer, StockLayerDraw,
+    EntityRenderState, LayerTarget, PlayerModel, PosedParts, StockEntityRenderLayer, StockLayer,
+    StockLayerDraw,
 };
 /// Lights what it draws `base` plus the entity's id; scales by 2 when it was given posed parts;
 /// optionally redraws a hidden stock layer.
 struct Lit(u32, Option<StockLayer>);
 impl EntityRenderLayer for Lit {
-    fn submit(&self, entity: &EntityRenderState, parts: Option<&PosedParts>, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
-        if parts.is_some() { draw.scale([2.0; 3]); }
+    fn submit(
+        &self,
+        entity: &EntityRenderState,
+        parts: Option<&PosedParts>,
+        draw: &mut dyn BlockEntityDrawContext,
+    ) -> Result<(), String> {
+        if parts.is_some() {
+            draw.scale([2.0; 3]);
+        }
         draw.set_light(self.0 + entity.id);
         Ok(())
     }
@@ -22,8 +30,10 @@ impl StockEntityRenderLayer for Lit {
         draw: &mut dyn BlockEntityDrawContext,
         stock: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
-        if let Some(layer) = self.1 { stock.draw_stock_layer(layer)?; }
-        EntityRenderLayer::submit(self,entity,parts,draw)
+        if let Some(layer) = self.1 {
+            stock.draw_stock_layer(layer)?;
+        }
+        EntityRenderLayer::submit(self, entity, parts, draw)
     }
 }
 /// Adds a layer to every living type the event lists that has no mod renderer, hides the wide
@@ -86,7 +96,10 @@ impl Hooks for Native {
 }
 /// The game's side of the event: a zombie, a mod's golem with a renderer of its own, a boat; it
 /// keeps what was added and hidden.
-enum Added { Plain(Arc<dyn EntityRenderLayer>), Stock(Arc<dyn StockEntityRenderLayer>) }
+enum Added {
+    Plain(Arc<dyn EntityRenderLayer>),
+    Stock(Arc<dyn StockEntityRenderLayer>),
+}
 #[derive(Default)]
 struct Event {
     added: Vec<(LayerTarget, Added)>,
@@ -123,11 +136,19 @@ impl EntityLayers for Event {
         self.hidden.push((target, layer));
         Ok(())
     }
-    fn add_with_stock(&mut self, target: LayerTarget, layer: Arc<dyn StockEntityRenderLayer>) -> Result<(), String> {
+    fn add_with_stock(
+        &mut self,
+        target: LayerTarget,
+        layer: Arc<dyn StockEntityRenderLayer>,
+    ) -> Result<(), String> {
         self.added.push((target, Added::Stock(layer)));
         Ok(())
     }
-    fn add(&mut self, target: LayerTarget, layer: Arc<dyn EntityRenderLayer>) -> Result<(), String> {
+    fn add(
+        &mut self,
+        target: LayerTarget,
+        layer: Arc<dyn EntityRenderLayer>,
+    ) -> Result<(), String> {
         if target == LayerTarget::Entity("minecraft:oak_boat".into()) {
             return Err("the entity layer for minecraft:oak_boat is refused".into());
         }
@@ -248,7 +269,8 @@ fn wire_loopback_entity_layers_register_and_draw_alike_for_native_and_guest_mods
                     match layer {
                         Added::Plain(layer) => layer.submit(&entity, parts, &mut draw),
                         Added::Stock(layer) => layer.submit(&entity, parts, &mut draw, &mut stock),
-                    }.unwrap();
+                    }
+                    .unwrap();
                     assert_eq!(draw, expected, "guest {guest}");
                     assert_eq!(stock.drawn, expected_stock, "guest {guest}");
                 }

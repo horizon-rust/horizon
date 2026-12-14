@@ -1225,7 +1225,14 @@ fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
             for (texture, undyed) in piece.layers {
                 let color = armor_tint(*undyed, stack);
                 if color != 0 {
-                    v.push(Layer { model: model.clone(), texture: interned(format_args!("{texture}")), color, full_bright:false, scroll:0.0, worn:Some(part) });
+                    v.push(Layer {
+                        model: model.clone(),
+                        texture: interned(format_args!("{texture}")),
+                        color,
+                        full_bright: false,
+                        scroll: 0.0,
+                        worn: Some(part),
+                    });
                 }
             }
         }
@@ -2295,7 +2302,23 @@ pub fn render_armor_only(
     out: &mut Vec<Vertex>,
 ) {
     let base = base_transform(m, alpha, camera);
-    render_visible_with_packs(m,alpha,base,atlas,light,data,&packs(data),worn,extra,None,Default::default(),None,out,None,true);
+    render_visible_with_packs(
+        m,
+        alpha,
+        base,
+        atlas,
+        light,
+        data,
+        &packs(data),
+        worn,
+        extra,
+        None,
+        Default::default(),
+        None,
+        out,
+        None,
+        true,
+    );
 }
 /// `LivingEntityRenderer.getRenderType` for a body no one sees (`isBodyVisible` false, invisible
 /// to the viewer) that appears glowing: `RenderTypes.outline(texture)`, the body drawn into the
@@ -2698,7 +2721,8 @@ fn render_visible(
 ) {
     let packs = packs(data);
     render_visible_with_packs(
-        m, alpha, base, atlas, light, data, &packs, worn, extra, paint, hidden, parts, out, skin, false,
+        m, alpha, base, atlas, light, data, &packs, worn, extra, paint, hidden, parts, out, skin,
+        false,
     );
 }
 
@@ -2781,7 +2805,9 @@ fn render_visible_with_packs(
     pose_layer(model, custom_body, m, &s, data, skin.as_deref(), &mut poses);
     let mut all_layers = PooledLayers::take();
     if armor_only {
-        if layers_shown(m) { humanoid_armor(m, worn, &mut all_layers); }
+        if layers_shown(m) {
+            humanoid_armor(m, worn, &mut all_layers);
+        }
     } else {
         layers_into(m, s.age, worn, &mut all_layers);
     }
@@ -3097,7 +3123,9 @@ fn render_visible_with_packs(
             }
             None => (layer.color, overlay),
         };
-        if matches!(overlay, ARMOR_GLINT | ARMOR_GLINT_ONLY) { foil_slot = layer.worn; }
+        if matches!(overlay, ARMOR_GLINT | ARMOR_GLINT_ONLY) {
+            foil_slot = layer.worn;
+        }
         // The `.jem`'s bones with a texture of their own draw in it on the layer the file is
         // for, and not at all on an overlay that keeps its own texture over the model (EMF
         // leaves them out of the layers drawn over the main model).
@@ -3159,7 +3187,9 @@ fn render_visible_with_packs(
                     overlay,
                     out,
                 );
-                if overlay != ARMOR_GLINT_ONLY && let Some(glow) = bone.glow {
+                if overlay != ARMOR_GLINT_ONLY
+                    && let Some(glow) = bone.glow
+                {
                     put(
                         &mut skin,
                         part,
@@ -3209,7 +3239,9 @@ fn render_visible_with_packs(
             }
         }
     }
-    if armor_only { return; }
+    if armor_only {
+        return;
+    }
     // EnergySwirlLayer: the armour model, additive, scrolling over the sprite.
     if let Some((model, texture, x_offset)) = energy_swirl(m, s.age)
         && let Some((custom, part)) = resolve_layer(cem, m, model)

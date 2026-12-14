@@ -354,7 +354,15 @@ impl Game<'_> {
         scratch.verts.clear();
         self.gui_entity_geometry(mob, &mut scratch.verts);
         let height = mob.height();
-        emit_gui_geometry(batch, scratch, view, centre, height, turned.3, Some(self.glint_frame))
+        emit_gui_geometry(
+            batch,
+            scratch,
+            view,
+            centre,
+            height,
+            turned.3,
+            Some(self.glint_frame),
+        )
     }
 
     /// The index in `made` of the entity of `kind` loaded from `data`, made
@@ -496,7 +504,9 @@ impl Game<'_> {
                 out,
             );
         });
-        let local_name = (&*mob.kind.id == "minecraft:player" && mob.id as i32 == self.own_entity_id()).then(|| self.own_profile_name());
+        let local_name = (&*mob.kind.id == "minecraft:player"
+            && mob.id as i32 == self.own_entity_id())
+        .then(|| self.own_profile_name());
         let stock_context = crate::game::native_entity_layers::StockLayerContext {
             hidden: layer_plan.hidden,
             modded_renderer: modded,
@@ -504,20 +514,24 @@ impl Game<'_> {
             invisible: mob.is_invisible(),
             hidden_parts: Default::default(),
             first_person: None,
-            player_name: local_name.as_deref().or_else(|| self.remote_player_name(mob.id)),
+            player_name: local_name
+                .as_deref()
+                .or_else(|| self.remote_player_name(mob.id)),
             local_player: false,
         };
-        horizon_client::mobs::cem_anim::in_gui(|| { self.mod_layer_geometry(
-            mob,
-            None,
-            parts,
-            added,
-            stock_context,
-            partial,
-            camera,
-            FULL_BRIGHT,
-            out,
-        ); });
+        horizon_client::mobs::cem_anim::in_gui(|| {
+            self.mod_layer_geometry(
+                mob,
+                None,
+                parts,
+                added,
+                stock_context,
+                partial,
+                camera,
+                FULL_BRIGHT,
+                out,
+            );
+        });
     }
 }
 
@@ -604,7 +618,9 @@ fn emit_gui_geometry(
     }
     let glint = batch.vertices.len();
     if let Some(frame) = frame {
-        for (p, uv, glint_uv, armor) in super::perspective::preview_glint_quads(&scratch.verts, gui, &[], frame) {
+        for (p, uv, glint_uv, armor) in
+            super::perspective::preview_glint_quads(&scratch.verts, gui, &[], frame)
+        {
             batch.quad_3d_glint(p, uv, glint_uv, armor);
         }
     }
