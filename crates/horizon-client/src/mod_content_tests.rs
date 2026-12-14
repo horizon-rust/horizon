@@ -5017,6 +5017,12 @@ fn suspicious_stew_effects_flow_through_holders_creative_and_block_behaviours() 
     );
     assert_eq!(stew_lists(&food.items), expected);
     assert_eq!(stew_lists(creative.search_items()), expected);
+    let speed = creative.search_results("Speed", &crate::creative::Names::default());
+    assert_eq!(speed.len(), 1);
+    assert_eq!(
+        stew_lists(&creative.search_items()[speed[0]..=speed[0]]),
+        [vec![("minecraft:speed".into(), 40)]]
+    );
 
     // Rebuilding via tab editor preserves the regenerated stews.
     creative.build(false, Vec::new(), &crate::creative::Names::default());

@@ -474,8 +474,8 @@ rendering and lighting are unchanged.
 }
 ```
 
-Each entry names a vanilla or mod mob effect `id` and an optional `duration` in ticks (defaulting to
-`160` ticks when omitted). Unknown effect IDs are rejected at load. Declared effects feed brown
+Each entry names a vanilla or mod mob effect `id` and an optional positive `duration` in ticks
+(default `160`). Unknown effect IDs and nonpositive durations are rejected at load. Declared effects feed brown
 mooshroom feeding, client interaction prediction, and creative inventory suspicious stew variants
 (one stack per distinct ordered effect list in item registration order, for blocks that have an item).
 Suspicious stew crafting uses ordinary shapeless recipes in `data/<namespace>/recipe/`.

@@ -2020,6 +2020,12 @@ fn check_block(file: &Block) -> Result<(), String> {
         return Err("sign_text_glow needs a vanilla sign template".into());
     }
     for effect in &file.suspicious_stew_effects {
+        if effect.duration <= 0 {
+            return Err(format!(
+                "suspicious_stew_effects duration for {:?} must be positive",
+                effect.id
+            ));
+        }
         let qualified = if effect.id.contains(':') {
             std::borrow::Cow::Borrowed(effect.id.as_str())
         } else {
@@ -4618,6 +4624,30 @@ mod context_shape_tests {
     }
 
     #[test]
+    fn block_file_use_block_description_prefix_defaults_true_and_requires_item() {
+        let plain: BlockFile =
+            serde_json::from_str(r#"{"template":"minecraft:iron_block"}"#).unwrap();
+        assert!(plain.use_block_description_prefix);
+        let own: BlockFile = serde_json::from_str(
+            r#"{"template":"minecraft:iron_block","use_block_description_prefix":false}"#,
+        )
+        .unwrap();
+        assert!(!own.use_block_description_prefix);
+        let invalid = Block {
+            id: "bridges:oak/log_bridge".into(),
+            template: "minecraft:iron_block".into(),
+            item: false,
+            own_item_name: true,
+            ..Default::default()
+        };
+        assert!(
+            check_block(&invalid)
+                .unwrap_err()
+                .contains("no item to name")
+        );
+    }
+
+    #[test]
     fn block_file_parses_and_validates_suspicious_stew_effects() {
         let plain: BlockFile = serde_json::from_str(r#"{"template":"minecraft:poppy"}"#).unwrap();
         assert!(plain.suspicious_stew_effects.is_empty());
@@ -4653,6 +4683,10 @@ mod context_shape_tests {
 
         block.suspicious_stew_effects = flower.suspicious_stew_effects;
         assert!(check_block(&block).is_ok());
+        for duration in [0, -1] {
+            block.suspicious_stew_effects[0].duration = duration;
+            assert!(check_block(&block).unwrap_err().contains("duration"));
+        }
     }
 }
 

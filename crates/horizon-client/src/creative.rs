@@ -849,7 +849,7 @@ impl Creative {
             match cache.as_ref().filter(|(built, _)| *built == generation) {
                 Some((_, lines)) => lines.clone(),
                 None => {
-                    let lines = self.localized_lines(&|k| names.display_get(k));
+                    let lines = self.localized_lines(&|k| names.display_get(k), english);
                     *cache = Some((generation, lines.clone()));
                     lines
                 }
@@ -858,11 +858,20 @@ impl Creative {
         self.search_results_in(term, names, &local, english)
     }
     /// `SessionSearchTrees.getTooltipLines`: the translated tooltip lines for the name search.
-    fn localized_lines(&self, translate: &dyn Fn(&str) -> Option<String>) -> Arc<[Vec<String>]> {
+    fn localized_lines(
+        &self,
+        translate: &dyn Fn(&str) -> Option<String>,
+        english: bool,
+    ) -> Arc<[Vec<String>]> {
         self.search_items
             .iter()
-            .map(|s| {
-                crate::item_tooltip::lines(
+            .zip(&self.search_index)
+            .map(|(s, entry)| {
+                // In English only fill gaps in the export, including regenerated stews.
+                if english && !entry.lines.is_empty() {
+                    return Vec::new();
+                }
+                let mut lines = crate::item_tooltip::lines(
                     s,
                     None,
                     &crate::item_tooltip::NoAttributeListener,
@@ -870,10 +879,25 @@ impl Creative {
                     translate,
                     // The search cache has no attribute catalog: vanilla's look.
                     &|_| None,
-                )
-                .iter()
-                .map(|l| java_lower(l))
-                .collect()
+                );
+                // SuspiciousStewEffects.addToTooltip requires the creative flag.
+                // Keep these out of the recipe book's shared tooltip builder.
+                if &*s.item == "minecraft:suspicious_stew"
+                    || s.data().is_some_and(|d| !d.stew_effects.is_empty())
+                {
+                    lines.extend(
+                        crate::item_tooltip::stew_lines(
+                            s,
+                            true,
+                            &crate::item_tooltip::tooltip_display(s),
+                            20.0,
+                            translate,
+                        )
+                        .into_iter()
+                        .map(|(line, _)| line),
+                    );
+                }
+                lines.iter().map(|l| java_lower(l)).collect()
             })
             .collect()
     }
@@ -2092,7 +2116,7 @@ mod tests {
             ]),
         };
         let tr = |k: &str| names.get(k).map(str::to_owned);
-        let local = c.localized_lines(&tr);
+        let local = c.localized_lines(&tr, false);
         let q = |s: &str| c.search_results_in(s, &names, &local, false);
         assert_eq!(q("铁砧"), [0]);
         assert_eq!(q("木锄"), [2]);
@@ -2104,6 +2128,21 @@ mod tests {
     }
 
     #[test]
+    fn a_stew_without_an_exported_anchor_is_searchable_by_localized_effect() {
+        let mut c = creative(0);
+        c.set_stew_holders(
+            horizon_items::flowers::SuspiciousStewHolders::vanilla(),
+            vec!["minecraft:poppy".into()],
+        );
+        let local = c.localized_lines(
+            &|key| (key == "effect.minecraft.night_vision").then(|| "Vision nocturne".into()),
+            false,
+        );
+        let results = c.search_results_in("nocturne", &Names::default(), &local, false);
+        assert_eq!(results, [c.search_items().len() - 1]);
+    }
+
+    #[test]
     fn search_matches_every_localized_tooltip_line() {
         // Vanilla's FullTextSearchTree indexes the selected language's
         // tooltip lines; the export's English lines do not apply.
@@ -2111,7 +2150,7 @@ mod tests {
         let names = Names::default();
         let ru: HashMap<&str, &str> = HashMap::from([("item.minecraft.anvil", "Наковальня")]);
         let tr = |k: &str| ru.get(k).map(|v| (*v).to_owned());
-        let local = c.localized_lines(&tr);
+        let local = c.localized_lines(&tr, false);
         let q = |s: &str, english| c.search_results_in(s, &names, &local, english);
         assert_eq!(q("наков", false), [0]);
         assert!(q("anvil", false).is_empty());

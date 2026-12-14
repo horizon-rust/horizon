@@ -193,7 +193,7 @@ pub enum BlockStateProperty {
 pub struct SuspiciousStewEffect {
     /// Mob effect identifier (e.g. `minecraft:night_vision` or `<mod>:<effect>`).
     pub id: String,
-    /// Duration in ticks (`SuspiciousStewEffect::DEFAULT_DURATION` is `160`).
+    /// Positive duration in ticks (`SuspiciousStewEffect::DEFAULT_DURATION` is `160`).
     pub duration: i32,
 }
 
