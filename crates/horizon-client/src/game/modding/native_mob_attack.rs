@@ -217,7 +217,7 @@ mod tests {
         });
     }
 
-    /// `MobRef::do_hurt_target` strikes mobs and players, applies creeper and iron golem
+    /// `MobRef::do_hurt_target` strikes a mob, applies creeper and iron golem
     /// overrides, and refuses self, non-mob/player targets, stale handles, and held-out mobs.
     #[test]
     #[ignore = "daily"]
@@ -241,14 +241,18 @@ mod tests {
                 .get("minecraft:iron_golem")
                 .unwrap()
                 .clone();
-            game.mobs.push(Mob::new(
-                20,
-                zombie_kind.clone(),
-                Vec3::new(3.5, 65.0, 3.5),
-                0.0,
-            ));
+            // The victim is a pig (no armour) so the zombie's 3.0 damage lands in full:
+            // a zombie victim's 2 armour would reduce it to 2.94.
+            let pig_kind = game
+                .res
+                .mob_types()
+                .get("minecraft:pig")
+                .unwrap()
+                .clone();
             game.mobs
-                .push(Mob::new(21, zombie_kind, Vec3::new(4.5, 65.0, 3.5), 0.0));
+                .push(Mob::new(20, zombie_kind, Vec3::new(3.5, 65.0, 3.5), 0.0));
+            game.mobs
+                .push(Mob::new(21, pig_kind, Vec3::new(4.5, 65.0, 3.5), 0.0));
             game.mobs
                 .push(Mob::new(22, creeper_kind, Vec3::new(5.5, 65.0, 3.5), 0.0));
             game.mobs
@@ -259,7 +263,7 @@ mod tests {
             let creeper = game.mob(game.entity(22).unwrap()).unwrap();
             let golem = game.mob(game.entity(23).unwrap()).unwrap();
 
-            // Zombie hits zombie for 3.0 damage and returns Ok(true).
+            // Zombie hits the pig for 3.0 damage and returns Ok(true).
             let before = game.mobs[1].health;
             assert_eq!(zombie.do_hurt_target(game, victim), Ok(true));
             assert_eq!(game.mobs[1].health, before - 3.0);
