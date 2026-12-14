@@ -257,7 +257,9 @@ impl Game<'_> {
             );
             let play = host.play.get_mut(&conn).expect("play");
             let swung = std::mem::take(&mut play.swings) > 0;
-            if let (true, true, Some(c)) = (swung, active, play.swing.current) {
+            if !active {
+                play.swing.current = None;
+            } else if let (true, Some(c)) = (swung, play.swing.current) {
                 let packet = swing_packet(id, c.hand, c.animation);
                 host.hub.broadcast_near(at, 128.0, &packet, Some(conn));
             }
