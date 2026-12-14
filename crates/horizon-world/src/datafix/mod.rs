@@ -136,7 +136,29 @@ pub fn mark_read(e: &mut Tag) {
     if let Tag::Compound(_) = e {
         let mut raw = e.clone();
         strip_last_read(&mut raw);
+        strip_passenger_snapshots(&mut raw);
         dynamic::set(e, LAST_READ, raw);
+    }
+}
+
+/// A passenger subtree in a snapshot would be cloned once per ancestor,
+/// retaining every descendant's payload at every depth: a long `Passengers`
+/// chain in a crafted template (or chunk) amplifies its largest payload by
+/// the chain length. No fix drops the `Passengers` field itself through
+/// [`drop_typed`] (each passenger keeps its own snapshot for its fields), so
+/// the snapshot keeps the field but not the passenger payloads.
+fn strip_passenger_snapshots(v: &mut Tag) {
+    match v {
+        Tag::Compound(c) => {
+            if let Some(Tag::List(passengers)) = c.get_mut(&dynamic::key("Passengers")) {
+                passengers.clear();
+            }
+            for value in c.values_mut() {
+                strip_passenger_snapshots(value);
+            }
+        }
+        Tag::List(items) => items.iter_mut().for_each(strip_passenger_snapshots),
+        _ => {}
     }
 }
 
