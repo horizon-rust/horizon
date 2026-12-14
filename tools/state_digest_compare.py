@@ -81,7 +81,7 @@ def first_differing_component(group, details_a, details_b):
         return None
     lines_a = details_a.get(tag, [])
     lines_b = details_b.get(tag, [])
-    if not lines_a and not lines_b:
+    if not lines_a or not lines_b:
         return None
 
     for idx in range(max(len(lines_a), len(lines_b))):
@@ -98,6 +98,8 @@ def first_differing_component(group, details_a, details_b):
         fa = dict(_parse_fields(la))
         fb = dict(_parse_fields(lb))
         if group == 'randoms':
+            if fa.get('id') != fb.get('id') and (fa.get('random') != 'None' or fb.get('random') != 'None'):
+                return f'{ka} (id: {fa.get("id")} vs {fb.get("id")})'
             if fa.get('random') != fb.get('random'):
                 return f'{ka} (random: {fa.get("random")} vs {fb.get("random")})'
             continue
@@ -122,7 +124,7 @@ def compare_digests(a, b, ignore_groups=()):
     """Compare two parsed digest sequences and return (same, earliest, per_group, missing)."""
     ignored = set(ignore_groups)
     ticks = range(min(len(a), len(b)))
-    missing = len(a) != len(b)
+    missing = not a or not b or len(a) != len(b)
     present_keys = set()
     for row in a[:1] + b[:1]:
         present_keys.update(row['fields'].keys())
@@ -179,7 +181,8 @@ def main(argv=None):
             f'{b[0]["fields"]["tick"]}..{b[-1]["fields"]["tick"]}'
         )
     else:
-        print(f'running ticks: {len(a)} vs {len(b)}')
+        print(f'no running records in one or both captures: {len(a)} vs {len(b)}')
+        return 1
     print(f'frozen ticks that moved the level random: {fa} vs {fb}')
 
     ok, earliest, per_group, _missing = compare_digests(a, b, args.ignore_group)
