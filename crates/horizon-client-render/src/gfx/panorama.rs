@@ -336,6 +336,9 @@ impl Panorama {
                 "Horizon: panorama face {}px exceeds device limit {max_2d}px; using 1x1 fallback",
                 self.faces.size
             );
+            if let Ok(mut decoded) = self.faces.decoded.lock() {
+                *decoded = None;
+            }
             cube_size = 1;
             fallback_texels = Some([96u8, 110, 111, 255].repeat(6));
             Vec::new()
