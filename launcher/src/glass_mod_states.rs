@@ -233,8 +233,7 @@ impl Launcher {
         // row before that.
         if matches!(kind, "step" | "error") && key != "no-consent" {
             self.settings.native_mods_allowed_at = Some(1);
-            *self.mods.native_state.borrow_mut() = Some((
-                String::new(),
+            *self.mods.native_state.borrow_mut() = Some(build_mode::NativeStateMemo::preview(
                 native_status::State::Outdated,
                 vec!["fast-ore".into(), "greeter".into()],
             ));
@@ -246,8 +245,10 @@ impl Launcher {
                 self.settings.native_mods_allowed_at = Some(1);
                 self.mod_preview.state = Some(native_status::State::UpToDate);
                 // Built: no mod waits for a build any more.
-                *self.mods.native_state.borrow_mut() =
-                    Some((String::new(), native_status::State::UpToDate, Vec::new()));
+                *self.mods.native_state.borrow_mut() = Some(build_mode::NativeStateMemo::preview(
+                    native_status::State::UpToDate,
+                    Vec::new(),
+                ));
                 self.native_done = step("done").map(|step| step.label());
             }
             ("step", "start") => {
@@ -335,6 +336,7 @@ impl Launcher {
                         "old-greeter",
                         Verdict::NoList {
                             made_for: MADE_FOR.into(),
+                            why: None,
                             age: Age::Older,
                         },
                     ),
@@ -397,8 +399,10 @@ impl Launcher {
                 // A build counts the mods it left out as tried (`native_status::built`): the
                 // build is up to date, and only Switch off changes anything.
                 self.mod_preview.state = Some(native_status::State::UpToDate);
-                *self.mods.native_state.borrow_mut() =
-                    Some((String::new(), native_status::State::UpToDate, Vec::new()));
+                *self.mods.native_state.borrow_mut() = Some(build_mode::NativeStateMemo::preview(
+                    native_status::State::UpToDate,
+                    Vec::new(),
+                ));
             }
             ("trust", "registry") => {
                 let (reply, _answer) = std::sync::mpsc::channel();
@@ -410,15 +414,14 @@ impl Launcher {
                 let _ = self.tx.send(Msg::NativeRegistryConsent(inventory, reply));
             }
             ("trust", "generic") => {
-                self.pending_consent = Some(PendingConsent::Build(Vec::new()));
+                self.pending_consent = Some(PendingConsent::Build(Vec::new(), self.mods.home()));
             }
             ("trust", _) => {
                 // Every switched-on native mod, as the real request names them.
-                self.pending_consent = Some(PendingConsent::Build(vec![
-                    "fast-ore".into(),
-                    "greeter".into(),
-                    "hitbox-plus".into(),
-                ]));
+                self.pending_consent = Some(PendingConsent::Build(
+                    vec!["fast-ore".into(), "greeter".into(), "hitbox-plus".into()],
+                    self.mods.home(),
+                ));
             }
             ("log", key) => {
                 // `mod-log-failed`: opened from a build that did not compile.

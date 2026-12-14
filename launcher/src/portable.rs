@@ -152,7 +152,10 @@ pub fn temp_dir_for(data: Option<PathBuf>, system: PathBuf) -> PathBuf {
 
 /// [`temp_dir_for`] this launcher.
 pub fn temp_dir() -> PathBuf {
-    temp_dir_for(data_folder(), std::env::temp_dir())
+    let dir = temp_dir_for(data_folder(), std::env::temp_dir());
+    // Nothing else makes a portable launcher's `data/tmp`; its users write into it directly.
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// A portable launcher's data folder: [`ENV`]'s value.

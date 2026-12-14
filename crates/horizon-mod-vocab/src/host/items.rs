@@ -62,6 +62,15 @@ pub trait ItemsHost {
     /// overflow the parser.
     #[access(WorldOnly)]
     fn item_from_snbt(&self, snbt: &str) -> Option<ItemStack>;
+    /// Side: both.
+    /// The jukebox song facts (`JukeboxSong`) resolved from `stack`'s effective
+    /// `minecraft:jukebox_playable` component (per-stack override, else item default),
+    /// looked up in the loaded `minecraft:jukebox_song` registry (vanilla, data packs,
+    /// mods, and on a remote client the server's synced registry). Returns `None` when
+    /// the stack has no song, the component was removed (`!minecraft:jukebox_playable`),
+    /// the component is an inline song without a registry id, or the song id is unknown.
+    #[access(WorldOnly)]
+    fn jukebox_song(&self, stack: &ItemStack) -> Option<JukeboxSongInfo>;
 }
 /// The server host's methods of the `items` area, implemented by the game and reached through [`ServerHost`].
 #[horizon_mod_api_macros::host_area]
@@ -216,7 +225,8 @@ pub trait ItemsBackend {
         target: EntityRef,
         base_damage: f32,
     ) -> Option<f32>;
-    /// Side: client. The item's standard tooltip lines before mod callbacks or drawing.
+    /// Side: client. The item's inventory tooltip lines (including mod callbacks, or base lines when
+    /// called re-entrantly from inside a tooltip callback).
     #[access(WorldOnly)]
     fn item_resource_tooltip(
         &self,
@@ -402,6 +412,22 @@ pub trait ItemsBackendMut {
         power: i32,
         pool: &Identifier,
     ) -> Result<Option<ItemStack>, StackWriteError>;
+    /// Side: server. Wear `stack` through the game's durability logic (enchantments,
+    /// breakage, `ItemPart::damage_item`, and optional responsible player).
+    #[access(WorldOnly)]
+    fn item_stack_hurt_and_break(
+        &mut self,
+        stack: &ItemStack,
+        level: LevelRef,
+        amount: i32,
+        player: Option<PlayerRef>,
+    ) -> Result<Option<ItemStack>, StackWriteError>;
+    /// Side: server.
+    /// `EnchantmentHelper.modifyDurabilityToRepairFromXp`: durability points `stack`'s
+    /// `minecraft:repair_with_xp` enchantment effects repair for `points` of experience,
+    /// using the active server level's random source, floored at 0.
+    #[access(WorldOnly)]
+    fn item_durability_to_repair_from_xp(&mut self, stack: &ItemStack, points: u32) -> u32;
     /// Side: server.
     /// Puts up to `amount` of `resource` into slot `slot` of those `at`'s side reaches, as a hopper
     /// would (`canPlaceItem`, the slot's limit, the same item and components), in transaction
@@ -484,6 +510,17 @@ pub trait ItemsBackendMut {
         amount: u32,
         tx: &Transaction,
     ) -> Result<u32, StackWriteError>;
+    /// Side: server.
+    /// Update the live stack at a worn or held place (`Equipment`, `PlayerHand`, `PlayerSlot`)
+    /// in place to `resource`'s components (keeping its item and count), without re-equipping it
+    /// or replaying equip sounds, game events or attribute updates.
+    #[access(WorldOnly)]
+    fn game_edit(
+        &mut self,
+        place: &ItemPlace,
+        resource: &ItemResource,
+        tx: &Transaction,
+    ) -> Result<bool, StackWriteError>;
     /// Side: server.
     /// Drops `stack` at the middle of the block at `pos`, as a block entity's handler gives up
     /// what it can't put back.
