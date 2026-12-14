@@ -73,9 +73,10 @@ fn boarding_a_boat_turns_the_view_to_its_heading() {
     assert_eq!(game.riding, Some(31));
     assert_eq!(game.yaw, 180.0);
 
-    // An equine mount (camel/horse/llama) snaps every living rider to its
-    // previous head view `(yHeadRotO, xRotO)` on every passenger-list rebuild,
-    // while leaving non-living riders (armor stands) flag-only.
+    // An equine mount (camel/horse/llama) snaps every rider to its previous
+    // head view `(yHeadRotO, xRotO)` on every passenger-list rebuild:
+    // `AbstractHorse.addPassenger` calls `absSnapRotationTo` on each passenger
+    // entity, armor stands included.
     use horizon_client::{entities::ArmorStand, mobs::Mob};
     let camel_type = game.res.mob_types().get("minecraft:camel").unwrap().clone();
     let zombie_type = game
@@ -123,7 +124,7 @@ fn boarding_a_boat_turns_the_view_to_its_heading() {
     );
     let s = game.armor_stands.iter().find(|a| a.id == 42).unwrap();
     assert_eq!(s.vehicle, Some(40));
-    assert_eq!((s.yaw, s.pitch), (30.0, 10.0));
+    assert_eq!((s.yaw, s.previous_yaw, s.pitch), (-170.5, -170.5, 90.0));
 
     // A subsequent rebuild still snaps every rider, and a non-finite mount
     // pitch leaves each rider's pitch untouched.

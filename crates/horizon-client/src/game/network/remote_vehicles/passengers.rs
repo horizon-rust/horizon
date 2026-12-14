@@ -22,7 +22,9 @@ pub(super) fn snap_entity_rotation(
         *yaw = y;
     }
     *previous_yaw = *yaw;
-    if x.is_finite() {
+    // Guard on the target itself: `snapped_rotation` clamps an infinite
+    // pitch to ±90, which would otherwise pass the finite check below.
+    if target_pitch.is_finite() && x.is_finite() {
         *pitch = x;
     }
     *previous_pitch = *pitch;
@@ -148,6 +150,20 @@ impl Game<'_> {
         for a in &mut self.armor_stands {
             if riders.contains(&(a.id as i32)) {
                 a.vehicle = Some(vehicle_id);
+                // `AbstractHorse.addPassenger` snaps every `Entity` passenger,
+                // armor stands included; a stand keeps no `xRotO`, so its
+                // previous pitch snaps into a scratch copy.
+                if let Some((mount_yaw, mount_pitch)) = equine_view {
+                    let mut scratch_pitch = a.pitch;
+                    snap_entity_rotation(
+                        &mut a.yaw,
+                        &mut a.previous_yaw,
+                        &mut a.pitch,
+                        &mut scratch_pitch,
+                        mount_yaw,
+                        mount_pitch,
+                    );
+                }
             } else if a.vehicle == Some(vehicle_id) {
                 a.vehicle = None;
             }
@@ -189,12 +205,14 @@ impl Game<'_> {
                     let yaw = boat.yaw;
                     if yaw.is_finite() {
                         self.yaw = yaw;
+                        self.rope_rot_old.0 = yaw;
                     }
-                    self.rope_rot_old.0 = yaw;
                     if let Some(m) = self.player_model.as_mut() {
-                        m.previous_yaw = yaw;
+                        if yaw.is_finite() {
+                            m.previous_yaw = yaw;
+                            m.head_yaw = yaw;
+                        }
                         m.yaw = self.yaw;
-                        m.head_yaw = yaw;
                     }
                 }
                 // ClientPacketListener.handleSetEntityPassengersPacket: boarding says how to get off,
@@ -273,6 +291,17 @@ mod tests {
             (-45.0, -45.0, 90.0, 90.0)
         );
 
+        // An infinite pitch is discarded, not clamped to ±90, while yaw snaps.
+        snap_entity_rotation(
+            &mut yaw,
+            &mut prev_yaw,
+            &mut pitch,
+            &mut prev_pitch,
+            30.0,
+            f32::INFINITY,
+        );
+        assert_eq!((yaw, prev_yaw, pitch, prev_pitch), (30.0, 30.0, 90.0, 90.0));
+
         // Non-finite yaw leaves yaw untouched while still snapping pitch.
         snap_entity_rotation(
             &mut yaw,
@@ -284,7 +313,7 @@ mod tests {
         );
         assert_eq!(
             (yaw, prev_yaw, pitch, prev_pitch),
-            (-45.0, -45.0, -90.0, -90.0)
+            (30.0, 30.0, -90.0, -90.0)
         );
     }
 }
