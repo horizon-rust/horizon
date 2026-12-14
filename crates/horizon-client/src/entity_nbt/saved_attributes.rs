@@ -355,9 +355,9 @@ mod saved_attribute_modifier_tests {
     /// load, which takes the last entry.
     #[test]
     fn duplicate_saved_entries_save_as_the_one_stored_entry() {
-        let snbt = r#"{{id:"minecraft:zombie",Pos:[0.5d,64d,0.5d],attributes:[
+        let snbt = r#"{id:"minecraft:zombie",Pos:[0.5d,64d,0.5d],attributes:[
             {id:"minecraft:follow_range",base:99d},
-            {id:"minecraft:follow_range",base:50d}]}}"#;
+            {id:"minecraft:follow_range",base:50d}]}"#;
         let raw = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
         let m = mob_from_nbt(&raw, &types(), 1, None).unwrap();
         assert_eq!(finalize::value(&m, Attr::FollowRange), 50.0);
