@@ -19,14 +19,24 @@ impl Game<'_> {
     /// `PlayerAdvancements.getOrStartProgress` for one loaded advancement, sharing the
     /// snapshot builder used by `player_advancement_progress` events.
     pub(super) fn player_advancement_progress(
-        &self,
+        &mut self,
         player: PlayerRef,
         id: &Identifier,
     ) -> Option<AdvancementProgress> {
         if self.remote.is_some() {
             return None;
         }
-        let advancement = self.adv.tree.get(&id.to_string())?;
+        // The acting player's saved progress loads on first use, as the other
+        // progress readers do: a tree filled by `advancement` alone still has
+        // empty progress until then, so a completed advancement read as not started.
+        if matches!(
+            self.player_handle_read(player),
+            Some(PlayerRead::Acting { .. })
+        ) {
+            self.load_advancements();
+        }
+        let tree = self.advancement_tree();
+        let advancement = tree.get(&id.to_string())?;
         let progress = match self.player_handle_read(player)? {
             PlayerRead::Acting { .. } => &self.adv.progress,
             PlayerRead::Guest(g) => &g.advancements,
