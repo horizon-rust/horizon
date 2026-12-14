@@ -27,7 +27,7 @@ impl Game<'_> {
     ) {
         let carried;
         let (stack, capped) = match drag.and_then(|d| d.slots.get(&slot)) {
-            Some(None) => return,
+            Some(None | Some((0, _))) => (None, false),
             Some(Some((count, capped))) => {
                 batch.fill(&self.gui.atlas, x, y, 16.0, 16.0, rgba(255, 255, 255, 128));
                 carried = self
@@ -42,6 +42,8 @@ impl Game<'_> {
             self.draw_item_model(batch, stack, x, y);
             let text = capped.then(|| format!("\u{a7}e{}", stack.count));
             self.draw_item_decorations(batch, stack, x, y, text);
+        } else if let Some(icon) = self.native_screen_slot_icon(slot) {
+            batch.sprite_scaled(&self.gui.atlas, icon, x, y, 16.0, 16.0, u32::MAX);
         }
     }
     /// `extractCarriedItem`: the carried stack at the cursor, showing what a
