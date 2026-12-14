@@ -463,8 +463,13 @@ impl ServerEntity {
     /// `AddEntity` for ordinary types. Returns `None` if the entity cannot be
     /// paired (unknown vanilla type or unencodable general spawn), in which
     /// case no client tracks it.
-    fn pairing_bodies(&self, e: &EntityState, riding: &Riding) -> Option<Bodies> {
-        let mut packets = Vec::new();
+    fn pairing_bodies(
+        &self,
+        e: &EntityState,
+        riding: &Riding,
+        packets: &mut Vec<play::Clientbound>,
+    ) -> Option<Bodies> {
+        packets.clear();
         if self.general {
             let spawn = horizon_protocol::general_entity::Message::Spawn(
                 horizon_protocol::general_entity::Spawn {
@@ -506,11 +511,11 @@ impl ServerEntity {
                     dest,
                 }));
             }
-            return Some(Bodies::of(&packets));
+            return Some(Bodies::of(packets));
         }
         let kind = self.kind?;
-        self.pairing(e, kind, riding, &mut packets);
-        Some(Bodies::of(&packets))
+        self.pairing(e, kind, riding, packets);
+        Some(Bodies::of(packets))
     }
 
     /// ServerEntity.sendPairingData: the packets that introduce the entity
@@ -943,6 +948,9 @@ pub struct TrackEvent {
 #[derive(Default)]
 pub struct Tracker {
     seen: crate::fast_hash::FxHashMap<i32, Arc<Tracked>>,
+    /// A failed initial general-entity snapshot is retried on its next change,
+    /// only for this tracking lifetime and connection.
+    pub pending_general_snapshots: crate::fast_hash::FxHashSet<u32>,
     events: Vec<TrackEvent>,
     /// The cells this client tracks whole (`cells`).
     verified: crate::fast_hash::FxHashMap<(i32, i32), cells::Verified>,
@@ -1046,6 +1054,7 @@ impl Tracker {
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
         self.seen.capacity() * (size_of::<(i32, Arc<Tracked>)>() + 1)
+            + self.pending_general_snapshots.capacity() * (size_of::<u32>() + 1)
             + self.events.capacity() * size_of::<TrackEvent>()
     }
     pub fn is_tracking(&self, id: i32) -> bool {
@@ -1059,6 +1068,7 @@ impl Tracker {
     pub fn clear(&mut self) {
         self.verified.clear();
         self.hide_added.clear();
+        self.pending_general_snapshots.clear();
         let events = &mut self.events;
         events.extend(self.seen.drain().map(|(entity, tracked)| TrackEvent {
             start: false,
@@ -1073,6 +1083,7 @@ impl Tracker {
             return false;
         };
         self.verified.clear();
+        self.pending_general_snapshots.remove(&(id as u32));
         self.events.push(TrackEvent {
             start: false,
             entity: id,
@@ -1416,7 +1427,9 @@ impl Entities {
                 {
                     continue;
                 }
-                let Some(bodies) = bodies.get_or_insert_with(|| s.pairing_bodies(e, riding)) else {
+                let Some(bodies) =
+                    bodies.get_or_insert_with(|| s.pairing_bodies(e, riding, &mut self.packets))
+                else {
                     continue;
                 };
                 v.out.extend(bodies.to(v).iter().cloned());
@@ -1864,6 +1877,11 @@ impl Entities {
                         });
                     }
                     if !removed.is_empty() {
+                        if !v.tracker.pending_general_snapshots.is_empty() {
+                            for &id in &removed {
+                                v.tracker.pending_general_snapshots.remove(&(id as u32));
+                            }
+                        }
                         v.out.push(
                             play::Clientbound::RemoveEntities(play::RemoveEntities {
                                 ids: removed,
@@ -1973,7 +1991,8 @@ impl Entities {
                     v.out.extend(self.bodies.to(v).iter().cloned());
                 } else if f & SEES != 0
                     && !e.bare
-                    && let Some(bodies) = pairing.get_or_insert_with(|| s.pairing_bodies(e, riding))
+                    && let Some(bodies) =
+                        pairing.get_or_insert_with(|| s.pairing_bodies(e, riding, &mut Vec::new()))
                 {
                     v.out.extend(bodies.to(v).iter().cloned());
                     if synced && !self.packets.is_empty() {
@@ -3724,6 +3743,7 @@ mod tests {
                 .map(|(k, ((tracker, out), chunks))| Viewer {
                     entity_id: 1 + k as i32,
                     horizon: true,
+                    general_entity: false,
                     sources: None,
                     spectator: false,
                     permission: 0,
@@ -3793,6 +3813,7 @@ mod tests {
                 Viewer {
                     entity_id: 1,
                     horizon: true,
+                    general_entity: false,
                     sources: None,
                     spectator: false,
                     permission: 0,
@@ -3807,6 +3828,7 @@ mod tests {
                 Viewer {
                     entity_id: 2,
                     horizon: true,
+                    general_entity: false,
                     sources: None,
                     spectator: false,
                     permission: 0,
@@ -3840,6 +3862,7 @@ mod tests {
             let mut viewers = vec![Viewer {
                 entity_id: 2,
                 horizon: true,
+                general_entity: false,
                 sources: None,
                 spectator: false,
                 permission: 0,

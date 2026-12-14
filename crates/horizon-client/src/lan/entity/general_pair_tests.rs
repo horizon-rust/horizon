@@ -12,6 +12,7 @@ use mod_api::{
 
 fn decode_packets(out: &[crate::lan::Body]) -> Vec<C> {
     out.iter()
+        .flat_map(crate::lan::Body::packets)
         .map(|body| {
             let mut r = Reader::new(body);
             let id = r.varint().expect("packet id");

@@ -456,6 +456,13 @@ impl Game<'_> {
                 } else {
                     Holder::Entity(p.id as u32)
                 };
+                // An accepted AddEntity can replace an id without RemoveEntities.
+                // Retire the old general row before binding the new entity's data.
+                if let Some(r) = self.remote.as_mut()
+                    && r.general_entities.remove(p.id)
+                {
+                    r.attachments.remove(&Holder::Entity(p.id as u32));
+                }
                 self.initialize_entity(holder, &kind);
                 let replace = self.tracks_remote_entity(p.id);
                 self.spawn_entity(p.id, p.uuid, &kind, p.position, rotation);

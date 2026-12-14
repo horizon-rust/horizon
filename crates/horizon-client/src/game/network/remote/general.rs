@@ -134,7 +134,7 @@ impl RemoteGeneralEntities {
         }
     }
 
-    /// Remove a row when `RemoveEntities` drops it.
+    /// Remove a row when `RemoveEntities` drops it or `AddEntity` reuses its id.
     pub(in crate::game) fn remove(&mut self, id: i32) -> bool {
         self.pending_snapshots.remove(&id);
         self.rows.remove(&id).is_some()
@@ -308,6 +308,50 @@ mod tests {
             assert!(!table.spawn(spawn_msg(1, "testmod:widget", [9.0, 64.0, 9.0]), false));
             assert!(!table.spawn(spawn_msg(2, "testmod:widget", [9.0, 64.0, 9.0]), true));
             assert!(!table.contains(2));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn add_entity_replaces_a_general_row_and_routes_motion_to_the_new_eye() {
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+
+        with_declared_type("widget", || {
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                let (client, _server) = horizon_protocol::connection::Pipe::pair();
+                game.connect_local(client, "ReplaceTest").unwrap();
+                let position = [0.0, 64.0, 0.0];
+                let spawn = Message::Spawn(spawn_msg(7, "testmod:widget", position));
+                game.remote_general_entity(&general_entity::encode(&spawn).unwrap());
+                let remote = game.remote.as_ref().unwrap();
+                assert!(remote.general_entities.contains(7));
+                let kind = remote
+                    .builtin
+                    .get("minecraft:entity_type")
+                    .unwrap()
+                    .id("minecraft:eye_of_ender")
+                    .unwrap();
+                game.handle_packet(C::AddEntity(play::AddEntity {
+                    id: 7,
+                    uuid: 8,
+                    kind,
+                    position,
+                    velocity: [0.0; 3],
+                    pitch: 0,
+                    yaw: 0,
+                    head_yaw: 0,
+                    data: 0,
+                }))
+                .unwrap();
+                game.handle_packet(C::SetEntityMotion(play::SetEntityMotion {
+                    id: 7,
+                    velocity: [0.5, 0.0, 0.0],
+                }))
+                .unwrap();
+                game.end.step_remote_eyes();
+                assert_eq!(game.end.eye_motions().next().unwrap().1.x, 0.5);
+                assert!(!game.remote.as_ref().unwrap().general_entities.contains(7));
+            });
         });
     }
 
