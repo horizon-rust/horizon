@@ -71,6 +71,7 @@ fn anger(
     follow: f64,
     follow_after: f64,
     wall: bool,
+    invisible: bool,
 ) -> Option<(Option<Who>, Option<Who>, Option<Who>)> {
     let mut cows = None;
     crate::mobs::world::with_built_test_world(
@@ -82,7 +83,9 @@ fn anger(
                 at.iter()
                     .zip(2..)
                     .map(|(&p, id)| {
-                        Mob::new(id, kind.clone(), p, 0.0).seen(None, &crate::items::Items::empty())
+                        let mut cow = Mob::new(id, kind.clone(), p, 0.0);
+                        cow.invisible = invisible;
+                        cow.seen(None, &crate::items::Items::empty())
                     })
                     .collect::<Vec<_>>(),
             );
@@ -123,11 +126,12 @@ fn a_nautilus_angers_only_at_an_attacker_in_its_follow_range() {
     let near = Vec3::new(2.5, 62.0, 0.5);
     let far = Vec3::new(12.5, 62.0, 0.5);
     let behind = Vec3::new(6.5, 62.0, 0.5);
-    let (Some(beyond), Some(walled), Some(second), Some(left)) = (
-        anger(&[far], &[2], 10.0, 10.0, false),
-        anger(&[behind], &[2], 10.0, 10.0, true),
-        anger(&[near, far], &[2, 3], 10.0, 10.0, false),
-        anger(&[behind], &[2], 10.0, 4.0, false),
+    let (Some(beyond), Some(walled), Some(second), Some(left), Some(unseen)) = (
+        anger(&[far], &[2], 10.0, 10.0, false, false),
+        anger(&[behind], &[2], 10.0, 10.0, true, false),
+        anger(&[near, far], &[2, 3], 10.0, 10.0, false, false),
+        anger(&[behind], &[2], 10.0, 4.0, false, false),
+        anger(&[behind], &[2], 10.0, 10.0, false, true),
     ) else {
         return;
     };
@@ -140,6 +144,8 @@ fn a_nautilus_angers_only_at_an_attacker_in_its_follow_range() {
         (two, two, None),
         "out of range: filtered, still angry"
     );
+    // An invisible cow with no armour is 7% as visible: 10 blocks shrink to the 2-block floor.
+    assert_eq!(unseen, (None, None, None), "invisibility scales the range");
 }
 
 /// The events `ChargeAttack.tick` pushes for a nautilus (id 1) at `at` whose

@@ -485,14 +485,22 @@ fn combat_target(m: &mut Mob, w: &MobWorld, who: Who, range: Option<f64>, sight:
                 None => !sight || m.sees(w, who),
             }
         }
-        Who::Mob(_) => {
+        Who::Mob(id) => {
             // `targeter.isAlliedTo(target)`: a team mate is not a combat target
             // (`Entity.isAlliedTo`).
             if crate::scoreboard::teams_allied(w.teams.of(Who::Mob(m.id)), w.teams.of(who)) {
                 return false;
             }
-            // A mob's visibility is 1 here (Horizon tracks no mob's invisibility).
-            let far = range.is_some_and(|r| m.distance_sqr(t.position) > r.max(2.0) * r.max(2.0));
+            // `Sensor.isEntityAttackableIgnoringLineOfSight`: the current `ATTACK_TARGET`'s range
+            // ignores its visibility, any other's is scaled by it (`TargetingConditions.test`).
+            let far = range.is_some_and(|r| {
+                let reach = if m.ai.target == Some(who) {
+                    r.max(2.0) * r.max(2.0)
+                } else {
+                    w.reach_sqr(id, m, r)
+                };
+                m.distance_sqr(t.position) > reach
+            });
             !far && (!sight || m.sees(w, who))
         }
     }
