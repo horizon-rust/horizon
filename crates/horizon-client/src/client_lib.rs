@@ -114,6 +114,7 @@ pub mod gossip;
 pub mod gui_layers;
 pub mod health;
 pub mod hotbar;
+pub mod gameplay_knobs;
 pub mod hunger;
 pub mod inv_sort;
 pub mod item_activation;

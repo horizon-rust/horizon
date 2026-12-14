@@ -84,9 +84,8 @@ impl MotionWorld<'_, '_, '_> {
     /// The player's climbing numbers (`LivingAirWorld::climb_motion`): vanilla's. Replaceable so a
     /// native mod can change them (an inherent method, as a trait method below the game crate is
     /// not a target yet).
-    #[horizon_mod_api_macros::replaceable]
     fn climbing_motion(&mut self) -> Result<ClimbMotion> {
-        Ok(ClimbMotion::VANILLA)
+        Ok(crate::gameplay_knobs::climb_motion(ClimbMotion::VANILLA))
     }
 }
 
