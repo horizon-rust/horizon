@@ -13,6 +13,7 @@ pub mod character_names;
 pub mod chunk_shape;
 pub mod color;
 pub mod connection_kind;
+pub mod convention_tags;
 pub mod density;
 pub mod dimension;
 pub mod equipment_slot;

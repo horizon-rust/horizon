@@ -127,6 +127,41 @@ impl std::fmt::Display for TagBuildError {
 }
 impl std::error::Error for TagBuildError {}
 impl TagDefinitions {
+    /// Apply a generated lower layer or a file through the same dependency
+    /// sorter, without turning a built-in ID list into JSON first.
+    pub fn apply_resource(
+        &mut self,
+        name: &str,
+        resource: &crate::tag_layers::TagResource,
+    ) -> Result<(), DecodeError> {
+        use crate::tag_layers::TagResource;
+        match resource {
+            TagResource::File(file) => self.apply_json(name, "pack", &file.to_string()),
+            TagResource::Convention(ids) => {
+                let entries = ids
+                    .iter()
+                    .map(|id| {
+                        Ok(TagEntry {
+                            id: identifier(id.trim_start_matches('#'))?,
+                            tag: id.starts_with('#'),
+                            required: false,
+                        })
+                    })
+                    .collect::<Result<_, DecodeError>>()?;
+                self.add(
+                    name,
+                    "conventions",
+                    TagFile {
+                        entries,
+                        replace: false,
+                        remove: Vec::new(),
+                        entry_removals: vec![false; ids.len()],
+                    },
+                )
+            }
+        }
+    }
+
     /// Apply resources in their pack priority order. A successfully decoded
     /// replace file clears earlier entries; a rejected file changes nothing.
     pub fn add(&mut self, name: &str, source: &str, file: TagFile) -> Result<(), DecodeError> {

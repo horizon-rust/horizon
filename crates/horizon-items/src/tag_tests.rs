@@ -121,6 +121,57 @@ fn item_tag_diamond_resolves_past_the_old_depth_limit() {
 }
 
 #[test]
+fn convention_members_follow_material_overrides_without_a_content_marker() {
+    use mod_vocab::convention_tags::{block_items, dyes, fluid, item};
+    let root = Path::new("");
+    let items = load_tag_lists(root, "item", &PackOverlay::NONE).unwrap();
+    assert_eq!(
+        items[&item::INGOTS_GOLD.to_string()],
+        ["minecraft:gold_ingot"]
+    );
+    assert_eq!(
+        items[&dyes::LIGHT_BLUE.to_string()],
+        ["minecraft:light_blue_dye"]
+    );
+    assert_eq!(
+        items[&item::ENCHANTING_FUELS.to_string()],
+        ["minecraft:lapis_lazuli"]
+    );
+    let fluids = load_tag_lists(root, "fluid", &PackOverlay::NONE).unwrap();
+    assert_eq!(
+        fluids[&fluid::WATER.to_string()],
+        ["minecraft:water", "minecraft:flowing_water"]
+    );
+    let files = [tag(
+        "block",
+        "c:ores/iron",
+        vec![
+            json!({"values":["gold_block"],"remove":["iron_ore"]}),
+            json!({"values":["iron_ore"]}),
+        ],
+    )];
+    let blocks = load_tag_lists(root, "block", &PackOverlay::new(&files)).unwrap();
+    assert_eq!(
+        blocks[&block_items::ORES_IRON.to_string()],
+        [
+            "minecraft:deepslate_iron_ore",
+            "minecraft:gold_block",
+            "minecraft:iron_ore"
+        ]
+    );
+    assert!(
+        blocks["c:ores"]
+            .iter()
+            .any(|id| id == "minecraft:gold_block")
+    );
+    assert!(
+        !items["c:ores"]
+            .iter()
+            .any(|id| id == "minecraft:gold_block")
+    );
+}
+
+#[test]
 fn vanilla_convention_item_tags_are_below_content_mod_tags() {
     let root = std::env::temp_dir().join(format!(
         "horizon-convention-item-tags-{}",
