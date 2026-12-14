@@ -119,10 +119,7 @@ impl Game<'_> {
             // passes (`Entity.interact`), so the item is used after it.
             for c in self.crystals.iter().filter(|c| c.id != 0) {
                 let p = c.position;
-                let bounds = Aabb::new(
-                    Vec3::new(p.x - 1.0, p.y, p.z - 1.0),
-                    Vec3::new(p.x + 1.0, p.y + 2.0, p.z + 1.0),
-                );
+                let bounds = self.client_crystal_bounds(c);
                 if let Some(d) = ray_box(eye, dir, reach, bounds) {
                     offer(EntityPick {
                         id: c.id as i32,
@@ -266,7 +263,8 @@ impl Game<'_> {
         // to its scripts, for both uses and attacks.
         let reach = self.entity_reach;
         for (&id, i) in &self.interactions {
-            if let Some(d) = ray_box(eye, dir, reach, i.bounds()) {
+            let bounds = self.client_interaction_bounds(id as u32, i);
+            if let Some(d) = ray_box(eye, dir, reach, bounds) {
                 let p = i.position;
                 hits.push((id, d, [p.x, p.y, p.z]));
             }
@@ -281,10 +279,7 @@ impl Game<'_> {
             let reach = self.entity_reach;
             for c in self.crystals.iter().filter(|c| c.id != 0) {
                 let p = c.position;
-                let bounds = Aabb::new(
-                    Vec3::new(p.x - 1.0, p.y, p.z - 1.0),
-                    Vec3::new(p.x + 1.0, p.y + 2.0, p.z + 1.0),
-                );
+                let bounds = self.client_crystal_bounds(c);
                 if let Some(d) = ray_box(eye, dir, reach, bounds) {
                     hits.push((c.id as i32, d, [p.x, p.y, p.z]));
                 }
@@ -852,6 +847,7 @@ impl Game<'_> {
     /// `onPlayerJump`, for the mount's next tick. Moving on this tick's keys
     /// put every ridden move a tick ahead of the server's view of the input.
     fn drive_mount(&mut self, i: usize, keys: Keys, jump: f32) {
+        self.native_client_mob_size_at(i);
         let steer = self.steers_mount(&self.mobs[i]);
         let (yaw, pitch) = (self.yaw, self.pitch);
         // The first ridden tick reads what the player's last walking tick applied.

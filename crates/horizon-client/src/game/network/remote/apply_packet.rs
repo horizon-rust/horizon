@@ -451,6 +451,8 @@ impl Game<'_> {
                 } else {
                     Holder::Entity(p.id as u32)
                 };
+                // Entity constructor fires EntityEvent.Size before EntityConstructing.
+                let constructed_size = self.native_client_entity_constructing_size(p.id, &kind);
                 self.initialize_entity(holder, &kind);
                 let replace = self.tracks_remote_entity(p.id);
                 self.spawn_entity(p.id, p.uuid, &kind, p.position, rotation);
@@ -467,6 +469,7 @@ impl Game<'_> {
                 ) {
                     self.spawn_added_projectile(&p, &kind, (rotation[0], rotation[1]), replace);
                 }
+                self.store_client_entity_size(p.id, constructed_size);
                 // Entity.recreateFromPacket: objects must exist before applying motion.
                 self.remote_motion(p.id, p.velocity);
                 if self.minecart_improvements()
@@ -952,6 +955,7 @@ impl Game<'_> {
                 self.remote_object_data(p.id, &p.values);
                 self.remote_projectile_data(p.id, &p.values);
                 self.remote_dragon_data(p.id, &p.values);
+                self.native_client_entity_data_size(p.id, &p.values);
             }
             // ClientPacketListener.handleSetEquipment: what a mob or another
             // player holds and wears (EquipmentSlot ordinals).
@@ -1439,7 +1443,9 @@ impl Game<'_> {
                 }
                 if flash
                     && self.player.is_some()
-                    && let Some(damage) = previous.map(|health| health - p.health).filter(|v| *v > 0.0)
+                    && let Some(damage) = previous
+                        .map(|health| health - p.health)
+                        .filter(|v| *v > 0.0)
                 {
                     self.input_feedback(horizon_client::input_source::Feedback::Hurt(damage));
                 }
@@ -1952,16 +1958,13 @@ impl Game<'_> {
                                         Signature::Unsigned,
                                         skins::texture_uris(),
                                     );
-                                    r.skin_textures
-                                        .entry(e.uuid)
-                                        .or_insert(super::StoredTextures {
+                                    r.skin_textures.entry(e.uuid).or_insert(
+                                        super::StoredTextures {
                                             textures,
-                                            property: Some((
-                                                t.value.clone(),
-                                                t.signature.clone(),
-                                            )),
+                                            property: Some((t.value.clone(), t.signature.clone())),
                                             verified: false,
-                                        });
+                                        },
+                                    );
                                 }
                             }
                         }
@@ -2127,20 +2130,16 @@ impl Game<'_> {
             C::OpenBook(p) => self.remote_open_book(p.hand),
             // handleSetSpawn: ClientLevel.setRespawnData, which spawn compasses point at.
             C::SetDefaultSpawnPosition(p) => {
-                let [x, y, z] = border_adjusted_spawn(
-                    self.border.geometry(),
-                    p.pos.pos,
-                    |x, z| {
-                        self.world.motion_blocking(x, z, |s| {
-                            horizon_world::heightmap::HeightmapType::MotionBlocking.is_opaque(
-                                horizon_world::worldgen::terrain::TerrainBlockStates::heightmap_state(
-                                    &self.pack.assets.properties,
-                                    s,
-                                ),
-                            )
-                        })
-                    },
-                );
+                let [x, y, z] = border_adjusted_spawn(self.border.geometry(), p.pos.pos, |x, z| {
+                    self.world.motion_blocking(x, z, |s| {
+                        horizon_world::heightmap::HeightmapType::MotionBlocking.is_opaque(
+                            horizon_world::worldgen::terrain::TerrainBlockStates::heightmap_state(
+                                &self.pack.assets.properties,
+                                s,
+                            ),
+                        )
+                    })
+                });
                 self.spawn = (p.pos.dimension == "minecraft:overworld")
                     .then(|| Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
                 // 1.20.2 handleSetSpawn notified ReceivingLevelScreen here; the later

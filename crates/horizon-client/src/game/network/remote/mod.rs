@@ -244,11 +244,11 @@ impl ChunkGenerator for NoTerrain {
 
 /// A server entity the client tracks (position as last sent).
 pub(super) struct Tracked {
-    kind: String,
+    pub(in crate::game) kind: String,
     /// The entity's UUID (`ClientboundAddEntityPacket`), as `Level.getEntity(UUID)`
     /// resolves it for waypoint and camera identity.
     uuid: u128,
-    position: [f64; 3],
+    pub(in crate::game) position: [f64; 3],
     /// `Entity.getPositionCodec`'s base: the position the server last
     /// reported (AddEntity, MoveEntity, EntityPositionSync), which a move
     /// packet's delta counts from. A TeleportEntity moves the entity but not
@@ -257,6 +257,11 @@ pub(super) struct Tracked {
     silent: bool,
     /// `Entity.vehicle`: the entity it rides (`SetPassengers`), whatever either one's type.
     pub(in crate::game) vehicle: Option<u32>,
+    /// Synched `Entity.DATA_POSE` for non-mob copies (mobs keep theirs on `Mob`).
+    pub(in crate::game) pose: mod_api::Pose,
+    /// What `entity_size` answered for this tracked non-mob copy (mobs keep theirs in
+    /// `Mob::size_answer`).
+    pub(in crate::game) size_answer: Option<horizon_client::pose::SizeAnswer>,
 }
 
 /// `Entity.startRiding` / `removePassenger` for a `SetPassengers` packet: the
@@ -1441,7 +1446,7 @@ impl Game<'_> {
     pub(in crate::game) fn tick_remote_arm_poses(&mut self) {
         self.tick_remote_arm_poses_body()
     }
-    fn tick_remote_entities(&mut self, running: bool) {
+    pub(in crate::game) fn tick_remote_entities(&mut self, running: bool) {
         self.tick_remote_entities_body(running)
     }
 
@@ -2478,9 +2483,7 @@ impl Remote {
         if !self.enforces_secure_chat {
             return Some(false);
         }
-        can_validate_profile_keys(
-            &self.services_keys.lock().unwrap_or_else(|e| e.into_inner()),
-        )
+        can_validate_profile_keys(&self.services_keys.lock().unwrap_or_else(|e| e.into_inner()))
     }
     /// `PlayerInfo.getMessageValidator().updateAndValidate(message)` for `message.sender`.
     fn validate_chat(
@@ -2521,8 +2524,7 @@ impl Remote {
             ServicesKeys::Ready(sets) => sets.player_certificate.is_empty(),
             ServicesKeys::Pending => false,
         };
-        if missing_certificate_keys
-            && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
+        if missing_certificate_keys && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
         {
             log::warn!(
                 "Ignoring chat session from {sender:032x} due to missing Services public key"

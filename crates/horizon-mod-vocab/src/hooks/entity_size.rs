@@ -14,17 +14,20 @@ pub trait Hooks {
     /// reads the side that asks; the entity may be new, so read only what you need of it.
     ///
     /// Asked on the server for its mobs (before and after their ticks) and for each LAN
-    /// guest's player (once a tick), and on a client for its own player (after its tick):
-    /// a size changed within a tick takes the answer at the next of those. Does not fire for:
-    /// other kinds of entity, whose vanilla sizes are fixed, and a client's copies of other
-    /// entities, which keep vanilla's size. Not cancellable.
+    /// guest's player (once a tick), and on a client for its own player (after its tick) and
+    /// for every tracked copy of another entity at vanilla's `Entity.refreshDimensions` moments
+    /// (on construction before `entity_constructing`, on synced data updates that change pose
+    /// or vanilla dimensions, and on client ticks when scale or lid/rearing animation changes
+    /// dimensions). A client copy's box, aiming, hitbox outline, client collisions, and
+    /// `entity_bounding_box` follow the answer. Not cancellable.
     #[hook(
         side = "both",
         contract = "collect",
         out = "size",
         host = "read",
         neoforge = "EntityEvent.Size",
-        cancellable = false
+        cancellable = false,
+        version = 2
     )]
     fn entity_size();
 }
