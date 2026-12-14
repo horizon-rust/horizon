@@ -78,7 +78,7 @@ impl Hooks for HorizonInventory {
         match event.input {
             ContainerMouseInput::Button { button, pressed } => {
                 if !pressed {
-                    return if state.tweaks.on_release() {
+                    return if state.tweaks.on_release(button) {
                         Flow::Cancel
                     } else {
                         Flow::Continue
@@ -130,7 +130,7 @@ impl Hooks for HorizonInventory {
         host: &dyn ClientHost,
         event: &mut ScreenKeyPressedPostEvent<'_>,
     ) -> Flow {
-        if event.screen.id != "inventory" || event.repeat {
+        if event.screen.id != "inventory" {
             return Flow::Continue;
         }
         let prefs = settings::read_preferences(host);
@@ -146,7 +146,7 @@ impl Hooks for HorizonInventory {
             && (event.modifiers & 0b1111) == (bound_mods.bits & 0b1111)
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.pending_sort = true;
+            state.pending_sort |= !event.repeat;
             return Flow::Cancel;
         }
         Flow::Continue

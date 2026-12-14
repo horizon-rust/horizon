@@ -8,7 +8,7 @@
 
 use crate::plan::same_stack_kind;
 use mod_api::{
-    ClientHost, DragKind, ItemResource, ItemStack, MenuClick, MenuRef, MenuSlotKind, MouseButton,
+    ClientHost, DragKind, ItemStack, MenuClick, MenuRef, MenuSlotKind, MouseButton,
 };
 
 /// Active drag gesture tracked by Mouse Tweaks.
@@ -49,7 +49,7 @@ impl TweaksState {
         let Some(kinds) = menu.slot_kinds(host) else {
             return false;
         };
-        if !tweak_menu_supported(&kinds) {
+        if !menu.inventory_type(host).is_some_and(|id| tweak_menu_supported(&id)) {
             return false;
         }
         let held = menu.carried(host).flatten();
@@ -106,7 +106,7 @@ impl TweaksState {
                     if shift {
                         let _ = menu.click(host, &[MenuClick::QuickMove { slot }]);
                     } else {
-                        let max = max_stack_size(host, &s);
+                        let max = menu.stack_limit(host, &s).unwrap_or(1);
                         if held.count() + s.count() <= max
                             && menu.click(
                                 host,
@@ -129,6 +129,9 @@ impl TweaksState {
                     }
                 }
             } else if shift && stack.is_some() {
+                if !drag.active {
+                    let _ = menu.cancel_quick_craft(host);
+                }
                 drag.active = true;
                 let _ = menu.click(host, &[MenuClick::QuickMove { slot }]);
             }
@@ -140,7 +143,10 @@ impl TweaksState {
 
     /// Handle mouse button release. Returns `true` if the release belongs to a drag taken over
     /// by Mouse Tweaks (so vanilla's release handler should not run).
-    pub fn on_release(&mut self) -> bool {
+    pub fn on_release(&mut self, button: i32) -> bool {
+        if self.drag.as_ref().is_some_and(|d| i32::from(d.right) != button) {
+            return false;
+        }
         self.drag.take().is_some_and(|d| d.active)
     }
 
@@ -156,7 +162,7 @@ impl TweaksState {
         let Some(kinds) = menu.slot_kinds(host) else {
             return false;
         };
-        if !tweak_menu_supported(&kinds) {
+        if !menu.inventory_type(host).is_some_and(|id| tweak_menu_supported(&id)) {
             return false;
         }
         // Leave vanilla bundle scrolling alone.
@@ -186,12 +192,17 @@ fn is_bundle(item_id: &str) -> bool {
 
 /// Only run Mouse Tweaks on menus whose slots are standard inventory/storage/crafting/furnace
 /// layouts (skipping unclassified workstation menus like anvils, beacons, merchants, enchanting).
-fn tweak_menu_supported(kinds: &[MenuSlotKind]) -> bool {
-    !kinds.is_empty() && !kinds.iter().all(|k| matches!(k, MenuSlotKind::Other))
-}
-
-fn max_stack_size(host: &dyn ClientHost, stack: &ItemStack) -> u32 {
-    host.max_stack_size(stack.item()).unwrap_or(64)
+fn tweak_menu_supported(name: &str) -> bool {
+    crate::sorting::is_sortable_container(Some(name))
+        || matches!(
+            name,
+            "minecraft:hopper"
+                | "minecraft:generic_3x3"
+                | "minecraft:furnace"
+                | "minecraft:blast_furnace"
+                | "minecraft:smoker"
+                | "minecraft:crafting"
+        )
 }
 
 fn takes_one(host: &dyn ClientHost, menu: MenuRef, slot: usize, stack: &ItemStack) -> bool {
@@ -229,27 +240,23 @@ fn wheel_push(host: &mut dyn ClientHost, menu: MenuRef, kinds: &[MenuSlotKind], 
     let Some(stack) = menu.slot(host, slot).flatten() else {
         return;
     };
-    let targets = find_push_slots(host, menu, kinds, slot, &stack);
-    let Some(&target) = targets.iter().find(|&&s| takes_one(host, menu, s, &stack)) else {
+    let Some(targets) = menu.quick_move_landing(host, slot) else {
+        return;
+    };
+    let Some(&target) = targets.first() else {
         return;
     };
     if matches!(kinds.get(slot), Some(MenuSlotKind::Result)) {
-        if menu.click(
-            host,
-            &[MenuClick::Pickup {
-                slot: Some(slot),
-                button: MouseButton::Left,
-            }],
-        ) && menu.carried(host).flatten().is_some()
-        {
-            let _ = menu.click(
-                host,
-                &[MenuClick::Drag {
-                    kind: DragKind::Split,
-                    slots: vec![target],
-                }],
-            );
-        }
+        let mut clicks = Vec::with_capacity(targets.len() + 1);
+        clicks.push(MenuClick::Pickup {
+            slot: Some(slot),
+            button: MouseButton::Left,
+        });
+        clicks.extend(targets.into_iter().map(|target| MenuClick::Drag {
+            kind: DragKind::Split,
+            slots: vec![target],
+        }));
+        let _ = menu.click(host, &clicks);
         return;
     }
     let mut clicks = vec![
@@ -311,151 +318,24 @@ fn wheel_pull(host: &mut dyn ClientHost, menu: MenuRef, kinds: &[MenuSlotKind], 
     let _ = menu.click(host, &clicks);
 }
 
-fn is_player_slot(kind: MenuSlotKind) -> bool {
-    matches!(kind, MenuSlotKind::Player(_))
-}
-
-/// Candidate destination slots for pushing an item out of `slot`, ordered with partial matching
-/// stacks first (matching Mouse Tweaks / vanilla `quickMoveStack` priority).
-fn find_push_slots(
-    host: &dyn ClientHost,
-    menu: MenuRef,
-    kinds: &[MenuSlotKind],
-    slot: usize,
-    stack: &ItemStack,
-) -> Vec<usize> {
-    let has_container = kinds
-        .iter()
-        .any(|k| matches!(k, MenuSlotKind::Storage | MenuSlotKind::Equipment));
-    let raw: Vec<usize> = match kinds.get(slot).copied() {
-        Some(MenuSlotKind::Player(p)) if !has_container => {
-            // Player inventory: check equippable armor/offhand first, then toggle hotbar <-> main.
-            let mut out = Vec::new();
-            if let Some(equip) = ItemResource::of(stack).equippable_slot(host) {
-                let target_player_idx = match equip.as_str() {
-                    "feet" => Some(36),
-                    "legs" => Some(37),
-                    "chest" => Some(38),
-                    "head" => Some(39),
-                    "offhand" => Some(40),
-                    _ => None,
-                };
-                if let Some(tp) = target_player_idx
-                    && p != tp
-                    && let Some(idx) = kinds.iter().position(|k| *k == MenuSlotKind::Player(tp))
-                {
-                    out.push(idx);
-                }
-            }
-            if p < 9 {
-                // Hotbar -> main inventory (9..=35)
-                out.extend(
-                    kinds
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, k)| matches!(k, MenuSlotKind::Player(9..=35)))
-                        .map(|(i, _)| i),
-                );
-            } else {
-                // Main/armor/offhand -> hotbar (0..=8), then main if from armor/offhand
-                out.extend(
-                    kinds
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, k)| matches!(k, MenuSlotKind::Player(0..=8)))
-                        .map(|(i, _)| i),
-                );
-                if p >= 36 {
-                    out.extend(
-                        kinds
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, k)| matches!(k, MenuSlotKind::Player(9..=35)))
-                            .map(|(i, _)| i),
-                    );
-                }
-            }
-            out
-        }
-        Some(MenuSlotKind::Player(_)) => {
-            // Player slot in a container menu -> container storage/equipment slots.
-            kinds
-                .iter()
-                .enumerate()
-                .filter(|(_, k)| matches!(k, MenuSlotKind::Storage | MenuSlotKind::Equipment))
-                .map(|(i, _)| i)
-                .collect()
-        }
-        _ => {
-            // Container / crafting / result slot -> player inventory (main then hotbar, matching vanilla).
-            let mut out: Vec<usize> = kinds
-                .iter()
-                .enumerate()
-                .filter(|(_, k)| matches!(k, MenuSlotKind::Player(9..=35)))
-                .map(|(i, _)| i)
-                .collect();
-            out.extend(
-                kinds
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, k)| matches!(k, MenuSlotKind::Player(0..=8)))
-                    .map(|(i, _)| i),
-            );
-            out
-        }
-    };
-
-    // Prefer slots already holding a matching partial stack, then empty slots.
-    let mut partial = Vec::new();
-    let mut empty = Vec::new();
-    for s in raw {
-        if s == slot {
-            continue;
-        }
-        match menu.slot(host, s).flatten() {
-            Some(existing) if same_stack_kind(&existing, stack) => partial.push(s),
-            None => empty.push(s),
-            _ => {}
-        }
-    }
-    partial.extend(empty);
-    partial
-}
-
-/// Candidate source slots for pulling a matching item into `slot`.
 fn find_pull_slots(kinds: &[MenuSlotKind], slot: usize) -> Vec<usize> {
-    let has_container = kinds
-        .iter()
-        .any(|k| matches!(k, MenuSlotKind::Storage | MenuSlotKind::Equipment));
-    match kinds.get(slot).copied() {
-        Some(MenuSlotKind::Player(p)) if !has_container => {
-            if p < 9 {
-                kinds
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, k)| matches!(k, MenuSlotKind::Player(9..=35)))
-                    .map(|(i, _)| i)
-                    .collect()
-            } else {
-                kinds
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, k)| matches!(k, MenuSlotKind::Player(0..=8)))
-                    .map(|(i, _)| i)
-                    .collect()
-            }
+    use MenuSlotKind::{CraftingGrid, Player, Storage};
+    match kinds.get(slot) {
+        Some(Player(p @ 0..=35)) => {
+            let table = kinds.iter().filter(|&&k| k == CraftingGrid).count() == 9;
+            let container = kinds.contains(&Storage);
+            let hotbar = *p < 9;
+            kinds.iter().enumerate().filter_map(|(i, k)| {
+                let eligible = if table || container {
+                    matches!(k, Storage | CraftingGrid)
+                } else {
+                    matches!(k, Player(n @ 0..=35) if (*n < 9) != hotbar)
+                };
+                eligible.then_some(i)
+            }).collect()
         }
-        Some(MenuSlotKind::Player(_)) => kinds
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| !is_player_slot(**k) && !matches!(k, MenuSlotKind::Result))
-            .map(|(i, _)| i)
-            .collect(),
-        _ => kinds
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| matches!(k, MenuSlotKind::Player(0..=35)))
-            .map(|(i, _)| i)
-            .collect(),
+        Some(Storage | CraftingGrid) => kinds.iter().enumerate().rev()
+            .filter_map(|(i, k)| matches!(k, Player(0..=35)).then_some(i)).collect(),
+        _ => Vec::new(),
     }
 }

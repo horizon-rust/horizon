@@ -57,7 +57,7 @@ pub fn register(reg: &mut dyn Registrar) {
     let mut sort_key =
         KeyRegistration::new(KEYBIND_SORT, "key.keyboard.unknown").context(KeyConflictContext::Gui);
     sort_key.label = "horizon.extras.sort_key".into();
-    sort_key.category = "horizon.extras.inventory".into();
+    sort_key.category = "horizon.extras.header.inventory".into();
     reg.register_key_mapping(sort_key);
 }
 
@@ -129,6 +129,22 @@ pub fn resolve_legacy_preferences(legacy: &LegacyExtras) -> Preferences {
         mouse_tweaks: mt,
         mouse_tweaks_wheel: legacy.mouse_tweaks_wheel.unwrap_or(true),
         sort,
+    }
+}
+
+/// Seed only missing preferences when upgrading an existing opt-in.
+pub fn legacy_preferences(
+    text: &str,
+    setting: &mut dyn FnMut(&str, bool),
+    binding: &mut dyn FnMut(&str, String),
+) {
+    let legacy = parse_legacy_extras(text);
+    let prefs = resolve_legacy_preferences(&legacy);
+    setting(KEY_MOUSE_TWEAKS, prefs.mouse_tweaks);
+    setting(KEY_MOUSE_TWEAKS_WHEEL, prefs.mouse_tweaks_wheel);
+    setting(KEY_SORT, prefs.sort);
+    if let Some(key) = legacy.sort_key {
+        binding(KEYBIND_SORT, key);
     }
 }
 

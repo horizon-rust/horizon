@@ -9,6 +9,7 @@ pub struct BuiltinMod {
     pub built: mod_api::__private::native::BuiltMod,
     pub manifest_toml: &'static str,
     pub entry: fn() -> mod_api::ModEntry,
+    pub legacy_preferences: fn(&str, &mut dyn FnMut(&str, bool), &mut dyn FnMut(&str, String)),
 }
 
 static BUILTINS: Mutex<Vec<BuiltinMod>> = Mutex::new(Vec::new());
@@ -21,39 +22,65 @@ pub fn register_builtin(builtin: BuiltinMod) {
     }
 }
 
-/// For every built-in mod declaring `legacy_enabled_from`, if `horizon-mods.txt` has no
-/// explicit `mod.<id>:true` or `mod.<id>:false` preference yet and any listed legacy file
-/// contains `<key>:true`, enable the built-in mod and persist `mod.<id>:true` once.
-pub fn carry_legacy_builtin_opt_ins(game_dir: &Path, manifests: &[&horizon_mod_package::Manifest]) {
-    let mut list = horizon_mod_package::mod_list::ModList::load(game_dir);
+/// Import only on the first opt-in. Write the switch last so a failed import
+/// can be retried without overwriting already stored settings or bindings.
+fn carry_legacy_builtin_opt_ins(
+    game_dir: &Path,
+    player_dir: &Path,
+    manifests: &[&horizon_mod_package::Manifest],
+    builtins: &[BuiltinMod],
+) -> std::io::Result<()> {
+    use horizon_mod_package::mod_list::{DIR, FILE, ModList};
+    let mut list = ModList::load(game_dir);
     let mut changed = false;
     for manifest in manifests {
-        if !manifest.builtin
-            || manifest.default_enabled
-            || manifest.legacy_enabled_from.is_empty()
-            || list.enabled.contains(&manifest.id)
-            || list.disabled.contains(&manifest.id)
+        let id = &manifest.id;
+        if !manifest.builtin || manifest.default_enabled
+            || list.enabled.contains(id) || list.disabled.contains(id)
         {
             continue;
         }
-        let opted_in = manifest.legacy_enabled_from.iter().any(|entry| {
-            std::fs::read_to_string(game_dir.join(&entry.file))
-                .ok()
-                .is_some_and(|text| {
-                    text.lines().any(|line| {
-                        line.split_once(':')
-                            .is_some_and(|(k, v)| k.trim() == entry.key && v.trim() == "true")
-                    })
-                })
-        });
-        if opted_in {
-            list.enabled.insert(manifest.id.clone());
+        for entry in &manifest.legacy_enabled_from {
+            let text = match std::fs::read_to_string(player_dir.join(&entry.file)) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let enabled = text.lines().rev().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key.trim() == entry.key).then(|| value.trim().parse::<bool>().ok()).flatten()
+            });
+            if enabled != Some(true) {
+                continue;
+            }
+            if let Some(builtin) = builtins.iter().find(|b| b.built.id == id) {
+                let dir = game_dir.join(DIR).join(".horizon-mod-data").join(id);
+                std::fs::create_dir_all(&dir)?;
+                let mut settings = Vec::new();
+                (builtin.legacy_preferences)(
+                    &text,
+                    &mut |key, value| settings.push((dir.join(key), value)),
+                    &mut |key, value| {
+                        list.keys.entry(id.clone()).or_default().entry(key.to_owned()).or_insert(value);
+                    },
+                );
+                for (path, value) in settings {
+                    if !path.try_exists()? {
+                        std::fs::write(path, value.to_string())?;
+                    }
+                }
+            }
+            list.enabled.insert(id.clone());
             changed = true;
+            break;
         }
     }
     if changed {
-        list.save(game_dir);
+        let temp = game_dir.join(format!("{FILE}.{}.tmp", std::process::id()));
+        std::fs::write(&temp, list.serialize())?;
+        std::fs::rename(temp, game_dir.join(FILE))?;
     }
+    Ok(())
 }
 
 /// Load installed native and wasm code, register its dependency-ordered entries,
@@ -104,7 +131,7 @@ pub fn main_with(
     };
     let mut mods = mods;
     let builtins: Vec<BuiltinMod> = BUILTINS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    for builtin in builtins {
+    for builtin in &builtins {
         match horizon_mod_package::Manifest::parse(builtin.manifest_toml) {
             Ok(manifest) => {
                 if !mods.iter().any(|entry| entry.fields().id == manifest.id) {
@@ -123,6 +150,7 @@ pub fn main_with(
     }
     mod_render::render::install();
     horizon_antidupe::install();
+    crate::mods_button::register();
     horizon_client::entry::start(
         native,
         |native, launch| {
@@ -132,7 +160,15 @@ pub fn main_with(
                 .map(|p| &p.manifest)
                 .filter(|m| m.builtin)
                 .collect();
-            carry_legacy_builtin_opt_ins(&launch.context.game_dir, &builtin_manifests);
+            if let Err(error) = carry_legacy_builtin_opt_ins(
+                &launch.context.game_dir,
+                &horizon_client::logging::player_dir(),
+                &builtin_manifests,
+                &builtins,
+            ) {
+                eprintln!("Horizon: cannot migrate built-in mod preferences: {error}");
+                std::process::exit(1);
+            }
             let (mut wasm, packages) =
                 horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
             let mut mods = mods;
@@ -336,7 +372,7 @@ mod tests {
             std::env::temp_dir().join(format!("horizon-mod-host-fresh-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&fresh);
         std::fs::create_dir_all(&fresh).unwrap();
-        super::carry_legacy_builtin_opt_ins(&fresh, &manifests);
+        super::carry_legacy_builtin_opt_ins(&fresh, &fresh, &manifests, &[]).unwrap();
         assert!(!fresh.join(horizon_mod_package::mod_list::FILE).exists());
         let _ = std::fs::remove_dir_all(&fresh);
 
@@ -344,13 +380,20 @@ mod tests {
         let legacy =
             std::env::temp_dir().join(format!("horizon-mod-host-legacy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&legacy);
-        std::fs::create_dir_all(&legacy).unwrap();
+        let player = legacy.join("player");
+        std::fs::create_dir_all(&player).unwrap();
         std::fs::write(
-            legacy.join("horizon-extras.txt"),
+            player.join("horizon-extras.txt"),
+            "sort:true\nsort:false\nsort:invalid\n",
+        ).unwrap();
+        super::carry_legacy_builtin_opt_ins(&legacy, &player, &manifests, &[]).unwrap();
+        assert!(!legacy.join(horizon_mod_package::mod_list::FILE).exists());
+        std::fs::write(
+            player.join("horizon-extras.txt"),
             "mouseTweaks:true\nsort:false\n",
         )
         .unwrap();
-        super::carry_legacy_builtin_opt_ins(&legacy, &manifests);
+        super::carry_legacy_builtin_opt_ins(&legacy, &player, &manifests, &[]).unwrap();
         let list = horizon_mod_package::mod_list::ModList::load(&legacy);
         assert!(list.enabled.contains("horizon_inventory"));
         assert!(!list.disabled.contains("horizon_inventory"));
@@ -361,7 +404,7 @@ mod tests {
             "mod.horizon_inventory:false\n",
         )
         .unwrap();
-        super::carry_legacy_builtin_opt_ins(&legacy, &manifests);
+        super::carry_legacy_builtin_opt_ins(&legacy, &player, &manifests, &[]).unwrap();
         let list = horizon_mod_package::mod_list::ModList::load(&legacy);
         assert!(!list.enabled.contains("horizon_inventory"));
         assert!(list.disabled.contains("horizon_inventory"));

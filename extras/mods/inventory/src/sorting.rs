@@ -2,7 +2,6 @@
 
 use crate::plan::{self, Rank};
 use mod_api::{ClientHost, DrawContext, ItemStack, MenuClick, MenuRef, MenuSlotKind, MouseButton};
-use std::collections::HashMap;
 
 /// Side length of a sort button in GUI pixels.
 pub const SORT_BUTTON: f32 = 9.0;
@@ -29,6 +28,9 @@ pub fn is_sortable_container(menu_id: Option<&str>) -> bool {
 
 /// Compute sort buttons for the open container menu using `MenuRef::slot_kinds` and `slot_boxes`.
 pub fn sort_buttons(host: &dyn ClientHost, menu: MenuRef) -> Vec<SortButton> {
+    if !menu.inventory_type(host).is_some_and(|id| is_sortable_container(Some(&id))) {
+        return Vec::new();
+    }
     let Some(kinds) = menu.slot_kinds(host) else {
         return Vec::new();
     };
@@ -149,29 +151,12 @@ pub fn sort_slots(host: &mut dyn ClientHost, menu: MenuRef, slots: &[usize]) {
         .iter()
         .map(|&s| menu.slot(host, s).flatten())
         .collect();
-    // Build registry order map once for the sort call.
-    let order_map: HashMap<mod_api::ItemKey, usize> = host
-        .item_keys()
-        .into_iter()
-        .enumerate()
-        .map(|(i, key)| (key, i))
-        .collect();
     let rank = |s: &ItemStack| -> Rank {
-        let key = s.item();
-        let order = order_map.get(&key).copied().unwrap_or(usize::MAX);
-        let name = s.display_name_plain(host).unwrap_or_else(|| key.id(host));
+        let order = menu.creative_order(host, s).unwrap_or(usize::MAX);
+        let name = s.display_name_plain(host).unwrap_or_else(|| s.item().id(host));
         (order, name)
     };
-    let max_map: HashMap<mod_api::ItemKey, u32> = views
-        .iter()
-        .flatten()
-        .map(|s| {
-            let key = s.item();
-            let max = host.max_stack_size(key).unwrap_or(64);
-            (key, max)
-        })
-        .collect();
-    let max = |s: &ItemStack| -> u32 { max_map.get(&s.item()).copied().unwrap_or(64) };
+    let max = |s: &ItemStack| menu.stack_limit(host, s).unwrap_or(1);
     let clicks = plan::plan(&views, &rank, &max);
     if clicks.is_empty() {
         return;

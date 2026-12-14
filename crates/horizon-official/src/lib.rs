@@ -70,6 +70,7 @@ pub fn register() {
         built: horizon_inventory::BUILT,
         manifest_toml: horizon_inventory::MANIFEST_TOML,
         entry: horizon_inventory::entry,
+        legacy_preferences: horizon_inventory::settings::legacy_preferences,
     });
     let late = PARTS.into_iter().map(hooks::register);
     let late = late.chain(STORES.into_iter().map(settings::register));
