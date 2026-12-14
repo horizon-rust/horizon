@@ -384,6 +384,13 @@ impl Game<'_> {
                 || screen_keeps_pointer(self.screen, self.native_screen_pointer.grab),
         }
     }
+    /// Whether `capture(true)` would be refused from the state this game is
+    /// in now: windowless fixtures cannot grab, so their `captured` alone
+    /// cannot tell a screen guard from no window.
+    #[cfg(test)]
+    pub(crate) fn capture_would_be_refused(&self) -> bool {
+        grab_refused(self.grab_guards(true))
+    }
     /// `MouseHandler.grabMouse` for vanilla's own callers that grab with no
     /// screen behind them: `LevelLoadingScreen.onClose` (through
     /// `Gui.setScreen(null)`, `capture_loaded_world`) and

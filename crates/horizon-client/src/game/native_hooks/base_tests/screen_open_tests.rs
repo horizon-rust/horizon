@@ -679,14 +679,17 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
     )]
     .into();
     with_game_of(mods, |game| {
+        // Playing would grab: the Inventory refusal below is the screen's guard,
+        // not this windowless fixture's lack of a window.
+        assert!(!game.capture_would_be_refused());
         // Resume (Paused -> Playing) replaced by Vanilla(Inventory): opens Inventory
         // and refuses pointer capture.
         game.set_screen(Screen::Paused);
         take(&log);
         *answer.lock().unwrap() = Some(ScreenOpening::Vanilla(ScreenTarget::Inventory));
         game.set_screen(Screen::Playing);
-        game.capture(true);
         assert_eq!(game.screen, Screen::Inventory);
+        assert!(game.capture_would_be_refused());
         assert!(!game.captured);
         assert_eq!(
             take(&log),
@@ -738,6 +741,50 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
             take(&log),
             ["opening playing->link_prompt", "init link_prompt"]
         );
+    });
+}
+
+/// A book still owning input refuses a `Vanilla(Pause)` answer to a chat
+/// link's prompt: the prompt opens over the book instead of Pause opening
+/// silently behind it.
+#[test]
+#[ignore = "daily"]
+fn a_chat_link_over_a_book_opens_its_prompt_not_vanilla_pause() {
+    use mod_api::ScreenTarget;
+    run(|game, log, answer| {
+        game.open_book(crate::game::books::BookScreen::View {
+            pages: Vec::new(),
+            page: 0,
+            lectern: None,
+        });
+        assert!(game.book.is_some());
+        take(log);
+        *answer.lock().unwrap() = Some(ScreenOpening::Vanilla(ScreenTarget::Pause));
+        game.settings.chat_links = true;
+        game.settings.chat_links_prompt = true;
+        game.click_url("https://example.com".into());
+        assert_eq!(game.link_prompt.as_deref(), Some("https://example.com"));
+        assert!(game.book.is_some());
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(take(log), ["opening playing->link_prompt"]);
+    });
+}
+
+/// Opening Options over a rendered title fires the title's closing once, in
+/// `set_screen`; the frame observer does not announce it again.
+#[test]
+#[ignore = "daily"]
+fn opening_options_over_the_title_does_not_close_it_twice() {
+    run(|game, log, _| {
+        let saves = std::env::temp_dir().join("horizon-title-options-close-test");
+        game.title = Some(game.new_title(saves));
+        game.observe_change(observed("title", true));
+        assert_eq!(take(log), ["opening playing->title"]);
+        game.set_screen(Screen::Options);
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(take(log), ["opening title->options", "closing title"]);
+        game.observe_change(observed("options", false));
+        assert!(take(log).is_empty());
     });
 }
 
