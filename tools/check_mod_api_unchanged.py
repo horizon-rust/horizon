@@ -530,6 +530,9 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 return nothing
             explained = guest_wire_without_hooks(
                 head, hooks, base, added_calls=bool(calls), native_records=native_records)
+            if explained is None:
+                print("Added hook record provenance: "
+                      + repr({name: native_records.get(name) for name in sorted(hooks)}))
             if calls:
                 base = records_in_order(base)
         elif calls:
