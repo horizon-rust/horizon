@@ -208,7 +208,10 @@ impl Game<'_> {
     /// previous rotation.
     pub(in crate::game) fn target_previous_rotation(&self, t: Target) -> Option<[f32; 2]> {
         match t {
-            Target::Player => self
+            // During a guest's turn `Target::Player` is that guest, whose
+            // record stores no previous rotation; `rope_rot_old` is the outer
+            // player's, so it must not answer for the guest.
+            Target::Player if self.lan_acting.is_none() => self
                 .player
                 .as_ref()
                 .map(|_| [self.rope_rot_old.0, self.rope_rot_old.1]),
@@ -225,12 +228,12 @@ impl Game<'_> {
                 .armor_stands
                 .iter()
                 .find(|a| a.id == id)
-                .map(|a| [a.previous_yaw, a.pitch]),
+                .map(|a| [a.previous_yaw, a.previous_pitch]),
             Target::Boat(id) => self
                 .boats
                 .iter()
                 .find(|b| b.id == id)
-                .map(|b| [b.previous_yaw, b.pitch]),
+                .map(|b| [b.previous_yaw, b.previous_pitch]),
             Target::Cart(id) => self
                 .carts
                 .iter()

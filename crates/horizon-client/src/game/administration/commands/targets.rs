@@ -252,13 +252,19 @@ impl Game<'_> {
     /// current position.
     pub(in crate::game) fn target_previous_position(&self, t: Target) -> Option<[f64; 3]> {
         match t {
-            Target::Player => self.player.as_ref().map(|_| {
-                [
-                    self.previous_position.x,
-                    self.previous_position.y,
-                    self.previous_position.z,
-                ]
-            }),
+            // During a guest's turn `Target::Player` is that guest; the turn
+            // installs the guest as `player` but not as `previous_position`
+            // (the outer player's), so read the guest's own record there.
+            Target::Player => match self.lan_acting {
+                Some(conn) => self.command_guest(conn).map(|g| g.previous_position),
+                None => self.player.as_ref().map(|_| {
+                    [
+                        self.previous_position.x,
+                        self.previous_position.y,
+                        self.previous_position.z,
+                    ]
+                }),
+            },
             Target::Guest(conn) => self.command_guest(conn).map(|g| g.previous_position),
             Target::Mob(id) => self
                 .mob_by_id(id)

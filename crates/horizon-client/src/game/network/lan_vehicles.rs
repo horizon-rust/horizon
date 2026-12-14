@@ -803,6 +803,7 @@ impl Game<'_> {
             b.velocity = target.subtract(old);
             b.position = target;
             b.previous_yaw = b.yaw;
+            b.previous_pitch = b.pitch;
             b.yaw = p.yaw;
             b.on_ground = p.on_ground;
         });

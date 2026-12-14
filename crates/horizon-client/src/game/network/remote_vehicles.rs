@@ -704,6 +704,7 @@ impl Game<'_> {
                     b.previous = b.position;
                     (b.yaw, b.previous_yaw) = (yaw, yaw);
                     b.pitch = pitch;
+                    b.previous_pitch = pitch;
                 }
             });
             Some(boat_move(&self.boats[i]))
