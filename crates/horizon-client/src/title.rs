@@ -201,6 +201,8 @@ pub struct WorldEntry {
     pub version: String,
     /// `LevelSummary.isLocked`: another running copy has the world open.
     pub locked: bool,
+    /// McRegion saves require conversion in an older game before Anvil can read them.
+    pub manual_conversion: bool,
     /// `LevelSummary.CorruptedLevelSummary`: level.dat did not read, so the row
     /// only knows its folder and offers recovery instead of play.
     pub corrupted: bool,
@@ -216,8 +218,8 @@ pub struct WorldEntry {
 }
 impl WorldEntry {
     /// Whether `other` is the same save as this one: its folder, and the level data that names and dates it
-    /// (name, version, modified time, game mode, hardcore, corrupted). Play's own state (locked, files to fix)
-    /// is not part of it.
+    /// (name, version, storage format, modified time, game mode, hardcore, corrupted). Play's own state
+    /// (locked, files to fix) is not part of it.
     pub fn is_same_save(&self, other: &WorldEntry) -> bool {
         self.folder == other.folder
             && self.name == other.name
@@ -225,6 +227,7 @@ impl WorldEntry {
             && self.game_mode == other.game_mode
             && self.hardcore == other.hardcore
             && self.version == other.version
+            && self.manual_conversion == other.manual_conversion
             && self.corrupted == other.corrupted
     }
     /// `LevelSummary.isCompatible`: the saved series is this build's.
@@ -233,7 +236,7 @@ impl WorldEntry {
     }
     /// `LevelSummary.isDisabled`.
     fn disabled(&self) -> bool {
-        self.locked || !self.compatible()
+        self.locked || self.manual_conversion || !self.compatible()
     }
     /// `LevelSummary.primaryActionActive`: a corrupted world offers recovery.
     fn can_play(&self) -> bool {
@@ -259,6 +262,7 @@ impl WorldEntry {
             commands: false,
             version: String::new(),
             locked: false,
+            manual_conversion: false,
             corrupted: true,
             incompatible: None,
             file_fixing: false,
@@ -418,7 +422,7 @@ pub enum Action {
     Options,
     Accessibility,
     Language,
-    /// The Mods icon of the main menu: the NeoForge-style mod list.
+    /// The Mods screen.
     Mods,
     /// AccessibilityOnboardingScreen's Music & Sounds button.
     Sounds,
@@ -546,7 +550,13 @@ pub struct Title {
     preparing: bool,
     /// The confirm screen's Back: the Data Packs screen reopens.
     reopen_data_packs: bool,
+    /// Installed mod packages, refreshed while the title draws for registered title buttons.
+    pub mods: usize,
+    #[cfg(test)]
+    added_buttons_override: Option<&'static [&'static dyn horizon_hooks::title::Button]>,
 }
+/// First button id reserved for buttons registered through `horizon_hooks::title`.
+const ADDED_BUTTON_BASE: u8 = 128;
 pub(crate) struct Button {
     x: f32,
     y: f32,
@@ -684,6 +694,7 @@ fn read_world(path: &Path, folder: String) -> Option<WorldEntry> {
             })
             .unwrap_or_else(|| lang::get_or("selectWorld.versionUnknown", "Unknown")),
         locked: crate::save::SessionLock::is_locked(path),
+        manual_conversion: crate::save::level_data_version(data) == Some(19132),
         corrupted: false,
         incompatible: crate::save::incompatible_version(path),
         file_fixing: crate::save::needs_file_fixes(path),
@@ -727,6 +738,12 @@ fn world_info(world: &WorldEntry) -> crate::text::Text {
                 "Locked by another running instance of Minecraft.",
             ),
             0xFF5555,
+        );
+    }
+    if world.manual_conversion {
+        return crate::text::Text::colored(
+            lang::get_or("selectWorld.conversion", "Must be converted!"),
+            crate::text::RED,
         );
     }
     // LevelSummary.createInfo: a world from another series says so in red.
@@ -1038,7 +1055,34 @@ impl Title {
             confirm_experiments: RefCell::new(None),
             preparing: false,
             reopen_data_packs: false,
+            mods: 0,
+            #[cfg(test)]
+            added_buttons_override: None,
         }
+    }
+
+    pub(super) fn registered_title_buttons(
+        &self,
+    ) -> &'static [&'static dyn horizon_hooks::title::Button] {
+        #[cfg(test)]
+        if let Some(buttons) = self.added_buttons_override {
+            return buttons;
+        }
+        horizon_hooks::title::engine::all()
+    }
+
+    pub(super) fn added_buttons(&self) -> Vec<(u8, &'static dyn horizon_hooks::title::Button)> {
+        let state = horizon_hooks::title::Title::new(self.mods);
+        self.registered_title_buttons()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, button)| button.shown(&state))
+            .filter_map(|(i, button)| {
+                let id = ADDED_BUTTON_BASE.checked_add(u8::try_from(i).ok()?)?;
+                Some((id, button))
+            })
+            .collect()
     }
     /// Retain additional repository sources across world-creation screens.
     pub fn set_additional_data_packs(
@@ -1679,8 +1723,8 @@ impl Title {
     /// `play`, with `return_to` as the main page an alert returns to (a request's Yes returns to Main, not to
     /// its question).
     fn play_from(&mut self, world: WorldEntry, return_to: Mode) -> Action {
-        // LevelSummary.primaryActionActive: a world another copy has open cannot be joined.
-        if world.locked {
+        // A request or Continue after recovery can reach Play without the list's buttons.
+        if world.locked || world.manual_conversion {
             return Action::None;
         }
         // `LevelStorageSource.validateAndCreateAccess`: a world folder holding
@@ -1714,19 +1758,27 @@ impl Title {
         }
         // openWorldLoadLevelData: a level.dat that does not read opens
         // RecoverWorldDataScreen instead of the world.
-        let world_dir = self.saves.join(&world.folder);
-        let issues = recover_issues(&world_dir);
-        if let Some(issue) = &issues[0] {
-            if crate::save::is_native_world(&world_dir) {
-                self.set_mode(Mode::Error {
-                    message: native_recovery_message(&world.folder, issue),
-                    return_to: Box::new(return_to),
-                    alert: None,
-                });
+        let dir = self.saves.join(&world.folder);
+        match crate::save::level_dat_version(&dir, false) {
+            Err(issue) => {
+                if crate::save::is_native_world(&dir) {
+                    self.set_mode(Mode::Error {
+                        message: native_recovery_message(&world.folder, &issue),
+                        return_to: Box::new(return_to),
+                        alert: None,
+                    });
+                    return Action::None;
+                }
+                let issues = [Some(issue), crate::save::level_dat_issue(&dir, true)];
+                self.set_mode(Mode::Recover { world, issues });
                 return Action::None;
             }
-            self.set_mode(Mode::Recover { world, issues });
-            return Action::None;
+            // Continue still carries the corrupted entry from before level.dat_old was restored.
+            Ok(19132) => {
+                self.back_from_world(&world.folder);
+                return Action::None;
+            }
+            Ok(_) => {}
         }
         // openWorldCheckVersionCompatibility: a world from another series is an AlertScreen.
         if let Some(version) = crate::save::incompatible_version(&self.saves.join(&world.folder)) {
@@ -2418,7 +2470,6 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             }
         };
         let narratable = match b.id {
-            9 => icon("horizon.mods.screen.narration"),
             5 => icon("gui.friends.open.narration"),
             6 => icon("options.language.narration"),
             7 => icon("accessibility.onboarding.accessibility.button.narration"),
@@ -2432,7 +2483,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         // TitleScreen.init adds the icon row after Minecraft Realms and before
         // Options... and Quit Game, which Horizon draws first.
         narratable.order(match b.id {
-            5..=7 | 9 => 1,
+            5..=7 => 1,
             2 | 3 => 2,
             _ => 0,
         })
@@ -2447,7 +2498,6 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
     fn button_tooltip(&self, id: u8) -> Option<&'static str> {
         match (&self.mode, id) {
             (Mode::Main, 4 | 8) if !self.allows_multiplayer => Some(self.multiplayer_disabled),
-            (Mode::Main, 9) => Some("horizon.pages.mods.tooltip"),
             (Mode::Main, 5) => Some("gui.friends.open.tooltip"),
             (Mode::Main, 6) | (Mode::Onboarding(_), onboarding::LANGUAGE) => {
                 Some("options.language.tooltip")
@@ -2481,6 +2531,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 Vec::new()
             } else if world.locked {
                 atlas.font.split(&red("selectWorld.locked"), 175.0)
+            } else if world.manual_conversion {
+                atlas
+                    .font
+                    .split(&red("selectWorld.conversion.tooltip"), 175.0)
             } else if world.incompatible.is_some() {
                 atlas
                     .font
@@ -2807,8 +2861,17 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             }
             (Mode::Main, Some(3)) => Action::Options,
             (Mode::Main, Some(7)) => Action::Accessibility,
-            (Mode::Main, Some(9)) => Action::Mods,
             (Mode::Main, Some(6)) => Action::Language,
+            (Mode::Main, Some(id)) if id >= ADDED_BUTTON_BASE => {
+                let state = horizon_hooks::title::Title::new(self.mods);
+                self.registered_title_buttons()
+                    .get(usize::from(id - ADDED_BUTTON_BASE))
+                    .filter(|button| button.shown(&state))
+                    .map_or(Action::None, |button| match button.opens() {
+                        horizon_hooks::title::Opens::Mods => Action::Mods,
+                        _ => Action::None,
+                    })
+            }
             (Mode::Select { worlds, selected }, Some(10)) => {
                 match selected.and_then(|i| worlds.get(i)).cloned() {
                     Some(world) => self.play(world),
@@ -3744,7 +3807,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         }
     }
     /// The server auto-reconnect retries now, once its countdown is over.
-    pub fn due_retry(&mut self) -> Option<crate::reconnect::Retry> {
+    pub fn due_retry(&mut self) -> Option<horizon_hooks::Reconnect> {
         match &mut self.mode {
             Mode::Multiplayer(screen) => screen.due_retry(),
             _ => None,
@@ -4456,7 +4519,7 @@ mod classic_tests {
     }
 
     #[test]
-    fn classic_main_menu_icons_route_mods_language_and_accessibility() {
+    fn classic_main_menu_icons_route_friends_language_and_accessibility() {
         crate::net::JOINS_FRIENDS_IN_TEST.set(true);
         let mut title = Title::new(
             PathBuf::new(),
@@ -4468,10 +4531,9 @@ mod classic_tests {
             let cx = (w / 2.0).floor();
             let y = (h / 4.0).floor() + 48.0;
             for (id, x, enabled, icon) in [
-                (9, cx - 46.0, true, "icon/mods"),
-                (5, cx - 22.0, true, "friends/friends"),
-                (6, cx + 2.0, true, "icon/language"),
-                (7, cx + 26.0, true, "icon/accessibility"),
+                (5, cx - 34.0, true, "friends/friends"),
+                (6, cx - 10.0, true, "icon/language"),
+                (7, cx + 14.0, true, "icon/accessibility"),
             ] {
                 let b = buttons.iter().find(|b| b.id == id).unwrap();
                 assert_eq!(
@@ -4481,7 +4543,6 @@ mod classic_tests {
                 assert_eq!(
                     title.click(x + 10.0, y + 82.0, (w, h)),
                     match id {
-                        9 => (Action::Mods, true),
                         6 => (Action::Language, true),
                         7 => (Action::Accessibility, true),
                         _ => (Action::None, true),
@@ -4500,14 +4561,77 @@ mod classic_tests {
             }
             // The four-pixel gaps around icons must not activate a button.
             assert_eq!(
-                title.click(cx + 24.0, y + 82.0, (w, h)),
+                title.click(cx + 12.0, y + 82.0, (w, h)),
                 (Action::None, false)
             );
             assert_eq!(
-                title.click(cx + 36.0, y + 92.0, (w, h)),
+                title.click(cx + 24.0, y + 92.0, (w, h)),
                 (Action::None, false)
             );
         }
+    }
+
+    #[test]
+    fn an_added_button_takes_a_full_row_below_realms_only_while_it_shows() {
+        struct WhenMods;
+        impl horizon_hooks::title::Button for WhenMods {
+            fn label(&self) -> &'static str {
+                "horizon.mods.screen.title"
+            }
+            fn shown(&self, title: &horizon_hooks::title::Title) -> bool {
+                title.mods > 0
+            }
+            fn opens(&self) -> horizon_hooks::title::Opens {
+                horizon_hooks::title::Opens::Mods
+            }
+        }
+        static BUTTON: WhenMods = WhenMods;
+        static REGISTERED: [&dyn horizon_hooks::title::Button; 1] = [&BUTTON];
+
+        let mut title = Title::new(
+            PathBuf::new(),
+            Path::new("/nonexistent/horizon-test-resources"),
+            "",
+        );
+        title.added_buttons_override = Some(&REGISTERED);
+
+        // With 0 mods, the button is hidden and vanilla's exact layout is preserved.
+        let (w, h): (f32, f32) = (427.0, 240.0);
+        let cx = (w / 2.0).floor();
+        let vanilla_y = (h / 4.0).floor() + 48.0;
+        let buttons = title.buttons(w, h);
+        assert!(buttons.iter().all(|b| b.id < ADDED_BUTTON_BASE));
+        assert_eq!(
+            buttons.iter().find(|b| b.id == 8).unwrap().y,
+            vanilla_y + 48.0
+        );
+        assert_eq!(
+            buttons.iter().find(|b| b.id == 6).unwrap().y,
+            vanilla_y + 72.0
+        );
+        assert_eq!(
+            buttons.iter().find(|b| b.id == 3).unwrap().y,
+            vanilla_y + 96.0
+        );
+
+        // With 1 mod installed, the added button takes a full-width row below Realms,
+        // lifting on the short 427x240 screen so Options/Quit stay clear of the copyright line.
+        title.mods = 1;
+        let buttons = title.buttons(w, h);
+        let realms = buttons.iter().find(|b| b.id == 8).unwrap();
+        let added = buttons.iter().find(|b| b.id == ADDED_BUTTON_BASE).unwrap();
+        let icon = buttons.iter().find(|b| b.id == 6).unwrap();
+        let options = buttons.iter().find(|b| b.id == 3).unwrap();
+        assert_eq!((added.x, added.w, added.enabled), (cx - 100.0, 200.0, true));
+        assert_eq!(added.y, realms.y + 24.0);
+        assert_eq!(added.y, 160.0);
+        assert_eq!(icon.y, added.y + 24.0);
+        assert_eq!(options.y, added.y + 48.0);
+        assert!(options.y + 20.0 <= h - 10.0);
+        assert_eq!(
+            title.click(added.x + 100.0, added.y + 10.0, (w, h)),
+            (Action::Mods, true)
+        );
     }
 
     #[test]
@@ -4563,14 +4687,9 @@ mod classic_tests {
             "gui/title/edition".into(),
             crate::hud::Rect { w: 128, h: 16, ..r },
         );
-        for (i, icon) in [
-            "icon/mods",
-            "friends/friends",
-            "icon/language",
-            "icon/accessibility",
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, icon) in ["friends/friends", "icon/language", "icon/accessibility"]
+            .into_iter()
+            .enumerate()
         {
             atlas.sprites.insert(
                 format!("gui/sprites/{icon}"),
@@ -4593,7 +4712,7 @@ mod classic_tests {
         assert_eq!(batch.vertices[6].pos, [cx - 64.0, 67.0]);
         assert_eq!(batch.vertices[8].pos, [cx + 64.0, 81.0]);
         assert_eq!(batch.vertices[8].uv, [1.0, 14.0 / 16.0]);
-        for i in 0..4 {
+        for i in 0..3 {
             let quad = batch
                 .vertices
                 .as_chunks::<6>()
@@ -4601,7 +4720,7 @@ mod classic_tests {
                 .iter()
                 .find(|quad| quad[0].uv == [0.25 + i as f32 * 0.125, 0.0])
                 .unwrap();
-            let x = cx - 46.0 + i as f32 * 24.0 + 3.0;
+            let x = cx - 34.0 + i as f32 * 24.0 + 3.0;
             let y = (batch.height / 4.0).floor() + 48.0 + 72.0 + 3.0;
             assert_eq!(quad[0].pos, [x, y]);
             assert_eq!(quad[2].pos, [x + 15.0, y + 15.0]);

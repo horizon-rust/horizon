@@ -546,6 +546,10 @@ pub struct Hub {
     /// Each placed guest's entities gone this tick, where they were last sent (only while the
     /// prediction records).
     entity_gone: Vec<Vec<[f64; 3]>>,
+    /// Placed guest indices collected during `track_entities`, kept between ticks.
+    entity_placed_scratch: Vec<usize>,
+    /// Placed guests' `EntityState`s built during `track_entities`, kept between ticks.
+    guest_entity_states_scratch: Vec<EntityState>,
     /// Server mods' commands, a root in the commands report's format, sent
     /// after vanilla's; the key the game last set them for.
     mod_commands: (serde_json::Value, Option<u64>),
@@ -948,6 +952,8 @@ impl Hub {
             synced: Vec::new(),
             entity_out: Vec::new(),
             entity_gone: Vec::new(),
+            entity_placed_scratch: Vec::new(),
+            guest_entity_states_scratch: Vec::new(),
             mod_commands: (serde_json::Value::Null, None),
             selector_tokens: Vec::new(),
             native_menu_events: Vec::new(),
@@ -2985,6 +2991,9 @@ impl Hub {
             if self.viewed_pass(ctx) {
                 return events;
             }
+            // ChunkMap.addEntity pairs a joining entity with the players there are; with none,
+            // a later viewer pairs it from its state then, so nothing is kept for one.
+            self.fresh_joined.remove(&self.config.dimension);
             if !self
                 .guests
                 .iter()
@@ -3458,6 +3467,15 @@ impl Hub {
                                 &protos,
                                 true,
                             ) else {
+                                // The shared per-pass body budget filled after selection (it
+                                // caps every body that is not a static shared one). Keep the
+                                // nearest waiting column as the retry, but let the next scan
+                                // advance past it first so a rejected column cannot starve
+                                // the columns behind it.
+                                self.guests.update(i, |g| {
+                                    g.far_retry = Some(g.far_retry.map_or(idx, |old| old.min(idx)));
+                                    g.far_retry_deferred = true;
+                                });
                                 continue;
                             };
                             body
@@ -3644,6 +3662,7 @@ impl Hub {
             }
             g.far_cursor = 0;
             g.far_retry = None;
+            g.far_retry_deferred = false;
             requeue(&mut g.chunk_queue, &g.sent_chunks, (cx, cz), r);
             if reach > r {
                 requeue_ring(&mut g.far_queue, &g.sent_chunks, (cx, cz), r, reach);
@@ -3703,6 +3722,16 @@ impl Hub {
             include_far: self.far.is_some(),
         };
         let mut terrain = self.terrain.as_mut();
+        let mut terrain_ready = |c: &Chunk| {
+            rules.as_ref().is_none_or(|rules| {
+                terrain
+                    .as_deref_mut()
+                    .unwrap()
+                    .resident
+                    .get(&encode, rules, (c.x, c.z))
+                    .is_some()
+            })
+        };
         let near: Vec<_> = g
             .chunk_queue
             .iter()
@@ -3714,16 +3743,7 @@ impl Hub {
             } else {
                 usize::MAX
             })
-            .filter(|(_, c)| {
-                rules.as_ref().is_none_or(|rules| {
-                    terrain
-                        .as_deref_mut()
-                        .unwrap()
-                        .resident
-                        .get(&encode, rules, (c.x, c.z))
-                        .is_some()
-                })
-            })
+            .filter(|(_, c)| terrain_ready(c))
             .take(near_take)
             .collect();
         let mut far = Vec::new();
@@ -3738,7 +3758,15 @@ impl Hub {
             // Offsets from the retry point keep both ranges disjoint across a wrap.
             let start = g.far_retry.unwrap_or(g.far_cursor) % len.max(1);
             let forward = (g.far_cursor + len - start) % len.max(1);
-            let revisit = forward.min(super::far::LOOKS / 2);
+            // A column turned away at encode time sits behind the cursor; scanning from the
+            // cursor this pass (and retrying it next pass) keeps one slot from selecting it
+            // ahead of every later column on every pass. The skipped offsets below keep it
+            // as the retry.
+            let revisit = if g.far_retry_deferred {
+                0
+            } else {
+                forward.min(super::far::LOOKS / 2)
+            };
             let mut next = 0;
             for offset in (0..revisit).chain(forward..len).take(super::far::LOOKS) {
                 if left == 0 {
@@ -3756,8 +3784,15 @@ impl Hub {
                 let column = match world.chunks.get(&(x, z)) {
                     // Far columns carry all their own saved light layers. They need no
                     // neighbour views, including at the edge of the level's loading buffer.
-                    Some(c) if c.lit => Column::Level(c),
-                    Some(_) if rules.is_some() => continue,
+                    Some(c) if c.lit && terrain_ready(c) => Column::Level(c),
+                    // A protected resident column may still need light or a worker's
+                    // filtered body. Keep its place just like a pending disk read.
+                    Some(_) if rules.is_some() => {
+                        if len > super::far::LOOKS {
+                            retry.get_or_insert(idx);
+                        }
+                        continue;
+                    }
                     _ => match if let Some(rules) = &rules {
                         ring.saved_for_view(x, z, rules, world)
                     } else {
@@ -3788,6 +3823,9 @@ impl Hub {
         self.guests.update(i, |g| {
             g.far_cursor = cursor;
             g.far_retry = retry;
+            // This scan took the deferred turn, if any; an encode rejection in
+            // `update_chunks` sets it again for the next one.
+            g.far_retry_deferred = false;
             if burst {
                 g.batch_quota = g.batch_quota.max(near.len() as f32);
             }
@@ -4111,51 +4149,52 @@ impl Hub {
 
     /// All entities as one client sees them: the world's and the other players.
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {
-        let mut all: Vec<EntityState> = Vec::with_capacity(ctx.entities.len() + self.guests.len());
         let modified_particles =
             mod_api::__private::listened(mod_api::HookId::EffectParticleModification);
-        let placed: Vec<usize> = (0..self.guests.len())
-            .filter(|&i| self.here(&self.guests[i]) && self.guests[i].body_present())
-            .collect();
-        let guest_states: Vec<_> = placed
-            .into_iter()
-            .map(|i| {
-                let equipment = self.guest_equipment(i);
-                let g = &self.guests[i];
-                let mut state = self.player_state(
-                    g.entity_id,
-                    g.uuid,
-                    g.position,
-                    (g.yaw, g.pitch, g.head_yaw),
-                    g.on_ground,
-                    (g.sneaking, g.sprinting, g.sleeping),
-                    guest_body(g),
-                    g.living_flags,
-                    g.bed,
-                    g.info.model_customisation,
-                    g.info.main_hand,
-                    g.health,
-                    equipment,
-                    g.motion
-                        .as_ref()
-                        .map(|m| super::attributes::syncable(&m.attributes))
-                        .unwrap_or_default(),
-                    self.player_effect_meta(g, modified_particles),
-                );
-                state.spectator = g.spectator();
-                state.watching = g.watching;
-                state.hidden = self.tracker_hidden(g.uuid);
-                stuck_meta(&mut state.meta, &mut state.defaults, g.stuck);
-                frozen_meta(&mut state, g.motion.as_ref().map_or(0, |m| m.ticks_frozen));
-                // Entity.getDeltaMovement: the server copy's, which a glide sends.
-                if let Some(v) = g.motion.as_ref().map(|m| m.velocity) {
-                    state.velocity = [v.x, v.y, v.z];
-                }
-                shoulder_meta(&mut state, g.shoulders);
-                state
-            })
-            .collect();
-        all.extend(guest_states);
+        let mut placed = std::mem::take(&mut self.entity_placed_scratch);
+        placed.clear();
+        placed.extend(
+            (0..self.guests.len())
+                .filter(|&i| self.here(&self.guests[i]) && self.guests[i].body_present()),
+        );
+        let mut all = std::mem::take(&mut self.guest_entity_states_scratch);
+        all.clear();
+        for &i in &placed {
+            let equipment = self.guest_equipment(i);
+            let g = &self.guests[i];
+            let mut state = self.player_state(
+                g.entity_id,
+                g.uuid,
+                g.position,
+                (g.yaw, g.pitch, g.head_yaw),
+                g.on_ground,
+                (g.sneaking, g.sprinting, g.sleeping),
+                guest_body(g),
+                g.living_flags,
+                g.bed,
+                g.info.model_customisation,
+                g.info.main_hand,
+                g.health,
+                equipment,
+                g.motion
+                    .as_ref()
+                    .map(|m| super::attributes::syncable(&m.attributes))
+                    .unwrap_or_default(),
+                self.player_effect_meta(g, modified_particles),
+            );
+            state.spectator = g.spectator();
+            state.watching = g.watching;
+            state.hidden = self.tracker_hidden(g.uuid);
+            stuck_meta(&mut state.meta, &mut state.defaults, g.stuck);
+            frozen_meta(&mut state, g.motion.as_ref().map_or(0, |m| m.ticks_frozen));
+            // Entity.getDeltaMovement: the server copy's, which a glide sends.
+            if let Some(v) = g.motion.as_ref().map(|m| m.velocity) {
+                state.velocity = [v.x, v.y, v.z];
+            }
+            shoulder_meta(&mut state, g.shoulders);
+            all.push(state);
+        }
+        self.entity_placed_scratch = placed;
         let mut entities: Vec<&EntityState> = all.iter().chain(ctx.entities).collect();
         // ChunkMap.tick: the level's entities, once for all its players.
         let mut level = self
@@ -4221,15 +4260,16 @@ impl Hub {
         });
         self.entity_gone = gone;
         self.entity_out = outs;
+        self.guest_entity_states_scratch = all;
         self.send_view_entities(views);
         self.entities.insert(self.config.dimension.clone(), level);
     }
 
     /// ServerPlayer.stopSleepInBed: the wake-up animation goes to the player
-    /// and those around, the pose is standing again and the sleep counter
-    /// starts the wake-up fade (100).
+    /// and those tracking it, the pose is standing again and the sleep
+    /// counter starts the wake-up fade (100).
     pub fn wake(&mut self, i: usize, wake_immediately: bool) {
-        let Some((id, at)) = self.guests.update(i, |g| {
+        let Some(id) = self.guests.update(i, |g| {
             let head = g.bed.take();
             if head.is_none() && !g.sleeping {
                 return None;
@@ -4249,17 +4289,14 @@ impl Hub {
                     ],
                 }));
             }
-            Some((g.entity_id, g.position))
+            Some(g.entity_id)
         }) else {
             return;
         };
-        // ClientboundAnimatePacket.WAKE_UP.
-        self.broadcast_near(
-            at,
-            128.0,
-            &C::Animate(play::Animate { id, action: 0 }),
-            None,
-        );
+        // ClientboundAnimatePacket.WAKE_UP, via
+        // ServerChunkCache.sendToTrackingPlayersAndSelf: the trackers and
+        // the player itself, at whatever distance the tracking reaches.
+        self.send_to_tracking_and_self(id, &C::Animate(play::Animate { id, action: 0 }));
     }
 
     // ---- per-player state ------------------------------------------------
@@ -5614,7 +5651,7 @@ impl Hub {
                     && ctx
                         .entities
                         .iter()
-                        .any(|e| solid_entity_supports_feet(&e.kind, e.position, at, width))))
+                        .any(|e| solid_entity_supports_feet(e, at, width))))
     }
 
     /// `ServerGamePacketListenerImpl.forceSendPlayerSupportBlocks`: the blocks just under the
@@ -6023,6 +6060,7 @@ impl Hub {
             g.chunk_queue.clear();
             g.far_queue.clear();
             g.far_retry = None;
+            g.far_retry_deferred = false;
             g.viewed.forget_views();
             g.entity_id
         });
@@ -6061,6 +6099,7 @@ impl Hub {
             g.chunk_queue.clear();
             g.far_queue.clear();
             g.far_retry = None;
+            g.far_retry_deferred = false;
             g.tracker.clear();
         });
         self.resend_teleport(i, None);
@@ -6623,27 +6662,29 @@ fn vanilla_solid_entity_supports_feet(e: &EntityState, at: [f64; 3], player_widt
         && at[1] <= e.position[1] + top_hi + 0.0625
 }
 
-fn solid_entity_supports_feet(
-    kind: &str,
-    entity_pos: [f64; 3],
-    at: [f64; 3],
-    player_width: f32,
-) -> bool {
-    let (half, top_lo, top_hi) = if kind == "minecraft:happy_ghast" {
-        (2.0, 4.0, 4.0)
-    } else if kind == "minecraft:shulker" {
-        // A peeking shulker extends up to +0.5 blocks.
-        (0.5, 1.0, 1.5)
-    } else if kind.ends_with("boat") || kind.ends_with("raft") {
-        (0.6875, 0.5625, 0.5625)
-    } else {
-        return false;
+fn solid_entity_supports_feet(e: &EntityState, at: [f64; 3], player_width: f32) -> bool {
+    let (half, top_lo, top_hi) = match e.kind.as_str() {
+        "minecraft:happy_ghast" => {
+            // `HappyGhast.canBeCollidedWith`: a baby happy ghast (a ghastling)
+            // is never collidable, so lenient floating's wider reach must not
+            // spare a player standing where an adult's top would be.
+            if entity_is_baby(e) {
+                return false;
+            }
+            (2.0, 4.0, 4.0)
+        }
+        "minecraft:shulker" => {
+            // A peeking shulker extends up to +0.5 blocks.
+            (0.5, 1.0, 1.5)
+        }
+        kind if kind.ends_with("boat") || kind.ends_with("raft") => (0.6875, 0.5625, 0.5625),
+        _ => return false,
     };
     let reach = f64::from(player_width) / 2.0 + half + 0.0625;
-    (at[0] - entity_pos[0]).abs() <= reach
-        && (at[2] - entity_pos[2]).abs() <= reach
-        && at[1] >= entity_pos[1] + top_lo - 0.15
-        && at[1] <= entity_pos[1] + top_hi + 0.55
+    (at[0] - e.position[0]).abs() <= reach
+        && (at[2] - e.position[2]).abs() <= reach
+        && at[1] >= e.position[1] + top_lo - 0.15
+        && at[1] <= e.position[1] + top_hi + 0.55
 }
 
 #[cfg(test)]
@@ -6759,75 +6800,41 @@ mod solid_entity_floating_tests {
 
     #[test]
     fn solid_entity_supports_feet_covers_happy_ghast_shulker_boat_and_raft() {
-        assert!(solid_entity_supports_feet(
-            "minecraft:happy_ghast",
-            [10.0, 100.0, 20.0],
-            [10.0, 104.0, 20.0],
-            0.6
-        ));
-        assert!(solid_entity_supports_feet(
-            "minecraft:happy_ghast",
-            [10.0, 100.0, 20.0],
-            [12.2, 104.0, 22.2],
-            0.6
-        ));
+        let ghast = state("minecraft:happy_ghast", [10.0, 100.0, 20.0], vec![]);
+        assert!(solid_entity_supports_feet(&ghast, [10.0, 104.0, 20.0], 0.6));
+        assert!(solid_entity_supports_feet(&ghast, [12.2, 104.0, 22.2], 0.6));
         assert!(!solid_entity_supports_feet(
-            "minecraft:happy_ghast",
-            [10.0, 100.0, 20.0],
+            &ghast,
             [10.0, 106.0, 20.0],
             0.6
         ));
         assert!(!solid_entity_supports_feet(
-            "minecraft:happy_ghast",
-            [10.0, 100.0, 20.0],
+            &ghast,
             [15.0, 104.0, 20.0],
             0.6
         ));
+        // A baby happy ghast is never collidable (`HappyGhast.canBeCollidedWith`:
+        // `!isBaby()`), even at the adult's top under lenient floating's reach.
+        let baby = state(
+            "minecraft:happy_ghast",
+            [10.0, 100.0, 20.0],
+            vec![(16, 0, Value::Bool(true))],
+        );
+        assert!(!solid_entity_supports_feet(&baby, [10.0, 104.0, 20.0], 0.6));
 
-        assert!(solid_entity_supports_feet(
-            "minecraft:shulker",
-            [0.0, 80.0, 0.0],
-            [0.0, 81.0, 0.0],
-            0.6
-        ));
-        assert!(solid_entity_supports_feet(
-            "minecraft:shulker",
-            [0.0, 80.0, 0.0],
-            [0.0, 81.5, 0.0],
-            0.6
-        ));
-        assert!(!solid_entity_supports_feet(
-            "minecraft:shulker",
-            [0.0, 80.0, 0.0],
-            [0.0, 83.0, 0.0],
-            0.6
-        ));
+        let shulker = state("minecraft:shulker", [0.0, 80.0, 0.0], vec![]);
+        assert!(solid_entity_supports_feet(&shulker, [0.0, 81.0, 0.0], 0.6));
+        assert!(solid_entity_supports_feet(&shulker, [0.0, 81.5, 0.0], 0.6));
+        assert!(!solid_entity_supports_feet(&shulker, [0.0, 83.0, 0.0], 0.6));
 
-        assert!(solid_entity_supports_feet(
-            "minecraft:oak_boat",
-            [5.0, 70.0, 5.0],
-            [5.0, 70.5625, 5.0],
-            0.6
-        ));
-        assert!(!solid_entity_supports_feet(
-            "minecraft:oak_boat",
-            [5.0, 70.0, 5.0],
-            [5.0, 73.0, 5.0],
-            0.6
-        ));
+        let boat = state("minecraft:oak_boat", [5.0, 70.0, 5.0], vec![]);
+        assert!(solid_entity_supports_feet(&boat, [5.0, 70.5625, 5.0], 0.6));
+        assert!(!solid_entity_supports_feet(&boat, [5.0, 73.0, 5.0], 0.6));
 
-        assert!(solid_entity_supports_feet(
-            "minecraft:bamboo_chest_raft",
-            [5.0, 70.0, 5.0],
-            [5.0, 70.5625, 5.0],
-            0.6
-        ));
-        assert!(!solid_entity_supports_feet(
-            "minecraft:zombie",
-            [0.0, 70.0, 0.0],
-            [0.0, 71.95, 0.0],
-            0.6
-        ));
+        let raft = state("minecraft:bamboo_chest_raft", [5.0, 70.0, 5.0], vec![]);
+        assert!(solid_entity_supports_feet(&raft, [5.0, 70.5625, 5.0], 0.6));
+        let zombie = state("minecraft:zombie", [0.0, 70.0, 0.0], vec![]);
+        assert!(!solid_entity_supports_feet(&zombie, [0.0, 71.95, 0.0], 0.6));
     }
 }
 
