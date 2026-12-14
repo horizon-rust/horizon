@@ -7,6 +7,7 @@ use horizon_core::nbt::{JavaString, Tag};
 use horizon_protocol::{
     entity_data,
     packets::configuration::{RegistryData, RegistryEntry, RegistryTags, TagEntry, UpdateTags},
+    packets::play::ChatTypeBound,
     registry::{Builtin, Dynamic},
 };
 use serde_json::Value;
@@ -108,6 +109,7 @@ pub const CORE_PACK: (&str, &str, &str) = ("minecraft", "core", horizon_protocol
 /// Item stacks carry enchantments and trim holders by the ids in these registries.
 const PACK_REGISTRIES: &[&str] = &[
     "minecraft:banner_pattern",
+    "minecraft:chat_type",
     "minecraft:dialog",
     "minecraft:dimension_type",
     "minecraft:enchantment",
@@ -140,6 +142,58 @@ struct Entries {
     /// The entry comes from a world's data pack, which no client knows, so
     /// its data is always sent.
     from_pack: Vec<bool>,
+}
+
+/// `ChatType`'s two decorations: how a message shows in the chat, and what the narrator says of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decoration {
+    Chat,
+    Narration,
+}
+
+/// `ChatTypeDecoration.decorate` and `ChatTypeDecoration.resolveParameters`:
+/// use the same style and parameter order on the server and receiving clients.
+pub fn chat_type_decorate(
+    chat_type: Option<&Tag>,
+    decoration: Decoration,
+    bound: &ChatTypeBound,
+    content: &Value,
+) -> Value {
+    use crate::scoreboard::tag_to_json;
+    let (field, default_key) = match decoration {
+        Decoration::Chat => ("chat", "chat.type.text"),
+        Decoration::Narration => ("narration", "chat.type.text.narrate"),
+    };
+    let decoration = chat_type.and_then(|t| t.get(field));
+    let key = match decoration.and_then(|d| d.get("translation_key")) {
+        Some(Tag::String(s)) => s.to_string_lossy(),
+        _ => default_key.into(),
+    };
+    let parameter = |name: &str| match name {
+        "sender" => tag_to_json(&bound.name),
+        "target" => bound
+            .target
+            .as_ref()
+            .map_or_else(|| Value::from(""), tag_to_json),
+        _ => content.clone(),
+    };
+    let with: Vec<Value> = match decoration.and_then(|d| d.get("parameters")) {
+        Some(Tag::List(list)) => list
+            .iter()
+            .map(|p| match p {
+                Tag::String(s) => parameter(&s.to_string_lossy()),
+                _ => Value::from(""),
+            })
+            .collect(),
+        _ => vec![parameter("sender"), parameter("content")],
+    };
+    let mut component = match decoration.and_then(|d| d.get("style")) {
+        Some(style @ Tag::Compound(_)) => tag_to_json(style),
+        _ => serde_json::json!({}),
+    };
+    component["translate"] = key.into();
+    component["with"] = with.into();
+    component
 }
 
 /// The damage registry already bound for gameplay at world entry. Keeping
@@ -357,11 +411,38 @@ fn validate_banner_pattern(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `ChatType.DIRECT_CODEC` and `ChatTypeDecoration.CODEC`: both decorations
+/// are required, and their parameter lists are ordered (possibly empty).
+fn validate_chat_type(value: &Value) -> Result<(), String> {
+    for field in ["chat", "narration"] {
+        let decoration = &value[field];
+        if !decoration["translation_key"].is_string() {
+            return Err(format!("{field} requires a translation_key"));
+        }
+        let parameters = decoration["parameters"]
+            .as_array()
+            .ok_or_else(|| format!("{field} requires a parameter list"))?;
+        if !parameters
+            .iter()
+            .all(|p| matches!(p.as_str(), Some("sender" | "target" | "content")))
+        {
+            return Err(format!("invalid {field} parameter"));
+        }
+        if let Some(style) = decoration.get("style")
+            && !style.is_object()
+        {
+            return Err(format!("{field} style must be an object"));
+        }
+    }
+    Ok(())
+}
+
 fn validate_pack_entry(dir: &str, value: &Value) -> Result<(), String> {
     match dir {
         "painting_variant" => validate_painting_variant(value),
         "instrument" => validate_instrument(value),
         "banner_pattern" => validate_banner_pattern(value),
+        "chat_type" => validate_chat_type(value),
         _ => {
             if !value.is_object() {
                 return Err(format!("{dir} must be a JSON object"));
@@ -1008,6 +1089,32 @@ impl SyncData {
             ));
         }
         meta
+    }
+
+    /// `ChatType.Bound.decorate` for a server-side copy of a line. Keep the
+    /// ordinary formatting fast path unless a pack replaced this exact type.
+    pub fn pack_chat(
+        &self,
+        bound: &ChatTypeBound,
+        content: impl FnOnce() -> Value,
+    ) -> Option<crate::text::Text> {
+        let horizon_protocol::packets::play::ChatTypeHolder::Registry(id) = bound.chat_type else {
+            return None;
+        };
+        let id = id as usize;
+        let (_, types) = self
+            .registries
+            .iter()
+            .find(|(k, _)| k == "minecraft:chat_type")?;
+        if !*types.from_pack.get(id)? {
+            return None;
+        }
+        Some(crate::scoreboard::comp_text(&chat_type_decorate(
+            types.data.get(id),
+            Decoration::Chat,
+            bound,
+            &content(),
+        )))
     }
 
     /// The id of a name in a built-in or synchronized registry.
@@ -2200,6 +2307,80 @@ mod tests {
     }
 
     #[test]
+    fn pack_chat_types_bind_in_file_order_and_override_known_entries() {
+        use crate::datapack::{DataPack, DataStore};
+        use crate::resource_source::ResourceSource;
+        use horizon_protocol::packets::play::ChatTypeHolder;
+        use horizon_world::loot::PackOverlay;
+
+        let root = tempfile::tempdir().unwrap();
+        let pack = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("registries.json"), "{}").unwrap();
+        std::fs::write(root.path().join("items.json"), "{}").unwrap();
+        for (dir, id, key) in [
+            (root.path(), "minecraft/chat_type/chat", "chat.type.text"),
+            (
+                root.path(),
+                "minecraft/chat_type/say_command",
+                "chat.type.announcement",
+            ),
+            (pack.path(), "test/chat_type/nested/custom", "pack.custom"),
+            (pack.path(), "minecraft/chat_type/say_command", "pack.say"),
+        ] {
+            let path = dir.join(format!("data/{id}.json"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let definition = serde_json::json!({
+                "chat": {"translation_key": key, "parameters": ["content", "target", "sender"]},
+                "narration": {"translation_key": "pack.narrate", "parameters": []}
+            });
+            std::fs::write(path, definition.to_string()).unwrap();
+        }
+        let pack = DataPack::from_source(
+            "file/chat".into(),
+            ResourceSource::directory(pack.path().to_owned()),
+        );
+        let files: Vec<_> = DataStore::load(&[&pack]).files.into_iter().collect();
+        let sync = SyncData::load(
+            root.path(),
+            &PackOverlay::new(&files),
+            &horizon_world::item_defaults::read(root.path()).unwrap(),
+            &crate::crafting::ResolvedSources::default(),
+        )
+        .unwrap();
+        let packets = sync.registry_packets(true, &LevelShapes::VANILLA);
+        let entries = &packets
+            .iter()
+            .find(|p| p.registry == "minecraft:chat_type")
+            .unwrap()
+            .entries;
+        assert_eq!(entries[0].id, "minecraft:chat");
+        assert!(entries[0].data.is_none());
+        for (index, id, key) in [
+            (1, "test:nested/custom", "pack.custom"),
+            (2, "minecraft:say_command", "pack.say"),
+        ] {
+            assert_eq!(entries[index].id, id);
+            let wire = entries[index].data.as_ref().unwrap();
+            assert_eq!(
+                wire.get("chat").unwrap().get("translation_key"),
+                Some(&Tag::String(key.into()))
+            );
+            let bound = ChatTypeBound {
+                chat_type: ChatTypeHolder::Registry(sync.id("minecraft:chat_type", id).unwrap()),
+                name: Tag::String("Alice".into()),
+                target: Some(Tag::String("Red".into())),
+            };
+            let line = sync.pack_chat(&bound, || "hi".into()).unwrap();
+            let component = line.component_view();
+            assert_eq!(component["translate"], key);
+            assert_eq!(
+                component["with"],
+                serde_json::json!([{"text":"hi"}, {"text":"Red"}, {"text":"Alice"}])
+            );
+        }
+    }
+
+    #[test]
     fn broken_pack_registry_files_return_grouped_refusals() {
         use horizon_world::loot::PackOverlay;
         let root = tempfile::tempdir().unwrap();
@@ -2228,6 +2409,14 @@ mod tests {
                 "banner_pattern/test:no_key".to_owned(),
                 vec![br#"{"asset_id":"test:no_key"}"#.to_vec()],
             ),
+            (
+                "chat_type/test:bad_parameter".to_owned(),
+                vec![br#"{"chat":{"translation_key":"t","parameters":["sender"]},"narration":{"translation_key":"n","parameters":["unknown"]}}"#.to_vec()],
+            ),
+            (
+                "chat_type/test:no_narration".to_owned(),
+                vec![br#"{"chat":{"translation_key":"t","parameters":[]}}"#.to_vec()],
+            ),
         ];
         let err = SyncData::load(
             root.path(),
@@ -2243,6 +2432,8 @@ mod tests {
             "damage type test:bad_damage",
             "instrument test:no_desc",
             "banner_pattern test:no_key",
+            "chat_type test:bad_parameter",
+            "chat_type test:no_narration",
         ] {
             assert!(
                 err.contains(expected),

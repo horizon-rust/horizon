@@ -46,7 +46,7 @@ impl Game<'_> {
         line: Text,
         narration: String,
     ) -> Option<(Text, String)> {
-        use super::remote::Decoration;
+        use horizon_client::lan::data::Decoration;
         let filtered = horizon_client::chat::filtered_message(&p.content, &p.filter)?;
         if p.filter.0 != 2 {
             return Some((line, narration));

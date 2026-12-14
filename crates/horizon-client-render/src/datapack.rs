@@ -779,28 +779,43 @@ pub struct DataStore {
     /// apply them to the resource root, below every pack.
     pub filters: Vec<PackFilter>,
 }
-/// `<kind-dir>/<ns>:<path>` for a pack file the content tables read:
-/// `recipe/`, `recipe_filter/`, `loot_table/`, `advancement/`, `trade_set/`,
-/// `villager_trade/`, `dialog/`, `damage_type/`, `dimension_type/`, `data_maps/`, enchantments, songs,
-/// instruments, predicates, item modifiers, trim materials and patterns, or
-/// `tags/<sub>/`, where the id keeps the sub path so a nested tag kind stays addressable.
+/// Directories read by `DataStore`. All but functions and slot sources
+/// also contribute their raw JSON stacks to the world content tables.
+const DATA_KINDS: &[&str] = &[
+    "advancement",
+    "banner_pattern",
+    "chat_type",
+    "damage_type",
+    "data_maps",
+    "dialog",
+    "dimension_type",
+    "enchantment",
+    "function",
+    "instrument",
+    "item_modifier",
+    "jukebox_song",
+    "loot_table",
+    "painting_variant",
+    "predicate",
+    "recipe",
+    "recipe_filter",
+    "slot_source",
+    "tags",
+    "trade_set",
+    "trim_material",
+    "trim_pattern",
+    "villager_trade",
+];
+
+/// `<kind-dir>/<ns>:<path>` for a file listed under `DATA_KINDS`.
+/// Tag paths keep the nested registry directory after the namespace.
 fn content_id(file: &str) -> Option<String> {
     let rest = file.strip_prefix("data/")?;
     let (ns, rest) = rest.split_once('/')?;
     let (kind, rest) = rest.split_once('/')?;
-    let kind = match kind {
-        "recipe" | "recipe_filter" | "loot_table" | "advancement" | "trade_set"
-        | "villager_trade" | "dialog" | "damage_type" | "dimension_type" | "data_maps"
-        | "enchantment" | "jukebox_song" | "instrument" | "predicate" | "item_modifier"
-        | "painting_variant" | "banner_pattern" | "trim_material" | "trim_pattern" => kind,
-        // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
-        // test:sub/mytag`), the whole path after the namespace, so nested
-        // registries keep their directory (`TagLoader`'s id shape).
-        "tags" => {
-            return Some(format!("tags/{ns}:{}", rest.strip_suffix(".json")?));
-        }
-        _ => return None,
-    };
+    if matches!(kind, "function" | "slot_source") {
+        return None;
+    }
     Some(format!("{kind}/{ns}:{}", rest.strip_suffix(".json")?))
 }
 /// Whether `filter` hides the file a [`DataStore::files`] key names:
@@ -935,30 +950,7 @@ impl DataStore {
             // listed by both kinds: handle every file once.
             let mut seen = std::collections::BTreeSet::new();
             let builtin = pack.id == "vanilla";
-            for f in pack.list_kinds(&[
-                "advancement",
-                "banner_pattern",
-                "damage_type",
-                "data_maps",
-                "dialog",
-                "dimension_type",
-                "enchantment",
-                "function",
-                "instrument",
-                "item_modifier",
-                "jukebox_song",
-                "loot_table",
-                "painting_variant",
-                "predicate",
-                "recipe",
-                "recipe_filter",
-                "slot_source",
-                "tags",
-                "trade_set",
-                "trim_material",
-                "trim_pattern",
-                "villager_trade",
-            ]) {
+            for f in pack.list_kinds(DATA_KINDS) {
                 if !seen.insert(f.clone()) {
                     continue;
                 }
