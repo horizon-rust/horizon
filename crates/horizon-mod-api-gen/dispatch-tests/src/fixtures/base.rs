@@ -399,7 +399,7 @@ fn placement_replacement_can_refuse_and_stops_later_mods() {
             &Level,
             LevelDimension,
             state,
-            &PlacementContext,
+            &PlacementContext { item: None },
             generated::mod_api::FluidState {
                 fluid: generated::mod_api::FluidKey,
                 amount: 0,
@@ -415,7 +415,7 @@ fn placement_replacement_can_refuse_and_stops_later_mods() {
         &Level,
         LevelDimension,
         BlockState::new(BlockKey::Test, 0),
-        &PlacementContext,
+        &PlacementContext { item: None },
         generated::mod_api::FluidState {
             fluid: generated::mod_api::FluidKey,
             amount: 0,
@@ -430,7 +430,7 @@ fn placement_replacement_can_refuse_and_stops_later_mods() {
         &Level,
         LevelDimension,
         BlockState::new(BlockKey::Test, 0),
-        &PlacementContext,
+        &PlacementContext { item: None },
         generated::mod_api::FluidState {
             fluid: generated::mod_api::FluidKey,
             amount: 0,
@@ -725,7 +725,9 @@ fn dispatch_contracts() {
 mod stubs {
     #[derive(Clone, Copy)]
     pub(super) struct FluidState;
-    pub(super) struct PlacementContext;
+    pub(super) struct PlacementContext {
+        pub(super) item: Option<super::ItemKey<'static>>,
+    }
     #[derive(Clone, Copy)]
     pub(super) struct BlockId;
     pub(super) struct Ticks;
