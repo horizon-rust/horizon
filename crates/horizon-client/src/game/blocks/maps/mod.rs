@@ -2538,8 +2538,10 @@ mod tests {
                 entries: vec![("create:stations".to_owned(), store.clone())],
             };
             game.remote_map_custom_data(&horizon_protocol::map_custom_data::encode(&payload));
-            let map = game.maps.data.get(3).expect("cached map");
-            assert_eq!(map.custom_data.get("create:stations"), Some(&store));
+            {
+                let map = game.maps.data.get(3).expect("cached map");
+                assert_eq!(map.custom_data.get("create:stations"), Some(&store));
+            }
 
             game.clear_remote_objects();
             let map = game.maps.data.get(3).expect("the map itself is kept");
