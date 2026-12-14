@@ -50,7 +50,9 @@ fn spec_for(url: &str) -> Option<String> {
 /// must be reached directly.
 pub fn agent(url: &str) -> ureq::Agent {
     keep("port-pack", spec_for(url).as_deref(), |proxy| {
-        let builder = ureq::AgentBuilder::new();
+        let builder = ureq::AgentBuilder::new()
+            .timeout_read(std::time::Duration::from_secs(30))
+            .timeout(std::time::Duration::from_secs(60));
         match proxy {
             Some(proxy) => builder.proxy(proxy).build(),
             None => builder.build(),
@@ -58,14 +60,35 @@ pub fn agent(url: &str) -> ureq::Agent {
     })
 }
 
+/// Only transport and host failures can leave a jar unchecked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FetchError {
+    Unavailable(String),
+    Failed(String),
+}
+
+impl From<FetchError> for String {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Unavailable(reason) | FetchError::Failed(reason) => reason,
+        }
+    }
+}
+
 /// GET from allowed HTTPS hosts, validating every redirect before contacting it.
-pub(crate) fn get_from_hosts(url: &str, hosts: &[&str]) -> Result<Option<ureq::Response>, String> {
+pub(crate) fn get_from_hosts(
+    url: &str,
+    hosts: &[&str],
+) -> Result<Option<ureq::Response>, FetchError> {
     follow(url, hosts, |address| {
         let agent = keep(
             "port-pack-no-redirect",
             spec_for(address).as_deref(),
             |proxy| {
-                let builder = ureq::AgentBuilder::new().redirects(0);
+                let builder = ureq::AgentBuilder::new()
+                    .timeout_read(std::time::Duration::from_secs(30))
+                    .timeout(crate::fetch::MAX_TRANSFER)
+                    .redirects(0);
                 match proxy {
                     Some(proxy) => builder.proxy(proxy).build(),
                     None => builder.build(),
@@ -79,7 +102,7 @@ pub(crate) fn get_from_hosts(url: &str, hosts: &[&str]) -> Result<Option<ureq::R
         {
             Ok(response) => Ok(Some(response)),
             Err(ureq::Error::Status(404, _)) => Ok(None),
-            Err(error) => Err(format!("{address}: {error}")),
+            Err(error) => Err(FetchError::Unavailable(format!("{address}: {error}"))),
         }
     })
 }
@@ -87,9 +110,9 @@ pub(crate) fn get_from_hosts(url: &str, hosts: &[&str]) -> Result<Option<ureq::R
 fn follow(
     url: &str,
     hosts: &[&str],
-    mut request: impl FnMut(&str) -> Result<Option<ureq::Response>, String>,
-) -> Result<Option<ureq::Response>, String> {
-    let mut current = checked_url(url, hosts)?;
+    mut request: impl FnMut(&str) -> Result<Option<ureq::Response>, FetchError>,
+) -> Result<Option<ureq::Response>, FetchError> {
+    let mut current = checked_url(url, hosts).map_err(FetchError::Failed)?;
     for _ in 0..=5 {
         let Some(response) = request(current.as_str())? else {
             return Ok(None);
@@ -99,13 +122,13 @@ fn follow(
         }
         let location = response
             .header("Location")
-            .ok_or("Redirect without Location")?;
-        current = checked_url(
-            current.join(location).map_err(|e| e.to_string())?.as_str(),
-            hosts,
-        )?;
+            .ok_or_else(|| FetchError::Failed("Redirect without Location".into()))?;
+        let next = current
+            .join(location)
+            .map_err(|e| FetchError::Failed(e.to_string()))?;
+        current = checked_url(next.as_str(), hosts).map_err(FetchError::Failed)?;
     }
-    Err("Too many redirects".into())
+    Err(FetchError::Failed("Too many redirects".into()))
 }
 
 #[cfg(test)]
@@ -172,7 +195,7 @@ mod redirect_tests {
             follow(
                 "https://cdn.modrinth.com/a",
                 &["cdn.modrinth.com"],
-                |_| Err("network failure".into())
+                |_| Err(FetchError::Unavailable("network failure".into()))
             )
             .is_err()
         );
