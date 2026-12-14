@@ -31,6 +31,7 @@ struct Probe {
     order: Arc<Mutex<Vec<&'static str>>>,
     block_notices: Arc<Mutex<Vec<BlockNotice>>>,
     item_notices: Arc<Mutex<Vec<[i32; 3]>>>,
+    switch_slot: Arc<Mutex<bool>>,
 }
 
 #[mod_api::horizon_part]
@@ -72,6 +73,11 @@ impl BlockPart for Probe {
             stack_item,
             stack_count,
         });
+        if *self.switch_slot.lock().unwrap()
+            && let Some(player) = host.players().acting_player()
+        {
+            assert!(player.set_selected_slot(host, 1));
+        }
     }
 }
 
@@ -280,7 +286,27 @@ fn block_part_set_placed_by_runs_from_code_transactions_and_items() {
         assert_eq!(left.count, 2);
         assert_eq!(*probe.order.lock().unwrap(), ["block", "item"]);
 
-        // 6. Unloaded position refuses cleanly and unsubscribed blocks fire no callback.
+        // 6. A callback that switches the selected slot does not redirect placement
+        //    consumption: the source slot loses the placed item, the new slot is intact.
+        *probe.switch_slot.lock().unwrap() = true;
+        game.selected = 0;
+        game.inventory[1] = Some(ItemStack::new("minecraft:diamond", 5));
+        place(game, [12, 64, 2], ItemStack::new(PEDESTAL, 2));
+        *probe.switch_slot.lock().unwrap() = false;
+        assert_eq!(game.selected, 1, "the callback must have switched the slot");
+        assert_eq!(
+            game.inventory[0].as_ref().unwrap().count,
+            1,
+            "the placement source slot is consumed"
+        );
+        assert_eq!(
+            game.inventory[1].as_ref().unwrap().count,
+            5,
+            "the newly selected slot is not consumed"
+        );
+        game.selected = 0;
+
+        // 7. Unloaded position refuses cleanly and unsubscribed blocks fire no callback.
         assert_eq!(level.set_placed_by(game, [64, 64, 64], None), Ok(false));
         assert_eq!(
             game.level_set_block(level, [2, 64, 4], stone, BlockUpdateFlags::NONE),
@@ -316,6 +342,12 @@ fn block_part_set_placed_by_runs_from_code_transactions_and_items() {
                     stack_count: Some(2),
                 },
                 BlockNotice {
+                    pos: [12, 64, 2],
+                    placer_present: true,
+                    stack_item: Some(PEDESTAL.into()),
+                    stack_count: Some(2),
+                },
+                BlockNotice {
                     pos: [10, 64, 6],
                     placer_present: false,
                     stack_item: Some("minecraft:shulker_box".into()),
@@ -325,7 +357,7 @@ fn block_part_set_placed_by_runs_from_code_transactions_and_items() {
         );
         assert_eq!(
             *probe.item_notices.lock().unwrap(),
-            [[8, 64, 2], [10, 64, 6]]
+            [[8, 64, 2], [12, 64, 2], [10, 64, 6]]
         );
     });
 }
