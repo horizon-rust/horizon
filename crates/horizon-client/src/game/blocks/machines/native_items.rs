@@ -154,7 +154,7 @@ impl Game<'_> {
         limit: u32,
         tx: &Transaction,
     ) -> bool {
-        if !self.transaction_holds(tx) {
+        if !self.transaction_holds(tx) || !self.transaction_open_here() {
             return false;
         }
         if !(1..=99).contains(&limit) {
@@ -217,7 +217,7 @@ impl Game<'_> {
             return;
         }
         for &(pos, _) in &view.parts {
-            self.after_commit(After::Changed(pos));
+            self.after_commit_here(After::Changed(pos));
         }
     }
     /// Puts as much of `stack` as slot `slot` of those `at`'s side reaches takes, as a hopper
@@ -235,7 +235,7 @@ impl Game<'_> {
             count: amount,
             ..resource.clone()
         };
-        if !self.transaction_holds(tx) {
+        if !self.transaction_holds(tx) || !self.transaction_open_here() {
             return Some(stack);
         }
         let Some(view) = self.capability_view(at) else {
@@ -341,7 +341,7 @@ impl Game<'_> {
         amount: u64,
         tx: &Transaction,
     ) -> u64 {
-        if amount == 0 || !self.transaction_holds(tx) {
+        if amount == 0 || !self.transaction_holds(tx) || !self.transaction_open_here() {
             return 0;
         }
         let Some(view) = self.capability_view(at) else {
@@ -399,7 +399,7 @@ impl Game<'_> {
         amount: u64,
         tx: &Transaction,
     ) -> u64 {
-        if amount == 0 || !self.transaction_holds(tx) {
+        if amount == 0 || !self.transaction_holds(tx) || !self.transaction_open_here() {
             return 0;
         }
         let Some(view) = self.capability_view(at) else {
@@ -458,7 +458,7 @@ impl Game<'_> {
         max: u32,
         tx: &Transaction,
     ) -> Option<ItemStack> {
-        if !self.transaction_holds(tx) {
+        if !self.transaction_holds(tx) || !self.transaction_open_here() {
             return None;
         }
         let view = self.capability_view(at)?;

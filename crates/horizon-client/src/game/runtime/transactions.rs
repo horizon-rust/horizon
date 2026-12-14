@@ -52,7 +52,9 @@ type ComposterRandoms =
 #[derive(Default)]
 pub(super) struct OpenTransactions {
     levels: Vec<Level>,
-    closing: Option<TransactionLifecycle>,
+    /// The closes in progress, innermost last, each tagged with its level's dimension: a
+    /// close in one level must not gate another level's retirement or closing phase.
+    closing: Vec<(Option<super::Dim>, TransactionLifecycle)>,
     /// The root commits telling their joins and leaves, outermost first: a listener's command in
     /// another level can commit a transaction there while this level's commit is told.
     committing: Vec<entities::Committing>,
@@ -76,16 +78,17 @@ impl std::ops::DerefMut for OpenTransactions {
     }
 }
 
-/// Puts the closing phase back when a close ends, however it ends.
+/// Puts the closing phases back when a close ends, however it ends.
 struct ClosingPhase<'a, 'g> {
     game: &'a mut Game<'g>,
-    outer: Option<TransactionLifecycle>,
+    /// The closing stack's length before this close was pushed: its place.
+    frame: usize,
     back: Option<super::Dim>,
 }
 
 impl Drop for ClosingPhase<'_, '_> {
     fn drop(&mut self) {
-        self.game.transactions.closing = self.outer;
+        self.game.transactions.closing.truncate(self.frame);
         if let Some(back) = self.back {
             let _ = self.game.enter_level(back);
         }
@@ -370,7 +373,8 @@ fn frame_token() -> u64 {
 }
 
 /// Routes a committed child's block-entity journal to the nearest enclosing transaction of the
-/// same dimension, returning any kept block entities to commit now when none is open there.
+/// same dimension, returning any kept block entities (and the removals among them) to commit
+/// now when none is open there.
 fn merge_block_entity_journal(
     transactions: &mut [Level],
     dimension: Option<super::Dim>,
@@ -378,9 +382,9 @@ fn merge_block_entity_journal(
     block_entities: HashMap<Pos, Kept>,
     removed_block_entities: std::collections::HashSet<Pos>,
     unjournaled_blocks: std::collections::HashSet<Pos>,
-) -> Option<HashMap<Pos, Kept>> {
+) -> Option<(HashMap<Pos, Kept>, std::collections::HashSet<Pos>)> {
     let Some(enclosing) = dimension.and_then(|dim| entities::open_in(transactions, dim)) else {
-        return Some(block_entities);
+        return Some((block_entities, removed_block_entities));
     };
     // Slots before whole entities: a slot the enclosing transaction already kept the whole
     // entity of is older there, but one kept whole only by this child is not, so the child's
@@ -484,11 +488,19 @@ impl Game<'_> {
     }
     /// `transaction_lifecycle`: the close running, else whether one is open.
     pub(in crate::game) fn transaction_lifecycle(&self) -> TransactionLifecycle {
-        match self.transactions.closing {
-            Some(closing) => closing,
+        match self.transactions.closing.last() {
+            Some((_, closing)) => *closing,
             None if self.transactions.is_empty() => TransactionLifecycle::None,
             None => TransactionLifecycle::Open,
         }
+    }
+    /// Whether a transaction of the level in place is open, so a write here is captured by
+    /// one (a foreign level's open transaction cannot journal this level's storage).
+    pub(in crate::game) fn transaction_open_here(&self) -> bool {
+        let dim = self.dim;
+        self.transactions
+            .iter()
+            .any(|level| level.dimension == Some(dim))
     }
     /// `transaction_current`: the innermost open transaction's write token, never its seal.
     pub(in crate::game) fn transaction_current(&self) -> Option<Transaction> {
@@ -517,19 +529,26 @@ impl Game<'_> {
         } else {
             TransactionLifecycle::Closing
         };
-        // Kept and put back, so a transaction a root-commit listener opens and closes doesn't
-        // end the root's phase early. The guard puts it back on a panic too, so a listener
-        // that panics leaves the phase as it was.
-        let outer = self.transactions.closing.replace(closing);
-        // The root's own close, not one a root-commit listener opened: what the transactions
-        // removed is final now, so it retires (`defer_retirement`).
-        let root = self.transactions.is_empty() && outer.is_none();
+        // Kept per dimension and put back, so a transaction a root-commit listener opens
+        // and closes doesn't end the root's phase early, while a listener's close in
+        // another level still publishes that level's retirement. The guard puts the stack
+        // back on a panic too, so a listener that panics leaves the phases as they were.
+        let closing_in_dim = self
+            .transactions
+            .closing
+            .iter()
+            .any(|(dim, _)| *dim == level_dim);
+        let frame = self.transactions.closing.len();
+        self.transactions.closing.push((level_dim, closing));
+        // The root's own close, not one a root-commit listener opened in this level: what
+        // the transactions removed is final now, so it retires (`defer_retirement`).
+        let root = self.transactions.is_empty() && !closing_in_dim;
         let back = level_dim
             .filter(|&dim| dim != self.dim)
             .and_then(|dim| self.enter_command_level(dim));
         let guard = ClosingPhase {
             game: self,
-            outer,
+            frame,
             back,
         };
         #[cfg(test)]
@@ -540,7 +559,7 @@ impl Game<'_> {
         let last_in_dim = level_dim.is_some_and(|dim| {
             dim == guard.game.dim && entities::open_in(&mut guard.game.transactions, dim).is_none()
         });
-        if (root || last_in_dim) && outer.is_none() {
+        if (root || last_in_dim) && !closing_in_dim {
             guard.game.world.block_entities.publish_retirement();
         }
     }
@@ -555,66 +574,162 @@ impl Game<'_> {
             key.unbalanced = self.transactions.len() != key.transaction_depth;
         }
         let lifetimes = std::mem::take(&mut level.lifetimes);
-        match (commit, self.transactions.last_mut()) {
-            (true, Some(outer)) => {
+        match (commit, self.transactions.len()) {
+            (true, 0) => {
+                // The commit is in place before the effects run: a join one causes (a placed
+                // item's leftover spawning) never announces what the transaction added and removed.
+                self.commit_entity_journal(lifetimes, |game| game.root_commit(level));
+            }
+            (true, _) => {
+                let outer_idx = self.transactions.len() - 1;
+                let level_dim = level.dimension;
+                let same_dim_outer =
+                    level_dim.is_none() || self.transactions[outer_idx].dimension == level_dim;
+                // The nearest enclosing transaction of this level: the immediate parent when
+                // it is in this level, else a same-level ancestor behind a foreign parent.
+                let ancestor = if same_dim_outer {
+                    Some(outer_idx)
+                } else {
+                    level_dim.and_then(|dim| {
+                        self.transactions
+                            .iter()
+                            .rposition(|open| open.dimension == Some(dim))
+                    })
+                };
                 let slots = std::mem::take(&mut level.slots);
                 let block_entities = std::mem::take(&mut level.block_entities);
                 let removed_block_entities = std::mem::take(&mut level.removed_block_entities);
                 let unjournaled_blocks = std::mem::take(&mut level.unjournaled_blocks);
-                outer.actions.merge(level.actions);
-                for (pos, state) in level.blocks {
-                    outer.blocks.entry(pos).or_insert(state);
-                }
+                self.transactions[outer_idx]
+                    .actions
+                    .merge(level.actions);
                 for (chunk, randoms) in level.composter_randoms {
-                    let kept = outer.composter_randoms.entry(chunk).or_default();
+                    let kept = self.transactions[outer_idx]
+                        .composter_randoms
+                        .entry(chunk)
+                        .or_default();
                     for (pos, random) in randoms {
                         kept.entry(pos).or_insert(random);
                     }
                 }
-                for (pos, biome) in level.biomes {
-                    outer.biomes.entry(pos).or_insert(biome);
-                }
                 for (uuid, kept) in level.players {
-                    outer.players.entry(uuid).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .players
+                        .entry(uuid)
+                        .or_insert(kept);
                 }
                 for (uuid, kept) in level.player_health {
-                    outer.player_health.entry(uuid).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .player_health
+                        .entry(uuid)
+                        .or_insert(kept);
                 }
                 for (id, kept) in level.mob_health {
-                    outer.mob_health.entry(id).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .mob_health
+                        .entry(id)
+                        .or_insert(kept);
                 }
                 for (id, kept) in level.entities {
-                    outer.entities.entry(id).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .entities
+                        .entry(id)
+                        .or_insert(kept);
                 }
                 for (id, kept) in level.equipment {
-                    outer.equipment.entry(id).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .equipment
+                        .entry(id)
+                        .or_insert(kept);
                 }
                 for (id, kept) in level.item_entities {
-                    outer.item_entities.entry(id).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .item_entities
+                        .entry(id)
+                        .or_insert(kept);
                 }
                 for (id, len) in level.mob_lengths {
-                    outer.mob_lengths.entry(id).or_insert(len);
+                    self.transactions[outer_idx]
+                        .mob_lengths
+                        .entry(id)
+                        .or_insert(len);
                 }
                 for (conn, kept) in level.menus {
-                    outer.menus.entry(conn).or_insert(kept);
-                }
-                for (holder, kept) in level.attachments {
-                    outer.attachments.entry(holder).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .menus
+                        .entry(conn)
+                        .or_insert(kept);
                 }
                 for (id, kept) in level.travelled {
-                    outer.travelled.entry(id).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .travelled
+                        .entry(id)
+                        .or_insert(kept);
                 }
                 for (id, slot) in level.in_flight {
-                    outer.in_flight.entry(id).or_insert(slot);
+                    self.transactions[outer_idx]
+                        .in_flight
+                        .entry(id)
+                        .or_insert(slot);
                 }
                 for (id, kept) in level.scratch_kept {
-                    outer.scratch_kept.entry(id).or_insert(kept);
+                    self.transactions[outer_idx]
+                        .scratch_kept
+                        .entry(id)
+                        .or_insert(kept);
                 }
-                outer.save_gate = outer.save_gate.take().or(level.save_gate);
-                for (chunk, mark) in level.chunk_marks {
-                    outer.chunk_marks.entry(chunk).or_insert(mark);
+                // Dimension-bound snapshots follow the block-entity journal to the
+                // same-dimension ancestor, with the save gate their tentative maps need:
+                // a foreign parent's abort must never restore them. With none open they
+                // are dropped here (the committed state stands, its chunk marks with it),
+                // except the block snapshots the independent replay below still needs.
+                let mut independent_blocks: HashMap<Pos, BlockStateId> = HashMap::new();
+                if let Some(idx) = ancestor {
+                    for (pos, state) in level.blocks {
+                        self.transactions[idx].blocks.entry(pos).or_insert(state);
+                    }
+                    for (pos, biome) in level.biomes {
+                        self.transactions[idx].biomes.entry(pos).or_insert(biome);
+                    }
+                    for (holder, kept) in level.attachments {
+                        self.transactions[idx]
+                            .attachments
+                            .entry(holder)
+                            .or_insert(kept);
+                    }
+                    for (chunk, mark) in level.chunk_marks {
+                        self.transactions[idx]
+                            .chunk_marks
+                            .entry(chunk)
+                            .or_insert(mark);
+                    }
+                    let gate = level.save_gate.take();
+                    let target = &mut self.transactions[idx];
+                    target.save_gate = target.save_gate.take().or(gate);
+                } else {
+                    independent_blocks = std::mem::take(&mut level.blocks);
                 }
-                outer.after.extend(level.after);
+                // The same split for what the commit tells the world: a block write or a
+                // container notice belongs to the dimension it happened in, so it goes to
+                // the same-dimension ancestor, or is told now when none is open there.
+                let mut independent_after: Vec<After> = Vec::new();
+                if same_dim_outer {
+                    self.transactions[outer_idx].after.extend(level.after);
+                } else {
+                    for after in level.after {
+                        match after {
+                            bound @ (After::Block(..)
+                            | After::Changed(_)
+                            | After::CauldronData(_)
+                            | After::Capabilities(_)
+                            | After::Biome(_)) => match ancestor {
+                                Some(idx) => self.transactions[idx].after.push(bound),
+                                None => independent_after.push(bound),
+                            },
+                            other => self.transactions[outer_idx].after.push(other),
+                        }
+                    }
+                }
                 // The nearest enclosing transaction of this level takes its entities and
                 // block-entity journal back; a parent in another level can't, and with none
                 // in this level they commit now in their own dimension.
@@ -634,18 +749,19 @@ impl Game<'_> {
                             enclosing.lifetimes.merge(lifetimes);
                         }
                     }
-                    Some(block_entities) => {
+                    Some((block_entities, removed_block_entities)) => {
                         let dimension = level.dimension;
                         self.commit_entity_journal(lifetimes, |game| {
-                            game.commit_block_entities(dimension, block_entities);
+                            game.commit_independent_blocks(
+                                dimension,
+                                independent_blocks,
+                                removed_block_entities,
+                                independent_after,
+                                block_entities,
+                            );
                         });
                     }
                 }
-            }
-            (true, None) => {
-                // The commit is in place before the effects run: a join one causes (a placed
-                // item's leftover spawning) never announces what the transaction added and removed.
-                self.commit_entity_journal(lifetimes, |game| game.root_commit(level));
             }
             (false, _) => {
                 // The entities it added go first, so nothing is put back into one.
@@ -849,7 +965,12 @@ impl Game<'_> {
     /// Keeps `holder`'s attachment map as it is, if a transaction is open and hasn't yet: a
     /// block entity's with the rest of it, any other's alone.
     pub(super) fn journal_attachments(&mut self, holder: Holder) {
-        if let Some(level) = self.transactions.last_mut() {
+        // The gate, the chunk's prior unsaved mark and the map snapshot share one owner:
+        // the nearest open transaction of the level in place, the same one a block
+        // entity's own journal (below) is kept by. A foreign frame on top of the stack
+        // must not take the mark its abort would restore into its own level.
+        let dim = self.dim;
+        if let Some(level) = entities::open_in(&mut self.transactions, dim) {
             level
                 .save_gate
                 .get_or_insert_with(horizon_client::join_seq::visibility::PassLease::enter);
@@ -870,7 +991,7 @@ impl Game<'_> {
         if let Holder::BlockEntity([x, y, z]) = holder {
             return self.journal_block_entity((x, y, z));
         }
-        let Some(level) = self.transactions.last() else {
+        let Some(level) = entities::open_in(&mut self.transactions, dim) else {
             return;
         };
         if level.attachments.contains_key(&holder) {
@@ -895,7 +1016,7 @@ impl Game<'_> {
         else {
             return;
         };
-        if let Some(level) = self.transactions.last_mut() {
+        if let Some(level) = entities::open_in(&mut self.transactions, dim) {
             level.attachments.insert(holder, kept);
         }
     }
@@ -1035,7 +1156,15 @@ impl Game<'_> {
         state: BlockStateId,
         flags: i32,
     ) -> bool {
-        let Some(level) = self.transactions.last_mut() else {
+        // Kept by the nearest open transaction of the level in place, so its snapshot and
+        // notice are replayed (or rolled back) there, never in a foreign frame above it.
+        let dim = self.dim;
+        let target = self
+            .transactions
+            .iter()
+            .rposition(|level| level.dimension == Some(dim))
+            .or_else(|| (!self.transactions.is_empty()).then(|| self.transactions.len() - 1));
+        let Some(level) = target.map(|idx| &mut self.transactions[idx]) else {
             return self.level_set_with_flags(pos, state, flags).is_ok();
         };
         let key = (pos[0], pos[1], pos[2]);
@@ -1065,7 +1194,13 @@ impl Game<'_> {
     }
     /// Keep the original cell without publishing the tentative write.
     pub(in crate::game) fn journal_biome(&mut self, pos: [i32; 3], old: u16) {
-        if let Some(level) = self.transactions.last_mut() {
+        let dim = self.dim;
+        let target = self
+            .transactions
+            .iter()
+            .rposition(|level| level.dimension == Some(dim))
+            .or_else(|| (!self.transactions.is_empty()).then(|| self.transactions.len() - 1));
+        if let Some(level) = target.map(|idx| &mut self.transactions[idx]) {
             level
                 .biomes
                 .entry((pos[0] >> 2, pos[1] >> 2, pos[2] >> 2))
@@ -1093,6 +1228,16 @@ impl Game<'_> {
         match self.transactions.last_mut() {
             Some(level) => level.after.push(after),
             None => self.run_after(after),
+        }
+    }
+    /// `after_commit` for a notice about the level in place: it waits with the nearest
+    /// open transaction of that level, so a foreign frame on top of the stack neither
+    /// holds nor discards it.
+    pub(super) fn after_commit_here(&mut self, after: After) {
+        let dim = self.dim;
+        match entities::open_in(&mut self.transactions, dim) {
+            Some(level) => level.after.push(after),
+            None => self.after_commit(after),
         }
     }
     fn run_after(&mut self, after: After) {
@@ -1247,16 +1392,66 @@ impl Game<'_> {
             );
             return;
         }
+        self.commit_block_effects(
+            &level.blocks,
+            &level.removed_block_entities,
+            &level.block_entities,
+            level.after,
+        );
+        // A crafting grid the transaction changed has its result made again, once for each
+        // player however many writes it took (`InventoryMenu.slotsChanged`).
+        for (conn, kept) in &level.menus {
+            let mut guests = self.lan.iter().flat_map(|host| host.hub.guests.iter());
+            let changed =
+                guests.any(|g| g.placed && g.conn == *conn && g.craft_grid != kept.craft_grid);
+            if changed {
+                self.guest_craft_result(*conn);
+            }
+        }
+        self.commit_block_entities(level.dimension, level.block_entities);
+    }
+    /// A committed child with no same-dimension ancestor: its block writes and notices are
+    /// final in its own level now, as a root commit would make them, and never enter a
+    /// foreign parent's journal for its abort to replay there.
+    fn commit_independent_blocks(
+        &mut self,
+        dimension: Option<super::Dim>,
+        blocks: HashMap<Pos, BlockStateId>,
+        removed_block_entities: std::collections::HashSet<Pos>,
+        after: Vec<After>,
+        block_entities: HashMap<Pos, Kept>,
+    ) {
+        if dimension != Some(self.dim) {
+            log::warn!(
+                "Horizon: refused to commit block effects from {:?} in {:?}",
+                dimension,
+                self.dim
+            );
+            return;
+        }
+        self.commit_block_effects(&blocks, &removed_block_entities, &block_entities, after);
+        self.commit_block_entities(dimension, block_entities);
+    }
+    /// What a commit tells the world for its block writes and notices, each storage once,
+    /// after every write: the root commit replaying its kept blocks, or an independent
+    /// child committing in its own level.
+    fn commit_block_effects(
+        &mut self,
+        blocks: &HashMap<Pos, BlockStateId>,
+        removed_block_entities: &std::collections::HashSet<Pos>,
+        block_entities: &HashMap<Pos, Kept>,
+        after: Vec<After>,
+    ) {
         let mut told = std::collections::HashSet::new();
         let mut biome_columns = std::collections::HashSet::new();
         let mut cauldron_data = std::collections::HashSet::new();
         let mut block_flags: std::collections::HashMap<Pos, i32> = std::collections::HashMap::new();
-        for after in &level.after {
+        for after in &after {
             if let After::Block(pos, flags) = *after {
                 *block_flags.entry(pos).or_insert(0) |= flags;
             }
         }
-        for after in level.after {
+        for after in after {
             match after {
                 // Each storage tells the world once, after every write.
                 After::Changed(pos) if !told.insert(Ok(pos)) => {}
@@ -1267,13 +1462,15 @@ impl Game<'_> {
                     }
                     let flags = block_flags.get(&pos).copied().unwrap_or(flags);
                     let now = self.world.block(pos.0, pos.1, pos.2);
-                    let was = level.blocks[&pos];
+                    let Some(&was) = blocks.get(&pos) else {
+                        continue;
+                    };
                     // A block entity the transaction removed comes back where a later write
                     // there put back a block of the kind that had it.
                     let b = self.res.behaviours();
-                    if level.removed_block_entities.contains(&pos)
+                    if removed_block_entities.contains(&pos)
                         && b.block(now) == b.block(was)
-                        && let Some(kept) = level.block_entities.get(&pos)
+                        && let Some(kept) = block_entities.get(&pos)
                     {
                         self.restore_removed_block_entity(pos, kept);
                     }
@@ -1287,17 +1484,6 @@ impl Game<'_> {
                 after => self.run_after(after),
             }
         }
-        // A crafting grid the transaction changed has its result made again, once for each
-        // player however many writes it took (`InventoryMenu.slotsChanged`).
-        for (conn, kept) in &level.menus {
-            let mut guests = self.lan.iter().flat_map(|host| host.hub.guests.iter());
-            let changed =
-                guests.any(|g| g.placed && g.conn == *conn && g.craft_grid != kept.craft_grid);
-            if changed {
-                self.guest_craft_result(*conn);
-            }
-        }
-        self.commit_block_entities(level.dimension, level.block_entities);
     }
     fn roll_back(&mut self, mut level: Level) {
         if level.dimension != Some(self.dim) {
@@ -1630,7 +1816,8 @@ mod staged_tests {
             HashSet::from([pos]),
             HashSet::new(),
         );
-        assert!(committed.is_some_and(|kept| kept.contains_key(&pos)));
+        assert!(committed.is_some_and(|(kept, removed)| kept.contains_key(&pos)
+            && removed.contains(&pos)));
         assert!(stack[0].removed_block_entities.is_empty());
         assert!(stack[0].block_entities.is_empty());
 
@@ -2762,6 +2949,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn nested_nether_block_entity_removal_keeps_overworld_block_entity_untouched() {
+        use super::After;
         use super::super::Dim;
         super::super::native_entity_refs::tests::with_game(|game| {
             let scratch = tempfile::tempdir().unwrap();
@@ -2860,6 +3048,154 @@ mod tests {
             game.enter_level(Dim::Nether).unwrap();
             game.transaction_close(&nether_outer, false);
             assert_eq!(first_slot(game), Some(("minecraft:emerald".into(), 7)));
+            assert!(!game.world.block_entities.defers_retirement());
+            assert!(game.transactions.is_empty());
+
+            // A Nether child replacing its water cauldron with stone commits in the
+            // Nether: its block snapshot, notice and chunk mark must not enter the
+            // Overworld parent, whose abort would otherwise write the cauldron state
+            // over the Overworld chest and clear its dirty chunk.
+            let water = game
+                .pack
+                .assets
+                .registry
+                .resolve(&horizon_world::chunk::BlockState {
+                    name: "minecraft:water_cauldron".into(),
+                    properties: [("level".into(), "3".into())].into_iter().collect(),
+                })
+                .unwrap();
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            game.enter_level(Dim::Overworld).unwrap();
+            game.world.modified.insert((0, 0));
+            let outer = game.transaction_open();
+            game.enter_level(Dim::Nether).unwrap();
+            game.world.modified.clear();
+            game.world.set_stored(pos.0, pos.1, pos.2, water);
+            game.world
+                .block_entities
+                .insert(pos, chest_with("minecraft:iron_ingot", 2));
+            let inner = game.transaction_open();
+            assert!(
+                game.attachment_map_quiet(
+                    mod_api::Holder::BlockEntity([pos.0, pos.1, pos.2]),
+                    mod_api::AttachmentAccess::Existing,
+                )
+                .is_ok()
+            );
+            assert!(game.world.modified.contains(&(0, 0)));
+            assert!(game.journal_set_block([pos.0, pos.1, pos.2], stone));
+            // The cauldron branch of that write journals the removal where the type
+            // table is installed; journal it here so the removal is kept either way.
+            game.journal_remove_block_entity(pos);
+            assert!(game.world.block_entities.get(&pos).is_none());
+            game.transaction_close(&inner, true);
+            assert_eq!(game.world.block(pos.0, pos.1, pos.2), stone);
+            let be = match game.world.block_entities.get(&pos) {
+                Some(BlockEntity::Chest(slots)) => format!(
+                    "chest {:?}",
+                    slots[0].as_ref().map(|s| (s.item.to_string(), s.count))
+                ),
+                Some(_) => "other BE".into(),
+                None => "none".into(),
+            };
+            assert_eq!(be, "none", "block entity after the cauldron replacement");
+            assert!(game.world.modified.contains(&(0, 0)));
+            let parent = game.transactions.last().unwrap();
+            assert!(
+                parent.blocks.is_empty() && parent.chunk_marks.is_empty(),
+                "nether block snapshot and chunk mark must not merge into the overworld parent"
+            );
+            assert!(
+                parent.after.iter().all(|after| !matches!(
+                    after,
+                    After::Block(p, _) | After::Changed(p) if *p == pos
+                )),
+                "nether block notice must not merge into the overworld parent"
+            );
+            game.enter_level(Dim::Overworld).unwrap();
+            game.transaction_close(&outer, false);
+            assert_eq!(game.world.block(pos.0, pos.1, pos.2), chest_state);
+            assert_eq!(first_slot(game), Some(("minecraft:diamond".into(), 3)));
+            assert!(
+                game.world.modified.contains(&(0, 0)),
+                "the overworld chunk stays dirty when its parent aborts"
+            );
+
+            // An item write under a foreign transaction's token, with no transaction
+            // open in the level in place, is refused before storage changes; with a
+            // Nether transaction open it is captured there and stands when the
+            // Overworld parent aborts.
+            game.enter_level(Dim::Nether).unwrap();
+            game.world.set_stored(pos.0, pos.1, pos.2, chest_state);
+            game.world
+                .block_entities
+                .insert(pos, chest_with("minecraft:gold_ingot", 5));
+            game.enter_level(Dim::Overworld).unwrap();
+            let outer = game.transaction_open();
+            let outer_tx = outer.transaction();
+            game.enter_level(Dim::Nether).unwrap();
+            let nether_chest = mod_api::BlockSide {
+                level: game.level("minecraft:the_nether").unwrap(),
+                pos: [pos.0, pos.1, pos.2],
+                side: None,
+            };
+            let sticks = ItemStack::new("minecraft:stick", 1);
+            let refused = game.container_insert(nether_chest, 1, &sticks, 4, outer_tx);
+            assert_eq!(refused.map(|stack| stack.count), Some(4));
+            assert_eq!(first_slot(game), Some(("minecraft:gold_ingot".into(), 5)));
+            let inner = game.transaction_open();
+            assert_eq!(
+                game.container_insert(nether_chest, 1, &sticks, 4, outer_tx),
+                None
+            );
+            game.transaction_close(&inner, true);
+            assert!(game.transactions.last().unwrap().after.iter().all(|after| {
+                !matches!(after, After::Changed(p) if *p == pos)
+            }));
+            game.enter_level(Dim::Overworld).unwrap();
+            game.transaction_close(&outer, false);
+            assert_eq!(first_slot(game), Some(("minecraft:diamond".into(), 3)));
+            game.enter_level(Dim::Nether).unwrap();
+            match game.world.block_entities.get(&pos) {
+                Some(BlockEntity::Chest(slots)) => assert_eq!(
+                    slots[1].as_ref().map(|stack| (stack.item.to_string(), stack.count)),
+                    Some(("minecraft:stick".into(), 4))
+                ),
+                other => panic!("nether chest missing: {other:?}"),
+            }
+            assert!(game.transactions.is_empty());
+
+            // A Nether close publishes the Nether retirement even while an Overworld
+            // close is in progress: each level's closing phase gates only its own.
+            game.world
+                .block_entities
+                .insert(pos, chest_with("minecraft:iron_ingot", 1));
+            game.enter_level(Dim::Overworld).unwrap();
+            let outer = game.transaction_open();
+            game.transactions.closing.push((
+                Some(Dim::Overworld),
+                mod_api::TransactionLifecycle::RootClosing,
+            ));
+            game.enter_level(Dim::Nether).unwrap();
+            let inner = game.transaction_open();
+            game.journal_remove_block_entity(pos);
+            game.transaction_close(&inner, true);
+            assert!(
+                !game.world.block_entities.defers_retirement(),
+                "nether retirement publishes under an overworld close"
+            );
+            game.enter_level(Dim::Overworld).unwrap();
+            assert!(
+                game.world.block_entities.defers_retirement(),
+                "overworld retirement still waits for its own close"
+            );
+            game.transactions.closing.pop();
+            game.transaction_close(&outer, false);
             assert!(!game.world.block_entities.defers_retirement());
             assert!(game.transactions.is_empty());
         });

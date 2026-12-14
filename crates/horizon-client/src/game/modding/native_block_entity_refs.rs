@@ -432,7 +432,7 @@ impl Game<'_> {
         slot: u32,
         stack: Option<ItemStack>,
     ) -> Result<bool, BlockEntityItemError> {
-        if !self.transaction_holds(tx) {
+        if !self.transaction_holds(tx) || !self.transaction_open_here() {
             return Ok(false);
         }
         let key = self
