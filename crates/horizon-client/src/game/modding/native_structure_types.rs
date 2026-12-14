@@ -426,21 +426,21 @@ pub(in crate::game) fn install_candidate_selectors() {
         .into_iter()
         .map(|(id, selector)| {
             let callback = move |cell: &StructureCell<'_>| {
-                let request = mod_api::StructureCell::new(
-                    cell.level,
-                    cell.generator,
-                    cell.structure_set,
-                    cell.seed,
-                    cell.cell,
-                    cell.spacing,
-                    cell.separation,
-                    if cell.triangular {
+                let request = mod_api::StructureCell::new(mod_api::StructureCellParts {
+                    level: cell.level,
+                    generator: cell.generator,
+                    structure_set: cell.structure_set,
+                    seed: cell.seed,
+                    cell: cell.cell,
+                    spacing: cell.spacing,
+                    separation: cell.separation,
+                    spread: if cell.triangular {
                         StructureSpreadType::Triangular
                     } else {
                         StructureSpreadType::Linear
                     },
-                    cell.salt,
-                );
+                    salt: cell.salt,
+                });
                 match selector.candidate(&request) {
                     StructureCandidate::Chunk(chunk) => Candidate::Chunk(chunk),
                     StructureCandidate::Skip => Candidate::Skip,

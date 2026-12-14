@@ -874,8 +874,16 @@ impl StructureRegistry {
                     for gz in min_gz..=max_gz {
                         // A chunk inside this cell, so a mod's candidate selector
                         // answers here as it does for locate and placement.
-                        let cx = if gx == min_gx { min_x } else { gx * spacing };
-                        let cz = if gz == min_gz { min_z } else { gz * spacing };
+                        let cx = if gx == min_gx {
+                            min_x
+                        } else {
+                            gx.wrapping_mul(spacing)
+                        };
+                        let cz = if gz == min_gz {
+                            min_z
+                        } else {
+                            gz.wrapping_mul(spacing)
+                        };
                         let Some(ChunkPos { x: px, z: pz }) =
                             self.potential_chunk(other, seed, cx, cz)
                         else {

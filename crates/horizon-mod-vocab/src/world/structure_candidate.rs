@@ -53,32 +53,36 @@ pub struct StructureCell<'a> {
     pub salt: i32,
 }
 
+/// The inputs the game hands to [`StructureCell::new`].
+// hidden: the game builds a cell for each question it asks; mods only read one.
+#[doc(hidden)]
+pub struct StructureCellParts<'a> {
+    pub level: &'a str,
+    pub generator: &'a str,
+    pub structure_set: &'a str,
+    pub seed: i64,
+    pub cell: [i32; 2],
+    pub spacing: i32,
+    pub separation: i32,
+    pub spread: StructureSpreadType,
+    pub salt: i32,
+}
+
 impl<'a> StructureCell<'a> {
     // hidden: the game builds a cell for each question it asks; mods only read one.
     #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        level: &'a str,
-        generator: &'a str,
-        structure_set: &'a str,
-        seed: i64,
-        cell: [i32; 2],
-        spacing: i32,
-        separation: i32,
-        spread: StructureSpreadType,
-        salt: i32,
-    ) -> Self {
+    pub fn new(parts: StructureCellParts<'a>) -> Self {
         Self {
             side: crate::LoopSide::Server,
-            level,
-            generator,
-            structure_set,
-            seed,
-            cell,
-            spacing,
-            separation,
-            spread,
-            salt,
+            level: parts.level,
+            generator: parts.generator,
+            structure_set: parts.structure_set,
+            seed: parts.seed,
+            cell: parts.cell,
+            spacing: parts.spacing,
+            separation: parts.separation,
+            spread: parts.spread,
+            salt: parts.salt,
         }
     }
 }

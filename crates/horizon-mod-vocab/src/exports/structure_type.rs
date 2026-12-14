@@ -1,5 +1,6 @@
 pub use world::structure_candidate::{
-    StructureCandidate, StructureCandidateSelector, StructureCell, StructureSpreadType,
+    StructureCandidate, StructureCandidateSelector, StructureCell, StructureCellParts,
+    StructureSpreadType,
 };
 pub use world::structure_type::{
     BiomeId, ChunkPos, FoundStructure, GenerationContext, HeightmapType, NoiseBlock, NoiseColumn,
