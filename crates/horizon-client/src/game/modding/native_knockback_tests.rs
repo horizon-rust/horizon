@@ -55,7 +55,7 @@ impl Hooks for Probe {
     }
     fn living_incoming_damage(
         &self,
-        _: &mut dyn mod_api::HitHost,
+        _: &mut dyn LevelRandomHost,
         event: &mut LivingIncomingDamageEvent<'_>,
     ) -> mod_api::Flow {
         self.0

@@ -19,8 +19,7 @@ pub trait Hooks {
     #[hook(
         side = "server",
         contract = "listen",
-        host = "hit",
-        version = 2,
+        host = "level",
         neoforge = "LivingDamageEvent.Post",
         target = "horizon_client::game::native_hooks::living_damage_post::HitLevel<'_>::native_living_damage_post"
     )]

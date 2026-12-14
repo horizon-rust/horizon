@@ -31,6 +31,7 @@ fn world_attachments(
             .block_entities
             .attachments_mut(pos)
             .ok_or(AttachmentError::MissingHolder)?;
+        // The chunk was found above, so its data is loaded for setDirty.
         world.modified.insert((x >> 4, z >> 4));
         return Ok(map);
     }
@@ -38,6 +39,7 @@ fn world_attachments(
         return Err(AttachmentError::MissingHolder);
     };
     let map = world.chunks.attachments_mut(&(x, z))?;
+    // attachments_mut required the chunk, so its data is loaded for setDirty.
     world.modified.insert((x, z));
     Ok(map)
 }
@@ -154,7 +156,7 @@ impl Game<'_> {
 
     /// Bind first-store contents to their real owner, including writes made before
     /// insertion by EntityConstructing listeners. Never invent a temporary owner.
-    pub(super) fn bind_resident_entity_attachments(
+    pub(in crate::game) fn bind_resident_entity_attachments(
         &mut self,
         id: u32,
     ) -> Result<(), mod_api::AttachmentError> {
@@ -616,7 +618,6 @@ impl mod_api::AttachmentHost for super::native_hooks::HitLevel<'_> {
         }
         for party in [mod_api::LivingParty::Victim, mod_api::LivingParty::Causing] {
             if let Some(body) = self.living_party(party)
-                && body.supports_attachments()
                 && body.holder() == holder
             {
                 if let Some(map) = body.attachments() {
@@ -701,7 +702,11 @@ impl mod_api::LivingReads for super::native_hooks::HitLevel<'_> {
         let stack = self
             .living_party(party)
             .and_then(|body| super::native_living_body::body_hand_item(body, hand))
-            .and_then(|stack| stack.try_into_api().ok());
+            .map(|stack| {
+                stack
+                    .try_into_api()
+                    .expect("live hand item converts to API")
+            });
         read(stack.as_ref());
     }
     fn living_view_no_ai(&self, party: mod_api::LivingParty) -> Option<bool> {
@@ -721,6 +726,9 @@ impl mod_api::HitHost for super::native_hooks::HitLevel<'_> {
 }
 
 impl mod_api::LevelRandomHost for super::native_hooks::HitLevel<'_> {
+    fn hit_host(&self) -> Option<&dyn mod_api::HitHost> {
+        Some(self)
+    }
     fn is_client_side(&self) -> bool {
         self.0.client_side()
     }
@@ -832,6 +840,10 @@ impl<'a: 'b, 'b> mod_api::LevelRandomHost for LevelTicks<'b, &mut super::GameLev
 impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::LevelTicksHost
     for LevelTicks<'b, L>
 {
+    fn game_time(&self) -> Option<i64> {
+        Some(horizon_world::level::LevelAccess::game_time(&*self.level))
+    }
+
     fn schedule_block_tick(&mut self, pos: [i32; 3], block: mod_api::BlockKey, delay: i32) -> bool {
         self.level
             .native_schedule_block_tick(self.ticks, pos, block, delay)
@@ -926,6 +938,26 @@ impl<'a: 'b, 'b> mod_api::LevelWriteHost for LevelTicks<'b, &mut super::GameLeve
 
     fn level_event(&mut self, id: i32, pos: [i32; 3], data: i32) -> bool {
         self.level.native_level_event(id, pos, data)
+    }
+
+    fn update_neighbors(
+        &mut self,
+        pos: [i32; 3],
+        source: mod_api::BlockState,
+        update: mod_api::NeighbourUpdate,
+    ) -> bool {
+        let Ok(source) = source.try_into_engine(&()) else {
+            return false;
+        };
+        self.level
+            .write_update_neighbors(self.ticks, pos, source, update)
+    }
+
+    fn neighbor_changed(&mut self, pos: [i32; 3], source: mod_api::BlockState) -> bool {
+        let Ok(source) = source.try_into_engine(&()) else {
+            return false;
+        };
+        self.level.write_neighbor_changed(self.ticks, pos, source)
     }
 }
 

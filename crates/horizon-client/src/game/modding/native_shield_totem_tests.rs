@@ -45,7 +45,7 @@ impl Hooks for Probe {
             level.with_random(|random| random.next_int());
         }
     }
-    fn living_damage_post(&self, _: &mut dyn mod_api::HitHost, _: &mut LivingDamagePostEvent<'_>) {
+    fn living_damage_post(&self, _: &mut dyn LevelRandomHost, _: &mut LivingDamagePostEvent<'_>) {
         self.0.lock().unwrap().order.push("post");
     }
     fn living_use_totem(

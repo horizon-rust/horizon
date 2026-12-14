@@ -17,7 +17,6 @@ pub(super) fn body_health(body: LivingBody<'_>) -> Option<f32> {
     Some(match body {
         LivingBody::Mob(mob) => mob.health,
         LivingBody::Player(player) => player.health,
-        LivingBody::Stand(stand) => stand.health,
         LivingBody::Dragon(dragon) => dragon.health,
     })
 }
@@ -27,7 +26,7 @@ pub(super) fn body_absorption(body: LivingBody<'_>) -> Option<f32> {
     match body {
         LivingBody::Mob(mob) => Some(mob.absorption),
         LivingBody::Player(player) => Some(player.absorption),
-        LivingBody::Stand(_) | LivingBody::Dragon(_) => None,
+        LivingBody::Dragon(_) => None,
     }
 }
 
@@ -39,7 +38,6 @@ pub(super) fn body_max_health(body: LivingBody<'_>, catalog: Option<&Arc<Catalog
                 .map(|max| max as f32)
         }
         LivingBody::Mob(mob) => Some(mob.attrs.max_health),
-        LivingBody::Stand(stand) => Some(stand.max_health),
         LivingBody::Dragon(dragon) => Some(dragon.max_health),
     }
 }
@@ -66,12 +64,6 @@ pub(super) fn body_attribute(
                     .collect()
             })
         }
-        LivingBody::Stand(stand) => {
-            let catalog = catalog?;
-            stand
-                .live
-                .read(catalog, "minecraft:armor_stand", name, kind, Vec::new)
-        }
         LivingBody::Dragon(dragon) => {
             let catalog = catalog?;
             dragon
@@ -95,7 +87,7 @@ pub(super) fn body_effect(body: LivingBody<'_>, effect: EffectKey) -> Option<Act
                 .find(|e| e.registry_index == Some(def.index))?;
             Some(mob_effect(mob, e))
         }
-        LivingBody::Stand(_) | LivingBody::Dragon(_) => None,
+        LivingBody::Dragon(_) => None,
     }
 }
 
@@ -112,7 +104,7 @@ pub(super) fn body_effects(body: LivingBody<'_>) -> Option<Vec<ActiveEffect>> {
                 .map(|e| mob_effect(mob, e))
                 .collect(),
         ),
-        LivingBody::Stand(_) | LivingBody::Dragon(_) => None,
+        LivingBody::Dragon(_) => None,
     }
 }
 
@@ -132,7 +124,7 @@ pub(super) fn body_potion_affected(body: LivingBody<'_>, effect: EffectKey) -> b
             .effects
             .iter()
             .any(|e| e.registry_index == Some(def.index)),
-        LivingBody::Stand(_) | LivingBody::Dragon(_) => false,
+        LivingBody::Dragon(_) => false,
     }
 }
 
@@ -151,9 +143,7 @@ pub(super) fn body_hand_item(body: LivingBody<'_>, hand: Hand) -> Option<ItemSta
             };
             non_empty_stack(stack.cloned())
         }
-        LivingBody::Stand(body) | LivingBody::Dragon(body) => {
-            non_empty_stack(body.equipment.get(slot as usize).cloned())
-        }
+        LivingBody::Dragon(body) => non_empty_stack(body.equipment.get(slot as usize).cloned()),
     }
 }
 
@@ -161,6 +151,7 @@ pub(super) fn body_hand_item(body: LivingBody<'_>, hand: Hand) -> Option<ItemSta
 pub(super) fn body_no_ai(body: LivingBody<'_>) -> Option<bool> {
     match body {
         LivingBody::Mob(mob) => Some(mob.no_ai),
-        LivingBody::Player(_) | LivingBody::Stand(_) | LivingBody::Dragon(_) => None,
+        LivingBody::Dragon(dragon) => Some(dragon.no_ai),
+        LivingBody::Player(_) => None,
     }
 }

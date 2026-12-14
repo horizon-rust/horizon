@@ -1,13 +1,14 @@
 ids = [
     "core:wire",
-    "hook:living_incoming_damage",
-    "hook:living_damage_pre",
-    "hook:living_damage_post",
-    "method:Hooks::living_incoming_damage",
-    "method:Hooks::living_damage_pre",
-    "method:Hooks::living_damage_post",
     "type:AttachmentError",
     "type:AttachmentRowError",
+    "call:ServerHost::attachment_validate_write",
+    "method:AttachmentStore::decoded",
+    "method:AttachmentStore::discard",
+    "method:AttachmentStore::holds",
+    "method:AttachmentStore::queue_sync",
+    "method:AttachmentStore::saved",
+    "method:AttachmentStore::store",
 ]
-why = "Damage listeners (`living_incoming_damage`, `living_damage_pre`, `living_damage_post`) now take `&mut dyn HitHost` (a supertrait of `LevelRandomHost`) so they can inspect read-only live views of the victim and causing entity (`HitHost::victim`, `HitHost::causing`) and read their attachments read-only. Adding `AttachmentError::ReadOnlyHolder` (tag 9) updates the wire layout of `AttachmentError` and `AttachmentRowError`."
-migrate = "Update listener signatures for `living_incoming_damage`, `living_damage_pre`, and `living_damage_post` from `level: &mut dyn LevelRandomHost` to `level: &mut dyn HitHost`. Attachment reads on the victim or causer holder now succeed, and writes return `AttachmentError::ReadOnlyHolder` instead of `MissingHolder`. Rebuild against this SDK."
+why = "Damage listeners can inspect live victim and causing entity attachments without modifying them. AttachmentError::ReadOnlyHolder (tag 9) changes the wire layouts of attachment errors and operations that return them."
+migrate = "Rebuild against this SDK and handle AttachmentError::ReadOnlyHolder for writes or default initialization on hit participants. Read with get_existing. Damage hooks keep their LevelRandomHost signatures; native listeners can use level.hit() to borrow the hit views."

@@ -26,12 +26,13 @@ pub struct PlayerBody<'a> {
     pub attachments: Option<&'a horizon_mod_runtime::attachments::Attachments>,
 }
 
-/// Read-only live borrow of an armor stand or the ender dragon.
+/// Read-only live borrow of the ender dragon.
 #[derive(Clone, Copy)]
 pub struct SimpleBody<'a> {
     pub entity_id: i32,
     pub health: f32,
     pub max_health: f32,
+    pub no_ai: bool,
     pub live: &'a crate::living_attributes::LivingAttributes,
     pub equipment: &'a horizon_items::equipment::Equipment,
     pub attachments: Option<&'a horizon_mod_runtime::attachments::Attachments>,
@@ -42,7 +43,6 @@ pub struct SimpleBody<'a> {
 pub enum LivingBody<'a> {
     Mob(&'a crate::mobs::Mob),
     Player(PlayerBody<'a>),
-    Stand(SimpleBody<'a>),
     Dragon(SimpleBody<'a>),
 }
 
@@ -52,7 +52,7 @@ impl<'a> LivingBody<'a> {
         match self {
             Self::Mob(mob) => mob.id as i32,
             Self::Player(player) => player.entity_id,
-            Self::Stand(body) | Self::Dragon(body) => body.entity_id,
+            Self::Dragon(body) => body.entity_id,
         }
     }
 
@@ -61,7 +61,6 @@ impl<'a> LivingBody<'a> {
         match self {
             Self::Mob(mob) => &mob.kind.id,
             Self::Player(_) => "minecraft:player",
-            Self::Stand(_) => "minecraft:armor_stand",
             Self::Dragon(_) => "minecraft:ender_dragon",
         }
     }
@@ -75,7 +74,7 @@ impl<'a> LivingBody<'a> {
                 Some(uuid) => Holder::Player(uuid),
                 None => Holder::Entity(player.entity_id as u32),
             },
-            Self::Stand(body) | Self::Dragon(body) => Holder::Entity(body.entity_id as u32),
+            Self::Dragon(body) => Holder::Entity(body.entity_id as u32),
         }
     }
 
@@ -85,12 +84,7 @@ impl<'a> LivingBody<'a> {
         match self {
             Self::Player(player) => player.attachments,
             Self::Mob(_) => None,
-            Self::Stand(body) | Self::Dragon(body) => body.attachments,
+            Self::Dragon(body) => body.attachments,
         }
-    }
-
-    /// Whether this entity family supports entity attachments (`Mob`, `Player`, `Stand`; not `Dragon`).
-    pub fn supports_attachments(&self) -> bool {
-        !matches!(self, Self::Dragon(_))
     }
 }

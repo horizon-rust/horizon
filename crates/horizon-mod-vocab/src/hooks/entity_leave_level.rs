@@ -24,8 +24,7 @@ pub trait Hooks {
         side = "server",
         contract = "cancel",
         out = "canceled",
-        host = "hit",
-        version = 2,
+        host = "level",
         neoforge = "LivingIncomingDamageEvent",
         target = "horizon_client::game::native_hooks::base::HitLevel<'_>::native_living_incoming_damage"
     )]

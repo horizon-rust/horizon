@@ -1730,6 +1730,10 @@ impl SweptEntity {
 
 /// Access vanilla's `Level.random`, so draws come in vanilla's order.
 pub trait LevelRandomHost: LevelHost {
+    #[doc(hidden)]
+    fn hit_host(&self) -> Option<&dyn HitHost> {
+        None
+    }
     /// Whether this is a client's prediction level. Only a server owns
     /// attachments and exposes the level random stream.
     fn is_client_side(&self) -> bool {
@@ -1754,6 +1758,13 @@ pub trait LevelRandomHost: LevelHost {
     /// False on a non-authoritative level.
     fn set_random(&mut self, _random: LegacyRandom) -> bool {
         unimplemented!("LevelRandomHost::set_random")
+    }
+}
+
+impl dyn LevelRandomHost + '_ {
+    /// Live hit views during native damage callbacks. Unavailable on guest hosts.
+    pub fn hit(&self) -> Option<&dyn HitHost> {
+        self.hit_host()
     }
 }
 
@@ -1912,6 +1923,13 @@ pub trait HitHost: LevelRandomHost {
 
 /// A `LevelReader` with vanilla's `ScheduledTickAccess`. Shape updates cannot write blocks.
 pub trait LevelTicksHost: LevelHost {
+    /// The current game tick of the level, as in `Level.getGameTime`.
+    /// Available during native callbacks that receive a tick-capable host,
+    /// including scheduled block ticks. Returns `None` if the host has no clock.
+    fn game_time(&self) -> Option<i64> {
+        None
+    }
+
     /// Schedule a block tick through `native_schedule_block_tick`.
     fn schedule_block_tick(&mut self, _pos: [i32; 3], _block: BlockKey, _delay: i32) -> bool {
         unimplemented!("LevelTicksHost::schedule_block_tick")
@@ -2003,6 +2021,28 @@ pub trait LevelWriteHost: LevelTicksHost + LevelRandomHost {
     /// `LevelRef::level_event` takes the same `id` and `data`.
     fn level_event(&mut self, _id: i32, _pos: [i32; 3], _data: i32) -> bool {
         unimplemented!("LevelWriteHost::level_event")
+    }
+    /// Tell the neighbours of `pos` that a block changed there, as `LevelRef::update_neighbors`
+    /// does from a server hook: `Neighbours` (`Level.updateNeighborsAt`),
+    /// `NeighboursExcept(direction)` (`updateNeighborsAtExceptFromFacing`: a diode's front) or
+    /// `OutputSignal` (`updateNeighbourForOutputSignal`). `source` is the state whose block
+    /// vanilla passes as the one that changed. The updates run inside this write, in order with
+    /// its own, so a part's `tick_block` can do what `DiodeBlock.updateNeighborsInFront` does.
+    /// False, with nothing done, off an authoritative server, for a position that is not loaded,
+    /// or for an invalid `source`.
+    fn update_neighbors(
+        &mut self,
+        _pos: [i32; 3],
+        _source: BlockState,
+        _update: crate::NeighbourUpdate,
+    ) -> bool {
+        unimplemented!("LevelWriteHost::update_neighbors")
+    }
+    /// Tell the block at `pos` that `source`'s block beside it changed (`Level.neighborChanged`),
+    /// as `LevelRef::neighbor_changed` does: a diode tells the block in front of it this before
+    /// updating that block's neighbours. False as for `update_neighbors`.
+    fn neighbor_changed(&mut self, _pos: [i32; 3], _source: BlockState) -> bool {
+        unimplemented!("LevelWriteHost::neighbor_changed")
     }
 }
 

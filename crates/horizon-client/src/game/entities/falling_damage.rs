@@ -704,8 +704,8 @@ mod tests {
     use horizon_client::{items::ItemStack, motion::PlayerMotion};
     use horizon_core::{equipment_slot::EquipmentSlot, geometry::Vec3};
     use mod_api::{
-        ArmorHurtEvent, DamageItemEvent, Flow, Hooks, ItemPart, LivingIncomingDamageEvent,
-        Registrar, RegistrationContext, ServerHost,
+        ArmorHurtEvent, DamageItemEvent, Flow, Hooks, ItemPart, LevelRandomHost,
+        LivingIncomingDamageEvent, Registrar, RegistrationContext, ServerHost,
     };
     use std::sync::{Arc, Mutex};
 
@@ -733,7 +733,7 @@ mod tests {
         }
         fn living_incoming_damage(
             &self,
-            _: &mut dyn mod_api::HitHost,
+            _: &mut dyn LevelRandomHost,
             _: &mut LivingIncomingDamageEvent<'_>,
         ) -> Flow {
             let mut log = self.0.lock().unwrap();

@@ -43,8 +43,6 @@ pub enum HostAccess {
     Read,
     /// A level host, for a receiver that is a level but not `GameLevel`.
     Level,
-    /// A damage hit's level host (`HitHost`), extending `LevelRandomHost` with victim/causing views.
-    Hit,
 }
 
 /// A hook fired in a load phase, which takes that phase's context instead of a host.

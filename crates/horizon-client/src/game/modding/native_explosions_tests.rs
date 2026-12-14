@@ -12,8 +12,8 @@ use horizon_core::{
 };
 use mod_api::{
     EntityRef, ExplodeError, ExplosionCalculator, ExplosionDetonateEvent, ExplosionInteraction,
-    ExplosionSettings, ExplosionStartEvent, Flow, Hooks, LivingDamagePostEvent, LivingDeathEvent,
-    ModEntry, ServerHost,
+    ExplosionSettings, ExplosionStartEvent, Flow, Hooks, LevelRandomHost, LivingDamagePostEvent,
+    LivingDeathEvent, ModEntry, ServerHost,
     wire::{Reader, Writer},
 };
 use std::sync::{Arc, Mutex};
@@ -528,7 +528,7 @@ impl Hooks for Listener {
     }
     fn living_damage_post(
         &self,
-        _: &mut dyn mod_api::HitHost,
+        _: &mut dyn LevelRandomHost,
         event: &mut LivingDamagePostEvent<'_>,
     ) {
         let heard = (i64::from(event.entity), event.source.damage_type.to_owned());

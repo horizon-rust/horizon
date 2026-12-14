@@ -32,14 +32,38 @@ impl Game<'_> {
                     off_hand: self.offhand.as_ref(),
                     attachments: Some(&self.player_state.attachments),
                 };
-                let causer = (causing != 0)
-                    .then(|| {
-                        self.mobs
-                            .iter()
-                            .find(|m| m.id as i32 == causing && !m.removed)
-                            .map(horizon_client::health::LivingBody::Mob)
-                    })
-                    .flatten();
+                let causer =
+                    (causing != 0)
+                        .then(|| {
+                            self.mobs
+                                .iter()
+                                .find(|m| m.id as i32 == causing && !m.removed)
+                                .map(horizon_client::health::LivingBody::Mob)
+                                .or_else(|| {
+                                    let guest =
+                                        self.lan.as_ref()?.hub.guests.iter().find(|guest| {
+                                            guest.placed && guest.entity_id == causing
+                                        })?;
+                                    let motion = guest.motion.as_ref()?;
+                                    Some(horizon_client::health::LivingBody::Player(
+                                        horizon_client::health::PlayerBody {
+                                            entity_id: causing,
+                                            uuid: Some(guest.uuid),
+                                            health: motion.health.health(),
+                                            absorption: motion.health.absorption(),
+                                            attributes: Some(&motion.attributes),
+                                            effects: Some(&guest.effects),
+                                            main_hand: guest
+                                                .inventory
+                                                .get(guest.selected)
+                                                .and_then(Option::as_ref),
+                                            off_hand: guest.offhand.as_ref(),
+                                            attachments: Some(&guest.attachments),
+                                        },
+                                    ))
+                                })
+                        })
+                        .flatten();
                 horizon_client::health::DamageLevel::of(
                     &mut self.world,
                     self.pack.assets.registry,
@@ -93,10 +117,20 @@ impl Game<'_> {
             self.refresh_armor_protection();
         }
         let mut level = player_hit_level!();
-        self.player
+        let outcome = self
+            .player
             .as_mut()
             .ok_or("missing damage target")?
-            .finish_hurt(&mut level, &self.health_resources, rules, hit)
+            .finish_hurt(&mut level, &self.health_resources, rules, hit)?;
+        // Tell the local player's active input device at the accepted-damage point. Polling
+        // health later can miss a complete simulation step, and a guest's damage belongs to that
+        // guest rather than the host's controller.
+        if self.lan_acting.is_none() && outcome.dealt > 0.0 {
+            self.input_feedback(horizon_client::input_source::Feedback::Hurt(
+                outcome.dealt,
+            ));
+        }
+        Ok(outcome)
     }
     /// The armor hits among a tick's motion events (`Player.hurtArmor` from
     /// `getDamageAfterArmorAbsorb`), whatever the damage: a mob, an explosion,
@@ -255,11 +289,11 @@ impl Game<'_> {
             }
         }
     }
+    /// `ItemStack.hurtAndBreak(amount, player, hand.asEquipmentSlot())` of the
+    /// acting hand, whose stack `damage_held_in_slot` wears.
     pub(super) fn damage_held(&mut self, amount: u32) {
-        self.damage_held_in_slot(
-            amount,
-            horizon_core::equipment_slot::EquipmentSlot::MainHand,
-        );
+        let slot = self.acting_hand_slot();
+        self.damage_held_in_slot(amount, slot);
     }
     /// `InteractionHand.asEquipmentSlot`: the slot of the hand that acts, whose
     /// break (`LivingEntity.onEquippedItemBroken`) the caller reports.

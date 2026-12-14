@@ -202,7 +202,7 @@ impl mod_api::Hooks for Hooks {
     }
     fn living_incoming_damage(
         &self,
-        host: &mut dyn mod_api::HitHost,
+        host: &mut dyn mod_api::LevelRandomHost,
         event: &mut mod_api::LivingIncomingDamageEvent<'_>,
     ) -> mod_api::Flow {
         if event.kind == "minecraft:player" {

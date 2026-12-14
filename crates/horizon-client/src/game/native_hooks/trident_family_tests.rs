@@ -13,7 +13,8 @@ use horizon_client::{
 };
 use horizon_core::{geometry::Vec3, nbt::Tag, position::ChunkPos};
 use mod_api::{
-    Flow, Hooks, HurtSource, LivingDeathEvent, LivingIncomingDamageEvent, ModEntry, ServerHost,
+    Flow, Hooks, HurtSource, LevelRandomHost, LivingDeathEvent, LivingIncomingDamageEvent,
+    ModEntry, ServerHost,
 };
 use std::sync::{Arc, Mutex};
 
@@ -48,7 +49,7 @@ struct Probe(Arc<Mutex<Seen>>);
 impl Hooks for Probe {
     fn living_incoming_damage(
         &self,
-        _: &mut dyn mod_api::HitHost,
+        _: &mut dyn LevelRandomHost,
         event: &mut LivingIncomingDamageEvent<'_>,
     ) -> Flow {
         self.0.lock().unwrap().incoming.push(Hit::new(
@@ -346,10 +347,8 @@ fn unlistened_projectile_factory_keeps_family_without_copying_weapon() {
                         ProjectileKind::Trident { critical: false },
                         ProjectileKind::Snowball,
                     ] {
-                        let is_arrow = matches!(
-                            kind,
-                            ProjectileKind::Arrow { .. } | ProjectileKind::Trident { .. }
-                        );
+                        let is_arrow =
+                            matches!(kind, ProjectileKind::Arrow { .. } | ProjectileKind::Trident { .. });
                         let mut shot = Projectile::new(kind, Vec3::ZERO, None);
                         shot.id = 71;
                         if let Some(arrow) = shot.arrow.as_mut() {

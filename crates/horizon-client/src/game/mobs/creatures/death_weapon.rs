@@ -75,6 +75,7 @@ impl Game<'_> {
                     source,
                     aim,
                     [projectile.velocity.x, projectile.velocity.z],
+                    matches!(projectile.kind, ProjectileKind::LargeFireball { .. }),
                 )
             });
         // The hurt's own sounds and events (a primed sulfur cube's
@@ -259,11 +260,7 @@ impl Game<'_> {
                 direct,
             }
         });
-        let vehicle = m
-            .extra
-            .mount
-            .and_then(|id| self.mobs.iter().find(|o| o.id == id))
-            .map(|o| LootEntity::new(&o.kind.id));
+        let vehicle = self.vehicle_loot_entity(m.extra.mount);
         let kind = crate::game::native_hooks::mob_kind(m);
         let death = drops::Death {
             loot: &loot,

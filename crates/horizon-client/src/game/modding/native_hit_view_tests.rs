@@ -8,9 +8,9 @@ use horizon_core::geometry::Vec3;
 use horizon_core::nbt::{Compound, JavaString, Tag};
 use horizon_items::items::ItemStack;
 use mod_api::{
-    AttachmentCodec, AttachmentError, AttachmentType, Attachments, Flow, Hand, HitHost, Holder,
-    Hooks, HurtSource, LivingDamagePostEvent, LivingDamagePreEvent, LivingIncomingDamageEvent,
-    ModEntry, WorldEpoch,
+    AttachmentCodec, AttachmentError, AttachmentType, Attachments, Flow, Hand, Holder, Hooks,
+    HurtSource, LevelRandomHost, LivingDamagePostEvent, LivingDamagePreEvent,
+    LivingIncomingDamageEvent, ModEntry, WorldEpoch,
 };
 use std::sync::{Arc, Mutex};
 
@@ -125,12 +125,9 @@ struct Snapshot {
     sync_refused: Result<(), AttachmentError>,
 }
 
-fn capture(level: &mut dyn HitHost, which: bool) -> Option<Snapshot> {
-    let view = if which {
-        level.victim()?
-    } else {
-        level.causing()?
-    };
+fn capture(level: &mut dyn LevelRandomHost, which: bool) -> Option<Snapshot> {
+    let hit = level.hit()?;
+    let view = if which { hit.victim()? } else { hit.causing()? };
     let id = view.id();
     let entity_epoch = view.entity().epoch().get();
     let holder = view.holder();
@@ -186,7 +183,7 @@ struct Inspector(Arc<Mutex<Log>>);
 impl Hooks for Inspector {
     fn living_incoming_damage(
         &self,
-        level: &mut dyn HitHost,
+        level: &mut dyn LevelRandomHost,
         _: &mut LivingIncomingDamageEvent<'_>,
     ) -> Flow {
         let victim = capture(level, true);
@@ -199,7 +196,7 @@ impl Hooks for Inspector {
             .push(("incoming", victim, causing, level_write));
         Flow::Continue
     }
-    fn living_damage_pre(&self, level: &mut dyn HitHost, _: &mut LivingDamagePreEvent<'_>) {
+    fn living_damage_pre(&self, level: &mut dyn LevelRandomHost, _: &mut LivingDamagePreEvent<'_>) {
         let victim = capture(level, true);
         let causing = capture(level, false);
         let level_write = MARKER.set(level, Holder::Level, 22);
@@ -209,7 +206,11 @@ impl Hooks for Inspector {
             .entries
             .push(("pre", victim, causing, level_write));
     }
-    fn living_damage_post(&self, level: &mut dyn HitHost, _: &mut LivingDamagePostEvent<'_>) {
+    fn living_damage_post(
+        &self,
+        level: &mut dyn LevelRandomHost,
+        _: &mut LivingDamagePostEvent<'_>,
+    ) {
         let victim = capture(level, true);
         let causing = capture(level, false);
         let level_write = MARKER.set(level, Holder::Level, 33);
