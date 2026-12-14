@@ -1731,6 +1731,13 @@ mod tests {
             for cell in &search_cells[1..] {
                 assert!(cell.1.is_none());
             }
+            // Hover the filtered result and the cell where dirt was before filtering.
+            let [x, y, _, _] = search_cells[0].0;
+            game.cursor = (x + 8.0, y + 8.0);
+            assert_eq!(game.screen_hovered_stack_in_batch(&batch), cells[0].1);
+            let [x, y, _, _] = search_cells[1].0;
+            game.cursor = (x + 8.0, y + 8.0);
+            assert_eq!(game.screen_hovered_stack_in_batch(&batch), None);
         });
     }
 }
