@@ -37,6 +37,10 @@ def main():
                     "game::remote_vehicles::tests::steering_mount_control_matches_vanilla",
                     "--", "--exact", "--ignored"], cwd=lab.ROOT, env=env, check=True)
     print("mount control: 32 vanilla cases match; four controllers predict forward movement and send MoveVehicle")
+    env["HORIZON_MOUNT_BODY_REFERENCE"] = str(work / "mount-body-reference.json")
+    subprocess.run(["cargo", "test", "-p", "horizon-client", "--lib",
+                    "game::mount_menu::tests::mount_body_wire_restrictions_and_removal",
+                    "--", "--exact"], cwd=lab.ROOT, env=env, check=True)
 
 
 if __name__ == "__main__":

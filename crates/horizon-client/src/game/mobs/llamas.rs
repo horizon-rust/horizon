@@ -194,14 +194,7 @@ impl Game<'_> {
             && self.body_armor_fits(m.species(), &m.kind.id, held)
             && m.extra.body_id().is_none()
         {
-            let mut stack = held.clone();
-            stack.count = 1;
-            self.mobs[index].extra.set_body_stack(Some(stack));
-            self.llama_sound(index, "entity.llama.swag", 1.0);
-            self.consume_held_for_transfer();
-            let id = self.mobs[index].id;
-            let pos = self.mobs[index].position;
-            self.mob_equip_event(id, [pos.x, pos.y, pos.z], true);
+            self.equip_mount_body(index, held.clone());
             return true;
         }
         // TraderLlama.doPlayerRide: not while a wandering trader leads it.

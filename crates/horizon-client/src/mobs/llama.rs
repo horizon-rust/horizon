@@ -239,8 +239,7 @@ pub(super) fn carpet(m: &Mob) -> Option<&str> {
         .and_then(|i| i.strip_prefix("minecraft:"))
         .and_then(|i| i.strip_suffix("_carpet"))
 }
-/// `LlamaDecorLayer`: the trader llama's blanket fallback when no body
-/// equipment layer is drawn (or on a baby trader llama).
+/// `LlamaDecorLayer.submit`: a trader blanket for a baby or a missing body asset id.
 pub fn trader_decor(m: &Mob) -> Option<(&'static str, &'static str)> {
     let baby = m.is_baby();
     let model = if baby {

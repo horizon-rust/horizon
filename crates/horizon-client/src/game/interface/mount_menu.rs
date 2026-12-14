@@ -21,6 +21,23 @@ pub(super) const CHEST: usize = 710;
 /// `AbstractChestedHorse.INV_CHEST_COUNT` and `getInventoryColumns`.
 const CHEST_SIZE: usize = 15;
 const COLUMNS: usize = 5;
+/// The most chest columns a remote mount packet may open (`columns * 3`
+/// chest slots): 85 columns are 255 slots, past every vanilla count (0, or a
+/// llama's strength, or 5 for a chested donkey or mule) and any modded count
+/// in practice, and the bound keeps a hostile packet from allocating an
+/// unbounded menu. Vanilla itself bounds the count only by the packet's
+/// varint (`AbstractMountInventoryMenu.getInventorySize` is `columns * 3`).
+pub(super) const MAX_MOUNT_COLUMNS: usize = 85;
+
+/// The chest column count a remote mount packet opens with: every supplied
+/// count, with a non-positive count read as none (vanilla's menu adds chest
+/// slots only `if (inventoryColumns > 0)`) and an absurd count held to
+/// [`MAX_MOUNT_COLUMNS`].
+pub(super) fn remote_mount_columns(columns: i32) -> usize {
+    usize::try_from(columns)
+        .unwrap_or(0)
+        .min(MAX_MOUNT_COLUMNS)
+}
 
 /// `AbstractHorse.getInventoryColumns`: five for a donkey's or mule's chest,
 /// a llama's strength for its chest, else none.
@@ -146,14 +163,18 @@ impl Game<'_> {
         else {
             return false;
         };
+        // `handleMountScreenOpen` sizes the mount container from the
+        // packet's columns (`getInventorySize(columns) == columns * 3`); the
+        // caller has already held a non-positive or absurd count in bounds.
+        let columns = columns.min(MAX_MOUNT_COLUMNS);
         self.mount_menu.open = Some(Open {
             mob: entity,
             species,
             kind,
-            columns: columns.min(COLUMNS),
+            columns,
             saddle: None,
             armor: None,
-            items: vec![None; CHEST_SIZE],
+            items: vec![None; columns * 3],
             show_saddle: shows_saddle(species),
             show_armor: shows_body(species),
         });
@@ -324,7 +345,7 @@ impl Game<'_> {
         items.resize(keep, None);
         m.extra.items = items;
         let (x, z) = (at[0].floor() as i32 >> 4, at[2].floor() as i32 >> 4);
-        self.world.modified.insert((x, z));
+        self.world.mark_dirty((x, z));
         // `LivingEntity.onEquipItem`: `playSeededSound` at the mount's feet on
         // its own `getSoundSource()`, unless it is silent.
         if let Some(sound) = sound
@@ -388,7 +409,7 @@ impl Game<'_> {
             ARMOR => Some((8.0, 36.0)),
             _ if i >= CHEST => {
                 let n = i - CHEST;
-                (n < open.columns * 3).then(|| {
+                (open.columns > 0 && n < open.columns * 3).then(|| {
                     (
                         80.0 + (n % open.columns) as f32 * 18.0,
                         18.0 + (n / open.columns) as f32 * 18.0,
@@ -402,7 +423,9 @@ impl Game<'_> {
         match self.mount_menu.open.as_ref() {
             Some(open) if i == SADDLE => &open.saddle,
             Some(open) if i == ARMOR => &open.armor,
-            Some(open) if i >= CHEST && i - CHEST < CHEST_SIZE => &open.items[i - CHEST],
+            // The chest storage is sized to the open menu (a remote menu's
+            // supplied columns times three, a local one's `CHEST_SIZE`).
+            Some(open) if i >= CHEST && i - CHEST < open.items.len() => &open.items[i - CHEST],
             _ => &self.scratch_slot,
         }
     }
@@ -410,7 +433,7 @@ impl Game<'_> {
         match self.mount_menu.open.as_mut() {
             Some(open) if i == SADDLE => &mut open.saddle,
             Some(open) if i == ARMOR => &mut open.armor,
-            Some(open) if i >= CHEST && i - CHEST < CHEST_SIZE => &mut open.items[i - CHEST],
+            Some(open) if i >= CHEST && i - CHEST < open.items.len() => &mut open.items[i - CHEST],
             _ => &mut self.scratch_slot,
         }
     }
@@ -422,9 +445,36 @@ impl Game<'_> {
         kind: &str,
         stack: &ItemStack,
     ) -> bool {
-        let builtin = self.remote.as_ref().map(|r| &*r.builtin);
+        let builtin = self
+            .remote
+            .as_ref()
+            .map(|r| &*r.builtin)
+            .or_else(|| self.lan.as_ref().map(|lan| &lan.hub.sync_data().builtin));
         let tags = &world_stations!(self).enchantments.entity_tags;
         body_armor_fits_with(species, kind, stack, self.res.items(), tags, builtin)
+    }
+    /// `LivingEntity.onEquipItem` for body equipment put on by hand.
+    pub(in crate::game) fn equip_mount_body(&mut self, index: usize, mut stack: ItemStack) {
+        stack.count = 1;
+        let sound = horizon_client::item_sync::equip_sound(&stack, self.res.items())
+            .unwrap_or_else(|| "minecraft:item.armor.equip_generic".into());
+        let sound = self.mod_equip_sound(&stack, "body", Some(sound));
+        let m = &mut self.mobs[index];
+        m.extra.set_body_stack(Some(stack));
+        horizon_client::mobs::finalize::guarantee_equipped_drop(m, horizon_items::equipment::BODY);
+        let id = m.id;
+        let feet = [m.position.x, m.position.y, m.position.z];
+        if !m.silent
+            && let Some(sound) = sound
+        {
+            self.audio
+                .play_seeded(&sound, Some(feet), 1.0, 1.0, m.random.next_long(), None);
+        }
+        self.consume_held_for_transfer();
+        self.mob_equip_event(id, feet, true);
+        self.world
+            .modified
+            .insert((feet[0].floor() as i32 >> 4, feet[2].floor() as i32 >> 4));
     }
     /// `ArmorSlot.mayPlace` and the stack limits of the mount's slots.
     pub(super) fn mount_slot_rules(&self, slot: usize, stack: &ItemStack) -> (bool, u32) {
@@ -755,6 +805,110 @@ mod tests {
             Some(Tag::Compound(Default::default())),
         );
         stack
+    }
+
+    #[test]
+    fn a_remote_mount_packet_keeps_its_supplied_columns() {
+        // Vanilla opens the chest the packet named, past the five a vanilla
+        // donkey, mule or llama carries; none and negative counts open none.
+        assert_eq!(remote_mount_columns(0), 0);
+        assert_eq!(remote_mount_columns(-3), 0);
+        assert_eq!(remote_mount_columns(i32::MIN), 0);
+        assert_eq!(remote_mount_columns(5), 5);
+        assert_eq!(remote_mount_columns(6), 6);
+        assert_eq!(remote_mount_columns(9), 9);
+        assert_eq!(remote_mount_columns(15), 15);
+        // An absurd count is held in bounds instead of allocating a menu
+        // of billions of slots.
+        assert_eq!(remote_mount_columns(i32::MAX), MAX_MOUNT_COLUMNS);
+    }
+
+    /// `VanillaCommandExecOracle.writeMountControlReference`: the same three
+    /// stacks as a guest's delimited patches, in horse, llama, nautilus order.
+    #[test]
+    fn mount_body_wire_restrictions_and_removal() {
+        use horizon_protocol::item::{Stack, WirePatch, component::EQUIPPABLE};
+        use horizon_protocol::registry::{Builtin, Dynamic, Ids};
+
+        let mut builtin = Builtin::default();
+        let mut components = vec![String::new(); EQUIPPABLE as usize + 1];
+        components[EQUIPPABLE as usize] = "minecraft:equippable".into();
+        builtin.registries.insert(
+            "minecraft:data_component_type".into(),
+            Ids::from_names(components),
+        );
+        builtin.registries.insert(
+            "minecraft:item".into(),
+            Ids::from_names(vec![
+                "minecraft:stick".into(),
+                "minecraft:iron_horse_armor".into(),
+            ]),
+        );
+        builtin.registries.insert(
+            "minecraft:entity_type".into(),
+            Ids::from_names(vec!["minecraft:horse".into()]),
+        );
+        builtin.registries.insert(
+            "minecraft:sound_event".into(),
+            Ids::from_names(vec!["custom:equip".into()]),
+        );
+        let decode = |item, patch: Vec<u8>| {
+            let mut raw = Stack::new(item, 1);
+            (raw.added, raw.removed) = WirePatch::decode(&patch).unwrap();
+            raw.wire = WirePatch(Some(patch.into()));
+            horizon_client::item_sync::from_network(&raw, &builtin, &Dynamic::default())
+        };
+        let stick = |holders: &[u8]| {
+            // Body, sound holder 0, no asset or overlay, present holder set.
+            let mut value = vec![6, 1, 0, 0, 1];
+            value.extend_from_slice(holders);
+            value.extend_from_slice(&[1, 1, 1, 1, 0, 1]);
+            let mut patch = vec![1, 0, EQUIPPABLE as u8, value.len() as u8];
+            patch.extend(value);
+            decode(0, patch)
+        };
+        let restricted = stick(&[2, 0]);
+        let nobody = stick(&[1]);
+        let stripped = decode(1, vec![0, 1, EQUIPPABLE as u8]);
+        let items = test_items();
+        let tags = test_tags();
+        assert_eq!(
+            horizon_client::item_sync::equip_sound(&restricted, &items).as_deref(),
+            Some("custom:equip")
+        );
+        assert!(horizon_client::item_sync::equip_on_interact(
+            &restricted,
+            &items
+        ));
+        assert!(!horizon_client::item_sync::equip_on_interact(
+            &stripped, &items
+        ));
+        let mut actual = Vec::new();
+        for stack in [&restricted, &nobody, &stripped] {
+            for (species, kind) in [
+                (Species::Horse, "minecraft:horse"),
+                (Species::Llama, "minecraft:llama"),
+                (Species::Nautilus, "minecraft:nautilus"),
+            ] {
+                let fits = body_armor_fits_with(species, kind, stack, &items, &tags, Some(&builtin));
+                // The shared LAN menu reads the saved component rather than the wire.
+                assert_eq!(
+                    fits,
+                    horizon_client::mobs::equip::equippable_in_slot(
+                        &items, &tags, stack, "body", kind
+                    )
+                );
+                actual.push(fits);
+            }
+        }
+        assert_eq!(
+            actual,
+            [true, false, false, false, false, false, false, false, false]
+        );
+        if let Some(path) = std::env::var_os("HORIZON_MOUNT_BODY_REFERENCE") {
+            let expected: Vec<bool> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

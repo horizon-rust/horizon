@@ -154,6 +154,10 @@ fn mount_body_layers_resolve_from_equippable_asset() {
         )]
     );
 
+    // An asset id suppresses the blanket even if it supplies no llama layers.
+    let missing = worn("minecraft:stick", "body", Some("example:missing"));
+    assert!(drawn(&of(Species::TraderLlama, missing)).is_empty());
+
     let mut stripped_nautilus = ItemStack::new("minecraft:golden_nautilus_armor", 1);
     stripped_nautilus.data_mut().set_other(
         "!minecraft:equippable",
