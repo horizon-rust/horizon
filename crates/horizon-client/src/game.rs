@@ -10112,6 +10112,11 @@ impl Game<'_> {
                 if self.pack_reload.is_none() && self.global_mouse_press(*button) {
                     return;
                 }
+            } else {
+                // Any release ends the drag, as vanilla clears its active
+                // button in `onButton` before the overlay guard — including
+                // a release a gate below drops before its own tracking runs.
+                self.track_drag_button(*button, false);
             }
             // `MouseHandler.onButton`'s `KeyMapping.set(mouseKey, pressed)`:
             // a mouse-bound debug modifier is down while its button is held,

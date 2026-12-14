@@ -713,6 +713,15 @@ mod global_mouse_tests {
                 Some(MouseButton::Other(7)),
                 "the screenshot press is taken while an entry is pending"
             );
+
+            game.handle_window_event_inner(
+                &Loop,
+                mouse(ElementState::Released, MouseButton::Other(7)),
+            );
+            assert_eq!(
+                game.drag_button, None,
+                "a release while an entry is pending still ends the drag"
+            );
         });
     }
 
