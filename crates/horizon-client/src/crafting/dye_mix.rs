@@ -74,10 +74,14 @@ impl Recipes {
         crate::mobs::sheep_dye::dye_color(stack, default)
     }
 
-    /// `DyeColor.findColorMixInRecipes`: the dye colour a two-dye crafting recipe
-    /// makes, when its result carries a `minecraft:dye` component. Candidate items
-    /// for each colour come from items whose default `minecraft:dye` component
-    /// matches, tried in item registry order with `a` in the outer loop.
+    /// `DyeColor.findColorMixInRecipes` (vanilla 26.3): candidates are
+    /// `componentLookup().findAll(DataComponents.DYE, colour)` for each colour
+    /// (either collection empty -> `null`), tried as a 2x1 `CraftingInput` with
+    /// the first colour's items in the outer loop and the second colour's in the
+    /// inner loop. The first assembled result whose `get(DataComponents.DYE)` is
+    /// non-null wins; a matched recipe whose result has no dye component is
+    /// skipped for the next pair. Candidate items here are the items whose
+    /// default `minecraft:dye` component matches, in item registry order.
     pub fn dye_color_mix(&self, context: &LoopContext, a: u8, b: u8) -> Option<u8> {
         let dye1_items = &self.dye_items[usize::from(a) & 15];
         if dye1_items.is_empty() {
@@ -205,8 +209,9 @@ mod tests {
         let yellow = 4;
         let orange = 1;
         let purple = 10;
-        // Outer loop is `a` (red): (crimson_first, amber_first) has dye removed, so
-        // (crimson_first, amber_second) wins before (crimson_second, amber_first).
+        // Vanilla loop nesting (see `dye_color_mix`): outer loop is `a` (red):
+        // (crimson_first, amber_first) has dye removed, so (crimson_first,
+        // amber_second) wins before (crimson_second, amber_first).
         assert_eq!(recipes.dye_color_mix(&lc, red, yellow), Some(orange));
         // Outer loop is `a` (yellow): (amber_first, crimson_first) has dye removed, so
         // (amber_first, crimson_second) wins with the result's patched `minecraft:dye` component.
@@ -294,10 +299,8 @@ mod tests {
         let dyed_red = recipes
             .craft(&lc, &[Some(helmet.clone()), Some(red_stone), None, None], 2)
             .expect("custom stack with minecraft:dye component should dye armor");
-        assert_eq!(
-            dyed_red.data().and_then(|d| d.dyed_color),
-            Some(crate::block_entity_render::DYES[14].1 as i32)
-        );
+        // Independent vanilla `DyeColor` texture diffuse colours: red, blue.
+        assert_eq!(dyed_red.data().and_then(|d| d.dyed_color), Some(0xB02E26));
 
         // Dye item with `minecraft:dye` overridden to blue -> dyes blue, not red.
         let mut blue_override = ItemStack::new("minecraft:red_dye", 1);
@@ -311,10 +314,7 @@ mod tests {
                 2,
             )
             .expect("overridden dye component should dye armor");
-        assert_eq!(
-            dyed_blue.data().and_then(|d| d.dyed_color),
-            Some(crate::block_entity_render::DYES[11].1 as i32)
-        );
+        assert_eq!(dyed_blue.data().and_then(|d| d.dyed_color), Some(0x3C44AA));
 
         // Dye item with `!minecraft:dye` removed -> does not match.
         let mut stripped_dye = ItemStack::new("minecraft:red_dye", 1);
