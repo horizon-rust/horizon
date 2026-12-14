@@ -193,7 +193,8 @@ fn distant_zombie_kept(
 ) -> Option<(bool, bool)> {
     // Needs the prepared game resources.
     std::env::var_os("HORIZON_TEST_RESOURCES")?;
-    let mut game = crate::game::native_machines::tests::server_game();
+    let mut resources = None;
+    let mut game = crate::game::native_machines::tests::server_game(&mut resources);
     game.build_registries();
     game.set_allow_commands(true);
     // The unopened fixture starts in Peaceful, which refuses /summon zombie.

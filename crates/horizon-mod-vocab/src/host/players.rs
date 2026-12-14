@@ -384,6 +384,15 @@ pub trait PlayersClientHost {
     /// from `player_tick_pre`). A spectator or no local player is left alone.
     #[access(WorldOnly)]
     fn set_local_player_on_ground(&mut self, on_ground: bool);
+    /// Side: client.
+    /// For a client mod: sets the local player's raw glide flag
+    /// (`LivingEntity.startFallFlying`), typically from `player_tick_pre` so the tick's own
+    /// glide detection sends `START_FALL_FLYING` as a jump-started glide does. Does not run
+    /// `Player.tryToStartFallFlying` eligibility checks (glider item, ground, flight,
+    /// levitation, fluid or vehicle); this is a client prediction that the server may clear.
+    /// True when the client has a local player; false otherwise.
+    #[access(WorldOnly)]
+    fn start_local_player_gliding(&mut self) -> bool;
 }
 /// The handles' reads of the `players` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -564,6 +573,14 @@ pub trait PlayersBackend {
     #[access(WorldOnly)]
     fn player_permission_level(&self, player: PlayerRef) -> Option<u8>;
     /// Side: server.
+    /// `MinecraftServer.isSingleplayerOwner`: whether `player` is the integrated
+    /// server's owner, comparing the connected player's name with the launch
+    /// profile's name ignoring case (UUIDs are not compared, and permission
+    /// level does not affect the answer). `false` on a dedicated server, on a
+    /// client, or for a stale or unavailable handle.
+    #[access(WorldOnly)]
+    fn player_is_singleplayer_owner(&self, player: PlayerRef) -> bool;
+    /// Side: server.
     /// `Player.hasInfiniteMaterials`: the `instabuild` ability, which
     /// creative mode gives.
     #[access(WorldOnly)]
@@ -606,6 +623,14 @@ pub trait PlayersBackend {
         face: BlockFace,
         stack: &ItemStack,
     ) -> Option<bool>;
+    /// Side: server.
+    /// `ServerLevel.mayInteract(player, pos)`: whether spawn protection and the
+    /// world border permit interaction at this block. This is one check to use
+    /// before a player-directed write, alongside any applicable build and item
+    /// rules. None for a stale or unavailable player or one in another level
+    /// than the one in place.
+    #[access(WorldOnly)]
+    fn player_may_interact(&self, player: PlayerRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
     /// `ServerPlayer.canHarmPlayer(other)`: whether `player` may hurt `other`: the `pvp` game
     /// rule is on, and their teams allow it (allies on a team without friendly fire cannot,
@@ -1742,6 +1767,8 @@ pub trait PlayersBackendMut {
     /// (not the level in place, where the player is), `UnknownState`, `OutOfWorld`, `NotLoaded`
     /// and `Unchanged` (that state already stands there, or the write was refused as
     /// `level_set_block` returns false).
+    /// Before calling this for a player-directed action, use `PlayerRef::may_interact`
+    /// to check spawn protection and the world border.
     #[access(WorldOnly)]
     fn player_place_block(
         &mut self,
@@ -1931,4 +1958,21 @@ pub trait PlayersBackendMut {
     /// stale, unavailable or fake player and a client.
     #[access(WorldOnly)]
     fn player_select_entities(&mut self, player: PlayerRef, token: &str) -> Option<Vec<EntityRef>>;
+    /// Side: server.
+    /// `BlockState.getCloneItemStack(level, pos, include_data)`: the stack Pick Block gives
+    /// this player for the block at `pos`, before `addBlockDataToItem`. Returns the block's
+    /// own clone item (such as a crop's seed or a piston head's piston) unless a block part's
+    /// `clone_item_stack` answers in its place (run with this player as the acting player).
+    /// Block-entity data is not copied onto the stack; reach and game mode are not checked,
+    /// and nothing is given to the player. None for air (an empty stack), a stale or
+    /// unavailable player, a dead player, a level other than the one in place, an unloaded
+    /// position, or a client.
+    #[access(WorldOnly)]
+    fn player_clone_item_stack(
+        &mut self,
+        player: PlayerRef,
+        level: LevelRef,
+        pos: [i32; 3],
+        include_data: bool,
+    ) -> Option<ItemStack>;
 }
