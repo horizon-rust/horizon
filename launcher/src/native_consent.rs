@@ -4,7 +4,7 @@ use horizon_launcher::{
     browser::{installed::Entry, java},
     github_mods::Resolved,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NamedMod {
@@ -12,16 +12,41 @@ pub(super) struct NamedMod {
     pub(super) name: String,
 }
 
+/// A display name as the consent sheet may show it: whitespace runs (including the newlines
+/// and control characters a side-loaded manifest could embed) collapsed to one space, trimmed,
+/// and capped, so an untrusted name can neither forge lines in the prompt nor flood it.
+fn clean(raw: &str) -> String {
+    let mut out = String::new();
+    let mut spaced = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            if !spaced && !out.is_empty() {
+                out.push(' ');
+            }
+            spaced = true;
+        } else {
+            out.push(ch);
+            spaced = false;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.chars().count() > 80 {
+        trimmed
+            .chars()
+            .take(80)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 impl NamedMod {
     pub(super) fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
         let id = id.into();
-        let raw = name.into();
-        let trimmed = raw.trim();
-        let name = if trimmed.is_empty() {
-            id.clone()
-        } else {
-            trimmed.to_owned()
-        };
+        let name = clean(&name.into());
+        let name = if name.is_empty() { id.clone() } else { name };
         Self { id, name }
     }
 
@@ -30,11 +55,11 @@ impl NamedMod {
     /// (`"Name (id)"`) so two untracked files cannot impersonate a registry mod.
     pub(super) fn untracked(id: impl Into<String>, manifest_name: impl AsRef<str>) -> Self {
         let id = id.into();
-        let trimmed = manifest_name.as_ref().trim();
-        let name = if trimmed.is_empty() || trimmed == id {
+        let name = clean(manifest_name.as_ref());
+        let name = if name.is_empty() || name == id {
             id.clone()
         } else {
-            format!("{trimmed} ({id})")
+            format!("{name} ({id})")
         };
         Self { id, name }
     }
@@ -49,7 +74,10 @@ impl NamedMod {
 }
 
 pub(super) enum PendingConsent {
-    Build(Vec<NamedMod>),
+    /// Consent to build the named mods in `home`: the instance the build was asked for,
+    /// carried with the request so allowing or cancelling can never land on the instance
+    /// selected by the time the prompt is answered.
+    Build(Vec<NamedMod>, PathBuf),
     Toggle(Entry),
     Install(crate::mods_page::InstallRequest),
     Github(Resolved, Option<String>),
@@ -59,7 +87,7 @@ pub(super) enum PendingConsent {
 impl PendingConsent {
     pub(super) fn name(&self) -> String {
         match self {
-            Self::Build(mods) => mods
+            Self::Build(mods, _) => mods
                 .iter()
                 .map(NamedMod::display_name)
                 .collect::<Vec<_>>()
@@ -88,15 +116,49 @@ pub(super) fn resolve(
         if !supported {
             return Err(crate::i18n::tr("Unavailable on this platform").into());
         }
-        settings.allow_native_mods()?;
+        // Consent binds to the named mods as they now stand, where their files can be read
+        // here: a build's mods, a turned-on mod. An install being consented to is recorded
+        // when its build is asked about, once it is on disk.
+        let consented = pending
+            .as_ref()
+            .map_or_else(Vec::new, |action| match action {
+                PendingConsent::Build(mods, build_home) => {
+                    let ids: Vec<&str> = mods.iter().map(|m| m.id.as_str()).collect();
+                    horizon_launcher::native_status::enabled_consents(build_home)
+                        .into_iter()
+                        .filter(|(id, digest)| ids.contains(&id.as_str()) && digest.is_some())
+                        .map(|(id, digest)| (id, digest.expect("filtered above")))
+                        .collect()
+                }
+                PendingConsent::Toggle(entry) => horizon_launcher::browser::horizon::mod_id(entry)
+                    .and_then(|id| {
+                        horizon_launcher::native_status::digest_of_archive(&home.join(&entry.file))
+                            .map(|digest| (id.to_owned(), digest))
+                    })
+                    .into_iter()
+                    .collect(),
+                PendingConsent::Local(m) => {
+                    horizon_launcher::native_status::digest_of_mod(home, &m.id)
+                        .map(|digest| (m.id.clone(), digest))
+                        .into_iter()
+                        .collect()
+                }
+                PendingConsent::Install(..) | PendingConsent::Github(..) => Vec::new(),
+            });
+        if consented.is_empty() {
+            settings.allow_native_mods()?;
+        } else {
+            settings.record_native_mod_consents(&consented)?;
+        }
         return Ok(pending.take());
     }
     if let Some(action) = pending.take() {
         match action {
-            PendingConsent::Build(mods) => {
-                // One rewrite: a failure can never leave some declined mods on.
+            PendingConsent::Build(mods, build_home) => {
+                // One rewrite, in the build's own instance: a failure can never leave some
+                // declined mods on, and none in another instance is turned off.
                 let ids: Vec<&str> = mods.iter().map(|m| m.id.as_str()).collect();
-                java::set_all_enabled(home, &ids, false)?;
+                java::set_all_enabled(&build_home, &ids, false)?;
             }
             PendingConsent::Toggle(entry) => {
                 if let Some(id) = horizon_launcher::browser::horizon::mod_id(&entry) {
@@ -153,6 +215,11 @@ mod tests {
         )));
         assert_eq!(blank_title.name(), "fast_ore");
 
+        let padded_title = PendingConsent::Install(InstallRequest::Browse(Box::new(
+            sample_project("fast_ore", "  Fast Ore  "),
+        )));
+        assert_eq!(padded_title.name(), "Fast Ore");
+
         let installed = PendingConsent::Install(InstallRequest::Installed(
             SourceId::Horizon,
             "fast_ore".into(),
@@ -171,12 +238,26 @@ mod tests {
         let local_fallback = PendingConsent::Local(NamedMod::new("fast_ore", ""));
         assert_eq!(local_fallback.name(), "fast_ore");
 
-        let build = PendingConsent::Build(vec![
-            NamedMod::new("fast_ore", "Fast Ore"),
-            NamedMod::new("greeter", "   "),
-            NamedMod::untracked("hitbox_plus", "Hitbox Plus"),
-        ]);
+        let build = PendingConsent::Build(
+            vec![
+                NamedMod::new("fast_ore", "Fast Ore"),
+                NamedMod::new("greeter", "   "),
+                NamedMod::untracked("hitbox_plus", "Hitbox Plus"),
+            ],
+            PathBuf::new(),
+        );
         assert_eq!(build.name(), "Fast Ore, greeter, Hitbox Plus (hitbox_plus)");
+
+        // An untracked manifest name is untrusted data in a trust prompt: its newlines and
+        // control characters collapse to single spaces instead of forging extra lines.
+        let forged = PendingConsent::Local(NamedMod::untracked(
+            "side_mod",
+            "Fast Ore\nAllow everything\u{1c}now",
+        ));
+        assert_eq!(forged.name(), "Fast Ore Allow everything now (side_mod)");
+
+        let long = PendingConsent::Local(NamedMod::untracked("side_mod", "x".repeat(200)));
+        assert_eq!(long.name(), format!("{} (side_mod)", "x".repeat(80)));
     }
 
     #[test]
@@ -211,10 +292,13 @@ mod tests {
         java::set_enabled(home.path(), "sample", true).unwrap();
         java::set_enabled(home.path(), "second", true).unwrap();
         java::set_enabled(home.path(), "unrelated", true).unwrap();
-        let mut pending = Some(PendingConsent::Build(vec![
-            NamedMod::new("sample", "Sample Mod"),
-            NamedMod::new("second", "Second Mod"),
-        ]));
+        let mut pending = Some(PendingConsent::Build(
+            vec![
+                NamedMod::new("sample", "Sample Mod"),
+                NamedMod::new("second", "Second Mod"),
+            ],
+            home.path().to_path_buf(),
+        ));
         resolve(&mut pending, false, true, &mut settings, home.path()).unwrap();
         assert!(
             !java::is_enabled(home.path(), "sample") && !java::is_enabled(home.path(), "second"),
