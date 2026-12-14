@@ -135,7 +135,8 @@ impl Game<'_> {
     /// server's, not on a guest's behalf). Otherwise it is a plain assignment.
     fn screen_hooks_heard(&self) -> bool {
         (mod_api::__private::listened(mod_api::HookId::ScreenOpening)
-            || mod_api::__private::listened(mod_api::HookId::ScreenClosing))
+            || mod_api::__private::listened(mod_api::HookId::ScreenClosing)
+            || mod_api::__private::listened(mod_api::HookId::ScreenInitPostV2))
             && self.options.execution_role.is_client()
             && self.lan_acting.is_none()
     }
@@ -166,7 +167,13 @@ impl Game<'_> {
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
         let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
+        let abandoning_menu =
+            leaving_mod_screen && screen != Screen::Inventory && self.mod_screen_menu().is_some();
         self.screen = screen;
+        if leaving_mod_screen {
+            self.native_mod_screen = None;
+            self.native_mod_screen_menu = None;
+        }
         if leaving_mod_screen || owner.is_some() {
             // The mod screen is removed, or a new mod screen takes
             // ownership (`ModScreen` replacing a shown one): the menu
@@ -174,6 +181,9 @@ impl Game<'_> {
             // it, so the new screen cannot inherit it. The hooks already
             // ran, with the snapshot still serving their views.
             self.mod_screen_detached_menu = None;
+        }
+        if abandoning_menu {
+            self.close_container();
         }
         if screen == Screen::Playing {
             // `Gui.setScreen(null)`: `SoundManager.resume` (the grab below
@@ -266,7 +276,11 @@ impl Game<'_> {
                 })
                 .filter(|_| !none),
             rect,
-            slots: if none { 0 } else { self.slot_count() },
+            slots: if none || screen == Screen::Mod {
+                0
+            } else {
+                self.slot_count()
+            },
             mouse: self.cursor(),
             partial_tick: self.clock.fraction() as f32,
         })
@@ -540,11 +554,15 @@ impl Game<'_> {
     /// Fires `screen_init_post` with the screen's built controls in
     /// registration order, applying any removals until the next re-init.
     pub(super) fn run_screen_init_post(&mut self, screen: &ScreenView<'_>) {
-        if let Some(title) = self.title.as_mut() {
-            title.clear_removed_children();
+        self.native_screen_init_post(screen);
+        if !mod_api::__private::listened(mod_api::HookId::ScreenInitPostV2) {
+            return;
         }
+        let is_title = self
+            .title
+            .as_ref()
+            .is_some_and(|title| title.mode.id() == screen.id);
         self.screen_state.removed_children.clear();
-
         let [_, _, rw, rh] = screen.rect;
         let (w, h) = if rw > 0.0 && rh > 0.0 {
             (rw, rh)
@@ -552,13 +570,10 @@ impl Game<'_> {
             self.screen_state.build.size()
         };
 
-        let mut children = if let Some(title) = self.title.as_ref() {
-            let notice = horizon_client::lang::get_or(
-                "horizon.title.not_affiliated",
-                "Not affiliated with Mojang or Microsoft",
-            );
-            let notice_width = HudBatch::text_width(&self.gui.atlas, &notice).ceil();
-            title.init_children(w, h, Some(notice_width))
+        let mut children = if let Some(title) = self.title.as_mut().filter(|_| is_title) {
+            title.clear_removed_children();
+            title.mods = self.settings.mods.installed.len();
+            title.init_children(w, h, &self.gui.atlas)
         } else if screen.id == "paused" {
             self.pause_init_children(w, h)
         } else {
@@ -566,7 +581,7 @@ impl Game<'_> {
         };
 
         let initial_ids: Vec<String> = children.iter().map(|c| c.id.clone()).collect();
-        self.native_screen_init_post(screen, &mut children);
+        self.native_screen_init_post_v2(screen, &mut children);
 
         if initial_ids.is_empty() {
             return;
@@ -580,7 +595,7 @@ impl Game<'_> {
         if removed.is_empty() {
             return;
         }
-        if let Some(title) = self.title.as_mut() {
+        if let Some(title) = self.title.as_mut().filter(|_| is_title) {
             title.set_removed_children(removed);
         } else if screen.id == "paused" {
             self.screen_state.removed_children = removed;
@@ -947,9 +962,10 @@ impl Game<'_> {
         // joined first): its social properties apply from here too, not only
         // while a title exists to poll them.
         crate::title::apply_fetched_account_properties();
+        let held = self.toasts_held();
         let pending = self.title.as_mut().and_then(|title| {
             title.poll_backup();
-            title.take_pending_toast()
+            (!held).then(|| title.take_pending_toast()).flatten()
         });
         if let Some(toast) = pending.and_then(|toast| self.add_system_toast(toast))
             && let Some(title) = self.title.as_mut()
@@ -1062,7 +1078,11 @@ impl Game<'_> {
                         .and_then(|detached| detached.title_snapshot.as_deref())
                 }),
             rect,
-            slots: self.slot_count(),
+            slots: if screen == Screen::Mod {
+                0
+            } else {
+                self.slot_count()
+            },
             mouse: self.cursor(),
             partial_tick: self.clock.fraction() as f32,
         })
@@ -2078,6 +2098,44 @@ impl GameLevel<'_> {
     /// authoritative server, for a position that is not loaded or outside the
     /// build height, an invalid state, or an unchanged state. Never loads a
     /// chunk.
+    /// `LevelWriteHost::update_neighbors`: the neighbour updates of a block change at `pos`
+    /// (`Level.updateNeighborsAt` and its kin), run inside this write. False, with nothing
+    /// done, off an authoritative level, unloaded, or for a `source` that is no block state.
+    pub(super) fn write_update_neighbors(
+        &mut self,
+        ticks: &mut Ticks,
+        pos: [i32; 3],
+        source: BlockStateId,
+        update: horizon_core::neighbour_update::NeighbourUpdate,
+    ) -> bool {
+        if !self.native_authoritative
+            || !self.world.is_loaded_at(pos[0], pos[1], pos[2])
+            || self.registry.state(source).is_none()
+        {
+            return false;
+        }
+        let b = self.behaviours;
+        b.neighbour_update(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), b.block(source), update);
+        true
+    }
+    /// `LevelWriteHost::neighbor_changed`: `Level.neighborChanged` at `pos` for `source`'s
+    /// block beside it, inside this write. False as for `write_update_neighbors`.
+    pub(super) fn write_neighbor_changed(
+        &mut self,
+        ticks: &mut Ticks,
+        pos: [i32; 3],
+        source: BlockStateId,
+    ) -> bool {
+        if !self.native_authoritative
+            || !self.world.is_loaded_at(pos[0], pos[1], pos[2])
+            || self.registry.state(source).is_none()
+        {
+            return false;
+        }
+        let b = self.behaviours;
+        b.neighbor_changed_at(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), b.block(source));
+        true
+    }
     pub(super) fn native_set_block(
         &mut self,
         ticks: &mut Ticks,
@@ -2449,6 +2507,18 @@ impl Game<'_> {
     /// A mod's own screen closes (Escape, or `mod_screen_close`).
     pub(super) fn close_mod_screen(&mut self) {
         if self.screen == Screen::Mod {
+            if self.mod_screen_menu().is_some() {
+                self.set_screen(Screen::Inventory);
+                if self.screen == Screen::Mod {
+                    // `screen_opening` kept it open (or replaced it with another mod screen).
+                    return;
+                }
+                self.pad_clear_focus();
+                self.native_mod_screen = None;
+                self.native_mod_screen_menu = None;
+                self.mod_screen_detached_menu = None;
+                return;
+            }
             self.set_screen(Screen::Playing);
             if self.screen == Screen::Mod {
                 // `screen_opening` kept it open.
@@ -2457,6 +2527,7 @@ impl Game<'_> {
             self.capture(true);
         }
         self.native_mod_screen = None;
+        self.native_mod_screen_menu = None;
         // Removed now (or never up): the detached menu drops with the
         // screen. Kept by a veto, the early return above leaves it up
         // until a later close removes the screen.
@@ -3147,17 +3218,9 @@ impl Game<'_> {
                 if container.is_none() {
                     container = content_container(&state.name);
                 }
-                container.map(|mut c| {
-                    c.slots = c.slots.min(256);
-                    let n = c.slots;
-                    for list in c.faces.iter_mut().chain([&mut c.inputs, &mut c.outputs]) {
-                        list.retain(|&s| s < n);
-                    }
-                    c.menu = c
-                        .menu
-                        .filter(|m| mod_menu(m).is_some_and(|(_, size)| size == n));
-                    Arc::new(c)
-                })
+                container
+                    .and_then(|c| checked_block_container(&state.name, c))
+                    .map(Arc::new)
             });
             if let Some(c) = container {
                 out.insert(i, Arc::clone(c));
@@ -3615,6 +3678,12 @@ impl Game<'_> {
                     value,
                     category: mod_api::__private::setting_category(mod_id, &spec.key)
                         .map(str::to_owned),
+                    show_when: mod_api::__private::setting_visibility(mod_id, &spec.key).map(
+                        |(when_key, value)| NativeSettingVisibility {
+                            key: when_key.to_owned(),
+                            value,
+                        },
+                    ),
                 }
             })
             .collect()
@@ -3798,6 +3867,27 @@ fn mod_menu(name: &str) -> Option<(&'static str, usize)> {
         .into_iter()
         .find(|(menu, _)| *menu == name)
         .or_else(|| horizon_client::containers::mod_menu_type(name).map(|m| (m.id, m.slots)))
+}
+
+/// Validates a mod block's container against the 256-slot save format and strips
+/// out-of-range slot indices or mismatched menus.
+fn checked_block_container(block: &str, mut c: ModContainer) -> Option<ModContainer> {
+    if c.slots > ModContainer::MAX_SLOTS {
+        log::warn!(
+            "refusing mod block container for {block} with {} slots, exceeding the {}-slot save-format limit",
+            c.slots,
+            ModContainer::MAX_SLOTS,
+        );
+        return None;
+    }
+    let n = c.slots;
+    for list in c.faces.iter_mut().chain([&mut c.inputs, &mut c.outputs]) {
+        list.retain(|&s| s < n);
+    }
+    c.menu = c
+        .menu
+        .filter(|m| mod_menu(m).is_some_and(|(_, size)| size == n));
+    Some(c)
 }
 
 /// The container a content mod's block names in `block/<name>.json`; a vanilla
@@ -4073,6 +4163,46 @@ mod tests {
     }
 
     #[test]
+    fn checked_block_container_refuses_over_256_slots_and_accepts_256_slots() {
+        use mod_api::ModContainer;
+        let oversized = ModContainer {
+            slots: 257,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::checked_block_container("ruby:vault", oversized),
+            None
+        );
+
+        let exact = ModContainer {
+            slots: 256,
+            inputs: vec![0, 255, 256],
+            ..Default::default()
+        };
+        let checked = super::checked_block_container("ruby:chest", exact).unwrap();
+        assert_eq!(checked.slots, 256);
+        assert_eq!(checked.inputs, [0, 255]);
+    }
+
+    #[test]
+    fn mod_menu_type_allows_more_than_256_slots() {
+        assert!(horizon_client::containers::register_mod_menu_types([(
+            "ruby:large_menu".into(),
+            257,
+            0,
+            Vec::new(),
+            None,
+            None,
+        )]));
+        let menu = horizon_client::containers::mod_menu_type("ruby:large_menu").unwrap();
+        assert_eq!(menu.slots, 257);
+        assert_eq!(
+            super::mod_menu("ruby:large_menu"),
+            Some(("ruby:large_menu", 257))
+        );
+    }
+
+    #[test]
     fn client_packet_view_exposes_the_type_and_custom_payload_only() {
         use horizon_protocol::packets::{
             configuration::{CustomPayload, Ping},
@@ -4131,18 +4261,86 @@ mod tests {
         super::super::native_entity_refs::tests::with_game(|game| {
             let all = game.enchantments();
             let sharpness = all.iter().find(|e| e.id == "minecraft:sharpness").unwrap();
-            assert_eq!((sharpness.max_level, sharpness.curse), (5, false));
+            assert_eq!(
+                (
+                    sharpness.max_level,
+                    sharpness.weight,
+                    sharpness.anvil_cost,
+                    sharpness.curse,
+                ),
+                (5, 10, 1, false)
+            );
             let binding = all
                 .iter()
                 .find(|e| e.id == "minecraft:binding_curse")
                 .unwrap();
-            assert!(binding.curse);
+            assert_eq!(
+                (
+                    binding.max_level,
+                    binding.weight,
+                    binding.anvil_cost,
+                    binding.curse,
+                ),
+                (1, 1, 8, true)
+            );
+            let mending = all.iter().find(|e| e.id == "minecraft:mending").unwrap();
+            assert_eq!(
+                (
+                    mending.max_level,
+                    mending.weight,
+                    mending.anvil_cost,
+                    mending.curse,
+                ),
+                (1, 2, 4, false)
+            );
             assert!(
                 game.enchantment_min_cost("minecraft:sharpness", 1)
                     .is_some()
             );
             assert_eq!(game.enchantment_min_cost("missing:unknown", 1), None);
         });
+    }
+    #[test]
+    #[ignore = "daily"]
+    fn a_servers_synced_enchantment_reaches_the_registry_reads() {
+        use crate::game::{execution_role::ExecutionRole, game_tests::tests::server_game};
+        use horizon_protocol::connection::Pipe;
+        use std::sync::Arc;
+
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "EnchantReadTest").unwrap();
+        let definition = serde_json::json!({
+            "description": "Drill",
+            "supported_items": "minecraft:diamond_pickaxe",
+            "weight": 3,
+            "max_level": 3,
+            "min_cost": { "base": 11, "per_level_above_first": 7 },
+            "max_cost": { "base": 30, "per_level_above_first": 7 },
+            "anvil_cost": 4,
+            "slots": ["mainhand"],
+            "effects": {}
+        });
+        let synced = game
+            .stations()
+            .enchantments
+            .with_entries([("fixture:drill", &definition)])
+            .expect("fixture:drill is a valid enchantment")
+            .expect("the game's own table lacks fixture:drill");
+        game.remote.as_mut().unwrap().enchantments = Some(Arc::new(synced));
+
+        let all = game.enchantments();
+        let drill = all
+            .iter()
+            .find(|e| e.id == "fixture:drill")
+            .expect("synced enchantment must appear in enchantments()");
+        assert_eq!(
+            (drill.max_level, drill.weight, drill.anvil_cost, drill.curse),
+            (3, 3, 4, false)
+        );
+        assert_eq!(game.enchantment_min_cost("fixture:drill", 2), Some(18));
     }
     #[test]
     #[ignore = "daily"]
