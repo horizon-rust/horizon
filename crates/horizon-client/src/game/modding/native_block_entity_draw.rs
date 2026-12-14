@@ -37,6 +37,11 @@ pub(super) struct StandaloneGeometry {
     fluid_looks: std::cell::RefCell<
         FxHashMap<mod_api::FluidKey, Option<super::native_fluid_render::ResolvedFluidLook>>,
     >,
+    /// The mods' declared fluid looks as staged for this geometry's pack: taken when the
+    /// geometry is built for the pack being published, so drawing never reads the global
+    /// store a later reload is staging into.
+    published_fluid_looks:
+        std::collections::BTreeMap<String, horizon_mod_package::content::FluidLook>,
 }
 
 /// Whether a resolved slot can take instances, and the local box used to cull copies.
@@ -101,7 +106,17 @@ impl StandaloneGeometry {
             translucent,
             bounds,
             fluid_looks: std::cell::RefCell::new(FxHashMap::default()),
+            published_fluid_looks: horizon_client::mod_content::fluid_looks_snapshot(),
         }
+    }
+
+    /// How the fluid `id` looks in this geometry's published generation, when a mod
+    /// declares it there.
+    pub(super) fn published_fluid_look(
+        &self,
+        id: &str,
+    ) -> Option<horizon_mod_package::content::FluidLook> {
+        self.published_fluid_looks.get(id).cloned()
     }
 
     pub(super) fn with_fluid_look<R>(

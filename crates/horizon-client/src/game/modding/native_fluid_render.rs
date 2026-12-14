@@ -61,7 +61,11 @@ impl Game<'_> {
         let key = fluid.key()?;
         self.standalone_geometry.with_fluid_look(
             key,
-            || resolve_fluid_look_in(key, &self.pack.render.sprite_layers),
+            || {
+                resolve_fluid_look_in(key, &self.pack.render.sprite_layers, |id| {
+                    self.standalone_geometry.published_fluid_look(id)
+                })
+            },
             |look| look.map(ResolvedFluidLook::to_api),
         )
     }
@@ -80,11 +84,18 @@ impl Game<'_> {
         }
         let key = stack.key().ok_or(FluidBoxError::UnsupportedFluid)?;
         let look = if self.pack.render.sprite_layers.is_empty() {
-            resolve_fluid_look_in(key, &self.pack.render.sprite_layers).map(|look| look.box_look())
+            resolve_fluid_look_in(key, &self.pack.render.sprite_layers, |id| {
+                self.standalone_geometry.published_fluid_look(id)
+            })
+            .map(|look| look.box_look())
         } else {
             self.standalone_geometry.with_fluid_look(
                 key,
-                || resolve_fluid_look_in(key, &self.pack.render.sprite_layers),
+                || {
+                    resolve_fluid_look_in(key, &self.pack.render.sprite_layers, |id| {
+                        self.standalone_geometry.published_fluid_look(id)
+                    })
+                },
                 |look| look.map(ResolvedFluidLook::box_look),
             )
         };
@@ -113,6 +124,9 @@ fn find_sprite_layer(layers: &BTreeMap<String, u32>, sprite: &str) -> Option<u32
             if let Some(stripped) = sprite.strip_prefix("minecraft:") {
                 layers.get(stripped)
             } else if !sprite.contains(':') {
+                // An un-namespaced sprite name reads as a vanilla sprite: layers are
+                // keyed both ways (`minecraft:block/water_still` and stripped), and a
+                // declared look's sprite may omit the namespace.
                 layers.get(&format!("minecraft:{sprite}"))
             } else {
                 None
@@ -124,9 +138,10 @@ fn find_sprite_layer(layers: &BTreeMap<String, u32>, sprite: &str) -> Option<u32
 pub(super) fn resolve_fluid_look_in(
     key: FluidKey,
     layers: &BTreeMap<String, u32>,
+    mod_look: impl FnOnce(&str) -> Option<horizon_mod_package::content::FluidLook>,
 ) -> Option<ResolvedFluidLook> {
     let id = mod_api::__private::fluid_id(key)?;
-    resolve_fluid_id_in(id, layers, horizon_client::mod_content::fluid_look)
+    resolve_fluid_id_in(id, layers, mod_look)
 }
 
 fn resolve_fluid_id_in(
@@ -136,25 +151,28 @@ fn resolve_fluid_id_in(
 ) -> Option<ResolvedFluidLook> {
     let source = canonical_fluid_id(id)?;
     let (desired_sprite, tint, light, box_supported) = match source {
+        // `fluid_box` draws only the source fluids themselves (its documented contract):
+        // a flowing ID resolves its still appearance for `fluid_look`, but a box stack
+        // naming the flowing form is still `UnsupportedFluid`, as before this query.
         "minecraft:water" => (
             Some("minecraft:block/water_still".to_owned()),
             0xFF3F_76E4,
             0,
-            true,
+            id == "minecraft:water",
         ),
         "minecraft:lava" => (
             Some("minecraft:block/lava_still".to_owned()),
             0xFFFF_FFFF,
             15,
-            true,
+            id == "minecraft:lava",
         ),
         other => {
-            let look = mod_look(other);
-            let tint = crate::game::native_panel_recipes::fluid_tint(
-                other,
-                look.as_ref().and_then(|l| l.tint),
-            );
-            (look.and_then(|l| l.sprite), tint, 0, false)
+            // A fluid with no declared look has no appearance to resolve: `None`, not a
+            // fabricated missingno. A declared look with no sprite (or one the atlas
+            // lacks) still answers `missingno` below, at the look's tint.
+            let look = mod_look(other)?;
+            let tint = crate::game::native_panel_recipes::fluid_tint(other, look.tint);
+            (look.sprite, tint, 0, false)
         }
     };
     let (sprite, layer) = match desired_sprite {
@@ -256,7 +274,8 @@ mod tests {
             return Err(FluidBoxError::UnsupportedFluid);
         }
         let key = stack.key().ok_or(FluidBoxError::UnsupportedFluid)?;
-        let look = resolve_fluid_look_in(key, layers).map(|look| look.box_look());
+        let look = resolve_fluid_look_in(key, layers, horizon_client::mod_content::fluid_look)
+            .map(|look| look.box_look());
         draw_fluid_box_with_look(draw, look, stack.amount, bounds, options)
     }
 
@@ -332,6 +351,20 @@ mod tests {
             ),
             (
                 with_components,
+                unit,
+                options,
+                Err(FluidBoxError::UnsupportedFluid),
+            ),
+            // The flowing forms resolve a `fluid_look`, but `fluid_box`'s contract is
+            // still the source fluids only.
+            (
+                stack("minecraft:flowing_water", 1000),
+                unit,
+                options,
+                Err(FluidBoxError::UnsupportedFluid),
+            ),
+            (
+                stack("minecraft:flowing_lava", 1000),
                 unit,
                 options,
                 Err(FluidBoxError::UnsupportedFluid),
@@ -512,7 +545,8 @@ mod tests {
             Some(expected)
         );
 
-        // Missing blocks-atlas entry or undeclared fluid falls back to "missingno".
+        // A declared look whose sprite the atlas lacks falls back to "missingno" at the
+        // look's tint; a fluid with no declared look at all resolves to `None`.
         let without_honey = BTreeMap::from([("minecraft:missingno".to_owned(), 0)]);
         assert_eq!(
             resolve_fluid_id_in("fluid_look_test:honey", &without_honey, |id| {
@@ -521,10 +555,21 @@ mod tests {
             .map(|r| r.to_api()),
             Some(FluidLook::new("missingno", 0xFFE0_A020, 0))
         );
+        let spriteless_look = horizon_mod_package::content::FluidLook {
+            sprite: None,
+            ..honey_look.clone()
+        };
+        assert_eq!(
+            resolve_fluid_id_in("fluid_look_test:honey", &layers, |id| {
+                (id == "fluid_look_test:honey").then(|| spriteless_look.clone())
+            })
+            .map(|r| r.to_api()),
+            Some(FluidLook::new("missingno", 0xFFE0_A020, 0))
+        );
         assert_eq!(
             resolve_fluid_id_in("fluid_look_test:unknown", &without_honey, |_| None)
                 .map(|r| r.to_api()),
-            Some(FluidLook::new("missingno", 0xFF9A_9A9A, 0))
+            None
         );
     }
 }

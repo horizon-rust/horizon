@@ -22,13 +22,13 @@ pub struct FluidLook {
 
 impl FluidLook {
     /// Construct a [`FluidLook`] from its blocks-atlas sprite key, `0xAARRGGBB` tint, and block
-    /// light level (`0..=15`).
+    /// light level (`0..=15`; a higher level is clamped to 15).
     #[inline]
     pub fn new(sprite: impl Into<String>, tint: u32, light: u8) -> Self {
         Self {
             sprite: sprite.into(),
             tint,
-            light,
+            light: light.min(15),
         }
     }
 }
