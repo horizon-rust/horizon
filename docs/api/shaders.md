@@ -317,6 +317,9 @@ no shadow into a pack's shadow map yet.
 
 ## Changelog
 
+- 2026-12-12: API 0.2 (addition, experimental): `frame.lightning.xyz` is the nearest active lightning bolt's foot
+  relative to the camera, in world axes. `frame.lightning.w` is 1 while a bolt is present. All components are
+  zero when there are no bolts. Packs that name the field can use it to light surfaces facing the bolt.
 - 2026-12-11: API 0.2 (addition, experimental): `frame.end_flash` is the End sky flash's strength (0 to 1).
   `frame.end_flash_direction` is a unit world-space vector toward the flash, for lighting surfaces that face it.
   Both are zero while no flash is visible. A pack that names either field gets both. Horizon's existing sky and
@@ -330,6 +333,11 @@ no shadow into a pack's shadow map yet.
   `has_ceiling`, `min_y`, `world_height` and `logical_height`, and `darkness_factor`, the Darkness effect's
   strength without its pulse, times the Darkness Effect option (#21385). Only a pack whose files name them has
   them, so other packs' `Frame` is unchanged.
+- 2026-12-10: API 0.2 (addition, experimental): `[[materials]] blocks` take block tags, `#name` or
+  `#namespace:name` (`#logs`, `#c:ores`), resolved against the world's tags, a server's when connected. The first
+  entry that matches wins, a tag's blocks where the tag stands. A pack that names a tag is built again when the
+  world's tags change, one still building too. A tag that isn't a name (`#`, `##logs`, `#:logs`) refuses the pack
+  (#21380).
 - 2026-12-09: API 0.2 (change, experimental): a pack's `[entity]` stage now lights the first-person hand and what it
   holds (`kind` 3), each held item with its `[[entity_materials]] items` id and the arm with 0. The hand is still
   drawn over the finished frame, after the post stages, with the stage's colour-only pipeline; `scene_depth` and the
