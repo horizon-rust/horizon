@@ -3669,7 +3669,7 @@ mod tests {
         cache.resolve_offline_users = true;
         let profile = super::NameAndId {
             id: 0x069a79f444e94726a5befca90e38aaf5,
-            name: "Alex".to_owned(),
+            name: "Steve".to_owned(),
         };
         let found = super::legacy_mob_owner_uuid_with(&mut cache, "Steve", |lower| {
             assert_eq!(lower, "steve");
