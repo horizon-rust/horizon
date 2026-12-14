@@ -380,7 +380,8 @@ impl Game<'_> {
             scripted_run: self.scripted_run(),
             keeps_pointer: self.server_packs.prompt.is_some()
                 || self.dialog_open()
-                || self.command_prompt.is_some(),
+                || self.command_prompt.is_some()
+                || screen_keeps_pointer(self.screen, self.native_screen_pointer.grab),
         }
     }
     /// `MouseHandler.grabMouse` for vanilla's own callers that grab with no
@@ -597,6 +598,10 @@ fn grab_sets_miss_time(
         && !grab_refused(grab)
 }
 
+fn screen_keeps_pointer(screen: Screen, mod_grab: bool) -> bool {
+    screen != Screen::Playing && !(screen == Screen::Mod && mod_grab)
+}
+
 /// Whether `MouseHandler.grabMouse` leaves the pointer free.
 fn grab_refused(grab: Grab) -> bool {
     if !grab.capture {
@@ -642,6 +647,25 @@ mod tests {
             scripted_run: false,
             keeps_pointer,
         }
+    }
+
+    #[test]
+    fn inventory_keeps_the_pointer_even_when_gameplay_would_grab_it() {
+        use super::{Screen, screen_keeps_pointer};
+        let refused = |screen, mod_grab| {
+            grab_refused(grab(
+                true,
+                false,
+                true,
+                true,
+                false,
+                screen_keeps_pointer(screen, mod_grab),
+            ))
+        };
+        assert!(!refused(Screen::Playing, false));
+        assert!(refused(Screen::Inventory, false));
+        assert!(refused(Screen::Mod, false));
+        assert!(!refused(Screen::Mod, true));
     }
 
     /// Closing options over the title screen, and a window that never had the

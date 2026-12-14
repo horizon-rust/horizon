@@ -695,12 +695,6 @@
       "canonical_path": "crate::world::scheduler::ScheduleError"
     },
     {
-      "name": "ScreenOpening",
-      "path": "crate::client::types::ScreenOpening",
-      "hash": "9ed3c4e52a797d6c",
-      "canonical_path": "crate::client::types::ScreenOpening"
-    },
-    {
       "name": "Sentiment",
       "path": "crate::entity::types::Sentiment",
       "hash": "464ef8a760edfcb8",
@@ -898,6 +892,7 @@
   "retired_identities": [
     "crate::client::keyframe_animation::AnimationTarget",
     "crate::client::keyframe_animation::Interpolation",
+    "crate::client::types::ScreenOpening",
     "crate::content::payloads::ConnectionPhase",
     "crate::content::payloads::PayloadDirection",
     "crate::content::payloads::PayloadPhase",
