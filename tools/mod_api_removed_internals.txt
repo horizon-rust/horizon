@@ -227,3 +227,5 @@ horizon_client::game::campfire::Game<'_>::campfire_result_enabled  kind=method  
 horizon_client_render::gfx::MeshFacts<'_>::translucent  kind=field  #20493
 horizon_client::game::native_fluid_render::draw_fluid_box  #22716
 horizon_client::game::native_fluid_render::fluid_visual  #22716
+horizon_client::game::recipe_book::CHECK_REFRESHES  #22539
+horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
