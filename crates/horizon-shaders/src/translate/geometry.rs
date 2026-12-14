@@ -255,7 +255,9 @@ fn combine(
     let gs_code = super::interface_blocks::flatten_as(&geometry.code, "in_");
     let vs_code = super::interface_blocks::flatten(&vertex.code);
     let gs_tokens = lex(gs_code.as_deref().unwrap_or(&geometry.code));
-    let vs_tokens = lex(vs_code.as_deref().unwrap_or(&vertex.code));
+    let stage = super::Stage::scan(vertex, naga::ShaderStage::Vertex);
+    let attributes = inputs.inputs.vertex_attributes(&stage);
+    let vs_tokens = vs_code.as_deref().map_or(stage.tokens, lex);
     let gs = statements(&gs_tokens);
     let vs = statements(&vs_tokens);
 
@@ -350,26 +352,11 @@ fn combine(
             _ => {}
         }
     }
-    // Implicit terrain inputs must be set for each pulled source vertex, alongside
-    // declared attributes. Keep the vertex stage's name separate from geometry globals.
-    let chunk_fade = inputs
-        .inputs
-        .attributes
-        .iter()
-        .find(|(name, _)| name == "mc_chunkFade")
-        .filter(|_| {
-            super::uses_name(&vertex.code, "mc_chunkFade")
-                && !super::scan::Stage::scan(vertex, naga::ShaderStage::Vertex)
-                    .globals
-                    .contains("mc_chunkFade")
-        });
-    if chunk_fade.is_some() {
-        defined.insert("mc_chunkFade".to_owned());
-    }
     let renamed: BTreeSet<&str> = defined
         .iter()
         .map(String::as_str)
         .chain(vs_outs.iter().map(|(n, _)| n.as_str()))
+        .chain(attributes.implicit.iter().map(|a| a.0))
         .collect();
     for (i, t) in vs_tokens.iter().enumerate() {
         if vs_text[i] != *t {
@@ -401,8 +388,12 @@ fn combine(
          int hz_n; int hz_strip; int hz_tri; int hz_want_tri; int hz_want_corner; bool hz_found; bool hz_primary;\n\
          vec4 hz_ring_Position[3]; vec4 hz_res_Position; vec4 hz_vs_Position; int hz_vs_vertex;\n",
     );
-    if chunk_fade.is_some() {
-        head.push_str("float hz_vs_mc_chunkFade;\n");
+    // The combined stage has no vertex attributes left for `translate` to inspect.
+    for matrix in attributes.previous_matrices {
+        writeln!(head, "uniform mat4 {matrix};").unwrap();
+    }
+    for (name, ty, _) in &attributes.implicit {
+        writeln!(head, "{ty} hz_vs_{name};").unwrap();
     }
     for (name, ty) in &vs_outs {
         let (base, array) = split_type(ty);
@@ -452,17 +443,12 @@ fn combine(
     main.push_str("        hz_vs_vertex = int(hz_vertex_index);\n");
     main.push_str(&inputs.pull);
     main.push_str(&body);
-    if let Some((_, value)) = chunk_fade {
-        writeln!(main, "        hz_vs_mc_chunkFade = {value};").unwrap();
+    for (name, ty, value) in &attributes.implicit {
+        writeln!(main, "        hz_vs_{name} = {ty}({value});").unwrap();
     }
     for (name, ty) in &vs_attributes {
-        let value = inputs
-            .inputs
-            .attributes
-            .iter()
-            .find(|a| &a.0 == name)
-            .map_or_else(|| format!("{ty}(0)"), |a| format!("{ty}({})", a.1));
-        writeln!(main, "        {name} = {value};").unwrap();
+        let value = inputs.inputs.attribute_value(name);
+        writeln!(main, "        {name} = {ty}({value});").unwrap();
     }
     main.push_str("        hz_vs_main();\n");
     for (name, _) in &vs_outs {
@@ -813,6 +799,32 @@ mod tests {
     fn fold(vsh: &str, gsh: &str, fsh: &str) -> Result<(Program, u32), Vec<Error>> {
         let (vertex, geometry, fragment) = stages(vsh, gsh, fsh);
         translate_geometry(&vertex, &geometry, &fragment, &inputs())
+    }
+
+    #[test]
+    fn pulled_vertices_read_game_attributes_in_the_vertex_scope() {
+        let mut inputs = inputs();
+        inputs.inputs.attributes = vec![
+            ("vaPosition", "vec3", "hz_Vertex.xyz"),
+            ("mc_midTexCoord", "vec2", "vec4(0.5)"),
+            ("at_velocity", "vec3", "gbufferPreviousModelView[3].xyz"),
+        ];
+        let (vertex, geometry, fragment) = stages(
+            "#version 330\nin vec4 mc_midTexCoord;\n\
+             void main() { gl_Position = vec4(vaPosition + at_velocity, mc_midTexCoord.w); }\n",
+            "#version 330\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices=3) out;\n\
+             const float vaPosition = 1.0;\nvoid main() { for (int i=0; i<3; ++i) {\n\
+             gl_Position = gl_in[i].gl_Position * vaPosition; EmitVertex(); } EndPrimitive(); }\n",
+            "#version 330\nout vec4 c; void main() { c = vec4(1.0); }\n",
+        );
+        let (program, _) = translate_geometry(&vertex, &geometry, &fragment, &inputs).unwrap();
+        assert!(
+            program
+                .interface
+                .uniforms
+                .iter()
+                .any(|u| u.name == "gbufferPreviousModelView")
+        );
     }
 
     /// A stage whose origins do not count its code lines is refused at the combining
