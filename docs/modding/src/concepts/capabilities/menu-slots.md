@@ -329,9 +329,19 @@ if let Some(window) = window {
 For a blockless content menu, register a `MenuPart` with `Registrar::menu_part` using the menu's id
 and return a `Screen` from `MenuPart::menu_screen`. Provide a finite coordinate pair for every
 container slot declared by the menu type, in slot order. Choose positions that make the slots
-usable on the screen. Use the screen render and input hooks for custom controls, matching
-`ScreenView::menu` to the same menu id. A block's own menu still uses its block screen, including
-any registered recipe-book layout.
+usable on the screen. For custom controls, the same `MenuPart` can also implement:
+
+- `menu_screen_draw`: draw with `event.draw` from `event.origin`, the panel's top left in GUI
+  pixels, after its background and before its labels and items.
+- `menu_screen_click`: for a press outside the slots, read `event.at` relative to the panel
+  and `event.right`. Return `Some(button)` to consume it and send `ContainerButtonClick`
+  to the server, or `None` for normal input. The server decides what a button does.
+- `menu_screen_tooltip`: push text into `event.lines` at the same relative coordinates.
+  Empty slots can show hints; an item keeps its own tooltip.
+
+Each callback receives `event.menu` and the synced `event.data` slots, which may be empty.
+The global screen render and input hooks still see `ScreenView::menu`. A matching block
+keeps its block screen hooks and registered recipe-book layout, even for the same menu id.
 
 A vanilla menu and a menu no mod backed never take this path: their slots keep the backing they had.
 
