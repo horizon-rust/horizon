@@ -573,6 +573,7 @@ mod tests {
         // after `shutdown` has taken the pending job and set the shutdown flag, so waiting
         // on it (not a fixed timeout or the first job's cancel flag, which the queued
         // `submit` already set) proves shutdown committed before the blocked job releases.
+        #[derive(Debug)]
         struct QueuedSentinel(Option<std::sync::mpsc::Sender<()>>);
         impl Drop for QueuedSentinel {
             fn drop(&mut self) {
