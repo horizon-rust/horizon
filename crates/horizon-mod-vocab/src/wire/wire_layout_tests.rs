@@ -115,12 +115,16 @@ fn checked_records_have_declared_field_bytes() {
         EnchantmentInfo::new(
             "minecraft:sharpness".to_owned(),
             5,
+            10,
+            1,
             false,
             enchantment_description.clone(),
         ),
         (
             "minecraft:sharpness".to_owned(),
             5u32,
+            10u32,
+            1u32,
             false,
             enchantment_description,
         ),
@@ -1394,4 +1398,29 @@ fn a_node_command_is_its_command_bytes_then_its_node() {
             out.put(&node);
         })
     );
+}
+
+#[test]
+fn enchantment_info_wire_fields_match_declared_order() {
+    let description = Text::translate("enchantment.minecraft.sharpness", Vec::new());
+    let info = EnchantmentInfo::new(
+        "minecraft:sharpness".to_owned(),
+        5,
+        10,
+        1,
+        false,
+        description.clone(),
+    );
+    let mut encoded = Writer::new();
+    encoded.put(&info);
+    let mut expected = Writer::new();
+    expected.put(&"minecraft:sharpness".to_owned());
+    expected.put(&5u32);
+    expected.put(&10u32);
+    expected.put(&1u32);
+    expected.put(&false);
+    expected.put(&description);
+    assert_eq!(encoded.bytes(), expected.bytes());
+    let decoded: EnchantmentInfo = Reader::decode(encoded.bytes()).unwrap();
+    assert_eq!(decoded, info);
 }

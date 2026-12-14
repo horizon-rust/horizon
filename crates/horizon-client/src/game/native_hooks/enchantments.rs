@@ -1,5 +1,7 @@
 use super::*;
 use crate::game::api_values::TryIntoApi;
+use horizon_protocol::item::Names;
+use horizon_protocol::registry::SyncedNames;
 
 /// Helpers for native mods, kept as stable as the hook points.
 // Native mods use these; nothing in Horizon does.
@@ -8,6 +10,22 @@ impl Game<'_> {
     /// Registered enchantments, in registry order.
     pub(in crate::game) fn enchantments(&self) -> Vec<EnchantmentInfo> {
         let enchantments = self.item_enchantments();
+        // A server-only enchantment's curse membership comes from the synced
+        // `minecraft:curse` tag: the remote table `with_entries` built clones
+        // this client's tags, which never held the new entry. No synced tag
+        // (not connected, or none sent yet) keeps the table's own tags.
+        let synced_curses = self.remote.as_ref().and_then(|r| {
+            let ids = r.registries.tag("minecraft:enchantment", "minecraft:curse")?;
+            let names = SyncedNames {
+                builtin: &r.builtin,
+                dynamic: &r.registries,
+            };
+            Some(
+                ids.iter()
+                    .filter_map(|&id| names.name("minecraft:enchantment", id))
+                    .collect::<Vec<_>>(),
+            )
+        });
         enchantments
             .list
             .iter()
@@ -16,10 +34,16 @@ impl Game<'_> {
                     .description_text
                     .try_into_api()
                     .unwrap_or_else(|_| mod_api::Text::literal(e.description.clone()));
+                let curse = match &synced_curses {
+                    Some(curses) => curses.iter().any(|c| c.as_str() == &*e.id),
+                    None => enchantments.is_curse(&e.id),
+                };
                 mod_api::EnchantmentInfo::new(
                     e.id.to_string(),
                     e.max_level,
-                    enchantments.is_curse(&e.id),
+                    e.weight,
+                    e.anvil_cost,
+                    curse,
                     description,
                 )
             })
@@ -33,7 +57,7 @@ impl Game<'_> {
     }
     /// `ItemStack.getHoverName()` as plain text, in the client's language.
     pub(in crate::game) fn hover_name(&self, stack: &ItemStack) -> String {
-        horizon_client::stations::hover_name(&self.pack.names, stack)
+        self.stack_hover_name(stack)
     }
     /// Whether enchantment `id` can go on `item` (`Enchantment.isSupportedItem`).
     pub(in crate::game) fn enchantment_supports(&self, id: &str, item: mod_api::ItemKey) -> bool {
