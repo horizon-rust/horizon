@@ -115,7 +115,16 @@ impl RayWorld for ColliderRays<'_, '_> {
                     horizon_client::mobs::VisualShape::Empty => return Ok(VoxelShape::empty()),
                     horizon_client::mobs::VisualShape::Block => return Ok(VoxelShape::block()),
                     horizon_client::mobs::VisualShape::Outline(boxes) => {
-                        return super::perspective::ray_shape_from_boxes(boxes);
+                        let facts = data.facts.get(state);
+                        let shape = super::perspective::ray_shape_from_boxes(boxes)?;
+                        let offset = super::perspective::outline_offset(
+                            data.tables,
+                            state,
+                            p.x,
+                            p.z,
+                            facts.outline_offset,
+                        );
+                        return Ok(shape.moved(Vec3::new(offset[0], offset[1], offset[2])));
                     }
                     horizon_client::mobs::VisualShape::Collision => {}
                 }

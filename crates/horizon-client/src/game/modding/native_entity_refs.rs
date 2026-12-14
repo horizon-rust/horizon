@@ -993,7 +993,7 @@ impl Game<'_> {
             && self.world.loaded(pos[0], pos[2])
             && self.world.shape.contains_y(pos[1])
     }
-    /// The supplied state's block-local outline or collision boxes at a level
+    /// The supplied state's block-local outline, collision or visual boxes at a level
     /// position with an empty context. The world is never modified. Returns None
     /// on a client, for a stale handle or for a closed level. Unloaded neighbors
     /// read as air; collision errors return no boxes, like `block_collision`.
@@ -4500,6 +4500,49 @@ pub(super) mod tests {
                 .clip(game, glass_from, glass_to, Block::Visual, Fluid::None)
                 .unwrap();
             assert!(visual_glass.miss);
+            // Soul sand's visual shape is the full cube though its collision
+            // shape stops at 0.875: a ray at 0.95 hits only visually.
+            let soul_sand = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:soul_sand")
+                .unwrap();
+            game.world.set(1, 66, 0, soul_sand).unwrap();
+            let sand_from = [0.5, 66.95, 0.5];
+            let sand_to = [2.5, 66.95, 0.5];
+            let collider_sand = level
+                .clip(game, sand_from, sand_to, Block::Collider, Fluid::None)
+                .unwrap();
+            assert!(collider_sand.miss);
+            let visual_sand = level
+                .clip(game, sand_from, sand_to, Block::Visual, Fluid::None)
+                .unwrap();
+            assert!(!visual_sand.miss);
+            assert_eq!(visual_sand.block, [1, 66, 0]);
+            // Four snow layers: the outline (visual shape) reaches 0.5, the
+            // collision shape only 0.375, so a ray at 0.45 hits visually only.
+            let snow = {
+                let registry = &game.pack.assets.registry;
+                let mut state = registry
+                    .state(registry.default_state("minecraft:snow").unwrap())
+                    .unwrap()
+                    .clone();
+                state.properties.insert("layers".into(), "4".into());
+                registry.id(&state).unwrap()
+            };
+            game.world.set(1, 67, 0, snow).unwrap();
+            let snow_from = [0.5, 67.45, 0.5];
+            let snow_to = [2.5, 67.45, 0.5];
+            let collider_snow = level
+                .clip(game, snow_from, snow_to, Block::Collider, Fluid::None)
+                .unwrap();
+            assert!(collider_snow.miss);
+            let visual_snow = level
+                .clip(game, snow_from, snow_to, Block::Visual, Fluid::None)
+                .unwrap();
+            assert!(!visual_snow.miss);
+            assert_eq!(visual_snow.block, [1, 67, 0]);
             assert!(
                 level
                     .clip(
