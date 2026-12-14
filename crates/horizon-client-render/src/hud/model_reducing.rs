@@ -68,22 +68,27 @@ pub(super) fn reducible_model_sprites(
 
 /// The images [`HudAtlas::layout_capping_mod_textures`] leaves at full size
 /// besides vanilla's: font sheets, which glyph widths are measured on, and
-/// blurred sprites with their wrapped border.
+/// blurred sprites with their wrapped border; and, separately, the bitmap
+/// font sheets among them, so [`HudAtlas::layout_halving`] can keep those
+/// at full size even when one is also blurred (bordered).
 pub(super) fn full_size_sprites(
     root: &ResourceSource,
     images: &[PackedImage],
     bordered: &HashSet<String>,
-) -> HashSet<String> {
+) -> (HashSet<String>, HashSet<String>) {
     let fonts: HashSet<_> = bitmap_font_textures(root).into_iter().collect();
-    images
-        .iter()
-        .map(|(name, ..)| name)
-        .filter(|name| {
-            bordered.contains(*name)
-                || fonts.contains(&crate::atlas_sources::texture_resource(name, "textures"))
-        })
-        .cloned()
-        .collect()
+    let mut keep = HashSet::new();
+    let mut bitmap_fonts = HashSet::new();
+    for (name, ..) in images {
+        let is_font = fonts.contains(&crate::atlas_sources::texture_resource(name, "textures"));
+        if is_font {
+            bitmap_fonts.insert(name.clone());
+        }
+        if is_font || bordered.contains(name) {
+            keep.insert(name.clone());
+        }
+    }
+    (keep, bitmap_fonts)
 }
 
 impl HudAtlas {
@@ -241,17 +246,20 @@ impl HudAtlas {
     /// Last resort for a pack that exceeds the atlas the GPU takes: halve the
     /// larger sprites until it fits, retaining their sizes before halving as
     /// their logical GUI sizes, so they draw at the same size from fewer
-    /// texels. Fonts (in `keep`, which also holds the blurred sprites), GUI
-    /// and Horizon's own sprites, run-time slots (empty pixels) and sprites
-    /// of 32x32 or less keep every texel; a blurred sprite wraps its border
-    /// again from its halved edges. Every round shrinks the larger side of
-    /// each halved sprite towards that floor, so the loop ends: when nothing
-    /// is left to halve, the layout's error stands.
+    /// texels. Bitmap font sheets (`bitmap_fonts`, from
+    /// [`full_size_sprites`]) keep every texel whatever their border, as do
+    /// GUI and Horizon's own sprites, run-time slots (empty pixels) and
+    /// sprites of 32x32 or less; the other sprites in `keep` (the blurred
+    /// ones) keep theirs only unbordered, and a blurred sprite wraps its
+    /// border again from its halved edges. Every round shrinks the larger
+    /// side of each halved sprite towards that floor, so the loop ends:
+    /// when nothing is left to halve, the layout's error stands.
     pub(super) fn layout_halving(
         images: &mut [PackedImage],
         gui_sizes: &mut HashMap<String, (u32, u32)>,
         bordered: &HashSet<String>,
         keep: &HashSet<String>,
+        bitmap_fonts: &HashSet<String>,
         max: u32,
     ) -> Result<(u32, Vec<(u32, u32)>, u32)> {
         loop {
@@ -269,6 +277,7 @@ impl HudAtlas {
                     || iw == 0
                     || ih == 0
                     || (iw <= 32 && ih <= 32)
+                    || bitmap_fonts.contains(name)
                     || (border == 0 && keep.contains(name))
                     || ["font/", "gui/", "ui/", "horizon/"]
                         .iter()
@@ -375,9 +384,17 @@ mod tests {
         assert!(HudAtlas::layout(&images, 4096).is_err());
         let bordered = HashSet::from(["particle/big".to_owned()]);
         let keep = HashSet::from(["particle/big".to_owned(), "entity/fontsheet".to_owned()]);
+        let bitmap_fonts = HashSet::from(["entity/fontsheet".to_owned()]);
         let mut sizes = HashMap::new();
-        let (width, _, glyph_region) =
-            HudAtlas::layout_halving(&mut images, &mut sizes, &bordered, &keep, 4096).unwrap();
+        let (width, _, glyph_region) = HudAtlas::layout_halving(
+            &mut images,
+            &mut sizes,
+            &bordered,
+            &keep,
+            &bitmap_fonts,
+            4096,
+        )
+        .unwrap();
         assert!(width <= 4096 && glyph_region + GLYPH_ROWS <= 4096);
         // Halved once (1024 -> 512), drawn at their original size.
         let mob = find(&images, "entity/mob0");
@@ -411,6 +428,44 @@ mod tests {
         }
     }
 
+    /// A bitmap font sheet outside `font/` with a blur border: it is in
+    /// both `keep` and `bordered`, but as a font sheet it stays at full
+    /// size (border included) while the sprites that overflow halve.
+    #[test]
+    fn a_blurred_bitmap_font_sheet_outside_font_is_not_halved() {
+        let mut images: Vec<PackedImage> = (0..12)
+            .map(|i| solid(&format!("entity/mob{i}"), 1024, 9))
+            .collect();
+        let font_sheet = wrap_border(&(
+            "entity/blurredfontsheet".into(),
+            128,
+            128,
+            vec![7; 128 * 128 * 4],
+        ));
+        let expected = font_sheet.clone();
+        images.push(font_sheet);
+        let mut images = sorted(images);
+        assert!(HudAtlas::layout(&images, 4096).is_err());
+        let bordered = HashSet::from(["entity/blurredfontsheet".to_owned()]);
+        let keep = HashSet::from(["entity/blurredfontsheet".to_owned()]);
+        let bitmap_fonts = HashSet::from(["entity/blurredfontsheet".to_owned()]);
+        let mut sizes = HashMap::new();
+        HudAtlas::layout_halving(
+            &mut images,
+            &mut sizes,
+            &bordered,
+            &keep,
+            &bitmap_fonts,
+            4096,
+        )
+        .unwrap();
+        assert_eq!(find(&images, "entity/blurredfontsheet"), &expected);
+        assert!(!sizes.contains_key("entity/blurredfontsheet"));
+        // The overflow really was relieved by halving the other sprites.
+        let mob = find(&images, "entity/mob0");
+        assert_eq!((mob.1, mob.2), (512, 512));
+    }
+
     /// The same halving against a 1024 limit, two rounds deep.
     #[test]
     fn sprites_too_large_for_a_small_limit_are_halved_until_they_fit() {
@@ -423,6 +478,7 @@ mod tests {
         let (width, _, glyph_region) = HudAtlas::layout_halving(
             &mut images,
             &mut sizes,
+            &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
             1024,
@@ -446,6 +502,7 @@ mod tests {
             &mut sizes,
             &HashSet::new(),
             &HashSet::new(),
+            &HashSet::new(),
             8192,
         )
         .unwrap();
@@ -465,6 +522,7 @@ mod tests {
         let error = HudAtlas::layout_halving(
             &mut images,
             &mut HashMap::new(),
+            &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
             1024,

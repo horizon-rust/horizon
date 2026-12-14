@@ -36,7 +36,7 @@ fn ordinary_suffix_names_are_packed_beside_their_base() {
         &["gui", "entity"],
         false,
         false,
-        MAX_ATLAS_SIZE,
+        Some(MAX_ATLAS_SIZE),
     )
     .unwrap();
     for name in names {

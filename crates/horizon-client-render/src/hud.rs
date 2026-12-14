@@ -1199,17 +1199,13 @@ impl HudAtlas {
         defaults: &ResourceSource,
         mod_image: bool,
     ) -> Result<Self> {
-        // A load beside the loading renderer waits for its device (as
-        // block-texture planning does), so the atlas is laid out for the GPU
-        // it will be uploaded to.
-        crate::gfx::await_adapter();
         let mut atlas = Self::pack(
             root,
             defaults,
             WALKED_TEXTURE_FOLDERS,
             true,
             mod_image,
-            atlas_limit(),
+            None,
         )?;
         // Only the page the builder reserved: without a mod, a pack texture under the page's
         // name stays one of the pack's sprites.
@@ -1465,15 +1461,17 @@ impl HudAtlas {
     }
     /// Pack the textures under these folders of `textures/`, and for the
     /// `full` atlas the generated sprites and the run-time slots too, within
-    /// `atlas_limit` texels a side (the GPU's texture limit, at most
-    /// [`MAX_ATLAS_SIZE`]).
+    /// `atlas_limit_override` texels a side when one is given (a test's
+    /// explicit limit), otherwise the GPU's texture limit, at most
+    /// [`MAX_ATLAS_SIZE`]: the device is awaited only once the threaded
+    /// decoding below is done, so decoding runs beside the GPU opening.
     fn pack(
         root: &ResourceSource,
         defaults: &ResourceSource,
         folders: &[&str],
         full: bool,
         mod_image: bool,
-        atlas_limit: u32,
+        atlas_limit_override: Option<u32>,
     ) -> Result<Self> {
         let textures = "assets/minecraft/textures";
         let mut files = Vec::new();
@@ -1849,6 +1847,14 @@ impl HudAtlas {
             images.push(("horizon/recipes/settings".to_owned(), width, height, rgba));
         }
         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        // Only now, once the threaded decoding above is done, wait for the
+        // device (as block-texture planning does), so the atlas is laid out
+        // for the GPU it will be uploaded to without serializing decoding
+        // behind the GPU opening. An explicit limit (a test's) needs no wait.
+        let atlas_limit = atlas_limit_override.unwrap_or_else(|| {
+            crate::gfx::await_adapter();
+            atlas_limit()
+        });
         let (width, placements, glyph_region) =
             Self::layout_leaving_out(&mut images, &mut animated, &cit_names, atlas_limit)
                 .or_else(|error| -> Result<_> {
@@ -1862,7 +1868,8 @@ impl HudAtlas {
                     let layout = match reduced {
                         Ok(layout) => layout,
                         Err(_) => {
-                            let keep = full_size_sprites(root, &images, &bordered);
+                            let (keep, bitmap_fonts) =
+                                full_size_sprites(root, &images, &bordered);
                             let capped = Self::layout_capping_mod_textures(
                                 &mut images,
                                 &mut gui_sizes,
@@ -1889,12 +1896,13 @@ impl HudAtlas {
                                             );
                                             return Ok(layout);
                                         }
-                                        Err(error) => {
+                                        Err(_hires_error) => {
                                             let layout = Self::layout_halving(
                                                 &mut images,
                                                 &mut gui_sizes,
                                                 &bordered,
                                                 &keep,
+                                                &bitmap_fonts,
                                                 atlas_limit,
                                             )?;
                                             log::warn!(
