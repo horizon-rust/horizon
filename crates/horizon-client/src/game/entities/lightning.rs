@@ -153,7 +153,7 @@ impl Game<'_> {
         scratch
             .candidates
             .retain(|&(x, z)| levels.random_ticking(x, z));
-        let chunks: Vec<(i32, i32)> = scratch.candidates.drain(..).collect();
+        let chunks = std::mem::take(&mut scratch.candidates);
         self.spawn_scratch = scratch;
         self.thunder_pass(&chunks);
     }
