@@ -178,6 +178,65 @@ fn a_write_while_the_local_ender_chest_is_open_survives_closing_it() {
     });
 }
 
+/// A block entity replaced under the open ender chest is not the open copy: while the
+/// original entity is still there a save picks up its live copy, but after a replacement
+/// neither a save nor closing copies the replacement over the player's items, and a slot
+/// write lands in the player's inventory only.
+#[test]
+#[ignore = "daily"]
+fn a_replaced_ender_chest_entity_does_not_overwrite_the_open_copy() {
+    use horizon_client::containers::BlockEntity;
+    with_guests(|game| {
+        let key = (1, 64, 1);
+        let pearl = horizon_client::items::ItemStack::new("minecraft:ender_pearl", 5);
+        let diamond = horizon_client::items::ItemStack::new("minecraft:diamond", 2);
+        let written = horizon_client::items::ItemStack::new("minecraft:stone", 1);
+        game.ender_items = vec![None; 27];
+        game.ender_items[3] = Some(pearl.clone());
+        game.open_ender_chest(key);
+        if let Some(BlockEntity::Chest(open)) = game.world.block_entities.get_mut(&key) {
+            open[3] = Some(diamond.clone());
+        }
+        game.sync_level();
+        assert_eq!(
+            game.ender_items[3],
+            Some(diamond.clone()),
+            "the open copy is what a save sees"
+        );
+        let before = game.world.block_entities.generation(&key);
+        let mut replacement = vec![None; 27];
+        replacement[3] = Some(pearl.clone());
+        game.world
+            .block_entities
+            .replace(key, BlockEntity::Chest(replacement));
+        assert_ne!(
+            game.world.block_entities.generation(&key),
+            before,
+            "a replacement is a new instance"
+        );
+        assert!(game.slot_set(
+            &super::commands::items::Slot::Ender(3),
+            Some(written.clone())
+        ));
+        let Some(BlockEntity::Chest(current)) = game.world.block_entities.get(&key) else {
+            panic!("the replacement copy")
+        };
+        assert_eq!(current[3], Some(pearl), "the replacement is untouched");
+        game.sync_level();
+        assert_eq!(
+            game.ender_items[3],
+            Some(written.clone()),
+            "a save keeps the player's items"
+        );
+        game.close_ender_chest();
+        assert_eq!(
+            game.ender_items[3],
+            Some(written),
+            "closing keeps the player's items"
+        );
+    });
+}
+
 /// `SimpleContainer.setItem`: a stack written to an ender chest slot is limited to the
 /// container max, `min(99, stack.getMaxStackSize())` — 100 dirt become 64, 2 shields 1,
 /// as the GUI path already did through the menu's put. The stack's own effective max

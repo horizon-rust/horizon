@@ -8587,8 +8587,13 @@ impl Game<'_> {
             }
         }
         level.dimension = self.dim.id().to_owned();
-        // An open ender chest holds the live copy.
-        if let Some((key, _)) = self.ender_open
+        // An open ender chest holds the live copy. Only the same block entity
+        // counts: a replacement's items must not overwrite the player's own
+        // ender inventory (`close_ender_chest` guards the same way).
+        if let Some((key, expected)) = self.ender_open
+            && expected.is_none_or(|generation| {
+                self.world.block_entities.generation(&key) == Some(generation)
+            })
             && let Some(BlockEntity::Chest(items)) = self.world.block_entities.get(&key)
         {
             self.ender_items = items.clone();
