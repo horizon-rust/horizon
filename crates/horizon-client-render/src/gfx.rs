@@ -14440,8 +14440,10 @@ impl Renderer {
                 .then(|| {
                     (self.world_post).resolve_taa_staged(
                         &self.device,
+                        &self.queue,
                         &mut self.uploads,
                         &mut encoder,
+                        None,
                         self.own_timing.as_mut(),
                     )
                 })
@@ -14451,9 +14453,12 @@ impl Renderer {
                     .then(|| self.world_post.resolved(&self.device))
                     .flatten()?;
                 self.world_post.finish(
+                    &self.device,
+                    &self.queue,
                     &mut self.uploads,
                     &mut encoder,
                     &fxaa,
+                    None,
                     self.own_timing.as_mut(),
                 );
                 Some(fxaa)
@@ -14509,9 +14514,12 @@ impl Renderer {
             fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto);
         } else if scaled.is_some() {
             self.world_post.finish(
+                &self.device,
+                &self.queue,
                 &mut self.uploads,
                 &mut encoder,
                 &view_target,
+                None,
                 self.own_timing.as_mut(),
             );
         }

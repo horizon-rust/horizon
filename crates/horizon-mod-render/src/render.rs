@@ -14,6 +14,7 @@ pub use generated::{
 pub use horizon_client_render::render_slots::celestial_sky::{
     CelestialDrawError, CelestialSky, CelestialVertex, MAX_CELESTIAL_TRIANGLES,
 };
+pub use horizon_client_render::render_slots::upscale::NativeUpscale;
 pub use wgpu;
 
 /// Whether a mixin build installed a patched copy of the free function `$function` of this
@@ -388,6 +389,21 @@ pub fn celestial_sky(sky: &mut CelestialSky<'_>) {
     let _ = sky;
 }
 
+/// Whether a mixin replaced [`native_upscale`]: while none has, the renderer allocates no
+/// external upscaler output target.
+pub fn native_upscale_hooked() -> bool {
+    replaced!(native_upscale)
+}
+
+/// Replace Horizon's temporal upscaler for a frame (see [`NativeUpscale`]).
+/// Call [`NativeUpscale::mark_handled`] when the mod wrote [`NativeUpscale::output`]; leave it
+/// unmarked to fall back to Horizon's built-in upscaler for that frame.
+#[inline(never)]
+#[horizon_mod_api_macros::replaceable]
+pub fn native_upscale(frame: &mut NativeUpscale<'_>) {
+    let _ = frame;
+}
+
 pub use horizon_client_render::render_geometry::{EntitySpan, Vertex};
 pub use horizon_client_render::render_slots::WorldLook;
 
@@ -395,6 +411,7 @@ pub use horizon_client_render::render_slots::WorldLook;
 pub fn install() {
     use horizon_client_render::render_slots as engine;
     engine::celestial_sky::install(|| replaced!(celestial_sky).then_some(celestial_sky));
+    engine::upscale::install(|| replaced!(native_upscale).then_some(native_upscale));
     engine::install(engine::Slots {
         world_drawn: |v| {
             world_drawn(&mut WorldDrawn {

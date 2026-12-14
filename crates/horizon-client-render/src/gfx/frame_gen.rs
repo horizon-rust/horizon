@@ -559,8 +559,10 @@ impl super::Renderer {
             .then(|| {
                 (self.world_post).resolve_taa_staged(
                     &self.device,
+                    &self.queue,
                     &mut self.uploads,
                     encoder,
+                    None,
                     self.own_timing.as_mut(),
                 )
             })
@@ -569,14 +571,28 @@ impl super::Renderer {
                 let fxaa = (native_tonemap && engine_resolve && self.world_post.antialias)
                     .then(|| self.world_post.resolved(&self.device))
                     .flatten()?;
-                self.world_post
-                    .finish(&mut self.uploads, encoder, &fxaa, self.own_timing.as_mut());
+                self.world_post.finish(
+                    &self.device,
+                    &self.queue,
+                    &mut self.uploads,
+                    encoder,
+                    &fxaa,
+                    None,
+                    self.own_timing.as_mut(),
+                );
                 Some(fxaa)
             });
         if !native_tonemap {
             let timing = self.own_timing.as_mut();
-            self.world_post
-                .finish(&mut self.uploads, encoder, &world, timing);
+            self.world_post.finish(
+                &self.device,
+                &self.queue,
+                &mut self.uploads,
+                encoder,
+                &world,
+                None,
+                timing,
+            );
         } else {
             let native = self.external.as_mut().expect("checked above");
             native.run_output(external::WorldOutput {
