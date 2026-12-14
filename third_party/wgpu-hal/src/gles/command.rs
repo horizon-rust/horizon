@@ -659,7 +659,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         wgt::TextureSampleType::Float { .. } => C::ClearColorF {
                             draw_buffer: i as u32,
                             color: [c.r as f32, c.g as f32, c.b as f32, c.a as f32],
-                            is_srgb: cat.target.view.format.is_srgb(),
+                            is_srgb: cat.target.view.format.has_srgb_suffix(),
                         },
                         wgt::TextureSampleType::Uint => C::ClearColorU(
                             i as u32,
@@ -1023,7 +1023,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn set_index_buffer<'a>(
         &mut self,
-        binding: crate::BufferBinding<'a, super::Buffer>,
+        binding: crate::BufferBinding<'a, super::Buffer, wgt::BufferAddress>,
         format: wgt::IndexFormat,
     ) {
         self.state.index_offset = binding.offset;
@@ -1035,7 +1035,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn set_vertex_buffer<'a>(
         &mut self,
         index: u32,
-        binding: crate::BufferBinding<'a, super::Buffer>,
+        binding: crate::BufferBinding<'a, super::Buffer, wgt::BufferAddress>,
     ) {
         self.state.dirty_vbuf_mask |= 1 << index;
         let (_, ref mut vb) = self.state.vertex_buffers[index as usize];
@@ -1136,21 +1136,21 @@ impl crate::CommandEncoder for super::CommandEncoder {
         offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
-        if draw_count == 0 {
-            return;
-        }
         self.prepare_draw(0);
-        #[allow(
-            clippy::clone_on_copy,
-            reason = "False positive when cloning glow::UniformLocation"
-        )]
-        self.cmd_buffer.commands.push(C::DrawIndirect {
-            topology: self.state.topology,
-            indirect_buf: buffer.raw.unwrap(),
-            indirect_offset: offset,
-            draw_count,
-            first_instance_location: self.state.first_instance_location.clone(),
-        });
+        for draw in 0..draw_count as wgt::BufferAddress {
+            let indirect_offset =
+                offset + draw * size_of::<wgt::DrawIndirectArgs>() as wgt::BufferAddress;
+            #[allow(
+                clippy::clone_on_copy,
+                reason = "False positive when cloning glow::UniformLocation"
+            )]
+            self.cmd_buffer.commands.push(C::DrawIndirect {
+                topology: self.state.topology,
+                indirect_buf: buffer.raw.unwrap(),
+                indirect_offset,
+                first_instance_location: self.state.first_instance_location.clone(),
+            });
+        }
     }
     unsafe fn draw_indexed_indirect(
         &mut self,
@@ -1158,26 +1158,26 @@ impl crate::CommandEncoder for super::CommandEncoder {
         offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
-        if draw_count == 0 {
-            return;
-        }
         self.prepare_draw(0);
         let index_type = match self.state.index_format {
             wgt::IndexFormat::Uint16 => glow::UNSIGNED_SHORT,
             wgt::IndexFormat::Uint32 => glow::UNSIGNED_INT,
         };
-        #[allow(
-            clippy::clone_on_copy,
-            reason = "False positive when cloning glow::UniformLocation"
-        )]
-        self.cmd_buffer.commands.push(C::DrawIndexedIndirect {
-            topology: self.state.topology,
-            index_type,
-            indirect_buf: buffer.raw.unwrap(),
-            indirect_offset: offset,
-            draw_count,
-            first_instance_location: self.state.first_instance_location.clone(),
-        });
+        for draw in 0..draw_count as wgt::BufferAddress {
+            let indirect_offset =
+                offset + draw * size_of::<wgt::DrawIndexedIndirectArgs>() as wgt::BufferAddress;
+            #[allow(
+                clippy::clone_on_copy,
+                reason = "False positive when cloning glow::UniformLocation"
+            )]
+            self.cmd_buffer.commands.push(C::DrawIndexedIndirect {
+                topology: self.state.topology,
+                index_type,
+                indirect_buf: buffer.raw.unwrap(),
+                indirect_offset,
+                first_instance_location: self.state.first_instance_location.clone(),
+            });
+        }
     }
     unsafe fn draw_mesh_tasks_indirect(
         &mut self,
@@ -1336,6 +1336,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn trace_rays(
         &mut self,
         _count: [u32; 3],
+        _ray_generation_group_data: crate::PipelineGroupData<super::Buffer>,
+        _miss_group_data: crate::PipelineGroupData<super::Buffer>,
+        _intersection_group_data: crate::PipelineGroupData<super::Buffer>,
+    ) {
+        unimplemented!()
+    }
+
+    unsafe fn trace_rays_indirect(
+        &mut self,
+        _buffer: &super::Buffer,
+        _offset: wgt::BufferAddress,
         _ray_generation_group_data: crate::PipelineGroupData<super::Buffer>,
         _miss_group_data: crate::PipelineGroupData<super::Buffer>,
         _intersection_group_data: crate::PipelineGroupData<super::Buffer>,

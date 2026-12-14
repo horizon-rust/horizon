@@ -1067,6 +1067,7 @@ fn texture(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         tex.as_image_copy(),
@@ -3686,6 +3687,7 @@ impl PackPost {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default()),
             dummy_1d: device
@@ -3702,6 +3704,7 @@ impl PackPost {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default()),
             textures,
@@ -6467,6 +6470,7 @@ mod tests {
             format: T::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let head = [64.0f32, 1.0, 1.0 / 64.0, 1.0];
@@ -6762,6 +6766,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let depth = device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -6776,6 +6781,7 @@ mod tests {
                 format: wgpu::TextureFormat::Depth32Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let readback = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,

@@ -274,8 +274,7 @@ pub(super) fn bitcast_outputs(module: &mut naga::Module, outputs: &[(u32, naga::
             let e = f.expressions.append(
                 Expression::As {
                     expr: components[member],
-                    kind,
-                    convert: None,
+                    target: naga::Scalar { kind, width: 4 },
                 },
                 sp,
             );

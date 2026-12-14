@@ -245,6 +245,7 @@ fn intermediate(device: &wgpu::Device, label: &str, size: [u32; 2]) -> wgpu::Tex
             format: INTERMEDIATE,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }
@@ -483,6 +484,7 @@ fn copy_target(
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -646,6 +648,7 @@ impl NativeFrame {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 [array_view(&blank), array_view(&blank)]
             }
@@ -1134,6 +1137,7 @@ fn surface_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
         format: super::native_material::SURFACE_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -1506,6 +1510,7 @@ impl NativePost {
                             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                                 | wgpu::TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         })
                         .create_view(&Default::default())
                 })
@@ -1534,6 +1539,7 @@ impl NativePost {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&Default::default())
             };
@@ -1810,6 +1816,7 @@ fn blank_target(device: &wgpu::Device) -> wgpu::Texture {
         format: INTERMEDIATE,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -2038,6 +2045,7 @@ pub fn pack_textures(
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 &image.rgba,
@@ -2703,6 +2711,7 @@ api = \"0.2\"
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -3442,6 +3451,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -3528,6 +3538,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let source = sized(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
@@ -3624,6 +3635,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -3999,6 +4011,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // Texel 0: sky (alpha 0); texel 1: terrain (alpha 255).
         queue.write_texture(
@@ -4030,6 +4043,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 format: INTERMEDIATE,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let dst_view = dst.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -4138,6 +4152,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = target.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());

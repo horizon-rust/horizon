@@ -1725,6 +1725,7 @@ fn translate_entry_backends(
         },
         &naga::back::hlsl::PipelineOptions {
             entry_point: Some((stage, entry_point.to_owned())),
+            multisampled: false,
         },
     )
     .write(m, i, None)

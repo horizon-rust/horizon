@@ -592,6 +592,7 @@ impl Hdr {
                 format,
                 usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let frame = texture(
@@ -770,6 +771,7 @@ impl Hdr {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Self::draw(
             encoder,
@@ -991,6 +993,7 @@ impl Hdr {
             format: Output::Pq.format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let group = self.group(
             device,
@@ -1161,6 +1164,7 @@ fn logo_mask(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
                 format: wgpu::TextureFormat::R8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &mask,
@@ -1896,6 +1900,7 @@ var<private> params: ReferenceParams;
                     format: hdr.output.format(),
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             if !capture {
@@ -1980,6 +1985,7 @@ var<private> params: ReferenceParams;
                 format: output.format(),
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             for black in [0.0, 0.005, 0.05, 0.5] {
                 hdr.black = black as f32;
@@ -2304,6 +2310,7 @@ var<private> params: ReferenceParams;
             format: F::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // The world's light, the HUD's target over it (on the world clipped to white), its
         // coverage, UI Brightness, and the composite, all in gamma as the frame stores them.
@@ -2362,6 +2369,7 @@ var<private> params: ReferenceParams;
             format: Output::ScRgb.format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // White and a mid grey (128 of 255), in nits.
         let grey = 128.0 / 255.0;

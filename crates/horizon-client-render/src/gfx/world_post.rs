@@ -675,6 +675,7 @@ impl Post {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             // COPY_SRC: a native pack's material stage reads copies of them (`opaque_depth`,
@@ -790,6 +791,7 @@ impl Post {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default());
             let error = pollster::block_on(memory.pop()).or(pollster::block_on(validation.pop()));

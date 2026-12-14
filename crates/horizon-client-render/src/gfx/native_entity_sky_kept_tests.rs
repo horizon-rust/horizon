@@ -278,7 +278,7 @@ fn a_pack_reads_eight_resources_in_its_material_entities_and_sky() {
     }
 }
 
-/// What the entity and sky stages' kept groups make, counted with `Instance::generate_report`
+/// What the entity and sky stages' kept groups make, counted with internal device counters
 /// over eight frames, every frame's groups held: two each (a parity each) on the first frame,
 /// nothing on the next ones, two each again after a resize remakes the R-relative textures, and
 /// after the water mirror's view changes the frame's group. Stages without `reads` in the same
@@ -286,7 +286,7 @@ fn a_pack_reads_eight_resources_in_its_material_entities_and_sky() {
 #[test]
 fn the_entity_and_sky_stages_make_their_kept_groups_once() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let Some((instance, device, queue)) = device() else {
+    let Some((_instance, device, queue)) = device() else {
         return;
     };
     let manifest = |reads: &str| {
@@ -296,13 +296,13 @@ fn the_entity_and_sky_stages_make_their_kept_groups_once() {
         )
     };
     let count = || {
-        let hub = instance.generate_report()?.hub;
+        let hub = device.get_internal_counters().hal;
         let counts = [
             hub.bind_group_layouts,
             hub.bind_groups,
             hub.render_pipelines,
         ];
-        Some(counts.map(|c| c.num_allocated))
+        Some(counts.map(|counter| counter.read() as usize))
     };
     let mirror = (device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -317,6 +317,7 @@ fn the_entity_and_sky_stages_make_their_kept_groups_once() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }))
     .create_view(&Default::default());
     let mut held = Vec::new();

@@ -38,12 +38,6 @@ mod variables;
 
 type Result<T> = core::result::Result<T, Error>;
 
-// The limit covers active recursive parse and lowering steps, not the number of
-// tokens, statements, or arguments in a shader. Leave room on ordinary Rust
-// loader/test thread stacks for the large debug-build lowering frames and the
-// uncounted calls between guarded steps. A step takes up to about 45 KiB of stack
-// in a debug build and 2.5 KiB in an optimized one; a caller with a stack sized
-// for more passes its own limit to `parse_with_nesting_limit`.
 const NESTING_LIMIT: u16 = 32;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,13 +45,10 @@ struct Nesting(u16);
 
 impl Nesting {
     fn descend(self, meta: Span) -> Result<Self> {
-        match self.0.checked_sub(1) {
-            Some(remaining) => Ok(Self(remaining)),
-            None => Err(Error {
-                kind: ErrorKind::NestingLimitExceeded,
-                meta,
-            }),
-        }
+        self.0.checked_sub(1).map(Self).ok_or(Error {
+            kind: ErrorKind::NestingLimitExceeded,
+            meta,
+        })
     }
 }
 
@@ -201,8 +192,6 @@ pub struct Frontend {
 
     errors: Vec<Error>,
     nesting: Nesting,
-
-    /// Globals and struct fields accessed by atomic functions, whose types become atomic.
     atomic_upgrades: crate::front::atomic_upgrade::Upgrades,
 }
 
@@ -230,10 +219,6 @@ impl Frontend {
         self.parse_with_nesting_limit(options, source, NESTING_LIMIT)
     }
 
-    /// [`parse`](Self::parse) with `nesting_limit` active recursive parse and
-    /// lowering steps in place of the default 32, for a caller whose stack holds
-    /// that many: past it, the shader is refused with
-    /// [`ErrorKind::NestingLimitExceeded`] rather than overflowing the stack.
     pub fn parse_with_nesting_limit(
         &mut self,
         options: &Options,
@@ -248,12 +233,11 @@ impl Frontend {
 
         match ctx.parse(self) {
             Ok(mut module) => {
-                let upgrades: crate::front::atomic_upgrade::Upgrades =
-                    core::mem::take(&mut self.atomic_upgrades);
+                let upgrades = core::mem::take(&mut self.atomic_upgrades);
                 if !upgrades.is_empty() {
-                    if let Err(e) = module.upgrade_atomics(&upgrades) {
+                    if let Err(error) = module.upgrade_atomics(&upgrades) {
                         self.errors.push(Error {
-                            kind: ErrorKind::SemanticError(alloc::format!("{e}").into()),
+                            kind: ErrorKind::SemanticError(alloc::format!("{error}").into()),
                             meta: Span::default(),
                         });
                     }

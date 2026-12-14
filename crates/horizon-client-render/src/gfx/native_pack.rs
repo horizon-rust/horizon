@@ -1703,6 +1703,7 @@ file = \"material.wgsl\"
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
@@ -1894,6 +1895,7 @@ file = \"material.wgsl\"
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let rgba = wgpu::TextureFormat::Rgba8Unorm;
@@ -2147,6 +2149,7 @@ file = \"material.wgsl\"
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let views: Vec<_> = (0..8)
             .map(|_| {

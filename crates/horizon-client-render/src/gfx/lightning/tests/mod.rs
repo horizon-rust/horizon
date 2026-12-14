@@ -333,6 +333,7 @@ fn retained_gpu_draw_matches_transient_additive_draw() {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let white = device
@@ -351,6 +352,7 @@ fn retained_gpu_draw_matches_transient_additive_draw() {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &[255; 4],
@@ -622,6 +624,7 @@ fn bolt_through_the_atlas_white_sprite_is_fully_drawn() {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 data,
@@ -692,6 +695,7 @@ fn bolt_through_the_atlas_white_sprite_is_fully_drawn() {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         {
             let target = color.create_view(&Default::default());

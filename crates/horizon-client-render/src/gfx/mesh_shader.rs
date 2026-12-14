@@ -3012,6 +3012,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             for z in 0..layers {
                 queue.write_texture(
@@ -3181,6 +3182,7 @@ mod tests {
             format: color_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let color_view = color_tex.create_view(&Default::default());
         let vis_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -3192,6 +3194,7 @@ mod tests {
             format: crate::gfx::visbuffer::IDS,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let vis_view = vis_tex.create_view(&Default::default());
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -3203,6 +3206,7 @@ mod tests {
             format: depth_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let depth_view = depth_tex.create_view(&Default::default());
         cull.bind_depth(&device, &depth_view);
@@ -3598,6 +3602,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let solid_2x2: [u8; 16] = [255; 16];
         #[rustfmt::skip]
@@ -3646,6 +3651,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -3977,6 +3983,7 @@ mod tests {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = tex.create_view(&Default::default());
             (tex, view)
@@ -4675,6 +4682,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             for z in 0..layers {
                 queue.write_texture(
@@ -4897,6 +4905,7 @@ mod tests {
             format: color_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let color_view = color_tex.create_view(&Default::default());
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -4908,6 +4917,7 @@ mod tests {
             format: depth_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let depth_view = depth_tex.create_view(&Default::default());
         cull.bind_depth(&device, &depth_view);

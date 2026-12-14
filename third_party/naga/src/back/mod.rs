@@ -13,6 +13,7 @@ use alloc::string::String;
 
 #[cfg(dot_out)]
 pub mod dot;
+pub mod bounded_loop;
 #[cfg(glsl_out)]
 pub mod glsl;
 #[cfg(hlsl_out)]
@@ -24,11 +25,7 @@ pub mod spv;
 #[cfg(wgsl_out)]
 pub mod wgsl;
 
-#[cfg(any(hlsl_out, msl_out, spv_out, glsl_out))]
 pub mod pipeline_constants;
-
-/// Horizon: the loops a backend need not bound (THIRD_PARTY_NOTICES.md).
-pub mod bounded_loop;
 
 #[cfg(any(hlsl_out, glsl_out))]
 mod continue_forward;

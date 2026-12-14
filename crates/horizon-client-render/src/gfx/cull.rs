@@ -487,6 +487,7 @@ impl Hiz {
                 format: wgpu::TextureFormat::R32Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
         let fallback_read_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -612,6 +613,7 @@ impl Hiz {
                     usage: wgpu::TextureUsages::STORAGE_BINDING
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let all_view = pyramid_tex.create_view(&Default::default());
                 let level_views: Vec<wgpu::TextureView> = (0..mip_sizes.len() as u32)
@@ -1618,6 +1620,7 @@ mod tests {
             &naga::back::hlsl::Options::default(),
             &naga::back::hlsl::PipelineOptions {
                 entry_point: Some((stage, entry_name.to_owned())),
+                multisampled: false,
             },
         )
         .write(&module, &info, None)
@@ -2114,6 +2117,7 @@ struct Rect {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&Default::default());
                 if let Some(rect) = draw {

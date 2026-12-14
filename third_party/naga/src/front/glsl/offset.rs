@@ -18,7 +18,7 @@ use super::{
     error::{Error, ErrorKind},
     Nesting, Result, Span,
 };
-use crate::{proc::Alignment, valid::MAX_TYPE_SIZE, Handle, Scalar, Type, TypeInner, UniqueArena};
+use crate::{proc::Alignment, Handle, Scalar, Type, TypeInner, UniqueArena};
 
 /// Struct with information needed for defining a struct member.
 ///
@@ -40,7 +40,7 @@ pub struct TypeAlignSpan {
 /// The functions returns a [`TypeAlignSpan`] which has a `ty` member this
 /// should be used as the struct member type because for example arrays may have
 /// to change the stride and as such need to have a different type.
-pub(super) fn calculate_offset(
+pub fn calculate_offset(
     mut ty: Handle<Type>,
     meta: Span,
     layout: StructLayout,
@@ -87,15 +87,10 @@ pub(super) fn calculate_offset(
             };
 
             let span = match size {
-                crate::ArraySize::Constant(size) => size.get().checked_mul(stride),
+                crate::ArraySize::Constant(size) => size.get() * stride,
                 crate::ArraySize::Pending(_) => unreachable!(),
-                crate::ArraySize::Dynamic => Some(stride),
-            }
-            .filter(|span| *span <= MAX_TYPE_SIZE)
-            .ok_or(Error {
-                kind: ErrorKind::TypeTooLarge,
-                meta,
-            })?;
+                crate::ArraySize::Dynamic => stride,
+            };
 
             let ty_span = types.get_span(ty);
             ty = types.insert(
@@ -169,22 +164,10 @@ pub(super) fn calculate_offset(
                 member.ty = info.ty;
                 member.offset = span;
 
-                span = span
-                    .checked_add(info.span)
-                    .filter(|span| *span <= MAX_TYPE_SIZE)
-                    .ok_or(Error {
-                        kind: ErrorKind::TypeTooLarge,
-                        meta,
-                    })?;
+                span += info.span;
             }
 
             span = align.round_up(span);
-            if span > MAX_TYPE_SIZE {
-                return Err(Error {
-                    kind: ErrorKind::TypeTooLarge,
-                    meta,
-                });
-            }
 
             let ty_span = types.get_span(ty);
             ty = types.insert(

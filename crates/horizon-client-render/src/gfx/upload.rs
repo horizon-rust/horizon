@@ -427,7 +427,7 @@ fn create_banded(
                     let index = queue.submit([]);
                     if let Some(earlier) = previous.replace(index) {
                         let _ = device.poll(wgpu::PollType::Wait {
-                            submission_index: Some(earlier),
+                            submission_index: earlier,
                             timeout: None,
                         });
                     }
@@ -517,6 +517,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let (expected, actual) = (texture(), texture());
@@ -702,6 +703,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             };
             let len = (0..mips)
                 .map(|l| (edge >> l) * (edge >> l) * 4)
@@ -811,6 +813,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let (expected, actual) = (make(), make());

@@ -207,8 +207,11 @@ impl ParsingContext<'_> {
                         TokenValue::Case => {
                             self.bump(frontend)?;
 
-                            let (const_expr, meta) =
-                                self.parse_constant_expression(frontend, ctx)?;
+                            let (const_expr, meta) = self.parse_constant_expression(
+                                frontend,
+                                ctx.module,
+                                ctx.global_expression_kind_tracker,
+                            )?;
 
                             match ctx.module.global_expressions[const_expr] {
                                 Expression::Literal(Literal::I32(value)) => match uint {
@@ -636,12 +639,10 @@ impl ParsingContext<'_> {
             return Ok(());
         }
 
-        // A precision qualifier (`highp vec2 p`), before or after the parameter qualifier:
-        // it changes nothing here, as in every other declaration.
         let skip_precision = |parser: &mut Self, frontend: &mut Frontend| {
             while parser
                 .peek(frontend)
-                .is_some_and(|t| matches!(t.value, TokenValue::PrecisionQualifier(_)))
+                .is_some_and(|token| matches!(token.value, TokenValue::PrecisionQualifier(_)))
             {
                 let _ = parser.bump(frontend);
             }

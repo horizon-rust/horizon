@@ -488,7 +488,7 @@ fn begin_starts_a_frame_once_and_clears_what_the_epochs_moved() {
     assert!(error.is_none(), "{error:?}");
 }
 
-/// A device, and its instance, which counts the objects made on it (`generate_report`).
+/// A device and instance whose live objects are counted through device counters.
 fn counted() -> Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)> {
     let instance = crate::gfx::test_gpu::instance();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
@@ -529,6 +529,7 @@ impl Screen {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let usage = T::RENDER_ATTACHMENT | T::TEXTURE_BINDING;
@@ -1470,17 +1471,17 @@ fn a_pixels_dispatch_covers_a_render_size_off_the_workgroup() {
 /// while it builds.
 #[test]
 fn a_pack_without_kept_resources_makes_the_layouts_and_groups_it_made_before() {
-    let Some((instance, device, queue)) = counted() else {
+    let Some((_instance, device, queue)) = counted() else {
         return;
     };
     let count = || {
-        let hub = instance.generate_report()?.hub;
+        let hub = device.get_internal_counters().hal;
         let counts = [
             hub.bind_group_layouts,
             hub.bind_groups,
             hub.compute_pipelines,
         ];
-        Some(counts.map(|c| c.num_allocated))
+        Some(counts.map(|counter| counter.read() as usize))
     };
     let pass = "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n";
     let plain =
@@ -1535,7 +1536,7 @@ fn a_pack_without_kept_resources_makes_the_layouts_and_groups_it_made_before() {
 /// builds, so one that fails to build makes none; a reload destroys the old store before it
 /// makes the new one, and a carried store stays; a pack whose kept formats the device can't make
 /// is refused while it builds, and the running store stays. Counted with
-/// `Instance::generate_report`.
+/// device internal counters.
 #[test]
 fn a_reload_never_holds_two_stores() {
     let instance = crate::gfx::test_gpu::instance();
@@ -1547,8 +1548,8 @@ fn a_reload_never_holds_two_stores() {
     };
     // Live buffers and textures.
     let count = || {
-        let hub = instance.generate_report()?.hub;
-        Some([hub.buffers.num_allocated, hub.textures.num_allocated])
+        let hub = device.get_internal_counters().hal;
+        Some([hub.buffers.read() as usize, hub.textures.read() as usize])
     };
     if count().is_none() {
         return;

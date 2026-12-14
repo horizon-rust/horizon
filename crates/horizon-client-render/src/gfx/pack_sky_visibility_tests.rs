@@ -111,6 +111,7 @@ fn render_pack_sky(
         format: T::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let world = World {
         atlas: None,
@@ -559,6 +560,7 @@ fn pack_sky_property_gates_native_fallback_submissions() {
         format: T::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     let read = device.create_buffer(&wgpu::BufferDescriptor {

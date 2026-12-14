@@ -86,6 +86,7 @@ pub(super) fn built(
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -108,6 +109,7 @@ pub(super) fn built(
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let pbr = [map(), map()];
@@ -254,6 +256,7 @@ pub(super) fn shown(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -540,14 +543,14 @@ fn a_traced_material_reads_kept_resources() {
     assert!(error.is_none(), "{error:?}");
 }
 
-/// What the terrain's kept groups make, counted with `Instance::generate_report` over six
+/// What the terrain's kept groups make, counted through internal device counters over six
 /// frames, every frame's group held: two groups (a parity each) on the first frame, nothing on
 /// the next ones, two again after a resize remakes the R-relative textures. A material without
 /// `reads` in the same pack makes none: it draws with the frame's group.
 #[test]
 fn the_material_makes_its_kept_groups_once() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let Some((instance, device, queue)) = device() else {
+    let Some((_instance, device, queue)) = device() else {
         return;
     };
     let manifest = |reads: &str| {
@@ -557,13 +560,13 @@ fn the_material_makes_its_kept_groups_once() {
         )
     };
     let count = || {
-        let hub = instance.generate_report()?.hub;
+        let hub = device.get_internal_counters().hal;
         let counts = [
             hub.bind_group_layouts,
             hub.bind_groups,
             hub.render_pipelines,
         ];
-        Some(counts.map(|c| c.num_allocated))
+        Some(counts.map(|counter| counter.read() as usize))
     };
     let mut held = Vec::new();
     let mut made = |reads: &str, material: &str| {

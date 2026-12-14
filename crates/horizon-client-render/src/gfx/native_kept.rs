@@ -964,6 +964,7 @@ fn unmade(device: &wgpu::Device, kept: &Kept) -> Option<String> {
                 format: format(f),
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .destroy();
         if let Some(e) = pollster::block_on(scope.pop()) {
@@ -1043,6 +1044,7 @@ fn make(device: &wgpu::Device, name: &str, shape: Shape, size: [u32; 2]) -> Held
                 format: format(f),
                 usage: TEXTURE_USAGES,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             texture.create_view(&Default::default())
         })
