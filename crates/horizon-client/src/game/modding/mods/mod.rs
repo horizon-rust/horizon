@@ -1532,14 +1532,15 @@ fn register_menu_types(
             from: l.from.into(),
             count: l.count.into(),
         });
-        (
-            m.id.clone(),
-            m.slots.into(),
-            m.data_slots.into(),
+        containers::ModMenuType {
+            id: Box::leak(m.id.clone().into_boxed_str()),
+            slots: m.slots.into(),
+            data_slots: m.data_slots.into(),
             results,
             crafting,
             links,
-        )
+            player_equipment: m.player_equipment,
+        }
     }));
     if !set
         && containers::mod_menu_types()

@@ -385,6 +385,8 @@ impl Game<'_> {
             return match slot - open.size {
                 n @ 0..=26 => Some(MenuSlotBacking::Player(n + 9)),
                 n @ 27..=35 => Some(MenuSlotBacking::Player(n - 27)),
+                n @ 36..=39 if open.has_equipment() => Some(MenuSlotBacking::Player(39 - (n - 36))),
+                40 if open.has_equipment() => Some(MenuSlotBacking::Player(40)),
                 _ => None,
             };
         }
@@ -648,7 +650,7 @@ mod tests {
             let batch = super::super::HudBatch::new([800, 600], game.settings.gui_scale_inputs());
             let boxes = game.inventory_menu_slot_boxes("inventory", &batch).unwrap();
             assert_eq!(boxes.len(), 46);
-            for (index, expected_slot) in [(0, 200), (9, 9), (36, 0), (45, 504)] {
+            for (index, expected_slot) in [(0, 200), (9, 9), (36, 0), (45, 564)] {
                 let [x, y, w, h] = boxes[index].unwrap();
                 assert_eq!(
                     game.slot_at(&batch, x + w / 2.0, y + h / 2.0),

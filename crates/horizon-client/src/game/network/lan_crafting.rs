@@ -2447,6 +2447,7 @@ mod recipe_check_tests {
                     size: 3,
                     result: 0,
                 }),
+                player_equipment: false,
             }));
             let mut items = vec![None; 10];
             items[5] = Some(ItemStack::new("minecraft:cobblestone", 1));
