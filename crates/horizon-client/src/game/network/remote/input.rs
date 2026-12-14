@@ -409,21 +409,26 @@ impl Game<'_> {
         // a mod's Stop may skip the item's release, and a mod's own release follows.
         let hand = self.used_hand();
         if let Some((slot, ticks)) = self.using.take() {
-            if let Some(r) = self.remote.as_mut() {
-                r.use_item = None;
-            }
+            // The stack the use began with: a slot update may already have
+            // replaced it, and the replacement must not take the release or
+            // the stop notification (as on the player's own server).
+            let started = self.remote.as_mut().and_then(|r| r.use_item.take());
             if let Some(hand) = hand
                 && let Some(stack) = self.stack_in(slot).cloned()
             {
+                let replaced = started
+                    .as_ref()
+                    .is_some_and(|started| started.item != stack.item);
+                let notify = started.filter(|_| replaced).unwrap_or_else(|| stack.clone());
                 self.with_hand(hand, |g| {
                     let time_left = super::super::item_use::ticks_left(g.use_duration, ticks);
-                    if g.use_item_stopped(&stack, ticks) {
+                    if !replaced && g.use_item_stopped(&stack, ticks) {
                         if &*stack.item == "minecraft:trident" {
                             g.release_trident(g.ticks_held(&stack, ticks));
                         }
                         g.mod_release_using(&stack, ticks);
                     }
-                    g.stopped_using(&stack, None, hand, time_left);
+                    g.stopped_using(&notify, None, hand, time_left);
                 });
             }
         }

@@ -133,3 +133,25 @@ fn a_part_hears_each_stop_of_its_items_use_once() {
         .expect("prepared resources");
     });
 }
+
+/// A use that already ended silently (its hand emptied, its shield broke)
+/// leaves a start snapshot behind: stopping from it must not notify the
+/// item again.
+#[test]
+#[ignore = "daily"]
+fn a_stale_use_start_notifies_nothing() {
+    let probe = StopProbe::default();
+    with_probe(&probe, || {
+        with_game("minecraft:golden_apple", |game| {
+            let apple = ItemStack::new("minecraft:golden_apple", 1);
+            game.inventory[0] = Some(apple.clone());
+            game.selected = 0;
+            game.use_start = super::using_item::UseStart::of(apple);
+            assert!(game.using.is_none());
+            game.stop_active_item_use();
+            assert!(game.use_start.item.is_none());
+            assert!(take_stops(&probe).is_empty());
+        })
+        .expect("prepared resources");
+    });
+}

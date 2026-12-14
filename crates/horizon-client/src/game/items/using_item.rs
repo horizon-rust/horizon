@@ -342,6 +342,14 @@ impl Game<'_> {
     /// Ends the current use through [`Self::stop_using_item`]. With no stack left in
     /// the use's slot there is nothing to vibrate, but the use still ends.
     pub(super) fn stop_active_item_use(&mut self) {
+        // Only an active use stops here: a use that already ended silently
+        // (an emptied hand, a broken shield) left `use_start` behind, and
+        // stopping from that stale snapshot would notify a use that is
+        // already over.
+        if self.using.is_none() {
+            self.use_start = Default::default();
+            return;
+        }
         match self.use_start.item.clone().or_else(|| {
             self.using
                 .and_then(|(slot, _)| self.stack_in(slot))
