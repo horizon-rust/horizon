@@ -186,7 +186,104 @@ fn print_use_clicks() {
             game.remote_use(mod_api::InteractionAttempt::Press);
             fenced(game, true);
         }
+        print_falling_and_chain_clicks(game, tnt);
     });
+}
+
+/// The falling-block picks and the camera root-vehicle chain cases the
+/// oracle prints after the TNT clicks, on the same geometry: a falling
+/// block at z=5.5 (7.5 out of reach), a cow at 4.5 or 6.5, a wall at z=4,
+/// and passenger links making the falling block a co-passenger of the
+/// camera's root vehicle, the root vehicle itself, or an unrelated rider.
+fn print_falling_and_chain_clicks(game: &mut Game<'_>, tnt: i32) {
+    use horizon_client::mobs::Mob;
+
+    game.remove_entity(tnt);
+    game.creatures.projectiles.clear();
+    if let Some(r) = game.remote.as_mut() {
+        r.entity_id = 7;
+        r.camera = None;
+        r.passenger_vehicles.clear();
+    }
+    game.riding = None;
+    let sand = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:sand")
+        .unwrap();
+    let stone = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:stone")
+        .unwrap();
+    let air = game.res.facts().air;
+    let cow_type = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+    let falling_id = 801_u32;
+    let cow_id = 802_u32;
+    spawn_test_falling_block(game, falling_id, sand, Vec3::new(0.5, 65.0, 5.5));
+    let picked = |game: &Game<'_>| match game.pick_entity_hit_at().and_then(|(_, target)| target) {
+        Some(id) if id == falling_id as i32 => "falling",
+        Some(id) if id == cow_id as i32 => "cow",
+        _ => "none",
+    };
+    let mut fresh = |game: &mut Game<'_>| {
+        game.mobs.clear();
+        game.tick_hit.set(None);
+        game.tick_mob = None;
+    };
+    for case in ["open", "nearer_cow", "farther_cow", "wall", "out_of_reach"] {
+        fresh(game);
+        game.falling
+            .update(0, |f| f.position.z = if case == "out_of_reach" { 7.5 } else { 5.5 });
+        if case == "nearer_cow" || case == "farther_cow" {
+            let z = if case == "nearer_cow" { 4.5 } else { 6.5 };
+            game.mobs
+                .push(Mob::new(cow_id, cow_type.clone(), Vec3::new(0.5, 65.0, z), 0.0));
+        }
+        game.world
+            .set(0, 65, 4, if case == "wall" { stone } else { air })
+            .unwrap();
+        game.tick_hit.set(None);
+        println!("tnt-crosshair: falling {case} {}", picked(game));
+    }
+    game.world.set(0, 65, 4, air).unwrap();
+    game.falling.update(0, |f| f.position.z = 5.5);
+
+    // Copassenger: player 7 and the falling block ride, through 901, the
+    // root vehicle 900; the cow behind rides nothing.
+    fresh(game);
+    game.mobs.push(Mob::new(
+        cow_id,
+        cow_type,
+        Vec3::new(0.5, 65.0, 6.5),
+        0.0,
+    ));
+    game.riding = Some(901);
+    if let Some(r) = game.remote.as_mut() {
+        r.passenger_vehicles.insert(901, 900);
+        r.passenger_vehicles.insert(falling_id, 901);
+    }
+    println!("tnt-crosshair: chain copassenger {}", picked(game));
+
+    // Root: the falling block is the player's vehicle, hence the root.
+    fresh(game);
+    game.riding = None;
+    if let Some(r) = game.remote.as_mut() {
+        r.passenger_vehicles.clear();
+        r.passenger_vehicles.insert(7, falling_id);
+    }
+    println!("tnt-crosshair: chain root {}", picked(game));
+
+    // Unrelated: the falling block rides 999, the player rides 900.
+    fresh(game);
+    if let Some(r) = game.remote.as_mut() {
+        r.passenger_vehicles.clear();
+        r.passenger_vehicles.insert(7, 900);
+        r.passenger_vehicles.insert(falling_id, 999);
+    }
+    println!("tnt-crosshair: chain unrelated {}", picked(game));
 }
 
 fn check_projectile_order(game: &mut Game<'_>, spy: &ClickSpy) {
@@ -514,6 +611,11 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
                 Some(falling_id as i32)
             );
             assert_eq!(game.crosshair_living(), None);
+            // An attack click ends at the falling block: the cow behind it
+            // is not hit through it.
+            let cow_health = game.mobs[0].health;
+            assert!(game.attack());
+            assert_eq!(game.mobs[0].health, cow_health);
             game.mobs.clear();
 
             // Nearest wins between primed TNT and falling block.
