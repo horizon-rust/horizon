@@ -156,6 +156,7 @@ fn non_arrow_projectiles_round_trip_their_can_break_predicate() {
             on_ground: false,
             has_been_shot: false,
             can_break: Some(&predicate),
+            fire_ticks: 0,
             fall_distance: 0.0,
         },
         [1; 4],
@@ -183,6 +184,7 @@ fn non_arrow_projectiles_round_trip_their_can_break_predicate() {
             on_ground: false,
             has_been_shot: false,
             can_break: None,
+            fire_ticks: 0,
             fall_distance: 0.0,
         },
         [1; 4],
@@ -1141,6 +1143,8 @@ fn rocket_and_trident_round_trip() {
             on_ground: true,
             has_been_shot: false,
             can_break: None,
+            // `putShort` wraps: 70_000 fire ticks save as the short 4464.
+            fire_ticks: 70_000,
             fall_distance: 2.5,
         },
         [1, 2, 3, 4],
@@ -1155,6 +1159,7 @@ fn rocket_and_trident_round_trip() {
     assert_eq!(r.rotation, [90.0, 10.0]);
     // Entity.saveWithoutId/load keep the fall.
     assert_eq!(r.fall_distance, 2.5);
+    assert_eq!(r.fire_ticks, 4464, "the saved Fire short wrapped");
     let trident = ItemStack::new("minecraft:trident", 1);
     let tag = trident_to_nbt(
         &TridentSave {

@@ -58,6 +58,8 @@ pub struct Rocket {
     pub can_break: Option<horizon_core::nbt::Tag>,
     /// `Entity.isSilent`: no launch sound.
     pub silent: bool,
+    /// `Entity.remainingFireTicks`: the saved `Fire`.
+    pub fire_ticks: i32,
     /// `Entity.fallDistance`.
     pub fall_distance: f64,
     /// `Entity.stuckSpeedMultiplier`: a cobweb or powder snow it went through
@@ -99,6 +101,7 @@ impl Rocket {
             has_been_shot: true,
             can_break: None,
             silent: false,
+            fire_ticks: 0,
             fall_distance: 0.0,
             stuck: Vec3::ZERO,
             was_touching_water: false,
@@ -136,6 +139,7 @@ impl Rocket {
                 on_ground: self.on_ground,
                 has_been_shot: self.has_been_shot,
                 can_break: self.can_break.as_ref(),
+                fire_ticks: self.fire_ticks,
                 fall_distance: self.fall_distance,
             },
             uuid,
@@ -173,6 +177,7 @@ impl Rocket {
             has_been_shot: r.has_been_shot,
             can_break: r.can_break,
             silent: r.silent,
+            fire_ticks: r.fire_ticks,
             fall_distance: r.fall_distance,
             stuck: Vec3::ZERO,
             was_touching_water: false,
@@ -188,6 +193,7 @@ impl Rocket {
         self.has_been_shot = loaded.has_been_shot;
         self.can_break = loaded.can_break;
         self.silent = loaded.silent;
+        self.fire_ticks = loaded.fire_ticks;
         self.position = loaded.position;
         self.previous = loaded.position;
         self.velocity = loaded.velocity;

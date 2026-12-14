@@ -3636,6 +3636,8 @@ pub struct RocketNbt {
     pub can_break: Option<Tag>,
     /// `Entity.isSilent`: no launch sound.
     pub silent: bool,
+    /// `Entity.load`'s `Fire` (remaining fire ticks).
+    pub fire_ticks: i32,
     /// `Entity.load`'s fall_distance.
     pub fall_distance: f64,
 }
@@ -3659,6 +3661,7 @@ pub fn firework_rocket_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<R
             .get("can_break")
             .and_then(crate::projectiles::can_break_predicate),
         silent: flag(tag, "Silent"),
+        fire_ticks: number(tag.get("Fire")).unwrap_or(0) as i16 as i32,
         fall_distance: float(tag.get("fall_distance")).unwrap_or(0.0),
     })
 }
@@ -3680,6 +3683,8 @@ pub struct RocketSave<'a> {
     pub has_been_shot: bool,
     /// `Projectile.canBreak`: written only when set.
     pub can_break: Option<&'a Tag>,
+    /// `Entity.remainingFireTicks`, the saved `Fire`.
+    pub fire_ticks: i32,
     /// `Entity.fallDistance`.
     pub fall_distance: f64,
 }
@@ -3700,6 +3705,7 @@ pub fn firework_rocket_to_nbt(r: &RocketSave, uuid: [i32; 4], raw: Option<&Tag>)
         ("FireworksItem", item_to_nbt(r.item)),
         ("ShotAtAngle", Tag::Byte(i8::from(r.angled))),
         ("HasBeenShot", Tag::Byte(i8::from(r.has_been_shot))),
+        ("Fire", Tag::Short(r.fire_ticks as i16)),
     ] {
         put(&mut tag, key, value);
     }
