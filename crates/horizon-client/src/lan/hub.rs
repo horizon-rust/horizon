@@ -3954,7 +3954,7 @@ impl Hub {
             if !self.here(&self.guests[i]) || !self.guests[i].body_present() {
                 continue;
             }
-            let state = guest_states.add_reusing_equipment_and_attributes(
+            let mut state = guest_states.add_reusing_equipment_and_attributes(
                 self.guests[i].entity_id,
                 self.guests[i].uuid,
                 "minecraft:player",
