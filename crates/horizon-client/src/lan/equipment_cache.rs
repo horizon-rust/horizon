@@ -34,20 +34,53 @@ impl EquipmentCache {
 
     /// `(wire slot, stack)` for each equipment slot that holds an item.
     pub fn equipment(&self) -> Vec<(u8, Option<Stack>)> {
-        // Asked for every player every tick: one allocation of the right size.
+        let mut out = Vec::new();
+        self.equipment_into(&mut out);
+        out
+    }
+
+    /// The equipment slots that hold an item, written over `out` while keeping its allocation.
+    pub fn equipment_into(&self, out: &mut Vec<(u8, Option<Stack>)>) {
         let held = self
             .slots
             .iter()
             .filter(|slot| slot.source.is_some())
             .count();
-        let mut out = Vec::with_capacity(held);
-        out.extend(
-            WIRE_SLOTS
-                .iter()
-                .zip(&self.slots)
-                .filter(|(_, slot)| slot.source.is_some())
-                .map(|(&wire, slot)| (wire, slot.converted.clone())),
-        );
-        out
+        out.reserve(held.saturating_sub(out.len()));
+        let mut len = 0;
+        for (&wire, slot) in WIRE_SLOTS.iter().zip(&self.slots) {
+            if slot.source.is_none() {
+                continue;
+            }
+            if let Some((old_wire, old_stack)) = out.get_mut(len) {
+                *old_wire = wire;
+                match (&mut *old_stack, &slot.converted) {
+                    (Some(old), Some(new)) => stack_clone_from(old, new),
+                    (old, new) => old.clone_from(new),
+                }
+            } else {
+                out.push((wire, slot.converted.clone()));
+            }
+            len += 1;
+        }
+        out.truncate(len);
     }
+}
+
+fn stack_clone_from(old: &mut Stack, new: &Stack) {
+    old.item = new.item;
+    old.count = new.count;
+    old.wire.clone_from(&new.wire);
+
+    old.added.truncate(new.added.len());
+    for (index, (kind, component)) in new.added.iter().enumerate() {
+        if let Some((old_kind, old_component)) = old.added.get_mut(index) {
+            *old_kind = *kind;
+            old_component.clone_from(component);
+        } else {
+            old.added.push((*kind, component.clone()));
+        }
+    }
+
+    old.removed.clone_from(&new.removed);
 }
