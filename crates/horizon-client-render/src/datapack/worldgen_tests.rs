@@ -224,18 +224,16 @@ fn higher_pack_filter_hides_lower_worldgen_and_dimension_files() {
         ]
     );
     // Warnings are emitted only for files that survived filtering.
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings
             .iter()
             .any(|w| w.contains("kept_bad.json: unreadable")),
         "{warnings:?}"
     );
-    assert!(
-        warnings
-            .iter()
-            .any(|w| w.contains("file/a_lower: worldgen/world_preset: 1 files")),
-        "{warnings:?}"
+    assert_eq!(
+        o.entries(overrides::WORLD_PRESETS).collect::<Vec<_>>(),
+        [("test:kept", "{}")]
     );
     assert!(
         !warnings.iter().any(|w| w.contains("blocked_bad.json")),
