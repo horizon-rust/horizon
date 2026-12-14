@@ -27,7 +27,7 @@ impl Game<'_> {
     ) {
         let carried;
         let (stack, capped) = match drag.and_then(|d| d.slots.get(&slot)) {
-            Some(None) => (None, false),
+            Some(None | Some((0, _))) => (None, false),
             Some(Some((count, capped))) => {
                 batch.fill(&self.gui.atlas, x, y, 16.0, 16.0, rgba(255, 255, 255, 128));
                 carried = self
@@ -394,7 +394,7 @@ impl Game<'_> {
     pub(super) fn craft_recipe(&self) -> Option<(String, ItemStack)> {
         let n = self.craft_size;
         let grid: Vec<Option<ItemStack>> = (0..n * n).map(|i| self.craft_grid[i].clone()).collect();
-        let scale = |id: i32| self.maps.data.get(&id).map(|m| m.scale);
+        let scale = |id: i32| self.maps.data.get(id).map(|m| m.scale);
         self.recipes()
             .find_for(
                 &self.loop_context,

@@ -335,7 +335,7 @@ selection), including when `own_background` is set; an unknown sprite id refuses
 diagnostic when opening. Choose positions that make the slots usable on the screen. Use the screen
 render and input hooks for custom controls, matching `ScreenView::menu` to the same menu id. A
 block's own menu still uses its block screen, including any registered recipe-book layout, and its
-`BlockEntityPart::screen_draw` hook receives `event.pos: Option<[i32; 3]>` (`Some(pos)` for a block
+`BlockEntityPart::screen_draw_v2` hook receives `event.pos: Option<[i32; 3]>` (`Some(pos)` for a block
 menu, `None` for a positionless menu) so both-sided level reads can inspect the client level at that
 position.
 

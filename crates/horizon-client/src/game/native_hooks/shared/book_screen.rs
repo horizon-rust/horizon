@@ -41,15 +41,6 @@ impl Game<'_> {
     pub(in crate::game) fn native_screen_book(&self) -> Option<&mod_api::RecipeBookTypeKey> {
         self.shown_native_screen()?.screen.recipe_book.as_ref()
     }
-    /// Where the open mod screen puts container slot `slot`.
-    pub(in crate::game) fn native_screen_slot(&self, slot: usize) -> Option<(f32, f32)> {
-        let s = self.shown_native_screen()?;
-        s.screen
-            .slots
-            .get(slot)?
-            .as_ref()
-            .map(|s| (s.position[0], s.position[1]))
-    }
     /// Resolved GUI atlas key for container slot `slot`'s empty-slot icon (`300..` ids).
     pub(in crate::game) fn native_screen_slot_icon(&self, slot: usize) -> Option<&str> {
         let idx = slot.checked_sub(300)?;

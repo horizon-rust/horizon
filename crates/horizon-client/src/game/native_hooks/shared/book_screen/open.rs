@@ -149,7 +149,7 @@ impl Game<'_> {
         window: i32,
         menu: &str,
         extra: Option<horizon_protocol::menu_extra::Message>,
-    ) {
+    ) -> Result<(), ()> {
         self.clear_mod_book_placement_screen();
         self.mod_screen = None;
         let block = target.and_then(|pos| self.screen_block_for_menu(pos, menu));
@@ -164,11 +164,8 @@ impl Game<'_> {
             None => self.blockless_menu_screen(menu),
         };
         if let Some(screen) = screen {
-            let Some(slot_icons) =
-                resolve_screen_slot_icons_in(&self.gui.atlas.sprites, menu, &screen)
-            else {
-                return;
-            };
+            let slot_icons = resolve_screen_slot_icons_in(&self.gui.atlas.sprites, menu, &screen)
+                .ok_or(())?;
             self.mod_screen = Some(OpenNativeScreen {
                 layout_revision: {
                     static NEXT: std::sync::atomic::AtomicU64 =
@@ -177,6 +174,7 @@ impl Game<'_> {
                 },
                 key,
                 window,
+                block_origin: block.as_ref().and(target),
                 block,
                 screen,
                 slot_icons,
@@ -186,6 +184,7 @@ impl Game<'_> {
             self.begin_mod_book_placement();
             self.ensure_mod_book_catalog();
         }
+        Ok(())
     }
 }
 
@@ -272,7 +271,8 @@ mod tests {
     fn mod_screen_pos_tracks_block_and_positionless_menus() {
         let base = OpenNativeScreen {
             layout_revision: 0,
-            key: (4, 65, -2),
+            key: (i32::MIN, 0, 0),
+            block_origin: Some((4, 65, -2)),
             window: 1,
             block: Some("demo:press".into()),
             screen: mod_api::Screen::default(),

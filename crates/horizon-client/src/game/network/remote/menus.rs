@@ -280,8 +280,9 @@ impl Game<'_> {
         true
     }
     pub(super) fn remote_reject_container_body(&mut self, container: i32) {
+        let was_mod_over_menu = self.mod_screen_menu().is_some();
         self.remote_close_local();
-        if self.screen == Screen::Inventory {
+        if self.screen == Screen::Inventory || was_mod_over_menu {
             self.set_screen(Screen::Playing);
             self.capture(true);
         }
@@ -405,6 +406,7 @@ impl Game<'_> {
             Screen::DebugOptions => self.debug_options = None,
             Screen::Mod => {
                 self.native_mod_screen = None;
+                self.native_mod_screen_menu = None;
                 // The screen is actually removed now: its detached menu
                 // drops with it. (Kept by a veto, the early return above
                 // leaves both up until a later close removes them.)
@@ -447,6 +449,7 @@ impl Game<'_> {
         // Any menu detached for a shown mod screen is stale now: the
         // server-close path stores its fresh capture after this, every
         // other close or replacement leaves it dropped.
+        self.native_mod_screen_menu = None;
         self.mod_screen_detached_menu = None;
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(None);
@@ -703,10 +706,10 @@ impl Game<'_> {
             } else {
                 target
             };
-            self.open_native_screen(key, layout_target, p.container, &menu, extra);
+            let opened = self.open_native_screen(key, layout_target, p.container, &menu, extra);
             // A mod menu type shows through its mod's screen only: without one
             // (`MenuScreens.create` finds no screen) the window closes again.
-            if self.mod_screen.is_none() && mod_type.is_some() {
+            if opened.is_err() || (self.mod_screen.is_none() && mod_type.is_some()) {
                 self.world.block_entities.remove(&key);
                 self.container = None;
                 if let Some(r) = self.remote.as_mut() {
@@ -745,6 +748,7 @@ impl Game<'_> {
         self.recipe_ui.reset_screen();
         // This path never calls `remote_close_local`, which drops a
         // detached menu; the mount menu replaces any prior one.
+        self.native_mod_screen_menu = None;
         self.mod_screen_detached_menu = None;
         self.station = None;
         self.book = None;

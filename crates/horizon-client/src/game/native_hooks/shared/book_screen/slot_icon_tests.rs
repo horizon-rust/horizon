@@ -1,6 +1,6 @@
 use super::*;
 use mod_api::{
-    BlockEntityPart, ClientHost, Hooks, ModEntry, Registrar, RegistrationContext, ScreenDrawEvent,
+    BlockEntityPart, ClientHost, Hooks, ModEntry, Registrar, RegistrationContext, ScreenDrawV2Event,
     ScreenSlot,
 };
 use std::sync::Mutex;
@@ -86,6 +86,7 @@ fn empty_slot_icon_draws_at_16x16_only_when_slot_is_empty_and_refuses_unknown_sp
             layout_revision: 1,
             key,
             window: 1,
+            block_origin: None,
             block: None,
             screen: valid_screen,
             slot_icons,
@@ -114,7 +115,7 @@ fn empty_slot_icon_draws_at_16x16_only_when_slot_is_empty_and_refuses_unknown_sp
         game.carried = Some(ItemStack::new("minecraft:stone", 2));
         let mut preview_slots = HashMap::new();
         preview_slots.insert(300, Some((1, false)));
-        let drag = crate::game::DragView {
+        let mut drag = crate::game::DragView {
             slots: preview_slots,
             left: Some(1),
         };
@@ -124,6 +125,11 @@ fn empty_slot_icon_draws_at_16x16_only_when_slot_is_empty_and_refuses_unknown_sp
             !batch_has_sprite_quad(&drag_batch, rect, 60.0, 54.0, 16.0, 16.0),
             "quick-craft preview must suppress no_item_icon"
         );
+
+        drag.slots.insert(300, Some((0, false)));
+        let mut zero = horizon_client::hud::HudBatch::scratch([640, 480]);
+        game.draw_slot_item(&mut zero, Some(&drag), 300, &None, 60.0, 54.0);
+        assert!(batch_has_sprite_quad(&zero, rect, 60.0, 54.0, 16.0, 16.0));
 
         // Unknown sprite id is refused before drawing.
         let bad_screen = mod_api::Screen {
@@ -148,7 +154,7 @@ struct PosBlock;
 impl mod_api::BlockPart for PosBlock {}
 #[mod_api::horizon_part]
 impl BlockEntityPart for PosBlock {
-    fn screen_draw(&self, host: &dyn ClientHost, event: &mut ScreenDrawEvent<'_>) {
+    fn screen_draw_v2(&self, host: &dyn ClientHost, event: &mut ScreenDrawV2Event<'_>) {
         let block_id = event.pos.and_then(|pos| {
             let level = host.level("minecraft:overworld")?;
             let state = level.block_state(host, pos)?;
@@ -193,6 +199,7 @@ fn block_screen_draw_delivers_open_block_position_and_none_for_positionless_menu
             game.mod_screen = Some(OpenNativeScreen {
                 layout_revision: 1,
                 key: pos,
+                block_origin: Some(pos),
                 window: 1,
                 block: Some("minecraft:stone".into()),
                 screen: mod_api::Screen {

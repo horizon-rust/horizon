@@ -86,6 +86,7 @@ fn entering_inventory_requests_catalogue_for_preinstalled_bound_screen() {
             game.mod_screen = Some(OpenNativeScreen {
                 layout_revision: 4,
                 key: (i32::MIN, 0, 0),
+                block_origin: None,
                 window: 1,
                 block: Some("bound:block".into()),
                 data: Vec::new(),
@@ -152,6 +153,7 @@ fn authoritative_custom_book_rebuilds_cached_geometry_without_observe_screen() {
             game.mod_screen = Some(OpenNativeScreen {
                 layout_revision: 0,
                 key: (i32::MIN, 0, 0),
+                block_origin: None,
                 window: 1,
                 block: Some("minecraft:stone".into()),
                 data: Vec::new(),
