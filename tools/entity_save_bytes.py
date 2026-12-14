@@ -26,24 +26,40 @@ except ImportError:
 OVERWORLD = 'minecraft:overworld'
 
 
+def _storage_exists(path):
+    if path.is_symlink() and not path.is_dir():
+        raise ValueError(f'{path}: invalid directory link')
+    return path.exists()
+
+
+def _dimension_folders(root, parts=()):
+    # os.walk silently skips linked subtrees. Reject them rather than risking a
+    # cycle or an incomplete manifest. A linked entities leaf is read directly.
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if len(parts) >= 2 and entry.name == 'entities':
+                yield f'{parts[0]}:{"/".join(parts[1:])}', Path(entry.path)
+            elif entry.is_symlink():
+                if not entry.is_file():
+                    raise ValueError(f'{entry.path}: linked dimension storage is unsupported')
+            # A custom dimension path can itself contain an 'entities' component.
+            if entry.is_dir(follow_symlinks=False):
+                yield from _dimension_folders(entry.path, (*parts, entry.name))
+
+
 def _folders(world):
     if not world.is_dir():
         raise ValueError(f'{world}: not a world directory')
     for name, dimension in (('', OVERWORLD), ('DIM-1', 'minecraft:the_nether'), ('DIM1', 'minecraft:the_end')):
+        if name and not _storage_exists(world / name):
+            continue
         folder = world / name / 'entities'
-        if folder.exists():
+        if _storage_exists(folder):
             yield dimension, folder
 
-    def fail(error):
-        # A partial directory walk cannot establish that two saves match.
-        raise error
-
     dimensions = world / 'dimensions'
-    if dimensions.exists():
-        for root, dirs, files in os.walk(dimensions, onerror=fail):
-            parts = Path(root).relative_to(dimensions).parts
-            if len(parts) >= 2 and ('entities' in dirs or 'entities' in files):
-                yield f'{parts[0]}:{"/".join(parts[1:])}', Path(root) / 'entities'
+    if _storage_exists(dimensions):
+        yield from _dimension_folders(dimensions)
 
 
 def chunk_position(name, x, z):

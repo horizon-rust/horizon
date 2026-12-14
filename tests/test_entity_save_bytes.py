@@ -134,6 +134,44 @@ class EntityBytesTests(unittest.TestCase):
         write_region(self.a, {(0, 0): (3, chunk())})
         self.assertEqual(run(self.a, self.b).returncode, 2)
 
+    def test_linked_dimension_subtrees_cannot_silently_drop_records(self):
+        write_region(self.a, {(0, 0): (2, chunk(entity(1)))})
+        write_region(self.b / 'caves', {(0, 0): (2, chunk(entity(2)))})
+        for name, target in [('dimensions/demo', self.b), ('dimensions/demo/caves', self.b / 'caves')]:
+            with self.subTest(name=name):
+                link = self.a / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(target, target_is_directory=True)
+                result = run(self.a)
+                link.unlink()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(str(link), result.stderr)
+                self.assertEqual(result.stdout, '')
+
+    def test_dangling_storage_is_not_an_empty_world(self):
+        self.a.mkdir()
+        (self.a / 'level.dat').write_bytes(named_root([]))
+        for name in ('entities', 'DIM-1/entities', 'dimensions', 'dimensions/demo/caves/entities'):
+            with self.subTest(name=name):
+                link = self.a / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(self.b, target_is_directory=True)
+                result = run(self.a)
+                link.unlink()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(str(link), result.stderr)
+                self.assertEqual(result.stdout, '')
+
+    def test_resolved_entity_links_still_include_the_target_records(self):
+        write_region(self.b, {(0, 0): (2, chunk(entity(1)))})
+        for name in ('', 'dimensions/demo/caves/entities'):
+            folder = self.a / name
+            folder.mkdir(parents=True)
+            (folder / 'entities').symlink_to(self.b / 'entities', target_is_directory=True)
+        self.assertEqual(set(entity_save_bytes.scan(self.a)), {
+            (dim, (0, 0), (-1, 0, 0, 1)) for dim in ('minecraft:overworld', 'demo:caves/entities')
+        })
+
     def test_roundtrip_opt_in_keeps_spawn_allowance_but_catches_field_order(self):
         for world, rule in ((self.a, 24), (self.b, 30)):
             (world / 'data/minecraft').mkdir(parents=True)
