@@ -44,8 +44,6 @@ fn the_crosshair_picks_only_visible_in_reach_primed_tnt() {
     mod_platform::testing::with_mods(mods, || {
         with_interaction_game(true, |game| {
             game.set_mode_id(0);
-            game.entity_reach = 3.0;
-            game.block_reach = 4.5;
             game.yaw = 0.0;
             game.pitch = 0.0;
             game.add_primed_tnt(BlockPos::new(0, 65, 5), 0.0, 80, None, None);
@@ -137,8 +135,6 @@ fn print_use_clicks() {
             .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
         game.inventory[game.selected] = Some(ItemStack::new("minecraft:stick", 1));
         game.offhand = None;
-        game.entity_reach = 3.0;
-        game.block_reach = 4.5;
         game.yaw = 0.0;
         game.pitch = 0.0;
         game.add_primed_tnt(BlockPos::new(0, 65, 5), 0.0, 80, None, None);
@@ -234,8 +230,6 @@ fn check_projectile_order(game: &mut Game<'_>, spy: &ClickSpy) {
 
 fn check_spectator_crosshair(game: &mut Game<'_>) {
     game.set_mode_id(3);
-    game.entity_reach = 3.0;
-    game.block_reach = 4.5;
     game.carts.push(Minecart::new(
         700,
         CartKind::Chest,
@@ -261,7 +255,10 @@ fn check_spectator_crosshair(game: &mut Game<'_>) {
     // LocalPlayer.pick sees the closer entity within block reach and
     // returns a miss after applying the shorter entity reach.
     game.tnts[0].position.z = 7.1;
-    assert!(game.primed_tnt_hit(game.entity_reach).is_none());
+    assert!(
+        game.primed_tnt_hit(game.entity_interaction_range())
+            .is_none()
+    );
     assert!(
         !game.spectator_crosshair(),
         "the reach-filtered pick misses"

@@ -2062,11 +2062,8 @@ struct Game<'a> {
     /// Number keys since the last tick (`keyHotbarSlots[i].consumeClick`):
     /// `Minecraft.handleKeybinds` selects them after the tick's pick.
     hotbar_presses: horizon_client::input_queue::InputQueue<usize>,
-    /// `Player.entityInteractionRange` and `blockInteractionRange`, refreshed
-    /// each tick from the attribute (a server's reach modifier, creative's
-    /// +2): the pick helpers' `&self` reach.
-    entity_reach: f64,
-    block_reach: f64,
+    /// Temporary override during `pick_tick_targets`' extended entity occlusion ray.
+    entity_reach_override: std::cell::Cell<Option<f64>>,
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
     guest_use: Option<GuestUse>,
@@ -2596,7 +2593,7 @@ impl Game<'_> {
     }
     /// `Player.blockInteractionRange`: the block pick's and mining's reach.
     fn reach(&self) -> f64 {
-        self.block_reach
+        self.block_interaction_range()
     }
     /// Outline shapes that depend on more than the block state, as one box
     /// in block space: `LightBlock` and `ScaffoldingBlock.getShape` are a full
@@ -2747,10 +2744,12 @@ impl Game<'_> {
         let (origin, dir) = self.aim()?;
         // GameRenderer.pick: the block ray runs out to the larger of the two
         // interaction ranges; filterHitResult then drops a hit past the block's.
-        self.clip_targeting_ray(origin, dir, self.block_reach.max(self.entity_reach))
+        let block_reach = self.block_interaction_range();
+        let entity_reach = self.entity_interaction_range();
+        self.clip_targeting_ray(origin, dir, block_reach.max(entity_reach))
             .filter(|hit| {
                 let distance: [f64; 3] = std::array::from_fn(|i| hit.point[i] - origin[i]);
-                distance.iter().map(|v| v * v).sum::<f64>() <= self.block_reach.powi(2)
+                distance.iter().map(|v| v * v).sum::<f64>() <= block_reach.powi(2)
             })
     }
     /// The first block outline hit within `reach` along the unit `dir`.
@@ -5042,7 +5041,6 @@ impl Game<'_> {
             return Ok(());
         }
         self.abort_open_transactions();
-        self.update_interaction_ranges();
         // A logical server has no window to lead and never follows another server.
         if !self.is_logical_server() {
             // Screen and other shared-host hooks can only stage payloads; publish them now.
@@ -6818,7 +6816,7 @@ impl Game<'_> {
             // so a later click this tick finds nothing, not the cached hit.
             return hit.filter(|(i, _, _)| self.mobs.get(*i).is_some_and(|m| !m.removed));
         }
-        self.mob_hit_within(self.entity_reach)
+        self.mob_hit_within(self.entity_interaction_range())
     }
     /// [`Game::mob_hit`] out to `reach` instead of the entity interaction range
     /// (`ProjectileUtil.getHitResultOnViewVector` with another range).
@@ -12332,8 +12330,7 @@ impl<'a> Game<'a> {
             tick_hit: Default::default(),
             tick_mob: None,
             hotbar_presses: horizon_client::input_queue::InputQueue::new(hand::HOTBAR_PRESSES),
-            entity_reach: 3.0,
-            block_reach: 4.5,
+            entity_reach_override: std::cell::Cell::new(None),
             client_targeting: Default::default(),
             guest_use: None,
             use_failed: false,
