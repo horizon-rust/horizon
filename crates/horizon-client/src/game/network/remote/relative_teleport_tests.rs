@@ -79,8 +79,10 @@ fn a_relative_teleport_shifts_the_old_position_by_its_offset() {
 
         // `setValuesFromPositionPacket` puts the old rotations through the
         // same relative rules: an absolute yaw/pitch snaps the model's old
-        // yaw, head yaw and head pitch to the new ones, and a relative one
-        // shifts the old ones by the packet's deltas and keeps the ease.
+        // yaw and head pitch to the new ones, and a relative one shifts the
+        // old ones by the packet's deltas and keeps the ease. Head yaw is
+        // not written by the packet (vanilla sets `yHeadRot` only in
+        // `Player.aiStep`), so it keeps its scrambled old values either way.
         game.tick_player_model();
         let scramble = |game: &mut crate::game::Game<'_>| {
             let m = game.player_model.as_mut().unwrap();
@@ -114,8 +116,8 @@ fn a_relative_teleport_shifts_the_old_position_by_its_offset() {
         .unwrap();
         assert_eq!(
             angles(game),
-            (170.0, 170.0, 170.0, 170.0, -40.0, -40.0),
-            "absolute: old yaw, head yaw and head pitch are the new ones"
+            (170.0, 170.0, 10.0, 9.0, -40.0, -40.0),
+            "absolute: old yaw and head pitch are the new ones; head yaw is untouched"
         );
         scramble(game);
         game.handle_packet(C::PlayerPosition(play::PlayerPosition {
@@ -129,8 +131,9 @@ fn a_relative_teleport_shifts_the_old_position_by_its_offset() {
         .unwrap();
         assert_eq!(
             angles(game),
-            (200.0, 39.0, 200.0, 39.0, -30.0, 14.0),
-            "relative: the old rotations shift by the packet's deltas"
+            (200.0, 39.0, 10.0, 9.0, -30.0, 14.0),
+            "relative: the old yaw and pitch shift by the packet's deltas; \
+             head yaw is untouched"
         );
     });
 }

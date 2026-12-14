@@ -93,6 +93,9 @@ mod tests {
     /// `handleRotatePlayer` sets both rotations then `setOldRot` snaps both
     /// old ones (`absSnapRotationTo`): the own model's yaw and head pitch do
     /// not ease for a frame after a server rotation, relative or absolute.
+    /// Head yaw is vanilla's exception: the packet never writes
+    /// `yHeadRot`/`yHeadRotO`, so it keeps its old values and eases in the
+    /// tick that follows (`Player.aiStep` sets `yHeadRot` there).
     #[test]
     #[ignore = "daily"]
     fn a_server_rotation_snaps_the_own_models_yaw_and_pitch() {
@@ -136,14 +139,17 @@ mod tests {
             .unwrap();
             assert_eq!(
                 angles(game),
-                (170.0, 170.0, 170.0, 170.0, -40.0, -40.0),
-                "absolute: old yaw and pitch are the new ones, no one-frame ease"
+                (170.0, 170.0, 10.0, 9.0, -40.0, -40.0),
+                "absolute: old yaw and pitch are the new ones, no one-frame ease; \
+                 head yaw is untouched and still carries its old values"
             );
             // The tick that lays the model's old rotations down from its
-            // current ones keeps the snapped yaw.
+            // current ones keeps the snapped yaw, and only there does the
+            // head yaw take the new yaw (from the head's own old value).
             game.tick_player_model();
             assert_eq!(angles(game).1, 170.0, "previous_yaw after the tick");
-            assert_eq!(angles(game).3, 170.0, "previous_head_yaw after the tick");
+            assert_eq!(angles(game).2, 170.0, "head_yaw after the tick");
+            assert_eq!(angles(game).3, 10.0, "previous_head_yaw after the tick");
 
             scramble(game);
             game.handle_packet(C::PlayerRotation(play::PlayerRotation {
@@ -155,8 +161,9 @@ mod tests {
             .unwrap();
             assert_eq!(
                 angles(game),
-                (200.0, 200.0, 200.0, 200.0, -30.0, -30.0),
-                "relative: the deltas apply first, then both old rotations snap"
+                (200.0, 200.0, 10.0, 9.0, -30.0, -30.0),
+                "relative: the deltas apply first, then both old rotations snap; \
+                 head yaw again keeps its old values"
             );
         });
     }
