@@ -2146,6 +2146,7 @@ mod tests {
                     seed: Some(12345),
                     creative: true,
                     create: Some(create),
+                    initial_packs: None,
                     rule_registry: Level::default().rule_registry,
                 };
                 game.load_world(request).unwrap();
