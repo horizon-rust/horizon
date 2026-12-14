@@ -427,6 +427,8 @@ fn supports_enchantment_first_answer_wins_and_governs_anvil_command_and_primary_
         crate::game::api_values::install_parts(&mods).unwrap();
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.options.dedicated = Some(Vec::new());
+            *state.second_calls.lock().unwrap() = 0;
+            state.primary_seen.lock().unwrap().clear();
             game.resolve_parts().unwrap();
 
             // SecondPart was called for stick and book (First returned None), NOT for sword (First returned Some(false)).

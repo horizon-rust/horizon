@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-/// Per item id, the enchantments whose answer a part changed from the default, and the answer.
+/// Per item id, the resolved answers keyed by enchantment.
 pub type EnchantmentAnswers = HashMap<Arc<str>, HashMap<Arc<str>, bool>>;
 
 /// One registry or loot snapshot's resolved answers: written when parts install, read on the
@@ -60,7 +60,7 @@ impl EnchantmentAnswerTable {
         !self.any.load(Ordering::Acquire)
     }
 
-    /// The part's answer for `item` and `enchantment`, when it differs from the default.
+    /// The stored answer for `item` and `enchantment`, if any.
     pub fn answer(&self, item: &str, enchantment: &str) -> Option<bool> {
         if self.is_empty() {
             return None;
@@ -73,8 +73,8 @@ impl EnchantmentAnswerTable {
 /// `#enchantable/sword` -> `#minecraft:enchantable/sword`) at load time so hot-path
 /// enchantment rolls compare canonical IDs directly.
 pub(crate) fn qualify_holder_set(v: &mut serde_json::Value) {
-    let qualify = |s: &mut String, allow_tag: bool| {
-        if allow_tag && let Some(tag) = s.strip_prefix('#') {
+    let qualify = |s: &mut String| {
+        if let Some(tag) = s.strip_prefix('#') {
             if !tag.contains(':') || tag.starts_with(':') {
                 let path = tag.strip_prefix(':').unwrap_or(tag);
                 *s = format!("#minecraft:{path}");
@@ -85,11 +85,11 @@ pub(crate) fn qualify_holder_set(v: &mut serde_json::Value) {
         }
     };
     match v {
-        serde_json::Value::String(s) => qualify(s, true),
+        serde_json::Value::String(s) => qualify(s),
         serde_json::Value::Array(a) => {
             for entry in a {
                 if let serde_json::Value::String(s) = entry {
-                    qualify(s, false);
+                    qualify(s);
                 }
             }
         }

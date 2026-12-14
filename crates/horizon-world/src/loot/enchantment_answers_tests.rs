@@ -14,9 +14,13 @@ fn data() -> LootData {
             }"#,
         ),
         (
+            "data/minecraft/tags/item/enchantable/sword.json",
+            r#"{"values":["minecraft:diamond_sword"]}"#,
+        ),
+        (
             "data/minecraft/enchantment/sharpness.json",
-            r#"{
-                "supported_items": "diamond_sword",
+            r##"{
+                "supported_items": ["#enchantable/sword"],
                 "primary_items": "diamond_sword",
                 "weight": 10,
                 "max_level": 1,
@@ -24,7 +28,7 @@ fn data() -> LootData {
                 "max_cost": {"base": 100, "per_level_above_first": 0},
                 "anvil_cost": 1,
                 "slots": ["mainhand"]
-            }"#,
+            }"##,
         ),
         (
             "data/minecraft/loot_table/random_sword.json",
@@ -69,7 +73,7 @@ fn roll_enchanted(data: &LootData, table: &str) -> bool {
 fn loot_enchant_reads_short_ids_support_and_primary_answers() {
     let data = data();
     let sharp: Arc<str> = "minecraft:sharpness".into();
-    // Short holder ID "diamond_sword" resolved at load.
+    // Both the short array tag and the short primary item ID resolve at load.
     assert!(roll_enchanted(&data, "minecraft:random_sword"));
     assert!(!roll_enchanted(&data, "minecraft:random_stick"));
     assert!(roll_enchanted(&data, "minecraft:levels_sword"));

@@ -1225,7 +1225,11 @@ impl LootData {
         }
     }
     fn item_in(&self, item: &str, set: &Value) -> bool {
-        self.holder_set("item", set).iter().any(|i| i == item)
+        match set {
+            Value::Array(entries) => entries.iter().any(|entry| self.item_in(item, entry)),
+            Value::String(s) if !s.starts_with('#') => s == item,
+            _ => self.holder_set("item", set).iter().any(|i| i == item),
+        }
     }
     fn facts(&self, item: &str) -> ItemFacts {
         self.items.get(item).copied().unwrap_or(ItemFacts {

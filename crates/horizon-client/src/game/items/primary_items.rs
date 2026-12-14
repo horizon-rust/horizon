@@ -14,7 +14,7 @@ impl Game<'_> {
     }
 
     /// Ask the `supports_enchantment` parts of each item once per registered enchantment, with
-    /// the item's default stack, and store the answers that differ from `supported_items` on
+    /// the item's default stack, and store every explicit answer on
     /// this game's enchantment (and server loot) snapshots. Runs on both sides, before
     /// `resolve_primary_items`.
     pub(in crate::game) fn resolve_support_answers(&self) {
@@ -31,17 +31,11 @@ impl Game<'_> {
                     let mut supported = None;
                     self.native_supports_enchantment(&stack, &enchantment.id, &mut supported);
                     if let Some(supported) = supported {
-                        let vanilla = horizon_client::enchant::Enchantments::item_in(
-                            items,
-                            &enchantment.supported,
-                            item,
-                        );
-                        if supported != vanilla {
-                            answers
-                                .entry(item.clone())
-                                .or_default()
-                                .insert(enchantment.id.clone(), supported);
-                        }
+                        // Loot and Items may bind different fallback holder sets.
+                        answers
+                            .entry(item.clone())
+                            .or_default()
+                            .insert(enchantment.id.clone(), supported);
                     }
                 }
             }

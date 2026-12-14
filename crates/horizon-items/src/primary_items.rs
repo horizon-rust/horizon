@@ -6,7 +6,7 @@
 //!
 //! Selection runs inside the loot, trade and spawn-gear rolls, which hold the level's random,
 //! so it can't ask a part there. The game asks each item's parts once per registered
-//! enchantment when parts install and stores the answers that differ from the default on the
+//! enchantment when parts install and stores explicit support answers and primary overrides on the
 //! [`Enchantments`](crate::enchant::Enchantments) and [`LootData`](horizon_world::loot::LootData)
 //! snapshots. Each snapshot keeps its own answers; closing the world retires them. Hot paths
 //! read them with one atomic check when there are none.
