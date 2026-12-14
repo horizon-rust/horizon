@@ -881,10 +881,7 @@ mod tests {
         let mut out = [0u32; MAX_PAGES as usize];
         assert_eq!(collect_sorted_pages([], &mut out), 0);
 
-        let len = collect_sorted_pages(
-            [17, 2, 17, 0, MAX_PAGES, MAX_PAGES - 1, 2, 100],
-            &mut out,
-        );
+        let len = collect_sorted_pages([17, 2, 17, 0, MAX_PAGES, MAX_PAGES - 1, 2, 100], &mut out);
         assert_eq!(&out[..len], &[0, 2, 17, MAX_PAGES - 1]);
     }
 
