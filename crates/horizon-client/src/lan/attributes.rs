@@ -53,10 +53,7 @@ pub fn syncable<G: FnMut() -> i32>(map: &LiveAttributes<G>) -> Vec<AttributeSnap
 }
 
 /// The syncable attributes of `map`, written over `out` while keeping its allocation.
-pub fn syncable_into<G: FnMut() -> i32>(
-    map: &LiveAttributes<G>,
-    out: &mut Vec<AttributeSnapshot>,
-) {
+pub fn syncable_into<G: FnMut() -> i32>(map: &LiveAttributes<G>, out: &mut Vec<AttributeSnapshot>) {
     let catalog = map.catalog();
     let mut len = 0;
     for (_, key, instance) in map
