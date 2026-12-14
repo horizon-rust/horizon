@@ -32,10 +32,13 @@ impl Game<'_> {
             .list
             .iter()
             .map(|e| {
-                let description = e
-                    .description_text
-                    .try_into_api()
-                    .unwrap_or_else(|_| mod_api::Text::literal(e.description.clone()));
+                let description = e.description_text.try_into_api().unwrap_or_else(|error| {
+                    log::debug!(
+                        "Using a plain description for enchantment {} in the mod API: {error:?}",
+                        e.id
+                    );
+                    mod_api::Text::literal(e.description.clone())
+                });
                 let curse = match &synced_curses {
                     Some(curses) => curses.iter().any(|c| c.as_str() == &*e.id),
                     None => enchantments.is_curse(&e.id),

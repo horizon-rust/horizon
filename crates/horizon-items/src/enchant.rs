@@ -395,6 +395,14 @@ fn parse_provider(v: &Value, tags: &HashMap<String, Vec<Arc<str>>>) -> Option<En
     }
 }
 
+fn description_component(id: &str, description: &Value) -> Text {
+    if description.is_null() {
+        Text::literal(id.trim_start_matches("minecraft:").replace('_', " "))
+    } else {
+        horizon_client_core::scoreboard::comp_text(description)
+    }
+}
+
 /// One registry entry from its definition (`Enchantment.DIRECT_CODEC`).
 fn parse_entry(
     id: &str,
@@ -434,11 +442,7 @@ fn parse_entry(
             .collect(),
     };
     let key = v["description"]["translate"].as_str().unwrap_or("");
-    let description_text = if v["description"].is_null() {
-        Text::literal(id.trim_start_matches("minecraft:").replace('_', " "))
-    } else {
-        horizon_client_core::scoreboard::comp_text(&v["description"])
-    };
+    let description_text = description_component(id, &v["description"]);
     let description = lang.get(key).cloned().unwrap_or_else(|| {
         // A data pack's entry may name itself with a literal component
         // rather than a translation key.
@@ -2327,11 +2331,7 @@ pub mod tests {
                 id: Arc::from(*id),
                 description: id.trim_start_matches("minecraft:").into(),
                 description_key: v["description"]["translate"].as_str().unwrap_or("").into(),
-                description_text: if v["description"].is_null() {
-                    Text::literal(id.trim_start_matches("minecraft:"))
-                } else {
-                    horizon_client_core::scoreboard::comp_text(&v["description"])
-                },
+                description_text: description_component(id, &v["description"]),
                 max_level: v["max_level"].as_u64().unwrap() as u32,
                 min_level: v["min_level"].as_u64().unwrap_or(1) as u32,
                 weight: v["weight"].as_u64().unwrap() as u32,
