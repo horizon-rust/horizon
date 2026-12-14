@@ -603,7 +603,7 @@ mod tests {
             .rest
             .get_mut()
             .unwrap()
-            .providers = Arc::new(horizon_client::providers::Providers::load(&fixture));
+            .providers = horizon_client::providers::Providers::load(&fixture);
         std::fs::remove_dir_all(&fixture).unwrap();
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();

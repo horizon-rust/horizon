@@ -2,43 +2,6 @@
 //! resources' background load, and the world's own content tables.
 use super::*;
 
-/// Content tables from the world's pack stack, over the resource root's own.
-/// A matching startup load can provide shared tables while the world retains
-/// its own registry bindings.
-pub(in crate::game) struct WorldTables {
-    pub(in crate::game) conditions: horizon_world::conditions::LoadConditions,
-    pub(in crate::game) movement: horizon_world::movement_properties::BoundMovementProperties,
-    pub(in crate::game) climbing: horizon_world::climbing::ClimbingRegistry<'static>,
-    pub(in crate::game) suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
-    /// The pack files the tables were built from (a native mod's among
-    /// them), for the advancement tree reload and the loot data.
-    pub(in crate::game) files: Vec<(String, Vec<Vec<u8>>)>,
-    /// The enabled packs' `pack.mcmeta` filters: what they hide of the
-    /// resource root's own data (`PackOverlay::hidden`).
-    pub(in crate::game) filters: Vec<horizon_world::pack_filter::PackFilter>,
-    pub(in crate::game) items: Arc<Items>,
-    pub(in crate::game) recipes: Arc<Recipes>,
-    pub(in crate::game) stations: Arc<horizon_client::stations::StationData>,
-    pub(in crate::game) providers: Arc<Providers>,
-    pub(in crate::game) reload_sources: Option<Arc<horizon_client::crafting::ResolvedSources>>,
-    /// The values of the data map types native mods registered (`native_data_map_types`).
-    pub(in crate::game) data_maps: native_data_maps::DataMaps,
-    /// The entity type, biome, structure and damage type tags with the packs'
-    /// over the game's own, by registry (`TagLoader.loadTagsForExistingRegistries`):
-    /// what the predicates' `#tag`s of those registries read.
-    pub(in crate::game) pack_tags: HashMap<&'static str, HashMap<String, HashSet<String>>>,
-}
-
-impl WorldTables {
-    /// The registries [`WorldTables::pack_tags`] holds.
-    pub(in crate::game) const PACK_TAG_REGISTRIES: [&'static str; 4] = [
-        "entity_type",
-        "worldgen/biome",
-        "worldgen/structure",
-        "damage_type",
-    ];
-}
-
 fn same_component_damage_registry(
     items: &Items,
     damage: &horizon_world::damage_source::Catalog,
@@ -681,13 +644,13 @@ impl Game<'_> {
                     .unwrap_or_else(|| self.res.biomes())
                     .registry_order(),
             ));
-        let providers = if let Some(rest) = shared {
-            rest.providers.clone()
-        } else {
-            startup::time("world.providers", || {
-                Arc::new(Providers::load_with_overlay(root, &overlay))
-            })
-        };
+        // The startup `rest.providers` load carries no content overlay, so it
+        // cannot be shared here: a content-only mod's provider override would
+        // be missed on a first open yet applied on `/reload`. Load with this
+        // world's overlay on both paths.
+        let providers = startup::time("world.providers", || {
+            Providers::load_with_overlay(root, &overlay)
+        });
         drop(registries);
         conditions.check_errors()?;
         Ok((

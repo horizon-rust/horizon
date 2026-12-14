@@ -42,7 +42,7 @@ fn game_with<'a>(
             .rest
             .get_mut()
             .unwrap()
-            .providers = Arc::new(horizon_client::providers::Providers::load(dir));
+            .providers = horizon_client::providers::Providers::load(dir);
     }
     let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
     options.resources = root.clone();

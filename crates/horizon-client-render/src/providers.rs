@@ -102,6 +102,20 @@ impl Providers {
             Value::Object(o) => {
                 let f =
                     |k: &str| Self::eval(o.get(k).unwrap_or(&Value::Null), fast, table, depth + 1);
+                // Vanilla's n-ary providers carry an `inputs` array; the
+                // binary ones carry `left`/`right`. A datapack override may
+                // use either form, so fold `inputs` when present.
+                let inputs: Vec<f64> = o
+                    .get("inputs")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|item| Self::eval(item, fast, table, depth + 1))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let has_inputs = o.contains_key("inputs");
                 match o.get("type").and_then(Value::as_str).unwrap_or("") {
                     "minecraft:div" => {
                         let r = f("right");
@@ -111,8 +125,19 @@ impl Providers {
                             (f("left") / r).trunc()
                         }
                     }
+                    "minecraft:mul" if has_inputs => inputs.iter().product(),
                     "minecraft:mul" => f("left") * f("right"),
+                    "minecraft:add" | "minecraft:sum" if has_inputs => inputs.iter().sum(),
                     "minecraft:add" | "minecraft:sum" => f("left") + f("right"),
+                    "minecraft:avg" if has_inputs && !inputs.is_empty() => {
+                        inputs.iter().sum::<f64>() / inputs.len() as f64
+                    }
+                    "minecraft:max" if has_inputs && !inputs.is_empty() => {
+                        inputs.iter().copied().fold(f64::MIN, f64::max)
+                    }
+                    "minecraft:min" if has_inputs && !inputs.is_empty() => {
+                        inputs.iter().copied().fold(f64::MAX, f64::min)
+                    }
                     "minecraft:sub" => f("left") - f("right"),
                     "minecraft:constant" => f("value"),
                     "minecraft:conditional" => {
@@ -139,6 +164,12 @@ impl Providers {
         let base = def.get("default").unwrap_or(def);
         if let Some(n) = base.as_f64() {
             return n as f32;
+        }
+        // A constant provider (the form a datapack override may use) resolves
+        // to its value, as the composter's provider evaluation does, rather
+        // than reading as an empty distribution.
+        if base.get("type").and_then(Value::as_str) == Some("minecraft:constant") {
+            return Self::eval(base, false, &self.ints, 0) as f32;
         }
         let weights: Vec<(f64, f64)> = base["distribution"]
             .as_array()
@@ -259,6 +290,14 @@ mod tests {
             {"data": 0, "weight": 1}, {"data": 1, "weight": 3}]}});
         assert_eq!(providers.layer_chance(&layers), 0.75);
         assert_eq!(providers.layer_chance(&json!("minecraft:missing")), 0.0);
+        // A constant provider resolves to its value, inline and by name.
+        let constant = json!({"type": "minecraft:constant", "value": 1});
+        assert_eq!(providers.layer_chance(&constant), 1.0);
+        let named = Providers {
+            ints: HashMap::from([("test:layers/one".to_owned(), constant)]),
+            floats: HashMap::new(),
+        };
+        assert_eq!(named.layer_chance(&json!("test:layers/one")), 1.0);
     }
 
     #[test]
@@ -267,6 +306,13 @@ mod tests {
         assert_eq!(providers.int_value(&json!(200)), 200);
         let sum = json!({"type": "minecraft:add", "left": 100, "right": 50});
         assert_eq!(providers.int_value(&sum), 150);
+        // The n-ary `inputs` form a datapack override uses folds every input.
+        let inputs_add = json!({"type": "minecraft:add", "inputs": [100, 200]});
+        assert_eq!(providers.int_value(&inputs_add), 300);
+        let inputs_mul = json!({"type": "minecraft:mul", "inputs": [2, 3, 4]});
+        assert_eq!(providers.int_value(&inputs_mul), 24);
+        let inputs_avg = json!({"type": "minecraft:avg", "inputs": [10, 20, 60]});
+        assert_eq!(providers.int_value(&inputs_avg), 30);
     }
 
     #[test]

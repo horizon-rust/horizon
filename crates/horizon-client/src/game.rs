@@ -63,7 +63,7 @@ macro_rules! world_stations {
 macro_rules! world_providers {
     ($s:ident) => {
         match &$s.world_tables {
-            Some(t) => &*t.providers,
+            Some(t) => &t.providers,
             None => $s.res.providers(),
         }
     };
@@ -707,7 +707,7 @@ struct WorldRest {
     transformers: horizon_client::block_transform::Transformers,
     mob_types: HashMap<String, Arc<MobType>>,
     mob_data: horizon_client::mobs::MobData,
-    providers: Arc<Providers>,
+    providers: Providers,
     block_entity_render: BlockEntityRenderer,
     animate: horizon_client::animate_tick::AnimateTables,
     fog: horizon_client::fog::FogTables,
@@ -743,7 +743,34 @@ struct ServerMotionTables {
 
 /// The content tables a world's data packs change, loaded when the world
 /// opens and on `/reload`: `ReloadableServerResources` loads a server's
-use world_entry::WorldTables;
+/// recipes, loot tables and tags from the world's pack stack, over the
+/// resource root's own. A matching startup load can provide shared tables
+/// while the world retains its own registry bindings.
+struct WorldTables {
+    conditions: horizon_world::conditions::LoadConditions,
+    movement: horizon_world::movement_properties::BoundMovementProperties,
+    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
+    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    /// The pack files the tables were built from (a native mod's among
+    /// them), for the advancement tree reload and the loot data.
+    files: Vec<(String, Vec<Vec<u8>>)>,
+    /// The enabled packs' `pack.mcmeta` filters: what they hide of the
+    /// resource root's own data (`PackOverlay::hidden`).
+    filters: Vec<horizon_world::pack_filter::PackFilter>,
+    items: Arc<Items>,
+    recipes: Arc<Recipes>,
+    stations: Arc<horizon_client::stations::StationData>,
+    /// The world's context number providers, loaded with the world's pack
+    /// overlay over the resource root's own.
+    providers: Providers,
+    reload_sources: Option<Arc<horizon_client::crafting::ResolvedSources>>,
+    /// The values of the data map types native mods registered (`native_data_map_types`).
+    data_maps: native_data_maps::DataMaps,
+    /// The entity type, biome, structure and damage type tags with the packs'
+    /// over the game's own, by registry (`TagLoader.loadTagsForExistingRegistries`):
+    /// what the predicates' `#tag`s of those registries read.
+    pack_tags: HashMap<&'static str, HashMap<String, HashSet<String>>>,
+}
 
 struct PreparedParts {
     block_states: Arc<api_values::block_state::Index>,
@@ -752,6 +779,16 @@ struct PreparedParts {
     cauldrons: Arc<cauldron_interactions::Table>,
 }
 use condition_reload_state::PreparedWorldReload;
+
+impl WorldTables {
+    /// The registries [`WorldTables::pack_tags`] holds.
+    const PACK_TAG_REGISTRIES: [&'static str; 4] = [
+        "entity_type",
+        "worldgen/biome",
+        "worldgen/structure",
+        "damage_type",
+    ];
+}
 
 /// The equipment slot of `armor[index]`: head, chest, legs, feet.
 /// `doHurtEquipment`'s `durabilityDamage` before the cast to int: `max(1, damage / 4)`.
