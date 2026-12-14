@@ -3992,7 +3992,8 @@ impl Hub {
             }
             shoulder_meta(state, g.shoulders);
         }
-        let mut entities: Vec<&EntityState> = guest_states.as_slice().iter().chain(ctx.entities).collect();
+        let mut entities: Vec<&EntityState> =
+            guest_states.as_slice().iter().chain(ctx.entities).collect();
         // ChunkMap.tick: the level's entities, once for all its players.
         let mut level = self
             .entities
