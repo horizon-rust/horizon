@@ -5366,6 +5366,42 @@ impl Game<'_> {
         self.hud_layers_into(size, &mut batch);
         batch
     }
+    /// The `hud_status_layout` facts for this frame: the inputs of
+    /// `Hud.nextContextualInfoState` and the status rows, collected once before
+    /// any of the affected HUD layers draw. `jump_key_down` reads the combined
+    /// mapping state, so a keyboard hold counts even when a registered input
+    /// source or the pad does not report the jump mapping (`input_holds` alone
+    /// would miss it).
+    pub(in crate::game) fn hud_status_facts(
+        &self,
+        spectator: bool,
+        jumpable_vehicle: bool,
+        has_experience: bool,
+        experience_recent: bool,
+        has_waypoints: bool,
+        vanilla_contextual_bar: hud_layout::ContextualBar,
+    ) -> hud_layout::HudStatusFacts {
+        hud_layout::HudStatusFacts::new(
+            matches!(
+                self.mode,
+                horizon_client::command::args::GameMode::Survival
+                    | horizon_client::command::args::GameMode::Adventure
+            ),
+            self.riding.is_some(),
+            if spectator {
+                0
+            } else {
+                self.vehicle_health_hearts()
+            },
+            jumpable_vehicle,
+            self.keys.held(Mapping::Jump),
+            jumpable_vehicle && self.mount_jump_charging(),
+            has_experience,
+            experience_recent,
+            has_waypoints,
+            vanilla_contextual_bar,
+        )
+    }
     fn hud_layers_into(&mut self, size: [u32; 2], batch: &mut HudBatch) {
         self.input_hud_begin();
         if self.title.is_some() {
@@ -5634,21 +5670,9 @@ impl Game<'_> {
                 has_experience,
                 experience_recent,
             );
-            let facts = hud_layout::HudStatusFacts::new(
-                matches!(
-                    self.mode,
-                    horizon_client::command::args::GameMode::Survival
-                        | horizon_client::command::args::GameMode::Adventure
-                ),
-                self.riding.is_some(),
-                if spectator {
-                    0
-                } else {
-                    self.vehicle_health_hearts()
-                },
+            let facts = self.hud_status_facts(
+                spectator,
                 jumpable_vehicle,
-                self.input_holds("key.jump"),
-                jumpable_vehicle && self.mount_jump_charging(),
                 has_experience,
                 experience_recent,
                 has_waypoints,
