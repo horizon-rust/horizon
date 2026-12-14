@@ -6,7 +6,9 @@
 //! drawing so the parity fixture can compare them with the vanilla client.
 use crate::{font::Font, text::Text};
 use horizon_core::random::{LegacyRandom, RandomSource};
-pub use mod_api::client::hud_layout::{Blend, HealthInputs, HeartKind, PoseOp};
+pub use mod_api::client::hud_layout::{
+    Blend, ContextualBar, HealthInputs, HeartKind, HudStatusFacts, HudStatusLayout, PoseOp,
+};
 use smallvec::{SmallVec, smallvec};
 use std::borrow::Cow;
 
@@ -486,6 +488,7 @@ pub fn experience_colored(
 }
 
 /// Appends [`experience_colored`] draws to `out` without allocating a new buffer.
+/// The level number is included whenever `level` is positive.
 pub fn experience_colored_into(
     [number, outline]: [Option<u32>; 2],
     w: i32,
@@ -493,6 +496,31 @@ pub fn experience_colored_into(
     progress: f32,
     level: i32,
     bar: bool,
+    width: &dyn Fn(&str) -> i32,
+    out: &mut Vec<GuiDraw>,
+) {
+    experience_colored_into_with_level(
+        [number, outline],
+        w,
+        h,
+        progress,
+        level,
+        bar,
+        true,
+        width,
+        out,
+    );
+}
+
+/// [`experience_colored_into`] with an independent gate for the numeric level.
+pub fn experience_colored_into_with_level(
+    [number, outline]: [Option<u32>; 2],
+    w: i32,
+    h: i32,
+    progress: f32,
+    level: i32,
+    bar: bool,
+    show_level: bool,
     width: &dyn Fn(&str) -> i32,
     out: &mut Vec<GuiDraw>,
 ) {
@@ -511,7 +539,7 @@ pub fn experience_colored_into(
             ));
         }
     }
-    if level > 0 {
+    if show_level && level > 0 {
         let text = level.to_string();
         let x = (w - width(&text)) / 2;
         let y = h - 24 - 9 - 2;
@@ -552,16 +580,39 @@ pub fn vehicle_max_hearts(max_health: f32) -> i32 {
 
 /// `Hud.extractVehicleHealth`.
 pub fn vehicle_health(w: i32, h: i32, hearts: i32, health: f32) -> Vec<GuiDraw> {
+    vehicle_health_with_offset(w, h, hearts, health, 0)
+}
+
+/// [`vehicle_health`] with a pixel offset applied to every vehicle-health row.
+pub fn vehicle_health_with_offset(
+    w: i32,
+    h: i32,
+    hearts: i32,
+    health: f32,
+    offset: i32,
+) -> Vec<GuiDraw> {
     let mut out = Vec::new();
-    vehicle_health_into(w, h, hearts, health, &mut out);
+    vehicle_health_into_with_offset(w, h, hearts, health, offset, &mut out);
     out
 }
 
 /// Appends [`vehicle_health`] draws to `out` without allocating a new buffer.
 pub fn vehicle_health_into(w: i32, h: i32, hearts: i32, health: f32, out: &mut Vec<GuiDraw>) {
+    vehicle_health_into_with_offset(w, h, hearts, health, 0, out);
+}
+
+/// [`vehicle_health_into`] with a pixel offset applied to every vehicle-health row.
+pub fn vehicle_health_into_with_offset(
+    w: i32,
+    h: i32,
+    hearts: i32,
+    health: f32,
+    offset: i32,
+    out: &mut Vec<GuiDraw>,
+) {
     let current = f64::from(health).ceil() as i32;
     let x_right = w / 2 + 91;
-    let mut yo = h - 39;
+    let mut yo = h.saturating_sub(39).saturating_add(offset);
     let mut hearts = hearts;
     let mut base = 0;
     while hearts > 0 {
@@ -694,6 +745,26 @@ impl HealthHud {
         blink: bool,
         out: &mut Vec<GuiDraw>,
     ) {
+        let layout = HudStatusLayout {
+            vehicle_health_offset: 0,
+            show_food_while_riding: false,
+            air_vehicle_health_hearts: i.vehicle_hearts,
+            contextual_bar: ContextualBar::Empty,
+            show_experience_level: true,
+        };
+        self.layout_into_with_heart_blink_and_status(i, w, h, blink, &layout, out);
+    }
+
+    /// Appends the player status rows with the supplied shared HUD layout decisions.
+    pub fn layout_into_with_heart_blink_and_status(
+        &mut self,
+        i: &HealthInputs,
+        w: i32,
+        h: i32,
+        blink: bool,
+        layout: &HudStatusLayout,
+        out: &mut Vec<GuiDraw>,
+    ) {
         let tick = i64::from(i.tick);
         let current = ceil(i.health);
         if current < self.last_health && i.damage_cooldown {
@@ -786,7 +857,8 @@ impl HealthHud {
                 out.push(sprite(name, x, y, 9, 9));
             }
         }
-        if i.vehicle_hearts == 0 {
+        let show_food = i.vehicle_hearts == 0 || layout.show_food_while_riding;
+        if show_food {
             let (empty, half, full) = if i.hunger {
                 (
                     "hud/food_empty_hunger",
@@ -816,8 +888,8 @@ impl HealthHud {
         let max_air = i.max_air.max(1);
         let air = i.air.clamp(0, max_air);
         if i.under_water || air < max_air {
-            let rows = (f64::from(i.vehicle_hearts) / 10.0).ceil() as i32;
-            let y = y_air - (rows - 1) * 10;
+            let rows = (f64::from(layout.air_vehicle_health_hearts.max(0)) / 10.0).ceil() as i32;
+            let y = y_air.saturating_sub((rows - 1).saturating_mul(10));
             let bubble = |offset: i32| ceil(((air + offset) * 10) as f32 / max_air as f32);
             let full = bubble(-2);
             let popping = bubble(0);
