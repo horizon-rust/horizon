@@ -639,8 +639,11 @@ mod tests {
             );
 
             // Players have no custom name, and stale handles return None.
-            let player_id = game.player.as_ref().unwrap().entity_id as u32;
-            let player = game.entity(player_id).unwrap();
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap(),
+            );
+            super::super::native_entity_refs::tests::bind_local_player(game, 20, 123);
+            let player = game.entity(20).unwrap();
             assert_eq!(player.custom_name(game), Ok(None));
             assert!(mob.discard(game));
             assert_eq!(mob.custom_name(game), Ok(None));
