@@ -1318,6 +1318,8 @@ pub trait EntitiesBackendMut {
     /// - **Players**: takes only the six avatar poses (`Standing`, `Crouching`, `Swimming`,
     ///   `FallFlying`, `SpinAttack`, `Sleeping`); other poses are refused. When `hold` is true,
     ///   `Player.updatePlayerPose` keeps the held pose (fitting or not) and other players see it.
+    ///   Entering a bed changes the held pose to `Sleeping` and waking changes it to `Standing`.
+    ///   Neither clears the hold, but a new player body after respawn starts without one.
     ///   When `hold` is false, any hold is cleared and the pose is set once; the next
     ///   `updatePlayerPose` resumes computing `getDesiredPose`. A remote player's own client
     ///   still predicts its own pose.
