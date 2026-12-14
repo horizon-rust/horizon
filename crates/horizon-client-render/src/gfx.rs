@@ -18895,16 +18895,9 @@ struct PackLoading {
 /// Retired classic shader pack build threads whose results are no longer needed, kept so
 /// renderer teardown joins them before dropping GPU resources and reaped opportunistically
 /// as they finish.
+#[derive(Default)]
 struct RetiredPackBuilds {
     handles: Vec<std::thread::JoinHandle<PackBuildResult>>,
-}
-
-impl Default for RetiredPackBuilds {
-    fn default() -> Self {
-        Self {
-            handles: Vec::new(),
-        }
-    }
 }
 
 impl RetiredPackBuilds {
