@@ -1076,6 +1076,14 @@ impl Game<'_> {
                         p.pitch = pitch;
                         p.no_gravity = entity_nbt::flag(&tag, "NoGravity");
                         p.on_ground = entity_nbt::flag(&tag, "OnGround");
+                        // `Projectile.readAdditionalSaveData`'s can_break
+                        // (`orElse(null)` when absent/invalid): the
+                        // predicate lives on the projectile, and the save
+                        // writes only it, so a `/data` edit here must adopt
+                        // it (including clearing it) for every kind.
+                        p.can_break = tag
+                            .get("can_break")
+                            .and_then(horizon_client::projectiles::can_break_predicate);
                     });
                 }
                 // Entity.load reads portalCooldown and leaves the portal

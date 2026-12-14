@@ -11994,6 +11994,69 @@ mod loaded_mob_arrow_permission_tests {
                     "snowball {n} predicate={predicate} griefing={griefing}"
                 );
             }
+            // The same base-class predicate arm for an Adventure player
+            // owner: `Player.mayBreak` refuses adventure mode unless the
+            // projectile's own `can_break` matches the block. Summoned
+            // first (commands run as the survival host), then the mode
+            // switches for the one tick that strikes all three flowers.
+            assert!(game.run_command("gamerule mob_griefing true"));
+            let player = game.acting_player_uuid();
+            let mut adventure_cases = Vec::new();
+            for (n, predicate, breaks) in [
+                (11, Some("chorus_flower"), true),
+                (12, Some("stone"), false),
+                (13, None, false),
+            ] {
+                // Fresh columns: the mob cases above already set (and, for
+                // (11, 9), left) their supports, and a no-change `setblock`
+                // reports failure.
+                let x = 7;
+                let z = 1 + 4 * ((n - 11) % 3);
+                assert!(game.run_command(&format!("setblock {x} 199 {z} end_stone")));
+                assert!(game.run_command(&format!(
+                    "setblock {x} 200 {z} chorus_flower[age=0]"
+                )));
+                let field = predicate.map_or(String::new(), |p| {
+                    format!(",can_break:{{blocks:\"minecraft:{p}\"}}")
+                });
+                assert!(game.run_command(&format!(
+                    "summon snowball {} 200.5 {} {{UUID:[I;197,0,{n},2],NoGravity:1b,Motion:[2d,0d,0d],Owner:[I;{},{},{},{}]{field}}}",
+                    f64::from(x) - 1.5,
+                    f64::from(z) + 0.5,
+                    player[0],
+                    player[1],
+                    player[2],
+                    player[3]
+                )));
+                let p = game
+                    .creatures
+                    .projectiles
+                    .iter()
+                    .find(|p| game.persist.uuid_of(p.id) == Some([197, 0, n, 2]))
+                    .unwrap()
+                    .clone();
+                assert_eq!(p.owner, Some(Who::Player), "snowball {n} player owner");
+                assert_eq!(
+                    p.can_break,
+                    predicate.map(|id| parse(&format!("{{blocks:\"minecraft:{id}\"}}"))),
+                    "snowball {n} loaded predicate"
+                );
+                adventure_cases.push((n, predicate, breaks, x, z));
+            }
+            game.set_mode(horizon_client::command::args::GameMode::Adventure);
+            game.tick_projectiles().unwrap();
+            for (n, predicate, breaks, x, z) in adventure_cases {
+                let block = &*game.res.facts().get(game.world.block(x, 200, z)).name;
+                assert_eq!(
+                    block,
+                    if breaks {
+                        "minecraft:air"
+                    } else {
+                        "minecraft:chorus_flower"
+                    },
+                    "adventure snowball {n} predicate={predicate:?}"
+                );
+            }
         });
     }
 }
