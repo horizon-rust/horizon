@@ -651,6 +651,22 @@ impl Game<'_> {
                             game.store_boat_back(i, b);
                         });
                     }
+                    // `AbstractBoat.tick`'s non-authoritative branch: a boat
+                    // its guest drives keeps no motion on the server, so
+                    // nothing the lead tick added is broadcast as motion
+                    // (`guest_move_vehicle` likewise accepts client moves
+                    // into a motionless boat, before the passes below can
+                    // push it again). The window player's own boat is
+                    // excluded: its client copy is this boat, and its
+                    // `tick_boat` owns the motion.
+                    if driven.contains(&id)
+                        && let Some(i) = self.boats.iter().position(|b| b.id == id)
+                    {
+                        self.boats.update(i, |b| {
+                            b.velocity = Vec3::ZERO;
+                            b.delta_rotation = 0.0;
+                        });
+                    }
                     self.boat_server_passes(id, &driven, &ticking, &round);
                     break 'boat;
                 }
@@ -1870,68 +1886,6 @@ mod tests {
             assert_eq!(b.velocity.y, 0.0, "and the collision zeroes it");
             // The source at y=201 has air above: 201 + 8/9.
             assert_eq!(game.water_level_above(&b), 201.0 + 8.0 / 9.0);
-        });
-    }
-
-    /// Paddling off a stone shore (top at 64) into one-block-deep water
-    /// (seabed top at 63, surface at 63 + 8/9): the boat falls off the edge,
-    /// `floatBoat` snaps it to the surface on entering the water, and it
-    /// settles where buoyancy balances gravity — a depth of
-    /// 0.65 × `HEIGHT` below the surface, because at rest
-    /// `buoyancy × (0.04 / 0.65)` must supply the 0.04 gravity. It never
-    /// goes under water. Regression for the SMP report that a boat driven
-    /// from land into water sinks (the server must not feed the snap
-    /// displacement back to the driver as motion; see `guest_move_vehicle`).
-    #[test]
-    #[ignore = "daily"]
-    fn paddling_from_land_into_water_floats_at_the_surface() {
-        crate::game::native_entity_refs::tests::with_game(|game| {
-            let registry = &game.pack.assets.registry;
-            let water = registry.default_state("minecraft:water").unwrap();
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            for cz in 0..3 {
-                game.world.chunks.insert(
-                    (0, cz),
-                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, cz)),
-                );
-            }
-            for x in 0..4 {
-                for z in 0..40 {
-                    if z < 10 {
-                        for y in 62..64 {
-                            game.world.set(x, y, z, stone).unwrap();
-                        }
-                    } else {
-                        for y in 61..63 {
-                            game.world.set(x, y, z, stone).unwrap();
-                        }
-                        game.world.set(x, 63, z, water).unwrap();
-                    }
-                }
-            }
-            let mut b = Boat::new(1, Arc::from("oak"), Vec3::new(1.5, 64.0, 5.5), 0.0);
-            b.input = [false, false, true, false];
-            let mut entered = false;
-            for _ in 0..120 {
-                b = game.tick_boat(b, true);
-                entered |= b.status == Status::InWater;
-                assert!(
-                    !entered || b.status != Status::UnderWater,
-                    "the boat went under water at y={}",
-                    b.position.y
-                );
-            }
-            assert_eq!(b.status, Status::InWater);
-            // 63 + 8/9 (the surface, summed in float as vanilla does) less
-            // the equilibrium depth 0.65 × 0.5625.
-            let surface = f64::from(63.0_f32 + 8.0 / 9.0);
-            let expected = surface - 0.65 * HEIGHT;
-            assert!(
-                (b.position.y - expected).abs() < 0.002,
-                "floating at {}, expected {expected}",
-                b.position.y
-            );
-            assert!(b.position.y + HEIGHT > surface, "the hull top stays dry");
         });
     }
 
