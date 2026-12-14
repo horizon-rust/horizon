@@ -1301,6 +1301,10 @@ impl Guest {
         if mode != self.game_mode {
             self.previous_game_mode = Some(self.game_mode);
             self.game_mode = mode;
+            // Guest menu validity runs before the next player attribute tick.
+            if let Some(body) = self.motion.as_mut() {
+                body.update_creative_reach(mode == CREATIVE);
+            }
         }
     }
     pub fn spectator(&self) -> bool {

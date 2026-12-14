@@ -185,6 +185,13 @@ fn live_interaction_range_modifiers_take_effect_immediately_mid_tick() {
         )
         .unwrap();
     guest.motion = Some(Box::new(guest_motion));
+    // A menu check can run before the guest's next player tick.
+    guest.change_game_mode(1);
+    assert!(guest.within_block_range([8, 65, 15], 4.0));
+    assert_eq!(guest.entity_interaction_range(), 10.0);
+    guest.change_game_mode(0);
+    assert!(!guest.within_block_range([8, 65, 15], 4.0));
+    assert_eq!(guest.entity_interaction_range(), 8.0);
     assert!(guest.within_block_range([8, 65, 14], 4.0));
     assert!(guest_within_entity_range(&guest, &bounds, 3.0));
 
