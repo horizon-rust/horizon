@@ -65,10 +65,7 @@ impl Game<'_> {
         broke
     }
 
-    fn break_as_acting_player(&mut self, pos: [i32; 3], into_inventory: bool) -> bool {
-        if !self.world.loaded(pos[0], pos[2]) {
-            return false;
-        }
+    fn acting_player_can_start_break(&self, pos: [i32; 3]) -> bool {
         let state = self.world.block(pos[0], pos[1], pos[2]);
         // A survival player never finishes mining a block with no hardness:
         // their client never sends the break.
@@ -78,10 +75,13 @@ impl Game<'_> {
             return false;
         }
         // ServerPlayerGameMode.handleBlockBreakAction's `mayInteract`.
-        if self
+        !self
             .lan_acting_spawn_protection
             .is_some_and(|radius| self.spawn_protects(radius, self.dim.id(), pos))
-        {
+    }
+
+    fn break_as_acting_player(&mut self, pos: [i32; 3], into_inventory: bool) -> bool {
+        if !self.world.loaded(pos[0], pos[2]) || !self.acting_player_can_start_break(pos) {
             return false;
         }
         // A break inside another's hook keeps where the outer one's drops go.
@@ -133,6 +133,10 @@ impl Game<'_> {
         };
         let mut canceled = None;
         self.native_as_player_handle(player, |game| {
+            if !game.acting_player_can_start_break(pos) {
+                canceled = Some(true);
+                return;
+            }
             let allowed = game.break_block_allowed(pos, false).unwrap_or_else(|e| {
                 log::warn!("a mod's break check at {pos:?} failed: {e}");
                 None
@@ -162,16 +166,22 @@ impl Game<'_> {
         if !self.world.is_loaded_at(pos[0], pos[1], pos[2]) {
             return None;
         }
+        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        let [dx, dy, dz] = super::native_entity_refs::block_face_direction(face)
+            .opposite()
+            .normal();
+        let against_pos = at.offset(dx, dy, dz);
+        if !self
+            .world
+            .is_loaded_at(against_pos.x, against_pos.y, against_pos.z)
+        {
+            return None;
+        }
         let Some(_nested) = NestedBreak::enter() else {
             return Some(true);
         };
         let mut canceled = None;
         self.native_as_player_handle(player, |game| {
-            let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
-            let [dx, dy, dz] = super::native_entity_refs::block_face_direction(face)
-                .opposite()
-                .normal();
-            let against_pos = at.offset(dx, dy, dz);
             let against = game
                 .world
                 .block(against_pos.x, against_pos.y, against_pos.z);
@@ -619,6 +629,11 @@ mod tests {
                 assert_eq!(block(game, guarded), "minecraft:stone");
                 assert_eq!(game.held().unwrap().damage, 0);
 
+                assert_eq!(game.player_break_canceled(player, above_free), Some(true));
+                let bedrock = [9, 64, 4];
+                place(game, bedrock, "minecraft:bedrock");
+                assert_eq!(game.player_break_canceled(player, bedrock), Some(true));
+
                 // Unloaded position and absent player answer None.
                 assert_eq!(game.player_break_canceled(player, unloaded), None);
                 let epoch = game.native_lifecycle.epoch().unwrap();
@@ -664,6 +679,11 @@ mod tests {
                         mod_api::BlockFace::Up,
                         horizon_world::registry::BlockStateId(u32::MAX),
                     ),
+                    None
+                );
+                // The destination is loaded, but the neighbour to its west is not.
+                assert_eq!(
+                    game.player_place_canceled(player, [0, 65, 4], mod_api::BlockFace::East, dirt),
                     None
                 );
                 let heard = places.lock().unwrap().clone();
@@ -721,22 +741,41 @@ mod tests {
                 game.inventory[game.selected] =
                     Some(ItemStack::new("minecraft:diamond_pickaxe", 1));
                 {
-                    let _guards: Vec<_> =
-                        (0..MAX_NESTED_BREAKS).map(|_| NestedBreak::enter().unwrap()).collect();
+                    let _guards: Vec<_> = (0..MAX_NESTED_BREAKS)
+                        .map(|_| NestedBreak::enter().unwrap())
+                        .collect();
                     assert_eq!(game.player_break_canceled(player, free), Some(true));
                     assert_eq!(
-                        game.player_place_canceled(player, above_free, mod_api::BlockFace::Up, dirt),
+                        game.player_place_canceled(
+                            player,
+                            above_free,
+                            mod_api::BlockFace::Up,
+                            dirt
+                        ),
                         Some(true)
                     );
-                    game.player.as_mut().unwrap().set_health(0.0, false).unwrap();
+                    game.player
+                        .as_mut()
+                        .unwrap()
+                        .set_health(0.0, false)
+                        .unwrap();
                     assert_eq!(game.player_break_canceled(player, free), None);
                     assert_eq!(
-                        game.player_place_canceled(player, above_free, mod_api::BlockFace::Up, dirt),
+                        game.player_place_canceled(
+                            player,
+                            above_free,
+                            mod_api::BlockFace::Up,
+                            dirt
+                        ),
                         None
                     );
                 }
 
-                game.player.as_mut().unwrap().set_health(20.0, false).unwrap();
+                game.player
+                    .as_mut()
+                    .unwrap()
+                    .set_health(20.0, false)
+                    .unwrap();
                 // In adventure mode, the stone break is refused by the player's own checks.
                 game.set_mode(GameMode::Adventure);
                 assert_eq!(game.player_break_canceled(player, free), Some(true));
