@@ -20,6 +20,9 @@ mod keys;
 #[cfg(test)]
 #[path = "pad_menu/mod_screen_tests.rs"]
 mod mod_screen_tests;
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[path = "pad_menu/tab_drop_tests.rs"]
+mod tab_drop_tests;
 
 use super::event_loop::EventLoopCtl;
 use super::{Game, Screen, books::BookScreen, editor_overlay::EditorOverlay, key_focus};
@@ -171,6 +174,9 @@ pub(super) struct MenuCursor {
     pub(super) trigger: Option<HeldTrigger>,
     /// The keyboard was closed on this screen (it doesn't open by itself again).
     osk_dismissed: bool,
+    /// Steam's keyboard asked for over this screen: the `xdg-open` still dispatching the link.
+    /// If it fails, Horizon's keyboard opens instead (`pad_steam_keyboard_answer`).
+    steam_keyboard: Option<(std::process::Child, Screen)>,
     /// The keyboard drives the focus (`key_focus`: Tab, the arrows, Enter):
     /// focus mode whatever the screen, the OS pointer shown.
     pub(super) keyboard: bool,
@@ -200,6 +206,8 @@ pub(super) struct MenuCursor {
     /// new screen's first drawn frame.
     key_screen: u64,
     key_restart: Option<u64>,
+    /// A keyboard focus move that shared its key with a hovered-slot action.
+    key_preserves_pointer: bool,
     /// The pad's focus on each screen it left (`Game::key_screen`), so coming
     /// back lands where it was, as vanilla keeps a screen's focused widget.
     remembered: std::collections::HashMap<u64, Remembered>,
@@ -234,6 +242,7 @@ impl MenuCursor {
     /// is kept for the next Tab (`ComponentPath.applyFocus(false)`).
     fn clear_focus(&mut self) {
         self.focus = None;
+        self.key_preserves_pointer = false;
         self.origin = None;
         self.slider_edit = false;
         self.pending = None;
@@ -1342,7 +1351,12 @@ impl Game<'_> {
     }
 
     fn pad_focus_on(&mut self, event_loop: &dyn EventLoopCtl, target: Target) {
+        self.focus_on(event_loop, target, true);
+    }
+
+    fn focus_on(&mut self, event_loop: &dyn EventLoopCtl, target: Target, move_pointer: bool) {
         let target = self.pad_reveal(target);
+        self.pad.menu.key_preserves_pointer = !move_pointer;
         self.pad.menu.shortcut_focus = None;
         let left = self.pad.menu.focus.replace(target);
         if left.is_some_and(|l| l.rect != target.rect) {
@@ -1351,7 +1365,7 @@ impl Game<'_> {
         }
         self.pad.menu.pending = None;
         self.pad.menu.nudge = None;
-        if !self.pad.menu.held[0] {
+        if move_pointer && !self.pad.menu.held[0] {
             self.pad_pointer_to(event_loop, target.center());
         }
         if self.pad.menu.keyboard {
@@ -1687,6 +1701,7 @@ impl Game<'_> {
                 self.pad_step(event_loop, button);
             }
         }
+        self.pad_steam_keyboard_answer();
         self.pad_auto_keyboard();
         // Vanilla's keyboard focus leaves the mouse pointer alone.
         self.pad_show_os_pointer(self.pad.menu.pos.is_none() || self.pad.menu.keyboard);
@@ -1979,7 +1994,7 @@ impl Game<'_> {
                         && let Some(first) = first
                     {
                         // Screen.setInitialFocus after a keyboard press.
-                        self.pad_focus_on(event_loop, first);
+                        self.focus_on(event_loop, first, !self.pad.menu.key_preserves_pointer);
                     } else {
                         self.pad.menu.focus = first;
                     }
@@ -2009,7 +2024,10 @@ impl Game<'_> {
         {
             title.missing_mods_pad_focus();
         }
-        if self.pad.menu.pos.is_none() || self.pad.menu.held.iter().any(|h| *h) {
+        if (self.pad.menu.keyboard && self.pad.menu.key_preserves_pointer)
+            || self.pad.menu.pos.is_none()
+            || self.pad.menu.held.iter().any(|h| *h)
+        {
             return;
         }
         let at = match self.pad.menu.nudge {
@@ -2146,16 +2164,43 @@ impl Game<'_> {
     fn pad_open_keyboard(&mut self) {
         // Without xdg-open (macOS, Windows), Horizon's keyboard instead.
         if gamepad::steam_keyboard(self.settings.controller.keyboard)
-            && std::process::Command::new("xdg-open")
+            && let Ok(child) = std::process::Command::new("xdg-open")
                 .arg("steam://open/keyboard")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
-                .is_ok()
         {
+            self.pad.menu.steam_keyboard = Some((child, self.screen));
             return;
         }
+        self.pad_open_horizon_keyboard();
+    }
+
+    /// Each poll: the link to Steam's keyboard came back. When nothing took it (`xdg-open`
+    /// failed), Horizon's keyboard opens over the same screen. A link that went through can't
+    /// tell whether Steam showed its keyboard.
+    fn pad_steam_keyboard_answer(&mut self) {
+        let Some((child, screen)) = &mut self.pad.menu.steam_keyboard else {
+            return;
+        };
+        let screen = *screen;
+        let failed = match child.try_wait() {
+            Ok(None) => return,
+            Ok(Some(status)) => !status.success(),
+            Err(_) => true,
+        };
+        self.pad.menu.steam_keyboard = None;
+        if failed {
+            log::warn!("Controllers: Steam's keyboard didn't open; Horizon's opens instead");
+            if self.screen == screen && self.pad.menu.osk.is_none() {
+                self.pad_open_horizon_keyboard();
+            }
+        }
+    }
+
+    /// Horizon's own keyboard over the focused field.
+    fn pad_open_horizon_keyboard(&mut self) {
         let suggests = self.screen == Screen::Chat && self.title.is_none() && !self.dialog_open();
         self.pad.menu.osk = Some(Keyboard::new(self.pad_enter_keeps_typing(), suggests));
     }
