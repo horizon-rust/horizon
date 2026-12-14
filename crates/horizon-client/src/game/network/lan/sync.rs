@@ -198,7 +198,8 @@ pub(super) fn cached_sync_data(
     let load = || {
         let sources =
             server_sources(root, item_data, overlay).map_err(|error| error.to_string())?;
-        let biomes = sync.biomes.as_deref().filter(|_| packs);
+        // The world's biome registry is frozen at entry: a `/reload` that drops every pack keeps it.
+        let biomes = sync.biomes.as_deref();
         match &sync.damage {
             Some(damage) => SyncData::load_with_frozen_damage(
                 root,
