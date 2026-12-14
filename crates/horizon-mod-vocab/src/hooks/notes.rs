@@ -973,10 +973,8 @@ handle, an entity the client doesn't track and a level it doesn't show:
 
 `level.set_block(host, pos, state, flags)` and `level.remove_block(host, pos, moved)` change the level in place. They return false for a stale handle, client, parked level, unloaded chunk or out-of-height position; parked writes wait for a safe level swap. Removal preserves the fluid's legacy block; `moved` marks a piston move. `BlockUpdateFlags` combines supported vanilla update flags with `|`. `CLIENTS` sends the update, while `INVISIBLE` suppresses notification only on the client, as in `Level.setBlock`. Skipping block-entity side effects suppresses container-content drops when replacing a chest; without it, the contents spill.
 
-`level.destroy_block(host, pos, drop, breaker, tool, collect)` uses that same level's destruction and loot path.
-`breaker` names the breaking entity (`Level.destroyBlock(pos, drop, entity)`), passed to block loot (`THIS_ENTITY`),
-`block_drops` (`breaker_entity`), and the `minecraft:block_destroy` game event; a stale or non-resident `breaker`
-refuses with `None`. `tool: None` means an empty hand. With `collect`, the returned stacks are not spawned as item entities;
+`level.destroy_block(host, pos, drop, tool, collect)` uses that same level's destruction and loot path.
+`tool: None` means an empty hand. With `collect`, the returned stacks are not spawned as item entities;
 without it, a successful break returns an empty list after spawning them. The normal block-drop hook
 still runs once before either outcome; tool enchantments and vanilla random ordering are unchanged.
 `drop: false` suppresses resources. `None` means nothing broke, including an invalid write or air.

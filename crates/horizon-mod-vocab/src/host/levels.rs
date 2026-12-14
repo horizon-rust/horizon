@@ -1291,16 +1291,31 @@ pub trait LevelsBackendMut {
     ) -> bool;
     /// Side: server.
     /// Destroy a block in the level in place (`Level.destroyBlock`), optionally dropping
-    /// resources with `breaker` as the breaking entity and `tool` (None is an empty hand).
-    /// When `breaker` is given, it is passed to block loot (`THIS_ENTITY`), `block_drops`
-    /// (`breaker_entity`), and the `minecraft:block_destroy` game event. With `collect`,
-    /// return the dropped stacks without spawning their item entities; otherwise return an
-    /// empty list after spawning them. The one level drop path runs loot, block-drop hooks
-    /// and experience once, in vanilla's random order. `drop` false suppresses resources
-    /// entirely. None means nothing broke: air, a refused write, a stale handle, a stale or
-    /// non-resident `breaker`, a client, an unloaded/out-of-height position, or a parked level.
+    /// resources with `tool` (None is an empty hand). With `collect`, return the dropped
+    /// stacks without spawning their item entities; otherwise return an empty list after
+    /// spawning them. The one level drop path runs loot, block-drop hooks and experience
+    /// once, in vanilla's random order. `drop` false suppresses resources entirely.
+    /// None means nothing broke: air, a refused write, a stale handle, a client, an
+    /// unloaded/out-of-height position, or a parked level.
     #[access(WorldOnly)]
     fn level_destroy_block(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        drop: bool,
+        tool: Option<&ItemStack>,
+        collect: bool,
+    ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;
+    /// Side: server.
+    /// `level_destroy_block` with `breaker` as the breaking entity
+    /// (`Level.destroyBlock(pos, dropResources, entity)`): when given, `breaker` reaches
+    /// `block_drops` (`breaker_entity`), the enchanted block loot hook (`entity`, the
+    /// roll's `THIS_ENTITY`) and the `minecraft:block_destroy` game event (neighbour
+    /// updates it cascades stay sourceless, as in vanilla). Loot tables themselves see
+    /// `THIS_ENTITY` only as set, never which entity it is. A stale breaker, or one not
+    /// resident in this level, refuses with None and changes nothing.
+    #[access(WorldOnly)]
+    fn level_destroy_block_with_entity(
         &mut self,
         level: LevelRef,
         pos: [i32; 3],
