@@ -62,10 +62,10 @@ pub trait NetworkClientHost {
     #[access(WorldOnly)]
     fn chat_line_tagged(&mut self, tag: &str, line: Text) -> Result<(), TextFormError>;
     /// Side: client.
-    /// Removes the calling mod's chat lines under `tag` from this client's chat
-    /// HUD and history and rewraps, returning how many messages were removed (0
-    /// if none or outside a mod call). Lines added with `chat_line` and other
-    /// mods' lines are never removed.
+    /// Removes the calling mod's lines under `tag` from the HUD and its scrollback,
+    /// returning the number removed (0 if none or outside a mod call). Lines added
+    /// with `chat_line` and other mods' lines are never removed. Replacement and
+    /// removal do not erase earlier receipts from logs or control events.
     #[access(WorldOnly)]
     fn chat_remove_tagged(&mut self, tag: &str) -> usize;
     /// Side: client.

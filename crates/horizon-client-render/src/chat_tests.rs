@@ -1649,6 +1649,7 @@ fn a_keyed_chat_line_is_replaced_in_place_and_keeps_its_position() {
     );
     assert_eq!(stored(&chat), ["after", "LP: 100", "before"]);
     assert_eq!(chat.received, 3);
+    assert_eq!(chat.take_receipts(3), ["after", "LP: 100", "before"]);
 
     assert!(chat.replace_keyed_with(
         &font,
@@ -1662,6 +1663,7 @@ fn a_keyed_chat_line_is_replaced_in_place_and_keeps_its_position() {
     assert_eq!(chat.messages[1].added, 90);
     assert_eq!(chat.lines[1].added, 90);
     assert_eq!(chat.received, 4);
+    assert_eq!(chat.take_receipts(1), ["LP: 250"]);
 
     assert!(
         !chat.replace_keyed_with(&font, "alpha", "missing", Text::literal("nope"), 100, false,)

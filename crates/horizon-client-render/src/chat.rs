@@ -355,6 +355,8 @@ pub struct Chat {
     pub log: bool,
     /// Messages added since the start, for the control socket's events.
     pub received: u64,
+    /// Control events follow receipt order, not the positions of editable HUD lines.
+    receipts: VecDeque<String>,
     /// The Chat option's `visibleMessageFilter` (`set_abilities`).
     abilities: ChatAbilities,
     /// `ChatComponent.messageDeletionQueue`: deletions of messages still
@@ -545,13 +547,8 @@ impl Chat {
         else {
             return false;
         };
-        let line = chat_log_line(&content.plain());
-        crate::logging::write_only(log::Level::Info, &line);
-        if self.log {
-            println!("{line}");
-        }
+        self.record_receipt(content.plain());
         let time = self.now();
-        self.received += 1;
         let newer_lines: usize = self.messages.iter().take(idx).map(|m| m.wrapped).sum();
         let old_wrapped = self.messages[idx].wrapped;
         let message = &mut self.messages[idx];
@@ -617,6 +614,23 @@ impl Chat {
         }
         removed
     }
+    fn record_receipt(&mut self, text: String) {
+        // ChatComponent.logChatMessage: every message shown is in the log.
+        let line = chat_log_line(&text);
+        crate::logging::write_only(log::Level::Info, &line);
+        if self.log {
+            println!("{line}");
+        }
+        self.received += 1;
+        if self.receipts.len() == DEFAULT_HISTORY_CAPACITY as usize {
+            self.receipts.pop_back();
+        }
+        self.receipts.push_front(text);
+    }
+    /// Consume the newest `n` receipts for local chat events, newest first.
+    pub fn take_receipts(&mut self, n: usize) -> Vec<String> {
+        self.receipts.drain(..n.min(self.receipts.len())).collect()
+    }
     #[horizon_mod_api_macros::replaceable]
     fn push_message(&mut self, font: &crate::font::Font, mut message: Message, focused: bool) {
         let next_key = self.next_key.take();
@@ -626,14 +640,8 @@ impl Chat {
         if message.key.is_none() {
             message.key = next_key;
         }
-        // ChatComponent.logChatMessage: every message shown is in the log.
-        let line = chat_log_line(&message.content.plain());
-        crate::logging::write_only(log::Level::Info, &line);
-        if self.log {
-            println!("{line}");
-        }
+        self.record_receipt(message.content.plain());
         message.time = self.now();
-        self.received += 1;
         if self.qol.compact
             && let Some(last) = self.messages.front()
             && repeats(last, &message)

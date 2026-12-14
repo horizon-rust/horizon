@@ -1069,7 +1069,7 @@ fn a_mods_tagged_chat_line_replaces_and_removes_on_the_windows_own_chat() {
 
         assert_eq!(
             game.ui.chat.recent_lines(10),
-            ["outside", "untagged", "a 2", "b 1"]
+            ["b 1", "a 2", "untagged", "outside"]
         );
         assert_eq!(game.ui.chat.received - received_before, 5);
 
@@ -1083,10 +1083,7 @@ fn a_mods_tagged_chat_line_replaces_and_removes_on_the_windows_own_chat() {
             assert_eq!(NetworkClientHost::chat_remove_tagged(game, "status"), 0);
         }
 
-        assert_eq!(
-            game.ui.chat.recent_lines(10),
-            ["outside", "untagged", "b 1"]
-        );
+        assert_eq!(game.ui.chat.recent_lines(10), ["b 1", "untagged", "outside"]);
     });
 }
 
@@ -1133,7 +1130,7 @@ fn a_mods_tagged_chat_line_replaces_and_removes_on_a_connections_chat() {
                 .unwrap();
         }
 
-        assert_eq!(game.ui.chat.recent_lines(10), ["LP 20", "B 1"]);
+        assert_eq!(game.ui.chat.recent_lines(10), ["B 1", "LP 20"]);
         assert_eq!(game.ui.chat.received - received_before, 3);
         let remote = game.remote.as_ref().unwrap();
         assert_eq!(remote.chat_received - remote_before, 3);
