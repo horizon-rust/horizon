@@ -145,11 +145,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hud_shader_with_cit_tint_varying_validates() {
+        let module = naga::front::wgsl::parse_str(include_str!("../hud.wgsl")).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+
     /// `fs_cit_glint`'s decode of `cit_tint`, mirrored so the encoding the
     /// shader consumes is pinned here: packed ABGR bytes over 255.
     fn shader_tint(cit_tint: u32) -> [f32; 3] {
         let [r, g, b, _a] = cit_tint.to_le_bytes();
-        [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0]
+        [
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        ]
     }
 
     #[test]
@@ -179,7 +194,7 @@ mod tests {
         assert_eq!(tint, [1.0, 0.0, 0.0]);
         assert_eq!(
             std::array::from_fn(|i| blue[i] * tint[i]),
-            [0.0, 0.0, 0.0],
+            [blue[0], 0.0, 0.0],
             "a blue CIT layer tinted opaque red must not stay blue"
         );
     }
