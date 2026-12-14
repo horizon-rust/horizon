@@ -5,9 +5,7 @@ use horizon_mod_package::scan::{attach_game_code, read_mod_input};
 use horizon_mod_package::{Manifest, Package, index::native, manifest::MAX_USES};
 use mod_source::mod_uses::{ModInput, ReadError};
 use mod_surface::child::ChildEntry;
-use mod_surface::uses::{
-    Built, ManifestFacts, Origin, USES_FILE, Uses, UsesTable, uses_contained,
-};
+use mod_surface::uses::{Built, ManifestFacts, Origin, USES_FILE, Uses, UsesTable, uses_contained};
 use mod_surface::{Surface, leaf};
 use std::collections::BTreeMap;
 use std::path::Path;

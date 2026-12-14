@@ -26,8 +26,6 @@ pub mod local_control;
 #[cfg(feature = "runtime-process")]
 pub mod locks;
 pub mod manifest;
-#[cfg(feature = "scan")]
-pub mod scan;
 pub mod mixins_tool;
 pub mod mod_list;
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,6 +36,8 @@ pub mod packages;
 pub mod runtime;
 #[cfg(feature = "runtime-process")]
 pub mod runtime_leases;
+#[cfg(feature = "scan")]
+pub mod scan;
 pub mod sdk;
 pub mod selection;
 

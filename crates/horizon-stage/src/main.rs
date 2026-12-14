@@ -98,7 +98,9 @@ fn read_surface(path: &std::path::Path) -> Surface {
 
 fn uses_command(entry: mod_surface::child::ChildEntry, args: &[PathBuf]) {
     let [surface, dir, options @ ..] = args else {
-        fail("usage: horizon-stage uses SURFACE MOD_DIR [--build-data DIR] [--json OUT --made-for BUILD]")
+        fail(
+            "usage: horizon-stage uses SURFACE MOD_DIR [--build-data DIR] [--json OUT --made-for BUILD]",
+        )
     };
     let (mut json, mut made_for, mut build_data) = (None, None, None);
     let mut options = options.iter();

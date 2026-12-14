@@ -270,8 +270,7 @@ fn dependencies_and_pair_rules_refuse_positional_arrays() {
         ("incompatible", "target = ['<2', 'bad']"),
         ("discouraged", "target = ['*', 'slow']"),
     ] {
-        let error =
-            Manifest::parse(&format!("{EXAMPLE}[{table}]\n{positional}\n")).unwrap_err();
+        let error = Manifest::parse(&format!("{EXAMPLE}[{table}]\n{positional}\n")).unwrap_err();
         assert!(
             error.contains("version requirement string or a table"),
             "{table}: {error}"
@@ -296,8 +295,7 @@ fn manifest_read_file_checks_byte_size_before_utf8() {
 #[test]
 fn exact_build_reason_identifies_non_fingerprintable_native_tables() {
     let pin = "a".repeat(40);
-    let base =
-        format!("{EXAMPLE}[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n");
+    let base = format!("{EXAMPLE}[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n");
     assert_eq!(Manifest::parse(&base).unwrap().exact_build_reason(), None);
     let with_module = format!(
         "{base}[[native.module]]\nid = 'm'\nfile = 'crates/horizon-client/src/lib.rs'\nname = 'helper'\nsource = 'src/helper.rs'\n"
