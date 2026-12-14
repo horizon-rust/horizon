@@ -203,7 +203,12 @@ impl Backend for MemoryBackend {
             .cloned())
     }
 
-    fn write(&self, folder: &str, records: &[((i32, i32), BackendRecord<'_>)]) -> Result<()> {
+    fn write_batch(
+        &self,
+        folder: &str,
+        records: &[((i32, i32), BackendRecord<'_>)],
+        _: &mut dyn FnMut((i32, i32), &std::io::Error),
+    ) -> Result<()> {
         let gate = self.write_gate.lock().unwrap().take();
         if let Some((started, release)) = gate {
             started.send(())?;
@@ -257,6 +262,91 @@ impl Backend for MemoryBackend {
             .filter(|(x, z)| x >> 5 == rx && z >> 5 == rz)
             .collect())
     }
+}
+
+#[test]
+fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+    let save = open();
+    assert!(save.tables.set(Arc::new(tables())).is_ok());
+    let mut previous = Chunk::empty(1, 0);
+    previous.set(2, 70, 2, 1);
+    save.save(&[Arc::new(previous)], registry(), biomes())
+        .unwrap();
+    let old_poi = save.read_record("poi", 1, 0).unwrap();
+    let mut chunks = [0, 1, 2].map(|x| {
+        let mut chunk = Chunk::empty(x, 0);
+        chunk.set(1, 70, 2, 1);
+        Arc::new(chunk)
+    });
+    let repaired = chunks[1].clone();
+    let mut extra = ChunkExtras::default();
+    extra.root.insert("example:bad".into(), Tag::End);
+    Arc::make_mut(&mut chunks[1]).saved = Some(Arc::new(extra));
+    save.save_later(&chunks, registry(), biomes()).unwrap();
+    save.flush().unwrap();
+    assert_eq!(save.failed_chunk_writes(), HashSet::from([(1, 0)]));
+    assert_eq!(save.pending_writes(), 1);
+    let on_disk = open();
+    assert_eq!(on_disk.read_record("poi", 1, 0).unwrap(), old_poi);
+    for x in [0, 1, 2] {
+        let stored = on_disk.load(x, 0, registry(), biomes()).unwrap();
+        assert_eq!(stored.get(1, 70, 2), u32::from(x != 1));
+        assert_eq!(stored.get(2, 70, 2), u32::from(x == 1));
+        assert!(on_disk.read_record("poi", x, 0).is_some());
+    }
+    drop(on_disk);
+
+    save.save_later(&[repaired], registry(), biomes()).unwrap();
+    save.flush().unwrap();
+    assert!(save.failed_chunk_writes().is_empty());
+    assert_eq!(save.pending_writes(), 0);
+    drop(save);
+    let reopened = open();
+    let stored = reopened.load(1, 0, registry(), biomes()).unwrap();
+    assert_eq!(stored.get(1, 70, 2), 1);
+    assert_ne!(reopened.read_record("poi", 1, 0).unwrap(), old_poi);
+}
+
+#[test]
+fn an_unreadable_poi_record_is_not_overwritten_with_fresh_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+    let save = open();
+    assert!(save.tables.set(Arc::new(tables())).is_ok());
+    let path = save.region_path("poi", 0, 0);
+    let region = cached_region(&save.poi_regions, (0, 0), &path, true)
+        .unwrap()
+        .unwrap();
+    let old = ChunkRecord {
+        compression: Compression::Gzip,
+        compressed: vec![0xff; 16],
+        timestamp: 7,
+    };
+    {
+        let mut region = region.lock().unwrap();
+        region.write(ChunkPos::new(1, 0), &old).unwrap();
+        region.sync().unwrap();
+    }
+    drop(region);
+    let chunks = [0, 1, 2].map(|x| {
+        let mut chunk = Chunk::empty(x, 0);
+        chunk.set(1, 70, 2, 1);
+        Arc::new(chunk)
+    });
+    let error = save.save(&chunks, registry(), biomes()).unwrap_err();
+    assert!(error.to_string().contains("poi record 1,0"), "{error}");
+    assert_eq!(save.failed_chunk_writes(), HashSet::from([(1, 0)]));
+    drop(save);
+
+    let reopened = open();
+    for x in [0, 2] {
+        assert!(reopened.read_record("poi", x, 0).is_some());
+    }
+    let mut region = RegionFile::open(&path).unwrap();
+    let kept = region.read(ChunkPos::new(1, 0)).unwrap().unwrap();
+    assert_eq!(kept.compressed, old.compressed);
 }
 
 #[test]
@@ -621,7 +711,12 @@ impl Backend for PanickingStore {
     fn read_tag(&self, _: &str, _: i32, _: i32) -> Result<Option<NamedTag>> {
         Ok(None)
     }
-    fn write(&self, folder: &str, _: &[((i32, i32), BackendRecord<'_>)]) -> Result<()> {
+    fn write_batch(
+        &self,
+        folder: &str,
+        _: &[((i32, i32), BackendRecord<'_>)],
+        _: &mut dyn FnMut((i32, i32), &std::io::Error),
+    ) -> Result<()> {
         panic!("store write panic in {folder}");
     }
     fn region_chunks(&self, _: i32, _: i32) -> Result<Vec<(i32, i32)>> {

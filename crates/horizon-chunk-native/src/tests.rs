@@ -281,6 +281,62 @@ fn savedir_round_trip_and_simultaneous_open() {
 }
 
 #[test]
+fn a_rejected_native_chunk_keeps_its_delta_and_only_it_needs_another_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = factory(NewWorlds::Native);
+    let open = || {
+        let backend = native(dir.path(), SHAPE).unwrap().unwrap();
+        SaveDir::with_backend(dir.path().to_owned(), SHAPE, backend)
+    };
+    let context = context();
+    let biomes = Arc::new(context.biomes.clone());
+    let save = open();
+    let mut target = chunk(TARGET, 1);
+    let write = |chunks: &[Arc<Chunk>]| {
+        save.save_later(chunks, context.registry, &biomes).unwrap();
+        save.flush().unwrap();
+    };
+    write(&[Arc::new(target.clone())]);
+    change(&mut target, 99);
+    write(&[Arc::new(target.clone())]);
+    let previous = bytes(&export(&target));
+    change(&mut target, 100);
+    Arc::make_mut(target.saved.as_mut().unwrap())
+        .root
+        .insert("example:bad".into(), Tag::End);
+    let batch = [
+        Arc::new(chunk(ANCHOR, 10)),
+        Arc::new(target),
+        Arc::new(chunk((-1, 3), 12)),
+        Arc::new(chunk((0, 3), 13)),
+    ];
+    write(&batch);
+    assert_eq!(save.failed_chunk_writes(), [TARGET].into_iter().collect());
+    assert_eq!(save.pending_writes(), 1);
+    assert_eq!(
+        save.read_record("region", TARGET.0, TARGET.1)
+            .unwrap()
+            .tag
+            .get("LastUpdate"),
+        Some(&Tag::Long(100))
+    );
+    drop(save);
+
+    let reopened = open();
+    for snapshot in &batch {
+        let at = (snapshot.x, snapshot.z);
+        let actual = reopened
+            .load(at.0, at.1, context.registry, &biomes)
+            .unwrap();
+        if at == TARGET {
+            assert_eq!(bytes(&export(&actual)), previous);
+        } else {
+            assert_eq!(bytes(&export(&actual)), bytes(&export(snapshot)));
+        }
+    }
+}
+
+#[test]
 fn replacements_remove_delta_and_route_native_deleted_and_proto_reads() {
     let backend = open(Arc::new(SimVfs::new()));
     let initial = pair_with_delta(&backend, TARGET, 1);

@@ -20,8 +20,8 @@ writes a new delta at the same position, the delta wins; if it replaces the base
 cleanup waits. After a reopen, the next base write to that position queues cleanup again.
 Only a durable write can seed the tracker. A store write, sync or maintenance error clears
 the tracker and stops all further backend operations until the last SaveDir closes and
-the store is reopened. An encode failure writes nothing, forgets the batch's reservations
-and allows a later write.
+the store is reopened. An encode failure leaves that position's previous record in place
+and releases its reservation. Other positions in the batch still reach disk.
 
 Each successful batch runs a maintenance pass with a 1 MiB relocation budget, plus at
 most one record beyond that budget. A maintenance failure does not invalidate a batch
