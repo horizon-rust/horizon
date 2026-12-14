@@ -9,12 +9,17 @@ use crate::mobs::finalize::Attr;
 /// keeps it), so its list is kept.
 pub(super) fn forget_stale_modifiers(list: &mut [Tag], attr: Attr, sulfur_cube: bool) {
     let id = format!("minecraft:{}", attr.name());
-    if !(attr == Attr::Armor && sulfur_cube)
-        && let Some(Tag::Compound(entry)) = list
-            .iter_mut()
-            .find(|t| text(t.get("id")).as_deref() == Some(id.as_str()))
-    {
-        entry.remove(&"modifiers".into());
+    if !(attr == Attr::Armor && sulfur_cube) {
+        // Every entry for the attribute, not the first: a saved list with
+        // duplicate entries would otherwise resurrect the later one's
+        // modifiers on the next load.
+        for t in list.iter_mut() {
+            if text(t.get("id")).as_deref() == Some(id.as_str())
+                && let Tag::Compound(entry) = t
+            {
+                entry.remove(&"modifiers".into());
+            }
+        }
     }
 }
 /// `AttributeInstance.apply` for the saved permanent modifiers of the attributes
@@ -342,6 +347,30 @@ mod saved_attribute_modifier_tests {
         ] {
             assert!(!text.contains(id), "{id} in {text}");
         }
+    }
+
+    /// With the production raw tag, duplicate saved entries for one
+    /// attribute save as the single stored entry: the stale first entry
+    /// (99) must not survive to overwrite the stored base (50) on the next
+    /// load, which takes the last entry.
+    #[test]
+    fn duplicate_saved_entries_save_as_the_one_stored_entry() {
+        let snbt = r#"{{id:"minecraft:zombie",Pos:[0.5d,64d,0.5d],attributes:[
+            {id:"minecraft:follow_range",base:99d},
+            {id:"minecraft:follow_range",base:50d}]}}"#;
+        let raw = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
+        let m = mob_from_nbt(&raw, &types(), 1, None).unwrap();
+        assert_eq!(finalize::value(&m, Attr::FollowRange), 50.0);
+        let out = mob_to_nbt(&m, [1, 0, 0, 1], Some(&raw), None, |_| None);
+        let Some(Tag::List(list)) = out.get("attributes") else {
+            panic!("no attributes");
+        };
+        let entries: Vec<_> = list
+            .iter()
+            .filter(|a| text(a.get("id")).as_deref() == Some("minecraft:follow_range"))
+            .collect();
+        assert_eq!(entries.len(), 1, "{list:?}");
+        assert_eq!(float(entries[0].get("base")), Some(50.0));
     }
 
     #[test]

@@ -9,7 +9,6 @@ use horizon_client::{
     join_seq::JoinList,
     mesher::Vertex,
     mobs::{Mob, Species, Who, sulfur_cube},
-    projectiles::Projectile,
     text::Text,
 };
 use horizon_core::position::BlockPos;
@@ -296,26 +295,6 @@ impl Game<'_> {
             }
         }
     }
-    /// `SulfurCube.hurtServer`: an arrow or a trident on fire that hits an
-    /// explosive cube with a block lights its fuse (with `tnt_explodes`, as
-    /// `primeTime` asks), called after the hit's hurt, which the priming
-    /// leaves as it is, so its knock and the fuse both go ahead.
-    pub(super) fn burning_arrow_primes(&mut self, p: &Projectile, who: Who) {
-        if !p.arrow.as_ref().is_some_and(|a| a.on_fire())
-            || !self
-                .ui
-                .rules
-                .bool_at(horizon_client::gamerules::vanilla::TNT_EXPLODES)
-        {
-            return;
-        }
-        if let Who::Mob(id) = who
-            && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
-            && m.species() == Species::SulfurCube
-        {
-            sulfur_cube::burning_arrow_hit(m);
-        }
-    }
     /// `SulfurCubeSearchForItemsGoal` and `pickUpItem`: an adult with nothing
     /// inside hops to a block it can swallow within 8 and takes it in.
     pub(super) fn sulfur_cube_pickups(&mut self) {
@@ -338,32 +317,36 @@ impl Game<'_> {
             let reach = m
                 .bounds()
                 .inflate(horizon_core::geometry::Vec3::new(8.0, 8.0, 8.0));
-            let pos = m.position;
-            let best = self
-                .dropped
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| {
-                    e.pickup_delay == 0
-                        && reach.contains(e.position)
-                        && sulfur_cube::swallowable(m, &e.stack.item)
-                })
-                .map(|(j, e)| (j, e.position.distance_squared(pos)))
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            let Some((j, _)) = best else {
-                self.mobs[i].extra.point = None;
-                continue;
-            };
-            // Mob.aiStep: items within the box grown by (1, 0, 1).
             let touch = m
                 .bounds()
                 .inflate(horizon_core::geometry::Vec3::new(1.0, 0.0, 1.0));
-            let e = &self.dropped[j];
-            let close = touch.contains(e.position);
-            self.mobs[i].extra.point = Some([e.position.x, e.position.y, e.position.z]);
-            if !griefing || !close {
-                continue;
+            // Mob.aiStep tries every item box in reach. The first swallow fills
+            // the body slot. Only the search goal needs the nearest target.
+            let mut pickup = None;
+            let mut nearest = None;
+            let mut nearest_distance = f64::INFINITY;
+            for (j, e) in self.dropped.iter().enumerate() {
+                if e.pickup_delay != 0
+                    || !reach.contains(e.position)
+                    || !sulfur_cube::swallowable(m, &e.stack.item)
+                {
+                    continue;
+                }
+                if griefing && touch.intersects(e.bounds()) {
+                    pickup = Some(j);
+                    break;
+                }
+                let distance = e.position.distance_squared(m.position);
+                if distance < nearest_distance {
+                    nearest_distance = distance;
+                    nearest = Some([e.position.x, e.position.y, e.position.z]);
+                }
             }
+            let Some(j) = pickup else {
+                self.mobs[i].extra.point = nearest;
+                continue;
+            };
+            let e = &self.dropped[j];
             let mut swallowed = e.stack.clone();
             swallowed.count = 1;
             let (taken_item, id) = (e.clone(), self.mobs[i].id);
@@ -521,6 +504,83 @@ mod tests {
                     "{item}: one primed sound with the click: {heard:?}"
                 );
                 assert!(!game.interact_sulfur_cube(0, item).unwrap(), "{item}");
+            }
+        });
+    }
+
+    /// `SulfurCube.hurtServer`: a burning arrow and a burning thrown
+    /// trident prime an explosive cube inside the hurt — the primed sound
+    /// already plays and the outbox is drained when the hit lands, before
+    /// the knockback's hit sound is due — while a trident that is not on
+    /// fire only knocks it.
+    #[test]
+    #[ignore = "daily"]
+    fn burning_projectiles_prime_a_sulfur_cube_in_the_hurt() {
+        use horizon_client::projectiles::{Hit, Projectile, ProjectileKind};
+        use horizon_core::geometry::Vec3;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            sulfur_cube::set_tnt_explodes(true);
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:sulfur_cube")
+                .unwrap()
+                .clone();
+            for (id, shot_kind, on_fire, primes) in [
+                (
+                    21,
+                    ProjectileKind::Arrow {
+                        base_damage: 2.0,
+                        critical: false,
+                        effect: None,
+                    },
+                    true,
+                    true,
+                ),
+                (22, ProjectileKind::Trident { critical: false }, true, true),
+                (23, ProjectileKind::Trident { critical: false }, false, false),
+            ] {
+                game.mobs.clear();
+                let mut mob = Mob::new(id, kind.clone(), Vec3::ZERO, 0.0);
+                mob.extra.set_body(Some("minecraft:tnt".into()));
+                mob.extra.armor_attributes =
+                    game.motion.attributes.create(&mob.kind.id).map(Box::new);
+                sulfur_cube::adopt_body(&mut mob);
+                game.mobs.push(mob);
+                let mut p = Projectile::new(shot_kind, Vec3::new(2.0, 0.0, 0.0), Some(Who::Player));
+                p.id = 900 + id;
+                p.previous = Vec3::new(2.0, 0.0, 0.0);
+                p.velocity = Vec3::new(-1.0, 0.0, 0.0);
+                // The projectile's own on-fire state, as `Entity.isOnFire`.
+                if on_fire {
+                    p.fire_ticks = 100;
+                }
+                game.audio.capture = Some(Vec::new());
+                game.projectile_hit(
+                    &p,
+                    Hit::Entity {
+                        who: Who::Mob(id),
+                        at: Vec3::ZERO,
+                    },
+                )
+                .unwrap();
+                let cube = &game.mobs[0];
+                assert_eq!(sulfur_cube::primed(cube), primes, "id={id} on_fire={on_fire}");
+                assert!(
+                    cube.outbox.is_empty(),
+                    "id={id}: the hurt drains the cube's outbox: {:?}",
+                    cube.outbox
+                );
+                let heard = game.audio.capture.take().unwrap_or_default();
+                let primed_sounds = heard
+                    .iter()
+                    .filter(|s| s.event == "minecraft:entity.tnt.primed")
+                    .count();
+                assert_eq!(
+                    primed_sounds,
+                    usize::from(primes),
+                    "id={id}: priming sounds in the hurt, not after it: {heard:?}"
+                );
             }
         });
     }
