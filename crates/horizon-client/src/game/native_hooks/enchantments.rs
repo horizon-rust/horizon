@@ -15,7 +15,9 @@ impl Game<'_> {
         // this client's tags, which never held the new entry. No synced tag
         // (not connected, or none sent yet) keeps the table's own tags.
         let synced_curses = self.remote.as_ref().and_then(|r| {
-            let ids = r.registries.tag("minecraft:enchantment", "minecraft:curse")?;
+            let ids = r
+                .registries
+                .tag("minecraft:enchantment", "minecraft:curse")?;
             let names = SyncedNames {
                 builtin: &r.builtin,
                 dynamic: &r.registries,
