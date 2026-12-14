@@ -801,24 +801,45 @@ impl PlayerSender {
         if matches!(self.to, To::Disabled) {
             return;
         }
-        let Some(body) = cauldron_wire::project(body, self.hidden_cauldron_kind) else {
-            return;
-        };
-        let body = body.marked(sent_by_mod());
-        if !self.reserve_body(io_pool::charge(body.retained())) {
-            self.close();
-            return;
+        let from_mod = sent_by_mod();
+        // A run a ruling could reach goes out as its packets, each ruled on its own (see
+        // `expand_run_for_ruling`); any other run goes whole and is framed packet by packet.
+        for body in cauldron_wire::project(body, self.hidden_cauldron_kind) {
+            for body in expand_run_for_ruling(body, from_mod) {
+                let body = body.marked(from_mod);
+                if !self.reserve_body(io_pool::charge(body.retained())) {
+                    self.close();
+                    return;
+                }
+                self.count_body(&body);
+                self.stage_if_watched(&body);
+                if HOLDING.get() || self.staging() {
+                    self.held().push(body);
+                } else {
+                    self.flush();
+                    match &self.to {
+                        To::Disabled => {}
+                        To::Channel(tx) => {
+                            // As one body at a time was: a run's packets each as a packet.
+                            if matches!(body, Body::Run(_)) {
+                                for packet in body.into_packets() {
+                                    drop(tx.send(Out::Packet(packet)));
+                                }
+                            } else {
+                                drop(tx.send(Out::Packet(body.into_vec())));
+                            }
+                        }
+                        To::Pool(outbox, _) => outbox.send(vec![body], None),
+                    }
+                }
+            }
         }
-        self.packet_counts.add_body(&body);
-        self.stage_if_watched(&body);
-        if HOLDING.get() || self.staging() {
-            self.held().push(body);
-        } else {
-            self.flush();
-            match &self.to {
-                To::Disabled => {}
-                To::Channel(tx) => drop(tx.send(Out::Packet(body.into_vec()))),
-                To::Pool(outbox, _) => outbox.send(vec![body], None),
+    }
+    /// Count a body: each packet of a run under its own id.
+    fn count_body(&self, body: &Body) {
+        if super::packet_counts::counting() {
+            for packet in body.packets() {
+                self.packet_counts.add_body(packet);
             }
         }
     }
@@ -864,25 +885,20 @@ impl PlayerSender {
         let start = held.len();
         let mut cost = 0usize;
         for body in bodies {
-            let Some(body) = cauldron_wire::project(body.into(), self.hidden_cauldron_kind) else {
-                continue;
-            };
-            let body = Body::marked(body, from_mod);
-            cost = cost.saturating_add(io_pool::charge(body.retained()));
-            held.push(body);
-        }
-        if self.reserve_body(cost) {
-            if super::packet_counts::counting() {
-                for body in &held[start..] {
-                    self.packet_counts.add_body(body);
+            for body in cauldron_wire::project(body.into(), self.hidden_cauldron_kind) {
+                for body in expand_run_for_ruling(body, from_mod) {
+                    let body = Body::marked(body, from_mod);
+                    cost = cost.saturating_add(io_pool::charge(body.retained()));
+                    held.push(body);
                 }
             }
+        }
+        if self.reserve_body(cost) {
+            for body in &held[start..] {
+                self.count_body(body);
+            }
             // A body of a watched id starts staging, as the one-body send does.
-            if super::outgoing_watch::any()
-                && held[start..]
-                    .iter()
-                    .any(|body| super::outgoing_watch::watched_body(body))
-            {
+            if held[start..].iter().any(body_watched) {
                 self.set_staging(true);
             }
             return;
@@ -895,7 +911,7 @@ impl PlayerSender {
                 self.close();
                 return;
             }
-            self.packet_counts.add_body(&body);
+            self.count_body(&body);
             self.stage_if_watched(&body);
             held.push(body);
         }
@@ -919,8 +935,8 @@ impl PlayerSender {
     }
     /// A watched packet starts staging: it and everything sent after it wait, so nothing overtakes
     /// it. What was sent before it is already out (or held by the tick, and ruled with it).
-    fn stage_if_watched(&self, body: &[u8]) {
-        if super::outgoing_watch::any() && super::outgoing_watch::watched_body(body) {
+    fn stage_if_watched(&self, body: &Body) {
+        if body_watched(body) {
             self.set_staging(true);
         }
     }
@@ -1049,7 +1065,7 @@ impl PlayerSender {
                     self.close();
                     return;
                 }
-                self.packet_counts.add_body(&body);
+                self.count_body(&body);
                 outbox.send(vec![body], Some(io_pool::End::Disconnect));
             }
         }
@@ -1062,9 +1078,37 @@ fn sent_by_mod() -> bool {
     super::outgoing_watch::any() && mod_api::content::crash::current_native_mod().is_some()
 }
 
-/// Held bodies as a test's channel gives them: each its own bytes.
+/// A run as it goes out: itself, unless a mod's ruling could reach its packets, when it is
+/// its packets as bodies of their own, each ruled on (and marked) on its own as a body for
+/// one packet was. That is when a packet in it is of a watched id, or it was sent while a
+/// mod's hook was running (its packets must carry the mark a run cannot). With nothing
+/// watched this costs one atomic read.
+fn expand_run_for_ruling(body: Body, from_mod: bool) -> Vec<Body> {
+    if !matches!(body, Body::Run(_)) || !super::outgoing_watch::any() {
+        return vec![body];
+    }
+    if !from_mod && !body_watched(&body) {
+        return vec![body];
+    }
+    body.unpack()
+}
+
+/// Whether any packet of `body` is of an id a mod watches.
+fn body_watched(body: &Body) -> bool {
+    super::outgoing_watch::any()
+        && body
+            .packets()
+            .into_iter()
+            .any(super::outgoing_watch::watched_body)
+}
+
+/// Held bodies as a test's channel gives them: each packet its own bytes.
 fn unshared(held: Vec<Body>) -> Out {
-    Out::Packets(held.into_iter().map(Body::into_vec).collect())
+    Out::Packets(
+        held.into_iter()
+            .flat_map(|body| body.into_packets())
+            .collect(),
+    )
 }
 
 /// A prepared payload waiting for a ruling to end: its framed bytes, their charge and `at`, the

@@ -3536,6 +3536,7 @@ impl Hub {
                                 super::Body::FromMod(body) => {
                                     super::Body::FromMod(std::mem::take(body))
                                 }
+                                super::Body::Run(run) => super::Body::Run(run.clone()),
                             }
                         }
                         Body::Saved(body) => super::Body::Shared(body),
