@@ -2588,7 +2588,6 @@ pub(super) mod tests {
 
         struct ImmediateToggle {
             lamp_pos: [i32; 3],
-            lit_lamp: mod_api::BlockState,
         }
         #[mod_api::horizon_part]
         impl BlockPart for ImmediateToggle {
@@ -2598,10 +2597,14 @@ pub(super) mod tests {
                 event: &mut NeighborChangedEvent,
             ) {
                 let pos = [event.pos.x, event.pos.y, event.pos.z];
-                if level.has_neighbor_signal(pos) {
+                if level.has_neighbor_signal(pos)
+                    && let Some(state) = level
+                        .block_state(self.lamp_pos)
+                        .and_then(|state| level.state_with_property(state, "lit", "true"))
+                {
                     level.set_block(
                         self.lamp_pos,
-                        self.lit_lamp,
+                        state,
                         BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
                     );
                 }
@@ -2609,8 +2612,8 @@ pub(super) mod tests {
         }
 
         struct PingPong {
-            a: mod_api::BlockState,
-            b: mod_api::BlockState,
+            own: BlockKey,
+            other: BlockKey,
             calls: Arc<AtomicUsize>,
         }
         #[mod_api::horizon_part]
@@ -2621,25 +2624,23 @@ pub(super) mod tests {
                 event: &mut NeighborChangedEvent,
             ) {
                 self.calls.fetch_add(1, Ordering::Relaxed);
-                let next = if event.state == self.a {
-                    self.b
+                let target = if event.state.block() == self.other {
+                    self.own
                 } else {
-                    self.a
+                    self.other
                 };
-                level.set_block(
-                    [event.pos.x, event.pos.y, event.pos.z],
-                    next,
-                    BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
-                );
+                if let Some(next) = level.block_state_default(target) {
+                    level.set_block(
+                        [event.pos.x, event.pos.y, event.pos.z],
+                        next,
+                        BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+                    );
+                }
             }
         }
 
         struct WriterMod {
             lamp_pos: [i32; 3],
-            lit_lamp: mod_api::BlockState,
-            ping_a: mod_api::BlockState,
-            ping_b: mod_api::BlockState,
-            ping_keys: (BlockKey, BlockKey),
             calls: Arc<AtomicUsize>,
         }
         #[mod_api::__subscriptions]
@@ -2650,65 +2651,59 @@ pub(super) mod tests {
                     glass,
                     ImmediateToggle {
                         lamp_pos: self.lamp_pos,
-                        lit_lamp: self.lit_lamp,
                     },
                 );
-                for key in [self.ping_keys.0, self.ping_keys.1] {
-                    r.block_part(
-                        key,
-                        PingPong {
-                            a: self.ping_a,
-                            b: self.ping_b,
-                            calls: self.calls.clone(),
-                        },
-                    );
-                }
+                let white = r.block_key("minecraft:white_wool");
+                let black = r.block_key("minecraft:black_wool");
+                r.block_part(
+                    white,
+                    PingPong {
+                        own: white,
+                        other: black,
+                        calls: self.calls.clone(),
+                    },
+                );
+                r.block_part(
+                    black,
+                    PingPong {
+                        own: black,
+                        other: white,
+                        calls: self.calls.clone(),
+                    },
+                );
             }
         }
 
-        with_game(|game| {
-            use crate::game::api_values::TryIntoApi;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let lamp_pos = [6, 64, 3];
+        let mods: Mods = vec![ModEntry::new(
+            "neighbor_write_test",
+            Box::new(WriterMod {
+                lamp_pos,
+                calls: calls.clone(),
+            }),
+        )]
+        .into();
 
-            game.options.dedicated = Some(Vec::new());
-            let registry = game.pack.assets.registry;
-            let glass = registry.default_state("minecraft:glass").unwrap();
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            let redstone = registry.default_state("minecraft:redstone_block").unwrap();
-            let unlit_lamp = registry.default_state("minecraft:redstone_lamp").unwrap();
-            let lit_lamp = registry
-                .resolve(&horizon_world::chunk::BlockState {
-                    name: "minecraft:redstone_lamp".into(),
-                    properties: [("lit", "true")]
-                        .into_iter()
-                        .map(|(k, v)| (k.into(), v.into()))
-                        .collect(),
-                })
-                .unwrap();
-            let wool_white = registry.default_state("minecraft:white_wool").unwrap();
-            let wool_black = registry.default_state("minecraft:black_wool").unwrap();
-
-            let api_lit_lamp = lit_lamp.try_into_api().unwrap();
-            let api_white = wool_white.try_into_api().unwrap();
-            let api_black = wool_black.try_into_api().unwrap();
-            let calls = Arc::new(AtomicUsize::new(0));
-            let lamp_pos = [6, 64, 3];
-
-            let mods: Mods = vec![ModEntry::new(
-                "neighbor_write_test",
-                Box::new(WriterMod {
-                    lamp_pos,
-                    lit_lamp: api_lit_lamp,
-                    ping_a: api_white,
-                    ping_b: api_black,
-                    ping_keys: (api_white.block(), api_black.block()),
-                    calls: calls.clone(),
-                }),
-            )]
-            .into();
-
-            mod_platform::testing::with_mods(mods.clone(), || {
-                mod_platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
-                resolve_parts(game).unwrap();
+        mod_platform::testing::with_mods(mods.clone(), || {
+            mod_platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
+            with_game(|game| {
+                game.options.dedicated = Some(Vec::new());
+                let registry = game.pack.assets.registry;
+                let glass = registry.default_state("minecraft:glass").unwrap();
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                let redstone = registry.default_state("minecraft:redstone_block").unwrap();
+                let unlit_lamp = registry.default_state("minecraft:redstone_lamp").unwrap();
+                let lit_lamp = registry
+                    .resolve(&horizon_world::chunk::BlockState {
+                        name: "minecraft:redstone_lamp".into(),
+                        properties: [("lit", "true")]
+                            .into_iter()
+                            .map(|(k, v)| (k.into(), v.into()))
+                            .collect(),
+                    })
+                    .unwrap();
+                let wool_white = registry.default_state("minecraft:white_wool").unwrap();
                 for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
                     let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
                     chunk.lit = true;
