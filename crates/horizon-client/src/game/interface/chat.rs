@@ -1,5 +1,7 @@
 //! Chat, the command registries and the per-world state behind commands
 //! (game rules, the world clock, difficulty), bound to the game.
+#[path = "chat/submit.rs"]
+mod submit;
 #[cfg(test)]
 #[path = "chat/suggestion_completion_tests.rs"]
 mod suggestion_completion_tests;
@@ -83,6 +85,14 @@ pub(super) fn with_native_commands(
             .copied()
             .filter(|name| base.find(name).is_none()),
     )
+}
+
+/// Whether a mod's client command root is reserved: a name the base tree already has, or
+/// `studio`, whose built-in grammar `with_studio_commands` adds under that root. A levelled
+/// mod usage under a reserved root is left out, so it cannot restrict the built-in command;
+/// a non-colliding root keeps its configured levels.
+fn client_root_reserved(base: &horizon_client::command::Dispatcher, name: &str) -> bool {
+    base.find(name).is_some() || name == "studio"
 }
 
 /// Add Studio's local command grammar to the suggestion tree. Commands are
@@ -191,6 +201,7 @@ impl Game<'_> {
         &mut self,
         base: Option<&horizon_client::command::Dispatcher>,
     ) -> horizon_client::command::Dispatcher {
+        let local = base.is_none();
         let base = match base {
             Some(tree) => tree,
             None => horizon_client::command::vanilla::game_dispatcher(),
@@ -200,7 +211,7 @@ impl Game<'_> {
         let arguments = super::native_server::command_arguments();
         let (tree, _, problems) = super::native_server::command_tree(
             &commands,
-            |name| base.find(name).is_some(),
+            |name| client_root_reserved(base, name),
             &arguments,
         );
         for problem in problems {
@@ -213,7 +224,12 @@ impl Game<'_> {
             horizon_client::command::MOD_COMMAND,
             &arguments,
         );
-        with_studio_commands(&with_native_commands(&tree_with_mods, &["studio"])).with_profiler()
+        let tree = with_studio_commands(&with_native_commands(&tree_with_mods, &["studio"]))
+            .with_profiler();
+        if local {
+            self.local_chat_tree = Some(tree.clone());
+        }
+        tree
     }
 }
 
@@ -1245,6 +1261,13 @@ impl Game<'_> {
             capture.push(text);
             return;
         }
+        self.system_message_local(text);
+    }
+    /// `system_message` without the command capture: a line the window
+    /// shows itself even while a guest's command output is being captured
+    /// for that guest, so the line is not echoed back to them a second
+    /// time with the feedback.
+    pub(super) fn system_message_local(&mut self, text: Text) {
         // Connected to a server (single player's own included), the chat on
         // screen is the connection's: the game's own messages join it.
         if self.remote.is_some() {
@@ -1370,20 +1393,7 @@ impl Game<'_> {
                 self.close_chat(ChatExit::Intentional);
             }
             ChatAction::Submit(message) => {
-                // InBedChatScreen sends without closing (`closeOnSubmit` is
-                // false): the box empties and the screen stays.
-                if self.ui.in_bed_chat && self.sleeping.is_some() {
-                    screen.suggest_command(&m, &c, "");
-                    self.ui.chat.reset_scroll();
-                    self.ui.chat_screen = Some(screen);
-                } else {
-                    // The screen is taken here, so close_chat sees no text: a sent
-                    // message discards the draft (DONE).
-                    self.close_chat(ChatExit::Done);
-                }
-                if !message.is_empty() {
-                    self.handle_chat_input(&message);
-                }
+                self.submit_chat_line(screen, &message);
             }
             ChatAction::None => {
                 // charTyped: the text the key typed.
@@ -3011,6 +3021,49 @@ mod tests {
     }
 
     #[test]
+    fn a_mod_cannot_restrict_the_built_in_studio_root() {
+        let vanilla = horizon_client::command::vanilla::game_dispatcher();
+        let commands = [
+            mod_api::Command::op("studio secret", 2),
+            mod_api::Command::op("cop", 2),
+        ];
+        let arguments = super::super::native_server::command_arguments();
+        let (tree, _, problems) = super::super::native_server::command_tree(
+            &commands,
+            |name| client_root_reserved(vanilla, name),
+            &arguments,
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let mut chat = vanilla.clone();
+        super::super::native_server::register_dispatcher(
+            &mut chat,
+            &tree,
+            horizon_client::command::MOD_COMMAND,
+            &arguments,
+        );
+        let chat = with_studio_commands(&chat);
+        let reg0 = Registries {
+            permission: 0,
+            ..Default::default()
+        };
+        // The built-in `studio` still completes and runs at level 0: the levelled mod
+        // usage under its root was left out instead of restricting it.
+        let parse = chat.parse("stu", &reg0);
+        assert!(
+            chat.client_suggestions(&parse, 3, &reg0)
+                .1
+                .iter()
+                .any(|s| s.text == "studio")
+        );
+        assert_eq!(
+            chat.parse("studio record", &reg0).executable().unwrap().1,
+            horizon_client::command::MOD_COMMAND
+        );
+        // A non-colliding levelled root keeps its level.
+        assert!(chat.parse("cop", &reg0).executable().is_err());
+    }
+
+    #[test]
     #[ignore = "daily"]
     fn studio_is_in_the_client_chat_tree_without_a_mod_registering_it() {
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -3389,10 +3442,13 @@ mod enchantment_snapshot_tests {
                 .unwrap()
                 .unwrap(),
         );
-        let stations = &mut game.world_tables.as_mut().unwrap().stations;
-        std::sync::Arc::make_mut(stations).enchantments = synced.clone();
-        std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).enchantments =
-            synced;
+        let tables = game
+            .world_tables
+            .as_mut()
+            .and_then(std::sync::Arc::get_mut)
+            .unwrap();
+        std::sync::Arc::make_mut(&mut tables.stations).enchantments = synced.clone();
+        std::sync::Arc::make_mut(&mut tables.items).enchantments = synced;
         assert!(
             game.active_enchantment_definitions()
                 .get("h024:audit")
@@ -3435,10 +3491,13 @@ mod enchantment_snapshot_tests {
             assert_eq!(reg.ids("minecraft:item"), item_ids);
             assert_eq!(reg.effects, effects);
         }
-        let stations = &mut game.world_tables.as_mut().unwrap().stations;
-        std::sync::Arc::make_mut(stations).enchantments = base.clone();
-        std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).enchantments =
-            base;
+        let tables = game
+            .world_tables
+            .as_mut()
+            .and_then(std::sync::Arc::get_mut)
+            .unwrap();
+        std::sync::Arc::make_mut(&mut tables.stations).enchantments = base.clone();
+        std::sync::Arc::make_mut(&mut tables.items).enchantments = base;
         assert!(
             game.active_enchantment_definitions()
                 .get("h024:audit")
