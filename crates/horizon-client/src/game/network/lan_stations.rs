@@ -1339,7 +1339,7 @@ impl Game<'_> {
         self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
     }
 
-    /// `ServerPlayer.doTick`'s `stillValid`: a guest's station closes once its
+    /// `ServerPlayer.tick`'s `stillValid`: a guest's station closes once its
     /// block is gone or the guest is out of reach (`isWithinBlockInteractionRange(pos, 4)`).
     pub(super) fn lan_stations_tick(&mut self) {
         self.lan_lecterns_tick();
@@ -1349,7 +1349,7 @@ impl Game<'_> {
             .map(|host| {
                 host.menus
                     .iter()
-                    .filter(|(_, p)| p.station.is_some())
+                    .filter(|(c, p)| p.station.is_some() && !self.player_tick_canceled(**c))
                     .map(|(c, _)| *c)
                     .collect()
             })
@@ -1437,6 +1437,7 @@ impl Game<'_> {
         let open: Vec<(u32, i32, (i32, i32, i32))> = host
             .play
             .iter()
+            .filter(|(c, _)| !self.player_tick_canceled(**c))
             .filter_map(|(c, p)| p.lectern.as_ref().map(|l| (*c, l.window, l.key)))
             .collect();
         for (conn, window, key) in open {
