@@ -2,7 +2,7 @@
 
 pub trait Hooks {
     /// Choose the local player's drawn skin texture and model (`Wide` or `Slim`) for this frame
-    /// (vanilla `AbstractClientPlayer.getSkin`). Listeners share `selection`, which starts as
+    /// (vanilla `PlayerInfo.getSkin`). Listeners share `selection`, which starts as
     /// `None` each frame; the final `Some(PlayerSkinOverride)` takes effect if `texture` names an
     /// existing 64x64 dynamic texture currently bound in the GUI atlas. A `None`, missing, freed,
     /// or wrongly sized texture leaves both the original skin texture and model intact. The
@@ -14,7 +14,7 @@ pub trait Hooks {
         side = "client",
         contract = "listen",
         cancellable = false,
-        neoforge = "none (vanilla AbstractClientPlayer.getSkin)"
+        neoforge = "none (vanilla PlayerInfo.getSkin)"
     )]
     fn resolve_player_skin();
 }
