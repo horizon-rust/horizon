@@ -6388,10 +6388,27 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
         let r = game.remote.as_ref().unwrap();
         assert_eq!(r.inventory_state_id, 42);
         assert_eq!(r.menu_state_id, 7);
+        let open_menu = game.screen_menu().expect("open chest menu handle");
+        assert_eq!(open_menu.state_id(game), Some(7));
+        game.handle_packet(C::ContainerSetSlot(play::ContainerSetSlot {
+            container: 2,
+            state: 9,
+            slot: 0,
+            item: None,
+        }))
+        .unwrap();
+        assert_eq!(open_menu.state_id(game), Some(9));
 
-        // 3. After closing container 2, throwing/clicking in inventory uses inventory_state_id (42).
+        // 3. After closing container 2, the old handle returns None, the inventory handle reads
+        //    inventory_state_id (42), and throwing/clicking in inventory uses inventory_state_id (42).
         game.handle_packet(C::ContainerClose(play::ContainerClose { container: 2 }))
             .unwrap();
+        assert_eq!(open_menu.state_id(game), None);
+        let inv_menu = game
+            .local_player()
+            .and_then(|p| p.container_menu(game))
+            .expect("inventory menu handle");
+        assert_eq!(inv_menu.state_id(game), Some(42));
         game.throw_click(false, Input::Throw);
         let mut got_click = false;
         for _ in 0..8 {
