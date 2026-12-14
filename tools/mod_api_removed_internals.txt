@@ -256,3 +256,5 @@ horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
+# Closing phases are tracked per dimension now (#22516): the guard truncates the closing stack instead of restoring one outer phase.
+horizon_client::game::transactions::ClosingPhase<'_,'_>::outer  kind=field  #22516
