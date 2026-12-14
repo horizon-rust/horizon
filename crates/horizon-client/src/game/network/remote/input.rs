@@ -419,7 +419,9 @@ impl Game<'_> {
                 let replaced = started
                     .as_ref()
                     .is_some_and(|started| started.item != stack.item);
-                let notify = started.filter(|_| replaced).unwrap_or_else(|| stack.clone());
+                let notify = started
+                    .filter(|_| replaced)
+                    .unwrap_or_else(|| stack.clone());
                 self.with_hand(hand, |g| {
                     let time_left = super::super::item_use::ticks_left(g.use_duration, ticks);
                     if !replaced && g.use_item_stopped(&stack, ticks) {
