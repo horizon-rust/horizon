@@ -1772,6 +1772,10 @@ mod tests {
             .registry
             .default_state("minecraft:bell")
             .unwrap();
+        game.world.chunks.insert(
+            (1, 0),
+            Arc::new(horizon_client::chunk::Chunk::empty(1, 0)),
+        );
         game.world.set(20, 65, 0, bell).unwrap();
         let base = game.mob_world_base(&[]);
         let players = super::super::super::natural_spawning::NearestPlayers::new(&[]);
