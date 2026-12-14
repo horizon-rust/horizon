@@ -296,6 +296,19 @@ fn can_store_enchantments(stack: &ItemStack) -> bool {
 pub fn increased_repair_cost(cost: u32) -> u32 {
     (u64::from(cost) * 2 + 1).min(i32::MAX as u64) as u32
 }
+/// A written name component (`custom_name` / `item_name`) as text, retaining
+/// the component as written: selector, score and nbt contents keep their form
+/// (the source `Text::from` retains) instead of decoding to a literal or to
+/// empty, as `component::name_text`'s renderer decode does. A plain string
+/// keeps its legacy formatting, as `name_text` reads it.
+fn written_name_text(component: &horizon_core::nbt::Tag) -> crate::text::Text {
+    match component {
+        horizon_core::nbt::Tag::String(s) => {
+            crate::text::Text::untrusted_legacy(&s.to_string_lossy())
+        }
+        t => crate::text::Text::from(crate::scoreboard::tag_to_json(t)),
+    }
+}
 /// `ItemStack.getHoverName` as a text component, in vanilla order:
 /// 1. `minecraft:custom_name` as written (no rarity colour or italics),
 /// 2. `WrittenBookItem.getName`: a non-blank written book title,
@@ -306,7 +319,7 @@ pub fn increased_repair_cost(cost: u32) -> u32 {
 /// 6. the item's default `minecraft:item_name` / description key as a translatable.
 pub fn hover_name_text(names: &crate::creative::Names, stack: &ItemStack) -> crate::text::Text {
     if let Some(component) = stack.data().and_then(|d| d.custom_name.as_ref()) {
-        return crate::component::name_text(component);
+        return written_name_text(component);
     }
     // `WrittenBookItem.getName`: a non-blank title beats `item_name`.
     if let Some(title) = stack
@@ -341,7 +354,7 @@ pub fn hover_name_text(names: &crate::creative::Names, stack: &ItemStack) -> cra
     }
     // `Item.getName`: `getOrDefault(ITEM_NAME, EMPTY)`.
     if let Some(component) = stack.data().and_then(|d| d.other("minecraft:item_name")) {
-        return crate::component::name_text(component);
+        return written_name_text(component);
     }
     if stack
         .data()
@@ -1865,6 +1878,33 @@ mod tests {
             json(&diamond),
             serde_json::json!({"translate": "item.minecraft.diamond"})
         );
+
+        // Selector and score contents keep their written form instead of
+        // decoding to a literal or to empty.
+        let selector = stack(
+            r#"{id:"minecraft:stick",count:1,components:{"minecraft:custom_name":{selector:"@a"}}}"#,
+        );
+        assert_eq!(json(&selector), serde_json::json!({"selector": "@a"}));
+
+        let scored = stack(
+            r##"{id:"minecraft:stick",count:1,components:{"minecraft:item_name":{score:{name:"#hover",objective:"points"}}}}"##,
+        );
+        assert_eq!(
+            json(&scored),
+            serde_json::json!({"score": {"name": "#hover", "objective": "points"}})
+        );
+
+        // A known prototype whose `item_name` was removed reads empty, not
+        // the description-key fallback (which serves callers with no
+        // prototype data, as `diamond` above shows).
+        let diamond_id = "minecraft:diamond".to_owned();
+        let diamond_proto = serde_json::json!({"minecraft:max_stack_size": 64});
+        let unnamed = crate::creative::Names::default()
+            .with_item_defaults([(&diamond_id, &diamond_proto)], std::iter::empty::<&str>());
+        assert_eq!(
+            hover_name_text(&unnamed, &diamond).component(),
+            serde_json::json!({"text": ""})
+        );
     }
 
     /// Grindstone: transmuting an empty enchanted book to a book drops the
@@ -2459,6 +2499,7 @@ mod tests {
             can_equip: None,
             known_recipes: None,
             slot_rules: None,
+            item_names: None,
         };
         let mut menu = menu::Menu::new(menu::Kind::Smithing);
         menu.set_slot(&env, 1, Some(base));

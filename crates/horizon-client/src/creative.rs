@@ -190,14 +190,18 @@ struct Shown {
     language_generation: u64,
     items: Arc<[ItemStack]>,
 }
+mod display_window;
+pub use display_window::DisplayWindow;
 /// Display names from the pinned en_us language file, plus each item's
 /// default `minecraft:item_name` component from its prototype and the set of
 /// registered block ids so hover-name keys are chosen language-independently.
 #[derive(Default)]
 pub struct Names {
     lang: Option<Arc<lang::Language>>,
-    /// Each item's prototype `minecraft:item_name` component (`items.json`).
-    item_names: HashMap<String, Value>,
+    /// Each known item's prototype `minecraft:item_name` component (`items.json`);
+    /// `None` for a known prototype that carries none (its name then reads empty,
+    /// as `Item.getName`'s `getOrDefault(ITEM_NAME, EMPTY)` does).
+    item_names: HashMap<String, Option<Value>>,
     /// Registered block ids (for items whose prototype carries no `minecraft:item_name`).
     blocks: HashSet<String>,
 }
@@ -235,22 +239,23 @@ impl Names {
     ) -> Self {
         self.item_names = defaults
             .into_iter()
-            .filter_map(|(id, components)| {
-                let name = components.get("minecraft:item_name")?;
-                Some((id.clone(), name.clone()))
-            })
+            .map(|(id, components)| (id.clone(), components.get("minecraft:item_name").cloned()))
             .collect();
         self.blocks = blocks.into_iter().map(str::to_owned).collect();
         self
     }
     /// An item's default `minecraft:item_name` component: its prototype's own
     /// component (which in 26.3 is `Item.getDescriptionId` as a translatable),
-    /// else a content mod's declared default name, else `block.<ns>.<path>`
-    /// when `id` is a registered block, else `item.<ns>.<path>`
-    /// (`Util.makeDescriptionId`).
+    /// empty for a known prototype that carries none, else a content mod's
+    /// declared default name, else `block.<ns>.<path>` when `id` is a registered
+    /// block, else `item.<ns>.<path>` (`Util.makeDescriptionId`). The key
+    /// fallback only serves callers with no prototype data for `id`.
     pub fn default_item_text(&self, id: &str) -> crate::text::Text {
         if let Some(value) = self.item_names.get(id) {
-            return horizon_client_core::scoreboard::comp_text(value);
+            return match value {
+                Some(value) => horizon_client_core::scoreboard::comp_text(value),
+                None => crate::text::Text::empty(),
+            };
         }
         if let Some(name) = crate::item_data::default_names::of(id) {
             return name;
@@ -361,23 +366,6 @@ impl Creative {
     /// Game slot id of an item tab's first display slot (ItemPickerMenu's
     /// `CustomCreativeSlot`s, 9 by 5); its hotbar row keeps ids 0..9.
     pub const DISPLAY: usize = 900;
-
-    /// Visible slots of an item tab (game slot ids).
-    pub fn tab_slots() -> impl Iterator<Item = usize> {
-        (Self::DISPLAY..Self::DISPLAY + 45).chain(0..9)
-    }
-
-    /// ItemPickerMenu's slot positions.
-    pub fn tab_slot_position(slot: usize) -> Option<(f32, f32)> {
-        match slot {
-            0..9 => Some((9.0 + slot as f32 * 18.0, 112.0)),
-            _ if (Self::DISPLAY..Self::DISPLAY + 45).contains(&slot) => {
-                let i = slot - Self::DISPLAY;
-                Some((9.0 + (i % 9) as f32 * 18.0, 18.0 + (i / 9) as f32 * 18.0))
-            }
-            _ => None,
-        }
-    }
     /// The scrollbar track (insideScrollbar), relative to the screen origin.
     pub const SCROLL_X: f32 = 175.0;
     pub const SCROLL_Y: f32 = 18.0;
@@ -956,14 +944,6 @@ impl Creative {
         });
         items
     }
-    /// The stack in grid cell `index` (row-major from the tab's top), None
-    /// for an empty cell: a saved toolbar's empty slot, or past the end.
-    pub fn shown(&self, names: &Names, index: usize) -> Option<ItemStack> {
-        self.items(names)
-            .get(index)
-            .filter(|s| s.count > 0)
-            .cloned()
-    }
     /// `CreativeModeInventoryScreen.selectTab` for the HOTBAR tab: the nine
     /// saved rows of `HotbarManager` as the tab's items, an empty stack (count
     /// 0) for an empty slot.
@@ -985,9 +965,13 @@ impl Creative {
     fn hidden_rows(&self, names: &Names) -> i32 {
         self.rows(names) as i32 - 5
     }
+    fn first_row_for(scroll: f32, len: usize) -> usize {
+        let hidden = len.div_ceil(9) as i32 - 5;
+        ((scroll * hidden as f32 + 0.5) as i32).max(0) as usize
+    }
     /// First visible grid row for the scroll position (getRowIndexForScroll).
     pub fn first_row(&self, names: &Names) -> usize {
-        ((self.scroll * self.hidden_rows(names) as f32 + 0.5) as i32).max(0) as usize
+        Self::first_row_for(self.scroll, self.items(names).len())
     }
     /// CreativeModeInventoryScreen.canScroll: more than five rows, on a tab with a scrollbar.
     pub fn can_scroll(&self, names: &Names) -> bool {
@@ -1991,10 +1975,14 @@ mod tests {
         // A saved sword in slot 0, an empty slot, then the hint.
         c.set_saved_hotbars(vec![stack("diamond_sword", 1), stack("air", 0), hint]);
         let names = Names::default();
-        assert_eq!(c.shown(&names, 0), Some(stack("diamond_sword", 1)));
-        assert_eq!(c.shown(&names, 1), None);
-        assert_eq!(c.shown(&names, 3), None);
-        let hint = c.shown(&names, 2).unwrap();
+        let window = c.display_window(&names);
+        assert_eq!(
+            window.stack(Creative::DISPLAY).cloned(),
+            Some(stack("diamond_sword", 1))
+        );
+        assert_eq!(window.stack(Creative::DISPLAY + 1), None);
+        assert_eq!(window.stack(Creative::DISPLAY + 3), None);
+        let hint = window.stack(Creative::DISPLAY + 2).unwrap().clone();
         assert!(slot_locked(&hint));
         assert!(!slot_locked(&stack("diamond_sword", 1)));
         // CustomCreativeSlot.mayPickup: the hint is never taken, and a carried

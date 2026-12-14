@@ -6,7 +6,7 @@ use super::*;
 impl Game<'_> {
     /// Registered enchantments, in registry order.
     pub(in crate::game) fn enchantments(&self) -> Vec<EnchantmentInfo> {
-        let enchantments = &self.stations().enchantments;
+        let enchantments = self.item_enchantments();
         enchantments
             .list
             .iter()
@@ -14,6 +14,8 @@ impl Game<'_> {
                 mod_api::EnchantmentInfo::new(
                     e.id.to_string(),
                     e.max_level,
+                    e.weight,
+                    e.anvil_cost,
                     enchantments.is_curse(&e.id),
                 )
             })
@@ -21,17 +23,26 @@ impl Game<'_> {
     }
     /// `Enchantment.getMinCost(level)`: the enchanting power needed, or None for an unknown id.
     pub(in crate::game) fn enchantment_min_cost(&self, id: &str, level: u32) -> Option<i32> {
-        self.stations()
-            .enchantments
+        self.item_enchantments()
             .get(id)
             .map(|e| e.min_cost.calculate(level))
     }
     /// `ItemStack.getHoverName()` as plain text, in the client's language.
     pub(in crate::game) fn hover_name(&self, stack: &ItemStack) -> String {
-        horizon_client::stations::hover_name(&self.pack.names, stack)
+        self.stack_hover_name(stack)
     }
-    /// `ItemStack.getHoverName()` as a text component, in vanilla order.
+    /// `ItemStack.getHoverName()` as a text component: the custom name, a
+    /// part's `item_name`, else vanilla's hover name (see
+    /// `stations::hover_name_text` for the vanilla order).
     pub(in crate::game) fn hover_name_text(&self, stack: &ItemStack) -> horizon_client::text::Text {
+        if stack
+            .data()
+            .and_then(|data| data.custom_name.as_ref())
+            .is_none()
+            && let Some(name) = self.part_item_name(stack)
+        {
+            return name;
+        }
         horizon_client::stations::hover_name_text(&self.pack.names, stack)
     }
     /// Whether enchantment `id` can go on `item` (`Enchantment.isSupportedItem`).
@@ -39,9 +50,7 @@ impl Game<'_> {
         let Some(item) = mod_api::__private::item_key_id(item) else {
             return false;
         };
-        self.stations()
-            .enchantments
-            .can_enchant(self.items(), id, item)
+        self.item_enchantments().can_enchant(self.items(), id, item)
     }
 }
 
