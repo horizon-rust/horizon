@@ -23,6 +23,27 @@ impl RecipeSerializersRegistrar for PartRegistrar {
         recipe_type: &str,
         handler: Option<Arc<dyn crate::CraftingRecipeHandler>>,
     ) {
+        self.install_recipe(name, recipe_type, handler.map(crate::RecipeOwner::Legacy));
+    }
+    fn add_recipe_serializer_v2(
+        &mut self,
+        name: &str,
+        handler: Option<Arc<dyn crate::CraftingRecipeHandlerV2>>,
+    ) {
+        self.install_recipe(
+            name,
+            "minecraft:crafting",
+            handler.map(crate::RecipeOwner::Context),
+        );
+    }
+}
+impl PartRegistrar {
+    fn install_recipe(
+        &mut self,
+        name: &str,
+        recipe_type: &str,
+        handler: Option<crate::RecipeOwner>,
+    ) {
         let id = match self.owned_declaration_id(name) {
             Ok(id) => id,
             Err(error) => {
@@ -72,12 +93,7 @@ mod tests {
         fn write(&self, value: &u32) -> Result<String, String> {
             Ok(format!("{{\"count\":{value}}}"))
         }
-        fn matches(
-            &self,
-            _: &dyn crate::LoopContext,
-            value: &u32,
-            grid: crate::CraftingGrid,
-        ) -> bool {
+        fn matches(&self, value: &u32, grid: crate::CraftingGrid) -> bool {
             *value == 3
                 && grid.width == 3
                 && grid.height == 3
@@ -87,17 +103,11 @@ mod tests {
                     .enumerate()
                     .all(|(i, c)| c.is_some() == [0, 4, 8].contains(&i))
         }
-        fn assemble(
-            &self,
-            _: &dyn crate::LoopContext,
-            value: &u32,
-            _: crate::CraftingGrid,
-        ) -> Option<crate::ItemStack> {
+        fn assemble(&self, value: &u32, _: crate::CraftingGrid) -> Option<crate::ItemStack> {
             crate::ItemStack::new(self.result, *value)
         }
         fn remaining_items(
             &self,
-            _: &dyn crate::CraftingRemainders,
             _: &u32,
             _: crate::CraftingGrid,
         ) -> Option<Vec<Option<crate::ItemStack>>> {
@@ -125,36 +135,8 @@ mod tests {
         let handler =
             mod_vocab::__private::parts_installation::crafting_recipe("test:diagonal").unwrap();
         let value = handler.decode(r#"{"count":3}"#).unwrap();
-        struct DummyRemainders;
-        impl crate::LoopContext for DummyRemainders {
-            fn mod_recipe_property_contains(&self, _: &str, _: crate::ItemKey) -> bool {
-                false
-            }
-            fn side(&self) -> crate::LoopSide {
-                crate::LoopSide::Server
-            }
-            fn registry(&self, _: &str) -> Option<Arc<[String]>> {
-                None
-            }
-            fn setting(&self, _: &str, _: &str) -> Option<String> {
-                None
-            }
-            fn mods(&self) -> crate::LoadedMods {
-                unreachable!("mods not read by test")
-            }
-        }
-        impl crate::CraftingRemainders for DummyRemainders {
-            fn default_remainder(&self, _: usize) -> Option<crate::ItemStack> {
-                None
-            }
-        }
-        let ctx = DummyRemainders;
         let out = handler
-            .assemble(
-                &ctx,
-                &value,
-                crate::CraftingGrid::new(1, 1, vec![None]).unwrap(),
-            )
+            .assemble(&value, crate::CraftingGrid::new(1, 1, vec![None]).unwrap())
             .unwrap();
         assert_eq!(out.count(), 3);
         assert_eq!(
@@ -166,17 +148,17 @@ mod tests {
             cells[i] = Some(out.clone());
         }
         let grid = crate::CraftingGrid::new(3, 3, cells).unwrap();
-        assert!(handler.matches(&ctx, &value, grid.clone()));
+        assert!(handler.matches(&value, grid.clone()));
         assert_eq!(handler.write(&value).unwrap(), r#"{"count":3}"#);
         let mut expected = vec![None; 9];
         expected[4] = crate::ItemStack::new(out.item(), 1);
         assert_eq!(
-            handler.remaining_items(&ctx, &value, grid.clone()),
+            handler.remaining_items(&value, grid.clone()),
             Some(expected)
         );
         let mut wrong = grid;
         wrong.cells[4] = None;
-        assert!(!handler.matches(&ctx, &value, wrong));
+        assert!(!handler.matches(&value, wrong));
         assert!(handler.decode("{").is_err());
         assert!(handler.decode(r#"{"count":2}"#).is_err());
     }
@@ -189,20 +171,10 @@ mod tests {
         fn write(&self, _: &Self::Value) -> Result<String, String> {
             Ok("{}".into())
         }
-        fn matches(
-            &self,
-            _: &dyn crate::LoopContext,
-            _: &Self::Value,
-            _: crate::CraftingGrid,
-        ) -> bool {
+        fn matches(&self, _: &Self::Value, _: crate::CraftingGrid) -> bool {
             false
         }
-        fn assemble(
-            &self,
-            _: &dyn crate::LoopContext,
-            _: &Self::Value,
-            _: crate::CraftingGrid,
-        ) -> Option<crate::ItemStack> {
+        fn assemble(&self, _: &Self::Value, _: crate::CraftingGrid) -> Option<crate::ItemStack> {
             None
         }
     }

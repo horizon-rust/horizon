@@ -40,6 +40,22 @@ pub fn main() -> horizon_client::Result<()> {
         let f: Vec<&str> = line.split('\t').collect();
         let stack = |i: usize| parse_stack(f[i]);
         let text = match f[0] {
+            "ingredient" => {
+                let tags = std::collections::HashMap::from([(
+                    "test:with_air".to_owned(),
+                    vec!["minecraft:air".to_owned(), "minecraft:stone".to_owned()],
+                )]);
+                match mod_api::__private::WalkedIngredient::walk(
+                    &serde_json::from_str(f[1])?,
+                    &tags,
+                    &|_| None,
+                    &|_| None,
+                    &|_| None,
+                ) {
+                    Some(walked) => serde_json::to_string(&walked.order)?,
+                    None => "invalid".to_owned(),
+                }
+            }
             "craft" => {
                 let n: usize = f[1].parse()?;
                 let mut grid = Vec::new();

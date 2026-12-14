@@ -9,7 +9,7 @@ struct Kind {
     rest: mod_api::ItemKey,
     calls: Calls,
 }
-impl mod_api::CraftingRecipeKind for Kind {
+impl mod_api::CraftingRecipeKindV2 for Kind {
     type Value = u32;
     fn codec(&self) -> Option<mod_api::CraftingRecipeCodec<u32>> {
         Some(mod_api::CraftingRecipeCodec::wire())
@@ -83,7 +83,7 @@ impl mod_api::Hooks for Mod {
             rest: r.item_key("test:rest"),
             calls: self.calls.clone(),
         };
-        r.register_crafting_recipe_serializer("literal", kind);
+        r.register_crafting_recipe_serializer_v2("literal", kind);
     }
 }
 pub(crate) fn with_recipe(rest: u32, f: impl FnOnce(Recipes, Calls)) {
@@ -203,7 +203,7 @@ fn registered_kind_written_value_syncs_only_to_horizon_clients() {
 }
 
 struct EmptyKind(mod_api::ItemKey);
-impl mod_api::CraftingRecipeKind for EmptyKind {
+impl mod_api::CraftingRecipeKindV2 for EmptyKind {
     type Value = ();
     fn codec(&self) -> Option<mod_api::CraftingRecipeCodec<()>> {
         Some(mod_api::CraftingRecipeCodec::wire())
@@ -231,7 +231,7 @@ struct EmptyMod;
 impl mod_api::Hooks for EmptyMod {
     fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         let key = r.item_key("test:output");
-        r.register_crafting_recipe_serializer("empty", EmptyKind(key));
+        r.register_crafting_recipe_serializer_v2("empty", EmptyKind(key));
     }
 }
 #[test]
@@ -275,7 +275,7 @@ fn registered_kind_receives_the_full_empty_grid_at_every_match_entry() {
 #[test]
 fn crafting_kind_reads_frozen_tags_and_per_cell_default_remainders() {
     use mod_api::{
-        CraftingGrid, CraftingRecipeCodec, CraftingRecipeKind, CraftingRemainders, ItemKey,
+        CraftingGrid, CraftingRecipeCodec, CraftingRecipeKindV2, CraftingRemainders, ItemKey,
         ItemStack as ApiStack, LoopContext as ApiLoopContext, TagKey,
     };
     use std::collections::HashMap;
@@ -287,7 +287,7 @@ fn crafting_kind_reads_frozen_tags_and_per_cell_default_remainders() {
         custom_rest: ItemKey,
         remainder_calls: Arc<AtomicUsize>,
     }
-    impl CraftingRecipeKind for TagAndRemainderKind {
+    impl CraftingRecipeKindV2 for TagAndRemainderKind {
         type Value = ();
         fn codec(&self) -> Option<CraftingRecipeCodec<()>> {
             Some(CraftingRecipeCodec::wire())
@@ -340,7 +340,7 @@ fn crafting_kind_reads_frozen_tags_and_per_cell_default_remainders() {
                     .unwrap();
             let output = r.item_key("test:output");
             let custom_rest = r.item_key("test:custom_rest");
-            r.register_crafting_recipe_serializer(
+            r.register_crafting_recipe_serializer_v2(
                 "tagged",
                 TagAndRemainderKind {
                     tag,

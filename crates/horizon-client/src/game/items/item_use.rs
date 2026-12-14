@@ -497,7 +497,10 @@ impl Game<'_> {
                 .as_ref()
                 .is_some_and(|p| p.health.food.food < 20);
         let mut answer = None;
-        self.native_can_eat(stack, vanilla, &mut answer);
+        self.native_can_eat_v2(stack, vanilla, &mut answer);
+        if answer.is_none() {
+            self.native_can_eat(stack.or_else(|| self.held()), vanilla, &mut answer);
+        }
         answer.unwrap_or(vanilla)
     }
 }
@@ -1386,7 +1389,7 @@ pub(super) mod interact_vibration_tests {
     #[test]
     #[ignore = "daily"]
     fn cake_context_uses_can_eat_instead_of_raw_hunger() {
-        use mod_api::{CanEatEvent, Hooks};
+        use mod_api::{CanEatV2Event, Hooks};
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -1394,7 +1397,11 @@ pub(super) mod interact_vibration_tests {
         struct Reverse(Arc<AtomicUsize>);
         #[mod_api::__subscriptions]
         impl Hooks for Reverse {
-            fn can_eat(&self, _: &dyn mod_api::Host, event: &mut CanEatEvent<'_>) -> Option<bool> {
+            fn can_eat_v2(
+                &self,
+                _: &dyn mod_api::Host,
+                event: &mut CanEatV2Event<'_>,
+            ) -> Option<bool> {
                 self.0.fetch_add(1, Ordering::Relaxed);
                 assert!(
                     event.stack.is_none(),
@@ -1544,7 +1551,14 @@ pub(super) mod interact_vibration_tests {
             let stack = game.reload_datapacks(false, &[]).unwrap();
             let root = game.options.resources.clone();
             game.world_tables = game.stage_world_tables(&stack, false, &root).unwrap().0;
-            let items = std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items);
+            let items = std::sync::Arc::make_mut(
+                &mut game
+                    .world_tables
+                    .as_mut()
+                    .and_then(std::sync::Arc::get_mut)
+                    .unwrap()
+                    .items,
+            );
             let items = std::sync::Arc::make_mut(&mut items.items);
             let mut info = items["minecraft:fishing_rod"].clone();
             info.id = std::sync::Arc::from("ruby:rod");
@@ -1555,7 +1569,14 @@ pub(super) mod interact_vibration_tests {
             );
             items.insert(info.id.clone(), info);
 
-            let items = std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items);
+            let items = std::sync::Arc::make_mut(
+                &mut game
+                    .world_tables
+                    .as_mut()
+                    .and_then(std::sync::Arc::get_mut)
+                    .unwrap()
+                    .items,
+            );
             let items = std::sync::Arc::make_mut(&mut items.items);
             let mut stick_info = items["minecraft:stick"].clone();
             stick_info.id = std::sync::Arc::from("ruby:stick");

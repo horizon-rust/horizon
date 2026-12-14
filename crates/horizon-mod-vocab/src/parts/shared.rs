@@ -62,6 +62,10 @@ pub struct Parts {
     /// Categories by owner and setting key (`Registrar::categorize_setting`), one entry per
     /// setting: a later call replaces the earlier category.
     pub(crate) setting_categories: Vec<(&'static str, String, String)>,
+    /// Visibility rules by owner and setting key (`Registrar::show_setting_when_choice`):
+    /// `(owner, key, when_key, when_value)`, one entry per setting, a later call replacing the
+    /// earlier rule.
+    pub(crate) setting_visibility: Vec<(&'static str, String, String, crate::SettingValue)>,
     /// Block parts, and block entity parts as the block parts they also are.
     pub(crate) blocks: HashMap<Box<str>, Vec<Attached<dyn BlockPart>>>,
     /// Block entity parts by block, for the hooks asked by block (`block_entity`, `screen`).
@@ -111,8 +115,7 @@ pub struct Parts {
     /// Separately declared mod recipe types.
     pub(crate) recipe_types: HashMap<Box<str>, usize>,
     /// Serializer IDs, their produced recipe types and retained owners.
-    pub(crate) recipe_serializers:
-        HashMap<Box<str>, (usize, String, Arc<dyn crate::CraftingRecipeHandler>)>,
+    pub(crate) recipe_serializers: HashMap<Box<str>, (usize, String, crate::RecipeOwner)>,
     /// Entity selector tokens the mods registered, by name, in registration order.
     pub(crate) entity_selectors: Vec<EntitySelectorInfo>,
     /// Frozen raw payload declarations and their sole receiving owners.

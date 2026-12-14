@@ -118,6 +118,17 @@ impl WalkedIngredient {
         convert: IngredientData<'_>,
         resolve: &dyn Fn(&str) -> Option<String>,
     ) -> Option<Self> {
+        Self::walk_registry::<true>(v, tags, block_tags, custom, convert, resolve)
+    }
+
+    pub(crate) fn walk_registry<const ITEM: bool>(
+        v: &Value,
+        tags: &std::collections::HashMap<String, Vec<String>>,
+        block_tags: &dyn Fn(&str) -> Option<Vec<String>>,
+        custom: CustomIds<'_>,
+        convert: IngredientData<'_>,
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
         let mut list: Vec<String> = Vec::new();
         let mut valid = true;
         let mut named = false;
@@ -137,7 +148,7 @@ impl WalkedIngredient {
                 None => {
                     // `Ingredient.NON_AIR_HOLDER_SET_CODEC` refuses directly named air;
                     // a tag's members are taken as-is.
-                    if parse_or_keep(s) == "minecraft:air" {
+                    if ITEM && matches!(s, "air" | "minecraft:air") {
                         valid = false;
                         return;
                     }
@@ -161,7 +172,7 @@ impl WalkedIngredient {
                 }
             }
             Value::Object(o) => {
-                return Self::walk_object(o, tags, block_tags, custom, convert, resolve);
+                return Self::walk_object::<ITEM>(o, tags, block_tags, custom, convert, resolve);
             }
             _ => return None,
         }
@@ -192,7 +203,7 @@ impl WalkedIngredient {
     /// list it matches, with the children kept for matching a concrete
     /// stack. A kind outside these is the wrapper's `custom`; one of
     /// `minecraft:`'s the wrapper does not know still fails the file.
-    fn walk_object(
+    fn walk_object<const ITEM: bool>(
         o: &serde_json::Map<String, Value>,
         tags: &std::collections::HashMap<String, Vec<String>>,
         block_tags: &dyn Fn(&str) -> Option<Vec<String>>,
@@ -217,7 +228,7 @@ impl WalkedIngredient {
             "neoforge:compound" => {
                 let subs: Vec<Self> = children()?
                     .iter()
-                    .map(|s| Self::walk_resolved(s, tags, block_tags, custom, convert, resolve))
+                    .map(|s| Self::walk_registry::<ITEM>(s, tags, block_tags, custom, convert, resolve))
                     .collect::<Option<_>>()?;
                 let mut seen = Vec::new();
                 for sub in &subs {
@@ -235,7 +246,7 @@ impl WalkedIngredient {
             "neoforge:intersection" => {
                 let subs: Vec<Self> = children()?
                     .iter()
-                    .map(|s| Self::walk_resolved(s, tags, block_tags, custom, convert, resolve))
+                    .map(|s| Self::walk_registry::<ITEM>(s, tags, block_tags, custom, convert, resolve))
                     .collect::<Option<_>>()?;
                 nested = Some((Shape::Intersection, subs.clone()));
                 subs.first()?
@@ -247,7 +258,7 @@ impl WalkedIngredient {
             }
             // The base's ids without the subtracted's.
             "neoforge:difference" => {
-                let base = Self::walk_resolved(
+                let base = Self::walk_registry::<ITEM>(
                     o.get("base")?,
                     tags,
                     block_tags,
@@ -255,7 +266,7 @@ impl WalkedIngredient {
                     convert,
                     resolve,
                 )?;
-                let gone = Self::walk_resolved(
+                let gone = Self::walk_registry::<ITEM>(
                     o.get("subtracted")?,
                     tags,
                     block_tags,
@@ -285,7 +296,7 @@ impl WalkedIngredient {
                 if !matches!(o.get("items")?, Value::String(_) | Value::Array(_)) {
                     return None;
                 }
-                let mut base = Self::walk_resolved(
+                let mut base = Self::walk_registry::<ITEM>(
                     o.get("items")?,
                     tags,
                     block_tags,
@@ -315,7 +326,7 @@ impl WalkedIngredient {
                 return Some(base);
             }
             "neoforge:custom_display" => {
-                let base = Self::walk_resolved(
+                let base = Self::walk_registry::<ITEM>(
                     o.get("base")?,
                     tags,
                     block_tags,

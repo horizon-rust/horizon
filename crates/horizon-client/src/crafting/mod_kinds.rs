@@ -1,12 +1,12 @@
 //! Registered serializer resolution, fatal unknown IDs of code mods and shared grid dispatch.
 use super::*;
-use mod_api::{CraftingGrid, CraftingRecipeHandler, CraftingRecipeValue};
+use mod_api::{CraftingGrid, CraftingRecipeValue, RecipeOwner};
 use std::result::Result;
 
 #[derive(Clone)]
 pub struct ModRecipe {
     pub serializer: String,
-    handler: Arc<dyn CraftingRecipeHandler>,
+    handler: RecipeOwner,
     value: CraftingRecipeValue,
 }
 impl std::fmt::Debug for ModRecipe {
@@ -45,8 +45,7 @@ pub fn recipe_type(file: &str, serializer: &str) -> Result<Reading, String> {
             .into(),
         ));
     }
-    if let Some((recipe_type, _)) =
-        mod_api::__private::parts_installation::recipe_serializer(serializer)
+    if let Some((recipe_type, _)) = mod_api::__private::parts_installation::recipe_owner(serializer)
     {
         return Ok(Reading::Type(recipe_type));
     }
@@ -79,7 +78,7 @@ fn load_reported(file: &str, json: &Value, report: &mut dyn FnMut(String)) -> Op
 }
 fn decode_reported(file: &str, json: &Value, report: &mut dyn FnMut(String)) -> Option<ModRecipe> {
     let kind = json["type"].as_str()?;
-    let (_, handler) = mod_api::__private::parts_installation::recipe_serializer(kind)?;
+    let (_, handler) = mod_api::__private::parts_installation::recipe_owner(kind)?;
     let mut object = json.as_object()?.clone();
     object.remove("type");
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

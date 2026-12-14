@@ -25,7 +25,7 @@ impl mod_api::CraftingRecipeKind for Kind {
     fn write(&self, _: &u32) -> Result<String, String> {
         Ok("{}".into())
     }
-    fn matches(&self, _: &dyn mod_api::LoopContext, _: &u32, grid: mod_api::CraftingGrid) -> bool {
+    fn matches(&self, _: &u32, grid: mod_api::CraftingGrid) -> bool {
         grid.cells.iter().enumerate().all(|(i, s)| {
             if i == 0 {
                 s.as_ref().is_some_and(|s| s.item() == self.stick)
@@ -34,17 +34,11 @@ impl mod_api::CraftingRecipeKind for Kind {
             }
         })
     }
-    fn assemble(
-        &self,
-        _: &dyn mod_api::LoopContext,
-        value: &u32,
-        _: mod_api::CraftingGrid,
-    ) -> Option<mod_api::ItemStack> {
+    fn assemble(&self, value: &u32, _: mod_api::CraftingGrid) -> Option<mod_api::ItemStack> {
         mod_api::ItemStack::new(self.diamond, *value)
     }
     fn remaining_items(
         &self,
-        _: &dyn mod_api::CraftingRemainders,
         _: &u32,
         grid: mod_api::CraftingGrid,
     ) -> Option<Vec<Option<mod_api::ItemStack>>> {
