@@ -372,6 +372,10 @@ impl RenderAssets {
             for id in root.runtime_block_sprites() {
                 sprites.insert(id)?;
             }
+            // The sprites mods' face sprite pickers name: tile sheets no model names too.
+            for id in crate::mesher::face_sprite_picker_sprites() {
+                sprites.insert(id)?;
+            }
         }
         // A server draws no block and no item: its block models (about 24 MB
         // baked) and item model library (7 MB) stay empty.
