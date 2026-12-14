@@ -1,7 +1,9 @@
 //! `living_shield_block` and `living_use_totem` heard by a trait mod through the game's own
 //! hooks and the hit's level host: when each fires in a hit, and what a mod may change.
 use super::entity::damage_level_of;
-use super::native_entity_refs::tests::with_game;
+use super::native_entity_refs::tests::{bind_local_player, with_game};
+use horizon_client::command::args::GameMode;
+use horizon_client::motion::PlayerMotion;
 use horizon_client::mobs::{Damage, DamageKind, Mob};
 use horizon_core::{geometry::Vec3, random::RandomSource};
 use mod_api::{
@@ -99,13 +101,23 @@ fn heard(setup: Heard, test: impl FnOnce(&mut super::Game<'_>)) -> Heard {
 }
 
 fn zombie(game: &super::Game<'_>, id: u32) -> Mob {
-    let kind = game
-        .res
-        .mob_types()
-        .get("minecraft:zombie")
-        .unwrap()
-        .clone();
+    mob_of(game, id, "minecraft:zombie")
+}
+
+fn mob_of(game: &super::Game<'_>, id: u32, name: &str) -> Mob {
+    let kind = game.res.mob_types().get(name).unwrap().clone();
     Mob::new(id, kind, Vec3::ZERO, 0.0)
+}
+
+/// The fixture game has no player until one is made (as in
+/// `native_hit_attempt_tests`): a survival player bound as the local one.
+fn fresh_player(game: &mut super::Game<'_>) {
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+    bind_local_player(game, 7, 7);
+    // A replacement player starts with survival abilities even when Game was
+    // already creative; force the mode transition to apply them to the new body.
+    game.set_game_mode(GameMode::Survival);
+    game.set_game_mode(GameMode::Survival);
 }
 
 #[test]
@@ -238,7 +250,9 @@ fn death_protection_fallback_saves_mob_with_empty_hands_and_applies_effects() {
         ..Heard::default()
     };
     let heard = heard(setup, |game| {
-        let mut hit = zombie(game, 226008);
+        // A fox, not the zombie the other tests use: zombies are undead and
+        // refuse regeneration, so they cannot show all three effects.
+        let mut hit = mob_of(game, 226008, "minecraft:fox");
         hit.damage(
             damage_level_of!(game),
             1000.0,
@@ -254,7 +268,7 @@ fn death_protection_fallback_saves_mob_with_empty_hands_and_applies_effects() {
     assert!(heard.totem.is_empty());
     assert_eq!(
         heard.death_protection,
-        [(226008, "minecraft:zombie".to_string())]
+        [(226008, "minecraft:fox".to_string())]
     );
     assert_eq!(heard.order, ["shield", "death_protection", "post"]);
 }
@@ -320,6 +334,7 @@ fn death_protection_fallback_saves_player_and_uses_supplied_protector_in_apply_t
         ..Heard::default()
     };
     let heard = heard(setup, |game| {
+        fresh_player(game);
         game.inventory[game.selected] = None;
         game.offhand = None;
         game.update_totem_ready();
@@ -344,4 +359,97 @@ fn death_protection_fallback_saves_player_and_uses_supplied_protector_in_apply_t
     assert!(heard.totem.is_empty());
     assert_eq!(heard.death_protection.len(), 1);
     assert_eq!(heard.death_protection[0].1, "minecraft:player");
+}
+
+/// A lethal starvation hurt reads the same hand-protection state as any
+/// other hit: empty hands reach the fallback and its supplied protector is
+/// handed back to the player for `apply_totem`; a hand-held protector fires
+/// `living_use_totem` instead and the fallback is not called.
+#[test]
+#[ignore = "daily"]
+fn death_protection_starvation_uses_hand_state_and_transfers_supplied_protector() {
+    fn starving_player(game: &mut super::Game<'_>) -> crate::motion::PlayerMotion {
+        let mut player = game.player.take().unwrap();
+        player.set_health(1.0, false).unwrap();
+        player.health.food.food = 0;
+        player.health.food.saturation = 0.0;
+        player.health.food.exhaustion = 0.0;
+        // The empty bar's next tick is the 80th, which starves.
+        player.health.food.timer = 79;
+        player.health.hurt.cooldown = 0;
+        player
+    }
+    fn starve(game: &mut super::Game<'_>, mut player: crate::motion::PlayerMotion) {
+        game.world.health_rules.difficulty = horizon_world::food::Difficulty::Hard;
+        let rules = game.world.health_rules;
+        player
+            .food_tick(
+                &game.loop_context,
+                damage_level_of!(game),
+                &game.health_resources,
+                rules,
+            )
+            .unwrap();
+        game.player = Some(player);
+    }
+
+    let empty_hands = heard(
+        Heard {
+            supply_protection: Some("minecraft:totem_of_undying"),
+            ..Heard::default()
+        },
+        |game| {
+            fresh_player(game);
+            game.inventory[game.selected] = None;
+            game.offhand = None;
+            game.update_totem_ready();
+            let player = starving_player(game);
+            assert!(!player.health.totem_ready);
+            starve(game, player);
+            let p = game.player.as_ref().unwrap();
+            assert!(p.health.totem_used);
+            assert!(p.health.totem_item.is_some());
+            let body = game.apply_totem().expect("supplied protector applies");
+            assert_eq!(
+                body.protector.as_ref().map(|s| &*s.item),
+                Some("minecraft:totem_of_undying")
+            );
+            assert_eq!(game.player.as_ref().unwrap().health.health(), 1.0);
+        },
+    );
+    assert!(empty_hands.totem.is_empty());
+    assert_eq!(empty_hands.death_protection.len(), 1);
+    assert_eq!(empty_hands.death_protection[0].1, "minecraft:player");
+
+    let hand_totem = heard(
+        Heard {
+            supply_protection: Some("minecraft:totem_of_undying"),
+            ..Heard::default()
+        },
+        |game| {
+            fresh_player(game);
+            game.inventory[game.selected] =
+                Some(horizon_client::items::ItemStack::new(
+                    "minecraft:totem_of_undying",
+                    1,
+                ));
+            game.offhand = None;
+            game.update_totem_ready();
+            let player = starving_player(game);
+            assert!(player.health.totem_ready);
+            starve(game, player);
+            let p = game.player.as_ref().unwrap();
+            assert!(p.health.totem_used);
+            assert!(p.health.totem_item.is_none());
+            let body = game.apply_totem().expect("hand protector applies");
+            assert_eq!(
+                body.protector.as_ref().map(|s| &*s.item),
+                Some("minecraft:totem_of_undying")
+            );
+            assert!(game.inventory[game.selected].is_none());
+        },
+    );
+    assert_eq!(hand_totem.totem.len(), 1);
+    assert_eq!(hand_totem.totem[0].2, "minecraft:totem_of_undying");
+    assert!(hand_totem.death_protection.is_empty());
 }
