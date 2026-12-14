@@ -162,11 +162,15 @@ pub fn relative_friction_movement<W: LivingAirWorld>(
     world.set_velocity(velocity)?;
     world.move_self(gate, world.velocity())?;
     let mut velocity = world.velocity();
-    if ((motion.climb_on_collision && world.horizontal_collision()) || world.jumping())
-        && (world.on_climbable()?
-            || (world.was_in_powder_snow() && world.can_walk_powder_snow()?))
-    {
-        velocity.y = motion.climb_up_speed;
+    if world.horizontal_collision() || world.jumping() {
+        if world.on_climbable()? {
+            if (motion.climb_on_collision && world.horizontal_collision()) || world.jumping() {
+                velocity.y = motion.climb_up_speed;
+            }
+        } else if world.was_in_powder_snow() && world.can_walk_powder_snow()? {
+            // Powder snow lifts like vanilla; the climbing numbers are for climbable blocks only.
+            velocity.y = ClimbMotion::VANILLA.climb_up_speed;
+        }
     }
     Ok(velocity)
 }
@@ -213,4 +217,173 @@ pub fn travel_in_air<W: LivingAirWorld>(
         );
     }
     world.set_velocity(velocity)
+}
+
+#[cfg(test)]
+mod climb_tests {
+    use super::*;
+
+    struct Climber {
+        velocity: Vec3,
+        climbable: bool,
+        collided: bool,
+        jumping: bool,
+        powder: bool,
+        motion: ClimbMotion,
+    }
+
+    impl Climber {
+        fn new(motion: ClimbMotion) -> Self {
+            Self {
+                velocity: Vec3::new(0.0, 0.0, 0.0),
+                climbable: true,
+                collided: false,
+                jumping: false,
+                powder: false,
+                motion,
+            }
+        }
+    }
+
+    impl LivingAirWorld for Climber {
+        type Error = ();
+        fn movement_support_position(&mut self) -> Result<BlockPos, ()> {
+            Ok(BlockPos::new(0, 0, 0))
+        }
+        fn on_ground(&mut self) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn block_friction(&mut self, _: BlockPos) -> Result<f32, ()> {
+            Ok(0.6)
+        }
+        fn friction_modifier(&mut self) -> Result<f64, ()> {
+            Ok(1.0)
+        }
+        fn speed(&mut self) -> Result<f32, ()> {
+            Ok(0.1)
+        }
+        fn flying_speed(&mut self) -> Result<f32, ()> {
+            Ok(0.02)
+        }
+        fn yaw(&mut self) -> Result<f32, ()> {
+            Ok(0.0)
+        }
+        fn velocity(&self) -> Vec3 {
+            self.velocity
+        }
+        fn set_velocity(&mut self, velocity: Vec3) -> Result<(), ()> {
+            self.velocity = velocity;
+            Ok(())
+        }
+        fn on_climbable(&mut self) -> Result<bool, ()> {
+            Ok(self.climbable)
+        }
+        fn reset_fall_distance(&mut self) -> Result<(), ()> {
+            Ok(())
+        }
+        fn in_scaffolding(&mut self) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn suppressing_ladder_slide(&mut self) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn is_player_class(&self) -> bool {
+            true
+        }
+        fn move_self(&mut self, _: &mut MoveGate, _: Vec3) -> Result<(), ()> {
+            Ok(())
+        }
+        fn horizontal_collision(&self) -> bool {
+            self.collided
+        }
+        fn jumping(&self) -> bool {
+            self.jumping
+        }
+        fn was_in_powder_snow(&self) -> bool {
+            self.powder
+        }
+        fn can_walk_powder_snow(&mut self) -> Result<bool, ()> {
+            Ok(true)
+        }
+        fn levitation_amplifier(&mut self) -> Result<Option<i32>, ()> {
+            Ok(None)
+        }
+        fn is_client_side(&mut self) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn has_chunk_at(&mut self, _: BlockPos) -> Result<bool, ()> {
+            Ok(true)
+        }
+        fn effective_gravity(&mut self) -> Result<f64, ()> {
+            Ok(0.08)
+        }
+        fn y(&self) -> f64 {
+            0.0
+        }
+        fn minimum_y(&mut self) -> Result<i32, ()> {
+            Ok(-64)
+        }
+        fn discard_friction(&mut self) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn air_drag_modifier(&mut self) -> Result<f64, ()> {
+            Ok(1.0)
+        }
+        fn omnidirectional_air_mover(&mut self) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn climb_motion(&mut self) -> Result<ClimbMotion, ()> {
+            Ok(self.motion)
+        }
+    }
+
+    fn lift(world: &mut Climber) -> f64 {
+        relative_friction_movement(
+            world,
+            &mut MoveGate::default(),
+            Vec3::new(0.0, 0.0, 0.0),
+            0.6,
+        )
+        .unwrap()
+        .y
+    }
+
+    #[test]
+    fn a_replaced_climb_motion_changes_the_clamps_and_the_climb_speed() {
+        let motion = ClimbMotion {
+            horizontal_limit: 0.5,
+            max_fall_speed: 1.0,
+            climb_up_speed: 0.4,
+            climb_on_collision: false,
+        };
+        let mut world = Climber::new(motion);
+        let v = handle_on_climbable(&mut world, Vec3::new(0.3, -0.8, -0.7)).unwrap();
+        assert_eq!((v.x, v.y, v.z), (0.3, -0.8, -0.5));
+        let vanilla = handle_on_climbable(
+            &mut Climber::new(ClimbMotion::VANILLA),
+            Vec3::new(0.3, -0.8, -0.7),
+        )
+        .unwrap();
+        assert_eq!(vanilla.x, f64::from(0.15f32));
+        assert_eq!(vanilla.y, -f64::from(0.15f32));
+        // Pushing into a wall alone no longer climbs; jumping climbs at the replaced speed.
+        world.collided = true;
+        assert_eq!(lift(&mut world), 0.0);
+        world.jumping = true;
+        assert_eq!(lift(&mut world), 0.4);
+    }
+
+    #[test]
+    fn powder_snow_lift_ignores_the_climb_motion() {
+        let motion = ClimbMotion {
+            climb_up_speed: 0.0,
+            climb_on_collision: false,
+            ..ClimbMotion::VANILLA
+        };
+        let mut world = Climber::new(motion);
+        world.climbable = false;
+        world.powder = true;
+        world.jumping = true;
+        assert_eq!(lift(&mut world), 0.2);
+    }
 }
