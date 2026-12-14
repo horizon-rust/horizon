@@ -122,25 +122,26 @@ fn the_packs_entity_shader_validates() {
     }
 }
 
-/// What Horizon writes around the stage of a pack that leaves fog to it, after its prefixed
-/// entity.wgsl (which changes with the engine): the SHA-256 it had before `[frame] fog`, so
-/// such a pack's entity shader is the same WGSL. Under the key only the glint's fade differs.
+/// Both fog modes must receive the same stage and glint, including the faded-foil path.
+/// Only pack fog needs the pre-glint colour to fade the added shimmer.
 #[test]
-fn the_entries_around_a_stage_horizon_fogs_are_unchanged() {
-    use sha2::{Digest, Sha256};
+fn both_fog_modes_share_the_stage_and_glint() {
     let entries = |more| {
         let source = shader_with(VANILLA, more).replace('\r', "");
         let at = source.find("const horizon_entity_kind_shift").unwrap();
         source[at..].to_owned()
     };
     let engine = entries("");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&engine)),
-        "bab00159507c522d6858b74315525aeb7040251ef8ceaa5f2b31b941590f7316"
-    );
-    assert!(!engine.contains("vanilla_fog"));
     let own = entries(OWN_FOG);
-    assert!(own.contains("    let f = vanilla_fog(position);\n"));
+    let (stage, glint_and_fog) = own.split_once("    let unglinted = color;\n").unwrap();
+    let (glint, _) = glint_and_fog
+        .split_once("    let f = vanilla_fog(position);\n")
+        .unwrap();
+    let (before_fog, _) = engine
+        .split_once("    let fog = horizon_vanilla_globals.fog;\n")
+        .unwrap();
+    assert_eq!(before_fog.strip_prefix(stage), Some(glint));
+    assert!(!engine.contains("vanilla_fog"));
     assert!(!own.contains("horizon_vanilla_globals.fog"));
 }
 
