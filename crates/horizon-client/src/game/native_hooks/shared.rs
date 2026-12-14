@@ -887,9 +887,10 @@ impl Game<'_> {
         // joined first): its social properties apply from here too, not only
         // while a title exists to poll them.
         crate::title::apply_fetched_account_properties();
+        let held = self.toasts_held();
         let pending = self.title.as_mut().and_then(|title| {
             title.poll_backup();
-            title.take_pending_toast()
+            (!held).then(|| title.take_pending_toast()).flatten()
         });
         if let Some(toast) = pending.and_then(|toast| self.add_system_toast(toast))
             && let Some(title) = self.title.as_mut()
@@ -3593,6 +3594,12 @@ impl Game<'_> {
                     value,
                     category: mod_api::__private::setting_category(mod_id, &spec.key)
                         .map(str::to_owned),
+                    show_when: mod_api::__private::setting_visibility(mod_id, &spec.key).map(
+                        |(when_key, value)| NativeSettingVisibility {
+                            key: when_key.to_owned(),
+                            value,
+                        },
+                    ),
                 }
             })
             .collect()
