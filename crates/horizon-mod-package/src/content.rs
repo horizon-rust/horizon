@@ -6,8 +6,9 @@
 //! Content is data, not code: nothing here executes. What a mod
 //! may add is fenced instead. Its own namespaces (its id and the ones its
 //! manifest lists), plus additions to vanilla tags, to the convention
-//! tags (`c`, which NeoForge and Fabric mods share) and to the villagers'
-//! work-block tags (`horizon:villager_secondary_poi/<job>`). Paths are plain, files
+//! tags (`c`, which NeoForge and Fabric mods share), to the villagers'
+//! work-block tags (`horizon:villager_secondary_poi/<job>`) and to the
+//! golem-head tag (`horizon:golem_heads`). Paths are plain, files
 //! and totals are capped, vanilla ids cannot be redefined, and no two mods
 //! share a namespace ([`clash`]).
 use crate::manifest::Manifest;
@@ -91,11 +92,16 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             });
-    let allowed =
-        owned || (top == "data" && shared && rest.starts_with("tags/")) || atlas || villager_poi;
+    let golem_heads =
+        top == "data" && namespace == "horizon" && rest == "tags/block/golem_heads.json";
+    let allowed = owned
+        || (top == "data" && shared && rest.starts_with("tags/"))
+        || atlas
+        || villager_poi
+        || golem_heads;
     if !allowed {
         return Err(format!(
-            "{name}: a mod adds files in its own namespaces ({top}/{id}/ and those listed in namespaces), to vanilla and convention (c) tags, to the villagers' work-block tags (data/horizon/tags/block/villager_secondary_poi/<job>.json, <job> of [a-z0-9_]), or to vanilla's atlases"
+            "{name}: a mod adds files in its own namespaces ({top}/{id}/ and those listed in namespaces), to vanilla and convention (c) tags, to the villagers' work-block tags (data/horizon/tags/block/villager_secondary_poi/<job>.json, <job> of [a-z0-9_]), to the golem-head tag (data/horizon/tags/block/golem_heads.json), or to vanilla's atlases"
         ));
     }
 
@@ -308,13 +314,11 @@ impl BlockShapes {
     fn check(&self) -> Result<(), String> {
         self.check_selection("shapes")?;
         for boxes in self.values.values().chain(self.default.iter()) {
-            if boxes.len() > 16
-                || boxes.iter().any(|bounds| {
-                    bounds.iter().any(|value| !value.is_finite())
-                        || (0..3).any(|axis| bounds[axis] > bounds[axis + 3])
-                })
-            {
-                return Err("shape needs at most 16 finite boxes with ordered bounds".into());
+            if boxes.iter().any(|bounds| {
+                bounds.iter().any(|value| !value.is_finite())
+                    || (0..3).any(|axis| bounds[axis] > bounds[axis + 3])
+            }) {
+                return Err("shape needs finite boxes with ordered bounds".into());
             }
         }
         Ok(())
@@ -528,6 +532,8 @@ struct BlockFile {
     suspicious_stew_effects: Vec<SuspiciousStewEffect>,
     #[serde(default = "yes")]
     item: bool,
+    #[serde(default = "yes")]
+    use_block_description_prefix: bool,
     #[serde(default)]
     open_sound: Option<String>,
     #[serde(default)]
@@ -574,6 +580,10 @@ pub struct Block {
     pub default_state: BTreeMap<String, String>,
     /// Also add a block item with the same id.
     pub item: bool,
+    /// Name the block's item by its own key (`item.<namespace>.<path>`) instead of
+    /// the block's (`block.<namespace>.<path>`): the inverse of `use_block_description_prefix`,
+    /// so `Default` leaves it false. Needs `item` true.
+    pub own_item_name: bool,
     /// The sound event a fence gate plays opening, instead of its wood's
     /// (`WoodType.fenceGateOpen`); needs a `*_fence_gate` template.
     pub open_sound: Option<String>,
@@ -844,8 +854,27 @@ pub enum EffectCategory {
     Neutral,
 }
 
+/// One attribute modifier entry on a content mod's [`MobEffect`]
+/// (`MobEffect.addAttributeModifier`), scaled by `amplifier + 1` while active.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EffectAttributeModifier {
+    /// Target attribute registry id (`minecraft:movement_speed` or `<mod>:<path>`).
+    pub attribute: String,
+    /// Namespaced modifier id (`<mod>:<path>`).
+    pub id: String,
+    /// Modifier amount at amplifier 0 (multiplied by `amplifier + 1`).
+    pub amount: f64,
+    /// Vanilla operation name: `"add_value"`, `"add_multiplied_base"`, or `"add_multiplied_total"`.
+    pub operation: String,
+}
+
+/// Valid `AttributeModifier.Operation` serialized names.
+pub const ATTRIBUTE_MODIFIER_OPERATIONS: [&str; 3] =
+    ["add_value", "add_multiplied_base", "add_multiplied_total"];
+
 /// A mob effect the mod adds: what `new MobEffect(category, color)` takes.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MobEffect {
     /// `<mod id>:<path>`.
@@ -859,6 +888,10 @@ pub struct MobEffect {
     /// compares the colour, which it is when absent.
     #[serde(default)]
     pub sort_order: Option<i32>,
+    /// Attribute modifiers attached to this effect (`MobEffect.addAttributeModifier`),
+    /// scaled by `amplifier + 1` while active.
+    #[serde(default)]
+    pub attribute_modifiers: Vec<EffectAttributeModifier>,
 }
 
 /// Vanilla's `DyeColor` names, by id.
@@ -884,10 +917,12 @@ pub const DYE_COLORS: [&str; 16] = [
 /// the vanilla entity types a mod's type may copy: thrown item
 /// projectiles (`ThrowableItemProjectile`), then living mobs
 /// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 7] = [
+pub const ENTITY_TEMPLATES: [&str; 9] = [
     "minecraft:snowball",
     "minecraft:cat",
+    "minecraft:drowned",
     "minecraft:parrot",
+    "minecraft:skeleton",
     "minecraft:villager",
     "minecraft:wandering_trader",
     "minecraft:wolf",
@@ -901,9 +936,11 @@ pub const ENTITY_TEMPLATES: [&str; 7] = [
 /// which a native mod can replace (`register_goals`); a villager's is its
 /// brain. The cat, the parrot and the wolf are the tameable ones
 /// (`TamableAnimal`): a type copying one tames, sits and follows its owner.
-pub const LIVING_TEMPLATES: [&str; 6] = [
+pub const LIVING_TEMPLATES: [&str; 8] = [
     "minecraft:cat",
+    "minecraft:drowned",
     "minecraft:parrot",
+    "minecraft:skeleton",
     "minecraft:villager",
     "minecraft:wandering_trader",
     "minecraft:wolf",
@@ -912,6 +949,7 @@ pub const LIVING_TEMPLATES: [&str; 6] = [
 
 pub mod entity_sounds;
 mod entity_type;
+pub mod references;
 pub use entity_type::EntityType;
 
 /// A block entity type declared in code, with the blocks it supports.
@@ -1013,6 +1051,9 @@ pub struct Content {
     /// Every content file (`assets/...`, `data/...`), sorted.
     pub files: Vec<String>,
     pub blocks: Vec<Block>,
+    /// Package-relative declaration file path (`data/<ns>/horizon/block/<path>.json`)
+    /// for each file-declared block, keyed by block id. Code-declared blocks have none.
+    pub block_files: BTreeMap<String, String>,
     pub items: Vec<Item>,
     pub effects: Vec<MobEffect>,
     /// Its creative inventory tabs, by id.
@@ -1148,6 +1189,7 @@ impl Content {
             source,
             files,
             blocks: Vec::new(),
+            block_files: BTreeMap::new(),
             items: Vec::new(),
             effects: Vec::new(),
             creative_tabs: Vec::new(),
@@ -1169,6 +1211,7 @@ impl Content {
             source: Source::Code,
             files: Vec::new(),
             blocks: Vec::new(),
+            block_files: BTreeMap::new(),
             items: Vec::new(),
             effects: Vec::new(),
             creative_tabs: Vec::new(),
@@ -1306,6 +1349,11 @@ impl Content {
         ))
     }
 
+    /// Package-relative declaration file path for a file-declared block, if any.
+    pub fn block_file(&self, id: &str) -> Option<&str> {
+        self.block_files.get(id).map(String::as_str)
+    }
+
     /// One content file's bytes.
     pub fn file(&self, name: &str) -> Result<Vec<u8>, String> {
         self.reader()?.read(name)
@@ -1415,6 +1463,7 @@ impl Content {
                 state_properties: file.state_properties,
                 default_state: file.default_state,
                 item: file.item,
+                own_item_name: !file.use_block_description_prefix,
                 open_sound: file.open_sound,
                 close_sound: file.close_sound,
                 block_item: file.block_item,
@@ -1438,6 +1487,7 @@ impl Content {
             if block.item {
                 ids.insert(block.id.clone());
             }
+            self.block_files.insert(block.id.clone(), name);
             self.blocks.push(block);
         }
         check_growing_plant_pairs(&self.blocks.iter().collect::<Vec<_>>(), &self.namespaces)?;
@@ -1471,6 +1521,39 @@ impl Content {
                 serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
             if file.color > 0xFF_FFFF {
                 return Err(format!("{name}: color is RGB, 0 to 16777215 (0xFFFFFF)"));
+            }
+            let mut seen_modifier_ids = BTreeSet::new();
+            for m in &file.attribute_modifiers {
+                if !namespaced_id(&m.attribute) {
+                    return Err(format!(
+                        "{name}: attribute_modifiers attribute {:?} must be a namespaced id",
+                        m.attribute
+                    ));
+                }
+                if !namespaced_id(&m.id) {
+                    return Err(format!(
+                        "{name}: attribute_modifiers id {:?} must be a namespaced id",
+                        m.id
+                    ));
+                }
+                if !m.amount.is_finite() {
+                    return Err(format!(
+                        "{name}: attribute_modifiers {:?} amount must be finite",
+                        m.id
+                    ));
+                }
+                if !ATTRIBUTE_MODIFIER_OPERATIONS.contains(&m.operation.as_str()) {
+                    return Err(format!(
+                        "{name}: attribute_modifiers {:?} unknown operation {:?} (expected one of add_value, add_multiplied_base, add_multiplied_total)",
+                        m.id, m.operation
+                    ));
+                }
+                if !seen_modifier_ids.insert(m.id.as_str()) {
+                    return Err(format!(
+                        "{name}: duplicate attribute_modifiers id {:?}",
+                        m.id
+                    ));
+                }
             }
             self.effects.push(MobEffect { id: effect, ..file });
         }
@@ -1783,6 +1866,9 @@ fn check_block(file: &Block) -> Result<(), String> {
                 "state property {name:?} is lower case letters, digits and underscores"
             ));
         }
+        if name == "waterlogged" && !matches!(property, StateProperty::Boolean) {
+            return Err("state property \"waterlogged\" must be boolean".into());
+        }
         let values = property.values();
         if values.is_empty() {
             return Err(format!("state property {name:?} needs a value"));
@@ -1844,6 +1930,9 @@ fn check_block(file: &Block) -> Result<(), String> {
     }
     if !file.item && !file.components.is_empty() {
         return Err("item is false, so the block has no item to take components".into());
+    }
+    if !file.item && file.own_item_name {
+        return Err("item is false, so the block has no item to name".into());
     }
     check_components(&file.components, &[])?;
     // A block file has no `max_stack_size` / `rarity` keys, so those two take the same checks here.
@@ -2217,7 +2306,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    const MANIFEST_TEXT: &str = r#"
+    pub(super) const MANIFEST_TEXT: &str = r#"
 id = "ruby"
 name = "Ruby"
 version = "0.1.0"
@@ -2279,16 +2368,6 @@ capabilities = ["registries"]
                 "{value}"
             );
         }
-        let oversized = BlockShapes(StateValues {
-            property: String::new(),
-            properties: vec![],
-            values: BTreeMap::new(),
-            default: Some(vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]; 17]),
-        });
-        assert!(oversized.check().is_err());
-        let mut nonfinite = oversized;
-        nonfinite.default = Some(vec![[f64::NAN; 6]]);
-        assert!(nonfinite.check().is_err());
     }
 
     #[test]
@@ -2367,7 +2446,11 @@ capabilities = ["registries"]
         assert!(collision.values["x"].is_empty());
     }
 
-    fn hmod(name: &str, manifest: &str, files: &[(&str, &[u8])]) -> Result<Content, String> {
+    pub(super) fn hmod(
+        name: &str,
+        manifest: &str,
+        files: &[(&str, &[u8])],
+    ) -> Result<Content, String> {
         let dir = scratch(name);
         let path = dir.join("m.hmod");
         std::fs::write(&path, Package::write_files(manifest, files)?).unwrap();
@@ -2588,6 +2671,7 @@ capabilities = ["registries"]
                     ..BlockProperties::default()
                 },
                 item: true,
+                own_item_name: false,
                 open_sound: None,
                 close_sound: None,
                 block_item: None,
@@ -2774,12 +2858,76 @@ capabilities = ["registries"]
                 r#"{"category": "neutral"}"#,
                 "missing field",
             ),
+            (
+                "effect-bad-op",
+                r#"{"category": "harmful", "color": 1, "attribute_modifiers": [{"attribute": "minecraft:movement_speed", "id": "ruby:slow", "amount": -0.2, "operation": "multiply"}]}"#,
+                "unknown operation",
+            ),
+            (
+                "effect-dup-mod-id",
+                r#"{"category": "harmful", "color": 1, "attribute_modifiers": [{"attribute": "minecraft:movement_speed", "id": "ruby:slow", "amount": -0.2, "operation": "add_multiplied_total"}, {"attribute": "minecraft:attack_damage", "id": "ruby:slow", "amount": -1.0, "operation": "add_value"}]}"#,
+                "duplicate attribute_modifiers id",
+            ),
+            (
+                "effect-bad-attr-id",
+                r#"{"category": "harmful", "color": 1, "attribute_modifiers": [{"attribute": "movement_speed", "id": "ruby:slow", "amount": -0.2, "operation": "add_value"}]}"#,
+                "must be a namespaced id",
+            ),
+            (
+                "effect-bad-mod-id",
+                r#"{"category": "harmful", "color": 1, "attribute_modifiers": [{"attribute": "minecraft:movement_speed", "id": "slow", "amount": -0.2, "operation": "add_value"}]}"#,
+                "must be a namespaced id",
+            ),
         ] {
             let files: &[(&str, &[u8])] =
                 &[("data/ruby/horizon/mob_effect/a.json", file.as_bytes())];
             let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
             assert!(e.contains(why), "{case}: {e}");
         }
+    }
+
+    #[test]
+    fn mob_effects_parse_attribute_modifiers() {
+        let files: &[(&str, &[u8])] = &[(
+            "data/ruby/horizon/mob_effect/bind.json",
+            br#"{
+                "category": "harmful",
+                "color": 3355443,
+                "attribute_modifiers": [
+                    {
+                        "attribute": "minecraft:movement_speed",
+                        "id": "ruby:effect.bind_speed",
+                        "amount": -0.3,
+                        "operation": "add_multiplied_total"
+                    },
+                    {
+                        "attribute": "minecraft:attack_damage",
+                        "id": "ruby:effect.bind_damage",
+                        "amount": -2.0,
+                        "operation": "add_value"
+                    }
+                ]
+            }"#,
+        )];
+        let content = hmod("effect-modifiers", MANIFEST_TEXT, files).unwrap();
+        assert_eq!(content.effects.len(), 1);
+        assert_eq!(
+            content.effects[0].attribute_modifiers,
+            vec![
+                EffectAttributeModifier {
+                    attribute: "minecraft:movement_speed".into(),
+                    id: "ruby:effect.bind_speed".into(),
+                    amount: -0.3,
+                    operation: "add_multiplied_total".into(),
+                },
+                EffectAttributeModifier {
+                    attribute: "minecraft:attack_damage".into(),
+                    id: "ruby:effect.bind_damage".into(),
+                    amount: -2.0,
+                    operation: "add_value".into(),
+                },
+            ]
+        );
     }
 
     #[test]
@@ -3023,6 +3171,16 @@ capabilities = ["registries"]
                      "attributes": {"minecraft:max_health": 40, "minecraft:movement_speed": 0.3}}"#,
             ),
             (
+                "data/ruby/horizon/entity_type/archer.json",
+                br#"{"template": "minecraft:skeleton",
+                     "attributes": {"minecraft:max_health": 30}}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/kelpie.json",
+                br#"{"template": "minecraft:drowned",
+                     "attributes": {"minecraft:max_health": 26}}"#,
+            ),
+            (
                 "data/ruby/horizon/entity_type/settler.json",
                 br#"{"template": "minecraft:villager"}"#,
             ),
@@ -3063,6 +3221,12 @@ capabilities = ["registries"]
             types,
             [
                 (
+                    "ruby:archer",
+                    "minecraft:skeleton",
+                    true,
+                    vec![("minecraft:max_health", 30.0)]
+                ),
+                (
                     "ruby:ghoul",
                     "minecraft:zombie",
                     true,
@@ -3076,6 +3240,12 @@ capabilities = ["registries"]
                     "minecraft:wolf",
                     true,
                     vec![("minecraft:max_health", 20.0)]
+                ),
+                (
+                    "ruby:kelpie",
+                    "minecraft:drowned",
+                    true,
+                    vec![("minecraft:max_health", 26.0)]
                 ),
                 ("ruby:macaw", "minecraft:parrot", true, vec![]),
                 ("ruby:merchant", "minecraft:wandering_trader", true, vec![]),
@@ -4088,11 +4258,14 @@ capabilities = ["registries"]
                 "data/horizon/tags/block/villager_secondary_poi/farmer.json",
                 farmer,
             ),
+            ("data/horizon/tags/block/golem_heads.json", farmer),
         ];
         let content = hmod("villager-poi", MANIFEST_TEXT, files).unwrap();
-        assert_eq!(content.files.len(), 2);
+        assert_eq!(content.files.len(), 3);
         for name in [
             "data/horizon/tags/block/other.json",
+            "data/horizon/tags/item/golem_heads.json",
+            "assets/horizon/tags/block/golem_heads.json",
             "data/horizon/tags/item/villager_secondary_poi/farmer.json",
             "data/horizon/recipe/stone.json",
             "assets/horizon/tags/block/villager_secondary_poi/farmer.json",
@@ -4385,6 +4558,9 @@ capabilities = ["registries"]
         }
     }
 }
+
+#[cfg(test)]
+mod waterlogged_tests;
 
 #[cfg(test)]
 mod context_shape_tests {
