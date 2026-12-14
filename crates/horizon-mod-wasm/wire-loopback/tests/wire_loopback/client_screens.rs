@@ -14,6 +14,7 @@ struct Client {
     editor: RefCell<Option<EditorOverlayView>>,
     screen: Option<ScreenIdentity>,
     reload_overlay: std::cell::Cell<bool>,
+    toasts_held: RefCell<bool>,
 }
 impl mod_api::Host for Client {}
 mod_api::impl_host_areas!(Client);
@@ -41,6 +42,10 @@ impl ScreensClientHost for Client {
     }
     fn reload_overlay_visible(&self) -> bool {
         self.reload_overlay.get()
+    }
+    fn set_toasts_held(&self, held: bool) -> bool {
+        self.toasts_held.replace(held);
+        true
     }
 }
 
@@ -142,6 +147,10 @@ fn a_wasm_mod_reads_the_current_screen_through_a_read_only_client_host() {
         assert!(!guest::Guest.reload_overlay_visible());
         client.reload_overlay.set(true);
         assert!(guest::Guest.reload_overlay_visible());
+        assert!(guest::Guest.set_toasts_held(true));
+        assert!(*client.toasts_held.borrow());
+        assert!(guest::Guest.set_toasts_held(false));
+        assert!(!*client.toasts_held.borrow());
         guest::set_transport(None);
     }
 }
