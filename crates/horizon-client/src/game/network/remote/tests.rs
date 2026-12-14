@@ -6323,7 +6323,7 @@ fn dropped_item_no_gravity_metadata_reaches_the_client() {
             game.handle_packet(C::SetEntityData(play::SetEntityData { id: 67, values }))
                 .unwrap();
         };
-        let item = |game: &Game<'_>| game.dropped.iter().find(|d| d.id == 67).unwrap();
+        let item = |game: &Game<'_>| game.dropped.iter().find(|d| d.id == 67).unwrap().clone();
 
         // Spawn: the no-gravity flag arrives before the stack in one packet.
         data(
