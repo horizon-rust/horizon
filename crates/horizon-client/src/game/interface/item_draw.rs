@@ -620,7 +620,9 @@ impl Game<'_> {
                 .is_none_or(|c| c.rules.global.use_glint);
             if !glint.vanilla && (gui || !pack_keeps) {
                 for layer in &mut state.layers {
-                    layer.foil = horizon_assets::item_model::FoilType::None;
+                    if !layer.nested {
+                        layer.foil = horizon_assets::item_model::FoilType::None;
+                    }
                 }
             }
             if gui && !glint.is_empty() {
@@ -1165,10 +1167,10 @@ fn item_crash_details(stack: &ItemStack, foil: bool) -> [(&'static str, String);
         // Vanilla's `DataComponentMap.toString`: `{}` when default.
         (
             "Item Components",
-            stack.extra.as_ref().map_or_else(
-                || "{}".to_string(),
-                |extra| format!("{extra:?}"),
-            ),
+            stack
+                .extra
+                .as_ref()
+                .map_or_else(|| "{}".to_string(), |extra| format!("{extra:?}")),
         ),
         ("Item Foil", foil.to_string()),
     ]
@@ -1658,13 +1660,12 @@ mod tests {
         // `mod_api` here is the vocab alias: its crash writes go nowhere
         // until the platform backend is installed, which entering a mod
         // call through the platform does (once, process-wide).
-        let _call = mod_platform::content::crash::enter_native_mod(
-            mod_platform::content::crash::ModCall {
+        let _call =
+            mod_platform::content::crash::enter_native_mod(mod_platform::content::crash::ModCall {
                 id: "example:item-draw",
                 hook: "test",
                 part: None,
-            },
-        );
+            });
         let stack = ItemStack::new("minecraft:diamond", 5);
         assert_eq!(
             item_crash_details(&stack, true),
