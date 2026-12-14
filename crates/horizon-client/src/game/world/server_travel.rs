@@ -267,7 +267,9 @@ impl Trip {
     }
 
     /// Respawn searches, like command arrivals, must finish before the client can leave
-    /// their loading area. `hold` alone names a command's already-placed body.
+    /// their loading area. `hold` alone names an already-placed body that must not move
+    /// yet: a command arrival's, or a gateway jump waiting at its tentative destination
+    /// for the exit to be found or built.
     fn holds_movement(&self) -> bool {
         self.hold || self.respawn.is_some() || self.world_spawn
     }
@@ -1494,7 +1496,10 @@ impl Game<'_> {
     /// `TheEndGatewayBlockEntity.getPortalPosition` and the teleport within
     /// the End (keeping the player's motion and look): straight to an exact
     /// exit, else once the destination has loaded around the player, who
-    /// waits there (its exit is found among those blocks, or built).
+    /// waits there held (its exit is found among those blocks, or built):
+    /// the destination is the tentative spot of a new exit, which may be
+    /// empty void, and vanilla never leaves the entity there unheld while
+    /// the exit search loads its candidate chunks.
     pub(super) fn start_gateway_trip(&mut self, conn: u32, gateway: [i32; 3]) {
         let Some(i) = self
             .lan
@@ -1528,6 +1533,13 @@ impl Game<'_> {
                     return;
                 };
                 if !matches!(job, GatewayJob::Known { exact: true, .. }) {
+                    // The destination game places the player at the tentative
+                    // spot before the adopted trip can hold them; carry the
+                    // hold in their kit so no move of theirs is heard there
+                    // (the spot may be empty void) until that trip lands them.
+                    if let Some(host) = self.lan.as_mut() {
+                        host.hub.guests.update(i, |g| g.landing = true);
+                    }
                     self.regions
                         .tasks
                         .note_gateway(super::region_tasks::GatewayHandoff {
@@ -1573,7 +1585,11 @@ impl Game<'_> {
             missing: None,
             finder: None,
             placed: false,
-            hold: false,
+            // Held until the exit is found or built, like the trip a region
+            // game adopts for the same jump: at the tentative destination
+            // there may be no ground yet, and the player's falling moves
+            // must not be heard while the search waits for its chunks.
+            hold: true,
             left: None,
             origin,
             cause: Some("end_gateway"),

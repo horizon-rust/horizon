@@ -646,3 +646,55 @@ fn a_level_without_portal_blocks_passes_idle_guests_by_and_sees_a_portal_written
         "a portal state in a palette: the guest is looked at"
     );
 }
+
+/// An End gateway with no exit yet searches for one in the outer End, and the
+/// player is put at the tentative destination (the gateway's direction x 1024,
+/// y=75) while it searches: that spot may be empty void, so the jump holds the
+/// player there and none of their falling moves is heard until the exit lands
+/// them. Vanilla resolves the exit before the teleport, so the entity never
+/// waits unheld in the void.
+#[test]
+#[ignore = "daily"]
+fn a_gateway_jump_holds_the_player_until_its_exit_is_found() {
+    use horizon_client::lan::guest::InboxItem;
+    use horizon_protocol::packets::play::{self, Serverbound as S};
+
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
+    game.dim = crate::game::Dim::End;
+    game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+        guest.dimension = "minecraft:the_end".into();
+    });
+    game.start_gateway_trip(CONN, [3, 64, 5]);
+    game.tick_server_travel();
+    assert!(game.on_server_trip(CONN), "the jump waits for its exit");
+    assert!(
+        landing(game.lan.as_ref().unwrap()),
+        "the jump holds the player while the search waits"
+    );
+    let at = game.lan.as_ref().unwrap().hub.guests[0].position;
+    let len = 3f64.hypot(5.0);
+    let want = [3.0 / len * 1024.0, 75.0, 5.0 / len * 1024.0];
+    assert!(
+        (0..3).all(|k| (at[k] - want[k]).abs() < 1e-6),
+        "the player waits at the tentative destination {want:?}, at {at:?}"
+    );
+    // A falling move while held is not heard: the player cannot fall out of
+    // the world from a spot with no ground under it yet.
+    game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+        guest.inbox.push_back(InboxItem::Packet(
+            S::MovePlayerPos(play::MovePlayerPos {
+                x: at[0],
+                y: at[1] - 80.0,
+                z: at[2],
+                flags: 0,
+            }),
+            None,
+        ));
+    });
+    drain_packets(&mut game);
+    assert_eq!(
+        game.lan.as_ref().unwrap().hub.guests[0].position, at,
+        "the held player's move is ignored until the exit lands them"
+    );
+}
