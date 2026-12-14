@@ -1,1 +1,1 @@
-pub use crate::client::hud_layout::{GuiDraw, GuiVertex, HealthInputs};
+pub use crate::client::hud_layout::{GuiDraw, GuiPaintError, GuiVertex, HealthInputs};
