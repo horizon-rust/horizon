@@ -465,7 +465,7 @@ mod tests {
                 &dir,
                 &dir,
                 false,
-                false,
+                ParallelTick::Off,
                 &Entities::default(),
                 &regions,
                 None,
