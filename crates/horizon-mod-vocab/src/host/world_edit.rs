@@ -16,6 +16,19 @@ pub trait WorldEditServerHost {
     #[access(WorldOnly)]
     fn edit_blocks(&mut self, dimension: &str, edit: &BlockEdit) -> Result<u64, String>;
     /// Side: server.
+    /// For a server mod: place `block` at `pos` in the level `dimension` (the one being ticked),
+    /// as a one-block edit: the block entity at the position is dropped and a new block entity is made for the
+    /// new block when one fits, as `edit_blocks` does. No neighbour is told, and the changed chunk goes to the
+    /// players whole. True when the block changed. `Err` says why nothing was made: another dimension or a client
+    /// of a server, or a position outside the column.
+    #[access(WorldOnly)]
+    fn place_block(
+        &mut self,
+        dimension: &str,
+        pos: [i32; 3],
+        block: BlockState,
+    ) -> Result<bool, String>;
+    /// Side: server.
     /// A block entity's data saved at `data_version` (a schematic's, a structure file's, an older world's), upgraded
     /// as the chunk loader upgrades a block entity of a chunk of that version: its type's datafixes up to the game's
     /// DataVersion. Data of exactly the game's version comes back unchanged, and so does a block entity whose `id`
@@ -94,6 +107,11 @@ pub trait WorldEditServerHost {
         heightmap: Heightmap,
         range: (u32, u32),
     ) -> Result<ColumnBlocks, String>;
+    /// Side: server.
+    /// For a server mod: the block state at `pos` in the level `dimension` (the one being ticked), none for a
+    /// position outside the column, a chunk not loaded, or a dimension that is not the level being ticked.
+    #[access(WorldOnly)]
+    fn read_block_state(&self, dimension: &str, pos: [i32; 3]) -> Option<BlockState>;
     /// Side: server.
     /// For a server mod: what the generator makes at each of `columns` of the level `dimension` (the one being
     /// ticked) before its features are placed, whether or not the chunk is loaded: it reads the generator and

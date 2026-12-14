@@ -1265,6 +1265,17 @@ impl Game<'_> {
         };
         Some(self.level_ref(entity.epoch(), key))
     }
+    /// The dimension id of the level the entity is in, e.g. `minecraft:overworld`.
+    pub(super) fn entity_dimension_id(&self, entity: EntityRef) -> Option<String> {
+        let key = match self.native_entity_read_target(entity) {
+            Some(t) if self.is_logical_server() => self.target_level(t).key(),
+            Some(_) => self.native_level_key(),
+            None => self
+                .native_client_tracked(entity)
+                .map(|_| self.native_level_key())?,
+        };
+        mod_api::__private::dimension_id(key).map(str::to_owned)
+    }
 }
 
 /// A saved UUID's four ints (`UUIDUtil.uuidFromIntArray`) as one number.

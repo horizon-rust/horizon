@@ -242,6 +242,27 @@ impl Game<'_> {
         self.native_read_logged(started, "column read", columns.len());
         Ok(out)
     }
+    /// For a server mod: the block state at `pos` in the level `dimension` (the one being ticked), none for a
+    /// position outside the column, a chunk not loaded, or a dimension that is not the level being ticked.
+    pub(super) fn read_block_state(
+        &self,
+        dimension: &str,
+        pos: [i32; 3],
+    ) -> Option<crate::game::BlockStateId> {
+        if !self.native_level_open(dimension) {
+            return None;
+        }
+        let [x, y, z] = pos;
+        let chunk = (x >> 4, z >> 4);
+        if !self.world.chunks.contains_key(&chunk) {
+            return None;
+        }
+        let layout = self.world.layout();
+        if y < layout.min_y() || y >= layout.max_y() {
+            return None;
+        }
+        Some(self.world.block(x, y, z))
+    }
     /// A read's time logged with `HORIZON_SPIKES`, as an edit's is.
     fn native_read_logged(&self, started: std::time::Instant, what: &str, columns: usize) {
         let ms = started.elapsed().as_secs_f32() * 1000.0;

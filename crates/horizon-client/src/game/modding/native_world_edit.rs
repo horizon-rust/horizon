@@ -41,6 +41,32 @@ impl Game<'_> {
         }
         Ok(changed)
     }
+    /// For a server mod: place `block` at `pos` in the level `dimension` (the one being ticked),
+    /// as a one-block edit. True when the block changed. `Err` says why nothing was made: another dimension or a
+    /// client of a server, or a position outside the column.
+    pub(super) fn place_block(
+        &mut self,
+        dimension: &str,
+        pos: [i32; 3],
+        block: crate::game::BlockStateId,
+    ) -> Result<bool, String> {
+        use horizon_gameplay::api_values::TryIntoApi;
+        let block: mod_api::BlockState = block.try_into_api().map_err(|e| format!("{e:?}"))?;
+        let edit = mod_api::BlockEdit {
+            palette: vec![block],
+            filters: vec![],
+            runs: vec![mod_api::BlockRun {
+                x: pos[0],
+                z: pos[2],
+                y: pos[1],
+                height: 1,
+                surface: None,
+                block: 0,
+                only: None,
+            }],
+        };
+        Ok(self.edit_blocks(dimension, &edit)? > 0)
+    }
     /// The level in place, or why a chunk write to `level` is refused: a client, a stale
     /// handle, a level that is not the one being ticked.
     fn chunk_write_gate(&self, level: mod_api::LevelRef) -> Result<(), mod_api::ChunkRefusal> {

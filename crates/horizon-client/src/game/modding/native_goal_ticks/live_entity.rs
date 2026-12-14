@@ -227,6 +227,11 @@ impl GoalCx<'_, '_> {
         self.host.level(self.w.level.id())
     }
 
+    pub(super) fn r_entity_dimension_id(&self, entity: EntityRef) -> Option<String> {
+        self.entity_mob(entity)?;
+        Some(self.w.level.id().to_owned())
+    }
+
     pub(super) fn r_entity_vehicle(&self, entity: EntityRef) -> Option<EntityRef> {
         let id = self.entity_mob(entity)?.extra.mount?;
         self.lookup_entity(id).or_else(|| self.host.entity(id))

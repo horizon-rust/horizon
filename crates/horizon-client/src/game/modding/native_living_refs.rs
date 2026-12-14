@@ -698,6 +698,26 @@ impl Game<'_> {
             _ => false,
         }
     }
+    /// Hurts the entity by `amount` of `damage_type`, with `source` as the direct and causing
+    /// entity when present. Runs the engine's normal hurt path. False for a stale handle, a
+    /// non-finite or non-positive amount, an unknown damage type, or when the damage is refused.
+    pub(super) fn living_hurt(
+        &mut self,
+        living: LivingRef,
+        amount: f32,
+        damage_type: &str,
+        source: Option<EntityRef>,
+    ) -> bool {
+        if !amount.is_finite() || amount <= 0.0 {
+            return false;
+        }
+        let Some(target) = self.native_living_target(living) else {
+            return false;
+        };
+        let source = source.and_then(|e| self.native_entity_target(e));
+        let from = source.and_then(|t| self.target_position(t));
+        self.hurt_target(target, amount, damage_type, source, source, from)
+    }
 
     /// `LivingEntity.getKillCredit`: the remembered player takes precedence,
     /// even if the player cannot be resolved; otherwise the last hurting mob.

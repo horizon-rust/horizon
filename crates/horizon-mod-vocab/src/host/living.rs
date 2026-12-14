@@ -500,6 +500,20 @@ pub trait LivingBackendMut {
     #[access(WorldOnly)]
     fn living_heal(&mut self, living: LivingRef, amount: f32) -> bool;
     /// Side: server.
+    /// Hurts the entity by `amount` of `damage_type` (`minecraft:generic` and other
+    /// registered damage types), with `source` as the direct and causing entity when
+    /// present. Runs the engine's normal hurt path (armor, invulnerability, hooks,
+    /// knockback, death). False for a stale handle, a non-finite or non-positive amount,
+    /// an unknown damage type, or when the damage is refused.
+    #[access(WorldOnly)]
+    fn living_hurt(
+        &mut self,
+        living: LivingRef,
+        amount: f32,
+        damage_type: &str,
+        source: Option<EntityRef>,
+    ) -> bool;
+    /// Side: server.
     /// `LivingEntity.randomTeleport(x, y, z, true, avoid)`: the point `at`
     /// is clamped into the world border and drops to the first block in
     /// `minecraft:entities_can_teleport_to` below it, losing a block of height

@@ -232,6 +232,10 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_level(&self, entity: EntityRef) -> Option<LevelRef>;
     /// Side: server.
+    /// The dimension id of the level the entity is in, e.g. `minecraft:overworld`: `None` for a stale handle.
+    #[access(WorldOnly)]
+    fn entity_dimension_id(&self, entity: EntityRef) -> Option<String>;
+    /// Side: server.
     /// `Entity.isPermanentlyInvulnerable`: the `Invulnerable` flag, which
     /// only damage that bypasses invulnerability (the void, `/kill`) or a
     /// creative player gets past. Mobs keep it on themselves (saved with

@@ -55,6 +55,7 @@ pub(super) const GOAL_VIEW_READS: &[&str] = &[
     "entity_view_vector",
     "entity_up_vector",
     "entity_level",
+    "entity_dimension_id",
     "entity_vehicle",
     "entity_is_passenger",
     "entity_sound_source",
@@ -757,8 +758,16 @@ fn boundary_arguments(
             format!(
                 "match {name}.try_into_engine(self.items()) {{ Ok(value) => value, Err(_) => return Default::default() }}"
             )
-        } else if text || checked_write {
+        } else if text {
             format!("{conversion}?")
+        } else if checked_write {
+            let err_is_string = result_error(&sig.output)
+                .is_some_and(|ty| matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "String")));
+            if err_is_string {
+                format!("{conversion}.map_err(|e| format!(\"{{e:?}}\"))?")
+            } else {
+                format!("{conversion}?")
+            }
         } else if result_error(&sig.output).is_some() {
             format!(
                 "match {conversion} {{ Ok(value) => value, Err(_) => return Err(mod_api::NoBackend::no_backend()) }}"
