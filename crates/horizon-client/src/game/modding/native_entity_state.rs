@@ -1756,8 +1756,12 @@ mod pose_tests {
 
             assert!(host_ref.set_pose(game, Pose::Swimming, true));
             assert_eq!(host_ref.pose(game), Some("swimming"));
-            let [w, h] = host_ref.dimensions(game).unwrap();
-            assert!((w - 0.6).abs() < 1e-5 && (h - 0.6).abs() < 1e-5);
+            // The host player's dimensions are its server body's (`EntityRef::dimensions`
+            // reads the client copy's box, which this fixture has no remote for).
+            let p = game.player.as_ref().unwrap();
+            assert!(
+                (p.dimensions.width - 0.6).abs() < 1e-5 && (p.dimensions.height - 0.6).abs() < 1e-5
+            );
             assert!((host_ref.eye_height(game).unwrap() - 0.4).abs() < 1e-5);
             assert!(game.player.as_ref().unwrap().held_pose);
 

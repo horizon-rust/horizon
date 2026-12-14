@@ -1381,16 +1381,21 @@ impl Guest {
     }
     /// The pose this player's own data tells its client, where this sender owns it (standing,
     /// crouching, gliding): a glide's pose goes too (vanilla's updatePlayerPose), and one ended this
-    /// tick still shows until the next tick's data, which this takes (`glide_end_unsent`).
+    /// tick still shows until the next tick's data, which this takes (`glide_end_unsent`). A mod-held
+    /// pose (`EntityRef::set_pose` with `hold`) outranks that delay: the marker is consumed, but the
+    /// held pose is what the owner and the watchers are both told.
     pub fn own_pose(&mut self) -> Option<Pose> {
-        let pose = if std::mem::take(&mut self.glide_end_unsent) {
+        let glide_ended = std::mem::take(&mut self.glide_end_unsent);
+        if let Some(m) = &self.motion
+            && m.held_pose
+        {
+            return Some(m.pose);
+        }
+        let pose = if glide_ended {
             Pose::FallFlying
         } else {
             self.pose()
         };
-        if self.motion.as_ref().is_some_and(|m| m.held_pose) {
-            return Some(pose);
-        }
         matches!(pose, Pose::Standing | Pose::Crouching | Pose::FallFlying).then_some(pose)
     }
     /// `Player.getDesiredPose`: a held pose first, then sleeping, gliding, then
