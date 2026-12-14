@@ -227,3 +227,4 @@ horizon_client::game::campfire::Game<'_>::campfire_result_enabled  kind=method  
 horizon_client_render::gfx::MeshFacts<'_>::translucent  kind=field  #20493
 horizon_client::game::recipe_book::CHECK_REFRESHES  #22539
 horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
+horizon_client::game::campfire_douse::Game<'_>::modified_campfire  #22649
