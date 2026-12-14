@@ -192,6 +192,7 @@ impl States {
         e
     }
     /// The next state, retaining equipment and attribute entries for in-place replacement.
+    #[allow(dead_code)]
     pub(crate) fn add_reusing_equipment_and_attributes(
         &mut self,
         id: i32,

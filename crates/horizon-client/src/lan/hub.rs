@@ -4817,6 +4817,7 @@ impl Hub {
         }
     }
 
+    #[allow(dead_code)]
     fn player_state(
         &self,
         id: i32,
@@ -5002,6 +5003,7 @@ impl Hub {
     }
 
     /// Convert only equipment whose full typed source changed, including body and saddle.
+    #[allow(dead_code)]
     fn guest_equipment(&mut self, i: usize) -> Vec<(u8, Option<horizon_protocol::item::Stack>)> {
         for index in 0..equipment_cache::SLOTS {
             let g = &self.guests[i];
@@ -5168,7 +5170,8 @@ impl Hub {
             shoulder_meta(state, g.shoulders);
         }
         self.entity_placed_scratch = placed;
-        let mut entities: Vec<&EntityState> = states[..state_len].iter().chain(ctx.entities).collect();
+        let mut entities: Vec<&EntityState> =
+            states[..state_len].iter().chain(ctx.entities).collect();
         // ChunkMap.tick: the level's entities, once for all its players.
         let mut level = self
             .entities
