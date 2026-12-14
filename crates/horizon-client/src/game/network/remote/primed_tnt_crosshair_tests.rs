@@ -228,7 +228,7 @@ fn print_falling_and_chain_clicks(game: &mut Game<'_>, tnt: i32) {
         Some(id) if id == cow_id as i32 => "cow",
         _ => "none",
     };
-    let mut fresh = |game: &mut Game<'_>| {
+    let fresh = |game: &mut Game<'_>| {
         game.mobs.clear();
         game.tick_hit.set(None);
         game.tick_mob = None;
