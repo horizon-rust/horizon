@@ -543,13 +543,26 @@ impl Game<'_> {
         let guests = self.lan.iter().flat_map(|host| host.hub.guests.iter());
         // A mob's effective stacks (`finalize::item_stack`): spawned
         // equipment keeps the plain item, its trim only in the gear store.
+        // Only a slot whose effective stack can carry a trim (on the kept
+        // stack or in the gear store) is materialised; the rest stay
+        // `None`, which the consumer below skips anyway, and the four
+        // entries per mob stay in place so the layer-name cycle aligns.
         let mob_stacks: Vec<Option<ItemStack>> = self
             .mobs
             .iter()
             .filter(|m| !m.is_baby())
             .flat_map(|m| {
-                horizon_items::equipment::ARMOR
-                    .map(|slot| horizon_client::mobs::finalize::item_stack(m, slot))
+                horizon_items::equipment::ARMOR.map(|slot| {
+                    let store_trim = horizon_client::mobs::gear::gear(m).is_some_and(|g| {
+                        g.trims[horizon_client::mobs::finalize::gear_slot(slot)].is_some()
+                    });
+                    let stack_trim = m.extra.slot_stack(slot).is_some_and(|s| {
+                        s.extra.as_ref().and_then(|e| e.trim.as_ref()).is_some()
+                    });
+                    (store_trim || stack_trim)
+                        .then(|| horizon_client::mobs::finalize::item_stack(m, slot))
+                        .flatten()
+                })
             })
             .collect();
         let stacks =

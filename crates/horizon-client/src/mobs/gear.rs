@@ -78,11 +78,17 @@ pub fn level(m: &Mob, slot: usize, id: &str) -> u32 {
 pub fn enchanted(m: &Mob, slot: usize) -> bool {
     gear(m).is_some_and(|g| !g.slots[slot].is_empty())
 }
-/// Whether what `m` wears in `slot` (a `gear` slot) has a trim, read from
-/// the effective stack (`finalize::item_stack`: the kept stack with the gear
-/// store's trim and enchantments overlaid), the same stack the worn layers
-/// and their trims are resolved from.
+/// Whether what `m` wears in `slot` (a `gear` slot) has a trim layer, read
+/// from the effective stack (`finalize::item_stack`: the kept stack with
+/// the gear store's trim and enchantments overlaid), the same stack the
+/// worn layers and their trims are resolved from. A baby's
+/// `humanoid_baby` layers draw no trim (`EquipmentLayerRenderer` forces
+/// `hasTrim` false there), so a baby never reports one — its glint stays
+/// on the base layer.
 pub fn trimmed(m: &Mob, slot: usize) -> bool {
+    if m.is_baby() {
+        return false;
+    }
     use horizon_items::equipment::{CHEST as ECHEST, FEET as EFEET, HEAD as EHEAD, LEGS as ELEGS};
     let equipment = match slot {
         HEAD => EHEAD,
