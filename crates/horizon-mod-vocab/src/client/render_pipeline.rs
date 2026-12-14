@@ -72,6 +72,11 @@ impl RenderPipeline {
     /// (vanilla's `RenderPipeline.Builder::withVertexShader` + `withFragmentShader`). `vertex`
     /// resolves to `assets/<ns>/shaders/core/<path>.vsh` and `fragment` resolves to
     /// `assets/<ns>/shaders/core/<path>.fsh`.
+    /// Vertex inputs are `Position`, `UV0` and `Color`. The renderer supplies `Globals`,
+    /// `Projection`, `DynamicTransforms` and `Fog`. Textured pipelines can declare
+    /// `uniform sampler2D Sampler0;` and include `<horizon:pipeline_sprite.glsl>`.
+    /// `Color` and `sampleSprite(uv)` provide linear RGB. Return linear RGB from the
+    /// fragment shader; Horizon encodes it for the frame. Alpha remains coverage.
     pub fn vertex_shader(mut self, vertex: Identifier) -> Self {
         self.vertex = Some(vertex);
         self
