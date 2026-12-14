@@ -1605,7 +1605,6 @@ impl Caret {
     }
     /// [`Self::draw`] with the pointer's hover over the field
     /// (`EditBox.handleCursor`, as [`EditBox::draw_hovered`]).
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_hovered(
         &mut self,
         batch: &mut HudBatch,
@@ -1652,7 +1651,6 @@ impl Caret {
         );
     }
     /// [`Self::draw_color`] with the pointer's hover over the field.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_color_hovered(
         &mut self,
         batch: &mut HudBatch,
