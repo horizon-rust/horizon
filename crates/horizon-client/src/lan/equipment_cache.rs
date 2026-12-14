@@ -285,4 +285,48 @@ mod tests {
             assert!(strict(&stack).removed.contains(&kind), "{name} is removed");
         }
     }
+
+    /// `equipment_into` writes over the vec it is given: a warmed vec keeps its allocation, and
+    /// its stacks keep theirs, when the equipment changes and shrinks, and then holds what a
+    /// fresh `equipment()` gives.
+    #[test]
+    fn equipment_into_reuses_the_buffers_it_is_given() {
+        let mut plain = ItemStack::new("minecraft:diamond_sword", 1);
+        plain.enchant("minecraft:sharpness", 5);
+        let mut chest = ItemStack::new("minecraft:iron_chestplate", 1);
+        chest.enchant("minecraft:protection", 4);
+        let mut cache = EquipmentCache::default();
+        for (index, stack) in [(0, &plain), (2, &chest), (5, &plain)] {
+            cache.store(index, Some(stack.clone()), Some(convert(stack)));
+        }
+        let mut out = Vec::new();
+        cache.equipment_into(&mut out);
+        assert_eq!(out, cache.equipment());
+        assert_eq!(out.len(), 3);
+        let (ptr, capacity) = (out.as_ptr(), out.capacity());
+        let nested = |out: &Vec<(u8, Option<Stack>)>| {
+            let added = &out[1].1.as_ref().unwrap().added;
+            (added.as_ptr(), added.capacity())
+        };
+        let (nested_ptr, nested_capacity) = nested(&out);
+        assert!(
+            nested_capacity > 0,
+            "the enchantment is a nested allocation"
+        );
+
+        // The main hand changes item and count, the head slot empties: the vec shrinks in place.
+        let changed = ItemStack::new("minecraft:iron_axe", 3);
+        cache.store(0, Some(changed.clone()), Some(convert(&changed)));
+        cache.store(5, None, None);
+        cache.equipment_into(&mut out);
+        assert_eq!(out, cache.equipment());
+        assert_eq!(out.len(), 2, "the emptied slot's tail entry is gone");
+        assert_eq!(out.as_ptr(), ptr, "the outer allocation is kept");
+        assert_eq!(out.capacity(), capacity);
+        assert_eq!(
+            nested(&out),
+            (nested_ptr, nested_capacity),
+            "the surviving stack's nested allocation is kept"
+        );
+    }
 }

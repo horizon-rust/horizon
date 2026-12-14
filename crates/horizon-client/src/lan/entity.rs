@@ -2172,6 +2172,50 @@ mod tests {
         assert_eq!(states.as_slice(), [fresh, state(5.0), state(6.0)]);
     }
 
+    /// `add_reusing_equipment_and_attributes`: the slot's equipment and attribute entries stay
+    /// alive for the next guest's in-place rewrite (and their allocations with them), while its
+    /// meta and everything else is reset; the plain `add` still clears them.
+    #[test]
+    fn reusing_reset_keeps_equipment_and_attributes_for_the_next_guest() {
+        let mut states = States::default();
+        let e = states.add(1, 1, "minecraft:player");
+        e.equipment.push((0, None));
+        e.attributes.push(AttributeSnapshot {
+            attribute: 1,
+            base: 20.0,
+            modifiers: Vec::new(),
+        });
+        e.meta.push((9, serializer::FLOAT, Value::Float(20.0)));
+        let (equipment, attributes) = (e.equipment.as_ptr(), e.attributes.as_ptr());
+        states.clear();
+        let e = states.add_reusing_equipment_and_attributes(2, 7, "minecraft:player");
+        assert_eq!((e.id, e.uuid, e.kind.as_str()), (2, 7, "minecraft:player"));
+        assert_eq!(
+            e.equipment,
+            [(0, None)],
+            "the entries the next fill rewrites in place"
+        );
+        assert_eq!(e.attributes.len(), 1);
+        assert_eq!(e.attributes[0].attribute, 1);
+        assert!(e.meta.is_empty(), "meta is still reset");
+        assert_eq!(
+            (e.equipment.as_ptr(), e.attributes.as_ptr()),
+            (equipment, attributes),
+            "their allocations are kept"
+        );
+        states.clear();
+        let e = states.add(3, 3, "minecraft:zombie");
+        assert!(
+            e.equipment.is_empty() && e.attributes.is_empty(),
+            "the plain reset clears them"
+        );
+        assert_eq!(
+            e.equipment.as_ptr(),
+            equipment,
+            "clearing keeps the allocation"
+        );
+    }
+
     /// The entity as added this tick, then its updates (one a tick).
     fn added(e: &EntityState) -> ServerEntity {
         ServerEntity::new(e, Some(100), &Riding::default())
