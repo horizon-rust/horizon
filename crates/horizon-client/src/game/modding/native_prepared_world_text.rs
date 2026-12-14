@@ -22,7 +22,7 @@ const BACKGROUND: u32 = 0x3F00_0000;
 /// Standard single-line height in font pixels.
 const LINE_HEIGHT: f32 = 9.0;
 
-type TextEpoch = (u64, u64, bool);
+type TextEpoch = (u64, u64, u64);
 
 struct PreparedWorldTextEntry {
     generation: u64,
@@ -35,7 +35,6 @@ struct PreparedWorldTextEntry {
 
 #[derive(Default)]
 pub(super) struct PreparedWorldTextStorage {
-    next: u64,
     entries: Vec<Option<PreparedWorldTextEntry>>,
 }
 
@@ -126,7 +125,7 @@ impl Game<'_> {
         (
             self.gui.atlas.revision,
             self.gui.atlas.font.epoch(),
-            horizon_client::lang::bidirectional(),
+            horizon_client::lang::generation(),
         )
     }
 
@@ -149,7 +148,8 @@ impl Game<'_> {
                 mod_quads += entry.bounds.quads as usize;
             }
         }
-        if mod_lines >= MAX_LINES_PER_MOD {
+        // Bound transient shaping work even for strings that produce no visible glyphs.
+        if mod_lines >= MAX_LINES_PER_MOD || text.len() > MAX_QUADS_PER_MOD * 4 {
             return Err(PreparedWorldTextError::CapacityExceeded);
         }
 
@@ -184,11 +184,12 @@ impl Game<'_> {
             return Err(PreparedWorldTextError::CapacityExceeded);
         }
 
-        storage.next = storage
-            .next
-            .checked_add(1)
+        // Split-screen games have independent slot arrays but share native mod state.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let generation = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .expect("prepared world text generation exhausted");
-        let generation = storage.next;
         let entry = PreparedWorldTextEntry {
             generation,
             owner,
@@ -279,11 +280,10 @@ mod tests {
     #[test]
     fn storage_lifecycle_enforces_epoch_owner_and_retirement() {
         let mut storage = PreparedWorldTextStorage::default();
-        let epoch1 = (1, 1, false);
-        let epoch2 = (2, 1, false);
+        let epoch1 = (1, 1, 1);
+        let epoch2 = (2, 1, 1);
         let bounds = PreparedWorldTextBounds::new(24.0, 9.0, [-12.0, 0.0], [12.0, 9.0], 4);
 
-        storage.next = 1;
         storage.entries.push(Some(PreparedWorldTextEntry {
             generation: 1,
             owner: None,
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn storage_retire_disabled_drops_only_disabled_mod_entries() {
         let mut storage = PreparedWorldTextStorage::default();
-        let epoch = (1, 1, false);
+        let epoch = (1, 1, 1);
         let bounds = PreparedWorldTextBounds::new(10.0, 9.0, [-5.0, 0.0], [5.0, 9.0], 1);
         storage.entries.push(Some(PreparedWorldTextEntry {
             generation: 1,
@@ -502,7 +502,30 @@ mod tests {
             assert_ne!(fresh, handle);
             assert_eq!(handle.bounds(game), Err(PreparedWorldTextError::Stale));
             assert!(fresh.bounds(game).is_ok());
+            let original = game.prepared_world_texts.take();
+            let guest = game
+                .prepare_world_text("Guest", 0xFFFF_FFFF, false)
+                .unwrap();
+            assert_eq!(fresh.bounds(game), Err(PreparedWorldTextError::Stale));
+            game.prepared_world_texts.replace(original);
+            assert_eq!(guest.destroy(game), Err(PreparedWorldTextError::Stale));
             fresh.destroy(game).unwrap();
+
+            use horizon_client::lang::{Language, scoped};
+            scoped(Language::of("en_us", []), || {
+                let line = game
+                    .prepare_world_text("Hello", 0xFFFF_FFFF, false)
+                    .unwrap();
+                assert!(line.bounds(game).is_ok());
+                scoped(Language::of("fr_fr", []), || {
+                    assert_eq!(line.bounds(game), Err(PreparedWorldTextError::Stale));
+                    assert_eq!(
+                        draw_ctx(game, &mut draw)
+                            .prepared_text(line, &WorldTextPlacement::new(at, WorldDepth::Tested)),
+                        Err(PreparedWorldTextError::Stale)
+                    );
+                });
+            });
         });
     }
 }

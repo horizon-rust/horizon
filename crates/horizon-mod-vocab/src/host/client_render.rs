@@ -35,6 +35,8 @@ pub trait ClientRenderClientHost {
     /// with the next frame. The handle is owned by the calling mod and becomes
     /// [`PreparedWorldTextError::Stale`] on [`destroy_prepared_world_text`](Self::destroy_prepared_world_text),
     /// owner mod disable, world close, or any resource, font, or language reload.
+    /// A line may contain up to 256 KiB of UTF-8. Each mod can retain up to 1,024 lines
+    /// and 65,536 quads in total, including backgrounds.
     #[access(PublishedResources)]
     fn prepare_world_text(
         &self,

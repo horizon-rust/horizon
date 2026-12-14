@@ -222,7 +222,7 @@ impl PreparedWorldTextBounds {
 #[derive(horizon_mod_api_macros::Wire)]
 pub enum PreparedWorldTextError {
     /// The handle belongs to another mod, was destroyed, its owner was disabled,
-    /// or resources, fonts, or language direction changed since it was prepared.
+    /// or resources, fonts, or language reloaded since it was prepared.
     /// Re-enabling or slot reuse cannot revive it.
     Stale,
     /// The calling mod's prepared world text capacity would be exceeded.
