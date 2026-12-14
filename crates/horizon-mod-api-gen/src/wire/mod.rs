@@ -363,7 +363,7 @@ pub(super) fn surface<'a>(
     surface_reading(root, included, None)
 }
 
-/// Half-open private record ranges first allocated while resolving native-only hooks.
+/// Half-open private record ranges first allocated while resolving exported hook methods.
 pub(super) type NativeHookRecords = std::collections::BTreeMap<String, Vec<(usize, usize)>>;
 
 /// [`surface`]; with `missing`, a listed boundary trait the tree does not have is pushed there
@@ -465,8 +465,7 @@ fn surface_with_records<'a>(
             if native_only {
                 excused.push((*owner, name.clone()));
             }
-            let record_hook = native_only
-                && native_records.is_some()
+            let record_hook = native_records.is_some()
                 && exports().contains(owner)
                 && hooks.iter().any(|(_, hook_name)| hook_name == &name);
             let first_record = types.defs.len();
