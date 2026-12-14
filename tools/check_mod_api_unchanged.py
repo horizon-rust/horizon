@@ -511,11 +511,19 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         return nothing
     if "hook-notes.md" in changed:
         revisions = load_note_updates(Path(head_root or ROOT) / NOTE_UPDATES)
+        base_notes = read_text(base_dir / "hook-notes.md", [base_root] if base_root else [])
+        head_notes = read_text(head_dir / "hook-notes.md", [head_root] if head_root else [])
         if not notes_only_add_sections(
-                read_text(base_dir / "hook-notes.md", [base_root] if base_root else []),
-                read_text(head_dir / "hook-notes.md", [head_root] if head_root else []),
-                allow_new=bool(hooks), revisions=revisions):
-            print("Additive explanation stage: hook notes")
+                base_notes, head_notes, allow_new=bool(hooks), revisions=revisions):
+            heading = "## Hook and helper capabilities"
+            old = next((section for section in note_sections(base_notes)
+                        if section.startswith(heading + "\n")), "")
+            new = next((section for section in note_sections(head_notes)
+                        if section.startswith(heading + "\n")), "")
+            key = (heading, hashlib.sha256(old.encode()).hexdigest(), hashlib.sha256(new.encode()).hexdigest())
+            print("Additive explanation stage: hook notes; sections "
+                  f"{len(note_sections(base_notes))}/{len(note_sections(head_notes))}; "
+                  f"revision {key in revisions}; hashes {key[1]}/{key[2]}")
             return nothing
     calls, handlers = set(), set()
     if GUEST_WIRE in changed:
