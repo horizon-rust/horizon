@@ -113,10 +113,7 @@ pub struct EntityState {
 }
 
 impl EntityState {
-    /// The entity `id` of type `kind` as a fresh state has it: at the origin,
-    /// at rest, with no data, equipment or attributes. Keeps the allocations
-    /// of the strings and vectors it held.
-    pub fn reset(&mut self, id: i32, uuid: u128, kind: &str) {
+    fn reset_fields(&mut self, id: i32, uuid: u128, kind: &str) {
         self.id = id;
         self.uuid = uuid;
         self.kind.clear();
@@ -128,11 +125,7 @@ impl EntityState {
         self.acceleration_power = None;
         self.minecart_steps = None;
         self.data = 0;
-        self.meta.clear();
         self.forced_meta = [0; 4];
-        self.defaults.clear();
-        self.equipment.clear();
-        self.attributes.clear();
         self.precise = false;
         self.vertical_collision = false;
         self.horizontal_collision = false;
@@ -146,6 +139,30 @@ impl EntityState {
         self.watching = false;
         self.hidden = None;
         self.tracking_range = None;
+    }
+
+    /// The entity `id` of type `kind` as a fresh state has it: at the origin,
+    /// at rest, with no data, equipment or attributes. Keeps the allocations
+    /// of the strings and vectors it held.
+    pub fn reset(&mut self, id: i32, uuid: u128, kind: &str) {
+        self.reset_fields(id, uuid, kind);
+        self.meta.clear();
+        self.defaults.clear();
+        self.equipment.clear();
+        self.attributes.clear();
+    }
+
+    /// Reset a state whose equipment and attributes will be overwritten in place.
+    /// Their existing entries stay alive so their nested allocations can be reused.
+    pub(crate) fn reset_reusing_equipment_and_attributes(
+        &mut self,
+        id: i32,
+        uuid: u128,
+        kind: &str,
+    ) {
+        self.reset_fields(id, uuid, kind);
+        self.meta.clear();
+        self.defaults.clear();
     }
 }
 
@@ -172,6 +189,21 @@ impl States {
         let e = &mut self.list[self.len];
         self.len += 1;
         e.reset(id, uuid, kind);
+        e
+    }
+    /// The next state, retaining equipment and attribute entries for in-place replacement.
+    pub(crate) fn add_reusing_equipment_and_attributes(
+        &mut self,
+        id: i32,
+        uuid: u128,
+        kind: &str,
+    ) -> &mut EntityState {
+        if self.len == self.list.len() {
+            self.list.push(EntityState::default());
+        }
+        let e = &mut self.list[self.len];
+        self.len += 1;
+        e.reset_reusing_equipment_and_attributes(id, uuid, kind);
         e
     }
     pub fn push(&mut self, e: EntityState) {
