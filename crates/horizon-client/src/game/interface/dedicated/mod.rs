@@ -611,11 +611,9 @@ pub(super) fn cached_user_by_id(id: u128) -> Option<NameAndId> {
     USER_CACHE.lock().unwrap().as_mut()?.get_by_id(id)
 }
 
-/// A player in the user cache by name (any case) while their entry hasn't expired: no profile
-/// lookup, no offline player. The dedicated server's cache, and the integrated server's
-/// (loaded at its start); a legacy owner name off a dedicated server checks it before the
-/// offline fallback (`save::legacy_owner_uuid`).
-pub(crate) fn cached_user_by_name(name: &str) -> Option<NameAndId> {
+/// A player in the user cache by name (any case) while their entry hasn't expired, on a
+/// dedicated server: no profile lookup, no offline player.
+pub(super) fn cached_user_by_name(name: &str) -> Option<NameAndId> {
     USER_CACHE.lock().unwrap().as_ref()?.find_by_name(name)
 }
 
@@ -629,11 +627,11 @@ pub(crate) fn cached_user_by_name(name: &str) -> Option<NameAndId> {
 /// for — and caches the answer either way. A name nobody knows, or an
 /// invalid one, on an online-mode server is nobody. Installed at startup
 /// (`install_legacy_owner_resolver`); single player resolves no name
-/// through here and takes its session's known players and the integrated
-/// user cache first, then the offline player, as vanilla's
-/// cache-then-singleplayer branches (no profile lookup there). The caller
-/// has already taken a UUID spelling, as vanilla's codec read takes it
-/// first.
+/// through here and takes its session's known players first, then the
+/// offline player, as vanilla's cache-then-singleplayer branches (the
+/// integrated usercache.json and the profile lookup are gaps there:
+/// `rest-019`). The caller has already taken a UUID spelling, as vanilla's
+/// codec read takes it first.
 pub(crate) fn legacy_mob_owner_uuid(name: &str) -> Option<u128> {
     let mut guard = USER_CACHE
         .lock()

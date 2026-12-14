@@ -4730,13 +4730,13 @@ fn known_player_uuid(name: &str) -> Option<u128> {
 }
 /// How a legacy owner name becomes its player's UUID when nothing installed
 /// knows better: the known player's UUID if one joined under this name,
-/// else the integrated server's user cache (its game directory's file,
-/// loaded at its start, and its joins), else the offline player —
-/// vanilla's cache-first order, then its singleplayer branch. The
-/// profile-service lookup vanilla's cache makes off a dedicated server is
-/// not made here (a gap: `rest-019`). A dedicated server installs its
-/// resolver at startup (`OldUsersConverter.convertMobOwnerIfNecessary`
-/// over its user cache and the profile service).
+/// else the offline player — vanilla's cache-first order (this session's
+/// joins), then its singleplayer branch. The integrated server's
+/// usercache.json load and the profile-service lookup vanilla's cache
+/// makes are not consulted here (gaps: `rest-019`). A dedicated server
+/// installs its resolver at startup
+/// (`OldUsersConverter.convertMobOwnerIfNecessary` over its user cache and
+/// the profile service).
 static LEGACY_OWNER_RESOLVER: Mutex<Option<fn(&str) -> Option<u128>>> = Mutex::new(None);
 
 /// `DedicatedServer.initServer`'s installation of the legacy-owner resolver.
@@ -4755,9 +4755,7 @@ fn legacy_owner_uuid(name: &str) -> Option<u128> {
     match resolver {
         Some(resolve) => resolve(name),
         None => Some(
-            known_player_uuid(name)
-                .or_else(|| crate::game::dedicated::cached_user_by_name(name).map(|u| u.id))
-                .unwrap_or_else(|| horizon_protocol::crypto::offline_uuid(name)),
+            known_player_uuid(name).unwrap_or_else(|| horizon_protocol::crypto::offline_uuid(name)),
         ),
     }
 }
