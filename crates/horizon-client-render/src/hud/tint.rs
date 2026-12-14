@@ -23,8 +23,10 @@ pub const fn multiply_abgr(color: u32, tint: u32) -> u32 {
 
 impl HudBatch {
     /// Multiply the colour of every vertex added since `start` by straight-alpha
-    /// ARGB `argb`. `0xFFFFFFFF` is a no-op; `Blend::CitGlint` runs keep their
-    /// texture slot in the red channel and scale only their alpha intensity.
+    /// ARGB `argb`. `0xFFFFFFFF` is a no-op. `Blend::CitGlint` runs keep their
+    /// texture slot in the red channel: the tint alpha folds into their alpha
+    /// intensity and the tint RGB rides in `cit_tint`, which `fs_cit_glint`
+    /// multiplies by, so a layer's own colour is tinted like every other vertex.
     pub fn tint_since(&mut self, start: usize, argb: u32) {
         if argb == u32::MAX || start >= self.vertices.len() {
             return;
@@ -48,6 +50,7 @@ impl HudBatch {
             }
             for v in &mut self.vertices[r_start..r_end] {
                 v.color = multiply_abgr(v.color, alpha_only);
+                v.cit_tint = tint_abgr;
             }
             cursor = r_end;
         }
@@ -131,6 +134,53 @@ mod tests {
                 alpha,
                 multiply_abgr(cit_color, rgba(255, 255, 255, 0x80)).to_le_bytes()[3]
             );
+            assert_eq!(
+                v.cit_tint, tint_abgr,
+                "the RGB tint rides in cit_tint, separate from the slot in color"
+            );
         }
+        // Untinted vertices keep the neutral white cit_tint.
+        for v in &batch.vertices[..cit_start] {
+            assert_eq!(v.cit_tint, u32::MAX);
+        }
+    }
+
+    /// `fs_cit_glint`'s decode of `cit_tint`, mirrored so the encoding the
+    /// shader consumes is pinned here: packed ABGR bytes over 255.
+    fn shader_tint(cit_tint: u32) -> [f32; 3] {
+        let [r, g, b, _a] = cit_tint.to_le_bytes();
+        [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0]
+    }
+
+    #[test]
+    fn cit_glint_layer_colour_is_tinted_in_the_shader() {
+        let mut batch = HudBatch::scratch([320, 240]);
+        let quad = [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]];
+        let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let start = batch.vertices.len();
+        batch.quad_glint(quad, uv, uv, cit_glint::vertex_color(3, 1.0));
+        batch.blend_since(start, Blend::CitGlint(0));
+
+        // A blue CIT layer sample, untinted, stays blue.
+        let blue = [0.1, 0.2, 1.0];
+        let untinted = shader_tint(batch.vertices[start].cit_tint);
+        assert_eq!(untinted, [1.0, 1.0, 1.0]);
+        assert_eq!(
+            std::array::from_fn(|i| blue[i] * untinted[i]),
+            blue,
+            "opaque white must preserve the layer colour"
+        );
+
+        // Opaque red tint: the blue layer renders black (blue * red), not blue.
+        batch.tint_since(start, 0xFFFF_0000);
+        let v = &batch.vertices[start];
+        assert_eq!(v.color.to_le_bytes()[0], 3, "slot preserved");
+        let tint = shader_tint(v.cit_tint);
+        assert_eq!(tint, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            std::array::from_fn(|i| blue[i] * tint[i]),
+            [0.0, 0.0, 0.0],
+            "a blue CIT layer tinted opaque red must not stay blue"
+        );
     }
 }
