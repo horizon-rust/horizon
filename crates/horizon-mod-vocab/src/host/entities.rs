@@ -166,9 +166,18 @@ pub trait EntitiesBackend {
     fn entity_custom_name_visible(&self, entity: EntityRef) -> Option<bool>;
     /// Side: server.
     /// The category of the entity's type (`EntityType.getCategory`): a mob's
-    /// from its type, `Monster` for the dragon, `Misc` for every other kind.
+    /// from its type, a mod's general entity's as its type declared it
+    /// (`GeneralEntityCategory`), `Monster` for the dragon, `Misc` for every other kind.
     #[access(WorldOnly)]
     fn entity_classification(&self, entity: EntityRef) -> Option<MobCategory>;
+    /// Side: both.
+    /// The category of the entity type `kind` (`minecraft:zombie`) with no entity
+    /// (`EntityType.getCategory` of the type): a mob type's from its data, `Monster`
+    /// for `minecraft:ender_dragon`. None for a kind that is no mob type, such as
+    /// `minecraft:item` (`entity_classification` answers those for an entity), and for
+    /// a kind Horizon does not load. Purge and spawn-limit commands read it by type.
+    #[access(PublishedResources)]
+    fn entity_type_classification(&self, kind: &str) -> Option<MobCategory>;
     /// Side: server.
     /// Whether the entity is in its level: from when `entity_join_level` let
     /// it in (false while that hook runs for it and before) until it
@@ -211,8 +220,9 @@ pub trait EntitiesBackend {
     /// saved entity has, or the one a writable host gave it (`entity_uuid`
     /// gives one to an entity that has none). None for a mob that has none
     /// yet, and for a stale handle. Reads without a writable host, as a goal
-    /// does. Inside a goal a mob reads None (#21548); players and non-mob
-    /// entities still in the game read through the game host. API 410.
+    /// does. Inside a goal a mob answers from the game's UUID table by
+    /// entity id, the ticking mob and the snapshot's mobs alike; players and
+    /// non-mob entities still in the game read through the game host. API 410.
     #[access(WorldOnly)]
     fn entity_known_uuid(&self, entity: EntityRef) -> Option<u128>;
     /// Side: server.
@@ -616,8 +626,8 @@ pub trait EntitiesBackend {
     fn entity_tick_count(&self, entity: EntityRef) -> Option<i32>;
     /// Side: server.
     /// Whether the entity's model is hidden (`Entity.isInvisible`): the
-    /// invisibility effect on a player or a mob, a mob's or an armor stand's
-    /// flag.
+    /// invisibility effect on a player or a mob, a mob's, armor stand's,
+    /// item frame's or glow item frame's flag.
     #[access(WorldOnly)]
     fn entity_is_invisible(&self, entity: EntityRef) -> Option<bool>;
     /// Side: both.
@@ -1276,7 +1286,9 @@ pub trait EntitiesBackendMut {
     #[access(WorldOnly)]
     fn entity_set_portal_cooldown(&mut self, entity: EntityRef, ticks: i32) -> bool;
     /// Side: server.
-    /// Sets the entity's shared invisibility flag (`Entity.setInvisible`). Returns false for players and guests.
+    /// Sets the entity's shared invisibility flag (`Entity.setInvisible`) for
+    /// mobs, armor stands, item frames and glow item frames. Returns false for
+    /// players, guests and other kinds.
     #[access(WorldOnly)]
     fn entity_set_invisible(&mut self, entity: EntityRef, invisible: bool) -> bool;
     /// Side: server.

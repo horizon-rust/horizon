@@ -94,6 +94,14 @@ pub trait PlayersServerHost {
         view: Option<u32>,
     ) -> Result<(), TerrainViewError>;
     /// Side: server.
+    /// Whether `uuid` has an entry on the dedicated server's whitelist (`whitelist.json`), read
+    /// live (Bukkit's `OfflinePlayer.isWhitelisted`). It answers for the entry, not the gate: an
+    /// unlisted player is false even while the whitelist is off, and an entry stays true even when
+    /// the whitelist is off. False on a client, on an integrated server and anywhere no server list
+    /// is loaded. Read only; adding or removing entries is not part of this method.
+    #[access(WorldOnly)]
+    fn server_is_whitelisted(&self, uuid: u128) -> bool;
+    /// Side: server.
     /// The profile of the player with this UUID, as the server knows it,
     /// never asked of Mojang: an online player's whole profile (the properties
     /// the player list gives, so with those `player_set_profile_property` set),
@@ -123,6 +131,17 @@ pub trait PlayersServerHost {
         data: Compound,
     ) -> Result<(), OfflinePlayerDataRefusal>;
     /// Side: server.
+    /// The statistics of the player with this UUID as their `players/stats/<uuid>.json` file
+    /// holds them, in the text `player_statistics` returns (`ServerStatsCounter.toJson`:
+    /// `{"stats":{"minecraft:mined":{"minecraft:stone":3},...},"DataVersion":n}`), so a mod
+    /// can read the counters of a player who is not online (a stats command for an offline
+    /// name, Paper's `OfflinePlayer#getStatistic`). A player who is online reads as of their last
+    /// save, not their live counters: ask `player.statistics(host)` for them. None for a player
+    /// with no stats file, a file that is not a `stats` object of whole numbers that fit an
+    /// `i32`, a file over 4 MiB, and on a client or in a remote world. Reads only: the file is
+    /// never written.
+    #[access(WorldOnly)]
+    fn offline_player_statistics(&self, uuid: u128) -> Option<String>;
     /// Side: server.
     /// Writes a fresh saved player file for a UUID that never joined (`players/data/<uuid>.dat`):
     /// empty inventory and ender chest, full health and food, the world's default game mode, the
@@ -147,6 +166,47 @@ pub trait PlayersServerHost {
     /// [`Profiles::resolve_name`](crate::Profiles).
     #[access(WorldOnly)]
     fn profile_by_name(&self, name: &str) -> Option<GameProfile>;
+    /// Side: server.
+    /// The entries of one of the dedicated server's ban lists, in the list's order: name bans
+    /// (`banned-players.json`, `BanListKind::Players`) or address bans (`banned-ips.json`,
+    /// `BanListKind::Ips`). An expired ban stays listed until the server next checks it, as
+    /// vanilla's list does. Read only: adding or removing a ban is not part of this method
+    /// (Paper's `Bukkit.getBanList(type).getEntries()`). Empty on a client, on an integrated
+    /// server and where no server list is loaded.
+    #[access(WorldOnly)]
+    fn server_ban_list(&self, kind: BanListKind) -> Vec<BanRecord>;
+    /// Side: server.
+    /// Adds a player to the dedicated server's whitelist (`whitelist.json`, saved at once), by UUID and name
+    /// (Paper's `OfflinePlayer.setWhitelisted(true)`). Returns true when the entry was added. Returns false,
+    /// changing nothing, when the UUID is already listed, when the name is not 1 to 16 ASCII letters, digits or
+    /// underscores, and where no server list is loaded (a client, an integrated server). An online player is not
+    /// kicked and the whitelist's on or off state is not changed.
+    #[access(WorldOnly)]
+    fn whitelist_add(&mut self, uuid: u128, name: &str) -> bool;
+    /// Side: server.
+    /// The entries of the dedicated server's whitelist (`whitelist.json`), in the list's order, each as a
+    /// profile with its UUID and name and no properties (the file keeps none). Read only, live: Paper's
+    /// `Bukkit.getWhitelistedPlayers()`. Empty on a client, on an integrated server and where no server list
+    /// is loaded.
+    #[access(WorldOnly)]
+    fn server_whitelist(&self) -> Vec<GameProfile>;
+    /// Side: server.
+    /// Removes a player from the dedicated server's whitelist by UUID (`whitelist.json`, saved at once), as
+    /// Paper's `OfflinePlayer.setWhitelisted(false)` does. Returns true when an entry was removed; false when
+    /// the UUID was not listed or no server list is loaded (a client, an integrated server). An online player
+    /// is not kicked and the whitelist's on or off state is not changed.
+    #[access(WorldOnly)]
+    fn whitelist_remove(&mut self, uuid: u128) -> bool;
+    /// Side: server.
+    /// When the player with this UUID last played, in milliseconds since the Unix epoch
+    /// (Paper's `OfflinePlayer#getLastPlayed`): the current time for a player who is on now,
+    /// else the time their player file was last saved (their leaving, or a periodic save of a
+    /// player who has since gone). None when the server has no file for them, which is also how
+    /// a mod tells a player who never joined (`OfflinePlayer#hasPlayedBefore` is
+    /// `player_last_played(uuid).is_some()` for a player who is not on), and where no world is
+    /// open to read from.
+    #[access(WorldOnly)]
+    fn player_last_played(&self, uuid: u128) -> Option<i64>;
     /// Side: server.
     /// Sends `player` their command tree again, as vanilla does on join, respawn, dimension
     /// change and an operator change: the tree their permission level may use, with the mods' say
@@ -324,6 +384,15 @@ pub trait PlayersClientHost {
     /// from `player_tick_pre`). A spectator or no local player is left alone.
     #[access(WorldOnly)]
     fn set_local_player_on_ground(&mut self, on_ground: bool);
+    /// Side: client.
+    /// For a client mod: sets the local player's raw glide flag
+    /// (`LivingEntity.startFallFlying`), typically from `player_tick_pre` so the tick's own
+    /// glide detection sends `START_FALL_FLYING` as a jump-started glide does. Does not run
+    /// `Player.tryToStartFallFlying` eligibility checks (glider item, ground, flight,
+    /// levitation, fluid or vehicle); this is a client prediction that the server may clear.
+    /// True when the client has a local player; false otherwise.
+    #[access(WorldOnly)]
+    fn start_local_player_gliding(&mut self) -> bool;
 }
 /// The handles' reads of the `players` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -504,6 +573,14 @@ pub trait PlayersBackend {
     #[access(WorldOnly)]
     fn player_permission_level(&self, player: PlayerRef) -> Option<u8>;
     /// Side: server.
+    /// `MinecraftServer.isSingleplayerOwner`: whether `player` is the integrated
+    /// server's owner, comparing the connected player's name with the launch
+    /// profile's name ignoring case (UUIDs are not compared, and permission
+    /// level does not affect the answer). `false` on a dedicated server, on a
+    /// client, or for a stale or unavailable handle.
+    #[access(WorldOnly)]
+    fn player_is_singleplayer_owner(&self, player: PlayerRef) -> bool;
+    /// Side: server.
     /// `Player.hasInfiniteMaterials`: the `instabuild` ability, which
     /// creative mode gives.
     #[access(WorldOnly)]
@@ -546,6 +623,14 @@ pub trait PlayersBackend {
         face: BlockFace,
         stack: &ItemStack,
     ) -> Option<bool>;
+    /// Side: server.
+    /// `ServerLevel.mayInteract(player, pos)`: whether spawn protection and the
+    /// world border permit interaction at this block. This is one check to use
+    /// before a player-directed write, alongside any applicable build and item
+    /// rules. None for a stale or unavailable player or one in another level
+    /// than the one in place.
+    #[access(WorldOnly)]
+    fn player_may_interact(&self, player: PlayerRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
     /// `ServerPlayer.canHarmPlayer(other)`: whether `player` may hurt `other`: the `pvp` game
     /// rule is on, and their teams allow it (allies on a team without friendly fire cannot,
@@ -1682,6 +1767,8 @@ pub trait PlayersBackendMut {
     /// (not the level in place, where the player is), `UnknownState`, `OutOfWorld`, `NotLoaded`
     /// and `Unchanged` (that state already stands there, or the write was refused as
     /// `level_set_block` returns false).
+    /// Before calling this for a player-directed action, use `PlayerRef::may_interact`
+    /// to check spawn protection and the world border.
     #[access(WorldOnly)]
     fn player_place_block(
         &mut self,
@@ -1871,4 +1958,21 @@ pub trait PlayersBackendMut {
     /// stale, unavailable or fake player and a client.
     #[access(WorldOnly)]
     fn player_select_entities(&mut self, player: PlayerRef, token: &str) -> Option<Vec<EntityRef>>;
+    /// Side: server.
+    /// `BlockState.getCloneItemStack(level, pos, include_data)`: the stack Pick Block gives
+    /// this player for the block at `pos`, before `addBlockDataToItem`. Returns the block's
+    /// own clone item (such as a crop's seed or a piston head's piston) unless a block part's
+    /// `clone_item_stack` answers in its place (run with this player as the acting player).
+    /// Block-entity data is not copied onto the stack; reach and game mode are not checked,
+    /// and nothing is given to the player. None for air (an empty stack), a stale or
+    /// unavailable player, a dead player, a level other than the one in place, an unloaded
+    /// position, or a client.
+    #[access(WorldOnly)]
+    fn player_clone_item_stack(
+        &mut self,
+        player: PlayerRef,
+        level: LevelRef,
+        pos: [i32; 3],
+        include_data: bool,
+    ) -> Option<ItemStack>;
 }

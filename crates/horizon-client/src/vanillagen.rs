@@ -347,6 +347,10 @@ impl VanillaTerrain {
     pub fn sea_level(&self) -> i32 {
         self.generator.sea_level()
     }
+    /// Whether this terrain was built by `FlatLevelSource` (`minecraft:flat`).
+    pub fn is_flat(&self) -> bool {
+        self.flat
+    }
     /// Whether the terrain is the noise's: not a superflat world's layers or a mod's chunk
     /// generator's terrain, whose `spawnOriginalMobs` places nothing and whose far ring is not
     /// the noise's.
@@ -1289,6 +1293,14 @@ impl ChunkGenerator for VanillaTerrain {
     fn is_decorated(&self, proto: &Proto) -> bool {
         matches!(proto.downcast_ref::<VanillaProto>(), Some(VanillaProto::Ready(c)) if c.is_decorated())
     }
+    /// A chunk whose generation threw (`proto`): the streamer keeps the column
+    /// ungenerated and asks for it again rather than writing an empty one.
+    fn generated(&self, proto: &Proto) -> bool {
+        matches!(
+            proto.downcast_ref::<VanillaProto>(),
+            Some(VanillaProto::Ready(_))
+        )
+    }
     fn proto_status(&self, proto: &Proto) -> Option<horizon_world::chunk_status::ChunkStatus> {
         let VanillaProto::Ready(chunk) = proto.downcast_ref::<VanillaProto>()? else {
             return None;
@@ -1468,6 +1480,10 @@ impl ChunkGenerator for VanillaTerrain {
         let proto = proto.downcast::<VanillaProto>().expect("vanilla proto");
         let mut chunk = match *proto {
             VanillaProto::Ready(c) => c,
+            // Unreachable since failed proto chunks stopped reaching a finish
+            // job (`ChunkGenerator::generated`): the empty column this makes is
+            // what used to be saved for a chunk whose generation failed. Kept as
+            // the last resort of a generator bound to this method alone.
             VanillaProto::Failed(x, z) => return Chunk::with_layout(x, z, self.layout()),
         };
         // A mod's shape goes on before the chunk is lit, saved or sent: nobody sees it without.
