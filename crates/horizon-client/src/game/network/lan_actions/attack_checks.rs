@@ -300,7 +300,10 @@ mod tests {
         assert_eq!(disconnects(&rx), vec![], "a spear in hand");
         // handleAttack ends before Player.attack for a piercing main hand:
         // a raw Attack packet on the pig lands nothing (a spear jabs only
-        // through the Stab player action).
+        // through the Stab player action). Recharge the swing the first
+        // hit spent first, so a blow that did land would hurt the pig —
+        // without the skip this assertion fails.
+        game.as_guest(2, |g| g.attack_ticks = 100).unwrap();
         attack(&mut game, 2, pig);
         assert_eq!(disconnects(&rx), vec![], "a spear against the pig");
         assert_eq!(
