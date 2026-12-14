@@ -266,6 +266,31 @@ impl Game<'_> {
             }));
         }
     }
+    /// `send_creative_slots_body` for only the slots changed since `before`: a creative give
+    /// syncs the slots it filled without flushing unrelated slots a menu click predicted.
+    pub(super) fn send_creative_slots_since_body(&mut self, before: &[Option<ItemStack>]) {
+        if !self.creative {
+            return;
+        }
+        let stacks = self.creative_stacks();
+        let Some(r) = self.remote.as_mut() else {
+            return;
+        };
+        let mut changed = Vec::new();
+        for (i, stack) in stacks.into_iter().enumerate() {
+            if before.get(i) != Some(&stack) && stack != r.synced[i] {
+                r.synced[i] = stack.clone();
+                changed.push((creative_sync_slot(i), stack));
+            }
+        }
+        for (slot, stack) in changed {
+            let item = self.to_network(&stack);
+            self.send(S::SetCreativeModeSlot(play::SetCreativeModeSlot {
+                slot,
+                item,
+            }));
+        }
+    }
     /// Inventory as the server last described it.
     pub(super) fn remote_synced_body(&mut self) {
         let stacks = self.creative_stacks();

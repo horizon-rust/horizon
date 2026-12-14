@@ -196,6 +196,20 @@ impl crate::NoBackend for CreativeGiveError {
     }
 }
 
+impl std::fmt::Display for CreativeGiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable => f.write_str("creative give is unavailable: not in a loaded world"),
+            Self::NotCreative => f.write_str("creative give requires creative mode"),
+            Self::Stack(error) => write!(
+                f,
+                "the stack was refused at the item conversion boundary: {error:?}"
+            ),
+        }
+    }
+}
+impl std::error::Error for CreativeGiveError {}
+
 /// The two nonempty portions of a consuming split. Either portion can be absent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

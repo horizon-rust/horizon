@@ -170,7 +170,7 @@ impl Game<'_> {
                     }
                 }
                 let grid = &grid[..size * size];
-                let scale = |id: i32| self.maps.data.get(&id).map(|m| m.scale);
+                let scale = |id: i32| self.maps.data.get(id).map(|m| m.scale);
                 let recipes = self.recipes();
                 let matched = recipes.find_with_dimensions(
                     &self.loop_context,
@@ -318,17 +318,17 @@ impl Game<'_> {
             .map(|left| left.try_into_api().map_err(|e| e.into_write_error().into()))
             .transpose()
     }
-    /// Inserts an already-admitted creative stack using its own `max_stack_size` and syncs any
-    /// changed slots immediately on a remote client.
+    /// Inserts an already-admitted creative stack using its own `max_stack_size` and syncs the
+    /// slots it changed immediately on a remote client.
     fn creative_give_engine_stack(&mut self, stack: ItemStack) -> Option<ItemStack> {
-        let max = stack.max_stack_size(self.items());
+        let stacks_before = self.creative_stacks();
         let before = stack.count;
-        let remainder = self.add_stack_to_inventory_with_max(stack, max);
+        let remainder = self.add_stack_to_inventory(stack);
         let added = remainder
             .as_ref()
             .map_or(before, |left| before - left.count);
         if added > 0 {
-            self.send_creative_slots();
+            self.send_creative_slots_since(&stacks_before);
         }
         remainder
     }

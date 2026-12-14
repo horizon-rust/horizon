@@ -234,6 +234,7 @@ fn sprint_hit_on_boat_cart_crystal_or_shulker_bullet_slows_attacker() {
             time: 0,
             beam: None,
             invulnerable: false,
+            fire_ticks: 0,
             fall: (false, 0.0),
             motion: Vec3::ZERO,
             rotation: [0.0, 0.0],
@@ -314,6 +315,9 @@ fn creative_give_stack_preserves_components_respects_stack_limit_and_syncs_immed
     use mod_api::{CreativeGiveError, Identifier, StackWriteError};
 
     with_pressing_game(|game, packets, _| {
+        // The fixture puts a stick in the selected slot; start from the empty inventory the
+        // assertions and the insertion below assume.
+        game.inventory.iter_mut().for_each(|slot| *slot = None);
         let snbt = r#"{id:"minecraft:stone",count:3,components:{"minecraft:max_stack_size":4,"minecraft:custom_name":"Marked","minecraft:custom_data":{tag:7b}}}"#;
         let stack = ItemsHost::item_from_snbt(game, snbt).expect("valid SNBT stack");
 
@@ -419,17 +423,23 @@ fn creative_give_stack_preserves_components_respects_stack_limit_and_syncs_immed
         );
         assert!(sent(packets).is_empty());
 
-        // Legacy give wrapper still works and syncs immediately.
+        // Legacy give wrapper still works and syncs immediately, sending only the slot it
+        // filled: slot 3 holds an unsynced menu prediction the give must not flush.
         game.inventory[1] = None;
         game.remote_synced();
+        game.inventory[3] = None;
         let stone_key = ItemsHost::item_key(game, &Identifier::parse("minecraft:stone").unwrap())
             .expect("stone key");
         assert_eq!(ItemsClientHost::give(game, stone_key, 2), Ok(()));
         assert_eq!(game.inventory[1].as_ref().map(|s| s.count), Some(2));
-        assert!(
-            sent(packets)
+        let legacy_sent = sent(packets);
+        assert_eq!(
+            legacy_sent
                 .iter()
-                .any(|p| p == "minecraft:set_creative_mode_slot")
+                .filter(|p| p.as_str() == "minecraft:set_creative_mode_slot")
+                .count(),
+            1,
+            "legacy give must sync only its own slot: {legacy_sent:?}"
         );
 
         // Missing player is refused as Unavailable without sending anything.
