@@ -498,9 +498,13 @@ pub(crate) fn install_stack_hooks() {
 
 struct ApiSlot<'a> {
     engine: &'a mut dyn crate::menu::SlotView,
+    direction: mod_api::StackedOnOtherDirection,
     invalid: bool,
 }
 impl mod_api::item::menu::SlotView for ApiSlot<'_> {
+    fn stacking_direction(&self) -> mod_api::StackedOnOtherDirection {
+        self.direction
+    }
     fn item(&self) -> Option<ApiStack> {
         self.engine.item().and_then(|s| s.try_into_api().ok())
     }
@@ -626,6 +630,7 @@ pub(crate) fn stacked_on_other(
     let mut run = |clicked: &mut dyn crate::menu::SlotView| {
         let mut slot = ApiSlot {
             engine: clicked,
+            direction: event.direction,
             invalid: false,
         };
         let mut api = mod_api::item::menu::StackedOnOther {
@@ -635,7 +640,6 @@ pub(crate) fn stacked_on_other(
             container: event.container,
             container_slot: event.container_slot,
             primary: event.primary,
-            direction: event.direction,
             carried: mod_api::item::menu::CarriedAccess(&mut carried),
             clicked: &mut slot,
             cancellation_result,

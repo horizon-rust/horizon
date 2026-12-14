@@ -311,12 +311,9 @@ impl Menu {
             } else {
                 (false, false)
             };
-            let carried_took = if carried_canceled {
+            if carried_canceled {
                 carried_handled
-            } else {
-                self.carried_bundle_click(env, s, primary)
-            };
-            if carried_took {
+            } else if self.carried_bundle_click(env, s, primary) {
                 true
             } else {
                 let (clicked_canceled, clicked_handled) = if has_mods && self.slot(s).is_some() {

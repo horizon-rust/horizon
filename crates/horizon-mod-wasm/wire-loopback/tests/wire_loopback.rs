@@ -1162,7 +1162,6 @@ fn wire_loopback_nested_tuple_reference_writes_back() {
         container: 0,
         container_slot: 0,
         primary: true,
-        direction: mod_api::StackedOnOtherDirection::Event,
         carried: mod_api::item::menu::CarriedAccess(&mut carried),
         clicked: &mut clicked,
         cancellation_result: false,

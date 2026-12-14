@@ -1338,6 +1338,12 @@ mod stack_count_tests {
             r#"trait Hooks { /// Doc.
             #[hook(side="both", contract="cancel", out="canceled", isolate=true, part="item")]
             fn stacked(); }"#,
+            r#"trait Hooks { /// Doc.
+            #[hook(side="both", contract="cancel", out="canceled", owner="owner", part="item")]
+            fn stacked(); }"#,
+            r#"trait Hooks { /// Doc.
+            #[hook(side="both", contract="cancel", out="canceled", answered_by="mod", part="item")]
+            fn stacked(); }"#,
         ] {
             assert!(parse(bad).is_err(), "expected error for {bad}");
         }

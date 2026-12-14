@@ -663,7 +663,9 @@ fails when:
   by its name and signature hash, so the import positions after it may move, as may the record numbers of the types
   after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
   `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms; an existing
-  handler's stay as they were. Every other forwarder stays as it was.
+  handler's stay as they were. A global hook can add an `ItemPart` override under the same `HookId` (`part = "item"`):
+  only the dispatch id and receiver of the new arm may differ from the global arm. The global arm and every
+  other existing forwarder stay as they were.
 
 A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>.rs` module is accepted with that new source file.
 

@@ -435,7 +435,7 @@ impl SlotView for MenuSlotView<'_, '_> {
     }
 }
 
-/// NeoForge's `ItemStackedOnOtherEvent`, before either item override.
+/// NeoForge's `ItemStackedOnOtherEvent` or one item's click override, by direction.
 #[inline(never)]
 pub fn native_item_stacked_on_other(
     context: &LoopContext,
@@ -3874,7 +3874,7 @@ pub(crate) mod tests {
 
     /// A test `Env` with no vanilla data: the anvil's and grindstone's own
     /// results don't matter where the mods answer.
-    pub(super) fn bare_env(test: impl FnOnce(&Env)) {
+    pub(crate) fn bare_env(test: impl FnOnce(&Env)) {
         bare_env_in(&crate::test_resources::loop_context(LoopSide::Server), test)
     }
 

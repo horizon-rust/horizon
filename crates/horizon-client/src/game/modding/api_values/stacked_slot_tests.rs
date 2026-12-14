@@ -229,7 +229,7 @@ fn item_parts_dispatch_in_vanilla_order_and_distinguish_set_from_take() {
             self.log
                 .lock()
                 .unwrap()
-                .push((self.tag, event.event.direction));
+                .push((self.tag, event.event.direction()));
             if self.use_set {
                 let mut next = event.event.clicked.item().unwrap();
                 next.set_count(3).unwrap();
@@ -271,7 +271,7 @@ fn item_parts_dispatch_in_vanilla_order_and_distinguish_set_from_take() {
             self.log
                 .lock()
                 .unwrap()
-                .push(("global", event.event.direction));
+                .push(("global", event.event.direction()));
             match self.global_cancel {
                 Some(result) => {
                     event.event.cancellation_result = result;
@@ -347,7 +347,7 @@ fn item_parts_dispatch_in_vanilla_order_and_distinguish_set_from_take() {
                 cancellation_result: false,
             };
             api_values::stacked_on_other(&context, &mut event, &mut canceled);
-            if canceled && event.cancellation_result {
+            if canceled {
                 break;
             }
         }
@@ -428,7 +428,7 @@ fn item_parts_dispatch_in_vanilla_order_and_distinguish_set_from_take() {
                 cancellation_result: false,
             };
             api_values::stacked_on_other(&context, &mut event, &mut canceled);
-            if canceled && event.cancellation_result {
+            if canceled {
                 break;
             }
         }

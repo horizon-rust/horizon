@@ -89,6 +89,8 @@ pub enum LogicalSide {
 }
 /// Operations on the clicked slot, including its placement and take rules.
 pub trait SlotView {
+    /// The phase of the pickup click that lent this slot.
+    fn stacking_direction(&self) -> StackedOnOtherDirection;
     fn item(&self) -> Option<ItemStack>;
     /// Test placement without imposing resident stack count or damage maxima.
     /// Unknown item identities or unrepresentable component payloads still refuse.
@@ -135,10 +137,15 @@ pub struct StackedOnOther<'a> {
     pub container: usize,
     pub container_slot: usize,
     pub primary: bool,
-    pub direction: StackedOnOtherDirection,
     pub carried: CarriedAccess<'a>,
     pub clicked: &'a mut dyn SlotView,
     pub cancellation_result: bool,
+}
+impl StackedOnOther<'_> {
+    /// Read the phase through the borrowed slot, keeping the global event's wire layout unchanged.
+    pub fn direction(&self) -> StackedOnOtherDirection {
+        self.clicked.stacking_direction()
+    }
 }
 /// What `AnvilUpdateEvent` asks about once `createResult` made vanilla's
 /// result with a left input, and what the mods may change: the `output`,

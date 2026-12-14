@@ -11,7 +11,8 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
   (`cargo horizon-mod update` reports signature-hash changes for declared internals);
 - a path a native mod could declare without a kind that gains a second kind (E_INTERNAL_AMBIGUOUS), always;
 - any other difference in the generated files, except an added hook's own catalog, note sections and dispatch,
-  or an added host call's guest forwarder and generated numbering, with --allow-added. An additive change
+  a new ItemPart arm sharing an unchanged global hook, or an added host call's guest forwarder and generated
+  numbering, with --allow-added. An additive change
   may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
 The injection points' outputs (points.json, points_generated.rs) are never compared: `[[inject]]` and its points are
 removed (#19576), and a base that still writes them compares without them. The mod API's types and calls are the surface report's
@@ -181,6 +182,46 @@ def native_hook_records(path):
             for spans in intervals.values()):
         raise ValueError(f"{NATIVE_HOOK_RECORDS} has invalid index ranges")
     return intervals
+
+
+def guest_wire_without_shared_items(guest, base):
+    """A global cancel hook can gain an ItemPart override under the same HookId. The arm is new, not the
+    catalog name. Only its numeric id and receiver may differ from the global arm: even the record numbers
+    must match within this build. The caller still compares the entire retained dispatch against the base."""
+    existing, globals_before = set(), set()
+    for arm in GUEST_ARM.finditer(base, max(base.find(GUEST_DISPATCH), 0)):
+        if GUEST_HOOK_ARM.match(arm[0]) and (call := GUEST_HOOK_CALL.search(arm[0])):
+            if not (handler := GUEST_HANDLER_ARM.match(arm[0])):
+                globals_before.add(call[1])
+            elif handler[1] == "ItemPart":
+                existing.add(call[1])
+    eligible = globals_before - existing
+    if not eligible:
+        return guest, set()
+
+    ids, globals_now, candidates = set(), {}, {}
+    for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0)):
+        number = int(arm[0].split(" ", 1)[0])
+        if number in ids:
+            return guest, set()
+        ids.add(number)
+        receiver = GUEST_HOOK_ARM.match(arm[0])
+        if not receiver or not (call := GUEST_HOOK_CALL.search(arm[0])) or call[1] not in eligible:
+            continue
+        name = call[1]
+        if not (handler := GUEST_HANDLER_ARM.match(arm[0])):
+            globals_now[name] = arm[0][receiver.end():]
+        elif handler[1] == "ItemPart":
+            if name in candidates:
+                return guest, set()
+            candidates[name] = (arm, arm[0][receiver.end():])
+
+    added = set()
+    for name, (arm, body) in reversed(candidates.items()):
+        if body == globals_now.get(name):
+            guest = guest[:arm.start()] + guest[arm.end():]
+            added.add(name)
+    return guest, added
 
 
 def guest_wire_without_hooks(guest, hooks, base, *, added_calls=False, native_records=None):
@@ -491,9 +532,9 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
 
 
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
-    """The catalog hooks, host calls, handler traits and parts modules the head adds, when they explain every
-    generated difference; four empty sets when they don't."""
-    nothing = set(), set(), set(), set()
+    """The catalog hooks, host calls, handler traits, parts modules and shared item overrides the head adds,
+    when they explain every generated difference; empty sets when they don't."""
+    nothing = set(), set(), set(), set(), set()
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
         return nothing
@@ -513,7 +554,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 read_text(head_dir / "hook-notes.md", [head_root] if head_root else []),
                 allow_new=bool(hooks), revisions=revisions):
             return nothing
-    calls, handlers = set(), set()
+    calls, handlers, shared = set(), set(), set()
     if GUEST_WIRE in changed:
         base = read_text(base_dir / GUEST_WIRE, [base_root] if base_root else [])
         head = read_text(head_dir / GUEST_WIRE, [head_root] if head_root else [])
@@ -522,6 +563,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         if head is None:
             return nothing
         head, handlers = guest_wire_without_handlers(head, base, handlers_taken_by_calls(full, calls))
+        head, shared = guest_wire_without_shared_items(head, base)
         if hooks:
             try:
                 native_records = native_hook_records(head_dir / NATIVE_HOOK_RECORDS)
@@ -536,13 +578,13 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
             head, base = records_in_order(head), records_in_order(base)
             explained = head
         else:
-            explained = None
+            explained = head if shared else None
         if explained != base:
             if explained is not None:
                 print(f"{GUEST_WIRE} differs after the added hooks and host calls, first at: "
                       + first_difference(explained, base)[:300])
             return nothing
-    return hooks, calls, handlers, parts
+    return hooks, calls, handlers, parts, shared
 
 
 def internal_entries(text):
@@ -764,7 +806,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     explained = False
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
-        hook_additions, call_additions, handler_additions, parts_additions = explained_additions(
+        hook_additions, call_additions, handler_additions, parts_additions, shared = explained_additions(
             base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
@@ -774,7 +816,9 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
             print("Handler traits added with them (accepted): " + ", ".join(sorted(handler_additions)))
         if parts_additions:
             print("Parts modules added (accepted): " + ", ".join(sorted(parts_additions)))
-        explained = bool(hook_additions or call_additions or parts_additions)
+        if shared:
+            print("ItemPart overrides sharing global hooks (accepted): " + ", ".join(sorted(shared)))
+        explained = bool(hook_additions or call_additions or parts_additions or shared)
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)
