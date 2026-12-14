@@ -254,5 +254,24 @@ fn console_and_rcon_kick_take_the_selector() {
         .find(|g| g.name == "robot")
         .expect("the fake player");
     assert!(robot.disconnect_pending, "{said:?}");
+
+    // A fake sharing a real player's name is a different identity: kicking
+    // that name kicks the real player only, not the fake namesake.
+    game.fake_player(level, 101, "Alice")
+        .expect("a fake player sharing Alice's name");
+    reset(&mut game);
+    let said = capture_log(|| game.console_line(&mut state, "kick Alice"));
+    assert_eq!(disconnects(&alice), [kicked()], "{said:?}");
+    assert!(disconnects(&bob).is_empty(), "{said:?}");
+    let fake_alice = game
+        .lan
+        .as_ref()
+        .unwrap()
+        .hub
+        .guests
+        .iter()
+        .find(|g| g.name == "Alice" && g.is_fake())
+        .expect("the fake namesake");
+    assert!(!fake_alice.disconnect_pending, "{said:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
