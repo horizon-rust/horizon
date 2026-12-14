@@ -404,7 +404,7 @@ impl Game<'_> {
     }
     /// `DebugEntryFps`.
     pub(super) fn debug_fps_line(&self, d: &mut debug_overlay::Displayer) {
-        let limit = self.framerate_limit();
+        let (limit, cap) = self.framerate_limit_and_cap();
         let present = self
             .renderer
             .as_ref()
@@ -432,11 +432,7 @@ impl Game<'_> {
         d.priority(format!(
             "{} fps{generated} T: {}{present} @{refresh}Hz",
             self.fps.round() as i32,
-            if limit == 260 {
-                "inf".into()
-            } else {
-                limit.to_string()
-            },
+            FpsLimit(limit, cap),
         ));
     }
     /// `DebugEntrySimplePerformanceImpactors`.
@@ -1479,9 +1475,59 @@ impl DensityCache {
     }
 }
 
+/// `DebugEntryFps.display`: keep vanilla's `T:` unless a Horizon cap won.
+struct FpsLimit(i32, Option<super::options::FrameCap>);
+
+impl std::fmt::Display for FpsLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use super::options::FrameCap;
+
+        if self.0 == 260 {
+            return f.write_str("inf");
+        }
+        write!(f, "{}", self.0)?;
+        if cfg!(feature = "horizon-extras")
+            && let Some(cap) = self.1
+        {
+            let key = match cap {
+                FrameCap::Battery => "Battery Mode",
+                FrameCap::Mod => "horizon.mods.browse.project",
+            };
+            write!(f, " ({})", horizon_client::lang::get(key))?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "horizon-extras")]
+    #[test]
+    fn fps_limit_label_localizes_only_horizon_caps() {
+        use super::super::options::FrameCap;
+        use horizon_client::lang::{self, Language};
+
+        let language = Language::of(
+            "ru_ru",
+            [
+                ("Battery Mode".into(), "Энергосбережение".into()),
+                ("horizon.mods.browse.project".into(), "Мод".into()),
+            ],
+        );
+        let (_, missed) = lang::scoped(language, || {
+            assert_eq!(FpsLimit(260, None).to_string(), "inf");
+            assert_eq!(FpsLimit(60, None).to_string(), "60");
+            assert_eq!(FpsLimit(10, None).to_string(), "10");
+            assert_eq!(FpsLimit(30, Some(FrameCap::Mod)).to_string(), "30 (Мод)");
+            assert_eq!(
+                FpsLimit(60, Some(FrameCap::Battery)).to_string(),
+                "60 (Энергосбережение)"
+            );
+        });
+        assert!(missed.is_empty());
+    }
 
     fn block(x: i32) -> QueryReply {
         QueryReply::Block {

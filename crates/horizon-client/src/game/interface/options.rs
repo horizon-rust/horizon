@@ -20,6 +20,42 @@ pub(super) const CONTROL_HELP: &[&str] = &[
     "options-set KEY VALUE          set an option (enums by name, keys as key.keyboard.w, lists as JSON; pickedShaderPack: a pack file or id; horizon-graphics.txt keys as that file writes them), apply and save it",
 ];
 
+/// A Horizon-side stage that lowered the effective frame-rate limit below vanilla's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FrameCap {
+    /// Horizon's battery mode lowered the limit.
+    Battery,
+    /// A native mod's `framerate_limit` hook lowered the limit.
+    Mod,
+}
+
+/// Applies Horizon's battery cap, title-screen graphics tuning cap, and native mod hook
+/// in order, returning the effective limit and whichever Horizon stage last lowered it
+/// below vanilla's limit. Runs `apply_mod` once.
+fn resolve_framerate_limit(
+    vanilla: i32,
+    after_battery: i32,
+    tuning_active: bool,
+    apply_mod: impl FnOnce(&mut i32),
+) -> (i32, Option<FrameCap>) {
+    // Graphics tuning is temporary, not a player setting; leave its cap plain.
+    let limit = if tuning_active {
+        after_battery.min(8)
+    } else {
+        after_battery
+    };
+    // A native mod may only lower it (`native_framerate_limit`).
+    let mut hooked = limit;
+    apply_mod(&mut hooked);
+    if hooked >= 1 && hooked < limit {
+        (hooked, Some(FrameCap::Mod))
+    } else if limit == after_battery && limit < vanilla {
+        (limit, Some(FrameCap::Battery))
+    } else {
+        (limit, None)
+    }
+}
+
 impl Game<'_> {
     pub(super) fn save_title_options(&mut self) {
         if let Some(title) = &self.title
@@ -823,8 +859,9 @@ impl Game<'_> {
         self.apply_ui_settings();
     }
     /// `FramerateLimitTracker.getFramerateLimit`: the Max Framerate option,
-    /// throttled when minimised, idle, or in a menu without a world.
-    pub(super) fn framerate_limit(&self) -> i32 {
+    /// throttled when minimised, idle, or in a menu without a world, together
+    /// with whichever Horizon stage lowered it below vanilla's limit.
+    pub(super) fn framerate_limit_and_cap(&self) -> (i32, Option<FrameCap>) {
         let context = FrameContext {
             inactivity: if self.settings.inactivity_fps_limit == "minimized" {
                 InactivityFpsLimit::Minimized
@@ -847,29 +884,29 @@ impl Game<'_> {
             has_screen: self.title.is_some() || self.screen != super::Screen::Playing,
             has_overlay: false,
         };
-        let limit = framerate_limit(self.settings.max_fps as i32, context);
-        let limit = self
-            .settings
-            .horizon
-            .battery_limit(limit, self.title.is_none(), self.focused);
-        let limit = if self.title.is_some() && super::graphics_tuning::running() {
-            limit.min(8)
-        } else {
-            limit
-        };
-        // A native mod may only lower it (`native_framerate_limit`).
-        let mut hooked = limit;
-        self.native_framerate_limit(
-            self.focused,
-            context.iconified,
-            self.title.is_none(),
-            &mut hooked,
-        );
-        if hooked >= 1 {
-            hooked.min(limit)
-        } else {
-            limit
-        }
+        let vanilla = framerate_limit(self.settings.max_fps as i32, context);
+        let after_battery =
+            self.settings
+                .horizon
+                .battery_limit(vanilla, self.title.is_none(), self.focused);
+        resolve_framerate_limit(
+            vanilla,
+            after_battery,
+            self.title.is_some() && super::graphics_tuning::running(),
+            |hooked| {
+                self.native_framerate_limit(
+                    self.focused,
+                    context.iconified,
+                    self.title.is_none(),
+                    hooked,
+                );
+            },
+        )
+    }
+    /// `FramerateLimitTracker.getFramerateLimit`: the Max Framerate option,
+    /// throttled when minimised, idle, or in a menu without a world.
+    pub(super) fn framerate_limit(&self) -> i32 {
+        self.framerate_limit_and_cap().0
     }
     /// `Minecraft.runTick`'s frame limiter: `FramerateLimiter.limitDisplayFPS`
     /// below 260 frames per second, sleeping then spin-waiting until the
@@ -1163,5 +1200,57 @@ mod controller_context_tests {
             detected_controller_style(None, GlyphStyle::PlayStation),
             GlyphStyle::PlayStation
         );
+    }
+}
+
+#[cfg(test)]
+mod frame_cap_tests {
+    use super::{FrameCap, resolve_framerate_limit};
+    use horizon_client::graphics::Graphics;
+
+    #[test]
+    fn frame_cap_tracks_only_strict_reductions() {
+        use FrameCap::{Battery, Mod};
+
+        let graphics = Graphics {
+            battery: true,
+            ..Default::default()
+        };
+        for (vanilla, focused, expected) in [
+            (260, true, (60, Some(Battery))),
+            (260, false, (30, Some(Battery))),
+            (60, true, (60, None)),
+            (30, false, (30, None)),
+            (10, true, (10, None)),
+        ] {
+            let battery = graphics.battery_limit(vanilla, true, focused);
+            assert_eq!(
+                resolve_framerate_limit(vanilla, battery, false, |_| {}),
+                expected
+            );
+        }
+        assert_eq!(
+            resolve_framerate_limit(260, 260, false, |_| {}),
+            (260, None)
+        );
+        assert_eq!(resolve_framerate_limit(60, 30, true, |_| {}), (8, None));
+
+        for (vanilla, battery, tuning, input, request, expected) in [
+            (260, 260, false, 260, 45, (45, Some(Mod))),
+            (260, 60, false, 60, 30, (30, Some(Mod))),
+            (260, 60, false, 60, 60, (60, Some(Battery))),
+            (260, 60, false, 60, 120, (60, Some(Battery))),
+            (120, 120, false, 120, 0, (120, None)),
+            (60, 30, true, 8, 5, (5, Some(Mod))),
+        ] {
+            let mut calls = 0;
+            let resolved = resolve_framerate_limit(vanilla, battery, tuning, |limit| {
+                calls += 1;
+                assert_eq!(*limit, input);
+                *limit = request;
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(resolved, expected);
+        }
     }
 }
