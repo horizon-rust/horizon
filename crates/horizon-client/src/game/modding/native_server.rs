@@ -7182,6 +7182,7 @@ pub(super) mod fake_action_tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn fake_player_creation_continues_past_i32_max() {
         super::super::native_entity_refs::tests::with_game(|game| {
             super::super::bossbars::audience_tests::add_real_and_fake(game);
