@@ -2479,7 +2479,11 @@ impl Game<'_> {
             .is_some();
         if cancel {
             self.ui.screenshot_messages.remove(at);
-            self.post_screenshot_chat(screenshot_cancel_line(message));
+            // A listener that cancels with an empty message took the pixels for itself (an in-memory capture
+            // started by `request_screenshot`): it writes no file and posts no line.
+            if message != Some(Text::literal("")) {
+                self.post_screenshot_chat(screenshot_cancel_line(message));
+            }
             return None;
         }
         if by_mod {
