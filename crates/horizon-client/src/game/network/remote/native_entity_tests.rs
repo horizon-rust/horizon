@@ -200,7 +200,8 @@ fn a_client_reads_the_entities_and_menu_the_server_shows_it() {
     }))
     .unwrap();
     let mut banner_style = mod_api::text::TextStyle::default();
-    banner_style.color = Some("#55ffff".into());
+    // The synced component's colour reads back under its vanilla name.
+    banner_style.color = Some("aqua".into());
     banner_style.bold = Some(true);
     let expected_banner = mod_api::Text::literal("Banner").with_style(banner_style);
     assert_eq!(

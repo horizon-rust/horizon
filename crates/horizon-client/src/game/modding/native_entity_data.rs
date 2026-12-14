@@ -596,7 +596,14 @@ mod tests {
             let frame = game.entity(33).unwrap();
             assert_eq!(frame.custom_name(game), Ok(None));
             assert!(frame.set_custom_name(game, Some(styled.clone())).unwrap());
-            assert_eq!(frame.custom_name(game), Ok(Some(styled.clone())));
+            // The frame keeps its name as a saved component, whose colour
+            // spelling names the vanilla red the hex stands for.
+            let mut frame_style = TextStyle::default();
+            frame_style.color = Some("red".into());
+            frame_style.bold = Some(true);
+            frame_style.click = Some(TextClick::CopyToClipboard("grumbles".into()));
+            let frame_styled = mod_api::Text::literal("Grumbles").with_style(frame_style);
+            assert_eq!(frame.custom_name(game), Ok(Some(frame_styled)));
 
             // A cushion reads its own custom_name tag.
             game.cushions.push(Cushion {
@@ -623,7 +630,8 @@ mod tests {
             let orb_id = game.orbs.last().unwrap().id;
             let orb = game.entity(orb_id).unwrap();
             let mut orb_style = TextStyle::default();
-            orb_style.color = Some("#55ff55".into());
+            // Saved-component colours likewise name the vanilla green.
+            orb_style.color = Some("green".into());
             assert_eq!(
                 orb.custom_name(game),
                 Ok(Some(mod_api::Text::literal("Spark").with_style(orb_style)))
