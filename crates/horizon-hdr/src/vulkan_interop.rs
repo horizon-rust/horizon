@@ -7,13 +7,16 @@ use std::ffi::{CStr, CString};
 use std::sync::{Mutex, OnceLock};
 
 /// Maximum number of extra instance or device extensions accepted from mods.
+#[cfg(any(not(target_os = "macos"), test))]
 const MAX_EXTRA_EXTENSIONS: usize = 64;
 /// Maximum byte length of a single Vulkan extension name (`VK_MAX_EXTENSION_NAME_SIZE` is 256).
+#[cfg(any(not(target_os = "macos"), test))]
 const MAX_EXTENSION_NAME_BYTES: usize = 256;
 
 /// Device extensions that alter `wgpu-hal` allocator or feature expectations when appended
 /// post-hoc after `physical_device_features` has already been queried
 /// (`third_party/wgpu-hal/src/vulkan/adapter.rs`), unless `wgpu-hal` itself enabled them.
+#[cfg(any(not(target_os = "macos"), test))]
 const DENYLISTED_POSTHOC_DEVICE_EXTENSIONS: &[&str] = &[
     "VK_KHR_buffer_device_address",
     "VK_EXT_buffer_device_address",
@@ -63,12 +66,14 @@ fn granted_lock() -> &'static Mutex<VulkanGranted> {
     GRANTED.get_or_init(|| Mutex::new(VulkanGranted::default()))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn record_granted_instance(exts: Vec<String>) {
     if let Ok(mut guard) = granted_lock().lock() {
         guard.instance_extensions = exts;
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn record_granted_device(instance_exts: Vec<String>, device_exts: Vec<String>) {
     if let Ok(mut guard) = granted_lock().lock() {
         if !instance_exts.is_empty() {
@@ -87,6 +92,7 @@ pub fn granted_extensions() -> VulkanGranted {
 /// - Rejects empty strings, embedded NULs, non-ASCII, whitespace, and control characters.
 /// - Rejects names longer than `MAX_EXTENSION_NAME_BYTES`.
 /// - Caps the returned list at `MAX_EXTRA_EXTENSIONS`.
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn validate_extension_names(names: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for raw in names {
@@ -112,6 +118,7 @@ pub(crate) fn validate_extension_names(names: &[String]) -> Vec<String> {
 
 /// Filter out device extensions that are unsafe to append post-hoc after
 /// `wgpu-hal` has already evaluated `physical_device_features`.
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn filter_posthoc_device_extensions(names: &[String]) -> Vec<String> {
     let validated = validate_extension_names(names);
     let mut out = Vec::with_capacity(validated.len());
