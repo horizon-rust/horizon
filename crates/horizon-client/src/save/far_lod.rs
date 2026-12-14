@@ -392,7 +392,10 @@ impl SaveDir {
         assets: &crate::assets::Assets,
         biomes: &Biomes,
     ) -> std::result::Result<Option<LodSurfaces>, Unread> {
-        let root = match self.far_chunk(x, z, assets.registry, biomes).ok_or(Unread)? {
+        let root = match self
+            .far_chunk(x, z, assets.registry, biomes)
+            .ok_or(Unread)?
+        {
             BackendChunk::Chunk(chunk) => encode_with(
                 &chunk,
                 assets.registry,
