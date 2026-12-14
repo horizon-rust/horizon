@@ -5277,6 +5277,7 @@ pub(crate) mod tests {
             can_equip: None,
             known_recipes: None,
             slot_rules: None,
+            item_names: None,
         };
         let plain = Menu::new(mod_equipment_kind(false));
         assert_eq!(plain.slot_count(), 38);
@@ -5349,6 +5350,7 @@ pub(crate) mod tests {
             can_equip: None,
             known_recipes: None,
             slot_rules: None,
+            item_names: None,
         };
         let mut menu = Menu::new(mod_equipment_kind(true));
         menu.creative = false;
@@ -5453,6 +5455,7 @@ pub(crate) mod tests {
             can_equip: None,
             known_recipes: None,
             slot_rules: None,
+            item_names: None,
         };
         let mut chest = equippable_stack("minecraft:iron_chestplate", 1, "chest");
         chest.set_crafting_enchantments(vec![("minecraft:binding_curse".into(), 1)]);
