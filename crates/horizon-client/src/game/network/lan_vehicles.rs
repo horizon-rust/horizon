@@ -800,7 +800,14 @@ impl Game<'_> {
         };
         self.boats.update(i, |b| {
             b.previous = old;
-            b.velocity = target.subtract(old);
+            // A player-driven boat keeps no delta movement on the server:
+            // `AbstractBoat.tick`'s non-authoritative branch zeroes it every
+            // tick and `vehicle.move(PLAYER, …)` restitutes from that zero.
+            // Storing the client's displacement here instead would broadcast
+            // it as `SetEntityMotion` (the tracker's velocity), and the
+            // `floatBoat` snap displacement on land→water entry then plunges
+            // the driver's boat under water, where it sticks.
+            b.velocity = Vec3::ZERO;
             b.position = target;
             b.previous_yaw = b.yaw;
             b.yaw = p.yaw;
@@ -1590,6 +1597,16 @@ mod controller_tests {
             "the driver moves the boat: {:?}",
             game.boats[0].position
         );
+        // The server boat keeps no motion (vanilla `AbstractBoat.tick`'s
+        // non-authoritative branch zeroes it): the tracker broadcasts this
+        // velocity, so storing the client's displacement would feed the
+        // `floatBoat` snap displacement back to the driver on land→water
+        // entry and plunge the boat under water, where it sticks.
+        assert_eq!(
+            game.boats[0].velocity,
+            Vec3::ZERO,
+            "no displacement stored as the boat's motion"
+        );
         // `ServerPlayer.getKnownMovement` of the second seat: it does not
         // drive the boat, so it takes the vehicle's (`Entity.getKnownSpeed`)
         // — the move the driver's client sent. A rider sends no position of
@@ -1601,6 +1618,28 @@ mod controller_tests {
         assert!(
             (x - 0.3).abs() < 1.0e-9 && y == 0.0 && z == 0.0,
             "the second seat's charge carries the boat's move: {seen:?}"
+        );
+        // A snap-like vertical displacement (the `floatBoat` snap on
+        // land→water entry) is accepted as a position but likewise leaves
+        // the server boat with no motion to broadcast.
+        game.guest_move_vehicle(
+            3,
+            &play::MoveVehicleRequest {
+                position: [start.x + 0.6, start.y + 0.5, start.z],
+                yaw: 0.0,
+                pitch: 0.0,
+                on_ground: false,
+            },
+        );
+        assert_eq!(
+            game.boats[0].position.y,
+            start.y + 0.5,
+            "the vertical move is accepted"
+        );
+        assert_eq!(
+            game.boats[0].velocity,
+            Vec3::ZERO,
+            "a snap-like vertical displacement is not stored either"
         );
         // handleMoveVehicle's `vehicle.move` runs AbstractBoat.checkFallDamage:
         // a boat that lands on the ground (a fall loaded from its save, here)
