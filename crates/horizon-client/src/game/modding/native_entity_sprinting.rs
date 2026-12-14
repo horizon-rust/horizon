@@ -98,6 +98,7 @@ mod tests {
     use mod_api::{EntityRef, WorldEpoch};
 
     #[test]
+    #[ignore = "daily"]
     fn entity_set_sprinting_updates_players_guests_and_mobs() {
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;

@@ -191,6 +191,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn tick_rate_is_frozen_tracks_freeze_and_refuses_client() {
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;
