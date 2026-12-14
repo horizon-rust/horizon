@@ -34,8 +34,13 @@ struct Probe {
     switch_slot: Arc<Mutex<bool>>,
 }
 
+/// The pedestal's block-entity part, kept a separate type from `Probe`: one
+/// part type cannot attach twice to the same block.
+#[derive(Clone, Default)]
+struct ProbeEntity;
+
 #[mod_api::horizon_part]
-impl BlockEntityPart for Probe {
+impl BlockEntityPart for ProbeEntity {
     fn block_entity(
         &self,
         _: mod_api::LevelSide<'_>,
@@ -104,7 +109,7 @@ impl ItemPart for Probe {
 impl Hooks for Probe {
     fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         let kind = r.block_entity_type("pedestal").blocks(&[PEDESTAL]).build();
-        r.block_entity_part(&kind, self.clone()).unwrap();
+        r.block_entity_part(&kind, ProbeEntity).unwrap();
         for block in [PEDESTAL, "minecraft:shulker_box"] {
             let key = r.block_key(block);
             r.block_part(key, self.clone());
