@@ -760,15 +760,16 @@ texture and the layer's opacity, or under `"pack"` on the returned alpha), then 
 then fog (the pack's own under `[frame] fog = "pack"`). A pack without `[entity]` is drawn as before, and sees
 none of this stage's names; the rule for new names holds for the stage as for the others.
 
-**What the game draws through the stage so far: entities, block entities and items** (`kind` 0, 1 and 2):
-dropped items and those in item frames and item displays, translucent ones (stained glass, ice, a slime block)
-blended as Horizon blends them (Improved Transparency doesn't run under a Horizon
-pack). Under `[entity] surface = true` the translucent ones write the colour alone, not the surface. Until a later release brings them in, Horizon
-lights the rest itself, exactly as without the stage: what a block shows of an item (a campfire's food, a shelf's
-items), what flies as its item (a snowball, a potion, a fireball, an eye of ender), firework rockets, particles
-(`kind` 4), the fire on a burning entity, a guardian's beam, a lead's rope, name tags and text, and the
-first-person hand. Some draws stay Horizon's for good: beacon beams, the beams of
-End crystals, End portals and gateways, breaking cracks, energy swirls, lightning and other additive glows.
+**What the game draws through the stage so far: entities, block entities, items and particles** (`kind` 0, 1,
+2 and 4): dropped items and those in item frames and item displays, particles, and translucent ones (stained glass,
+ice, a slime block; spell and cloud particles) blended as Horizon blends them (Improved Transparency doesn't run
+under a Horizon pack). Under `[entity] surface = true` the translucent ones write the colour alone, not the surface.
+Until a later release brings them in, Horizon lights the rest itself, exactly as without the stage: what a block
+shows of an item (a campfire's food, a shelf's items), what flies as its item (a snowball, a potion, a fireball, an
+eye of ender), firework rockets, the fire on a burning entity, a guardian's beam, a lead's rope, name tags and text,
+and the first-person hand. Some draws stay Horizon's for good: beacon beams, the beams of
+End crystals, End portals and gateways, breaking cracks, energy swirls, lightning and other additive glows (a
+resource pack's glowing particles, the dragon's death rays).
 
 An item an entity holds or wears as its model (a sword in a hand, a block on a head) reaches the stage with the
 entity, unless its texture has see-through pixels (stained glass, ice, a slime block): that one is drawn with the
@@ -831,7 +832,7 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `time` | `f32` | 268 | Seconds since the pack was loaded, wrapping to 0 every hour. |
 | `sun_direction` | `vec3<f32>` | 272 | Unit vector toward the sun (below the horizon at night). |
 | `day_time` | `f32` | 284 | The time of day, 0..1: 0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight. |
-| `moon_direction` | `vec3<f32>` | 288 | Unit vector toward the moon. |
+| `moon_direction` | `vec3<f32>` | 288 | Unit vector toward the moon: Minecraft's, opposite the sun, or the pack's own on `[sky] moon_period`. |
 | `game_time` | `f32` | 300 | Vanilla's GameTime: (game time % 24000 + partial tick) / 24000, 0..1. |
 | `sky_color` | `vec3<f32>` | 304 | Vanilla's sky colour this frame, 0..1. |
 | `rain` | `f32` | 316 | Rain strength, 0..1. |
@@ -884,7 +885,8 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `reset_reasons` | `u32` | 804 | Why an epoch changed this frame: the prelude's `REASON_*` bits ("Kept resources"); 0 when neither did. Only a pack with `[[resource]]` has this field. |
 | `fog_environment` | `vec2<f32>` | 808 | Where the fog of where the camera is starts and where it is full (x, y), in blocks along the straight line from the camera: the dimension's and the biome's, thickened by rain, or that of water, lava, powder snow, blindness, darkness or a boss. |
 | `fog_render` | `vec2<f32>` | 816 | Where the render distance's fog starts and where it is full (x, y), in blocks along the larger of the horizontal distance and the height difference from the camera. Vanilla's fog is the larger of the two (`vanilla_fog`, under `[frame] fog = "pack"`). |
-| `moon_phase` | `u32` | 824 | The moon's phase, as Horizon draws the moon: 0 full, 1 waning gibbous, 2 third quarter, 3 waning crescent, 4 new, 5 waxing crescent, 6 first quarter, 7 waxing gibbous. It moves on by one each day. Only a pack whose files name `moon_phase` has this field. |
+| `moon_phase` | `u32` | 824 | The moon's phase, as Horizon draws the moon: 0 full, 1 waning gibbous, 2 third quarter, 3 waning crescent, 4 new, 5 waxing crescent, 6 first quarter, 7 waxing gibbous. It moves on by one each day. Only a pack whose files name `moon_phase` or `day_count` has this field. |
+| `day_count` | `u32` | 828 | Whole days since the world began: its day time over 24000, as vanilla's day count (0 before day time 0). It saturates at `u32::MAX` (4294967295) instead of wrapping. Only a pack whose files name `moon_phase` or `day_count` has this field. |
 | `full_lightmap` | `vec3<f32>` | 832 | Vanilla's light colour at full block and sky light (15 and 15) this frame, linear: what `MaterialInput.lightmap` and `EntityInput.lightmap` are where light is full. Its brightest channel is 1 unless a boss's bar darkens the world (a wither's). The Darkness effect leaves it at 1: vanilla takes its pulse off the light and clamps, so full light stays full; `darkness` has the pulse. Only a pack whose files name `full_lightmap` or `darkness_factor` has this field. |
 | `darkness_factor` | `f32` | 844 | The Darkness effect's own strength, 0..1, without its pulse: it fades in and out with the effect and holds while the effect lasts, as vanilla's fog does, times the Darkness Effect accessibility option (`darkness` is the pulsing light factor, which is 0 for half of each beat). Only a pack whose files name `full_lightmap` or `darkness_factor` has this field. |
 | `jitter` | `vec2<f32>` | 848 | This frame's sub-pixel offset of the world, added to clip `xy / w` (y up): the offset `projection` leaves out. Rebuilding a point from the depth subtracts it before `projection_inverse` (`vec4<f32>(ndc.xy - frame.jitter, depth, 1.0)`); projecting a point to sample what the world drew this frame adds it to `xy / w` after `projection`. `(0, 0)` while the world isn't jittered. Only a pack whose files name `jitter` or `previous_jitter` has this field. |
@@ -896,6 +898,10 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `min_y` | `i32` | 896 | The dimension's lowest block y. |
 | `world_height` | `i32` | 900 | How many blocks tall the dimension is, from `min_y`. |
 | `logical_height` | `i32` | 904 | How tall the dimension is for portals and chorus fruit (vanilla's `logical_height`). |
+| `end_flash_direction` | `vec3<f32>` | 912 | Unit world-space direction toward the End flash, or zero while there is no flash. |
+| `end_flash` | `f32` | 924 | The End flash's strength, from 0 to 1. Zero while there is no flash. |
+| `lightning` | `vec4<f32>` | 928 | The nearest active lightning bolt's foot relative to the camera, in world axes. `w` is 1 while a bolt is present. All four components are zero without a bolt. |
+| `boss_battle` | `u32` | 944 | Which boss bar shows: 0 none, 1 the ender dragon, 2 the Wither, 3 a raid, 4 another. Mapped from Horizon's boss bar classification (`BossOverlay::boss_battle`: dragon over wither over raid over other). Only a pack whose files name `boss_battle` has this field. |
 
 ## Anti-aliasing
 

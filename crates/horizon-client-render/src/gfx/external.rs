@@ -62,6 +62,11 @@ pub trait ExternalPipeline: Send + std::any::Any {
     fn sun_path_rotation(&self) -> f32 {
         0.0
     }
+    /// Its moon's sky angle in degrees this frame: Minecraft's, or its own orbit (`[sky]
+    /// moon_period`).
+    fn moon_angle(&self, frame: &super::Frame) -> f32 {
+        frame.sky.moon_angle
+    }
     /// Every section is gone (a new world, a new dimension).
     fn world_cleared(&mut self) {}
     /// Forget what was kept from earlier frames: the next is drawn as a fresh pipeline's first.
@@ -184,6 +189,8 @@ pub struct Capabilities {
     pub displacement: bool,
     /// Its terrain draws with layers of its own.
     pub material: bool,
+    /// Its material stage built direct mesh-shader solid pipelines for the renderer's mesh store.
+    pub mesh_terrain: bool,
     /// It draws its own sky in place of the engine's Overworld sky.
     pub replaces_sky: bool,
     /// Its sky leaves out vanilla's clouds, sun, moon or stars.
@@ -368,6 +375,8 @@ pub struct TerrainLayers<'a> {
     pub translucent: &'a wgpu::RenderPipeline,
     /// The solid and translucent layers for the flat draws, where those run.
     pub flat: Option<&'a (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// The solid layer (and optional depth pre-pass) for direct mesh-shader draws, where built.
+    pub mesh: Option<MeshLayers<'a>>,
     /// The layer of its grid of the solid terrain near the camera, where it draws one
     /// (`ExternalPipeline::draw_displaced`).
     pub displaced: Option<&'a wgpu::RenderPipeline>,
@@ -384,6 +393,15 @@ pub struct TerrainLayers<'a> {
     pub reads_opaque: bool,
     /// What the layers read beside the terrain's groups (`bind`).
     pub frame: &'a wgpu::BindGroup,
+}
+
+/// `TerrainLayers::mesh`: a pack's direct mesh-shader solid terrain pipelines.
+#[derive(Clone, Copy)]
+pub struct MeshLayers<'a> {
+    pub solid: &'a wgpu::RenderPipeline,
+    /// Depth pre-pass pipeline, drawn before `solid` in each phase when `uses_prepass` is true.
+    pub depth: Option<&'a wgpu::RenderPipeline>,
+    pub uses_prepass: bool,
 }
 
 /// `TerrainLayers::depth`.
@@ -445,7 +463,7 @@ pub struct EntityLayers<'a> {
 
 impl EntityLayers<'_> {
     /// As drawn after the entities, where the pass has the colour target alone: the
-    /// translucent items.
+    /// translucent items and particles.
     pub fn colour_only(self) -> Self {
         Self {
             entities: self.colour,
@@ -583,7 +601,7 @@ pub(super) fn shadow_box(view: &ShadowView) -> Frustum {
         planes[4] = Vec4::W;
         planes[5] = Vec4::W;
     }
-    Frustum { planes }
+    Frustum { planes, warp: None }
 }
 
 /// Where a section comes in the shadow pass's draw order, nearest the light first: a key that
