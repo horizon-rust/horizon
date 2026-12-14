@@ -492,32 +492,16 @@ impl Game<'_> {
     /// integrated server host outside a guest turn) on a server. Returns `None`
     /// without a resident body, usable identity, or open lifecycle epoch.
     pub(super) fn can_eat_player(&self) -> Option<mod_api::PlayerRef> {
-        let epoch = self.native_lifecycle.epoch()?;
-        let body = self.player.as_ref()?;
+        self.player.as_ref()?;
         if !self.is_logical_server() {
             return self.local_player();
         }
-        if let Some(uuid) = self.lan_acting_uuid {
-            let id = self.lan_acting_entity?;
-            return Some(mod_api::__private::game::player_ref(
-                mod_api::EntityRef::new(epoch, id),
-                uuid,
-            ));
-        }
-        if !self.lan_acting_fake
-            && self.serving.is_some()
-            && let Some(uuid) = self
-                .level
-                .player_uuid
-                .map(horizon_client::lan::playerdata::ints_uuid)
-        {
-            let id = u32::try_from(body.entity_id).ok()?;
-            return Some(mod_api::__private::game::player_ref(
-                mod_api::EntityRef::new(epoch, id),
-                uuid,
-            ));
-        }
-        None
+        let epoch = self.native_lifecycle.epoch()?;
+        let (uuid, id) = self.server_body_identity()?;
+        Some(mod_api::__private::game::player_ref(
+            mod_api::EntityRef::new(epoch, id),
+            uuid,
+        ))
     }
 
     /// `Player.canEat(canAlwaysEat)` for `stack`, food that is eaten only
@@ -532,9 +516,7 @@ impl Game<'_> {
         let mut answer = None;
         self.native_can_eat(stack, vanilla, &mut answer);
         let current = answer.unwrap_or(vanilla);
-        // The additive sibling hook carries the eating player; can_eat above
-        // is unchanged and keeps vanilla's answer when no resident eater or
-        // open lifecycle epoch resolves for it.
+        // Without a resident eater the legacy answer still stands.
         if mod_api::__private::listened(mod_api::HookId::CanEatWithPlayer)
             && let Some(player) = self.can_eat_player()
         {
@@ -1588,6 +1570,21 @@ pub(super) mod interact_vibration_tests {
                 assert!(!game.can_eat(None, false));
                 assert_eq!(seen.lock().unwrap().as_slice(), &[(guest_eater, Some(7))]);
 
+                // A fake is not online by UUID, but its handle still reads the
+                // food level of the body swapped in for its turn.
+                seen.lock().unwrap().clear();
+                game.lan_acting_fake = true;
+                game.lan_acting_uuid = Some(789);
+                game.lan_acting_entity = Some(42);
+                game.player.as_mut().unwrap().health.food.food = 5;
+                let fake_eater = mod_api::__private::game::player_ref(
+                    mod_api::EntityRef::new(game.native_lifecycle.epoch().unwrap(), 42),
+                    789,
+                );
+                assert!(game.player(789).is_none());
+                assert!(!game.can_eat(None, false));
+                assert_eq!(seen.lock().unwrap().as_slice(), &[(fake_eater, Some(5))]);
+
                 // Missing lifecycle epoch skips `can_eat_with_player` and keeps vanilla's answer.
                 seen.lock().unwrap().clear();
                 game.native_lifecycle = super::super::native_lifecycle::NativeLifecycle::default();
@@ -1617,9 +1614,10 @@ pub(super) mod interact_vibration_tests {
                 );
 
                 let _server = crate::game::native_client_session::tests::logged_client(game);
-                // `logged_client` connects a remote session, which removes the
-                // local player body; recreate it (food 14, the session's entity
-                // ID 7) before asking again.
+                // Login removed the previous body. Even with an open epoch and
+                // a known identity there is no eater until the new body arrives.
+                assert!(game.can_eat(None, true));
+                assert!(seen.lock().unwrap().is_empty());
                 game.player = Some(
                     horizon_client::motion::PlayerMotion::new(
                         game.motion,
