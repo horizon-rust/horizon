@@ -53,6 +53,7 @@ pub(super) fn fixture() -> (BlockRegistry, Biomes) {
 }
 
 #[test]
+#[ignore = "daily"]
 fn pending_mod_loot_round_trip_keeps_occupied_slots() {
     use crate::block_entity_types::{self, BlockEntityTypes};
     use crate::containers::{BlockEntity, ModBlockEntity, ModBlockEntityFields};
@@ -62,6 +63,7 @@ fn pending_mod_loot_round_trip_keeps_occupied_slots() {
             .args([
                 "--exact",
                 "save::loot_tests::pending_mod_loot_round_trip_keeps_occupied_slots",
+                "--include-ignored",
             ])
             .env(CHILD, "1")
             .status()
