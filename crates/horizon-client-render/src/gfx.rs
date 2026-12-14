@@ -666,7 +666,12 @@ fn mesh_lod_solid_ranges(
 fn shader_loop_proofs() {
     static READ: std::sync::Once = std::sync::Once::new();
     READ.call_once(|| {
-        // wgpu 31 uses bounded loops without the v30 global switch.
+        if std::env::var("HORIZON_SHADER_LOOP_PROOFS").as_deref() == Ok("0") {
+            naga::back::bounded_loop::set_enabled(false);
+            log::info!(
+                "Horizon renderer: HORIZON_SHADER_LOOP_PROOFS=0: every shader loop keeps wgpu's bound"
+            );
+        }
     });
 }
 
