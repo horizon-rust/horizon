@@ -798,11 +798,7 @@ impl Game<'_> {
     /// `LevelExtractor`'s skip of the camera entity: the body shows for
     /// detached views, sleepers and Horizon's free camera.
     pub(super) fn own_body_in_view(&self) -> bool {
-        body_visible_in_view(
-            self.view.detached,
-            self.sleeping.is_some(),
-            self.studio.flying(),
-        )
+        body_visible_in_view(self.view.detached, self.sleeping.is_some(), self.studio.flying())
     }
     /// Whether the player's own model shows in the world view (its body or,
     /// while invisible, only its armour and held items).
@@ -1518,12 +1514,23 @@ impl Game<'_> {
     }
     /// Extract held-arm poses for the local player model before this frame's draws.
     pub(in crate::game) fn extract_player_arm_poses(&mut self) {
-        let Some(m) = self.player_model.as_ref() else {
+        if self.player_model.is_none() {
             return;
-        };
+        }
+        // One snapshot for the hook's stacks and the poses they select: a hand
+        // filled between ticks (a creative number-key swap) is in the stacks
+        // this frame, so the model's equipment mirrors them before
+        // `humanoid_arm_poses` reads it, without advancing the model tick.
+        let main = self.inventory[self.selected].clone();
+        let off = self.offhand.as_ref().map(|s| s.item.clone());
+        {
+            let m = self.player_model.as_mut().unwrap();
+            m.extra.set_main_hand_stack(main);
+            m.extra.set_slot_id(horizon_items::equipment::OFFHAND, off);
+        }
         let poses = self.held_arm_poses_with_stacks(
             self.own_entity_id() as u32,
-            m,
+            self.player_model.as_ref().unwrap(),
             [self.selected, super::shield::OFFHAND_SLOT].map(|slot| self.stack_in(slot)),
         );
         self.player_model.as_mut().unwrap().extra.held_arm_pose = poses;

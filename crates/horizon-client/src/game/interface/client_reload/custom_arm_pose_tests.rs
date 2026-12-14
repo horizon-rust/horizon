@@ -196,7 +196,7 @@ fn held_arm_pose_reads_the_active_swing_on_every_draw() {
     use mod_api::Hand;
     use std::sync::{Arc, Mutex};
 
-    struct SwingObserver(Arc<Mutex<Vec<(u32, Hand, bool)>>>);
+    struct SwingObserver(Arc<Mutex<Vec<(u32, Hand, bool, ArmPose)>>>);
     #[mod_api::__subscriptions]
     impl Hooks for SwingObserver {
         fn get_arm_pose(
@@ -204,10 +204,12 @@ fn held_arm_pose_reads_the_active_swing_on_every_draw() {
             _: &dyn ClientHost,
             event: &mut mod_api::GetArmPoseEvent<'_>,
         ) -> Option<ArmPose> {
-            self.0
-                .lock()
-                .unwrap()
-                .push((event.entity_id, event.hand, event.humanoid.is_swinging));
+            self.0.lock().unwrap().push((
+                event.entity_id,
+                event.hand,
+                event.humanoid.is_swinging,
+                event.humanoid.main_arm_pose,
+            ));
             (!event.humanoid.is_swinging).then_some(ArmPose::TootHorn)
         }
     }
@@ -248,14 +250,35 @@ fn held_arm_pose_reads_the_active_swing_on_every_draw() {
             || {
                 let expected = |swinging: bool| {
                     vec![
-                        (7, Hand::Main, swinging),
-                        (7, Hand::Off, swinging),
-                        (60, Hand::Main, swinging),
-                        (60, Hand::Off, swinging),
-                        (61, Hand::Main, swinging),
-                        (61, Hand::Off, swinging),
+                        (7, Hand::Main, swinging, ArmPose::Item),
+                        (7, Hand::Off, swinging, ArmPose::Item),
+                        (60, Hand::Main, swinging, ArmPose::Item),
+                        (60, Hand::Off, swinging, ArmPose::Item),
+                        (61, Hand::Main, swinging, ArmPose::Empty),
+                        (61, Hand::Off, swinging, ArmPose::Empty),
                     ]
                 };
+
+                // A hand filled between ticks (a creative number-key swap onto an
+                // empty selected slot): the hook's stacks and the pose selected
+                // from them come from the same frame snapshot, so the stick the
+                // listener is handed selects `item`, not last tick's `empty`.
+                game.inventory[game.selected] = None;
+                game.tick_player_model();
+                assert_eq!(
+                    game.player_model.as_ref().unwrap().extra.main_hand_id(),
+                    None,
+                    "the model tick saw the empty slot"
+                );
+                game.inventory[game.selected] = Some(ItemStack::new("minecraft:stick", 1));
+                observed.lock().unwrap().clear();
+                game.extract_arm_poses();
+                assert_eq!(*observed.lock().unwrap(), expected(false));
+                assert_eq!(
+                    game.player_model.as_ref().unwrap().extra.main_hand_id(),
+                    Some("minecraft:stick"),
+                    "extraction mirrors the frame's stacks onto the model"
+                );
 
                 // Two consecutive draws without ticking: asked on every draw, all idle.
                 for _ in 0..2 {
@@ -291,9 +314,20 @@ fn held_arm_pose_reads_the_active_swing_on_every_draw() {
                     assert_eq!(mob.extra.held_arm_pose, [None, None]);
                 }
 
-                // Clear the swings: next draw sees is_swinging == false again.
-                game.swing.current = None;
-                game.player_model.as_mut().unwrap().extra.swing_right_arm = None;
+                // Expire the local swing by ticking the hand alone (no model
+                // tick): the mirror clears with it, so the next draw already
+                // reads is_swinging == false.
+                for _ in 0..64 {
+                    if game.swing.current.is_none() {
+                        break;
+                    }
+                    game.tick_hand();
+                }
+                assert!(game.swing.current.is_none(), "the swing expired");
+                assert!(
+                    !game.player_model.as_ref().unwrap().is_swinging(),
+                    "tick_hand clears the swing mirror on expiry, without a model tick"
+                );
                 for mob in &mut game.mobs {
                     mob.ai.swinging = false;
                     mob.extra.swing_right_arm = None;

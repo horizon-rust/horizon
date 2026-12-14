@@ -392,8 +392,8 @@ pub struct HumanoidRenderState<'a> {
     /// Selected off-hand pose before any hook answers.
     pub off_arm_pose: ArmPose,
     /// Whether the entity is currently swinging (`LivingEntity.isSwinging`), not the
-    /// interpolated animation. False for armor stands; both hands see the same flag
-    /// from the first tick of a swing.
+    /// interpolated animation; both hands see the same flag from the first tick of
+    /// a swing.
     pub is_swinging: bool,
 }
 

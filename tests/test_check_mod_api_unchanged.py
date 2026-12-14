@@ -760,6 +760,74 @@ class CompareTests(unittest.TestCase):
                 )
                 self.assertEqual(status, allowed, text)
 
+    def test_a_hook_changed_by_a_new_change_note_passes(self):
+        # A hook a new change note names may change its own arm and catalog entry; every other hook's
+        # arm and entry must still match, and a note the base already has excuses nothing.
+        existing = {"name": "existing", "neoforge": "existing event"}
+        other = {"name": "other", "neoforge": "other event"}
+
+        def arm(number, name, extra=""):
+            return (f'{number} => {{ let receiver = super::hooks(); let p = crate::__wire_record_52(value{extra});\n'
+                    f' let answer = receiver.{name}(&p); out.put_owned(answer); }}\n')
+
+        fallback = '_ => return Err(crate::wire::WireError::Tag(id)) }\n'
+        base_wire = arm(12, "existing") + arm(13, "other") + fallback
+        changed_wire = arm(12, "existing", ", p1_8") + arm(13, "other") + fallback
+        base = {"catalog.json": json.dumps({"hooks": [existing, other]}), "hook-notes.md": NOTES,
+                "wire_guest_generated.rs": base_wire}
+        note = 'ids = ["hook:existing", "method:Hooks::existing"]\nwhy = "changed"\n'
+
+        def compare(head_files, named=True, note_in_base=False, allow_added=True):
+            with tempfile.TemporaryDirectory() as tmp:
+                base_root, head_root = Path(tmp, "base"), Path(tmp, "head")
+                for root, present in ((head_root, named), (base_root, note_in_base)):
+                    if present:
+                        change = root / gate.CHANGES_DIR / "changed.toml"
+                        change.parent.mkdir(parents=True)
+                        change.write_text(note, encoding="utf-8")
+                return self.run_compare(base, head_files, base_root=base_root, head_root=head_root,
+                                        allow_added=allow_added)
+
+        changed = {**base, "wire_guest_generated.rs": changed_wire}
+        for name, head_files, named, note_in_base, allow_added, expected in [
+            ("named arm changed", changed, True, False, True, 0),
+            ("named arm changed without the flag", changed, True, False, False, 1),
+            ("no note names it", changed, False, False, True, 1),
+            ("the note is not new", changed, True, True, True, 1),
+            ("an unnamed arm changed too",
+             {**changed, "wire_guest_generated.rs": changed_wire.replace("__wire_record_52(value)", "__wire_record_52(other)")},
+             True, False, True, 1),
+            ("named catalog entry changed",
+             {"catalog.json": json.dumps({"hooks": [{**existing, "neoforge": "renamed"}, other]}),
+              "hook-notes.md": NOTES, "wire_guest_generated.rs": base_wire},
+             True, False, True, 0),
+            ("an unnamed catalog entry changed",
+             {"catalog.json": json.dumps({"hooks": [existing, {**other, "neoforge": "renamed"}]}),
+              "hook-notes.md": NOTES, "wire_guest_generated.rs": base_wire},
+             True, False, True, 1),
+        ]:
+            with self.subTest(name):
+                status, text = compare(head_files, named, note_in_base, allow_added)
+                self.assertEqual(status, expected, text)
+
+        # A listed prose revision alone is explained by the named hook, as a version bump that leaves
+        # the wire as it was; without the note naming the hook it still fails (above).
+        with tempfile.TemporaryDirectory() as tmp:
+            base_root, head_root = Path(tmp, "base"), Path(tmp, "head")
+            change = head_root / gate.CHANGES_DIR / "changed.toml"
+            change.parent.mkdir(parents=True)
+            change.write_text(note, encoding="utf-8")
+            revised = NOTES.replace("Old.", "Corrected.")
+            before, after = (page[page.index("## Existing"):].rstrip("\n") for page in (NOTES, revised))
+            (head_root / gate.NOTE_UPDATES).parent.mkdir(parents=True, exist_ok=True)
+            (head_root / gate.NOTE_UPDATES).write_text(
+                f"{sha256(before.encode()).hexdigest()} {sha256(after.encode()).hexdigest()} #1 ## Existing\n",
+                encoding="utf-8")
+            status, text = self.run_compare(
+                base, {**base, "hook-notes.md": revised},
+                base_root=base_root, head_root=head_root, allow_added=True)
+            self.assertEqual(status, 0, text)
+
     def test_an_added_native_only_unsupported_stub_passes_with_the_flag(self):
         stub = ('#[cfg(not(target_arch = "wasm32"))]\n'
                 'fn tool_break_block(&mut self, p0: u32) -> bool '
