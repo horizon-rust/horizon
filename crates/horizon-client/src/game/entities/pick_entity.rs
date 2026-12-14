@@ -163,7 +163,7 @@ impl Game<'_> {
     /// one build instead of a list scan per chain step.
     pub(super) fn vehicle_parents(&self) -> HashMap<u32, u32> {
         let mut parents: HashMap<u32, u32> = HashMap::new();
-        let mut link = |parents: &mut HashMap<u32, u32>, child: u32, parent: u32| {
+        let link = |parents: &mut HashMap<u32, u32>, child: u32, parent: u32| {
             if child != 0 && parent != 0 && child != parent {
                 parents.entry(child).or_insert(parent);
             }
