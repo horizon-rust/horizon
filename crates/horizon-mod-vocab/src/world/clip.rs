@@ -37,6 +37,9 @@ pub enum ClipError {
     StaleLevel,
     /// Either `from` or `to` contains a `NaN` or infinite coordinate (or overflows during traversal).
     NonFiniteRay,
+    /// A block shape could not be evaluated or the traversal could not finish.
+    /// Unlike `ClipOutcome::Miss`, this does not establish a clear ray.
+    EvaluationFailed,
 }
 
 impl crate::NoBackend for ClipError {

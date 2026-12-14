@@ -282,18 +282,7 @@ impl GoalCx<'_, '_> {
         let from = [mob.position.x, mob.eye_y(), mob.position.z];
         let look = self.r_entity_view_vector(entity)?;
         let to = std::array::from_fn(|i| from[i] + look[i] * distance);
-        let level = self.r_entity_level(entity)?;
-        mod_api::__private::backend_read(self.host, |backend| {
-            let outcome = backend.level_clip_typed(
-                level,
-                from,
-                to,
-                mod_api::ClipBlock::Outline,
-                mod_api::ClipFluid::None,
-                mod_api::CollisionContext::Entity(entity),
-            );
-            super::Game::clip_outcome_to_legacy_hit(outcome, from, to)
-        })
-        .flatten()
+        let level = self.host.level(self.w.level.id())?;
+        self.w.goal_host?.mob_pick(mob, level, from, to)
     }
 }

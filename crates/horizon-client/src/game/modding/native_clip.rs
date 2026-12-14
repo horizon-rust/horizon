@@ -12,7 +12,7 @@ use horizon_world::{
     },
     entity_obstruction::EntityIdentity,
     registry::BlockStateId,
-    world_ray::{RayBlockMode, RayError, RayFluidMode, RayWorld, clip_world},
+    world_ray::{RayBlockMode, RayError, RayFluidMode, RayResult, RayWorld, clip_world},
 };
 use mod_api::{
     BlockFace, ClipBlock, ClipError, ClipFluid, ClipHit, ClipOutcome,
@@ -39,12 +39,22 @@ impl RayWorld for LevelClipRays<'_, '_> {
     type Block = BlockStateId;
     type Fluid = ();
 
+    fn clip_height(&self) -> Option<std::ops::Range<i32>> {
+        let shape = &self.scene.world.shape;
+        Some(shape.min_y..shape.max_y())
+    }
+
     fn block_state(&mut self, p: BlockPos) -> Result<BlockStateId, ClipRayError> {
         let world = self.scene.world;
-        if !world.chunks.contains_key(&(p.x >> 4, p.z >> 4)) {
-            return Err(ClipRayError::Unloaded([p.x, p.y, p.z]));
-        }
-        Ok(world.block(p.x, p.y, p.z))
+        let chunk = world
+            .chunks
+            .get_chunk(p.x >> 4, p.z >> 4)
+            .ok_or(ClipRayError::Unloaded([p.x, p.y, p.z]))?;
+        Ok(if world.shape.contains_y(p.y) {
+            chunk.block(p.x & 15, p.y, p.z & 15)
+        } else {
+            world.air
+        })
     }
 
     fn fluid_state(&mut self, _: BlockPos) -> Result<(), ClipRayError> {
@@ -75,7 +85,7 @@ impl RayWorld for LevelClipRays<'_, '_> {
             {
                 return Ok(VoxelShape::block());
             }
-            if name.ends_with("shulker_box") {
+            if name.starts_with("minecraft:") && name.ends_with("shulker_box") {
                 let progress = self
                     .anims
                     .and_then(|anims| anims.shulkers.get(&[p.x, p.y, p.z]))
@@ -149,6 +159,35 @@ fn direction_face(direction: Direction) -> BlockFace {
     }
 }
 
+type ClipContext<'a> = (WorldCollisionContext<'a>, Option<PowderSnowSubject<'a>>);
+
+fn clip_outcome(
+    result: Result<RayResult, RayError<ClipRayError>>,
+) -> Result<ClipOutcome, ClipError> {
+    let result = match result {
+        Ok(result) => result,
+        Err(RayError::Traversal(TraversalError::NonFinite)) => return Err(ClipError::NonFiniteRay),
+        Err(RayError::World(ClipRayError::Unloaded(at))) => {
+            return Ok(ClipOutcome::Unloaded { at });
+        }
+        Err(RayError::World(ClipRayError::Shape) | RayError::Traversal(_)) => {
+            return Err(ClipError::EvaluationFailed);
+        }
+    };
+    if result.miss {
+        return Ok(ClipOutcome::Miss);
+    }
+    let h = result.hit;
+    Ok(ClipOutcome::Hit(ClipHit {
+        miss: false,
+        block: [h.block.x, h.block.y, h.block.z],
+        face: direction_face(h.direction),
+        location: [h.location.x, h.location.y, h.location.z],
+        inside: h.inside,
+        world_border: false,
+    }))
+}
+
 impl Game<'_> {
     /// Clip a ray against collider or outline shapes, without fluids, in the world
     /// `native_level_view_world` reads, under `context`.
@@ -160,6 +199,25 @@ impl Game<'_> {
         blocks: ClipBlock,
         fluids: ClipFluid,
         context: ApiCollisionContext,
+    ) -> Result<ClipOutcome, ClipError> {
+        self.clip_with_context(
+            level,
+            from,
+            to,
+            blocks,
+            fluids,
+            self.native_clip_collision_context(context)?,
+        )
+    }
+
+    pub(super) fn clip_with_context(
+        &self,
+        level: LevelRef,
+        from: [f64; 3],
+        to: [f64; 3],
+        blocks: ClipBlock,
+        fluids: ClipFluid,
+        (context, subject): ClipContext<'_>,
     ) -> Result<ClipOutcome, ClipError> {
         let world = self
             .native_level_view_world(level)
@@ -178,14 +236,13 @@ impl Game<'_> {
         } else {
             None
         };
-        let (world_context, subject) = self.native_clip_collision_context(context);
         let mut rays = LevelClipRays {
             scene: SceneCollisions {
                 world,
                 binding: self.collision,
                 subject,
             },
-            context: world_context,
+            context,
             facts: self.res.facts(),
             tables: &self.pack.context.tables,
             registry: self.pack.assets.registry,
@@ -194,61 +251,46 @@ impl Game<'_> {
         let mode = match blocks {
             ClipBlock::Collider => RayBlockMode::Collider,
             ClipBlock::Outline => RayBlockMode::Outline,
-            _ => unreachable!("ClipBlock: unhandled variant"),
+            _ => return Err(ClipError::EvaluationFailed),
         };
         let fluid = match fluids {
             ClipFluid::None => RayFluidMode::None,
-            _ => unreachable!("ClipFluid: unhandled variant"),
+            _ => return Err(ClipError::EvaluationFailed),
         };
-        let result = match clip_world(
+        // No distance cap: horizontal travel ends at the first missing column
+        // and clip_height skips vertical runs of guaranteed air.
+        clip_outcome(clip_world(
             &mut rays,
             Vec3::new(from[0], from[1], from[2]),
             Vec3::new(to[0], to[1], to[2]),
             mode,
             fluid,
             usize::MAX,
-        ) {
-            Ok(result) => result,
-            Err(RayError::Traversal(TraversalError::NonFinite)) => {
-                return Err(ClipError::NonFiniteRay);
-            }
-            Err(RayError::World(ClipRayError::Unloaded(at))) => {
-                return Ok(ClipOutcome::Unloaded { at });
-            }
-            Err(RayError::World(ClipRayError::Shape) | RayError::Traversal(_)) => {
-                return Ok(ClipOutcome::Miss);
-            }
-        };
-        if result.miss {
-            return Ok(ClipOutcome::Miss);
-        }
-        let h = result.hit;
-        Ok(ClipOutcome::Hit(ClipHit {
-            miss: false,
-            block: [h.block.x, h.block.y, h.block.z],
-            face: direction_face(h.direction),
-            location: [h.location.x, h.location.y, h.location.z],
-            inside: h.inside,
-            world_border: false,
-        }))
+        ))
     }
 
     fn native_clip_collision_context(
         &self,
         context: ApiCollisionContext,
-    ) -> (WorldCollisionContext<'_>, Option<PowderSnowSubject<'_>>) {
+    ) -> Result<ClipContext<'_>, ClipError> {
+        let empty = (WorldCollisionContext::empty(false), None);
         let entity = match context {
-            ApiCollisionContext::Empty => {
-                return (WorldCollisionContext::empty(false), None);
-            }
+            ApiCollisionContext::Empty => return Ok(empty),
             ApiCollisionContext::Entity(entity) => entity,
-            _ => unreachable!("CollisionContext: unhandled variant"),
+            _ => return Err(ClipError::EvaluationFailed),
         };
         let Some(target) = self.native_entity_read_target(entity) else {
-            return (WorldCollisionContext::empty(false), None);
+            return Ok(empty);
         };
+        if let Target::Mob(id) = target {
+            let Some(mob) = self.mobs.iter().find(|m| m.id == id && !m.removed) else {
+                return Ok(empty);
+            };
+            let (context, subject) = mob.clip_context();
+            return Ok((context, Some(subject)));
+        }
         let Some([_, y, _]) = self.entity_position(entity) else {
-            return (WorldCollisionContext::empty(false), None);
+            return Ok(empty);
         };
         let descending = self.entity_is_shift_key_down(entity).unwrap_or(false);
         let identity = EntityIdentity(u64::from(entity.id()));
@@ -273,34 +315,6 @@ impl Game<'_> {
                     .and_then(|g| g.motion.as_deref())
                     .map(|p| p.powder_snow_subject());
                 (EntityContextKind::Player, Some(main_hand), subject)
-            }
-            Target::Mob(id) => {
-                if let Some(mob) = self.mobs.iter().find(|m| m.id == id && !m.removed) {
-                    let main_hand = mob
-                        .extra
-                        .main_hand_stack()
-                        .map_or(CollisionItem::EMPTY, |s| CollisionItem {
-                            item: &s.item,
-                            count: i32::try_from(s.count).unwrap_or(i32::MAX),
-                        });
-                    let leather_boots = mob
-                        .extra
-                        .slot_stack(horizon_items::equipment::FEET)
-                        .is_some_and(|s| {
-                            s.count > 0 && s.item.as_ref() == "minecraft:leather_boots"
-                        });
-                    let subject = PowderSnowSubject {
-                        fall_distance: mob.fall_distance,
-                        walkable_type: mob.kind.flags.powder_snow_walkable,
-                        leather_boots,
-                        main_hand: Some(main_hand),
-                        lava_walker: mob.kind.flags.lava_walker,
-                        ..Default::default()
-                    };
-                    (EntityContextKind::Living, Some(main_hand), Some(subject))
-                } else {
-                    (EntityContextKind::Living, Some(CollisionItem::EMPTY), None)
-                }
             }
             Target::Stand(id) => {
                 if let Some(stand) = self.armor_stands.iter().find(|s| s.id == id) {
@@ -346,7 +360,7 @@ impl Game<'_> {
             ),
             _ => (EntityContextKind::Other, None, None),
         };
-        (
+        Ok((
             WorldCollisionContext::for_entity(
                 CollisionEntity {
                     identity,
@@ -358,7 +372,7 @@ impl Game<'_> {
                 false,
             ),
             subject,
-        )
+        ))
     }
 
     pub(super) fn clip_outcome_to_legacy_hit(
@@ -384,10 +398,24 @@ impl Game<'_> {
                     world_border: false,
                 })
             }
-            Ok(ClipOutcome::Unloaded { .. }) | Ok(_) | Err(_) => None,
+            _ => None,
         }
     }
+}
 
+#[test]
+fn failed_shape_or_traversal_is_not_a_clear_ray() {
+    for error in [
+        RayError::World(ClipRayError::Shape),
+        RayError::Traversal(TraversalError::VisitLimit),
+    ] {
+        let result = clip_outcome(Err(error));
+        assert_eq!(result, Err(ClipError::EvaluationFailed));
+        assert_eq!(
+            Game::clip_outcome_to_legacy_hit(result, [0.0; 3], [1.0; 3]),
+            None
+        );
+    }
 }
 
 #[cfg(test)]
