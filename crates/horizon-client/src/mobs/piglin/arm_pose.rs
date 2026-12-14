@@ -45,12 +45,19 @@ fn is_holding_melee_weapon(m: &Mob) -> bool {
 }
 
 /// `this.isHolding(Items.CROSSBOW) && CrossbowItem.isCharged(this.getWeaponItem())`.
+/// `isHolding` takes either hand, but `getWeaponItem` is the main-hand stack
+/// when the main hand is non-empty and the off-hand stack only otherwise, so
+/// both checks read the weapon stack vanilla selects.
 fn is_holding_charged_crossbow(m: &Mob) -> bool {
+    use horizon_items::equipment::OFFHAND;
     let holding_crossbow = m.extra.main_hand_id() == Some("minecraft:crossbow")
         || m.extra.off_hand_id() == Some("minecraft:crossbow");
-    let weapon_charged = m
+    let weapon = m
         .extra
         .main_hand_stack()
+        .filter(|s| s.count > 0 && &*s.item != "minecraft:air")
+        .or_else(|| m.extra.slot_stack(OFFHAND));
+    let weapon_charged = weapon
         .and_then(|s| s.data())
         .is_some_and(|d| !d.charged.is_empty());
     holding_crossbow && weapon_charged
@@ -208,6 +215,31 @@ mod tests {
         assert_eq!(piglin_arm_pose(&m), PiglinPose::Default);
 
         // Aggressive piglin with a charged crossbow raises it.
+        m.extra.set_main_hand_stack(Some(charged_crossbow()));
+        assert_eq!(piglin_arm_pose(&m), PiglinPose::CrossbowHold);
+    }
+
+    #[test]
+    fn crossbow_hold_reads_charge_from_the_weapon_hand() {
+        use horizon_items::equipment::OFFHAND;
+        // Empty main hand: `getWeaponItem` is the off-hand stack, so its
+        // charged crossbow raises the hold pose.
+        let mut m = piglin(Species::Piglin);
+        m.ai.aggressive = false;
+        m.extra.set_slot_stack(OFFHAND, Some(charged_crossbow()));
+        assert_eq!(piglin_arm_pose(&m), PiglinPose::CrossbowHold);
+
+        // Non-empty main hand: `getWeaponItem` is the main-hand stack, so a
+        // charged off-hand crossbow behind a stone does not raise it.
+        m.extra.set_main_hand(Some("minecraft:stone".into()));
+        assert_eq!(piglin_arm_pose(&m), PiglinPose::Default);
+
+        // An uncharged main-hand crossbow likewise masks the charged one
+        // behind it, exactly as vanilla's formula does.
+        m.extra.set_main_hand(Some("minecraft:crossbow".into()));
+        assert_eq!(piglin_arm_pose(&m), PiglinPose::Default);
+
+        // Charging the main-hand crossbow itself raises the pose again.
         m.extra.set_main_hand_stack(Some(charged_crossbow()));
         assert_eq!(piglin_arm_pose(&m), PiglinPose::CrossbowHold);
     }
