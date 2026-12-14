@@ -387,6 +387,9 @@ struct GameLevel<'w> {
     darken: i32,
     /// The environment of the level's dimension (`SUN_ANGLE`).
     environment: &'w Environment,
+    /// The named clocks' total ticks this tick (`ClockManager.getTotalTicks`),
+    /// for the level's timeline environment attributes.
+    clock_times: std::collections::HashMap<String, i64>,
     raining: bool,
     thundering: bool,
     /// The world's enabled feature flags as this side knows them (`LevelReader.enabledFeatures`).
@@ -1162,6 +1165,9 @@ struct Game<'a> {
     /// wanting it takes it again (`MouseHandler.grabMouse`, whose grab
     /// outlives the window's focus).
     regrab_on_refocus: bool,
+    /// The `mouse_grab_pre` hook is firing for a grab in progress: a listener
+    /// that asks for the grab again does not fire it a second time.
+    mouse_grab_hook_active: bool,
     /// Only the local player owning keyboard and mouse changes the native pointer.
     keyboard_mouse: bool,
     /// Offscreen rendering into a visible splitscreen window still accepts native input.
@@ -1881,6 +1887,10 @@ struct Game<'a> {
     native_net: native_net::NativeNet,
     /// The mod whose own screen is open (`Screen::Mod`).
     native_mod_screen: Option<String>,
+    /// The server menu `(window_id, generation)` a mod's sub-screen opened over
+    /// (`mod_screen_open_over_menu`), so closing the sub-screen returns to its
+    /// container screen without closing the menu.
+    native_mod_screen_menu: Option<(i32, u64)>,
     /// The menu that screen was over when the server closed it, detached
     /// for its reads and title until the screen is removed
     /// (`remote::DetachedMenu`).
@@ -3288,6 +3298,20 @@ impl Game<'_> {
         }
         let native_authoritative = self.native_authoritative();
         let environment = self.res.environment_of(&self.dimension_type().id);
+        // The clocks a timeline layer may read: the active and End clocks and
+        // every clock this world has met, at this tick's totals.
+        let mut clock_times: std::collections::HashMap<String, i64> = Default::default();
+        for name in [
+            self.active_clock().to_owned(),
+            "minecraft:the_end".to_owned(),
+        ] {
+            let total = self.named_clock_time(&name);
+            clock_times.insert(name, total);
+        }
+        for name in self.ui.command_clocks.keys() {
+            let total = self.named_clock_time(name);
+            clock_times.insert(name.clone(), total);
+        }
         let other_entities = entity::entity_lists_of!(self, without_carts);
         let mut level = GameLevel {
             provenance_mint: provenance_mint::MintHost::new(self.lan.as_ref(), self.dim),
@@ -3321,6 +3345,7 @@ impl Game<'_> {
             dimension,
             darken,
             environment,
+            clock_times,
             raining: rain > 0.2,
             thundering: thunder > 0.9,
             enabled_features: self
@@ -6668,6 +6693,10 @@ impl Game<'_> {
         self.mark_motion(out.len(), 0);
         // Particles (ParticleEngine.extract): camera-facing quads.
         self.mark_stage(out.len(), "PARTICLES");
+        let particles = out.len();
+        // Id 0, not that of a mark just before that drew nothing (an empty entity group).
+        let particle = horizon_client::gfx::native_entity::EntityKind::Particle;
+        self.mark_material(particles, "", particle);
         let world = &self.world;
         let particle_mode = self.settings.horizon.particle_culling;
         if particle_mode == horizon_client::graphics::ParticleCullingMode::Off {
@@ -6704,6 +6733,7 @@ impl Game<'_> {
             }
             self.finish_async_particle_culling();
         }
+        self.lit_particles(particles..out.len());
         self.mark_entity(out.len(), "minecraft:item");
         self.pickup_item_geometry(camera, alpha, out);
         self.mark_motion(out.len(), 0);
@@ -6729,6 +6759,8 @@ impl Game<'_> {
                 frame.outline_jobs.truncate(outline_jobs);
                 frame.outline_vertices = outline_vertices;
             }
+            // An empty run cuts the entity stage's runs back to `first` (`EntityRuns::push`).
+            self.lit_particles(first..first);
             self.entity_spans.borrow_mut().truncate(spans);
             self.entity_motion.borrow_mut().truncate(motion);
             self.glowing_vertices.borrow_mut().truncate(glowing);
@@ -10423,7 +10455,7 @@ impl Game<'_> {
                             self.right = false;
                             self.capture(false);
                         }
-                        self.regrab_on_refocus = held;
+                        self.regrab_on_refocus |= held;
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
@@ -11826,6 +11858,7 @@ impl<'a> Game<'a> {
             captured: false,
             capture_mode: None,
             regrab_on_refocus: false,
+            mouse_grab_hook_active: false,
             keyboard_mouse: true,
             split_window: false,
             view_at: [0, 0],
@@ -12225,6 +12258,7 @@ impl<'a> Game<'a> {
             mod_phase,
             native_net: Default::default(),
             native_mod_screen: None,
+            native_mod_screen_menu: None,
             mod_screen_detached_menu: None,
             native_screen_pointer: Default::default(),
             sky_darken_memo: Default::default(),
