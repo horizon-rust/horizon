@@ -176,6 +176,9 @@ pub(super) struct MenuCursor {
     pub(super) focus: Option<Target>,
     /// The left stick's step direction last poll.
     stick: Option<Button>,
+    /// Pointer mode only: a listening screen consumed the held stick
+    /// direction as navigation, so the stick does not move the pointer.
+    stick_canceled: bool,
     pending: Option<Pending>,
     /// The focused slider being nudged and where the pad put its handle.
     nudge: Option<(Rect, f32)>,
@@ -1676,34 +1679,60 @@ impl Game<'_> {
                 }
             }
         } else {
-            self.pad.menu.stick = None;
+            // No registered widgets to step through, so the stick moves the
+            // pointer below. A listening screen may still consume its
+            // direction as navigation first, on the stepped path's timing;
+            // an unconsumed direction keeps the pointer movement.
+            let dir = gamepad::stick_direction_held(
+                gamepad::radial(state.left, move_deadzone),
+                STICK_STEP,
+                self.pad.menu.stick,
+            );
+            if dir != self.pad.menu.stick {
+                if let Some((b, ..)) = self.pad.menu.repeat
+                    && Some(b) == self.pad.menu.stick
+                {
+                    self.pad.menu.repeat = None;
+                }
+                self.pad.menu.stick = dir;
+                self.pad.menu.stick_canceled = false;
+                if let Some(button) = dir {
+                    self.pad.menu.stick_canceled = !self.pad_binding()
+                        && navigation_action(button)
+                            .is_some_and(|action| self.pad_screen_action_canceled(action));
+                    self.pad.menu.repeats = 0;
+                    self.pad.menu.repeat = Some((button, now, false));
+                }
+            }
             let tuning = &snap::TUNING;
             let mut speed = seconds * self.settings.controller.pointer_speed;
             if tuning.over_target_speed != 1.0 && self.pad_over_target() {
                 speed *= tuning.over_target_speed;
             }
             let (dx, dy) = gamepad::cursor_delta(state.left, move_deadzone, speed);
-            if dx != 0.0 || dy != 0.0 {
-                self.pad.menu.glide = None;
-                self.pad_take_pointer(event_loop);
-                let at = self.cursor;
-                self.pad.menu.gesture.get_or_insert(at);
-                self.pad_pointer_to(event_loop, (at.0 + dx, at.1 + dy));
-                self.pad.menu.moving = true;
-            } else if self.pad.menu.moving {
-                // Let go: the snapping engine picks where it settles.
-                self.pad.menu.moving = false;
-                let start = self.pad.menu.gesture.take().unwrap_or(self.cursor);
-                let centres: Vec<(f32, f32)> =
-                    self.pad_targets().iter().map(Target::center).collect();
-                if let Some(i) = snap::settle(start, self.cursor, &centres, tuning) {
-                    self.pad_glide_to(centres[i]);
-                }
-            } else if let Some((from, to, since)) = self.pad.menu.glide {
-                let elapsed = now.duration_since(since).as_secs_f32();
-                self.pad_pointer_to(event_loop, snap::glide(from, to, elapsed, tuning));
-                if elapsed >= tuning.glide_seconds {
+            if !self.pad.menu.stick_canceled {
+                if dx != 0.0 || dy != 0.0 {
                     self.pad.menu.glide = None;
+                    self.pad_take_pointer(event_loop);
+                    let at = self.cursor;
+                    self.pad.menu.gesture.get_or_insert(at);
+                    self.pad_pointer_to(event_loop, (at.0 + dx, at.1 + dy));
+                    self.pad.menu.moving = true;
+                } else if self.pad.menu.moving {
+                    // Let go: the snapping engine picks where it settles.
+                    self.pad.menu.moving = false;
+                    let start = self.pad.menu.gesture.take().unwrap_or(self.cursor);
+                    let centres: Vec<(f32, f32)> =
+                        self.pad_targets().iter().map(Target::center).collect();
+                    if let Some(i) = snap::settle(start, self.cursor, &centres, tuning) {
+                        self.pad_glide_to(centres[i]);
+                    }
+                } else if let Some((from, to, since)) = self.pad.menu.glide {
+                    let elapsed = now.duration_since(since).as_secs_f32();
+                    self.pad_pointer_to(event_loop, snap::glide(from, to, elapsed, tuning));
+                    if elapsed >= tuning.glide_seconds {
+                        self.pad.menu.glide = None;
+                    }
                 }
             }
             if !resizing {

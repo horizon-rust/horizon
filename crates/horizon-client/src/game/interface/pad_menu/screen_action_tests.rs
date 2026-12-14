@@ -4,7 +4,8 @@ use horizon_client::motion::PlayerMotion;
 use horizon_client::title::{Mode, Title};
 use horizon_core::geometry::Vec3;
 use mod_api::{
-    ClientHost, Flow, Hooks, ModEntry, ScreenActionPreEvent, ScreenRenderPreEvent, Text,
+    ClientHost, Flow, Hooks, ModEntry, ScreenActionPreEvent, ScreenDirection, ScreenRenderPreEvent,
+    Text,
 };
 use std::{
     sync::{Arc, Mutex},
@@ -27,6 +28,8 @@ struct Menu {
     freeze_focus: bool,
     keep_world_list: bool,
     activated: Vec<(ScreenActionSource, usize)>,
+    no_widgets: bool,
+    stick_navs: Vec<ScreenDirection>,
     page: i32,
     scroll: f32,
 }
@@ -36,17 +39,20 @@ struct Probe(Arc<Mutex<Menu>>);
 #[mod_api::__subscriptions]
 impl Hooks for Probe {
     fn screen_render_pre(&self, _: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
-        if !matches!(event.screen.id, "title" | "mod") || !self.0.lock().unwrap().replace {
+        let menu = self.0.lock().unwrap();
+        if !matches!(event.screen.id, "title" | "mod") || !menu.replace {
             return Flow::Continue;
         }
-        for (rect, label) in [
-            (FIRST, "First fixture control"),
-            (SECOND, "Second fixture control"),
-        ] {
-            event
-                .draw
-                .widget_button(rect, &Text::literal(label), true, false)
-                .unwrap();
+        if !menu.no_widgets {
+            for (rect, label) in [
+                (FIRST, "First fixture control"),
+                (SECOND, "Second fixture control"),
+            ] {
+                event
+                    .draw
+                    .widget_button(rect, &Text::literal(label), true, false)
+                    .unwrap();
+            }
         }
         Flow::Cancel
     }
@@ -60,6 +66,13 @@ impl Hooks for Probe {
             return Flow::Cancel;
         }
         if !matches!(event.screen.id, "title" | "mod") || !menu.replace {
+            return Flow::Continue;
+        }
+        if menu.no_widgets {
+            if let ScreenAction::Navigate(direction) = event.input.action {
+                menu.stick_navs.push(direction);
+                return Flow::Cancel;
+            }
             return Flow::Continue;
         }
         match event.input.action {
@@ -178,9 +191,23 @@ fn controller_and_keyboard_act_on_the_same_mod_widgets_without_moving_hidden_con
             game.pad.menu.last_poll = Some(Instant::now() - Duration::from_millis(100));
             pad(game, "pad stick right 0 1");
             pad(game, "pad stick right 0 0");
+
+            // A replacement without registered widgets still gets the left
+            // stick's direction as navigation, and consuming it leaves the
+            // pointer where it was.
+            menu.lock().unwrap().no_widgets = true;
+            draw(game);
+            let cursor_before = game.cursor;
+            game.pad.menu.last_poll = Some(Instant::now() - Duration::from_millis(100));
+            pad(game, "pad stick left 1 0");
+            assert_eq!(menu.lock().unwrap().stick_navs, [ScreenDirection::Right]);
+            assert_eq!(game.cursor, cursor_before);
+            pad(game, "pad stick left 0 0");
+
             let mut state = menu.lock().unwrap();
             assert_eq!(state.page, 1);
             assert_eq!(state.scroll, 2.0);
+            state.no_widgets = false;
             state.keep_world_list = true;
             state.replace = false;
             drop(state);
