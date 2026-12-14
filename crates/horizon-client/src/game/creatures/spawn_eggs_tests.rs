@@ -7,8 +7,12 @@ use horizon_core::geometry::Vec3;
 
 /// A server game with a local player standing south of `pos` and aiming at its
 /// top face, the click forced onto that block, which holds `block`.
-fn block_game(pos: [i32; 3], block: &str) -> Game<'static> {
-    let mut game = crate::game::native_machines::tests::server_game();
+fn block_game<'a>(
+    pos: [i32; 3],
+    block: &str,
+    resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>,
+) -> Game<'a> {
+    let mut game = crate::game::native_machines::tests::server_game(resources);
     game.build_registries();
     game.set_allow_commands(true);
     // A local player, not a dedicated server's silent world: the egg reads the
@@ -58,7 +62,8 @@ fn target(id: u32) -> Option<InteractTarget> {
 #[ignore = "daily"]
 fn an_egg_used_on_a_block_plays_the_new_mobs_ambient_sound() {
     const POS: [i32; 3] = [2, 64, 2];
-    let mut game = block_game(POS, "minecraft:stone");
+    let mut resources = None;
+    let mut game = block_game(POS, "minecraft:stone", &mut resources);
     *game.held_mut() = Some(ItemStack::new("minecraft:sheep_spawn_egg", 2));
     game.audio.capture = Some(Vec::new());
     let hit = game.forced_hit.unwrap();
@@ -96,7 +101,8 @@ fn an_egg_used_on_a_block_plays_the_new_mobs_ambient_sound() {
 #[ignore = "daily"]
 fn an_egg_on_your_own_wolf_gives_a_tame_pup_of_yours() {
     use horizon_core::random::{EntityRandom, LegacyRandom, RandomSource};
-    let mut game = crate::game::native_machines::tests::server_game();
+    let mut resources = None;
+    let mut game = crate::game::native_machines::tests::server_game(&mut resources);
     game.build_registries();
     game.options.dedicated = None;
     game.creative = false;
