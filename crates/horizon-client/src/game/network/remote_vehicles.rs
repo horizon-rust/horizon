@@ -360,22 +360,28 @@ impl Game<'_> {
         id == remote.entity_id
     }
 
-    /// Detach the old local player as both rider and vehicle on a death respawn
-    /// without detaching unrelated passengers or triggering voluntary dismount
-    /// side effects (such as Happy Ghast still timeout).
-    pub(super) fn detach_remote_local_player_riding(&mut self, old_id: i32) {
+    /// `ClientLevel.addEntity` discards the old entity, detaching both sides
+    /// of its riding links, including when a respawn replaces the local player.
+    pub(super) fn detach_replaced_rider(&mut self, old_id: i32) {
         let old_u32 = old_id as u32;
-        let old_vehicle = self.riding.take().or_else(|| {
-            self.remote
-                .as_ref()
-                .and_then(|r| r.passenger_vehicles.get(&old_u32).map(|seat| seat.vehicle))
+        let Some(remote) = self.remote.as_ref() else {
+            return;
+        };
+        let local = old_id == remote.entity_id;
+        let old_vehicle = if local { self.riding.take() } else { None }.or_else(|| {
+            remote
+                .passenger_vehicles
+                .get(&old_u32)
+                .map(|seat| seat.vehicle)
         });
         let mut remaining_first: Option<u32> = None;
-        let mut had_passengers = false;
         if let Some(r) = self.remote.as_mut() {
             r.passenger_vehicles.remove(&old_u32);
-            r.first_passenger = false;
-            r.passenger_index = 0;
+            if local || self.riding == Some(old_u32) {
+                self.riding = None;
+                r.first_passenger = false;
+                r.passenger_index = 0;
+            }
             if let Some(vehicle_id) = old_vehicle {
                 remaining_first = r
                     .passenger_vehicles
@@ -384,14 +390,11 @@ impl Game<'_> {
                     .min_by_key(|(id, seat)| (seat.index, **id))
                     .map(|(&id, _)| id);
             }
-            let before = r.passenger_vehicles.len();
             r.passenger_vehicles
                 .retain(|_, seat| seat.vehicle != old_u32);
-            had_passengers = r.passenger_vehicles.len() != before;
             for tracked in r.entities.values_mut() {
                 if tracked.vehicle == Some(old_u32) {
                     tracked.vehicle = None;
-                    had_passengers = true;
                 }
             }
         }
@@ -408,31 +411,34 @@ impl Game<'_> {
                 });
             }
             if let Some(m) = self.mob_index.get_mut(&mut self.mobs, vehicle_id) {
-                m.rider = None;
+                if local {
+                    m.rider = None;
+                }
                 m.extra.rider = remaining_first;
             }
         }
-        if had_passengers {
-            for m in &mut self.mobs {
-                if m.extra.mount == Some(old_u32) {
-                    m.extra.mount = None;
-                    m.extra.passenger = false;
-                }
+        for m in &mut self.mobs {
+            if m.extra.rider == Some(old_u32) {
+                m.extra.rider = None;
             }
-            for display in self.text_displays.values_mut() {
-                if display.vehicle == Some(old_u32) {
-                    display.vehicle = None;
-                }
+            if m.extra.mount == Some(old_u32) {
+                m.extra.mount = None;
+                m.extra.passenger = false;
             }
-            for stand in &mut self.armor_stands {
-                if stand.vehicle == Some(old_u32) {
-                    stand.vehicle = None;
-                }
+        }
+        for display in self.text_displays.values_mut() {
+            if display.vehicle == Some(old_u32) {
+                display.vehicle = None;
             }
-            for interaction in self.interactions.values_mut() {
-                if interaction.vehicle == Some(old_u32) {
-                    interaction.vehicle = None;
-                }
+        }
+        for stand in &mut self.armor_stands {
+            if stand.vehicle == Some(old_u32) {
+                stand.vehicle = None;
+            }
+        }
+        for interaction in self.interactions.values_mut() {
+            if interaction.vehicle == Some(old_u32) {
+                interaction.vehicle = None;
             }
         }
     }
@@ -452,6 +458,20 @@ impl Game<'_> {
             return;
         }
         let vehicle_id = vehicle as u32;
+        // Who rode it before, from the riders-only map, so seating the new
+        // list looks up just them and the listed ids instead of scanning
+        // every tracked entity (thousands of falling blocks included).
+        let previous: Vec<i32> = self
+            .remote
+            .as_ref()
+            .map(|r| {
+                r.passenger_vehicles
+                    .iter()
+                    .filter(|(_, seat)| seat.vehicle == vehicle_id)
+                    .map(|(passenger, _)| *passenger as i32)
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(r) = self.remote.as_mut() {
             r.passenger_vehicles
                 .retain(|_, seat| seat.vehicle != vehicle_id);
@@ -482,7 +502,7 @@ impl Game<'_> {
                 );
             }
         }
-        self.remote_seat_passengers(vehicle_id, &accepted);
+        self.remote_seat_passengers(vehicle_id, &accepted, &previous);
         let player_controls = accepted.first().is_some_and(|&id| {
             self.remote
                 .as_ref()
@@ -714,10 +734,7 @@ impl Game<'_> {
             // positionRider: the seat turns with the boat; clampRotation,
             // which moves `yRotO` (the held lead's old look) with the view.
             self.yaw += b.delta_rotation;
-            let delta = (self.yaw - b.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            let clamped = delta.clamp(-105.0, 105.0) - delta;
-            self.yaw += clamped;
-            self.rope_rot_old.0 += clamped;
+            self.rope_rot_old.0 += super::boats::clamp_rider_yaw(&mut self.yaw, b.yaw);
             self.store_boat_back(i, b);
             // In front of a mob that shares the boat.
             Some(self.player_boat_seat(i))

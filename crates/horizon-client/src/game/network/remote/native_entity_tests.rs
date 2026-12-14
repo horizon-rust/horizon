@@ -280,6 +280,23 @@ fn a_client_reads_the_entities_and_menu_the_server_shows_it() {
     assert_eq!(game.entity_vehicle(me), None);
     assert_eq!(game.entity_vehicle(stand), None);
     assert_eq!(game.entity_is_vehicle(boat), Some(false));
+    // Reusing a vehicle id discards the old seats, not an unrelated ride.
+    game.remote_set_passengers(22, &[7, 20, 21]);
+    game.remote_set_passengers(998, &[24]);
+    game.handle_packet(add(22, 222, "minecraft:oak_boat", [3.5, 64.0, 3.5]))
+        .unwrap();
+    assert_eq!(game.riding, None);
+    assert_eq!(
+        game.armor_stands
+            .iter()
+            .find(|a| a.id == 20)
+            .unwrap()
+            .vehicle,
+        None
+    );
+    assert_eq!(game.text_displays[&21].vehicle, None);
+    assert_eq!(game.entity_vehicle(spawner), Some(late));
+    game.remote_set_passengers(998, &[]);
     // A retained stale link cannot resolve a vehicle the client lacks, and a
     // manually injected cycle returns None for root_vehicle without looping.
     game.remote.as_mut().unwrap().passenger_vehicles.insert(
