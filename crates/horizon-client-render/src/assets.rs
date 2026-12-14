@@ -81,6 +81,9 @@ pub struct RenderAssets {
     /// The block sprites' RGBA, layer by layer: as built until a renderer has
     /// them, then kept compressed ([`SpritePixels`]).
     pub pixels: SpritePixels,
+    /// Native-resolution first frames (square RGBA8) retained for layers whose native side
+    /// exceeded `sprite_size`; empty for packs where every texture fits in the array edge.
+    pub oversized_pixels: std::collections::BTreeMap<u32, Vec<u8>>,
     pub texture_layers: u32,
     pub model_catalog: crate::models::StateModels,
     /// Shared parsed resources; item-only validation errors surface at item preparation.
@@ -89,6 +92,9 @@ pub struct RenderAssets {
     pub model_gallery: Vec<Value>,
     pub animations: Vec<crate::sprites::SpriteAnimation>,
     pub sprite_layers: std::collections::BTreeMap<String, u32>,
+    /// Sprite names whose `sprite_layers` entry is the missing texture (a failed load or a
+    /// capacity drop): a fluid look naming one has no loaded sprite to draw.
+    pub missing_sprites: std::collections::HashSet<String>,
     /// OptiFine's emissive block overlays: base sprite and overlay sprite names.
     pub emissive: Vec<(String, String)>,
     pub translucent_layers: Vec<bool>,
@@ -423,11 +429,13 @@ impl RenderAssets {
                 sprites.insert(name)?;
             }
         }
-        for name in crate::fluid_models::look_sprites() {
-            let _ = sprites.try_insert(&name);
-        }
+        // The flat layer first: the optional look sprites below must not take the last
+        // layer it needs and leave a sprite-less fluid with the missing texture.
         if crate::fluid_models::has_flat_look() {
             sprites.insert_flat(crate::fluid_render::FLAT_SPRITE)?;
+        }
+        for name in crate::fluid_models::look_sprites() {
+            let _ = sprites.try_insert(&name);
         }
         for stage in 0..10 {
             sprites.insert(&format!("minecraft:block/destroy_stage_{stage}"))?;
@@ -500,18 +508,21 @@ impl RenderAssets {
         }
         // `finish` grows the buffer by doubling: keep only the bytes in use.
         sprites.pixels.shrink_to_fit();
+        let missing_sprites = sprites.missing_sprites();
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         Ok(Self {
             sprite_size: sprites.size,
             sprite_minimum_size: sprites.minimum_size,
             texture_layers: u32::try_from(sprites.count())?,
             pixels: SpritePixels::new(sprites.pixels),
+            oversized_pixels: sprites.oversized_pixels,
             model_catalog: models.catalog,
             model_library,
             model_placements: models.placements,
             model_gallery: models.states,
             animations: sprites.animations,
             sprite_layers: sprites.layers,
+            missing_sprites,
             emissive,
             translucent_layers: sprites.translucent,
             sprite_mips: sprites.mips,

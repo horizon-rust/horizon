@@ -35,13 +35,19 @@ impl Game<'_> {
         let slot = mod_api::__private::fluid_slot(key);
         let visual = self.standalone_geometry.fluid_box_visual(slot, || {
             let layers = &self.pack.render.sprite_layers;
+            let missing = &self.pack.render.missing_sprites;
             resolve_fluid_visual(
                 key,
                 |sprite| {
-                    layers
-                        .get(sprite)
-                        .or_else(|| layers.get(sprite.strip_prefix("minecraft:")?))
-                        .copied()
+                    // A missing-texture layer is not a loaded sprite: the look's PNG (or a
+                    // capacity drop) leaves the name in both maps, with the checkerboard.
+                    let found = layers.get(sprite).map(|layer| (sprite, *layer)).or_else(|| {
+                        let stripped = sprite.strip_prefix("minecraft:")?;
+                        layers.get(stripped).map(|layer| (stripped, *layer))
+                    });
+                    found
+                        .filter(|(name, _)| !missing.contains(*name))
+                        .map(|(_, layer)| layer)
                 },
                 horizon_client::mod_content::fluid_look,
                 |fluid| {
@@ -61,22 +67,41 @@ impl Game<'_> {
 fn resolve_fluid_visual(
     key: FluidKey,
     sprite_layer: impl FnOnce(&str) -> Option<u32>,
-    look: impl FnOnce(&str) -> Option<FluidLook>,
+    look: impl Fn(&str) -> Option<FluidLook>,
     light_level: impl FnOnce(FluidKey) -> u8,
 ) -> Result<FluidBoxVisual, FluidBoxError> {
     let id = mod_api::__private::fluid_id(key).ok_or(FluidBoxError::UnsupportedFluid)?;
+    fluid_visual(id, sprite_layer, look, move || light_level(key))
+}
+
+/// [`resolve_fluid_visual`] by fluid id, so a flowing form's resolution can be pinned without
+/// a registered flowing key.
+fn fluid_visual(
+    id: &str,
+    sprite_layer: impl FnOnce(&str) -> Option<u32>,
+    look: impl Fn(&str) -> Option<FluidLook>,
+    light_level: impl FnOnce() -> u8,
+) -> Result<FluidBoxVisual, FluidBoxError> {
     let (sprite, tint, luminosity) = match id {
         "minecraft:empty" => return Err(FluidBoxError::UnsupportedFluid),
-        "minecraft:water" => (Cow::Borrowed("minecraft:block/water_still"), 0xFF3F_76E4, 0),
-        "minecraft:lava" => (Cow::Borrowed("minecraft:block/lava_still"), 0xFFFF_FFFF, 15),
+        "minecraft:water" | "minecraft:flowing_water" => {
+            (Cow::Borrowed("minecraft:block/water_still"), 0xFF3F_76E4, 0)
+        }
+        "minecraft:lava" | "minecraft:flowing_lava" => {
+            (Cow::Borrowed("minecraft:block/lava_still"), 0xFFFF_FFFF, 15)
+        }
         _ => {
-            let look = look(id).ok_or(FluidBoxError::MissingSprite)?;
+            // A flowing form draws its source's look, as in the world and in items; a fluid
+            // declared under the flowing name itself keeps its own look.
+            let look = look(id)
+                .or_else(|| source_id(id).and_then(|source| look(&source)))
+                .ok_or(FluidBoxError::MissingSprite)?;
             let sprite = match look.sprite {
                 Some(sprite) => Cow::Owned(sprite),
                 None => Cow::Borrowed(FLAT_SPRITE),
             };
-            let tint = super::native_panel_recipes::fluid_tint(id, look.tint);
-            let luminosity = light_level(key);
+            let tint = super::native_panel_recipes::fluid_tint(&look.id, look.tint);
+            let luminosity = light_level();
             (sprite, tint, luminosity)
         }
     };
@@ -86,6 +111,13 @@ fn resolve_fluid_visual(
         tint,
         luminosity,
     })
+}
+
+/// The source fluid id of a flowing form's (`<namespace>:flowing_<path>`), when `id` is one.
+fn source_id(id: &str) -> Option<String> {
+    let (namespace, path) = id.split_once(':')?;
+    path.strip_prefix("flowing_")
+        .map(|source| format!("{namespace}:{source}"))
 }
 
 fn draw_fluid_box_visual(
@@ -150,7 +182,7 @@ mod tests {
 
     fn draw_with(
         sprite_layer: impl FnOnce(&str) -> Option<u32>,
-        look: impl FnOnce(&str) -> Option<FluidLook>,
+        look: impl Fn(&str) -> Option<FluidLook>,
         light_level: impl FnOnce(FluidKey) -> u8,
         stack: &FluidStack,
         bounds: [f32; 6],
@@ -273,6 +305,60 @@ mod tests {
                 .iter()
                 .all(|v| v.glint_uv == [42.0, 0.0] && v.color == 0xFF9A_9A9A && v.light == 0x30C0)
         );
+    }
+
+    #[test]
+    fn flowing_fluids_draw_their_sources_look_and_vanilla_still() {
+        // A mod fluid's flowing form has no look of its own: it draws its source's. No
+        // flowing mod key is registered in the test fixture, so resolve by id.
+        let visual = fluid_visual(
+            "test:flowing_oil",
+            |sprite| (sprite == "test:block/oil_still").then_some(5),
+            |id| {
+                (id == "test:oil").then(|| {
+                    look(
+                        "test:oil",
+                        Some("test:block/oil_still"),
+                        Some(0xFF11_2233),
+                    )
+                })
+            },
+            || 4,
+        )
+        .unwrap();
+        let mut draw = frame();
+        let result = draw_fluid_box_visual(
+            &mut draw,
+            visual,
+            1000,
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            FluidBoxOptions::new(true, 0.0),
+        );
+        let vertices = draw.into_vertices();
+        assert_eq!(result, Ok(()));
+        assert_eq!(vertices.len(), 6 * 4);
+        // Sky 12 kept, block light 3 raised to 4; ARGB 0xFF112233 -> ABGR 0xFF332211.
+        assert!(vertices.iter().all(|v| v.glint_uv == [5.0, 0.0]
+            && v.color == 0xFF33_2211
+            && v.light == 0x40C0));
+
+        // Vanilla's flowing forms draw their still sprite like their sources.
+        for (fluid, light) in [
+            ("minecraft:flowing_water", 0x30C0),
+            ("minecraft:flowing_lava", 0xF0C0),
+        ] {
+            let (result, vertices) = drawn(
+                &stack(fluid, 1000),
+                [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                FluidBoxOptions::new(true, 0.0),
+            );
+            assert_eq!(result, Ok(()), "{fluid}");
+            assert_eq!(vertices.len(), 6 * 4, "{fluid}");
+            assert!(
+                vertices.iter().all(|v| v.glint_uv == [7.0, 0.0] && v.light == light),
+                "{fluid}"
+            );
+        }
     }
 
     #[test]
