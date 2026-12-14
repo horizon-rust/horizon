@@ -7957,7 +7957,6 @@ impl Renderer {
             }
         };
         self.retire_pack_loading();
-        self.retired_pack_builds.reap_finished();
         // wgpu validates each of the pack's modules again, and runs its backend, on this thread.
         let thread = horizon_shaders::spawn_on_glsl_stack("Shader pack", build);
         match thread {
@@ -18492,11 +18491,11 @@ type PackBuildResult =
 /// is for, the thread (a panic in it contained), and what the game named it with and when.
 /// Retiring it (another pack, none, or another dimension) cancels the build and keeps its
 /// `JoinHandle` in [`RetiredPackBuilds`] so teardown can wait for the thread to exit.
-struct PackLoading<T = PackBuildResult> {
+struct PackLoading {
     dimension: i32,
     /// Held to be dropped on retire: that cancels the build.
     _cancel: CancelOnDrop,
-    thread: std::thread::JoinHandle<T>,
+    thread: std::thread::JoinHandle<PackBuildResult>,
     label: String,
     started: std::time::Instant,
 }
@@ -18504,11 +18503,11 @@ struct PackLoading<T = PackBuildResult> {
 /// Retired classic shader pack build threads whose results are no longer needed, kept so
 /// renderer teardown joins them before dropping GPU resources and reaped opportunistically
 /// as they finish.
-struct RetiredPackBuilds<T = PackBuildResult> {
-    handles: Vec<std::thread::JoinHandle<T>>,
+struct RetiredPackBuilds {
+    handles: Vec<std::thread::JoinHandle<PackBuildResult>>,
 }
 
-impl<T> Default for RetiredPackBuilds<T> {
+impl Default for RetiredPackBuilds {
     fn default() -> Self {
         Self {
             handles: Vec::new(),
@@ -18516,9 +18515,9 @@ impl<T> Default for RetiredPackBuilds<T> {
     }
 }
 
-impl<T> RetiredPackBuilds<T> {
+impl RetiredPackBuilds {
     /// Cancels `loading`, discards its result, and tracks its thread until it exits.
-    fn retire(&mut self, loading: PackLoading<T>) {
+    fn retire(&mut self, loading: PackLoading) {
         self.reap_finished();
         let PackLoading {
             _cancel, thread, ..
@@ -18552,7 +18551,7 @@ impl<T> RetiredPackBuilds<T> {
     }
 }
 
-impl<T> Drop for RetiredPackBuilds<T> {
+impl Drop for RetiredPackBuilds {
     fn drop(&mut self) {
         self.join_all();
     }
@@ -18834,6 +18833,7 @@ mod pack_loading_tests {
             }
             sc.store(c.load(Ordering::Relaxed), Ordering::Release);
             e.store(true, Ordering::Release);
+            Err("blocked build released".to_string())
         });
         started.wait();
 
@@ -18896,7 +18896,7 @@ mod pack_loading_tests {
             started: std::time::Instant::now(),
         };
 
-        let mut retired = RetiredPackBuilds::<()>::default();
+        let mut retired = RetiredPackBuilds::default();
         retired.retire(panicker);
         done.wait();
 

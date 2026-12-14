@@ -567,8 +567,21 @@ mod tests {
         started.wait();
 
         let q = ran_queued.clone();
+        // The queued job's context signals when shutdown discards it: its drop runs only
+        // after `shutdown` has taken the pending job and set the shutdown flag, so waiting
+        // on it (not a fixed timeout or the first job's cancel flag, which the queued
+        // `submit` already set) proves shutdown committed before the blocked job releases.
+        struct QueuedSentinel(Option<std::sync::mpsc::Sender<()>>);
+        impl Drop for QueuedSentinel {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel();
         loader
-            .submit("queued", move |_| {
+            .submit(QueuedSentinel(Some(shutdown_tx)), move |_| {
                 q.store(true, Ordering::Release);
                 WorkerOutcome::Refused(vec!["must not run".into()])
             })
@@ -587,6 +600,9 @@ mod tests {
             "NativePackLoader::drop must not return while worker thread is still running"
         );
         assert!(!exited.load(Ordering::Acquire));
+        shutdown_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("shutdown discards the queued job before the blocked job is released");
 
         {
             let (lock, cvar) = &*release;
