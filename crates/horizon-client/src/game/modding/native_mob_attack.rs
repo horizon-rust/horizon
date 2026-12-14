@@ -95,10 +95,8 @@ impl Game<'_> {
         {
             return Err(AttackRefused::Busy);
         }
-        let id = match self.native_entity_target(mob.entity()) {
-            Some(Target::Mob(id)) => id,
-            Some(_) => return Err(AttackRefused::Unsupported),
-            None => return Err(AttackRefused::Stale),
+        let Target::Mob(id) = self.attack_target(mob.entity())? else {
+            return Err(AttackRefused::Unsupported);
         };
         let Some(index) = self.mobs.iter().position(|m| m.id == id && !m.removed) else {
             return Err(AttackRefused::Stale);
@@ -106,33 +104,11 @@ impl Game<'_> {
         if target.id() == mob.entity().id() {
             return Err(AttackRefused::Unsupported);
         }
-        let target_id = i32::try_from(target.id()).map_err(|_| AttackRefused::Stale)?;
-        let (who, guest_conn) = match self.native_entity_target(target) {
-            Some(Target::Player) => (Who::Player, None),
-            Some(Target::Guest(conn)) => {
-                let Some(host) = self.lan.as_ref() else {
-                    return Err(AttackRefused::Stale);
-                };
-                let Some(guest) = host.hub.guest(conn) else {
-                    return Err(AttackRefused::Stale);
-                };
-                if guest.dimension != self.dim.id() {
-                    return Err(AttackRefused::OtherLevel);
-                }
-                (Who::Player, Some(conn))
-            }
-            Some(Target::Mob(other)) => (Who::Mob(other), None),
-            Some(_) => return Err(AttackRefused::Unsupported),
-            None => {
-                if let Some(host) = self.lan.as_ref()
-                    && host.hub.guests.iter().any(|g| {
-                        g.placed && g.entity_id == target_id && g.dimension != self.dim.id()
-                    })
-                {
-                    return Err(AttackRefused::OtherLevel);
-                }
-                return Err(AttackRefused::Stale);
-            }
+        let (who, guest_conn) = match self.attack_target(target)? {
+            Target::Player => (Who::Player, None),
+            Target::Guest(conn) => (Who::Player, Some(conn)),
+            Target::Mob(other) => (Who::Mob(other), None),
+            _ => return Err(AttackRefused::Unsupported),
         };
 
         let _acting = Acting::start_unswung(&self.fake_action);
@@ -174,37 +150,30 @@ impl Game<'_> {
             (answered_true, events)
         };
 
-        let (answered_true, events) = if let Some(conn) = guest_conn {
-            let Some(out) = self.as_guest(conn, run_strike) else {
-                return Err(AttackRefused::Stale);
-            };
-            out
-        } else {
-            run_strike(self)
-        };
-
-        let prev_hit = std::mem::replace(&mut self.combat.hit_landed, false);
-        let prev_golem = std::mem::replace(&mut self.combat.record_golem_hit, true);
-        let dispatch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(conn) = guest_conn {
-                for event in events {
-                    if event.targets_player() {
-                        let _ = self.as_guest(conn, |g| g.handle_mob_events(vec![event]));
-                    } else {
-                        self.handle_mob_events(vec![event]).ok();
-                    }
-                }
-            } else {
-                self.handle_mob_events(events).ok();
+        let strike = |g: &mut Game<'_>| {
+            let (answered_true, events) = run_strike(g);
+            let prev_hit = std::mem::take(&mut g.combat.hit_landed);
+            let prev_golem = std::mem::replace(&mut g.combat.record_golem_hit, true);
+            let prev_mob = g.combat.melee_mob;
+            if matches!(who, Who::Player) {
+                g.combat.melee_mob = Some(id);
             }
-        }));
-        let landed = self.combat.hit_landed;
-        self.combat.hit_landed = prev_hit;
-        self.combat.record_golem_hit = prev_golem;
-        if let Err(panic) = dispatch {
-            std::panic::resume_unwind(panic);
+            let dispatch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = g.handle_mob_events(events);
+            }));
+            g.combat.melee_mob = prev_mob;
+            g.combat.record_golem_hit = prev_golem;
+            let landed = std::mem::replace(&mut g.combat.hit_landed, prev_hit);
+            if let Err(panic) = dispatch {
+                std::panic::resume_unwind(panic);
+            }
+            answered_true || landed
+        };
+        if let Some(conn) = guest_conn {
+            self.as_guest(conn, strike).ok_or(AttackRefused::Stale)
+        } else {
+            Ok(strike(self))
         }
-        Ok(answered_true || landed)
     }
 }
 

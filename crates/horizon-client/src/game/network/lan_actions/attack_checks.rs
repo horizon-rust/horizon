@@ -87,10 +87,7 @@ impl Game<'_> {
                     kind.as_str(),
                     "minecraft:arrow" | "minecraft:spectral_arrow" | "minecraft:trident"
                 ) {
-                    return self.lan.as_ref().is_none_or(|host| {
-                        let sync = host.hub.lan.shared.sync();
-                        arrow_attackable(&sync.tags, sync.id("minecraft:entity_type", &kind))
-                    });
+                    return self.is_redirectable_type(&kind);
                 }
                 true
             }

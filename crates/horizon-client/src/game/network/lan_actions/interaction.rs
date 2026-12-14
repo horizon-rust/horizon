@@ -1436,6 +1436,11 @@ impl Game<'_> {
         };
         let (old_yaw, old_pitch) = (host.hub.guests[gi].yaw, host.hub.guests[gi].pitch);
         let boat = self.boats.iter().position(|boat| boat.id as i32 == id);
+        if !packet_reach && boat.is_none() {
+            return self
+                .as_guest_at(gi, conn, |g| g.strike_named_special(id as u32))
+                .map_err(|_| AttackRefused::Stale)?;
+        }
         // A packet names its target already. Keep the attacker's actual yaw
         // for the boat's knockback instead of aiming a ray at its center.
         if boat.is_none() && self.look_at_entity(gi, id, None).is_none() {

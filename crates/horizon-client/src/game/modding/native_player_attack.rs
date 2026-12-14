@@ -142,25 +142,25 @@ impl Game<'_> {
             return Err(AttackRefused::Unsupported);
         }
         let target_id = i32::try_from(target.id()).map_err(|_| AttackRefused::Stale)?;
-        // Distinguish a target player in another level from a stale handle.
-        if self.native_entity_target(target).is_none() {
-            if let Some(host) = self.lan.as_ref()
-                && host
-                    .hub
-                    .guests
-                    .iter()
-                    .any(|g| g.placed && g.entity_id == target_id && g.dimension != self.dim.id())
-            {
-                return Err(AttackRefused::OtherLevel);
-            }
-            return Err(AttackRefused::Stale);
-        }
+        self.attack_target(target)?;
 
         let _acting = Acting::start_unswung(&self.fake_action);
         match attacker {
             Attacker::Guest(gi, conn) => self.guest_player_attack(conn, gi, target_id, false),
             Attacker::Acting => self.acting_player_attack(target_id),
         }
+    }
+
+    pub(super) fn attack_target(&self, entity: EntityRef) -> Result<Target, AttackRefused> {
+        use horizon_client::join_seq::residency::table::EntityLookup;
+        let EntityLookup::Found { location, value } = self.server_resident_entity(entity.id())
+        else {
+            return Err(AttackRefused::Stale);
+        };
+        if location.owner.dimension != self.dim.key() {
+            return Err(AttackRefused::OtherLevel);
+        }
+        Ok(value)
     }
 
     /// `Player.attack(target)` for the single-player acting player (no guest record).
@@ -207,7 +207,7 @@ impl Game<'_> {
             .creatures
             .projectiles
             .iter()
-            .position(|p| p.id != 0 && p.id as i32 == id && crate::game::deflect::attackable(p))
+            .position(|p| p.id != 0 && p.id as i32 == id && self.attackable_projectile(p))
         {
             if matches!(
                 self.creatures.projectiles[i].kind,
@@ -235,30 +235,34 @@ impl Game<'_> {
             self.strike_boat(index);
             return Ok(true);
         }
-        // Other attackable entities (paintings, frames, armor stands, cushions, carts, dragon):
-        // aim the player's eyes at the target box and run `Game::attack`, restoring look after.
-        let Some(bounds) = self
-            .level_entity(id)
-            .and_then(|t| self.selector_target_bounds(t))
-        else {
-            return Err(AttackRefused::Unsupported);
-        };
-        let Some((eye, _)) = self.aim() else {
-            return Err(AttackRefused::Stale);
-        };
-        let center = bounds.center();
-        let dx = center.x - eye[0];
-        let dy = center.y - eye[1];
-        let dz = center.z - eye[2];
-        let horiz = (dx * dx + dz * dz).sqrt();
-        let old_yaw = self.yaw;
-        let old_pitch = self.pitch;
-        self.yaw = (-dx).atan2(dz).to_degrees() as f32;
-        self.pitch = (-dy).atan2(horiz).to_degrees() as f32;
-        self.attack();
-        self.yaw = old_yaw;
-        self.pitch = old_pitch;
-        Ok(true)
+        self.strike_named_special(id as u32)
+    }
+
+    pub(super) fn strike_named_special(&mut self, id: u32) -> Result<bool, AttackRefused> {
+        if let Some(i) = self.paintings.iter().position(|p| p.id == id) {
+            return Ok(self.strike_painting(i));
+        }
+        if let Some(i) = self.item_frames.iter().position(|p| p.id == id) {
+            return Ok(self.strike_frame(i));
+        }
+        if let Some(i) = self.armor_stands.iter().position(|p| p.id == id) {
+            return Ok(self.strike_armor_stand(i));
+        }
+        if let Some(i) = self.cushions.iter().position(|p| p.id == id) {
+            return Ok(self.strike_cushion(i));
+        }
+        if let Some(i) = self.carts.iter().position(|p| p.id == id) {
+            return Ok(self.strike_cart(i));
+        }
+        if let Some(i) = self.crystals.iter().position(|p| p.id == id) {
+            return Ok(self.strike_dragon(super::dragon::CRYSTAL_IDS + i as u32));
+        }
+        if let Some(d) = self.dragon.as_ref().filter(|d| d.alive() && d.id != 0)
+            && (d.id + 1..=d.id + 8).contains(&id)
+        {
+            return Ok(self.strike_dragon(super::dragon::SPECIAL + (id - d.id - 1)));
+        }
+        Err(AttackRefused::Unsupported)
     }
 }
 
@@ -314,6 +318,10 @@ mod tests {
     #[ignore = "daily"]
     fn player_attack_and_ticker_set_read_scale_and_reset() {
         with_game(|game| {
+            game.player =
+                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.lan_acting_uuid = Some(123);
+            game.lan_acting_entity = Some(0);
             let acting_id = game.native_acting_id();
             let player = game.player(acting_id).expect("acting player");
 
