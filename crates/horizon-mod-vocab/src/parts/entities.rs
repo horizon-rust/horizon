@@ -141,12 +141,10 @@ pub fn entity_providers<T: ?Sized + 'static, C: Copy + 'static>(
     if exact_by_kind.is_none() && living_all.is_empty() && all.is_empty() {
         return None;
     }
+    let kind = entity.kind(host)?;
     let exact = exact_by_kind
-        .and_then(|by_kind| {
-            let kind = entity.kind(host)?.id(host);
-            by_kind.get(kind.as_str()).map(Vec::as_slice)
-        })
-        .unwrap_or(&[]);
+        .and_then(|by_kind| by_kind.get(kind.id(host).as_str()))
+        .map_or(&[][..], Vec::as_slice);
     let living = if !living_all.is_empty() && host.living(entity).is_some() {
         living_all
     } else {

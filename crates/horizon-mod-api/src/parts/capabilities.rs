@@ -993,6 +993,9 @@ pub mod tests {
         assert_eq!(size(&mut host, e(1), &ALL_FALLBACK), Some(20));
         assert_eq!(size(&mut host, e(3), &ALL_FALLBACK), Some(20));
         assert_eq!(direct(&mut host, e(3), &ALL_FALLBACK, false), Some(20));
+        // An unreadable handle must not reach even the all-entities provider.
+        assert_eq!(direct(&mut host, e(99), &ALL_FALLBACK, false), None);
+        assert_eq!(size(&mut host, e(99), &ALL_FALLBACK), None);
 
         // Tiered precedence: exact (300) > living (200) > all (100).
         assert_eq!(size(&mut host, e(10), &PRECEDENCE), Some(300));
@@ -1018,6 +1021,46 @@ pub mod tests {
         assert!(crate::__private::set_mod_enabled("family", true));
         assert_eq!(size(&mut host, e(1), &LIVING_ONLY), Some(10));
         assert_eq!(size(&mut host, e(3), &ALL_FALLBACK), Some(20));
+    }
+
+    #[test]
+    fn family_provider_disabling_an_exact_provider_keeps_the_next_enabled_answer() {
+        const KEY: EntityCapabilityKey<dyn ResourceHandler<ItemResource>> =
+            EntityCapabilityKey::new("test:changing_family");
+        struct First;
+        #[mod_api::__subscriptions]
+        impl Hooks for First {
+            fn register(&self, r: &mut dyn Registrar, _: &crate::RegistrationContext) {
+                r.entity_capability(&KEY, "minecraft:zombie", |_, _, ()| {
+                    panic!("the family provider disabled this mod")
+                });
+            }
+        }
+        struct Later;
+        #[mod_api::__subscriptions]
+        impl Hooks for Later {
+            fn register(&self, r: &mut dyn Registrar, _: &crate::RegistrationContext) {
+                r.entity_capability_before_game(&KEY, LIVING_ENTITY_FAMILY, |_, _, ()| {
+                    assert!(crate::__private::set_mod_enabled("first", false));
+                    None
+                });
+                r.entity_capability(&KEY, "minecraft:zombie", |_, _, ()| Some(Box::new(Marked(9))));
+            }
+        }
+        let mods: crate::Mods = vec![
+            ModEntry::new("first", Box::new(First)),
+            ModEntry::new("later", Box::new(Later)),
+        ]
+        .into();
+        crate::__private::install(mods.clone());
+        install_parts(&mods, &crate::parts::tests::rule_schema(), |_| false).unwrap();
+        mark_game_thread();
+        let mut host = FakeHost::new();
+        host.level.entity(1, "minecraft:zombie").living = true;
+        host.resolve_entity_types().unwrap();
+        let entity = EntityRef::new(WorldEpoch::new(1), 1);
+        let found = entity.capability(&mut host, &KEY, ()).unwrap();
+        assert_eq!((found.owner(), found.size(&mut host)), ("later".into(), 9));
     }
 
     #[test]

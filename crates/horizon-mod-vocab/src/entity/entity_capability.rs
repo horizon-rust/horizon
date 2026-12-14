@@ -132,22 +132,15 @@ impl EntityRef {
                     owner: None,
                 });
         }
-        let kind = self.kind(host).map(|kind| kind.id(host));
+        let kind = self.kind(host)?.id(host);
         let is_living = host.living(self).is_some();
 
+        #[derive(Default)]
         struct TierCursor {
             index: u32,
-            pending: Option<(crate::EntityProviderOf, &'static str)>,
             done: bool,
         }
         impl TierCursor {
-            fn new() -> Self {
-                Self {
-                    index: 0,
-                    pending: None,
-                    done: false,
-                }
-            }
             fn ask_before_game<T: ?Sized + 'static, C: Copy + 'static>(
                 &mut self,
                 host: &mut dyn ServerHost,
@@ -157,7 +150,9 @@ impl EntityRef {
             ) -> Option<Capability<T>> {
                 while let Some((provider, owner, before_game)) = next(&mut self.index) {
                     if !before_game {
-                        self.pending = Some((provider, owner));
+                        // A later tier can disable this mod before the ordinary phase.
+                        // Revisit this slot through next_provider's enablement check.
+                        self.index -= 1;
                         return None;
                     }
                     if let Some(handler) = crate::EntityProviderOf::get::<T, C>(&provider)
@@ -179,15 +174,6 @@ impl EntityRef {
                 context: C,
                 mut next: impl FnMut(&mut u32) -> Option<(crate::EntityProviderOf, &'static str, bool)>,
             ) -> Option<Capability<T>> {
-                if let Some((provider, owner)) = self.pending.take()
-                    && let Some(handler) = crate::EntityProviderOf::get::<T, C>(&provider)
-                        .and_then(|provider| provider.provide(host, entity, context))
-                {
-                    return Some(Capability {
-                        handler,
-                        owner: Some(owner),
-                    });
-                }
                 if self.done {
                     return None;
                 }
@@ -206,15 +192,13 @@ impl EntityRef {
             }
         }
 
-        let mut exact = TierCursor::new();
-        let mut living = TierCursor::new();
-        let mut all = TierCursor::new();
+        let mut exact = TierCursor::default();
+        let mut living = TierCursor::default();
+        let mut all = TierCursor::default();
 
-        if let Some(kind) = kind.as_deref()
-            && let Some(found) = exact.ask_before_game(host, self, context, |index| {
-                table.entity_provider(key.name, kind, index)
-            })
-        {
+        if let Some(found) = exact.ask_before_game(host, self, context, |index| {
+            table.entity_provider(key.name, &kind, index)
+        }) {
             return Some(found);
         }
         for family in crate::EntityCapabilityFamily::ALL {
@@ -241,11 +225,9 @@ impl EntityRef {
             });
         }
 
-        if let Some(kind) = kind.as_deref()
-            && let Some(found) = exact.ask_after_game(host, self, context, |index| {
-                table.entity_provider(key.name, kind, index)
-            })
-        {
+        if let Some(found) = exact.ask_after_game(host, self, context, |index| {
+            table.entity_provider(key.name, &kind, index)
+        }) {
             return Some(found);
         }
         for family in crate::EntityCapabilityFamily::ALL {
