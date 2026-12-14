@@ -1023,9 +1023,10 @@ impl Game<'_> {
         Some(self.state_shape_boxes(world, anims, state, pos, kind))
     }
 
-    /// Gameplay's face support in the current or a parked server level, including
-    /// live block entities for dynamic shapes. None for stale or closed levels,
-    /// unloaded blocks, unsupported states or a shape query error.
+    /// Gameplay's face support in the current or a parked server level, or on a client
+    /// in the level it shows or a viewed level, including live block entities for dynamic
+    /// shapes. None for stale or closed levels, unloaded blocks, positions outside build
+    /// height, unsupported states or a shape query error.
     pub(super) fn level_block_face_sturdy(
         &self,
         level: LevelRef,
@@ -1033,36 +1034,15 @@ impl Game<'_> {
         face: BlockFace,
         support: mod_api::SupportType,
     ) -> Option<bool> {
-        let state = self.level_block_state(level, pos)?;
-        let direction = block_face_direction(face);
-        let b = self.res.behaviours();
-        if !b.has_cached_support(state) {
-            use horizon_client::collisions::SceneCollisions;
-            use horizon_world::{block_support::SupportType, dynamic_support::DynamicSupport};
-            let binding = self.res.collision();
-            let dynamic = DynamicSupport::from_state(binding.registry().state(state)?).ok()??;
-            let world = self.native_level_world(level)?;
-            let mut scene = SceneCollisions {
-                world,
-                binding,
-                subject: None,
-            };
-            let support = match support {
-                mod_api::SupportType::Full => SupportType::Full,
-                mod_api::SupportType::Center => SupportType::Center,
-                mod_api::SupportType::Rigid => SupportType::Rigid,
-                _ => unreachable!("mod_api::SupportType: unhandled variant"),
-            };
-            return dynamic
-                .is_face_sturdy(&mut scene, pos, direction, support)
-                .ok();
-        }
-        Some(match support {
-            mod_api::SupportType::Full => b.is_face_sturdy(state, direction),
-            mod_api::SupportType::Center => b.is_face_sturdy_center(state, direction),
-            mod_api::SupportType::Rigid => b.is_face_sturdy_rigid(state, direction),
-            _ => unreachable!("mod_api::SupportType: unhandled variant"),
-        })
+        let world = self.native_level_view_world(level)?;
+        super::native_viewed_levels::world_block_face_sturdy(
+            world,
+            self.res.behaviours(),
+            self.res.collision(),
+            pos,
+            face,
+            support,
+        )
     }
 
     /// Clip an empty-context ray against collider or outline shapes, without fluids, in the
