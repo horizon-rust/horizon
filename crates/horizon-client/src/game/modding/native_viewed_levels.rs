@@ -374,6 +374,11 @@ mod tests {
             .unwrap()
             .world;
         paint(viewed_world, POCKET[1], 0xFF);
+        // The viewed-worlds fixture's `spawn` names dimension type 0 (the Overworld's) for
+        // every dimension, so this world carries the Overworld shape; a Nether-typed open
+        // sets `sky_light` false through its format shape. Mirror that here: full painted
+        // sky light still cannot see the sky in a dimension without a sky layer.
+        viewed_world.shape.sky_light = false;
         let viewed_max_y = viewed_world.shape.min_y + viewed_world.shape.height;
         assert_eq!(viewed.can_see_sky(&game, POCKET), Some(false));
         assert_eq!(viewed.can_see_sky(&game, [3, viewed_max_y, 5]), Some(false));
