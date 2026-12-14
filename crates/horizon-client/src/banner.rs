@@ -6,7 +6,12 @@ use crate::{block_entity_render::DYES, items::ItemStack, items::Items};
 use horizon_core::nbt::Tag;
 use horizon_world::{loot::PackOverlay, tag_layers::TagLayers};
 use serde_json::Value;
-use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 pub use horizon_items::banner_layer::{BannerLayer, PatternRef, layers_from_nbt, layers_to_nbt};
 
@@ -91,6 +96,14 @@ impl Banners {
         let mut banners = Self::default();
         let data_dir = root.join("data");
         let namespaces = horizon_world::json_folder::namespaces(&data_dir);
+        // The pack winner for an id replaces the prepared definition even
+        // when its conditions reject it (`allows_id` below): selecting the
+        // winner first keeps a rejected override from leaving the prepared
+        // pattern registered, as registry synchronization does.
+        let overlay_winners: HashSet<String> = overlay
+            .kind("banner_pattern")
+            .map(|(id, _)| namespaced(id))
+            .collect();
 
         for namespace in &namespaces {
             let dir = data_dir.join(namespace).join("banner_pattern");
@@ -108,6 +121,9 @@ impl Banners {
                     continue;
                 };
                 let id = format!("{namespace}:{}", file.name);
+                if overlay_winners.contains(&id) {
+                    continue;
+                }
                 if !overlay.conditions.allows_id(&v, "banner_pattern", &id) {
                     continue;
                 }
@@ -204,6 +220,21 @@ impl Banners {
             self.by_id.insert(pattern.id.clone(), index);
             self.patterns.push(pattern);
         }
+    }
+
+    /// This table with the given registry entries over it, in order: a LAN
+    /// guest's projection of the host's synced `minecraft:banner_pattern`
+    /// data (see `set_registries_body`), so pack patterns and built-in
+    /// overrides render with the host's asset path and translation key.
+    pub fn with_entries<'a>(
+        &self,
+        entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    ) -> Self {
+        let mut banners = self.clone();
+        for (id, v) in entries {
+            banners.insert_pattern(parse_pattern(&namespaced(id), v));
+        }
+        banners
     }
 
     pub fn pattern(&self, id: &str) -> Option<&Pattern> {
@@ -643,6 +674,13 @@ mod tests {
             "data/minecraft/tags/banner_pattern/pattern_item/flower.json",
             r#"{"replace":true,"values":["demo:sun"]}"#,
         );
+        // A pack override whose conditions reject it still wins over the
+        // prepared definition: `minecraft:flower` must not stay registered.
+        write_json(
+            &pack_root,
+            "data/minecraft/banner_pattern/flower.json",
+            r#"{"asset_id":"demo:rejected_flower","translation_key":"block.demo.banner.rejected_flower","neoforge:conditions":[{"type":"neoforge:false"}]}"#,
+        );
 
         let pack = crate::datapack::DataPack::from_source(
             "file/demo".to_owned(),
@@ -698,6 +736,97 @@ mod tests {
             "block.demo.banner.fancy_stripe_top.red"
         );
 
+        // The rejected pack winner removed the prepared `flower` definition:
+        // no registered pattern, and its texture falls back to the plain path.
+        assert!(banners.pattern("minecraft:flower").is_none());
+        assert_eq!(
+            banners.banner_texture("minecraft:flower"),
+            "entity/banner/flower"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn banner_tag_entries_dedupe_and_honor_required() {
+        // Vanilla `TagLoader.tryBuildTag` collects into a LinkedHashSet and
+        // `TagEntry.build` fails the whole tag on a missing required entry
+        // (or nested tag) while skipping a missing optional one; a bare id
+        // parses in the minecraft namespace. `TagLayers::resolve_all` is the
+        // shared implementation the loader now uses for this.
+        let layers = |name: &str, values: serde_json::Value| {
+            (
+                format!("minecraft:{name}"),
+                TagLayers::from_file(&serde_json::json!({"values": values})),
+            )
+        };
+        let raw: HashMap<String, TagLayers> = HashMap::from([
+            layers(
+                "mixed",
+                serde_json::json!(["flower", {"id": "minecraft:flower"}, {"id": "minecraft:missing", "required": false}, "minecraft:creeper", "minecraft:creeper"]),
+            ),
+            layers(
+                "required_missing",
+                serde_json::json!([{"id": "minecraft:missing"}, "flower"]),
+            ),
+            layers("nested", serde_json::json!(["#mixed", "minecraft:creeper"])),
+            layers(
+                "nested_required_missing",
+                serde_json::json!(["#nope", "flower"]),
+            ),
+            layers(
+                "nested_optional_missing",
+                serde_json::json!([{"id": "#nope", "required": false}, "flower"]),
+            ),
+        ]);
+        let resolved = TagLayers::resolve_all(raw, |id| {
+            ["minecraft:flower", "minecraft:creeper"].contains(&id)
+        });
+        let get = |name: &str| {
+            resolved
+                .get(&format!("minecraft:{name}"))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(get("mixed"), ["minecraft:flower", "minecraft:creeper"]);
+        assert!(get("required_missing").is_empty());
+        assert_eq!(get("nested"), ["minecraft:flower", "minecraft:creeper"]);
+        assert!(get("nested_required_missing").is_empty());
+        assert_eq!(get("nested_optional_missing"), ["minecraft:flower"]);
+    }
+
+    #[test]
+    fn with_entries_projects_synced_patterns_over_the_table() {
+        // A LAN guest applies the host's synced `banner_pattern` entries over
+        // its own table: a pack pattern joins it and a built-in override
+        // replaces the asset/translation key, without touching the base.
+        let base = Banners::default().with_entries([(
+            "minecraft:stripe_top",
+            &serde_json::json!({"asset_id": "minecraft:stripe_top", "translation_key": "block.minecraft.banner.stripe_top"}),
+        )]);
+        let guest = base.with_entries([
+            (
+                "demo:sun",
+                &serde_json::json!({"asset_id": "demo:sun", "translation_key": "block.demo.banner.sun"}),
+            ),
+            (
+                "minecraft:stripe_top",
+                &serde_json::json!({"asset_id": "demo:fancy_stripe_top", "translation_key": "block.demo.banner.fancy_stripe_top"}),
+            ),
+        ]);
+        assert_eq!(guest.banner_texture("demo:sun"), "demo:entity/banner/sun");
+        assert_eq!(
+            guest.layer_key(&BannerLayer::new("demo:sun", "yellow")),
+            "block.demo.banner.sun.yellow"
+        );
+        assert_eq!(
+            guest.banner_texture("minecraft:stripe_top"),
+            "demo:entity/banner/fancy_stripe_top"
+        );
+        assert_eq!(
+            base.banner_texture("minecraft:stripe_top"),
+            "entity/banner/stripe_top"
+        );
+        assert!(base.pattern("demo:sun").is_none());
     }
 }
