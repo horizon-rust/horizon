@@ -30,6 +30,23 @@ fn orb(id: u32, value: i32, count: u32) -> ExperienceOrb {
     }
 }
 
+/// `ExperienceOrb.merge` keeps the younger age, even when it is below zero.
+#[test]
+#[ignore = "daily"]
+fn resident_orbs_keep_the_signed_minimum_age() {
+    with_game(|game| {
+        let mut younger = orb(41, 3, 1);
+        younger.age = -1000;
+        game.orbs.push(orb(1, 3, 2));
+        game.orbs.push(younger);
+        game.merge_orb(0);
+        assert_eq!(game.orbs.len(), 1);
+        let saved = orb_to_nbt(&game.orbs[0], [0; 4]);
+        let merged = orbs_from_nbt(&saved).remove(0);
+        assert_eq!((merged.age, merged.count), (-1000, 3));
+    });
+}
+
 /// Every pair `set_experience_orb` accepts reloads unchanged: `Value` is a short and
 /// `Count` an int in the save.
 #[test]

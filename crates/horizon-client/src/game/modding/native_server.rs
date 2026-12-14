@@ -2049,7 +2049,10 @@ impl Game<'_> {
         };
         orb.value = value.unwrap_or(orb.value);
         orb.count = count.unwrap_or(orb.count);
-        orb.age = age.unwrap_or(orb.age);
+        if let Some(age) = age {
+            // The unsigned host API's large ages must still expire, not turn negative.
+            orb.age = i32::try_from(age).unwrap_or(i32::MAX);
+        }
         true
     }
     pub(super) fn native_as_player_handle(
