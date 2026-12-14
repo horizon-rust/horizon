@@ -649,9 +649,11 @@ mod tests {
         else {
             return;
         };
-        let Some(fsr3) = Fsr3Resources::new(&device, backend, true) else {
+        if !Fsr3Resources::is_supported(backend, &device.limits()) {
             return;
-        };
+        }
+        let fsr3 = Fsr3Resources::new(&device, backend, true)
+            .expect("FSR 3.1.4 initializes on supported adapter");
 
         let render_size = [32_u32, 18];
         let output_size = [64_u32, 36];

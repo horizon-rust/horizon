@@ -1474,6 +1474,9 @@ impl Item {
             return Some("This feature is not yet available in Horizon.");
         }
         match self {
+            Item::Horizon(H::UpscalingBackend) if !fsr3_upscaling_offered() => {
+                Some("Your GPU or graphics API doesn't support it.")
+            }
             Item::Horizon(
                 H::Hdr
                 | H::HdrCalibrate
