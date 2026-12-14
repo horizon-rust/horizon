@@ -213,6 +213,18 @@ pub trait BlockStatesBackend {
     #[access(Metadata)]
     fn block_state_friction(&self, state: BlockState) -> Option<f32>;
     /// Side: both.
+    /// `Block.getSpeedFactor()`: the horizontal movement multiplier of the state's block
+    /// (1.0 for most, 0.4 for soul sand and honey). Reads the block's declared movement
+    /// table without asking `block_speed_factor` parts. None for an unknown state.
+    #[access(Metadata)]
+    fn block_state_speed_factor(&self, state: BlockState) -> Option<f32>;
+    /// Side: both.
+    /// `Block.getJumpFactor()`: the jump impulse multiplier of the state's block (1.0 for
+    /// most, 0.5 for honey). Reads the block's declared movement table without asking
+    /// `block_jump_factor` parts. None for an unknown state.
+    #[access(Metadata)]
+    fn block_state_jump_factor(&self, state: BlockState) -> Option<f32>;
+    /// Side: both.
     /// `BlockState.isSolidRender()`: an opaque full cube that hides the faces beside it (stone
     /// yes; glass, leaves and single slabs no). None for an unknown state.
     #[access(Metadata)]
@@ -222,6 +234,13 @@ pub trait BlockStatesBackend {
     /// fire blocks of vanilla's tag. Air and other blocks answer false. None for an unknown state.
     #[access(Metadata)]
     fn block_state_is_fire(&self, state: BlockState) -> Option<bool>;
+    /// Side: both.
+    /// `BlockState.isRedstoneConductor` for the state alone (without a level position): true for
+    /// blocks whose state conducts redstone power (stone yes, glass and air no). Positional
+    /// overrides such as open shulker boxes require [`LevelRef::is_redstone_conductor`]. None for
+    /// an unknown state.
+    #[access(Metadata)]
+    fn block_state_is_redstone_conductor(&self, state: BlockState) -> Option<bool>;
     /// Side: both.
     /// `BlockState.requiresCorrectToolForDrops()`: the block drops its loot only when mined
     /// with a correct tool (stone and obsidian yes, dirt no). None for an unknown state.
@@ -237,4 +256,18 @@ pub trait BlockStatesBackend {
         state: BlockState,
         stack: &ItemStack,
     ) -> Option<bool>;
+    /// Side: both.
+    /// `BlockState.getPistonPushReaction()`: how a piston treats the state, read from the
+    /// already-resolved per-state reaction cache with no chunk load and no provider dispatch.
+    /// None for an unknown state or while a `piston_push_reaction` provider is active.
+    #[access(Metadata)]
+    fn block_state_push_reaction(&self, state: BlockState) -> Option<PushReaction>;
+    /// Side: both.
+    /// `IBlockExtension.getEnchantPowerBonus` for the supplied state alone (at the fixed origin
+    /// position, as the client particle table rebuild does): 1.0 in
+    /// `#minecraft:enchantment_power_provider`, 0.0 otherwise, or the raw answer of any
+    /// `enchant_power_bonus` provider (including non-finite values). None for an unknown state
+    /// or while an `enchant_power_bonus` provider is active.
+    #[access(Metadata)]
+    fn block_state_enchant_power_bonus(&self, state: BlockState) -> Option<f32>;
 }
