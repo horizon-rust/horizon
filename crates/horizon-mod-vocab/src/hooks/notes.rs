@@ -3082,8 +3082,9 @@ registration path.
   On every exit after startup began, including a failed open, failed tick, or caught panic,
   `server_stopping(dedicated)` (`ServerStoppingEvent`) runs before player cleanup and the final world save attempt.
   `server_stopped(dedicated)` (`ServerStoppedEvent`) runs last, after network teardown, flushing saves and releasing
-  storage, even when the save failed or a shutdown listener panicked. Both shutdown hooks execute synchronously on the server thread: blocking in `server_stopping` delays player disconnects and the final world save, while blocking in `server_stopped` delays server-thread exit, so a join in `server_stopped` completes before the server thread finishes. Flush any state that still needs the world or connected players in `server_stopping`, and join mod-owned worker threads or flush external state in `server_stopped`. Once the stop path finishes player cleanup, the final save attempt, network teardown, and storage/session release—before `server_stopped` fires, whether or not the save succeeded—world access is gone.
-  An early callback panic (including `config_unloading`) still reaches the final adopted-world save attempt and full server/network teardown, not just unpublishing or flushing queued writes. The first failure is retained if cleanup also fails.
+  storage, even when the save failed or a shutdown listener panicked. An early callback panic (including
+  `config_unloading`) still reaches the final adopted-world save attempt and full server/network teardown,
+  not just unpublishing or flushing queued writes. The first failure is retained if cleanup also fails.
   These are server-side, mutable `ServerHost` notifications, not cancellable.
   A failed open never overwrites a world the server did not successfully adopt: the session lock is taken before the prepared level is installed, and only that installation allows the final save. `WorldOpenFailed` or `WorldCloseFailed`
   still reports the failure; `WorldCloseFinal` is only emitted after a successful orderly close. No tick-time cost:
