@@ -253,3 +253,240 @@ fn without_parts_the_vanilla_item_checks_stand() {
         assert!(game.mobs[sheep].extra.sheared);
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn parts_answer_the_abilities_at_every_site() {
+    crate::game::in_own_process(
+        "game::item_abilities_tests::parts_answer_the_abilities_at_every_site",
+        parts_answer_the_abilities_at_every_site_isolated,
+    );
+}
+
+fn parts_answer_the_abilities_at_every_site_isolated() {
+    use mod_api::{BlockToolModificationEvent, Flow, ToolAbility};
+    use std::sync::Mutex;
+
+    struct SiteMod {
+        parts: Vec<Abilities>,
+        refuse_light: Arc<std::sync::atomic::AtomicBool>,
+        seen_tool_players: Arc<Mutex<Vec<(ToolAbility, Option<u32>)>>>,
+        seen_abilities: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[mod_api::__subscriptions]
+    impl Hooks for SiteMod {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            for part in &self.parts {
+                let key = r.item_key(part.item);
+                r.item_part(key, part.clone());
+            }
+        }
+        fn block_tool_modification(
+            &self,
+            host: &dyn Host,
+            event: &mut BlockToolModificationEvent<'_>,
+        ) -> Flow {
+            *self.seen_abilities.lock().unwrap() = host.item_abilities();
+            self.seen_tool_players
+                .lock()
+                .unwrap()
+                .push((event.tool.ability, event.tool.player));
+            if event.tool.ability == ToolAbility::FirestarterLight
+                && self.refuse_light.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Flow::Cancel;
+            }
+            Flow::Continue
+        }
+    }
+
+    let refuse_light = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen_tool_players = Arc::new(Mutex::new(Vec::new()));
+    let seen_abilities = Arc::new(Mutex::new(Vec::new()));
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+        "item_abilities_all_sites_test",
+        Box::new(SiteMod {
+            parts: vec![
+                Abilities {
+                    item: "minecraft:stick",
+                    grants: &[
+                        ability::SWORD_SWEEP,
+                        ability::FIRESTARTER_LIGHT,
+                        ability::SHEARS_TRIM,
+                    ],
+                    denies: &[],
+                },
+                Abilities {
+                    item: "minecraft:diamond_sword",
+                    grants: &[],
+                    denies: &[ability::SWORD_SWEEP],
+                },
+                Abilities {
+                    item: "minecraft:fire_charge",
+                    grants: &[],
+                    denies: &[ability::FIRESTARTER_LIGHT],
+                },
+            ],
+            refuse_light: Arc::clone(&refuse_light),
+            seen_tool_players: Arc::clone(&seen_tool_players),
+            seen_abilities: Arc::clone(&seen_abilities),
+        }),
+    )]
+    .into();
+
+    mod_platform::testing::with_mods(mods.clone(), || {
+        crate::game::api_values::install_parts(&mods).unwrap();
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            field(game);
+            let position = Vec3::new(0.5, 64.0, 0.5);
+            let mut player = super::PlayerMotion::new(game.motion, position).unwrap();
+            player.ground.on_ground = true;
+            game.player = Some(player);
+            game.previous_position = position;
+
+            // 1. sword_sweep: granted on stick, denied on diamond sword; vanilla iron sword sweeps
+            //    and vanilla arrow does not.
+            *game.held_mut() = Some(ItemStack::new("minecraft:stick", 1));
+            assert!(game.sweep_decision(1.0, false, "minecraft:pig"));
+            *game.held_mut() = Some(ItemStack::new("minecraft:diamond_sword", 1));
+            assert!(!game.sweep_decision(1.0, false, "minecraft:pig"));
+            *game.held_mut() = Some(ItemStack::new("minecraft:iron_sword", 1));
+            assert!(game.sweep_decision(1.0, false, "minecraft:pig"));
+            *game.held_mut() = Some(ItemStack::new("minecraft:arrow", 1));
+            assert!(!game.sweep_decision(1.0, false, "minecraft:pig"));
+
+            // 2. shears_trim: stick granted shears_trim crops cave vines; vanilla arrow does not.
+            let vines = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:cave_vines")
+                .unwrap();
+            game.world.set(4, 65, 4, vines).unwrap();
+            let arrow = ItemStack::new("minecraft:arrow", 1);
+            assert!(!game.shears_crop([4, 65, 4], &arrow).unwrap());
+            let stick = ItemStack::new("minecraft:stick", 1);
+            assert!(game.shears_crop([4, 65, 4], &stick).unwrap());
+
+            // 3. firestarter_light:
+            //    - flint and steel lights an unlit campfire through block_tool_modification,
+            //      which can refuse it;
+            //    - a fire charge denied firestarter_light lights nothing;
+            //    - a stick granted firestarter_light primes TNT;
+            //    - a dispenser's flint and steel lights through block_tool_modification with
+            //      ToolUse.player == None.
+            let unlit_campfire = {
+                let mut st = game
+                    .pack
+                    .assets
+                    .registry
+                    .state(
+                        game.pack
+                            .assets
+                            .registry
+                            .default_state("minecraft:campfire")
+                            .unwrap(),
+                    )
+                    .unwrap()
+                    .clone();
+                st.properties.insert("lit".into(), "false".into());
+                st.properties.insert("waterlogged".into(), "false".into());
+                game.pack.assets.registry.resolve(&st).unwrap()
+            };
+            game.world.set(5, 64, 5, unlit_campfire).unwrap();
+
+            let flint = ItemStack::new("minecraft:flint_and_steel", 1);
+            let fire_charge = ItemStack::new("minecraft:fire_charge", 1);
+            let player_id = game.player.is_some().then(|| game.own_entity_id() as u32);
+
+            // Denied fire_charge lights nothing (does not even invoke block_tool_modification).
+            assert!(
+                game.fire_starter_lit(
+                    [5, 64, 5],
+                    [0, 1, 0],
+                    [5.5, 64.5, 5.5],
+                    player_id,
+                    horizon_client::first_person::Hand::Main,
+                    &fire_charge,
+                )
+                .is_none()
+            );
+
+            // Refused via block_tool_modification cancels flint and steel.
+            refuse_light.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(
+                game.fire_starter_lit(
+                    [5, 64, 5],
+                    [0, 1, 0],
+                    [5.5, 64.5, 5.5],
+                    player_id,
+                    horizon_client::first_person::Hand::Main,
+                    &flint,
+                )
+                .is_none()
+            );
+
+            // Allowed flint and steel lights the campfire.
+            refuse_light.store(false, std::sync::atomic::Ordering::SeqCst);
+            let lit = game.fire_starter_lit(
+                [5, 64, 5],
+                [0, 1, 0],
+                [5.5, 64.5, 5.5],
+                player_id,
+                horizon_client::first_person::Hand::Main,
+                &flint,
+            );
+            assert!(lit.is_some());
+
+            // Dispenser's flint and steel lights the campfire with ToolUse.player == None.
+            game.world.set(8, 64, 0, unlit_campfire).unwrap();
+            seen_tool_players.lock().unwrap().clear();
+            game.dispense_item((7, 64, 0), Direction::East, flint.clone())
+                .unwrap();
+            assert_eq!(
+                game.pack
+                    .assets
+                    .registry
+                    .state(game.world.block(8, 64, 0))
+                    .and_then(|s| s.properties.get("lit"))
+                    .map(String::as_str),
+                Some("true")
+            );
+            assert_eq!(
+                *seen_tool_players.lock().unwrap(),
+                vec![(ToolAbility::FirestarterLight, None)]
+            );
+
+            // Stick granted firestarter_light primes TNT, while denied fire_charge does not.
+            let tnt = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:tnt")
+                .unwrap();
+            game.world.set(0, 64, 2, tnt).unwrap();
+            game.forced_hit = Some(super::Hit {
+                pos: [0, 64, 2],
+                face: [0, 0, -1],
+                point: [0.5, 64.5, 2.0],
+                inside: false,
+            });
+            game.tnts.clear();
+            *game.held_mut() = Some(fire_charge.clone());
+            assert!(!game.ignite_tnt(&fire_charge).unwrap());
+            assert!(game.tnts.is_empty());
+            *game.held_mut() = Some(stick.clone());
+            assert!(game.ignite_tnt(&stick).unwrap());
+            assert_eq!(game.tnts.len(), 1);
+
+            // 4. host.item_abilities() returns all 14 ability names, sorted.
+            let abilities = seen_abilities.lock().unwrap().clone();
+            assert_eq!(abilities, ability::names());
+            assert_eq!(abilities.len(), 14);
+            let mut sorted = abilities.clone();
+            sorted.sort();
+            assert_eq!(abilities, sorted);
+        });
+    });
+}
