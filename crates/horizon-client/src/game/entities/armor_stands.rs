@@ -3196,11 +3196,11 @@ mod death_time_tests;
 #[path = "armor_stands/hit_event_tests.rs"]
 mod hit_event_tests;
 #[cfg(test)]
-#[path = "armor_stands/swap_tests.rs"]
-mod swap_tests;
-#[cfg(test)]
 #[path = "armor_stands/living_counters_tests.rs"]
 mod living_counters_tests;
+#[cfg(test)]
+#[path = "armor_stands/swap_tests.rs"]
+mod swap_tests;
 #[cfg(test)]
 mod push_tests {
     use super::super::minecarts::{CartKind, Minecart};

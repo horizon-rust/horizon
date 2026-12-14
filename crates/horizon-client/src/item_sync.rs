@@ -995,7 +995,10 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
             // removed `tooltip_style` must not fall back to the item's default.
             if matches!(
                 *id,
-                component::DEATH_PROTECTION | component::BUNDLE_CONTENTS | component::TOOLTIP_STYLE
+                component::DEATH_PROTECTION
+                    | component::BUNDLE_CONTENTS
+                    | component::TOOLTIP_STYLE
+                    | component::EQUIPPABLE
             ) && let Some(name) = name(*id)
             {
                 map.insert(

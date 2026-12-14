@@ -13,6 +13,7 @@ use horizon_client::{
     items::ItemStack,
     mobs::{Mob, Species, equine, llama, nautilus},
 };
+use horizon_core::random::RandomSource;
 
 /// Menu slot ids: the saddle, the body armour and the chest from 710.
 pub(super) const SADDLE: usize = 700;
@@ -34,9 +35,7 @@ pub(super) const MAX_MOUNT_COLUMNS: usize = 85;
 /// slots only `if (inventoryColumns > 0)`) and an absurd count held to
 /// [`MAX_MOUNT_COLUMNS`].
 pub(super) fn remote_mount_columns(columns: i32) -> usize {
-    usize::try_from(columns)
-        .unwrap_or(0)
-        .min(MAX_MOUNT_COLUMNS)
+    usize::try_from(columns).unwrap_or(0).min(MAX_MOUNT_COLUMNS)
 }
 
 /// `AbstractHorse.getInventoryColumns`: five for a donkey's or mule's chest,
@@ -890,7 +889,8 @@ mod tests {
                 (Species::Llama, "minecraft:llama"),
                 (Species::Nautilus, "minecraft:nautilus"),
             ] {
-                let fits = body_armor_fits_with(species, kind, stack, &items, &tags, Some(&builtin));
+                let fits =
+                    body_armor_fits_with(species, kind, stack, &items, &tags, Some(&builtin));
                 // The shared LAN menu reads the saved component rather than the wire.
                 assert_eq!(
                     fits,
@@ -906,7 +906,8 @@ mod tests {
             [true, false, false, false, false, false, false, false, false]
         );
         if let Some(path) = std::env::var_os("HORIZON_MOUNT_BODY_REFERENCE") {
-            let expected: Vec<bool> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let expected: Vec<bool> =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(actual, expected);
         }
     }
