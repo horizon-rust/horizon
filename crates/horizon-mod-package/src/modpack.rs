@@ -125,6 +125,9 @@ impl Modpack {
             .read_to_string(&mut text)
             .map_err(|e| format!("{MANIFEST}: {e}"))?;
         let manifest = Manifest::parse(&text)?;
+        if zip.has_duplicate_names() {
+            return Err("a modpack holds duplicate entries".to_owned());
+        }
         let (mut overrides, mut total) = (Vec::new(), 0u64);
         let mut seen = std::collections::HashSet::new();
         for i in 0..zip.len() {
@@ -397,6 +400,29 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
                 .unwrap_err()
                 .contains("listed twice"),
             "case-colliding duplicate should be rejected"
+        );
+        let exact_dup = write_pack(
+            &dir,
+            PACK,
+            &[
+                ("overrides/options.txt", b"a"),
+                ("overrides/options.uxt", b"b"),
+            ],
+        );
+        let mut raw = std::fs::read(&exact_dup).unwrap();
+        let needle = b"overrides/options.uxt";
+        let replacement = b"overrides/options.txt";
+        for start in 0..=raw.len() - needle.len() {
+            if &raw[start..start + needle.len()] == needle {
+                raw[start..start + needle.len()].copy_from_slice(replacement);
+            }
+        }
+        std::fs::write(&exact_dup, &raw).unwrap();
+        assert!(
+            Modpack::read(&exact_dup)
+                .unwrap_err()
+                .contains("duplicate entries"),
+            "exact duplicate ZIP entries should be rejected"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
