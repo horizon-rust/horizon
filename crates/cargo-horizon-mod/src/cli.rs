@@ -150,7 +150,7 @@ impl Spec {
                     self.command
                 ));
             }
-            if arg.starts_with('-') {
+            if arg.starts_with("--") {
                 let Some(flag) = self.flags.iter().find(|f| f.name == arg) else {
                     return Err(format!(
                         "unknown option `{arg}` for `cargo horizon-mod {}`",
@@ -159,14 +159,18 @@ impl Spec {
                 };
                 match flag.kind {
                     FlagKind::Bool => {
-                        if !parsed.bools.contains(&flag.name) {
-                            parsed.bools.push(flag.name);
+                        if parsed.bools.contains(&flag.name) {
+                            return Err(format!(
+                                "duplicate option `{arg}` for `cargo horizon-mod {}`",
+                                self.command
+                            ));
                         }
+                        parsed.bools.push(flag.name);
                         i += 1;
                     }
                     FlagKind::Value | FlagKind::MultiValue => {
                         let value = match args.get(i + 1).map(String::as_str) {
-                            Some(v) if !v.starts_with('-') => v,
+                            Some(v) if !v.starts_with("--") => v,
                             _ => return Err(format!("{} needs a value", flag.name)),
                         };
                         if let Some((_, values)) =
@@ -230,7 +234,7 @@ mod tests {
     #[test]
     fn accepts_declared_flags_values_and_positionals() {
         let input = args(&[
-            "target.hmod",
+            "-target.hmod",
             "--flag",
             "--one",
             "alpha",
@@ -240,7 +244,7 @@ mod tests {
             "b",
         ]);
         let parsed = SAMPLE.parse(&input).unwrap();
-        assert_eq!(parsed.positionals(), ["target.hmod"]);
+        assert_eq!(parsed.positionals(), ["-target.hmod"]);
         assert!(parsed.has("--flag"));
         assert_eq!(parsed.value("--one"), Some("alpha"));
         assert_eq!(parsed.values("--many"), ["a", "b"]);
@@ -252,6 +256,7 @@ mod tests {
         for (input, offending) in [
             (args(&["a", "stray"]), "stray"),
             (args(&["a", "--bogus"]), "--bogus"),
+            (args(&["a", "--flag", "--flag"]), "--flag"),
             (args(&["a", "-x"]), "-x"),
             (args(&["a", "--one"]), "--one"),
             (args(&["a", "--one", "--flag"]), "--one"),
