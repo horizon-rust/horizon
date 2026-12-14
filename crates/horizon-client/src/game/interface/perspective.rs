@@ -1001,15 +1001,16 @@ impl Game<'_> {
                     camera,
                     alpha as f32,
                     packed,
+                    None,
                     out,
                 );
             }
             if shows(Layer::HeldItems) {
-                self.held_item_geometry(m, camera, alpha, packed, true, None, out);
+                self.held_item_geometry(m, camera, alpha, packed, true, None, None, out);
             }
             // CustomHeadLayer: a pumpkin, skull or other head item.
             if shows(Layer::HeadItem) {
-                self.head_item_geometry(m, camera, alpha, packed, true, out);
+                self.head_item_geometry(m, camera, alpha, packed, true, None, out);
             }
             // Mods' layers (`register_entity_layers`), over vanilla's.
             self.mod_layer_geometry(
@@ -1164,8 +1165,17 @@ impl Game<'_> {
         self.player_elytra_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
         let wings = wings_start..verts.len();
         self.shoulder_parrots_geometry(&m, camera, 1.0, 240 | 240 << 8, &mut verts);
-        self.held_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, None, &mut verts);
-        self.head_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, &mut verts);
+        self.held_item_geometry(
+            &m,
+            camera,
+            1.0,
+            240 | 240 << 8,
+            false,
+            None,
+            None,
+            &mut verts,
+        );
+        self.head_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, None, &mut verts);
         let height = if m.extra.crouching { 1.5 } else { 1.8 };
         // PictureInPictureRenderer: the box centre, (size, size, -size);
         // then the translation and Rz(pi) * Rx(y_angle * 20 degrees).
@@ -1614,6 +1624,7 @@ impl Game<'_> {
     /// `ArrowLayer` and `BeeStingerLayer` (`StuckInBodyLayer`) for a player:
     /// the arrows and bee stingers stuck in the body, placed from the entity
     /// id `id`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn stuck_in_body_geometry(
         &self,
         m: &Mob,
@@ -1621,6 +1632,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         partial: f32,
         light: u32,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
         let sprites = &self.gui.atlas.sprites;
@@ -1642,7 +1654,7 @@ impl Game<'_> {
             let (true, Some(model), Some(rect)) = (count > 0, model, sprites.get(texture)) else {
                 continue;
             };
-            horizon_client::mobs::render::stuck_in_body(
+            horizon_client::mobs::render::stuck_in_body_with_posed(
                 m,
                 id,
                 partial,
@@ -1653,6 +1665,7 @@ impl Game<'_> {
                 model,
                 [rect.u0, rect.v0, rect.u1, rect.v1],
                 light,
+                posed,
                 out,
             );
         }

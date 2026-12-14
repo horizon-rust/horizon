@@ -200,6 +200,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         alpha: f64,
         light: u32,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<Vertex>,
     ) {
         use horizon_client::mobs::anim::Poses;
@@ -216,7 +217,7 @@ impl Game<'_> {
             return;
         };
         // Only a renderer with a `CustomHeadLayer` draws the banner.
-        let Some((transforms, head)) = self.custom_head_matrix(mob, camera, alpha) else {
+        let Some((transforms, head)) = self.custom_head_matrix(mob, camera, alpha, posed) else {
             return;
         };
         // `translateToHead`'s `yOffset`, which `banner_matrix` leaves at the default.
@@ -277,6 +278,7 @@ impl Game<'_> {
         cull_back_quads(out, first);
     }
     /// The blocks one mob holds or carries.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn mob_block_geometry(
         &self,
         mob: &Mob,
@@ -284,12 +286,13 @@ impl Game<'_> {
         alpha: f64,
         light: u32,
         skin: Option<&mut super::creatures::Skinned>,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<Vertex>,
     ) {
-        self.captain_banner_geometry(mob, camera, alpha, light, out);
-        self.held_item_geometry(mob, camera, alpha, light, true, skin, out);
+        self.captain_banner_geometry(mob, camera, alpha, light, posed, out);
+        self.held_item_geometry(mob, camera, alpha, light, true, skin, posed, out);
         self.worn_block_geometry(mob, camera, alpha, light, out);
-        self.head_item_geometry(mob, camera, alpha, light, true, out);
+        self.head_item_geometry(mob, camera, alpha, light, true, posed, out);
         self.golem_flower_geometry(mob, camera, alpha, light, out);
         self.antenna_block_geometry(mob, camera, alpha, light, out);
         if mob.species() == Species::Enderman
@@ -467,6 +470,7 @@ impl Game<'_> {
     /// applies the level's diffuse lighting (off for GUI previews, which
     /// light the projected quads themselves).
     /// `skin`: the mob's GPU path draws, which a lit item joins when it can.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn held_item_geometry(
         &self,
         mob: &Mob,
@@ -475,6 +479,7 @@ impl Game<'_> {
         light: u32,
         lit: bool,
         mut skin: Option<&mut super::creatures::Skinned>,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<Vertex>,
     ) {
         // The entity drawn now, as a mod's `render_worn_equipment` lets its hands be drawn.
@@ -505,9 +510,23 @@ impl Game<'_> {
                 && mob.extra.using_item > 0
                 && horizon_client::mobs::anim::state(mob, alpha as f32).swing < 1.0e-5;
             let t = if spyglass_to_eye {
-                render::held_to_eye_matrix(mob, alpha as f32, camera, self.res.mob_data(), left)
+                render::held_to_eye_matrix_with_posed(
+                    mob,
+                    alpha as f32,
+                    camera,
+                    self.res.mob_data(),
+                    left,
+                    posed,
+                )
             } else {
-                render::held_item_transform(mob, alpha as f32, camera, self.res.mob_data(), left)
+                render::held_item_transform_with_posed(
+                    mob,
+                    alpha as f32,
+                    camera,
+                    self.res.mob_data(),
+                    left,
+                    posed,
+                )
             };
             let Some(t) = t else {
                 continue;
@@ -626,6 +645,7 @@ impl Game<'_> {
         mob: &Mob,
         camera: glam::DVec3,
         alpha: f64,
+        posed: Option<&mod_api::PosedParts>,
     ) -> Option<(HeadTransforms, glam::Mat4)> {
         let transforms = custom_head_transforms(mob)?;
         let part = if mob.species() == Species::SulfurCube {
@@ -638,19 +658,21 @@ impl Game<'_> {
             transforms.vertical_scale,
             transforms.horizontal_scale,
         );
-        let head = render::scaled_part_transform(
+        let head = render::scaled_part_transform_with_posed(
             mob,
             alpha as f32,
             camera,
             self.res.mob_data(),
             part,
             scale,
+            posed,
         )?;
         Some((transforms, head))
     }
     /// `CustomHeadLayer.submit`: non-armour items worn in the head slot (carved
     /// pumpkins, mob skulls and player heads, or custom blocks) on players and
     /// the mobs whose renderer adds the layer ([`custom_head_transforms`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn head_item_geometry(
         &self,
         mob: &Mob,
@@ -658,6 +680,7 @@ impl Game<'_> {
         alpha: f64,
         light: u32,
         lit: bool,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<Vertex>,
     ) {
         // The layer also draws on an invisible mob. A captain's banner is drawn by
@@ -707,7 +730,7 @@ impl Game<'_> {
             stack.enchant("minecraft:unbreaking", 1);
         }
         // Only the renderers that add a `CustomHeadLayer` draw the head slot.
-        let Some((transforms, head)) = self.custom_head_matrix(mob, camera, alpha) else {
+        let Some((transforms, head)) = self.custom_head_matrix(mob, camera, alpha, posed) else {
             return;
         };
         if let Some(kind) = super::armor_stands::skull_kind(&stack.item) {
