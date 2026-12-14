@@ -614,7 +614,7 @@ fn print_heart(
 /// The damage of a mob's direct hit on the player (others count as none).
 fn player_damage(e: &MobEvent) -> f32 {
     match e {
-        MobEvent::AttackPlayer(amount, _)
+        MobEvent::AttackPlayer(amount, ..)
         | MobEvent::CubeHurtPlayer { amount, .. }
         | MobEvent::Sting {
             target: Who::Player,
@@ -642,7 +642,7 @@ fn player_hurt(player: Option<&PlayerView>, e: &MobEvent) -> bool {
         return false;
     };
     match e {
-        MobEvent::AttackPlayer(amount, _)
+        MobEvent::AttackPlayer(amount, ..)
         | MobEvent::CubeHurtPlayer { amount, .. }
         | MobEvent::Sting {
             target: Who::Player,
