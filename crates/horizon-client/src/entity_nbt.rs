@@ -2323,6 +2323,7 @@ fn mob_from_nbt_at(
                     continue;
                 };
                 if id == "minecraft:jump_strength" {
+                    let v = m.kind.attribute_bounds.loaded_base(&id, v);
                     crate::mobs::equine::set_jump_strength(&mut m, v);
                     loaded_jump_strength = true;
                 }
