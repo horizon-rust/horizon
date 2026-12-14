@@ -777,12 +777,9 @@ impl Game<'_> {
         match breaker_target {
             Some(Target::Guest(conn)) if self.lan_acting != Some(conn) => {
                 let processed = self.as_guest(conn, |g| {
-                    g.with_sculk_actor(
-                        Some(horizon_client_core::who::EventSource::Player),
-                        |g| {
-                            let _ = g.process_level_events();
-                        },
-                    );
+                    g.with_sculk_actor(Some(horizon_client_core::who::EventSource::Player), |g| {
+                        let _ = g.process_level_events();
+                    });
                 });
                 if processed.is_none() {
                     // The guest scope refused: the events still post as the guest's.
@@ -5375,8 +5372,15 @@ pub(super) mod tests {
                 // Non-existent entity id is refused without breaking the block.
                 let missing = EntityRef::new(level.epoch(), 9999);
                 assert!(
-                    game.level_destroy_block_with_entity(level, pos, true, Some(missing), None, true)
-                        .is_none()
+                    game.level_destroy_block_with_entity(
+                        level,
+                        pos,
+                        true,
+                        Some(missing),
+                        None,
+                        true
+                    )
+                    .is_none()
                 );
                 assert_eq!(game.world.block(pos[0], pos[1], pos[2]), stone);
 
@@ -5390,7 +5394,10 @@ pub(super) mod tests {
                     .registry
                     .default_state("minecraft:torch")
                     .unwrap();
-                assert_eq!(game.level_set_block(level, [2, 65, 2], torch, flags), Ok(true));
+                assert_eq!(
+                    game.level_set_block(level, [2, 65, 2], torch, flags),
+                    Ok(true)
+                );
                 super::super::sculk::TEST_POSTED_EVENTS
                     .with(|events| *events.borrow_mut() = Some(Vec::new()));
                 causes.lock().unwrap().clear();
@@ -5417,11 +5424,7 @@ pub(super) mod tests {
                         [2.5, 64.5, 2.5],
                         Some(Who::Mob(77))
                     )));
-                    assert!(posted.contains(&(
-                        "minecraft:block_destroy",
-                        [2.5, 65.5, 2.5],
-                        None
-                    )));
+                    assert!(posted.contains(&("minecraft:block_destroy", [2.5, 65.5, 2.5], None)));
                 });
 
                 // The enchanted block loot read names the breaker as its entity.
@@ -5431,7 +5434,8 @@ pub(super) mod tests {
                     .registry
                     .default_state("minecraft:gravel")
                     .unwrap();
-                let mut fortune = horizon_client::items::ItemStack::new("minecraft:iron_pickaxe", 1);
+                let mut fortune =
+                    horizon_client::items::ItemStack::new("minecraft:iron_pickaxe", 1);
                 fortune.enchant("minecraft:fortune", 3);
                 assert_eq!(game.level_set_block(level, pos, gravel, flags), Ok(true));
                 loot_entities.lock().unwrap().clear();
@@ -5455,7 +5459,15 @@ pub(super) mod tests {
 
                 // A resident item breaker keeps its full entity source on the
                 // primary event (cause is the item's id), not a living actor.
-                assert_eq!(game.level_set_block(level, pos, stone, flags), Ok(true));
+                // The chorus flower's loot table requires `this` to be present.
+                let registry = game.pack.assets.registry;
+                let end_stone = registry.default_state("minecraft:end_stone").unwrap();
+                let flower = registry.default_state("minecraft:chorus_flower").unwrap();
+                assert_eq!(
+                    game.level_set_block(level, [2, 63, 2], end_stone, flags),
+                    Ok(true)
+                );
+                assert_eq!(game.level_set_block(level, pos, flower, flags), Ok(true));
                 game.spawn_item(
                     horizon_client::items::ItemStack::new("minecraft:stone", 1),
                     [3.5, 65.0, 2.5],
@@ -5466,23 +5478,24 @@ pub(super) mod tests {
                 let item = game.entity(item_id).unwrap();
                 breakers.lock().unwrap().clear();
                 causes.lock().unwrap().clear();
-                assert!(
-                    game.level_destroy_block_with_entity(level, pos, true, Some(item), None, true)
-                        .is_some()
-                );
+                let drops = game
+                    .level_destroy_block_with_entity(level, pos, true, Some(item), None, true)
+                    .unwrap();
+                assert_eq!(drops.len(), 1);
+                assert_eq!(&*drops[0].item, "minecraft:chorus_flower");
                 assert_eq!(*breakers.lock().unwrap(), vec![Some(item)]);
                 assert_eq!(*causes.lock().unwrap(), vec![Some(item_id)]);
 
-                // None breaker passes None to block_drops and posts a sourceless game event.
+                // Without a breaker the same flower drops nothing and the event has no cause.
                 breakers.lock().unwrap().clear();
                 causes.lock().unwrap().clear();
-                assert_eq!(game.level_set_block(level, pos, stone, flags), Ok(true));
+                assert_eq!(game.level_set_block(level, pos, flower, flags), Ok(true));
                 super::super::sculk::TEST_POSTED_EVENTS
                     .with(|events| *events.borrow_mut() = Some(Vec::new()));
-                assert!(
-                    game.level_destroy_block_with_entity(level, pos, true, None, None, true)
-                        .is_some()
-                );
+                let drops = game
+                    .level_destroy_block_with_entity(level, pos, true, None, None, true)
+                    .unwrap();
+                assert!(drops.is_empty());
                 assert_eq!(*breakers.lock().unwrap(), vec![None]);
                 assert_eq!(*causes.lock().unwrap(), vec![None]);
                 super::super::sculk::TEST_POSTED_EVENTS.with(|events| {
@@ -5497,8 +5510,7 @@ pub(super) mod tests {
                 // A breaker resident in another dimension refuses without breaking.
                 assert_eq!(game.level_set_block(level, pos, stone, flags), Ok(true));
                 let original = game.dim;
-                game.enter_command_level(super::super::Dim::Nether)
-                    .unwrap();
+                game.enter_command_level(super::super::Dim::Nether).unwrap();
                 game.mobs
                     .push(Mob::new(78, kind.clone(), Vec3::new(2.5, 65.0, 2.5), 0.0));
                 let nether_mob = game.entity(78).unwrap();
@@ -5549,6 +5561,7 @@ pub(super) mod tests {
                 );
                 let breaker = game.entity(guest_id).unwrap();
                 breakers.lock().unwrap().clear();
+                causes.lock().unwrap().clear();
                 super::super::sculk::TEST_POSTED_EVENTS
                     .with(|events| *events.borrow_mut() = Some(Vec::new()));
                 assert!(
@@ -5564,6 +5577,7 @@ pub(super) mod tests {
                 );
                 assert_eq!(game.world.block(pos[0], pos[1], pos[2]), air);
                 assert_eq!(*breakers.lock().unwrap(), vec![Some(breaker)]);
+                assert_eq!(*causes.lock().unwrap(), vec![Some(guest_id)]);
                 super::super::sculk::TEST_POSTED_EVENTS.with(|events| {
                     assert!(events.borrow().as_ref().unwrap().contains(&(
                         "minecraft:block_destroy",
