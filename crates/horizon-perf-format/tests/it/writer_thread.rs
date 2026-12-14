@@ -384,3 +384,20 @@ fn writer_io_error_surfaces_closed_and_failed_state() {
     })));
     assert_eq!(tx.dropped_definitions(Side::Server), 1);
 }
+
+#[test]
+fn flush_blocking_attempts_every_entry_after_the_writer_closes() {
+    let writer = WriterThread::spawn(FailingDisk).unwrap();
+    let tx = writer.sender();
+    assert!(writer.finish().is_err());
+    let mut strings = Interner::default();
+    strings.intern("one");
+    strings.intern("two");
+    strings.intern("three");
+    assert!(!strings.flush_blocking(Side::Server, &tx));
+    assert_eq!(
+        tx.dropped_definitions(Side::Server),
+        3,
+        "entries behind the first failure are counted, not left uncounted in the interner"
+    );
+}

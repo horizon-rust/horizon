@@ -240,17 +240,6 @@ impl FieldSender {
         }
     }
 
-    /// Flushes queued definitions without waiting; returns `true` when none remain and the writer is open.
-    pub fn try_flush_definitions(&self) -> bool {
-        if self.closed.load(Ordering::Acquire) {
-            return false;
-        }
-        let Ok(mut pending) = self.pending_defs.try_lock() else {
-            return false;
-        };
-        matches!(self.drain_pending_try(&mut pending), Ok(true))
-    }
-
     /// Flushes queued definitions in order, waiting for channel room; returns `false` if the writer is gone.
     pub fn flush_definitions(&self) -> bool {
         let _guard = self.blocking.lock().unwrap_or_else(|e| e.into_inner());
@@ -454,7 +443,7 @@ impl<W: Write + Send + 'static> WriterThread<W> {
             .name(WRITER_THREAD_NAME.into())
             .spawn(move || {
                 on_start();
-                let result = run(out, rx, &counts, &thread_pending_defs);
+                let result = run(out, rx, &counts, &thread_dropped_defs, &thread_pending_defs);
                 if result.is_err() {
                     thread_writer_failed.store(true, Ordering::Release);
                 }
@@ -506,6 +495,7 @@ fn run<W: Write>(
     out: W,
     rx: Receiver<Item>,
     dropped: &Dropped,
+    dropped_defs: &Dropped,
     pending_defs: &Mutex<PendingDefs>,
 ) -> io::Result<W> {
     let mut writer = CaptureWriter::new(out)?;
@@ -532,7 +522,15 @@ fn run<W: Write>(
     // Only disconnection proves no clone can accept another definition.
     let mut pending = pending_defs.lock().unwrap_or_else(|e| e.into_inner());
     while let Some(field) = pending.queue.pop_front() {
-        writer.write(field)?;
+        if let Err(e) = writer.write(field.clone()) {
+            // Count the field that failed too; the caller counts the rest.
+            let side = field.side();
+            dropped.slot(side).fetch_add(1, Ordering::Relaxed);
+            if field.is_definition() {
+                dropped_defs.slot(side).fetch_add(1, Ordering::Relaxed);
+            }
+            return Err(e);
+        }
     }
     writer.finish()
 }

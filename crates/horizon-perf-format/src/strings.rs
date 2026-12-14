@@ -21,11 +21,6 @@ impl Interner {
         id
     }
 
-    /// Whether newly interned entries have not yet been taken or flushed.
-    pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
-    }
-
     /// The entries interned since the last call, in id order; a live capture appends them before their first use.
     pub fn take_new(&mut self, side: Side) -> Vec<StringEntry> {
         self.pending
@@ -55,7 +50,12 @@ impl Interner {
     }
 
     /// Sends every pending string entry in id order through `tx`, waiting for channel room; returns `false` if the writer is closed.
+    ///
+    /// Every entry is attempted even after a failure, so entries behind a
+    /// closed writer are counted as dropped definitions on `tx` instead of
+    /// vanishing from the interner uncounted.
     pub fn flush_blocking(&mut self, side: Side, tx: &FieldSender) -> bool {
+        let mut all_ok = true;
         while let Some((id, text)) = self.pending.pop_front() {
             let entry = StringEntry {
                 side: side as i32,
@@ -63,9 +63,9 @@ impl Interner {
                 text,
             };
             if !tx.send_blocking(Field::String(entry)) {
-                return false;
+                all_ok = false;
             }
         }
-        true
+        all_ok
     }
 }
