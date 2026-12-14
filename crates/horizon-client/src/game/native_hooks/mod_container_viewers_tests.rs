@@ -74,7 +74,7 @@ mod tests {
         );
     }
 
-    const BLOCK: &str = "minecraft:emerald_block";
+    const BLOCK: &str = "viewers:probe_shulker_box";
     const MENU: &str = "minecraft:generic_9x1";
     const CONTAINER_POS: (i32, i32, i32) = (6, 64, 4);
     const SENSOR_POS: (i32, i32, i32) = (9, 64, 4);
@@ -85,6 +85,12 @@ mod tests {
 
     #[mod_api::__subscriptions]
     impl Hooks for Probe {
+        fn blocks(&self, _: &RegistrationContext, event: &mut mod_api::BlocksEvent<'_>) {
+            event
+                .blocks
+                .push(mod_api::Block::new(BLOCK, "minecraft:stone"));
+        }
+
         fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
             let block = registrar.block_key(BLOCK);
             registrar.block_container(
@@ -112,6 +118,9 @@ mod tests {
     }
 
     fn setup_mod_container_and_sensor(game: &mut Game<'_>) {
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
         let containers = game.native_containers();
         game.world.block_entities.set_mod_containers(containers);
         let state = game.pack.assets.registry.default_state(BLOCK).unwrap();
@@ -171,151 +180,177 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn mod_container_open_counts_and_game_events_match_vanilla_timing() {
+        if crate::game::native_entity_refs::tests::run_fresh_cases(
+            "game::native_hooks::mod_container_viewers_tests::tests::mod_container_open_counts_and_game_events_match_vanilla_timing",
+            "HORIZON_VIEWER_PROBE",
+            &["integrated"],
+        ) {
+            return;
+        }
         let heard = Arc::new(Mutex::new(Vec::new()));
         let mods: mod_api::Mods = vec![ModEntry::new(
-            "mod-container-viewers-probe",
+            "viewers",
             Box::new(Probe(Arc::clone(&heard))),
         )]
         .into();
         let pos = [CONTAINER_POS.0, CONTAINER_POS.1, CONTAINER_POS.2];
 
-        mod_platform::testing::with_mods(mods, || {
-            crate::game::native_guest_turn_tests::with_guests(|game| {
-                setup_mod_container_and_sensor(game);
+        mod_platform::__private::install(mods.clone());
+        crate::game::api_values::install_parts(&mods).unwrap();
+        mod_api::__private::mark_game_thread();
+        let scratch = tempfile::tempdir().unwrap();
+        let package = scratch.path().join("viewers");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(
+            package.join("horizon-mod.toml"),
+            r#"id = "viewers"
+name = "Viewer probe"
+version = "1.0"
+api = "0.2"
+capabilities = ["registries"]
+"#,
+        )
+        .unwrap();
+        let selected = horizon_mod_package::selection::SelectedPackage {
+            path: package.clone(),
+            package: Arc::new(horizon_mod_package::Package::read(&package).unwrap()),
+        };
+        let sources = crate::game::mods::ModsState {
+            dev: vec![package],
+            selected: vec![selected].into(),
+            ..Default::default()
+        };
+        let base = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let root = crate::game::mods::content_root(&base, &sources).unwrap();
+        crate::game::native_guest_turn_tests::with_guests_at(root.prepared().to_owned(), |game| {
+            setup_mod_container_and_sensor(game);
 
-                // First opener (0 -> 1): immediate hook + container_open game event.
-                assert!(game.lan_open_container(12, CONTAINER_POS));
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    vec![("minecraft:overworld".to_owned(), pos, 1, 0)],
-                    "first open must notify immediately without waiting for a tick"
-                );
-                assert_eq!(
-                    selected_vibration(game).map(|info| info.event),
-                    Some("minecraft:container_open"),
-                    "0->1 crossing must emit minecraft:container_open"
-                );
+            // First opener (0 -> 1): immediate hook + container_open game event.
+            assert!(game.lan_open_container(12, CONTAINER_POS));
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 1, 0)],
+                "first open must notify immediately without waiting for a tick"
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_open"),
+                "0->1 crossing must emit minecraft:container_open"
+            );
 
-                // Second opener (1 -> 2): immediate hook, no game event.
-                heard.lock().unwrap().clear();
-                reset_sensor(game);
-                assert!(game.lan_open_container(13, CONTAINER_POS));
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    vec![("minecraft:overworld".to_owned(), pos, 2, 1)]
-                );
-                assert!(
-                    selected_vibration(game).is_none(),
-                    "1->2 must not emit container_open"
-                );
+            // Second opener (1 -> 2): immediate hook, no game event.
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            assert!(game.lan_open_container(13, CONTAINER_POS));
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 2, 1)]
+            );
+            assert!(
+                selected_vibration(game).is_none(),
+                "1->2 must not emit container_open"
+            );
 
-                // First closer (2 -> 1): immediate hook, no game event.
-                heard.lock().unwrap().clear();
-                game.guest_close_all(12);
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    vec![("minecraft:overworld".to_owned(), pos, 1, 2)]
-                );
-                assert!(
-                    selected_vibration(game).is_none(),
-                    "2->1 must not emit container_close"
-                );
+            // First closer (2 -> 1): immediate hook, no game event.
+            heard.lock().unwrap().clear();
+            game.guest_close_all(12);
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 1, 2)]
+            );
+            assert!(
+                selected_vibration(game).is_none(),
+                "2->1 must not emit container_close"
+            );
 
-                // Last closer (1 -> 0): immediate hook + container_close game event.
-                heard.lock().unwrap().clear();
-                game.guest_close_all(13);
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    vec![("minecraft:overworld".to_owned(), pos, 0, 1)]
-                );
-                assert_eq!(
-                    selected_vibration(game).map(|info| info.event),
-                    Some("minecraft:container_close"),
-                    "1->0 crossing must emit minecraft:container_close"
-                );
+            // Last closer (1 -> 0): immediate hook + container_close game event.
+            heard.lock().unwrap().clear();
+            game.guest_close_all(13);
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 0, 1)]
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_close"),
+                "1->0 crossing must emit minecraft:container_close"
+            );
 
-                // Spectator opens and closes are never counted.
-                heard.lock().unwrap().clear();
-                reset_sensor(game);
-                game.lan
-                    .as_mut()
-                    .unwrap()
-                    .hub
-                    .update_guest(12, |g| g.game_mode = 3)
-                    .unwrap();
-                assert!(game.lan_open_container(12, CONTAINER_POS));
-                game.guest_close_all(12);
-                assert!(heard.lock().unwrap().is_empty());
-                assert!(selected_vibration(game).is_none());
-                game.lan
-                    .as_mut()
-                    .unwrap()
-                    .hub
-                    .update_guest(12, |g| g.game_mode = 0)
-                    .unwrap();
+            // Spectator opens and closes are never counted.
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.game_mode = 3)
+                .unwrap();
+            assert!(game.lan_open_container(12, CONTAINER_POS));
+            game.guest_close_all(12);
+            assert!(heard.lock().unwrap().is_empty());
+            assert!(selected_vibration(game).is_none());
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.game_mode = 0)
+                .unwrap();
 
-                // Periodic 5-tick recheck reconciles drift (e.g. opener switched to spectator)
-                // and emits container_close when the recounted openers drop to 0.
-                game.world.game_time = 100;
-                assert!(game.lan_open_container(12, CONTAINER_POS));
-                heard.lock().unwrap().clear();
-                reset_sensor(game);
-                game.lan
-                    .as_mut()
-                    .unwrap()
-                    .hub
-                    .update_guest(12, |g| g.game_mode = 3)
-                    .unwrap();
+            // Periodic 5-tick recheck reconciles drift (e.g. opener switched to spectator)
+            // and emits container_close when the recounted openers drop to 0.
+            game.world.game_time = 100;
+            assert!(game.lan_open_container(12, CONTAINER_POS));
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.game_mode = 3)
+                .unwrap();
 
-                // Before CHECK_TICK_DELAY (5 ticks), recheck is not due yet.
-                game.world.game_time = 104;
-                game.tick_mod_container_viewers();
-                assert!(heard.lock().unwrap().is_empty());
-                assert!(selected_vibration(game).is_none());
+            // Before CHECK_TICK_DELAY (5 ticks), recheck is not due yet.
+            game.world.game_time = 104;
+            game.tick_mod_container_viewers();
+            assert!(heard.lock().unwrap().is_empty());
+            assert!(selected_vibration(game).is_none());
 
-                // At +5 ticks, recheck fires and closes the container.
-                game.world.game_time = 105;
-                game.tick_mod_container_viewers();
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    vec![("minecraft:overworld".to_owned(), pos, 0, 1)]
-                );
-                assert_eq!(
-                    selected_vibration(game).map(|info| info.event),
-                    Some("minecraft:container_close")
-                );
+            // At +5 ticks, recheck fires and closes the container.
+            game.world.game_time = 105;
+            game.tick_mod_container_viewers();
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 0, 1)]
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_close")
+            );
 
-                // Host player open and close also fire immediately with game events.
-                heard.lock().unwrap().clear();
-                reset_sensor(game);
-                assert!(game.open_mod_menu(CONTAINER_POS));
-                game.container = Some(CONTAINER_POS);
-                game.mod_container_opener_changed(
-                    CONTAINER_POS,
-                    true,
-                    Some(horizon_client::mobs::Who::Player),
-                );
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    vec![("minecraft:overworld".to_owned(), pos, 1, 0)]
-                );
-                assert_eq!(
-                    selected_vibration(game).map(|info| info.event),
-                    Some("minecraft:container_open")
-                );
+            // Host player open and close also fire immediately with game events.
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            game.open_block_effect_menu(pos);
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 1, 0)]
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_open")
+            );
 
-                heard.lock().unwrap().clear();
-                reset_sensor(game);
-                game.close_container();
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    vec![("minecraft:overworld".to_owned(), pos, 0, 1)]
-                );
-                assert_eq!(
-                    selected_vibration(game).map(|info| info.event),
-                    Some("minecraft:container_close")
-                );
-            });
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            game.close_container();
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 0, 1)]
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_close")
+            );
         });
     }
 }

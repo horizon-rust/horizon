@@ -135,7 +135,13 @@ impl Game<'_> {
             if count == 0 {
                 self.world.chest_openers.remove(&key);
                 self.golem_chest_sound(p, false);
-                self.post_block_game_event("minecraft:container_close", p, None, None);
+                if self.mod_menu_at(key).is_none()
+                    && !self
+                        .mod_container_viewers
+                        .contains_key(&(self.dim.id(), key))
+                {
+                    self.post_block_game_event("minecraft:container_close", p, None, None);
+                }
             } else if let Some(o) = self.world.chest_openers.get_mut(&key) {
                 o.0 = count;
             }
