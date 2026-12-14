@@ -129,11 +129,10 @@ impl std::str::FromStr for HostEntry {
                 "" => None,
                 _ => Some(after.strip_prefix(':').ok_or("text after ]")?),
             };
-            let valid = !inside.is_empty() && inside.parse::<std::net::Ipv6Addr>().is_ok();
-            if !valid {
-                return Err("not an IPv6 address");
-            }
-            (format!("[{}]", inside.to_ascii_lowercase()), port)
+            let ip = inside
+                .parse::<Ipv6Addr>()
+                .map_err(|_| "not an IPv6 address")?;
+            (format!("[{ip}]"), port)
         } else {
             let (host, port) = match text.rsplit_once(':') {
                 Some((host, port)) => (host, Some(port)),
@@ -551,5 +550,20 @@ mod tests {
         r.timeout_seconds = u32::MAX;
         assert_eq!(r.max_body_bytes(), 8 << 20);
         assert_eq!(r.timeout().as_secs(), 30);
+    }
+
+    #[test]
+    fn non_canonical_ipv6_entries_match_normalised_urls() {
+        let toml = "[my_mod]\nhosts = [\"[0:0:0:0:0:0:0:1]:8080\", \"[2606:4700:4700:0000:0000:0000:0000:1111]\"]\n";
+        let table: ModHttp = toml::from_str(toml).unwrap();
+        assert!(table.check().is_ok());
+        let rule = table.rule("my_mod").unwrap();
+        assert!(rule.allow("http://[0:0:0:0:0:0:0:1]:8080/ping").is_ok());
+        assert!(rule.allow("http://[::1]:8080/ping").is_ok());
+        assert!(rule.allow("https://[2606:4700:4700::1111]/v1").is_ok());
+        assert_eq!(
+            rule.allow("http://[::1]:9090/ping").unwrap_err(),
+            UrlRefusal::HostNotAllowed
+        );
     }
 }
