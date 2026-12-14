@@ -8913,7 +8913,7 @@ impl Game<'_> {
                 && !modded
                 && horizon_client::mobs::render::layers_shown(mob);
             if worn_first {
-                self.mob_block_geometry(mob, camera, alpha, packed, None, out);
+                self.mob_block_geometry(mob, camera, alpha, packed, None, None, out);
             }
             // Other players on a server: PlayerRenderer's HumanoidArmorLayer.
             let armor = if is_player {
@@ -9078,7 +9078,15 @@ impl Game<'_> {
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
                 self.shoulder_parrots_geometry(mob, camera, alpha as f32, packed, out);
                 self.spin_attack_geometry(mob, camera, alpha as f32, packed, out);
-                self.stuck_in_body_geometry(mob, mob.id as i32, camera, alpha as f32, packed, out);
+                self.stuck_in_body_geometry(
+                    mob,
+                    mob.id as i32,
+                    camera,
+                    alpha as f32,
+                    packed,
+                    posed.as_ref(),
+                    out,
+                );
             } else if layers && !modded {
                 // HumanoidMobRenderer's WingsLayer: no `isInvisible` check either. A mod's
                 // renderer for the type replaces the vanilla layers, wings included.
@@ -9108,7 +9116,7 @@ impl Game<'_> {
                 if !modded && !worn_first {
                     // Held items join the GPU path's draws, their silhouette too.
                     let skin = (skinning && silhouette_on_gpu).then_some(&mut skinned);
-                    self.mob_block_geometry(mob, camera, alpha, packed, skin, out);
+                    self.mob_block_geometry(mob, camera, alpha, packed, skin, posed.as_ref(), out);
                 }
                 self.mod_layer_geometry(mob, who, parts, added, alpha as f32, camera, packed, out);
             }

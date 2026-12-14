@@ -2182,6 +2182,27 @@ pub fn stuck_in_body(
     light: u32,
     out: &mut Vec<Vertex>,
 ) {
+    stuck_in_body_with_posed(
+        m, id, alpha, camera, data, count, on_surface, item, uv, light, None, out,
+    );
+}
+
+/// [`stuck_in_body`] using an accepted humanoid pose snapshot when present.
+#[allow(clippy::too_many_arguments)]
+pub fn stuck_in_body_with_posed(
+    m: &Mob,
+    id: i32,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    count: i32,
+    on_surface: bool,
+    item: &Part,
+    uv: [f32; 4],
+    light: u32,
+    posed: Option<&mod_api::PosedParts>,
+    out: &mut Vec<Vertex>,
+) {
     if count <= 0 {
         return;
     }
@@ -2195,6 +2216,11 @@ pub fn stuck_in_body(
         .unwrap_or_else(|| m.kind.model.clone());
     let mut poses = Poses::new(&model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    if let Some(posed) = posed
+        && anim::extracts_humanoid(m)
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     // A part the model lacks has no cubes, which ends the copies as before.
     let cubes = BODY_PARTS.map(|name| find_part(&model, name).map(cube_bounds).unwrap_or_default());
     for stuck in stuck_placements(id, count, on_surface, |part| cubes[part].len()) {
@@ -2558,6 +2584,7 @@ fn posed_body(
     m: &Mob,
     alpha: f32,
     data: &MobData,
+    posed: Option<&mod_api::PosedParts>,
 ) -> (
     std::sync::Arc<Part>,
     anim::PooledPoses,
@@ -2582,6 +2609,11 @@ fn posed_body(
     };
     let mut poses = Poses::pooled();
     pose_layer(&model, custom, m, &s, data, None, &mut poses);
+    if let Some(posed) = posed
+        && anim::extracts_humanoid(m)
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     let anchors = custom.map_or(Vec::new(), |c| c.anchors.clone());
     (model, poses, anchors)
 }
@@ -3359,8 +3391,20 @@ pub fn scaled_part_transform(
     part: &str,
     scale: glam::Vec3,
 ) -> Option<glam::Mat4> {
+    scaled_part_transform_with_posed(m, alpha, camera, data, part, scale, None)
+}
+/// [`scaled_part_transform`] using an accepted humanoid pose snapshot when present.
+pub fn scaled_part_transform_with_posed(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    part: &str,
+    scale: glam::Vec3,
+    posed: Option<&mod_api::PosedParts>,
+) -> Option<glam::Mat4> {
     let base = base_transform(m, alpha, camera) * glam::Mat4::from_scale(scale);
-    let (model, poses, _) = posed_body(m, alpha, data);
+    let (model, poses, _) = posed_body(m, alpha, data, posed);
     part_matrix(&model, base, &poses, part, 0.0)
 }
 /// `PlayerItemInHandLayer.renderItemHeldToEye` up to the item: the root and
@@ -3373,9 +3417,20 @@ pub fn held_to_eye_matrix(
     data: &MobData,
     left: bool,
 ) -> Option<glam::Mat4> {
+    held_to_eye_matrix_with_posed(m, alpha, camera, data, left, None)
+}
+/// [`held_to_eye_matrix`] using an accepted humanoid pose snapshot when present.
+pub fn held_to_eye_matrix_with_posed(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    left: bool,
+    posed: Option<&mod_api::PosedParts>,
+) -> Option<glam::Mat4> {
     use glam::{Mat4, Vec3};
     let base = base_transform(m, alpha, camera);
-    let (model, mut poses, _) = posed_body(m, alpha, data);
+    let (model, mut poses, _) = posed_body(m, alpha, data, posed);
     let pitch =
         poses.get("head")[3].clamp(-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_2);
     poses.xrot("head", pitch);
@@ -3394,7 +3449,7 @@ pub fn held_to_eye_matrix(
 fn fox_item_transform(m: &Mob, alpha: f32, camera: glam::DVec3, data: &MobData) -> glam::Mat4 {
     use glam::{Mat4, Vec3};
     let s = anim::state(m, alpha);
-    let (model, mut poses, anchors) = posed_body(m, alpha, data);
+    let (model, mut poses, anchors) = posed_body(m, alpha, data, None);
     let head = *poses.get("head");
     let fox = super::fox::pose(m, alpha);
     let baby = m.is_baby();
@@ -3449,6 +3504,17 @@ pub fn held_item_transform(
     data: &MobData,
     left: bool,
 ) -> Option<glam::Mat4> {
+    held_item_transform_with_posed(m, alpha, camera, data, left, None)
+}
+/// [`held_item_transform`] using an accepted humanoid pose snapshot when present.
+pub fn held_item_transform_with_posed(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    left: bool,
+    posed: Option<&mod_api::PosedParts>,
+) -> Option<glam::Mat4> {
     // PandaHoldsItemLayer: the main hand's item in its mouth.
     if m.species() == Species::Panda {
         return super::panda::item_offset(m, alpha)
@@ -3491,7 +3557,7 @@ pub fn held_item_transform(
     }
     let base = base_transform(m, alpha, camera);
     let s = anim::state(m, alpha);
-    let (model, poses, anchors) = posed_body(m, alpha, data);
+    let (model, poses, anchors) = posed_body(m, alpha, data, posed);
     // WitchItemLayer.applyTranslation: a potion is held at the nose, any other
     // item as CrossedArmsItemLayer holds it; only the main hand's item is drawn.
     if m.species() == Species::Witch {

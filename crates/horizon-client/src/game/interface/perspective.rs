@@ -913,13 +913,13 @@ impl Game<'_> {
             None
         };
         let want_parts = self.mod_parts_wanted(hooks, true, layers.is_some());
-        let mut posed = None;
+        let posed = std::cell::Cell::new(None);
         let mut modify_pose = |parts: &mut mod_api::PosedParts| {
-            if let Some(previous) = posed {
+            if let Some(previous) = posed.get() {
                 *parts = previous;
             } else {
                 self.mod_render_model(m, true, alpha as f32, parts);
-                posed = Some(*parts);
+                posed.set(Some(*parts));
             }
         };
         let use_modifier = hooks.model_modifier();
@@ -969,6 +969,8 @@ impl Game<'_> {
         }
         // AvatarRenderer.shouldRenderLayers: a spectator draws no layers.
         if horizon_client::mobs::render::layers_shown(m) {
+            let posed = posed.get();
+            let posed = posed.as_ref();
             let chest = self.armor[1].as_ref().map(|s| &*s.item);
             // CapeLayer: no cape on an invisible player (`isInvisible`, whoever looks), nor
             // when a mod's `render_player_pre` hid it.
@@ -1001,15 +1003,16 @@ impl Game<'_> {
                     camera,
                     alpha as f32,
                     packed,
+                    posed,
                     out,
                 );
             }
             if shows(Layer::HeldItems) {
-                self.held_item_geometry(m, camera, alpha, packed, true, None, out);
+                self.held_item_geometry(m, camera, alpha, packed, true, None, posed, out);
             }
             // CustomHeadLayer: a pumpkin, skull or other head item.
             if shows(Layer::HeadItem) {
-                self.head_item_geometry(m, camera, alpha, packed, true, out);
+                self.head_item_geometry(m, camera, alpha, packed, true, posed, out);
             }
             // Mods' layers (`register_entity_layers`), over vanilla's.
             self.mod_layer_geometry(
@@ -1164,8 +1167,17 @@ impl Game<'_> {
         self.player_elytra_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
         let wings = wings_start..verts.len();
         self.shoulder_parrots_geometry(&m, camera, 1.0, 240 | 240 << 8, &mut verts);
-        self.held_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, None, &mut verts);
-        self.head_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, &mut verts);
+        self.held_item_geometry(
+            &m,
+            camera,
+            1.0,
+            240 | 240 << 8,
+            false,
+            None,
+            None,
+            &mut verts,
+        );
+        self.head_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, None, &mut verts);
         let height = if m.extra.crouching { 1.5 } else { 1.8 };
         // PictureInPictureRenderer: the box centre, (size, size, -size);
         // then the translation and Rz(pi) * Rx(y_angle * 20 degrees).
@@ -1614,6 +1626,7 @@ impl Game<'_> {
     /// `ArrowLayer` and `BeeStingerLayer` (`StuckInBodyLayer`) for a player:
     /// the arrows and bee stingers stuck in the body, placed from the entity
     /// id `id`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn stuck_in_body_geometry(
         &self,
         m: &Mob,
@@ -1621,6 +1634,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         partial: f32,
         light: u32,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
         let sprites = &self.gui.atlas.sprites;
@@ -1642,7 +1656,7 @@ impl Game<'_> {
             let (true, Some(model), Some(rect)) = (count > 0, model, sprites.get(texture)) else {
                 continue;
             };
-            horizon_client::mobs::render::stuck_in_body(
+            horizon_client::mobs::render::stuck_in_body_with_posed(
                 m,
                 id,
                 partial,
@@ -1653,6 +1667,7 @@ impl Game<'_> {
                 model,
                 [rect.u0, rect.v0, rect.u1, rect.v1],
                 light,
+                posed,
                 out,
             );
         }
