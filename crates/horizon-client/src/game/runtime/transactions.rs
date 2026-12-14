@@ -107,6 +107,10 @@ pub(super) struct Level {
     /// (`LevelRef::set_block` stores at once): an abort leaves the block and a block entity that
     /// write made there.
     unjournaled_blocks: std::collections::HashSet<Pos>,
+    /// Chunks an unjournaled block write in this transaction dirtied
+    /// (`note_unjournaled_block`): the write survives an abort, so a chunk mark kept
+    /// here must not be put back over the dirty mark the write made.
+    surviving_chunks: std::collections::HashSet<(i32, i32)>,
     /// Each item slot (block entity, slot) a slot-only write changed, as it was before this
     /// transaction first wrote it, for a block entity not kept whole in `block_entities`: a
     /// move through a container keeps the slot it touches, not the entity's whole saved data.
@@ -530,6 +534,7 @@ impl Game<'_> {
                     .removed_block_entities
                     .extend(level.removed_block_entities);
                 outer.unjournaled_blocks.extend(level.unjournaled_blocks);
+                outer.surviving_chunks.extend(level.surviving_chunks);
                 for (pos, state) in level.blocks {
                     outer.blocks.entry(pos).or_insert(state);
                 }
@@ -731,11 +736,14 @@ impl Game<'_> {
         before: BlockStateId,
         after: BlockStateId,
     ) {
-        if self.same_block(before, after) {
-            return;
-        }
+        let replaced = !self.same_block(before, after);
         if let Some(level) = self.transactions.last_mut() {
-            level.unjournaled_blocks.insert((pos[0], pos[1], pos[2]));
+            // The block write itself survives an abort either way, so its chunk keeps the
+            // dirty mark the write made; only a replaced block's block entity stays gone.
+            level.surviving_chunks.insert((pos[0] >> 4, pos[2] >> 4));
+            if replaced {
+                level.unjournaled_blocks.insert((pos[0], pos[1], pos[2]));
+            }
         }
     }
     /// Removes the block entity at `pos`, kept whole by the open transaction, which puts it back
@@ -1413,9 +1421,14 @@ impl Game<'_> {
             }
         }
         self.restore_travelled(std::mem::take(&mut level.travelled));
-        // After the maps: putting a chunk's map back marks it again.
+        // After the maps: putting a chunk's map back marks it again. A chunk an unjournaled
+        // block write dirtied keeps that mark: the write survives the abort, so putting the
+        // kept clean mark back would drop the block change from the next save.
+        let surviving = std::mem::take(&mut level.surviving_chunks);
         for (chunk, mark) in level.chunk_marks {
-            self.world.modified.restore(chunk, mark);
+            if !surviving.contains(&chunk) {
+                self.world.modified.restore(chunk, mark);
+            }
         }
         for (id, kept) in level.mob_health {
             if let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id) {

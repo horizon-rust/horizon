@@ -912,6 +912,9 @@ fn mod_container_writes_mark_chunks_and_notify_once_on_commit() {
                     state.0,
                     Arc::new(ModContainer {
                         slots: 2,
+                        // The capability writes below use slot 1; `accepts` refuses a slot the
+                        // container doesn't list as an input.
+                        inputs: vec![1],
                         ..Default::default()
                     }),
                 )]
@@ -1094,6 +1097,52 @@ fn mod_container_writes_mark_chunks_and_notify_once_on_commit() {
                     version: Some(0),
                 }],
                 "nested capability writes coalesce to one ContentsChanged notice at root commit"
+            );
+
+            // 3. A block write the transaction doesn't keep (`LevelRef::set_block` stores at
+            //    once) in the same chunk as an aborted mod slot write, committed by a nested
+            //    transaction into one that aborts: the slot goes back, the block stays, and
+            //    the chunk keeps the dirty mark the block write made.
+            game.world.modified.clear();
+            let dirt_engine = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:dirt")
+                .unwrap();
+            let aborted: Result<(), ()> = game.transaction(|host, _| {
+                host.transaction(|host, child| {
+                    assert_eq!(
+                        entity.set_item_slot(host, child, 0, Some(stick_stack.clone())),
+                        Ok(true)
+                    );
+                    let state =
+                        <dyn mod_api::Host>::block_state_id(host, "minecraft:dirt").unwrap();
+                    assert!(
+                        level
+                            .set_block(host, [1, 64, 0], state, mod_api::BlockUpdateFlags::NONE)
+                            .unwrap(),
+                        "the unjournaled block write lands"
+                    );
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+                Err(())
+            });
+            assert!(aborted.is_err());
+            assert_eq!(
+                entity.item_slot(game, 0),
+                Ok(Some(two_sticks.clone())),
+                "aborted slot write goes back"
+            );
+            assert_eq!(
+                game.world.block(1, 64, 0),
+                dirt_engine,
+                "the unjournaled block write survives the abort"
+            );
+            assert!(
+                game.world.modified.contains(&(0, 0)),
+                "the surviving block write keeps the chunk dirty"
             );
         },
     );
