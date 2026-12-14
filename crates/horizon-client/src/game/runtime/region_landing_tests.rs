@@ -232,6 +232,14 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
                 (true, true),
                 "the carried hold survives a travel tick while the jump's note is pending"
             );
+            assert!(
+                a.regions.tasks.has_gateway(12, dim),
+                "the pending note holds in its own dimension"
+            );
+            assert!(
+                !a.regions.tasks.has_gateway(12, crate::game::Dim::Nether),
+                "the note does not hold in another dimension: an operator teleport there releases the player"
+            );
             for _ in 0..1201 {
                 a.regions.tasks.tick();
             }

@@ -375,7 +375,7 @@ impl Game<'_> {
             // A handed-off gateway player carries the hold in their kit until the
             // game holding them adopts the jump's note as a trip (which then holds
             // them itself); an expired note releases them below.
-            if self.regions.tasks.has_gateway(conn) {
+            if self.regions.tasks.has_gateway(conn, self.dim) {
                 continue;
             }
             let landing = self

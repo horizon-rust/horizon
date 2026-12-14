@@ -468,15 +468,18 @@ impl Tasks {
         take
     }
 
-    /// Whether an unexpired gateway jump is still noted for `conn`. The hold a handed-off
-    /// player carries (`landing`/`tp_held`) is kept while it is: the game holding them
-    /// adopts the note as a trip that holds them itself, and an expired note releases them
-    /// rather than leaving them held for good.
-    pub(super) fn has_gateway(&self, conn: u32) -> bool {
+    /// Whether an unexpired gateway jump is still noted for `conn` in `dim`. The hold a
+    /// handed-off player carries (`landing`/`tp_held`) is kept while it is: the game
+    /// holding them adopts the note as a trip that holds them itself, and an expired note
+    /// releases them rather than leaving them held for good. Scoped to the note's
+    /// dimension so a player teleported to another dimension (an operator's `/tp`, a
+    /// portal) is not held by a note for the level they left.
+    pub(super) fn has_gateway(&self, conn: u32, dim: Dim) -> bool {
         let all = lock(&self.gateways);
         let now = self.now();
-        all.iter()
-            .any(|n| n.conn == conn && now.saturating_sub(n.since) <= GATEWAY_NOTE_TICKS)
+        all.iter().any(|n| {
+            n.conn == conn && n.dim == dim && now.saturating_sub(n.since) <= GATEWAY_NOTE_TICKS
+        })
     }
 
     /// The handed-off players `wanted` says are for the caller, in the order they were handed off.
