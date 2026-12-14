@@ -654,9 +654,10 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
   non-persistent mob counts toward every non-spectator player within 128 blocks (8 chunks), including
   overlapping players, and both the global and per-player caps read the configured `[entities.spawn_limits]`
   automatically, so busy SMPs can scale down total entity counts without starving spread-out players. The game
-  reads the table from `server.toml` at startup as each level's starting limits; mods calling
-  `LevelRef::set_spawn_limits` or `set_spawn_limit` still override a level at runtime (preserving configured
-  caps for categories the mod did not change):
+  reads the table from `server.toml` at startup as each level's starting limits; mods can still override a level
+  at runtime: `LevelRef::set_spawn_limit` updates one category while automatically preserving configured caps
+  for other categories, whereas `LevelRef::set_spawn_limits` replaces the whole struct (so mods doing a bulk
+  update should read `spawn_limits` first before modifying selected fields):
 
   ```toml
   [entities.spawn_limits]
@@ -666,10 +667,11 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
   ```
 
 - **Mob despawn distances (`[entities] despawn_range_hard`, `despawn_range_soft`).** Opt-in, vanilla when
-  omitted. Shrinks vanilla's immediate hard despawn radius (128 blocks; 64 for `water_ambient`) and idle
+  omitted. Tunes vanilla's immediate hard despawn radius (128 blocks; 64 for `water_ambient`) and idle
   random-despawn start radius (32 blocks, `MobCategory.getNoDespawnDistance`). Both must be greater than zero
-  when set, `despawn_range_hard` must be at most `128`, and the effective soft distance (defaulting to 32) must
-  be strictly less than the effective hard distance (defaulting to 128). Because vanilla never spawns mobs
+  when set, `despawn_range_hard` may be set up to vanilla's `128`, and `despawn_range_soft` may be set anywhere
+  in `1..hard` — tighter or looser than vanilla's 32 — as long as the effective soft distance (defaulting to
+  32) stays strictly less than the effective hard distance (defaulting to 128). Because vanilla never spawns mobs
   within 24 blocks of a player, keep `despawn_range_hard` well above `24` (values `<= 24` prevent natural
   spawning of mobs that despawn when far away). `water_ambient` keeps vanilla's 64-block hard cap whenever
   `despawn_range_hard > 64` so shrinking `despawn_range_hard` (for example to `80`) never expands fish despawn

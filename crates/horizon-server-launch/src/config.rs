@@ -351,8 +351,9 @@ impl Proxy {
 /// `clamp(distance² >> dab_activation_dist_mod, 1, dab_max_tick_freq)` ticks. `max_collisions = N` limits how many
 /// other mobs one mob pushes in a tick (pushes it receives count too); 0 is vanilla's behaviour, no cap.
 /// `[entities.spawn_limits]` overrides vanilla's per-category natural mob spawn caps (`None` = vanilla default,
-/// `0` = disabled), and `despawn_range_hard` / `despawn_range_soft` shrink vanilla's 128/32 despawn distances
-/// (`None` = vanilla default; `water_ambient` stays capped at vanilla's 64 when `despawn_range_hard > 64`).
+/// `0` = disabled), and `despawn_range_hard` / `despawn_range_soft` tune vanilla's 128/32 despawn distances
+/// (`None` = vanilla default; `despawn_range_hard` up to 128, `despawn_range_soft` anywhere in `1..hard`;
+/// `water_ambient` stays capped at vanilla's 64 when `despawn_range_hard > 64`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Entities {
@@ -1511,12 +1512,26 @@ fn set(doc: &mut toml_edit::DocumentMut, section: &str, key: &str, value: &toml:
     {
         properties.remove(untyped);
     }
-    let Some(table) = doc
+    let Some(section_table) = doc
         .entry(section)
         .or_insert_with(toml_edit::table)
         .as_table_mut()
     else {
         return;
+    };
+    let (table, leaf_key) = if section != "properties"
+        && let Some((sub, leaf)) = key.split_once('.')
+    {
+        let Some(subtable) = section_table
+            .entry(sub)
+            .or_insert_with(toml_edit::table)
+            .as_table_mut()
+        else {
+            return;
+        };
+        (subtable, leaf)
+    } else {
+        (section_table, key)
     };
     let mut new = match value {
         toml::Value::String(s) => toml_edit::value(s.as_str()),
@@ -1526,12 +1541,12 @@ fn set(doc: &mut toml_edit::DocumentMut, section: &str, key: &str, value: &toml:
         other => toml_edit::value(other.to_string()),
     };
     if let (Some(old), Some(v)) = (
-        table.get(key).and_then(|i| i.as_value()),
+        table.get(leaf_key).and_then(|i| i.as_value()),
         new.as_value_mut(),
     ) {
         *v.decor_mut() = old.decor().clone();
     }
-    table.insert(key, new);
+    table.insert(leaf_key, new);
 }
 
 /// How a TOML value reads in server.properties.

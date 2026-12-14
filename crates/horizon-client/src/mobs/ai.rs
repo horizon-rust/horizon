@@ -4686,6 +4686,15 @@ mod despawn_tests {
             }
             assert!(despawned, "idle mob beyond soft=28 eventually despawns");
         });
+
+        // Soft range may also be widened above vanilla's 32 while staying below hard: at 36 blocks,
+        // soft = 40 resets no_action_time instead of rolling random despawn.
+        with_despawn_ranges(Some(40), None, || {
+            let mut widened = mob_of("minecraft:zombie", Species::Zombie, "monster", false);
+            widened.ai.no_action_time = 601;
+            assert!(check_despawn_at(&mut widened, 2.0, player_at(36.0)));
+            assert_eq!(widened.ai.no_action_time, 0);
+        });
     }
 }
 
