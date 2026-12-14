@@ -96,6 +96,18 @@ fn look(hub: &Hub) -> [f32; 2] {
 }
 
 #[test]
+fn a_missing_displacement_echo_resynchronizes_instead_of_reapplying_the_move() {
+    let mut hub = standing(false, vec![at(1.0)]);
+    hub.guests.update(0, |g| {
+        g.record_player_displacement(1, 10, g.position, [1.0, 64.0, 0.0], true);
+    });
+    hub.ticks = 31;
+    drain(&mut hub);
+    assert_eq!(hub.guests[0].position, [1.0, 64.0, 0.0]);
+    assert!(hub.guests[0].awaiting_teleport.is_some());
+}
+
+#[test]
 fn loading_blocks_movement_and_attacks_until_the_load_timeout_expires() {
     for (timeout, accepted) in [(2, false), (0, true)] {
         let mut hub = standing(false, vec![S::Attack(play::Attack { id: 7 }), walking(1.0)]);
