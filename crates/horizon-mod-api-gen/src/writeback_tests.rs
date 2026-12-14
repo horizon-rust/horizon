@@ -51,7 +51,7 @@ fn untouched_writeback_runtime_and_mutants() {
             .unwrap();
         let body = &text[begin + 1..end];
         let entity_binding = if name == "menu_button" {
-            "let menu = \"\"; let entity = Some(entity);"
+            "let menu = \"\"; let entity = Some(entity); let legacy = Some(context); let valid = |_: &Game| true;"
         } else {
             ""
         };
@@ -67,7 +67,7 @@ static VALIDATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 #[derive(Debug)] enum BlockEntitySnapshotError { InvalidStack }
 mod mod_api {
     #[derive(Debug)] pub enum StackWriteError { Unavailable }
-    pub enum HookId { Proof, MenuButton, MenuQuickMove }
+    pub enum HookId { Proof, MenuButtonClick, MenuButton, MenuQuickMove }
     pub mod __private {
         pub fn listened(_: super::HookId) -> bool { true }
         pub fn has_part_hook(_: super::HookId) -> bool { true }
@@ -92,7 +92,8 @@ impl Game {
     fn native_anvil_update(&mut self, _: u128, _: &mut Stack, _: [i32; 3], stack: &mut Stack, _: &mut bool) { if self.change { stack.0 = 252; } }
     fn native_grindstone_place(&mut self, a: u128, b: &mut Stack, c: [i32; 3], d: &mut Stack, e: &mut bool) { self.native_anvil_update(a,b,c,d,e); }
     fn native_grindstone_take(&mut self, a: u128, b: &mut Stack, c: [i32; 3], d: &mut Stack, e: &mut bool) { self.native_anvil_update(a,b,c,d,e); }
-    fn native_menu_button(&mut self, _: &str, _: &(), _: Option<&mut Stack>, stack: &mut Option<Stack>) { if self.change { *stack = Some(Stack(252)); } }
+    fn native_menu_button(&mut self, _: &(), _: &mut Stack, _: &mut Option<Stack>) {}
+    fn native_menu_button_click(&mut self, _: &str, _: &(), _: Option<&mut Stack>, stack: &mut Option<Stack>) { if self.change { *stack = Some(Stack(252)); } }
     fn native_menu_quick_move(&mut self, _: [i32; 3], _: &mut Stack, _: usize, _: usize, stack: &mut Stack, handled: &mut bool) { self.native_generated(stack, handled); }
     METHODS
 }

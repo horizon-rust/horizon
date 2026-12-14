@@ -1097,33 +1097,43 @@ impl super::Game<'_> {
     pub(in crate::game) fn api_menu_button(
         &mut self,
         menu: &str,
-        context: &mod_api::item::menu::MenuButtonContext,
+        context: &mod_api::item::menu::MenuButtonClickContext,
         entity: Option<&mut crate::containers::ModBlockEntity>,
         carried: &mut Option<EngineStack>,
+        legacy: Option<&mod_api::item::menu::MenuButtonContext>,
+        valid: impl FnOnce(&Self) -> bool,
     ) {
-        if !mod_api::__private::has_part_hook(mod_api::HookId::MenuButton) {
+        if !mod_api::__private::has_part_hook(mod_api::HookId::MenuButtonClick)
+            && (legacy.is_none() || !mod_api::__private::has_part_hook(mod_api::HookId::MenuButton))
+        {
             return;
         }
         let Ok(mut cursor) = carried.try_into_api() else {
             return;
         };
-        let mut api_entity = match entity.as_deref() {
+        let mut api_entity = match entity {
             Some(entity) => {
                 let Ok(api) = entity.try_into_api() else {
                     return;
                 };
                 let revision = api.revision();
-                Some((api, revision))
+                Some((entity, api, revision))
             }
             None => None,
         };
         let original = cursor.clone();
-        self.native_menu_button(
+        if let (Some(context), Some((_, api, _))) = (legacy, api_entity.as_mut()) {
+            self.native_menu_button(context, api, &mut cursor);
+        }
+        self.native_menu_button_click(
             menu,
             context,
-            api_entity.as_mut().map(|(api, _)| api),
+            api_entity.as_mut().map(|(_, api, _)| api),
             &mut cursor,
         );
+        if !valid(self) {
+            return;
+        }
         let cursor = if cursor == original {
             Ok(None)
         } else {
@@ -1132,8 +1142,8 @@ impl super::Game<'_> {
                 .map(Some)
                 .map_err(|_| BlockEntitySnapshotError::InvalidStack)
         };
-        match (entity, api_entity) {
-            (Some(entity), Some((api, revision))) => {
+        match api_entity {
+            Some((entity, api, revision)) => {
                 if let Ok(Some(cursor)) = finish_block_entity_writeback(
                     entity,
                     &api,
@@ -1145,14 +1155,13 @@ impl super::Game<'_> {
                     *carried = cursor;
                 }
             }
-            (None, None) => match cursor {
+            None => match cursor {
                 Ok(Some(cursor)) => *carried = cursor,
                 Ok(None) => {}
                 Err(error) => {
                     log::warn!("mod menu_button cursor write refused: {error:?}");
                 }
             },
-            _ => unreachable!("api_entity matches entity"),
         }
     }
     pub(in crate::game) fn api_menu_quick_move(

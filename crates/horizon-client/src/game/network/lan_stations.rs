@@ -933,7 +933,7 @@ impl Game<'_> {
     /// `ServerGamePacketListenerImpl.handleContainerButtonClick`:
     /// `clickMenuButton`, then `broadcastChanges` when the menu took it.
     pub(super) fn lan_station_button(&mut self, conn: u32, window: i32, id: i32) {
-        // A mod menu (block-backed or blockless): its `MenuPart::menu_button`,
+        // A mod menu (block-backed or blockless): its `MenuPart::menu_button_click`,
         // as handleContainerButtonClick checks them: the open menu, alive, not
         // a spectator, still valid.
         let mod_menu = self.lan.as_ref().and_then(|host| {
@@ -986,7 +986,7 @@ impl Game<'_> {
                 // its own host too (`lan.rs:165`), so this one path covers
                 // both single player and a LAN guest.
                 let mut carried = original_carried.clone();
-                let context = mod_api::item::menu::MenuButtonContext {
+                let context = mod_api::item::menu::MenuButtonClickContext {
                     player: uuid,
                     player_entity_id: entity_id,
                     pos: context_pos,
@@ -995,25 +995,30 @@ impl Game<'_> {
                 // As that player: `native_acting_player` and `native_acting_id`
                 // answer for the one who pressed.
                 self.as_guest(conn, |game| {
-                    game.mod_menu_button(menu_id, block_pos, context, &mut carried)
-                });
-                if carried != original_carried
-                    && let Some(host) = self.lan.as_mut()
-                    && host.hub.guest(conn).is_some_and(|g| {
-                        g.placed
-                            && g.uuid == uuid
-                            && g.placed_at == placed_at
-                            && g.menu_generation == menu_generation
-                            && g.menu.as_ref().is_some_and(|m| m.window == window)
-                            && g.carried == original_carried
-                    })
-                {
-                    let net = host.hub.stack(&carried);
-                    let _ = host.hub.update_guest(conn, |g| {
-                        g.carried = carried;
-                        g.send(&C::SetCursorItem(play::SetCursorItem { item: net }));
+                    // During the turn the player's actual cursor is on Game, not Guest.
+                    game.mod_menu_button(menu_id, block_pos, context, &mut carried, |game| {
+                        game.carried == original_carried
+                            && game
+                                .lan
+                                .as_ref()
+                                .and_then(|host| host.hub.guest(conn))
+                                .is_some_and(|g| {
+                                    g.placed
+                                        && g.uuid == uuid
+                                        && g.placed_at == placed_at
+                                        && g.menu_generation == menu_generation
+                                        && g.menu.as_ref().is_some_and(|m| m.window == window)
+                                })
                     });
-                }
+                    if carried != original_carried
+                        && let Some(host) = game.lan.as_mut()
+                    {
+                        game.carried = carried;
+                        let item = host.hub.stack(&game.carried);
+                        host.hub
+                            .send_to(conn, &C::SetCursorItem(play::SetCursorItem { item }));
+                    }
+                });
             }
             return;
         }

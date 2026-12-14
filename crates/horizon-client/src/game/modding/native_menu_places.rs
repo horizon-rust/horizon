@@ -311,22 +311,45 @@ impl Game<'_> {
         self.refresh_menu_places(conn, uuid, menu)
     }
 
-    /// Recheck that every backed place on `window` is still bound and resolves.
-    pub(super) fn menu_places_still_valid(&mut self, conn: u32, uuid: u128, window: i32) -> bool {
-        let Some((backed_window, count, _)) = self.menu_places_of(conn) else {
+    /// Re-read physical storage after callbacks; the guest mirror can lag a change notice.
+    pub(super) fn menu_places_still_valid(
+        &mut self,
+        before: &super::native_book_scope::MenuSnapshot,
+    ) -> bool {
+        use super::api_values::TryIntoApi;
+        let Some((window, count, _)) = self.menu_places_of(before.conn) else {
             return true;
         };
-        if backed_window != window {
+        if window != before.window {
             return true;
         }
-        let Some(player) = self.player(uuid) else {
+        let Some(menu) = self.menu(before.uuid, window) else {
             return false;
         };
-        let places: Vec<_> = (0..count)
-            .filter_map(|n| self.native_menu_place(conn, window, n))
-            .collect();
-        self.places_bound(conn, player)
-            && places.into_iter().all(|place| place.resolves(self, player))
+        let player = menu.fields().player;
+        self.places_bound(before.conn, player)
+            && (0..count).all(|slot| {
+                let Some(place) = self.native_menu_place(before.conn, window, slot) else {
+                    return false;
+                };
+                if !place.resolves(self, player) {
+                    return false;
+                }
+                if before.hidden.contains(&slot) {
+                    return true;
+                }
+                let Some(shown) = self
+                    .lan
+                    .as_ref()
+                    .and_then(|host| host.hub.guest(before.conn)?.native_menu.get(slot))
+                else {
+                    return false;
+                };
+                let Ok(expected) = shown.try_into_api() else {
+                    return false;
+                };
+                ItemPlace::MenuSlot { menu, slot }.stack(self) == expected
+            })
     }
 
     /// Write `target` through the backed `MenuSlotPlace` for `slot` of `window`, inside
@@ -583,14 +606,18 @@ impl Game<'_> {
         let Some(conn) = self.native_conn(uuid) else {
             return false;
         };
-        let Some((backed_window, count, locked)) = self.menu_places_of(conn) else {
+        let Some(open) = self
+            .lan
+            .as_ref()
+            .and_then(|lan| lan.hub.guest(conn)?.menu.as_ref())
+            .filter(|open| open.window == window)
+        else {
             return false;
         };
-        let Some((size, hidden)) = self.lan.as_ref().and_then(|lan| {
-            let open = lan.hub.guest(conn)?.menu.as_ref()?;
-            Some((open.size, open.hidden.clone()))
-        }) else {
-            return false;
+        let size = open.size;
+        let hidden = usize::try_from(slot).is_ok_and(|at| at < size && open.hidden.contains(&at));
+        let Some((backed_window, count, locked)) = self.menu_places_of(conn) else {
+            return hidden;
         };
         if backed_window != window {
             return false;
@@ -612,7 +639,7 @@ impl Game<'_> {
         let Ok(at) = usize::try_from(slot) else {
             return false;
         };
-        if at < size && hidden.contains(&at) {
+        if hidden {
             return true;
         }
         let pickup = mode == 0 && matches!(button, 0 | 1);

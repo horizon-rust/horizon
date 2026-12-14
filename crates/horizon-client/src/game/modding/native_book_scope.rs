@@ -105,6 +105,14 @@ impl Game<'_> {
                     return Err(Refusal::Unavailable);
                 }
                 let (places, locked) = self.menu_places_snapshot(conn, window);
+                // Native slot indices are distinct only when their physical places are.
+                if places
+                    .iter()
+                    .enumerate()
+                    .any(|(i, place)| places[..i].contains(place))
+                {
+                    return Err(Refusal::Unavailable);
+                }
                 if !places.is_empty() && !self.menu_places_held_bound(conn, g.uuid) {
                     return Err(Refusal::Changed);
                 }

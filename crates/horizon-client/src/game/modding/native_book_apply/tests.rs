@@ -193,6 +193,8 @@ fn blockless_menu_recipe_book_placement_and_individual_hidden_slots() {
         let menu_ref = game.player_container_menu(player).unwrap();
         assert!(game.menu_slot_backing(menu_ref, 0).is_some());
         assert!(game.menu_slot_backing(menu_ref, 3).is_none());
+        assert!(!game.place_menu_click(uuid, 1, 0, 0, 0));
+        assert!(game.place_menu_click(uuid, 1, 3, 0, 0));
 
         let before = game
             .mod_book_menu_snapshot(12, 1, "portable:furnace")

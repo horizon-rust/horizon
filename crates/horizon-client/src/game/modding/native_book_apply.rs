@@ -184,15 +184,6 @@ impl Game<'_> {
         menu.reset_mod_visibility(&before.hidden);
         menu.set_registry_id(Some(before.kind.id));
         super::lan_crafting::load_player(&mut menu, guest);
-        // Keep a held-item menu's locked hotbar slot out of recipe placement so the
-        // container item backing the open menu cannot be consumed into its own slots.
-        let locked_hotbar = before
-            .locked_hotbar()
-            .filter(|&slot| slot < 9)
-            .map(|slot| (slot, guest.inventory[slot].clone()));
-        if let Some((slot, _)) = &locked_hotbar {
-            menu.load_slot(before.size + 27 + *slot, None);
-        }
         menu.set_container_limits(graph.limits());
         menu.sources = stocks;
         for (slot, stack) in graph.main.iter().enumerate() {
@@ -211,14 +202,16 @@ impl Game<'_> {
                 limited_crafting: limited,
                 ..self.menu_env()
             };
-            menu.place_custom_recipe(&env, plan, use_max, before.game_mode == 1, || {
-                self.mod_book_placement_context(before, selection) && graph.unchanged(self)
-            })
+            menu.place_custom_recipe(
+                &env,
+                plan,
+                use_max,
+                before.game_mode == 1,
+                before.locked_hotbar(),
+                || self.mod_book_placement_context(before, selection) && graph.unchanged(self),
+            )
             .map_err(refusal)?
         };
-        if let Some((slot, stack)) = locked_hotbar {
-            menu.load_slot(before.size + 27 + slot, stack);
-        }
         if let Some(crafting) = menu.mod_crafting() {
             let mut result = menu.slot(crafting.result).cloned();
             self.native_prepare_item_craft(before.uuid, &name, craft_pos, &mut result);
@@ -231,7 +224,7 @@ impl Game<'_> {
             return Err(R::Changed);
         }
         if before.slots == horizon_client::lan::menu::Slots::Native
-            && !self.menu_places_still_valid(before.conn, before.uuid, before.window)
+            && !self.menu_places_still_valid(before)
         {
             return Err(R::Changed);
         }
@@ -260,6 +253,17 @@ impl Game<'_> {
                 changed.insert(pos);
             }
         }
+        // Publish the journaled player inventory first. A backed write can change the
+        // player's held container (or a provider-owned inventory slot) in place.
+        let host = self.lan.as_mut().ok_or(R::Changed)?;
+        let gi = host
+            .hub
+            .guests
+            .connection_index(before.conn)
+            .ok_or(R::Changed)?;
+        host.hub.guests.update(gi, |guest| {
+            super::lan_crafting::store_player(&mut menu, guest);
+        });
         for (slot, stack) in &native_changes {
             if self
                 .native_menu_place(before.conn, before.window, *slot)
@@ -293,7 +297,9 @@ impl Game<'_> {
         // No callbacks or fallible work follow these live-cache assignments.
         menu.sources.clear();
         host.hub.guests.update(gi, |guest| {
-            super::lan_crafting::store_player(&mut menu, guest);
+            if !native_changes.is_empty() {
+                super::lan_crafting::load_player(&mut menu, guest);
+            }
             for (slot, stack) in native_changes {
                 if let Some(cell) = guest.native_menu.get_mut(slot) {
                     *cell = stack;

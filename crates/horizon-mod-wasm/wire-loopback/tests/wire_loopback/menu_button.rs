@@ -1,10 +1,10 @@
-//! `menu_button` through the generated host/guest dispatch against the same part called
+//! `menu_button_click` through the generated host/guest dispatch against the same part called
 //! natively: both block-backed (`entity: Some(...)`) and blockless (`entity: None`, with or
 //! without optional `pos`) round-trip identically.
 use super::*;
 use mod_api::{
-    ItemStack, MenuButtonEvent, MenuPart, ModBlockEntity, ModBlockEntityView,
-    item::menu::MenuButtonContext,
+    ItemStack, MenuButtonClickEvent, MenuPart, ModBlockEntity, ModBlockEntityView,
+    item::menu::MenuButtonClickContext,
 };
 
 struct World;
@@ -16,7 +16,11 @@ mod_api::impl_server_host_areas!(World);
 struct ButtonPart;
 #[mod_api::horizon_part]
 impl MenuPart for ButtonPart {
-    fn menu_button(&self, _: &mut dyn mod_api::ServerHost, event: &mut MenuButtonEvent<'_>) {
+    fn menu_button_click(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut MenuButtonClickEvent<'_>,
+    ) {
         if let Some(entity) = event.entity.as_mut() {
             entity.data.push(event.context.id);
         }
@@ -31,7 +35,7 @@ impl MenuPart for ButtonPart {
 }
 
 #[test]
-fn menu_button_optional_entity_and_pos_round_trip_through_wire() {
+fn menu_button_click_optional_entity_and_pos_round_trip_through_wire() {
     install_counter();
     let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
     let proxy = WasmHandler {
@@ -47,7 +51,7 @@ fn menu_button_optional_entity_and_pos_round_trip_through_wire() {
     };
 
     // Block-backed menu: entity is Some, pos is Some.
-    let ctx_block = MenuButtonContext {
+    let ctx_block = MenuButtonClickContext {
         player: 77,
         player_entity_id: 11,
         pos: Some([1, 64, 2]),
@@ -57,18 +61,18 @@ fn menu_button_optional_entity_and_pos_round_trip_through_wire() {
     let mut wasm_entity = ModBlockEntity::new("test:machine".into(), Default::default());
     let mut native_carried = None;
     let mut wasm_carried = None;
-    ButtonPart.menu_button(
+    ButtonPart.menu_button_click(
         &mut World,
-        &mut MenuButtonEvent {
+        &mut MenuButtonClickEvent {
             menu: "test:machine_menu",
             context: &ctx_block,
             entity: Some(ModBlockEntityView::new(&mut native_entity)),
             carried: &mut native_carried,
         },
     );
-    proxy.menu_button(
+    proxy.menu_button_click(
         &mut World,
-        &mut MenuButtonEvent {
+        &mut MenuButtonClickEvent {
             menu: "test:machine_menu",
             context: &ctx_block,
             entity: Some(ModBlockEntityView::new(&mut wasm_entity)),
@@ -82,7 +86,7 @@ fn menu_button_optional_entity_and_pos_round_trip_through_wire() {
 
     // Blockless menu with no pos and with optional pos: entity stays None in both cases.
     for (pos, expected_count) in [(None, 3), (Some([3, 65, 4]), 2)] {
-        let ctx = MenuButtonContext {
+        let ctx = MenuButtonClickContext {
             player: 77,
             player_entity_id: 11,
             pos,
@@ -90,18 +94,18 @@ fn menu_button_optional_entity_and_pos_round_trip_through_wire() {
         };
         let mut native_carried = None;
         let mut wasm_carried = None;
-        ButtonPart.menu_button(
+        ButtonPart.menu_button_click(
             &mut World,
-            &mut MenuButtonEvent {
+            &mut MenuButtonClickEvent {
                 menu: "test:portable",
                 context: &ctx,
                 entity: None,
                 carried: &mut native_carried,
             },
         );
-        proxy.menu_button(
+        proxy.menu_button_click(
             &mut World,
-            &mut MenuButtonEvent {
+            &mut MenuButtonClickEvent {
                 menu: "test:portable",
                 context: &ctx,
                 entity: None,

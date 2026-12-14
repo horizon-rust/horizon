@@ -390,6 +390,18 @@ impl BlockEntityPart for Mod {
     fn block_entity_subscribed(&self) -> &'static [Option<HookId>] {
         &[]
     }
+    fn menu_button(&self, _: &mut dyn ServerHost, event: &mut MenuButtonEvent<'_>) {
+        assert_eq!(event.context.player, 123);
+        assert_eq!(event.context.player_entity_id, 42);
+        assert_eq!(event.context.pos, [1, 2, 3]);
+        assert_eq!(event.context.id, 9);
+        assert_eq!(event.entity.id(), "machine");
+        event.entity.data.push(9);
+        *event.carried = Some(ItemStack {
+            item: "bucket".into(),
+            count: 1,
+        });
+    }
     fn block_entity_submit(&self, _: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
         assert_eq!(event.pos, [1, 2, 3]);
         assert_eq!(event.block, "example:machine");
@@ -400,7 +412,7 @@ impl MenuPart for Mod {
     fn menu_subscribed(&self) -> &'static [Option<HookId>] {
         &[]
     }
-    fn menu_button(&self, _: &mut dyn ServerHost, event: &mut MenuButtonEvent<'_>) {
+    fn menu_button_click(&self, _: &mut dyn ServerHost, event: &mut MenuButtonClickEvent<'_>) {
         assert_eq!(event.context.player, 123);
         assert_eq!(event.context.player_entity_id, 42);
         assert_eq!(event.context.id, 9);

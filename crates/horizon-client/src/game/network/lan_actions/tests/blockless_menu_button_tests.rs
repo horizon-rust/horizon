@@ -1,16 +1,16 @@
-//! `menu_button` routing for blockless and block-backed mod menus:
-//! - Blockless menus route `clickMenuButton` to `MenuPart::menu_button` with `entity: None`.
+//! `menu_button_click` routing for blockless and block-backed mod menus:
+//! - Blockless menus route `clickMenuButtonClick` to `MenuPart::menu_button_click` with `entity: None`.
 //! - An optional `pos` on a blockless menu never lends a block entity at that position.
 //! - Block-backed menus lend their own `ModBlockEntity` and mutate it alongside `carried`.
 //! - Stale cursor writebacks are rejected when the callback closes the open menu.
 use crate::game::{Game, native_guest_turn_tests::with_guests};
 use horizon_client::{
     containers::{BlockEntity, ModBlockEntity, ModMenuType},
-    items::ItemStack,
     lan::menu::{Menu as Open, Slots},
 };
 use mod_api::{
-    Hooks, MenuButtonEvent, MenuPart, ModEntry, Mods, Registrar, RegistrationContext, ServerHost,
+    Hooks, MenuButtonClickEvent, MenuPart, ModEntry, Mods, Registrar, RegistrationContext,
+    ServerHost,
 };
 use std::sync::Mutex;
 
@@ -22,7 +22,7 @@ static RECORDED: Mutex<Vec<(String, Option<[i32; 3]>, i32, bool)>> = Mutex::new(
 struct PortableButtons;
 #[mod_api::horizon_part]
 impl MenuPart for PortableButtons {
-    fn menu_button(&self, host: &mut dyn ServerHost, event: &mut MenuButtonEvent<'_>) {
+    fn menu_button_click(&self, host: &mut dyn ServerHost, event: &mut MenuButtonClickEvent<'_>) {
         RECORDED.lock().unwrap().push((
             event.menu.to_owned(),
             event.context.pos,
@@ -39,16 +39,10 @@ impl MenuPart for PortableButtons {
 struct ClosingButtons;
 #[mod_api::horizon_part]
 impl MenuPart for ClosingButtons {
-    fn menu_button(&self, host: &mut dyn ServerHost, event: &mut MenuButtonEvent<'_>) {
-        if let Some(player) = host.player(event.context.player)
-            && let Some(menu) = player.container_menu(host)
-        {
-            let _ = menu.close_container(host);
-        }
+    fn menu_button_click(&self, host: &mut dyn ServerHost, event: &mut MenuButtonClickEvent<'_>) {
         let id = mod_api::Identifier::parse("minecraft:emerald").unwrap();
-        if let Some(key) = host.item_key(&id) {
-            *event.carried = Some(mod_api::ItemStack::of(key));
-        }
+        *event.carried = Some(mod_api::ItemStack::of(host.item_key(&id).unwrap()));
+        host.close_menu(event.context.player);
     }
 }
 
@@ -148,11 +142,11 @@ fn blockless_menu_button_routes_without_borrowing_block_entity_and_rejects_stale
             open_blockless(game, CLOSE_MENU, None);
             game.lan_station_button(12, 1, 1);
             let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+            assert!(guest.menu.is_none(), "callback must close the open menu");
             assert_eq!(
                 guest.carried, None,
                 "stale cursor writeback must be rejected"
             );
-            let _ = ItemStack::new("minecraft:stone", 1);
         });
     });
 }
