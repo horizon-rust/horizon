@@ -40,6 +40,9 @@ struct Probe {
 struct ProbeEntity;
 
 #[mod_api::horizon_part]
+impl BlockPart for ProbeEntity {}
+
+#[mod_api::horizon_part]
 impl BlockEntityPart for ProbeEntity {
     fn block_entity(
         &self,
