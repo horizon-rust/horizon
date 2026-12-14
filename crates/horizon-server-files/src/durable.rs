@@ -695,8 +695,16 @@ mod tests {
         let src = dir.join("source.tmp");
         std::fs::write(&src, b"keep").unwrap();
         for bad in [Path::new(""), Path::new(".")] {
-            assert!(replace(&src, bad).is_err(), "{bad:?} should fail");
-            assert!(src.is_file(), "source should remain intact after {bad:?}");
+            let err = replace(&src, bad).expect_err("destination without file name should fail");
+            #[cfg(windows)]
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+            #[cfg(not(windows))]
+            let _ = err;
+            assert_eq!(
+                std::fs::read(&src).unwrap(),
+                b"keep",
+                "source should remain intact after {bad:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
