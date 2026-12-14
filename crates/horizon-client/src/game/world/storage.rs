@@ -322,11 +322,9 @@ impl Game<'_> {
             );
         paired.then_some((other, own.kind == "right"))
     }
-    /// The open or close sound of a container block (`ChestBlockEntity.playSound`,
-    /// `BarrelBlockEntity.playSound`, `ShulkerBoxBlockEntity.startOpen`): volume
-    /// 0.5 and pitch 0.9 to 1.0. A double chest sounds once from the middle of
-    /// both halves, a barrel from the face it opens on.
-    pub(super) fn container_sound(&mut self, sound: &str, key: (i32, i32, i32), name: &str) {
+    /// `ChestBlockEntity.playSound` / `BarrelBlockEntity.playSound`: a double
+    /// chest sounds from the middle of both halves, a barrel from its face.
+    fn container_sound_pos(&self, key: (i32, i32, i32), name: &str) -> [f64; 3] {
         let mut at = [
             f64::from(key.0) + 0.5,
             f64::from(key.1) + 0.5,
@@ -353,6 +351,10 @@ impl Game<'_> {
             };
             at = [at[0] + dx, at[1] + dy, at[2] + dz];
         }
+        at
+    }
+
+    fn play_container_sound(&mut self, sound: &str, at: [f64; 3]) {
         let pitch = self.world.random.next_float() * 0.1 + 0.9;
         // A server's `playSound(null, …)`: every player around, the opener too.
         // `Audio::play` captures the sound while the world is open to the
@@ -360,31 +362,32 @@ impl Game<'_> {
         // so nothing is queued separately (a second queue played it twice).
         self.audio.play(sound, Some(at), 0.5, pitch);
     }
-    /// The open or close sound of the container block at `key`, if it has one.
-    /// Callers play it only when the opener count crosses zero
-    /// (`ContainerOpenersCounter.onOpen` / `onClose`).
-    pub(super) fn container_edge_sound(&mut self, key: (i32, i32, i32), open: bool) {
+    /// `ContainerOpenersCounter.incrementOpeners` / `decrementOpeners` sound
+    /// before the game event. `ShulkerBoxBlockEntity.startOpen` / `stopOpen`
+    /// sound afterwards, still at the original box even if a listener replaced it.
+    pub(super) fn container_edge(&mut self, key: (i32, i32, i32), open: bool, guest: Option<u32>) {
         let name = self
             .res
             .facts()
             .get(self.world.block(key.0, key.1, key.2))
             .name
-            .clone();
-        let sound = if is_shulker_box(&name) {
+            .as_ref();
+        let shulker = is_shulker_box(name);
+        let sound = if shulker {
             if open {
                 "minecraft:block.shulker_box.open"
             } else {
                 "minecraft:block.shulker_box.close"
             }
-        } else if &*name == "minecraft:ender_chest" {
+        } else if name == "minecraft:ender_chest" {
             if open {
                 "minecraft:block.ender_chest.open"
             } else {
                 "minecraft:block.ender_chest.close"
             }
         } else if name.contains("chest") {
-            horizon_client::mobs::transport_items::chest_hinge_sound(&name, open)
-        } else if &*name == "minecraft:barrel" {
+            horizon_client::mobs::transport_items::chest_hinge_sound(name, open)
+        } else if name == "minecraft:barrel" {
             if open {
                 "minecraft:block.barrel.open"
             } else {
@@ -393,7 +396,30 @@ impl Game<'_> {
         } else {
             return;
         };
-        self.container_sound(sound, key, &name);
+        let at = self.container_sound_pos(key, name);
+        if !shulker {
+            self.play_container_sound(sound, at);
+        }
+        let post = |game: &mut Self| {
+            game.post_block_game_event(
+                if open {
+                    "minecraft:container_open"
+                } else {
+                    "minecraft:container_close"
+                },
+                [key.0, key.1, key.2],
+                Some(horizon_client::mobs::Who::Player),
+                None,
+            );
+        };
+        if let Some(conn) = guest {
+            self.as_guest_here(conn, post);
+        } else {
+            post(self);
+        }
+        if shulker {
+            self.play_container_sound(sound, at);
+        }
     }
     /// The other half of a double chest at `key`, for neighbour updates.
     pub(super) fn chest_other_half(&self, key: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
@@ -661,8 +687,8 @@ mod tests {
             let state = game.pack.assets.registry.default_state(block).unwrap();
             game.world.set(8, 64, 8, state).unwrap();
             game.audio.heard.clear();
-            game.container_edge_sound((8, 64, 8), true);
-            game.container_edge_sound((8, 64, 8), false);
+            game.container_edge((8, 64, 8), true, None);
+            game.container_edge((8, 64, 8), false, None);
             let heard: Vec<_> = game.audio.heard.keys().cloned().collect();
             assert_eq!(
                 heard,

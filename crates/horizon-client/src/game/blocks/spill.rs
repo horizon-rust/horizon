@@ -1492,9 +1492,16 @@ impl Game<'_> {
             if matches!(entity, BlockEntity::Jukebox(_)) {
                 self.jukebox_removed(pos);
             }
+            // `stopOpen` ignores a removed block entity. Retire its counters
+            // rather than sending a decrement to the block now at this position.
+            if matches!(entity, BlockEntity::Chest(_)) {
+                self.lid_openers.remove(&key);
+                self.be_anims.shulkers.remove(&pos);
+            }
             if self.container == Some(key) {
-                self.container_opener_event(key, false);
                 self.container = None;
+                self.open_container_slots = None;
+                self.ender_open = None;
                 self.set_screen(Screen::Playing);
             }
         }

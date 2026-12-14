@@ -19,6 +19,9 @@ pub(in crate::game) struct GuestMenus {
     pub(in crate::game) station: MenuOwner<Option<GuestStation>>,
     /// The successful open already announced to mods, retained through a loan of `GuestPlay`.
     pub(in crate::game) menu_heard: Option<super::native_menus::HeardMenu>,
+    /// Menu and block entity generations that own a `startOpen`. Taken before
+    /// `stopOpen` so neither a nested close nor a replacement can consume it.
+    pub(in crate::game) opener: Option<(u64, Option<u64>)>,
     /// The storage a mod backed its open menu's slots with (`player_back_mod_menu_slots`);
     /// None for every menu no mod backed.
     pub(in crate::game) slot_places: Option<super::native_menu_places::MenuSlotPlaces>,
