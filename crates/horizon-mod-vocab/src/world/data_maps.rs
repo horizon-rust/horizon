@@ -7,7 +7,7 @@ use crate::{
     ServerHost,
 };
 use horizon_core::nbt::{Limits, NamedTag, Tag};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A data map a mod registers and reads, typed (NeoForge's `DataMapType<R, T>`): its id, the
 /// registry its entries are in (through [`DataMap::Entry`]), and how a value decodes.
@@ -509,6 +509,44 @@ mod tests {
                 _ => Err(DataMapError::UnknownType),
             }
         }
+        fn data_map_registry(&self, registry: &str, map: &str) -> Result<Identifier, DataMapError> {
+            let canonical = Identifier::parse(registry).map_err(|_| DataMapError::UnknownType)?;
+            match (canonical.to_string().as_str(), map) {
+                ("minecraft:item", "test:emc") | ("minecraft:block", "test:hardness") => {
+                    Ok(canonical)
+                }
+                _ => Err(DataMapError::UnknownType),
+            }
+        }
+        fn data_map_contains_entry(
+            &self,
+            registry: &str,
+            entry: &str,
+        ) -> Result<bool, DataMapError> {
+            Ok(matches!(
+                (registry, entry),
+                (
+                    "minecraft:item",
+                    "test:coal" | "test:stick" | "minecraft:oak_log"
+                ) | ("minecraft:block", "test:stone" | "test:dirt")
+                    | ("mekanism:module", "mekanism:laser" | "mekanism:vision")
+            ))
+        }
+        fn data_map_tag_members(
+            &self,
+            registry: &str,
+            tag: &str,
+        ) -> Result<Option<Vec<Identifier>>, DataMapError> {
+            let ids = |list: &[&str]| list.iter().map(|s| Identifier::parse(s).unwrap()).collect();
+            Ok(match (registry, tag) {
+                ("minecraft:item", "test:fuels") => Some(ids(&["test:stick", "test:coal"])),
+                ("minecraft:item", "test:empty") => Some(Vec::new()),
+                ("mekanism:module", "mekanism:all_modules") => {
+                    Some(ids(&["mekanism:vision", "mekanism:laser"]))
+                }
+                _ => None,
+            })
+        }
     }
     impl crate::host::keys::KeysBackend for Maps {
         fn item_key_id(&self, key: ItemKey) -> String {
@@ -698,5 +736,97 @@ mod tests {
             data_map_entries(&Bare, "minecraft:block", "test:hardness"),
             Err(DataMapError::Unavailable)
         );
+    }
+
+    #[test]
+    fn context_supplies_registry_identity_entry_checks_and_holder_sets() {
+        let id = |s: &str| Identifier::parse(s).unwrap();
+        assert_eq!(
+            data_map_context(&Bare, "minecraft:item", "test:emc").err(),
+            Some(DataMapError::Unavailable)
+        );
+        assert_eq!(
+            data_map_context(&Maps, "minecraft:item", "test:unregistered").err(),
+            Some(DataMapError::UnknownType)
+        );
+
+        let ctx = data_map_context(&Maps, "item", "test:emc").expect("registered map");
+        assert_eq!(ctx.registry(), &id("minecraft:item"));
+
+        // Same-registry and cross-registry entry checks.
+        let items = ctx.registry().clone();
+        let modules = id("mekanism:module");
+        assert!(ctx.contains_entry(&items, &id("test:coal")));
+        assert!(!ctx.contains_entry(&items, &id("test:missing")));
+        assert!(ctx.contains_entry(&modules, &id("mekanism:laser")));
+        assert!(!ctx.contains_entry(&modules, &id("mekanism:missing")));
+
+        // Tag members preserve holder order and distinguish bound empty tags from unbound tags.
+        assert_eq!(
+            ctx.tag_members(&items, &id("test:fuels")),
+            Some(vec![id("test:stick"), id("test:coal")])
+        );
+        assert_eq!(ctx.tag_members(&items, &id("test:empty")), Some(vec![]));
+        assert_eq!(ctx.tag_members(&items, &id("test:unbound")), None);
+        assert_eq!(
+            ctx.tag_members(&modules, &id("mekanism:all_modules")),
+            Some(vec![id("mekanism:vision"), id("mekanism:laser")])
+        );
+
+        // Holder-set expansion: #tag, direct ID (including default minecraft namespace), lists with dedup.
+        assert_eq!(
+            ctx.holder_set(&items, &Tag::String("#test:fuels".into())),
+            Some(vec![id("test:stick"), id("test:coal")])
+        );
+        assert_eq!(
+            ctx.holder_set(&items, &Tag::String("#test:empty".into())),
+            Some(vec![])
+        );
+        assert_eq!(
+            ctx.holder_set(&items, &Tag::String("oak_log".into())),
+            Some(vec![id("minecraft:oak_log")])
+        );
+        assert_eq!(
+            ctx.holder_set(
+                &items,
+                &Tag::List(vec![
+                    Tag::String("#test:fuels".into()),
+                    Tag::String("test:coal".into()),
+                    Tag::String("minecraft:oak_log".into()),
+                ])
+            ),
+            Some(vec![
+                id("test:stick"),
+                id("test:coal"),
+                id("minecraft:oak_log"),
+            ])
+        );
+        assert_eq!(
+            ctx.holder_set(&modules, &Tag::String("#mekanism:all_modules".into())),
+            Some(vec![id("mekanism:vision"), id("mekanism:laser")])
+        );
+        assert_eq!(ctx.holder_set(&items, &Tag::List(vec![])), Some(vec![]));
+
+        // Unbound tags, unknown direct IDs, and invalid shapes return None.
+        assert_eq!(
+            ctx.holder_set(&items, &Tag::String("#test:unbound".into())),
+            None
+        );
+        assert_eq!(
+            ctx.holder_set(&items, &Tag::String("test:missing".into())),
+            None
+        );
+        assert_eq!(
+            ctx.holder_set(
+                &items,
+                &Tag::List(vec![
+                    Tag::String("test:coal".into()),
+                    Tag::String("test:missing".into()),
+                ])
+            ),
+            None
+        );
+        assert_eq!(ctx.holder_set(&items, &Tag::Int(42)), None);
+        assert_eq!(ctx.holder_set(&items, &Tag::List(vec![Tag::Int(1)])), None);
     }
 }
