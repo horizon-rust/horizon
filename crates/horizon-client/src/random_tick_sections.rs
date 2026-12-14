@@ -125,9 +125,7 @@ impl Cached {
         candidate: impl FnMut(u32) -> bool,
         from_y: i32,
     ) -> Option<(i32, RandomTickMask)> {
-        self.refresh(chunk, &mut |id| {
-            facts.get(BlockStateId(id)).random_ticks
-        });
+        self.refresh(chunk, &mut |id| facts.get(BlockStateId(id)).random_ticks);
         self.masked_from(chunk, candidate, from_y)
     }
     /// [`Self::masked_from`] for a chunk whose blocks have not changed since
@@ -300,9 +298,7 @@ impl RandomTickSections {
                 continue;
             };
             let cached = Self::cached_entry(&mut self.chunks, key);
-            cached.refresh(chunk, &mut |id| {
-                facts.get(BlockStateId(id)).random_ticks
-            });
+            cached.refresh(chunk, &mut |id| facts.get(BlockStateId(id)).random_ticks);
             for i in cached.sections.mask.iter() {
                 if cached.masks.get(i).is_some_and(Option::is_none) {
                     todo.push((key, i, Arc::clone(&chunk.sections[i])));
@@ -311,8 +307,7 @@ impl RandomTickSections {
         }
         let masks = crate::parallel::par_map(&todo, 128, |part, out| {
             out.extend(
-                (part.iter())
-                    .map(|(_, _, section)| Self::candidate_mask(section, candidate)),
+                (part.iter()).map(|(_, _, section)| Self::candidate_mask(section, candidate)),
             );
         });
         for ((key, i, _), mask) in todo.into_iter().zip(masks) {
@@ -514,8 +509,9 @@ mod tests {
         Arc::make_mut(&mut chunk).set(0, MIN_Y, 0, 1);
         Arc::make_mut(&mut chunk).set(0, MIN_Y + 32, 0, 2);
         let mut reference = RandomTickSections::default();
-        let expected =
-            reference.get_with((0, 0), &chunk, |id| id != 0).collect::<Vec<_>>();
+        let expected = reference
+            .get_with((0, 0), &chunk, |id| id != 0)
+            .collect::<Vec<_>>();
         assert_eq!(expected, [MIN_Y, MIN_Y + 32]);
         let mut cache = RandomTickSections::default();
         cache.get_with((0, 0), &chunk, |id| id != 0);
@@ -904,12 +900,7 @@ mod tick_parity {
             }
             let keys = lit(&prepared);
             let candidate = |id| behaviours.random_tick_candidate(BlockStateId(id));
-            prep_cache.prepare_masks(
-                &keys,
-                |key| prepared.chunks.get(&key),
-                &facts,
-                &candidate,
-            );
+            prep_cache.prepare_masks(&keys, |key| prepared.chunks.get(&key), &facts, &candidate);
             for &(x, z) in &keys {
                 // Every ticking section's mask is there before the tick asks.
                 let now = prepared.chunks[&(x, z)].clone();
