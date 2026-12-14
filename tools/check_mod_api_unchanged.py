@@ -11,7 +11,9 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
   (`cargo horizon-mod update` reports signature-hash changes for declared internals);
 - a path a native mod could declare without a kind that gains a second kind (E_INTERNAL_AMBIGUOUS), always;
 - any other difference in the generated files, except an added hook's own catalog, note sections and dispatch,
-  or an added host call's guest forwarder and generated numbering, with --allow-added. An additive change
+  or an added host call's guest forwarder and generated numbering, with --allow-added. A hook a new change
+  note in crates/horizon-mod-vocab/changes/ names may instead bump its version: its own dispatch arm (and the
+  record numbering the surface report checks) may change, beside --allow-added. An additive change
   may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
 The injection points' outputs (points.json, points_generated.rs) are never compared: `[[inject]]` and its points are
 removed (#19576), and a base that still writes them compares without them. The mod API's types and calls are the surface report's
@@ -64,6 +66,8 @@ MAX_LISTED = 40
 ROOT_MARK = "<repository>"
 REMOVED = "tools/mod_api_removed_internals.txt"
 NOTE_UPDATES = "tools/mod_api_hook_notes_updates.txt"
+CHANGES_DIR = "crates/horizon-mod-vocab/changes"
+HOOK_ID = re.compile(r'"hook:([A-Za-z0-9_]+)"')
 # Files the generator writes into the output folder that are not output: phase timings (and incremental-*/ or, from
 # older builds, interfaces-*/, its cache).
 SCRATCH_FILES = {"points-timing.txt"}
@@ -490,10 +494,70 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
     return modules
 
 
+def named_hook_bumps(base_dir, head_dir, base_root, head_root, base_revision=None):
+    """Hooks present in both catalogs that a new change note names (`hook:<name>` ids): their version bump may
+    change their own guest dispatch, as the surface report's gate accepts a breaking change such a note names.
+    A note is new when its file is absent from the base, read from the base revision when given, else from the
+    base tree when it is not the head tree; without either, nothing is named (the check stays strict)."""
+    if not head_root:
+        return set()
+    try:
+        def catalog_names(folder):
+            hooks = json.loads((Path(folder) / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]
+            return {hook["name"] for hook in hooks if isinstance(hook, dict) and isinstance(hook.get("name"), str)}
+        names = catalog_names(base_dir) & catalog_names(head_dir)
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+    if not names:
+        return set()
+    head_changes = Path(head_root) / CHANGES_DIR
+    if not head_changes.is_dir():
+        return set()
+    base_files = None
+    if base_revision:
+        try:
+            listed = git("ls-tree", "--name-only", base_revision, "--", CHANGES_DIR + "/")
+            base_files = {Path(line).name for line in listed.splitlines() if line}
+        except RuntimeError:
+            base_files = None
+    if base_files is None and base_root and Path(base_root) != Path(head_root):
+        base_changes = Path(base_root) / CHANGES_DIR
+        if base_changes.is_dir():
+            base_files = {path.name for path in base_changes.glob("*.toml")}
+    if base_files is None:
+        return set()
+    bumps = set()
+    for path in sorted(head_changes.glob("*.toml")):
+        if path.name in base_files:
+            continue
+        try:
+            bumps |= set(HOOK_ID.findall(path.read_text(encoding="utf-8", errors="replace"))) & names
+        except OSError:
+            continue
+    return bumps
+
+
+def guest_wire_without_named_hooks(guest, names):
+    """The guest wire with the dispatch arms of `names` removed, and the arm names found. Both sides lose the
+    same arms, so a version-bumped hook's changed arm is dropped from the comparison while every other arm
+    still has to match; the surface report is what checks the bumped hook's own new shape."""
+    dispatch = max(guest.find(GUEST_DISPATCH), 0)
+    arms = list(GUEST_ARM.finditer(guest, dispatch))
+    found, spans = set(), []
+    for arm in arms:
+        call = GUEST_HOOK_CALL.search(arm[0]) if GUEST_HOOK_ARM.match(arm[0]) else None
+        if call and call[1] in names:
+            found.add(call[1])
+            spans.append((arm.start(), arm.end()))
+    for start, end in reversed(spans):
+        guest = guest[:start] + guest[end:]
+    return guest, found
+
+
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
-    """The catalog hooks, host calls, handler traits and parts modules the head adds, when they explain every
-    generated difference; four empty sets when they don't."""
-    nothing = set(), set(), set(), set()
+    """The catalog hooks, host calls, handler traits, parts modules the head adds and hooks it bumps, when they
+    explain every generated difference; five empty sets when they don't."""
+    nothing = set(), set(), set(), set(), set()
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
         return nothing
@@ -513,6 +577,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 read_text(head_dir / "hook-notes.md", [head_root] if head_root else []),
                 allow_new=bool(hooks), revisions=revisions):
             return nothing
+    bumps = named_hook_bumps(base_dir, head_dir, base_root, head_root, base_revision)
     calls, handlers = set(), set()
     if GUEST_WIRE in changed:
         base = read_text(base_dir / GUEST_WIRE, [base_root] if base_root else [])
@@ -522,6 +587,11 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         if head is None:
             return nothing
         head, handlers = guest_wire_without_handlers(head, base, handlers_taken_by_calls(full, calls))
+        if bumps:
+            head, found_head = guest_wire_without_named_hooks(head, bumps)
+            base, found_base = guest_wire_without_named_hooks(base, bumps)
+            if found_head != found_base:
+                return nothing
         if hooks:
             try:
                 native_records = native_hook_records(head_dir / NATIVE_HOOK_RECORDS)
@@ -532,7 +602,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 head, hooks, base, added_calls=bool(calls), native_records=native_records)
             if calls:
                 base = records_in_order(base)
-        elif calls:
+        elif calls or bumps:
             head, base = records_in_order(head), records_in_order(base)
             explained = head
         else:
@@ -542,7 +612,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 print(f"{GUEST_WIRE} differs after the added hooks and host calls, first at: "
                       + first_difference(explained, base)[:300])
             return nothing
-    return hooks, calls, handlers, parts
+    return hooks, calls, handlers, parts, bumps
 
 
 def internal_entries(text):
@@ -764,7 +834,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     explained = False
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
-        hook_additions, call_additions, handler_additions, parts_additions = explained_additions(
+        hook_additions, call_additions, handler_additions, parts_additions, bump_additions = explained_additions(
             base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
@@ -774,7 +844,9 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
             print("Handler traits added with them (accepted): " + ", ".join(sorted(handler_additions)))
         if parts_additions:
             print("Parts modules added (accepted): " + ", ".join(sorted(parts_additions)))
-        explained = bool(hook_additions or call_additions or parts_additions)
+        if bump_additions:
+            print("Hook versions bumped (accepted): " + ", ".join(sorted(bump_additions)))
+        explained = bool(hook_additions or call_additions or parts_additions or bump_additions)
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)

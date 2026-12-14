@@ -7,7 +7,7 @@ pub trait Hooks {
     /// logical sides, including placement. A chunk loaded again creates new
     /// instances and calls this hook again. `pos` and `level` are read-only;
     /// read saved data through the attached handle and the supplied `HostSide`.
-    #[notes = "`block_entity_on_load` is the per-instance attachment notice, after saved data is applied and before ticking, carrying the entity's read-only `pos` and `level`. It also runs for fresh placement and for client chunk instances. The factory remains a separate creation step. Its counterpart is `IBlockEntityExtension.onLoad`."]
+    #[notes = "`block_entity_on_load` is the per-instance attachment notice, after saved data is applied and before ticking. It also runs for fresh placement and for client chunk instances. The factory remains a separate creation step. Its counterpart is `IBlockEntityExtension.onLoad`."]
     #[hook(
         side = "both",
         contract = "listen",
