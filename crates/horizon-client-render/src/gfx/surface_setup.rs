@@ -267,7 +267,10 @@ pub(super) async fn open_adapter(
     };
     #[cfg(not(target_os = "macos"))]
     let opened = match info.backend {
-        wgpu::Backend::Vulkan => horizon_hdr::open_vulkan_device(adapter, &desc),
+        wgpu::Backend::Vulkan => {
+            let extra = crate::render_slots::vulkan_device::collect_once().device_extensions();
+            horizon_hdr::vulkan_interop::open_vulkan_device_with_extensions(adapter, &desc, extra)
+        }
         _ => None,
     };
     #[cfg(target_os = "macos")]
