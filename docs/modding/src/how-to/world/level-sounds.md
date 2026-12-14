@@ -54,7 +54,17 @@ can split the call into:
 
 Seeded playback sends the supplied seed directly without advancing the
 sound-seed stream, while unseeded `play_sound` / `play_bound_sound` and
-`next_sound_seed` each advance it by one draw.
+`next_sound_seed` each advance it by one draw. Horizon currently shares one
+server-wide sound-seed stream across levels, where vanilla draws from each
+level's own generator.
+
+## Block break sounds
+
+Implement a client `BlockPart::play_break_sound` to play a custom break sound through `ClientHost`
+or suppress vanilla's break sound when a block breaks (corresponding to NeoForge's
+`IClientBlockExtensions.playBreakSound`). It fires on both level event 2001 and client-predicted
+breaks, only on the client window (never on the server thread and never for air). Return
+`Flow::Cancel` to skip the vanilla break sound; destroy particles are unaffected.
 
 ## Sounds of viewed levels
 

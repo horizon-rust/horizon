@@ -10,8 +10,8 @@ use super::{
     Game,
     commands::Target,
     native_hooks::{mod_sound_ok, sound_id},
+    native_level_effects::{PendingLevelEffect, SoundBinding},
 };
-use horizon_core::random::RandomSource;
 use mod_api::{EntityRef, PlayerRef, SoundSource};
 
 impl Game<'_> {
@@ -50,7 +50,11 @@ impl Game<'_> {
         if sound.is_some_and(|s| !sound_id(s)) {
             return false;
         }
-        self.stop_sound_for(&[target], sound, source.map(SoundSource::index));
+        self.emit_level_effect(PendingLevelEffect::PlayerStopSound {
+            target,
+            sound: sound.map(str::to_owned),
+            source: source.map(SoundSource::index),
+        });
         true
     }
     /// `PlaySoundCommand` for one player: plays sound event `sound` at the
@@ -76,8 +80,14 @@ impl Game<'_> {
         {
             return false;
         }
-        let seed = self.world.random.next_long();
-        self.play_sound_to(target, sound, at, volume, pitch, source.index(), seed);
+        self.emit_level_effect(PendingLevelEffect::PlayerSound {
+            target,
+            sound: sound.to_owned(),
+            at,
+            volume,
+            pitch,
+            source: source.index(),
+        });
         true
     }
     /// Connection id of `except` to omit from a level sound
@@ -121,9 +131,19 @@ impl Game<'_> {
         ) else {
             return false;
         };
-        self.native_queue_sound(level, sound, at, source, volume, pitch, except, seed)
-            .map(|queued| queued.entity = Some(id))
-            .is_some()
+        self.native_queue_sound(
+            level,
+            sound,
+            at,
+            source,
+            volume,
+            pitch,
+            SoundBinding {
+                except,
+                entity: Some(id),
+            },
+            seed,
+        )
     }
     /// `Level.playSound(null, entity, sound, source, volume, pitch)`: plays
     /// sound event `sound` bound to the entity, so that it follows it, for
@@ -366,19 +386,16 @@ pub(super) mod tests {
             let before = game.lan.as_ref().unwrap().hub.next_sound_seed();
             let mut level_random = game.world.random.clone();
             for _ in 0..2 {
-                assert!(
-                    game.native_queue_sound(
-                        level,
-                        sound,
-                        [0.5, 64.0, 0.0],
-                        SoundSource::Neutral,
-                        1.0,
-                        1.0,
-                        None,
-                        None,
-                    )
-                    .is_some()
-                );
+                assert!(game.native_queue_sound(
+                    level,
+                    sound,
+                    [0.5, 64.0, 0.0],
+                    SoundSource::Neutral,
+                    1.0,
+                    1.0,
+                    super::SoundBinding::default(),
+                    None,
+                ));
             }
             // The gameplay random is exactly where it was: a mod's sound
             // moves no level draw.
@@ -529,8 +546,8 @@ pub(super) mod tests {
                 "each unseeded play must advance the sound-seed stream by one"
             );
 
-            // Refusals (stale level, stale except, bad pitch) queue nothing and
-            // leave the stream untouched.
+            // Refusals (stale level, stale except, bad pitch, unknown vanilla
+            // event) queue nothing and leave the stream untouched.
             let stale_level =
                 mod_api::LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
             let stale_player = mod_api::__private::game::player_ref(
@@ -578,6 +595,35 @@ pub(super) mod tests {
                 1.0,
                 Some(stale_player),
                 7,
+            ));
+            // An unknown `minecraft:` event is refused up front, seeded or
+            // not, rather than queued and dropped at the flush.
+            assert!(!game.level_play_seeded_sound(
+                level,
+                "minecraft:no.such.sound",
+                [2.0, 64.0, 2.0],
+                SoundSource::Neutral,
+                1.0,
+                1.0,
+                None,
+                7,
+            ));
+            assert!(!game.entity_play_seeded_bound_sound(
+                cow,
+                "minecraft:no.such.sound",
+                SoundSource::Neutral,
+                1.0,
+                1.0,
+                None,
+                7,
+            ));
+            assert!(!game.level_play_sound(
+                level,
+                "minecraft:no.such.sound",
+                [2.0, 64.0, 2.0],
+                SoundSource::Neutral,
+                1.0,
+                1.0,
             ));
             assert_eq!(
                 game.level_next_sound_seed(level),

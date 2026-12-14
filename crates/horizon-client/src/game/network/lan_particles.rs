@@ -1,6 +1,7 @@
 //! Particles a server sends its players and its clients draw:
 //! `ClientboundLevelParticlesPacket` (`ServerLevel.sendParticles`, which
 //! `/particle` uses) and `ClientboundExplodePacket` (`ServerLevel.explode`).
+use super::entity::finite_velocity_add;
 use super::{Game, explosion_settings::BlastEffects, lan::LanHost, level_sounds::LevelSound};
 use horizon_client::lan::containers::within_range;
 use horizon_client::lan::hub::Hub;
@@ -628,13 +629,14 @@ impl Game<'_> {
             p.block_count.max(0) as usize,
             &block_particles,
         );
-        // Entity.pushFromExplosion.
-        if let (Some(push), Some(player)) = (p.knockback, self.player.as_mut()) {
-            player.velocity = Vec3::new(
-                player.velocity.x + push[0],
-                player.velocity.y + push[1],
-                player.velocity.z + push[2],
-            );
+        // Entity.pushFromExplosion. A knockback with a non-finite component,
+        // or one whose sum overflows, is ignored whole: the packet's other
+        // effects (sound, particles, feedback above) still stand.
+        if let (Some(push), Some(player)) = (p.knockback, self.player.as_mut())
+            && let Some(summed) =
+                finite_velocity_add(player.velocity, Vec3::new(push[0], push[1], push[2]))
+        {
+            player.velocity = summed;
         }
     }
 
@@ -748,8 +750,9 @@ impl Game<'_> {
             let range = f64::from(heard.volume.max(1.0)) * 16.0;
             // Wrapped for the level's viewers too: one bound to an entity for those tracking it.
             let (dimension, at) = (sound.dimension, sound.at);
-            host.hub
-                .send_viewed_sound(dimension, at, range, sound.entity, || packet.clone());
+            host.hub.send_viewed_sound(dimension, at, range, sound.entity, sound.except, || {
+                packet.clone()
+            });
             send_native_nearby(
                 host,
                 sound.dimension,
