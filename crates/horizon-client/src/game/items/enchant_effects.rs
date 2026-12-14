@@ -892,7 +892,14 @@ impl Game<'_> {
             None => return,
         };
         let Some(held) = held else { return };
-        let kind = self.mobs[victim_index].kind.id.clone();
+        let victim_mob = &self.mobs[victim_index];
+        let kind = victim_mob.kind.id.clone();
+        // `Enchantment.damageContext`: ORIGIN is the victim's position.
+        let origin = [
+            victim_mob.position.x,
+            victim_mob.position.y,
+            victim_mob.position.z,
+        ];
         let ctx = EffectContext {
             this: Some(&kind),
             attacker: Some(&attacker_kind),
@@ -900,6 +907,7 @@ impl Game<'_> {
             damage_type: Some(damage_type),
             is_direct: true,
             items: Some(world_items!(self)),
+            origin: Some(origin),
             ..Default::default()
         };
         let mut ignite = 0.0f32;
@@ -2091,6 +2099,43 @@ mod tests {
             let cow = game.mobs.iter().find(|m| m.id == 903).unwrap();
             assert!(!cow.has_effect("minecraft:slowness"), "a cow is no arthropod");
             assert_eq!(cow.fire_ticks, 4 * 20, "fire aspect still burns the cow");
+        });
+    }
+
+    /// `LivingEntity.stabAttack` gates Fire Aspect on the stab's damage
+    /// landing: a landed stab of the player ignites them, and the same
+    /// stab inside the hurt cooldown — refused — does not burn them again.
+    #[test]
+    #[ignore = "daily"]
+    fn a_refused_stab_of_the_player_does_not_ignite() {
+        use horizon_client::mobs::{MobEvent, Who};
+        use horizon_core::geometry::Vec3;
+        super::super::native_entity_refs::tests::with_game(|game| {
+            use horizon_client::motion::PlayerMotion;
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            let stab = || {
+                vec![
+                    MobEvent::DamagePlayer {
+                        amount: 5.0,
+                        from: [1.0, 0.0, 0.0],
+                        kind: "minecraft:spear",
+                        attack: true,
+                    },
+                    MobEvent::IgniteIfHit(Who::Player, 4),
+                ]
+            };
+            game.handle_mob_events(stab()).unwrap();
+            assert!(
+                game.player.as_ref().unwrap().fire_ticks > 0,
+                "a landed stab's Fire Aspect ignites the player"
+            );
+            game.player.as_mut().unwrap().fire_ticks = 0;
+            game.handle_mob_events(stab()).unwrap();
+            assert_eq!(
+                game.player.as_ref().unwrap().fire_ticks,
+                0,
+                "a stab refused by the hurt cooldown leaves the player unburnt"
+            );
         });
     }
 

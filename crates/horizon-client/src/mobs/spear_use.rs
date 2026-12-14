@@ -346,10 +346,12 @@ fn stab_attack(
                     kind: kind_name,
                     attack: true,
                 }));
-                // `EnchantmentHelper.doPostAttackEffects`: Fire Aspect.
+                // `EnchantmentHelper.doPostAttackEffects`, only once the
+                // stab's damage landed (`LivingEntity.stabAttack`): Fire
+                // Aspect.
                 let burn = gear::fire_aspect(m);
                 if burn > 0 {
-                    events.push(w.route_player_event(MobEvent::Ignite(target, burn)));
+                    events.push(w.route_player_event(MobEvent::IgniteIfHit(target, burn)));
                 }
             }
             Who::Mob(id) => {
@@ -1248,6 +1250,53 @@ mod tests {
                 "minecraft:generic",
             ]
         );
+    }
+
+    /// `LivingEntity.stabAttack` runs Fire Aspect only when the stab's
+    /// damage landed: stabbing the player queues `IgniteIfHit` after the
+    /// damage, never the unconditional `Ignite` that would burn a player
+    /// whose hit the hurt cooldown refused.
+    #[test]
+    #[ignore = "daily"]
+    fn a_stab_of_the_player_ignites_only_if_the_hit_lands() {
+        use super::stab_attack;
+        use crate::mobs::{MobEvent, Who, gear, world::with_test_world};
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+        let mut ignites: Vec<String> = Vec::new();
+        let ran = with_test_world(&[], |w, types| {
+            let mut m = Mob::new(
+                1,
+                Arc::new(types.types["minecraft:zombie"].clone()),
+                Vec3::new(0.5, 64.0, 0.5),
+                0.0,
+            );
+            gear::upgrade(&mut m, gear::MAIN, "minecraft:fire_aspect", 1);
+            let mut events = Vec::new();
+            assert!(stab_attack(
+                &mut m,
+                Who::Player,
+                5.0,
+                (true, false, false),
+                w,
+                &mut events
+            ));
+            for e in &events {
+                match e {
+                    MobEvent::IgniteIfHit(who, seconds) => {
+                        ignites.push(format!("if-hit {who:?} {seconds}"));
+                    }
+                    MobEvent::Ignite(who, seconds) => {
+                        ignites.push(format!("unconditional {who:?} {seconds}"));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        if !ran {
+            return;
+        }
+        assert_eq!(ignites, vec!["if-hit Player 4"]);
     }
 
     /// `LivingEntity.stabAttack` ends with `playAttackSound` when the stab
