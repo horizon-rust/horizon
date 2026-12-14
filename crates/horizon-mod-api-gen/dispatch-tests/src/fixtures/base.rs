@@ -126,16 +126,8 @@ fn command_dispatch_forwards_typed_input_and_source() {
     let command = CommandInvocation { amount: 37 };
     for sign in [1, -1] {
         let mut ran = false;
-        let mut failure = None;
-        dispatch_run_mod_command(
-            &mut TestHost,
-            &CommandSource { sign },
-            &command,
-            &mut failure,
-            &mut ran,
-        );
+        dispatch_run_mod_command(&mut TestHost, &CommandSource { sign }, &command, &mut ran);
         assert!(ran);
-        assert!(failure.is_none());
     }
     assert_eq!(*calls.lock().unwrap(), vec![37, -37]);
 }

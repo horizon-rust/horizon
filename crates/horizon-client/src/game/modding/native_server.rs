@@ -2463,8 +2463,8 @@ impl Game<'_> {
             .map(str::to_owned);
         let origin = self.native_command_origin(self.ui.registries.permission)?;
         let mut ran = false;
-        let mut failure = None;
         let outer = std::mem::replace(&mut self.exec.native_command_raw, raw);
+        let outer_failure = std::mem::take(&mut self.exec.native_command_failure);
         // A vanilla root a mod took over runs in that mod only.
         let owner = command
             .literals
@@ -2472,10 +2472,11 @@ impl Game<'_> {
             .and_then(|root| self.native_commands.taken(root));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             mod_api::__private::with_run_owner(owner, || {
-                self.native_run_mod_command(&origin, &command, &mut ran, &mut failure)
+                self.native_run_mod_command(&origin, &command, &mut ran)
             })
         }));
         self.exec.native_command_raw = outer;
+        let failure = std::mem::replace(&mut self.exec.native_command_failure, outer_failure);
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         if let Some(message) = failure {
             Err(horizon_client::command::CommandError::new(message))
@@ -2626,6 +2627,24 @@ impl Game<'_> {
         mod_api::content::crash::current_native_call()
             .filter(|call| call.hook == "run_mod_command")?;
         self.exec.native_command_raw.clone()
+    }
+
+    /// `ServerHost::mod_command_fail`: record the failure `run_native_command`
+    /// reports for the running mod command. The first failure for a command
+    /// wins; false outside a `run_mod_command` listener, or when one is
+    /// already recorded.
+    pub(super) fn mod_command_fail(&mut self, message: Text) -> bool {
+        if mod_api::content::crash::current_native_call()
+            .filter(|call| call.hook == "run_mod_command")
+            .is_none()
+        {
+            return false;
+        }
+        if self.exec.native_command_failure.is_some() {
+            return false;
+        }
+        self.exec.native_command_failure = Some(message);
+        true
     }
 
     /// Dispatch raw input before parsing a registered player command.
@@ -5144,9 +5163,15 @@ mod tests {
         impl mod_api::Hooks for Commands {
             fn register_commands(
                 &self,
-                _: &mut dyn mod_api::ServerHost,
+                host: &mut dyn mod_api::ServerHost,
                 event: &mut mod_api::RegisterCommandsEvent<'_>,
             ) {
+                // Outside a `run_mod_command` listener no failure is recorded.
+                assert!(
+                    !host
+                        .mod_command_fail(mod_api::Text::literal("Too early"))
+                        .unwrap()
+                );
                 event.commands.extend([
                     mod_api::Command::new("failcmd"),
                     mod_api::Command::new("okcmd"),
@@ -5156,12 +5181,21 @@ mod tests {
 
             fn run_mod_command(
                 &self,
-                _: &mut dyn mod_api::ServerHost,
+                host: &mut dyn mod_api::ServerHost,
                 event: &mut mod_api::RunModCommandEvent<'_>,
             ) -> mod_api::Flow {
                 match event.command.literals.first().map(String::as_str) {
                     Some("failcmd") => {
-                        *event.failure = Some(mod_api::Text::literal("Custom failure reason"));
+                        assert!(
+                            host.mod_command_fail(mod_api::Text::literal("Custom failure reason"))
+                                .unwrap()
+                        );
+                        // The first failure wins: a second call records nothing.
+                        assert!(
+                            !host
+                                .mod_command_fail(mod_api::Text::literal("Later failure reason"))
+                                .unwrap()
+                        );
                         mod_api::Flow::Cancel
                     }
                     Some("okcmd") => mod_api::Flow::Cancel,
