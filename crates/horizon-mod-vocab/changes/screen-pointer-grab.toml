@@ -1,0 +1,11 @@
+ids = [
+    "hook:screen_mouse_moved_pre",
+    "method:Hooks::screen_mouse_moved_pre",
+    "type:ScreenMouseMovedPreEvent",
+    "hook:screen_pointer_motion",
+    "method:Hooks::screen_pointer_motion",
+    "type:ScreenPointerMotionEvent",
+    "method:prelude::ScreensClientHost::set_pointer_grab",
+    "method:prelude::ScreensClientHost::pointer_grabbed",
+]
+why = "Screen mods can observe and cancel hover pointer moves before drag handlers (`screen_mouse_moved_pre`), take or query a screen-scoped pointer grab for their own open screen (`ScreensClientHost::set_pointer_grab`, `ScreensClientHost::pointer_grabbed`) that releases automatically on screen change, focus loss, or mod unload, and read unscaled raw relative motion while grabbed (`screen_pointer_motion`) without turning the in-world camera."

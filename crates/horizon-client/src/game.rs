@@ -10420,6 +10420,7 @@ impl Game<'_> {
                     self.observe_fullscreen();
                 }
                 WindowEvent::Focused(focused) => {
+                    self.sync_screen_pointer_grab();
                     self.focused = focused;
                     self.focus_lost = (!focused).then(Instant::now);
                     if focused {
@@ -10429,6 +10430,13 @@ impl Game<'_> {
                         // system keeps the grab: the window asks for it back
                         // when the focus returns (`regrab_on_refocus`).
                         let held = self.captured;
+                        let screen_grab_drops = self.screen == Screen::Mod
+                            && self.native_screen_pointer.is_grabbed()
+                            && !self.native_screen_pointer.wants_refocus_regrab();
+                        if screen_grab_drops {
+                            self.native_screen_pointer.release();
+                            self.capture(false);
+                        }
                         if self.control.is_none() {
                             self.keys.clear();
                             // Latched sneak/sprint live in `toggles`, not in the
@@ -10455,10 +10463,14 @@ impl Game<'_> {
                             self.right = false;
                             self.capture(false);
                         }
-                        self.regrab_on_refocus |= held;
+                        self.regrab_on_refocus |= held && !screen_grab_drops;
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
+                    self.sync_screen_pointer_grab();
+                    if self.screen_pointer_grab_active() {
+                        return Ok(());
+                    }
                     if let Some(r) = &self.renderer {
                         let dim = [r.config.width, r.config.height];
                         let b = Self::gui_metrics(dim, self.settings.gui_scale_inputs());
@@ -10466,6 +10478,9 @@ impl Game<'_> {
                         self.cursor = (position.x as f32 / b.scale, position.y as f32 / b.scale);
                         let editor_active = self.active_editor_overlay().is_some();
                         if !editor_active && self.studio_mouse_dragged(b.width) {
+                            return Ok(());
+                        }
+                        if self.screen_mouse_moved(previous) {
                             return Ok(());
                         }
                         match self.screen_mouse_dragged(previous) {

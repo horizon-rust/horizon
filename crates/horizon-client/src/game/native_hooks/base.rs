@@ -1331,6 +1331,29 @@ impl Game<'_> {
     ) {
         self.fire_screen_mouse_button_released_pre(screen, button, modifiers, canceled);
     }
+    /// Horizon-only hover hook before screen drag hooks and handlers.
+    /// `screen.mouse` is the new GUI position; `delta` is its GUI-space movement.
+    /// Cancel keeps the new cursor position and skips drag hooks and screen
+    /// drag handlers. Skipped while a screen holds the pointer grab.
+    pub(in crate::game) fn native_screen_mouse_moved_pre(
+        &self,
+        screen: &ScreenView<'_>,
+        delta: [f32; 2],
+        modifiers: u32,
+        canceled: &mut bool,
+    ) {
+        self.fire_screen_mouse_moved_pre(screen, delta, modifiers, canceled);
+    }
+    /// Unscaled raw relative device motion (`DeviceEvent::MouseMotion`) while a
+    /// screen holds the pointer grab, without turning the in-world camera.
+    /// `delta` is `[dx, dy]` in raw device units (right and down positive).
+    pub(in crate::game) fn native_screen_pointer_motion(
+        &self,
+        screen: &ScreenView<'_>,
+        delta: [f64; 2],
+    ) {
+        self.fire_screen_pointer_motion(screen, delta);
+    }
     /// Before a real held-button movement reaches screen drag handlers.
     /// `screen.mouse` is the current GUI position; `delta` is its GUI-space movement.
     /// Cancel keeps the new cursor position but skips all screen drag handlers.
@@ -4880,7 +4903,7 @@ impl Game<'_> {
         if self.mod_screen() != Some(mod_id) {
             return false;
         }
-        self.native_screen_pointer.grab = grab;
+        self.native_screen_pointer.set_grab(grab, grab);
         if grab != self.captured {
             self.capture(grab);
         }
@@ -4896,6 +4919,45 @@ impl Game<'_> {
     /// None when `mod_id`'s screen is not open.
     pub(in crate::game) fn mod_screen_mouse_motion(&self, mod_id: &str) -> Option<[f64; 2]> {
         (self.mod_screen() == Some(mod_id)).then(|| self.native_screen_pointer.motion())
+    }
+    /// Takes (`grab = true`) or releases (`grab = false`) the pointer grab for
+    /// the calling mod's own open screen (ownership resolved via
+    /// `current_native_mod()`). Returns `false` and changes nothing when no
+    /// screen is open, when the open screen belongs to another mod, or (for a
+    /// grab) when the window is unfocused or blocked. True accepts the request;
+    /// `pointer_grabbed` reports capture after dispatch. Releases automatically
+    /// on screen close or change, window focus loss (not restored on refocus),
+    /// and mod unload.
+    pub(in crate::game) fn set_pointer_grab(&self, grab: bool) -> bool {
+        let Some(caller) = mod_api::content::crash::current_native_mod() else {
+            return false;
+        };
+        if self.mod_screen() != Some(caller) {
+            return false;
+        }
+        if !grab {
+            let was_grabbed = self.native_screen_pointer.is_grabbed();
+            self.native_screen_pointer.set_grab(false, false);
+            if was_grabbed || self.captured {
+                self.native_screen_pointer.queue_capture(false);
+            }
+            return true;
+        }
+        if !self.can_grab_screen_pointer() {
+            return false;
+        }
+        self.native_screen_pointer.set_grab(true, false);
+        if !self.captured {
+            self.native_screen_pointer.queue_capture(true);
+        }
+        true
+    }
+    /// Whether the calling mod's own open screen currently holds the pointer grab.
+    pub(in crate::game) fn pointer_grabbed(&self) -> bool {
+        let Some(caller) = mod_api::content::crash::current_native_mod() else {
+            return false;
+        };
+        self.captured && self.mod_screen() == Some(caller) && self.screen_pointer_grab_active()
     }
     /// Active Options page name (`"key_binds"`, `"controls"`, `"main"`, ...) when
     /// `Screen::Options` is open, or `None` otherwise.
@@ -5233,6 +5295,9 @@ mod options_page_tests {
 #[cfg(test)]
 #[path = "base_tests/screen_open_tests.rs"]
 mod screen_open_tests;
+#[cfg(test)]
+#[path = "base_tests/screen_pointer_grab_tests.rs"]
+mod screen_pointer_grab_tests;
 
 #[cfg(test)]
 mod text_tests {

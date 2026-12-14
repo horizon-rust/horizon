@@ -40,33 +40,42 @@ the sign's block position and whether its front side is being edited. It returns
 editor open, or outside a world. A close of the sign editor always sends the sign update, however it
 closes; there is no close that skips it, because the vanilla client never omits that packet.
 
-## Grabbing the pointer on a mod's own screen
+## Hover moves and screen-scoped pointer grab
 
-A mod's own screen (`mod_screen_open`) frees the pointer, as every screen does. A screen that turns a
-view with the mouse (a world map that tilts, a model viewer) grabs it back for as long as it wants
-mouse look, and reads the motion itself:
+`screen_mouse_moved_pre` fires for every real nonzero pointer movement over an open screen before
+`screen_mouse_dragged_pre` and screen drag handlers. This ordering and cancellation contract
+are specific to Horizon. `event.screen.mouse` is the new GUI position and
+`event.delta` is its GUI-space movement. Returning `Flow::Cancel` keeps the new cursor position and
+skips drag hooks and screen drag handlers. Hover moves are skipped while a screen holds the pointer
+grab.
+
+A mod's own screen (`mod_screen_open`) frees the pointer, as every screen does. To take or release
+a screen-scoped pointer grab from any screen hook (including read-only screen input hooks), use
+`ClientHost::set_pointer_grab(grab)` and `ClientHost::pointer_grabbed()`:
 
 ```rust
-// client_tick_pre or an input hook (a `&mut dyn ClientHost`): hold the pointer while dragging.
-host.mod_screen_grab_pointer(ID, dragging);
+// Inside a screen input or render hook for your mod's open screen:
+// A true result accepts the request. In a later callback, check host.pointer_grabbed()
+// for actual capture: the platform or a grab hook can still refuse it.
+let accepted = host.set_pointer_grab(true);
 
-// Any hook, the screen's render included: the motion since the screen opened, summed.
-if let Some([x, y]) = host.mod_screen_mouse_motion(ID) {
-    let [dx, dy] = [x - self.last[0], y - self.last[1]];
-    self.last = [x, y];
+// Receive unscaled raw relative device motion while grabbed:
+fn screen_pointer_motion(&self, _host: &dyn ClientHost, event: &mut ScreenPointerMotionEvent<'_>) {
+    let [dx, dy] = event.delta;
     self.turn(dx, dy);
 }
 ```
 
-`ClientHost::mod_screen_grab_pointer(mod_id, grab)` grabs or frees the window's pointer the way the world
-grabs it: hidden, held in the window, its motion no longer moving the cursor. The player doesn't turn: the
-motion goes to `ClientHost::mod_screen_mouse_motion(mod_id)`, in the raw device units the world's mouse look
-turns by (right and down positive), summed from the screen's opening; it stays still while the pointer is free,
-when a mod reads `cursor()` instead. The call returns `true` when the pointer is grabbed afterwards. It returns
-`false` for a release, for a mod whose screen is not open, and for a window that cannot grab now (it is not
-focused): the grab is then asked for again when the window gets the focus back. Any change of screen ends the
-grab; Escape or `mod_screen_close` back to the world grabs the pointer for the world as before, and a screen
-that replaces the mod's gets a free pointer.
+`ClientHost::set_pointer_grab(grab)` resolves ownership from the calling mod: it returns `false`
+and changes nothing when no screen is open, when the open screen belongs to another mod, or (for
+`grab = true`) when the window is unfocused. While held, `CursorMoved` is ignored so confined
+cursors do not move `screen.mouse` or fire hover/drag hooks, and raw device motion is delivered via
+`screen_pointer_motion` without turning the in-world camera. The grab releases automatically on
+screen close or change, window focus loss (not restored on refocus), and mod unload.
+
+The older `ClientHost::mod_screen_grab_pointer(mod_id, grab)` and
+`ClientHost::mod_screen_mouse_motion(mod_id)` methods remain available for `&mut dyn ClientHost`
+callers that read accumulated motion instead of subscribing to `screen_pointer_motion`.
 
 ## Grabbing and releasing the pointer in the world
 

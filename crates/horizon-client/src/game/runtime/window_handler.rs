@@ -266,6 +266,7 @@ impl Game<'_> {
         self.with_user_input(input, |game| {
             game.handle_window_event_as(event_loop, id, event, origin);
         });
+        self.sync_screen_pointer_grab();
         self.forget_stale_native_title_request();
     }
 
@@ -594,6 +595,30 @@ impl Game<'_> {
             Instant::now(),
         ));
     }
+    /// Routes unscaled raw relative pointer motion to an open mod screen that
+    /// holds the pointer grab, without turning the in-world camera.
+    pub(super) fn grabbed_pointer_motion(&mut self, x: f64, y: f64) -> bool {
+        self.sync_screen_pointer_grab();
+        if !self.scripted_run()
+            && self.captured
+            && self.focused
+            && self.keyboard_mouse
+            && !self.loading_overlay_preview_active()
+            && self.screen_pointer_grab_active()
+        {
+            self.native_screen_pointer.moved(x, y);
+            if (x != 0.0 || y != 0.0)
+                && mod_api::__private::listened(mod_api::HookId::ScreenPointerMotion)
+                && let Some(screen) = self.screen_view_now()
+            {
+                self.native_screen_pointer_motion(&screen, [x, y]);
+                self.sync_screen_pointer_grab();
+            }
+            self.last_input = Instant::now();
+            return true;
+        }
+        false
+    }
 }
 
 impl ApplicationHandler for Game<'_> {
@@ -707,16 +732,9 @@ impl ApplicationHandler for Game<'_> {
     }
     fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         // A mod's own screen that grabbed the pointer reads its motion itself.
-        if !self.scripted_run()
-            && self.captured
-            && self.focused
-            && self.keyboard_mouse
-            && self.screen == Screen::Mod
-            && self.native_screen_pointer.grab
-            && let DeviceEvent::MouseMotion { delta: (x, y) } = event
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = event
+            && self.grabbed_pointer_motion(x, y)
         {
-            self.native_screen_pointer.moved(x, y);
-            self.last_input = Instant::now();
             return;
         }
         // A composited view renders offscreen but its keyboard/mouse owner still

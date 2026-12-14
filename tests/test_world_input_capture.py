@@ -54,6 +54,10 @@ use std::cell::Cell;
 enum Screen { Playing, Paused, Inventory, Chat, Mod }
 #[derive(Default)]
 struct ModScreenPointer { grab: bool }
+impl ModScreenPointer {
+    fn release(&mut self) { self.grab = false; }
+    fn wants_refocus_regrab(&self) -> bool { self.grab }
+}
 mod native_hooks {
     use super::Screen;
 REFOCUS
@@ -727,20 +731,37 @@ impl Replay { fn playing(&self) -> bool { self.driver.is_some() } }
 struct StudioFreecam { active: bool }
 struct Studio { freecam: StudioFreecam }
 impl Studio { fn flying(&self) -> bool { self.freecam.active } }
+mod mod_api {
+    pub enum HookId { ScreenPointerMotion }
+    pub mod __private {
+        pub fn listened(_: super::HookId) -> bool { true }
+    }
+}
+struct ScreenView;
 struct Game {
     pending_save: Option<()>, captured: bool, focused: bool, keyboard_mouse: bool, split_window: bool,
     options: Options, screen: Screen, mouse: MouseLook, last_input: Instant, pad: Pad, scripted: bool,
     unclaimed_window: bool, replay: Replay, studio: Studio, native_screen_pointer: ModScreenPointer,
+    pointer_motions: std::cell::RefCell<Vec<[f64; 2]>>,
 }
 impl Game {
     fn scripted_run(&self) -> bool { self.scripted }
     fn loading_overlay_preview_active(&self) -> bool { false }
+    fn sync_screen_pointer_grab(&mut self) {}
+    fn screen_pointer_grab_active(&self) -> bool {
+        self.screen == Screen::Mod && self.native_screen_pointer.grab
+    }
+    fn screen_view_now(&self) -> Option<ScreenView> { Some(ScreenView) }
+    fn native_screen_pointer_motion(&self, _: &ScreenView, delta: [f64; 2]) {
+        self.pointer_motions.borrow_mut().push(delta);
+    }
     // The input trace records the motion; it does not change the turn.
     fn note_input(&mut self, _: input_trace::InputOrigin, _: input_trace::TraceKind) {}
     // Handing input back from the controller does not change the turn either.
     fn pad_yield_input(&mut self, _: &ActiveEventLoop) {}
     // `game/pad/capture.rs`: the radial menu owns the pad while it is open.
     fn pad_radial_captures(&self) -> bool { self.pad.radial.is_open() }
+GRABBED_MOTION
 METHOD
 }
 fn main() {
@@ -768,6 +789,7 @@ fn main() {
                 scripted, unclaimed_window: unclaimed, replay: Replay { driver: replay.then_some(()) },
                 studio: Studio { freecam: StudioFreecam { active: freecam } },
                 native_screen_pointer: ModScreenPointer::default(),
+                pointer_motions: std::cell::RefCell::new(Vec::new()),
             };
             game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (0.0, 0.0) });
             game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (20.0, -10.0) });
@@ -789,6 +811,7 @@ fn main() {
             unclaimed_window: false, replay: Replay { driver: None },
             studio: Studio { freecam: StudioFreecam { active: false } },
             native_screen_pointer: ModScreenPointer { grab, motion: [0.0; 2] },
+            pointer_motions: std::cell::RefCell::new(Vec::new()),
         };
         game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (20.0, -10.0) });
         let look = LookOptions { sensitivity: 0.5, smooth_camera: false, scoping: false, invert_x: false, invert_y: false, yaw_scale: 1.0 };
@@ -797,10 +820,13 @@ fn main() {
         assert!(!turned, "a mod screen turned the camera (grab={grab})");
         let want = if grab { [20.0, -10.0] } else { [0.0, 0.0] };
         assert_eq!(game.native_screen_pointer.motion, want, "grab={grab}");
+        let want_hook = if grab { vec![[20.0, -10.0]] } else { vec![] };
+        assert_eq!(*game.pointer_motions.borrow(), want_hook, "grab={grab}");
     }
 }
 '''
         fixture = fixture.replace("MOUSE_PATH", (ROOT / "crates/horizon-client-input/src/mouse.rs").as_posix())
+        fixture = fixture.replace("GRABBED_MOTION", method(source, "grabbed_pointer_motion"))
         fixture = fixture.replace("METHOD", method(source, "device_event"))
         self.run_fixture(fixture, "native-mouse")
 

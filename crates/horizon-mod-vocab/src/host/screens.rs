@@ -118,6 +118,23 @@ pub trait ScreensClientHost {
     #[access(ClientSetup)]
     fn mod_screen_mouse_motion(&self, mod_id: &str) -> Option<[f64; 2]>;
     /// Side: client.
+    /// Takes (`grab = true`) or releases (`grab = false`) the pointer grab for
+    /// the calling mod's own open screen (ownership resolved from the active mod).
+    /// Returns `false` and changes nothing when no screen is open, when the open
+    /// screen belongs to another mod, or (for a grab) when the window is unfocused
+    /// or blocked. True accepts a request for processing after the hook; check
+    /// `pointer_grabbed` in a later callback for actual capture, since the system
+    /// or a grab hook may refuse it. Releases on screen close or change, window
+    /// focus loss (not restored on refocus), and mod unload. While held,
+    /// `CursorMoved` is ignored and raw relative device motion is delivered via
+    /// `screen_pointer_motion` without turning the in-world camera.
+    #[access(ClientSetup)]
+    fn set_pointer_grab(&self, grab: bool) -> bool;
+    /// Side: client.
+    /// Whether the calling mod's own open screen currently holds the pointer grab.
+    #[access(ClientSetup)]
+    fn pointer_grabbed(&self) -> bool;
+    /// Side: client.
     /// Closes the open screen as its Escape key does: a container screen
     /// closes as the player's container close (`ServerboundContainerClosePacket`
     /// with the menu's id, then the client menu closed), a pause menu closes
