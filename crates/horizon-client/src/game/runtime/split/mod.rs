@@ -891,11 +891,14 @@ impl ApplicationHandler for Split<'_> {
         // One pace for all: the fastest any player wants, so an idle one (vanilla's AFK limit)
         // can't slow the others. With vsync the display paces anything at or above its refresh
         // rate; the limiter on top would miss refreshes.
-        let limit = std::iter::once(self.host.framerate_limit())
-            .chain(self.guests.iter().map(|g| g.game.framerate_limit()))
+        // Each player's drawn answer (`frame_limit_answer`), not a fresh ask: a stateful
+        // listener answered once for the draw, and pacing keeps that answer even when it
+        // skipped rendering with `0`.
+        let limit = std::iter::once(self.host.frame_limit_answer())
+            .chain(self.guests.iter().map(|g| g.game.frame_limit_answer()))
             .max()
             .unwrap_or(60);
-        let pace = if limit <= 0 { 10 } else { limit };
+        let pace = split_pace(limit);
         let refresh_hz = self
             .surfaces
             .get(windows::paced_surface(
@@ -918,6 +921,13 @@ impl ApplicationHandler for Split<'_> {
         }
         self.turn(0);
     }
+}
+
+/// Splitscreen pacing for the aggregated limit: a frame every player skipped (`0`) still
+/// waits at the minimised pace (10 fps) so ticks, input and the loop continue without
+/// spinning; any positive answer paces at the fastest player's limit.
+fn split_pace(limit: i32) -> i32 {
+    if limit <= 0 { 10 } else { limit }
 }
 
 impl Game<'_> {
@@ -969,5 +979,17 @@ impl Game<'_> {
         }
         self.capture(false);
         self.keyboard_mouse = false;
+    }
+}
+
+#[cfg(test)]
+mod framerate_pace_tests {
+    use super::split_pace;
+
+    #[test]
+    fn a_skipped_split_frame_paces_at_the_minimised_rate() {
+        assert_eq!(split_pace(0), 10);
+        assert_eq!(split_pace(-1), 10);
+        assert_eq!(split_pace(120), 120);
     }
 }

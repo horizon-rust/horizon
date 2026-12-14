@@ -867,6 +867,19 @@ impl Game<'_> {
         );
         if hooked >= 0 { hooked.min(260) } else { limit }
     }
+    /// The limit this frame's draw was answered with, asking only when no draw has answered
+    /// yet: splitscreen pacing and the debug overlay reuse the draw's answer, so a stateful
+    /// listener is asked once per frame and its chosen answer (even `0`) is the one paced.
+    pub(super) fn frame_limit_answer(&self) -> i32 {
+        self.framerate_limit_answer
+            .unwrap_or_else(|| self.framerate_limit())
+    }
+    /// Whether a frame answered with `limit` is skipped: a mod's `0` skips rendering and
+    /// presenting, except in a scripted frame-count run, whose exit counts rendered frames
+    /// and would never end (and would spin, as `limit_frame` does not pace those runs).
+    pub(super) fn skips_render(&self, limit: i32) -> bool {
+        limit == 0 && self.options.frames.is_none() && self.options.world_frames.is_none()
+    }
     /// `Minecraft.runTick`'s frame limiter: `FramerateLimiter.limitDisplayFPS`
     /// below 260 frames per second, sleeping then spin-waiting until the
     /// frame's slot ends (not in scripted frame-count runs). A skipped frame

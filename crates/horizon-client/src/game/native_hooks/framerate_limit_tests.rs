@@ -41,7 +41,8 @@ fn with_limiter(answer: Option<i32>, check: impl FnOnce(&mut crate::game::Game<'
 /// `FramerateLimitTracker.getFramerateLimit` + `Minecraft.renderFrame`: a mod's answer replaces
 /// Horizon's frame rate limit (raising past 30, lowering to 5, capping 1000 at 260, skipping
 /// with 0, keeping 30 on negative or untouched), and pacing a skipped frame (`limit_frame(0)`)
-/// completes at the 10 fps minimised pace.
+/// completes at the 10 fps minimised pace. The draw's answer is kept for pacing and the debug
+/// overlay instead of re-asking, and a scripted frame-count run still renders on a `0` answer.
 #[test]
 #[ignore = "daily"]
 fn a_mods_frame_rate_takes_the_games_place() {
@@ -66,4 +67,26 @@ fn a_mods_frame_rate_takes_the_games_place() {
         game.limit_frame(0);
         assert_eq!(game.limiter.last_framerate_limit(), 10);
     });
+
+    // A `0` answer skips rendering, and the draw's kept answer is what pacing and the debug
+    // overlay read back: the listener is not asked again (it would answer 120 here).
+    let seen = with_limiter(Some(120), |game| {
+        game.framerate_limit_answer = Some(0);
+        assert_eq!(game.frame_limit_answer(), 0);
+        assert!(game.skips_render(game.frame_limit_answer()));
+    });
+    assert!(seen.is_empty(), "the kept answer was re-asked: {seen:?}");
+
+    // A scripted frame-count run exits after counting rendered frames, so a `0` answer must
+    // not skip rendering there or the run would never reach its count.
+    let seen = with_limiter(Some(0), |game| {
+        assert_eq!(game.framerate_limit(), 0);
+        assert!(game.skips_render(0));
+        game.options.frames = Some(10);
+        assert!(!game.skips_render(0));
+        game.options.frames = None;
+        game.options.world_frames = Some(10);
+        assert!(!game.skips_render(0));
+    });
+    assert_eq!(seen, [30]);
 }

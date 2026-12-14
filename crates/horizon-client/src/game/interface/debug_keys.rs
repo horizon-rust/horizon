@@ -404,7 +404,7 @@ impl Game<'_> {
     }
     /// `DebugEntryFps`.
     pub(super) fn debug_fps_line(&self, d: &mut debug_overlay::Displayer) {
-        let limit = self.framerate_limit();
+        let limit = self.frame_limit_answer();
         let present = self
             .renderer
             .as_ref()
