@@ -47,11 +47,52 @@ pub fn snapshot(attribute: AttributeId, instance: &Instance) -> AttributeSnapsho
 
 /// `AttributeMap.getSyncableAttributes` of a live map (a player's).
 pub fn syncable<G: FnMut() -> i32>(map: &LiveAttributes<G>) -> Vec<AttributeSnapshot> {
+    let mut out = Vec::new();
+    syncable_into(map, &mut out);
+    out
+}
+
+/// The syncable attributes of `map`, written over `out` while keeping its allocation.
+pub fn syncable_into<G: FnMut() -> i32>(
+    map: &LiveAttributes<G>,
+    out: &mut Vec<AttributeSnapshot>,
+) {
     let catalog = map.catalog();
-    map.instances()
+    let mut len = 0;
+    for (_, key, instance) in map
+        .instances()
         .filter(|(_, key, _)| catalog.attribute(key.attribute()).syncable)
-        .map(|(_, key, instance)| snapshot(key.attribute(), instance))
-        .collect()
+    {
+        if let Some(old) = out.get_mut(len) {
+            old.attribute = key.attribute().registry_id();
+            old.base = instance.base_value();
+            sync_modifiers(instance, &mut old.modifiers);
+        } else {
+            out.push(snapshot(key.attribute(), instance));
+        }
+        len += 1;
+    }
+    out.truncate(len);
+}
+
+fn sync_modifiers(instance: &Instance, out: &mut Vec<AttributeModifier>) {
+    let mut len = 0;
+    for modifier in instance.modifiers() {
+        if let Some(old) = out.get_mut(len) {
+            old.id.clear();
+            old.id.push_str(modifier.id());
+            old.amount = modifier.amount();
+            old.operation = operation_id(modifier.operation());
+        } else {
+            out.push(AttributeModifier {
+                id: modifier.id().to_owned(),
+                amount: modifier.amount(),
+                operation: operation_id(modifier.operation()),
+            });
+        }
+        len += 1;
+    }
+    out.truncate(len);
 }
 
 /// `getAttributesToSync`, cleared once read (`ServerEntity.sendDirtyEntityData`).
