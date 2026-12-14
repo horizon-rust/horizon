@@ -428,3 +428,89 @@ fn credited_blast_completes_creaking_heart_reaction_before_tick() {
         "tick must not repeat sway"
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn fang_hit_completes_creaking_heart_reaction_before_tick() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let (id, at) = heart_with_a_creaking(&mut game);
+    // An evoker to own the fangs, clear of the bite box.
+    assert!(
+        game.run_command(&format!(
+            "summon minecraft:evoker {} {} {}",
+            at[0] + 6.0,
+            at[1],
+            at[2]
+        )),
+        "summon the evoker"
+    );
+    let owner = game
+        .mobs
+        .iter()
+        .find(|m| m.species() == Species::Evoker)
+        .expect("the evoker")
+        .id;
+    game.lan_entity_events.clear();
+    game.audio.capture = Some(Vec::new());
+
+    // `indirectMagic(fangs, owner)` bites at warmup -8.
+    let events = posted(&mut game, |g| {
+        g.add_fangs(at, 0.0, 0, owner);
+        for _ in 0..12 {
+            g.tick_fangs();
+        }
+    });
+    let sounds = game.audio.capture.take().unwrap_or_default();
+
+    assert!(
+        game.lan_entity_events
+            .iter()
+            .any(|&(mob, event)| mob == id as i32 && event == 66),
+        "entity event 66 must fire inside the fang bite: {:?}",
+        game.lan_entity_events
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(event, _, source)| *event == "minecraft:entity_action"
+                && *source == Some(Who::Mob(id))),
+        "ENTITY_ACTION must post inside the fang bite: {events:?}"
+    );
+    assert!(
+        sounds
+            .iter()
+            .any(|s| s.event == "minecraft:entity.creaking.sway"),
+        "sway must play inside the fang bite: {sounds:?}"
+    );
+    // The evoker, not a player, is to blame: no resin spread.
+    assert!(
+        !events
+            .iter()
+            .any(|(event, ..)| *event == "minecraft:block_place"),
+        "fang bite must not spread resin: {events:?}"
+    );
+
+    // Next mob tick must not repeat the reaction.
+    game.lan_entity_events.clear();
+    game.audio.capture = Some(Vec::new());
+    let tick_sounds = {
+        let _ = posted(&mut game, |g| {
+            g.tick_mobs().unwrap();
+        });
+        game.audio.capture.take().unwrap_or_default()
+    };
+    assert!(
+        !game
+            .lan_entity_events
+            .iter()
+            .any(|&(mob, event)| mob == id as i32 && event == 66),
+        "tick must not repeat entity event 66"
+    );
+    assert!(
+        !tick_sounds
+            .iter()
+            .any(|s| s.event == "minecraft:entity.creaking.sway"),
+        "tick must not repeat sway"
+    );
+}

@@ -2,3 +2,4 @@ horizon-client-lib mobs::creaking::tests::take_hurt_completes_heart_reaction_onc
 horizon-client game::creaking::creaking_heart_events_tests::melee_hit_completes_creaking_heart_reaction_before_tick lib daily resources
 horizon-client game::creaking::creaking_heart_events_tests::player_arrow_completes_creaking_heart_reaction_before_tick lib daily resources
 horizon-client game::creaking::creaking_heart_events_tests::credited_blast_completes_creaking_heart_reaction_before_tick lib daily resources
+horizon-client game::creaking::creaking_heart_events_tests::fang_hit_completes_creaking_heart_reaction_before_tick lib daily resources
