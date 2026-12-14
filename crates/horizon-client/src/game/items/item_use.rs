@@ -66,6 +66,8 @@ impl Game<'_> {
     /// Select the animation and its already decoded spear timing together,
     /// before firing the scoped override. No stack view is built per frame.
     pub(super) fn item_use_state(&self, stack: &ItemStack) -> ItemUseState {
+        // Ability resolution can itself call a part that reads this stack's animation.
+        let guard = (!IN_USE_ANIMATION_HOOK.replace(true)).then(|| UseAnimationGuard);
         let info = self.items().get(&stack.item);
         let kinetic =
             horizon_client::spear::UseTiming::of_stack(stack, info.and_then(|i| i.kinetic_timing));
@@ -82,14 +84,17 @@ impl Game<'_> {
         let data = stack.data();
         let mut animation = fixed.unwrap_or_else(|| {
             if let Some(consumable) = self.consumable(stack) {
-                consumable.animation
-            } else if self.stack_can_perform(
-                stack,
-                super::item_abilities::ability::SHIELD_BLOCK,
-                data.is_some_and(|d| d.other("minecraft:blocks_attacks").is_some())
-                    || (data.is_none_or(|d| d.other("!minecraft:blocks_attacks").is_none())
-                        && info.is_some_and(|i| i.blocks_attacks.is_some())),
-            ) {
+                return consumable.animation;
+            }
+            let blocks = data.is_some_and(|d| d.other("minecraft:blocks_attacks").is_some())
+                || (data.is_none_or(|d| d.other("!minecraft:blocks_attacks").is_none())
+                    && info.is_some_and(|i| i.blocks_attacks.is_some()));
+            let can_block = if guard.is_some() {
+                self.stack_can_perform(stack, super::item_abilities::ability::SHIELD_BLOCK, blocks)
+            } else {
+                blocks
+            };
+            if can_block {
                 UseAnimation::Block
             } else if kinetic.is_some() {
                 UseAnimation::Spear
@@ -97,16 +102,7 @@ impl Game<'_> {
                 UseAnimation::None
             }
         });
-        let entered = IN_USE_ANIMATION_HOOK.with(|flag| {
-            if flag.get() {
-                false
-            } else {
-                flag.set(true);
-                true
-            }
-        });
-        if entered {
-            let _guard = UseAnimationGuard;
+        if guard.is_some() {
             self.native_use_animation(stack, &mut animation);
         }
         // A spear pose needs the effective stack's kinetic data, even when a
@@ -743,10 +739,7 @@ mod tests {
                     horizon_core::nbt::Tag::String("drink".into()),
                 )])),
             );
-            assert_eq!(
-                game.item_use_animation(&horizon_client::items::ItemStack::new("minecraft:bow", 1)),
-                UseAnimation::Bow
-            );
+            assert_eq!(game.item_use_animation(&bow), UseAnimation::Bow);
         });
     }
 
@@ -812,6 +805,14 @@ mod tests {
         }
         #[mod_api::horizon_part]
         impl ItemPart for Reentrant {
+            fn can_perform_action(
+                &self,
+                host: &dyn Host,
+                event: &mut mod_api::CanPerformActionEvent<'_>,
+            ) {
+                assert_eq!(event.stack.use_animation(host), UseAnimation::None);
+            }
+
             fn use_animation(&self, host: &dyn Host, event: &mut UseAnimationEvent<'_>) {
                 self.calls.fetch_add(1, Ordering::Relaxed);
                 *self.inner.lock().unwrap() = Some(event.stack.use_animation(host));
@@ -1685,7 +1686,14 @@ pub(super) mod interact_vibration_tests {
             let stack = game.reload_datapacks(false, &[]).unwrap();
             let root = game.options.resources.clone();
             game.world_tables = game.stage_world_tables(&stack, false, &root).unwrap().0;
-            let items = std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items);
+            let items = std::sync::Arc::make_mut(
+                &mut game
+                    .world_tables
+                    .as_mut()
+                    .and_then(std::sync::Arc::get_mut)
+                    .unwrap()
+                    .items,
+            );
             let items = std::sync::Arc::make_mut(&mut items.items);
             let mut info = items["minecraft:fishing_rod"].clone();
             info.id = std::sync::Arc::from("ruby:rod");
@@ -1696,7 +1704,14 @@ pub(super) mod interact_vibration_tests {
             );
             items.insert(info.id.clone(), info);
 
-            let items = std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items);
+            let items = std::sync::Arc::make_mut(
+                &mut game
+                    .world_tables
+                    .as_mut()
+                    .and_then(std::sync::Arc::get_mut)
+                    .unwrap()
+                    .items,
+            );
             let items = std::sync::Arc::make_mut(&mut items.items);
             let mut stick_info = items["minecraft:stick"].clone();
             stick_info.id = std::sync::Arc::from("ruby:stick");

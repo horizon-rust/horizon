@@ -202,26 +202,24 @@ impl Game<'_> {
         } else {
             let mut unfrozen = std::collections::HashSet::new();
             if let Some(r) = self.remote.as_ref() {
-                for &player_id in r.level_players.keys() {
-                    unfrozen.insert(player_id);
-                    let mut cur = r.entities.get(&player_id).and_then(|t| t.vehicle);
-                    let mut depth = 0;
-                    while let Some(v) = cur {
-                        if depth > 64 || !unfrozen.insert(v as i32) {
+                // The visited set also terminates cycles and shared vehicle chains.
+                for id in r
+                    .level_players
+                    .keys()
+                    .copied()
+                    .chain(self.riding.map(|v| v as i32))
+                {
+                    let mut current = Some(id);
+                    while let Some(id) = current {
+                        if !unfrozen.insert(id) {
                             break;
                         }
-                        cur = r.entities.get(&(v as i32)).and_then(|t| t.vehicle);
-                        depth += 1;
+                        current = r
+                            .entities
+                            .get(&id)
+                            .and_then(|t| t.vehicle)
+                            .map(|v| v as i32);
                     }
-                }
-                let mut cur = self.riding;
-                let mut depth = 0;
-                while let Some(v) = cur {
-                    if depth > 64 || !unfrozen.insert(v as i32) {
-                        break;
-                    }
-                    cur = r.entities.get(&(v as i32)).and_then(|t| t.vehicle);
-                    depth += 1;
                 }
             }
             unfrozen
