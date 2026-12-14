@@ -97,6 +97,21 @@ impl Game<'_> {
         broke
     }
 
+    /// Whether `player` can be asked a veto question: here, alive, and in the level in place.
+    /// `None` for a stale handle. Asked before the nesting limit in both veto queries, so a
+    /// dead or other-level player answers `None` at every depth (as `native_as_player_handle`
+    /// would refuse them below the limit), not `Some(true)` at it.
+    fn veto_ask_player(&self, player: PlayerRef) -> Option<bool> {
+        use super::native_server::PlayerRead;
+        Some(match self.player_handle_read(player)? {
+            PlayerRead::Guest(guest) => !guest.dead && guest.dimension == self.dim.id(),
+            PlayerRead::Acting { .. } => !self
+                .player
+                .as_ref()
+                .is_none_or(|p| p.health.health() <= 0.0),
+        })
+    }
+
     /// `CommonHooks.fireBlockBreak`, asked where `ServerPlayerGameMode.destroyBlock` asks it:
     /// runs the player's break checks and `break_block` listeners as `player` without removing
     /// the block or wearing the tool. Answers `Some(true)` when refused or canceled, `Some(false)`
@@ -107,15 +122,10 @@ impl Game<'_> {
         player: PlayerRef,
         pos: [i32; 3],
     ) -> Option<bool> {
-        if !self.native_authoritative() {
+        if !self.native_authoritative() || !self.veto_ask_player(player)? {
             return None;
         }
-        if let super::native_server::PlayerRead::Guest(guest) = self.player_handle_read(player)?
-            && guest.dimension != self.dim.id()
-        {
-            return None;
-        }
-        if !self.world.loaded(pos[0], pos[2]) {
+        if !self.world.is_loaded_at(pos[0], pos[1], pos[2]) {
             return None;
         }
         let Some(_nested) = NestedBreak::enter() else {
@@ -123,7 +133,7 @@ impl Game<'_> {
         };
         let mut canceled = None;
         self.native_as_player_handle(player, |game| {
-            let allowed = game.break_block_allowed(pos).unwrap_or_else(|e| {
+            let allowed = game.break_block_allowed(pos, false).unwrap_or_else(|e| {
                 log::warn!("a mod's break check at {pos:?} failed: {e}");
                 None
             });
@@ -145,16 +155,11 @@ impl Game<'_> {
         face: mod_api::BlockFace,
         state: horizon_world::registry::BlockStateId,
     ) -> Option<bool> {
-        if !self.native_authoritative() {
-            return None;
-        }
-        if let super::native_server::PlayerRead::Guest(guest) = self.player_handle_read(player)?
-            && guest.dimension != self.dim.id()
-        {
+        if !self.native_authoritative() || !self.veto_ask_player(player)? {
             return None;
         }
         self.pack.assets.registry.state(state)?;
-        if !self.world.loaded(pos[0], pos[2]) {
+        if !self.world.is_loaded_at(pos[0], pos[1], pos[2]) {
             return None;
         }
         let Some(_nested) = NestedBreak::enter() else {
@@ -170,7 +175,21 @@ impl Game<'_> {
             let against = game
                 .world
                 .block(against_pos.x, against_pos.y, against_pos.z);
-            canceled = Some(game.place_canceled(player.entity().id(), at, state, against, None));
+            // Name the placer directly, as the break hooks name the acting player: resolving
+            // the id through the resident table loses the host player (entity 0), whose placer
+            // would then read as nobody.
+            let mut was_canceled = false;
+            if mod_api::__private::listened(mod_api::HookId::EntityPlace) {
+                game.native_entity_place(
+                    Some(player.entity()),
+                    at,
+                    state,
+                    against,
+                    mod_api::Placement::Single,
+                    &mut was_canceled,
+                );
+            }
+            canceled = Some(was_canceled);
         });
         canceled
     }
@@ -666,6 +685,58 @@ mod tests {
                     ]
                 );
 
+                // A position outside the build height in a loaded column is unavailable,
+                // not answered from the column alone.
+                assert_eq!(game.player_break_canceled(player, [6, 10_000, 4]), None);
+                assert_eq!(
+                    game.player_place_canceled(
+                        player,
+                        [6, 10_000, 4],
+                        mod_api::BlockFace::Up,
+                        dirt
+                    ),
+                    None
+                );
+
+                // A held debug stick refuses the break without selecting a property on the
+                // held stack (a real break still takes the click).
+                let stairs = [8, 64, 4];
+                place(game, stairs, "minecraft:oak_stairs");
+                game.set_mode(GameMode::Creative);
+                game.ui.registries.permission = 4;
+                game.inventory[game.selected] = Some(ItemStack::new("minecraft:debug_stick", 1));
+                assert_eq!(game.player_break_canceled(player, stairs), Some(true));
+                assert_eq!(block(game, stairs), "minecraft:oak_stairs");
+                assert_eq!(
+                    game.held()
+                        .and_then(horizon_client::items::ItemStack::data)
+                        .and_then(|data| data.debug_stick_property("minecraft:oak_stairs")),
+                    None,
+                    "the ask selected no debug-stick property"
+                );
+
+                // At the nesting limit a living player is refused (`Some(true)`), but a dead
+                // player answers `None` at every depth.
+                game.set_mode(GameMode::Survival);
+                game.inventory[game.selected] =
+                    Some(ItemStack::new("minecraft:diamond_pickaxe", 1));
+                {
+                    let _guards: Vec<_> =
+                        (0..MAX_NESTED_BREAKS).map(|_| NestedBreak::enter().unwrap()).collect();
+                    assert_eq!(game.player_break_canceled(player, free), Some(true));
+                    assert_eq!(
+                        game.player_place_canceled(player, above_free, mod_api::BlockFace::Up, dirt),
+                        Some(true)
+                    );
+                    game.player.as_mut().unwrap().set_health(0.0, false).unwrap();
+                    assert_eq!(game.player_break_canceled(player, free), None);
+                    assert_eq!(
+                        game.player_place_canceled(player, above_free, mod_api::BlockFace::Up, dirt),
+                        None
+                    );
+                }
+
+                game.player.as_mut().unwrap().set_health(20.0, false).unwrap();
                 // In adventure mode, the stone break is refused by the player's own checks.
                 game.set_mode(GameMode::Adventure);
                 assert_eq!(game.player_break_canceled(player, free), Some(true));

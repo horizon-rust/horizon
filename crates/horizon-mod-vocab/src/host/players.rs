@@ -1705,9 +1705,9 @@ pub trait PlayersBackendMut {
     /// `blockActionRestricted` — spectator or adventure without a matching tool — and game master
     /// blocks without the permission) and then `break_block` listeners as this player, without
     /// removing the block or wearing the tool. Answers `Some(true)` when a check refuses the break
-    /// or a `break_block` listener cancels it, and `Some(false)` when it would proceed. As in
-    /// vanilla, a held debug stick takes the break as a click (`DebugStickItem.canDestroyBlock`)
-    /// and selects its next property. Shares the nesting limit of `destroy_block` (eight breaks or
+    /// or a `break_block` listener cancels it, and `Some(false)` when it would proceed. A held
+    /// debug stick answers `Some(true)` as in vanilla (`DebugStickItem.canDestroyBlock`), without
+    /// selecting a property on the held stack. Shares the nesting limit of `destroy_block` (eight breaks or
     /// asks inside one another on the server thread): a listener that asks again at the limit is
     /// refused (`Some(true)`). None for a stale handle, a player who isn't here, is dead or is in
     /// another level than the one in place, an unloaded block, and on a client.

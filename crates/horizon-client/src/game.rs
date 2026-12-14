@@ -4558,14 +4558,17 @@ impl Game<'_> {
     }
     /// The checks and `break_block` hook of `ServerPlayerGameMode.destroyBlock`
     /// (`CommonHooks.fireBlockBreak`): `Ok(Some((state, exp_to_drop)))` when the break may
-    /// proceed, `Ok(None)` when a check or a `break_block` listener refused it.
+    /// proceed, `Ok(None)` when a check or a `break_block` listener refused it. A real break
+    /// (`apply_debug_stick`) takes a held debug stick's click; a veto ask answers the same
+    /// refusal without selecting a property on the held stack.
     pub(in crate::game) fn break_block_allowed(
         &mut self,
         pos: [i32; 3],
+        apply_debug_stick: bool,
     ) -> Result<Option<(horizon_world::registry::BlockStateId, Option<u32>)>> {
         // DebugStickItem.canDestroyBlock: a left click selects a property and
         // never destroys the block.
-        if !self.debug_stick_can_destroy(pos)? {
+        if !self.debug_stick_can_destroy(pos, apply_debug_stick)? {
             return Ok(None);
         }
         // ServerPlayerGameMode.destroyBlock.
@@ -4599,7 +4602,7 @@ impl Game<'_> {
         Ok(Some((state, exp_to_drop)))
     }
     fn break_block_as_player(&mut self, pos: [i32; 3]) -> Result<bool> {
-        let Some((state, exp_to_drop)) = self.break_block_allowed(pos)? else {
+        let Some((state, exp_to_drop)) = self.break_block_allowed(pos, true)? else {
             return Ok(false);
         };
         let broken = state;

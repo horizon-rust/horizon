@@ -79,8 +79,8 @@ A mod that checks protection before editing the level itself can ask without bre
 - `PlayerRef::break_canceled(host, pos)` runs the player's break checks (held item's
   `can_destroy_block`, adventure/spectator restrictions, game master blocks) and then `break_block`
   listeners as that player, without removing the block or wearing the tool. It answers
-  `Some(true)` when refused or canceled, and `Some(false)` when allowed. As in vanilla, a held
-  debug stick still takes the click and cycles its property.
+  `Some(true)` when refused or canceled, and `Some(false)` when allowed. A held debug stick
+  answers `Some(true)`, as in vanilla, without selecting a property on the held stack.
 - `PlayerRef::place_canceled(host, pos, face, state)` posts `entity_place` as a single placement
   by that player of `state` at `pos` against the neighbour at `pos` shifted by `face`'s opposite,
   and answers `Some(true)` when a listener cancels it and `Some(false)` otherwise. Nothing is
