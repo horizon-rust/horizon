@@ -253,9 +253,12 @@ mod tests {
         assert_eq!(read[0].result.item, 1036);
     }
 
+    /// The inverse of `an_older_servers_trade_costs_are_renumbered`: a pinned trade written for a
+    /// 1.21.11 client renumbers down (emerald 1036 there is 899 in 1.21.11), and a pinned item with
+    /// no 1.21.11 counterpart falls back to barrier (502 there).
     #[test]
     fn trade_costs_and_results_are_renumbered_for_an_older_client() {
-        let unmapped_in_1_21_11 = 12;
+        let pinned_without_1_21_11_id = 12;
         let offers = vec![
             NetOffer {
                 cost_a: NetCost {
@@ -279,11 +282,11 @@ mod tests {
             },
             NetOffer {
                 cost_a: NetCost {
-                    item: unmapped_in_1_21_11,
+                    item: pinned_without_1_21_11_id,
                     count: 1,
                     components: Vec::new(),
                 },
-                result: Stack::new(unmapped_in_1_21_11, 3),
+                result: Stack::new(pinned_without_1_21_11_id, 3),
                 cost_b: None,
                 out_of_stock: false,
                 uses: 0,
@@ -297,17 +300,18 @@ mod tests {
         let mut w = Writer::new();
         let older_barrier = {
             let _down = ids::renumbering(ServerVersion::V1_21_11.ids().unwrap(), Way::Down);
-            assert!(ids::item(unmapped_in_1_21_11) < 0);
+            assert!(ids::item(pinned_without_1_21_11_id) < 0);
             Offers::write(&offers, &mut w);
             ids::item(BARRIER)
         };
-        assert!(older_barrier >= 0);
+        // Pinned barrier 594 renumbers down to 502 in 1.21.11.
+        assert_eq!(older_barrier, 502);
         let read = Offers::read(&mut Reader::new(&w.data)).unwrap();
         assert_eq!(read[0].cost_a.item, 899);
         assert_eq!(read[0].cost_b.as_ref().unwrap().item, 899);
         assert_eq!(read[0].result.item, 899);
-        assert_eq!(read[1].cost_a.item, older_barrier);
-        assert_eq!(read[1].result.item, older_barrier);
+        assert_eq!(read[1].cost_a.item, 502);
+        assert_eq!(read[1].result.item, 502);
         assert_eq!(read[1].result.count, 3);
     }
 }
