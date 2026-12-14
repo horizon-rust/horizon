@@ -230,4 +230,68 @@ mod tests {
         assert_eq!(hand(&host), Some(stack("minecraft:water_bucket", 1)));
         assert!(host.sounds.is_empty() && host.game_events.is_empty());
     }
+
+    #[test]
+    fn empty_bucket_fills_with_mod_fluid_and_drains_back_into_tank() {
+        let mut host = FakeHost::new();
+        let items = [
+            "minecraft:bucket",
+            "minecraft:water_bucket",
+            "minecraft:lava_bucket",
+            "mymod:xp_bucket",
+        ];
+        host.registries
+            .resolve_items(items.map(|id| Identifier::parse(id).unwrap()))
+            .unwrap();
+        host.registries
+            .resolve_fluids([
+                "minecraft:empty",
+                "minecraft:water",
+                "minecraft:lava",
+                "mymod:xp_still",
+            ])
+            .unwrap();
+        host.registries
+            .fluid_bucket("mymod:xp_still", "mymod:xp_bucket")
+            .fluid_sounds(
+                "mymod:xp_still",
+                "minecraft:item.bucket.fill",
+                "minecraft:item.bucket.empty",
+            );
+        let mut tank = FakeTank::new(8000);
+        tank.held = Some(fluid("mymod:xp_still", 2000));
+        host.level.block_entity(TANK).tanks = vec![tank];
+        host.join(PLAYER, PLAYER_ENTITY)
+            .slots
+            .insert(0, stack("minecraft:bucket", 1));
+
+        host.registries
+            .fluid_bucket("mymod:missing", "minecraft:water_bucket");
+        assert_eq!(
+            crate::prelude::TagsHost::fluid_bucket(&host, "mymod:missing"),
+            None
+        );
+
+        // Empty bucket fills from tank into the mod fluid's bucket with the fill sound.
+        assert!(click(&mut host));
+        assert_eq!(hand(&host), Some(stack("mymod:xp_bucket", 1)));
+        assert_eq!(held(&host), Some(fluid("mymod:xp_still", 1000)));
+        assert_effects(
+            &host,
+            "minecraft:item.bucket.fill",
+            "minecraft:fluid_pickup",
+        );
+
+        // Filled mod bucket drains back into the tank with the empty sound.
+        host.sounds.clear();
+        host.game_events.clear();
+        assert!(click(&mut host));
+        assert_eq!(hand(&host), Some(stack("minecraft:bucket", 1)));
+        assert_eq!(held(&host), Some(fluid("mymod:xp_still", 2000)));
+        assert_effects(
+            &host,
+            "minecraft:item.bucket.empty",
+            "minecraft:fluid_place",
+        );
+    }
 }
