@@ -525,8 +525,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         if hooks:
             try:
                 native_records = hook_records(head_dir / NATIVE_HOOK_RECORDS)
-            except ValueError as error:
-                print(f"Cannot read hook record provenance: {error}")
+            except ValueError:
                 return nothing
             explained = guest_wire_without_hooks(
                 head, hooks, base, added_calls=bool(calls), native_records=native_records)
