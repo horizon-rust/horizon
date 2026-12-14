@@ -650,21 +650,18 @@ mod tests {
         // (5.0), plus a no-anger hit (6.0) which must not queue gossip. Each
         // player hit is stamped with its attacker's UUID as it lands, as the
         // game does in `remember_mob_player_credit`.
-        let player_hit = |amount, mob: &mut Mob, level: &mut _| {
-            assert!(mob.damage(
-                level,
-                amount,
-                Damage {
-                    kind: DamageKind::PlayerAttack,
-                    attacker: Some(Who::Player),
-                    from: Some([1.5, 64.0, 0.5]),
-                    attacker_species: None,
-                    direct: true,
-                    direct_on_fire: false,
-                },
-            ));
-        };
-        player_hit(1.0, &mut villager_mob, &mut test_level.level());
+        assert!(villager_mob.damage(
+            &mut test_level.level(),
+            1.0,
+            Damage {
+                kind: DamageKind::PlayerAttack,
+                attacker: Some(Who::Player),
+                from: Some([1.5, 64.0, 0.5]),
+                attacker_species: None,
+                direct: true,
+                direct_on_fire: false,
+            },
+        ));
         villager::ext_mut(&mut villager_mob).stamp_pending_hurt_by_player(player_uuid);
         assert!(villager_mob.damage(
             &mut test_level.level(),
@@ -678,7 +675,18 @@ mod tests {
                 direct_on_fire: false,
             },
         ));
-        player_hit(5.0, &mut villager_mob, &mut test_level.level());
+        assert!(villager_mob.damage(
+            &mut test_level.level(),
+            5.0,
+            Damage {
+                kind: DamageKind::PlayerAttack,
+                attacker: Some(Who::Player),
+                from: Some([1.5, 64.0, 0.5]),
+                attacker_species: None,
+                direct: true,
+                direct_on_fire: false,
+            },
+        ));
         villager::ext_mut(&mut villager_mob)
             .stamp_pending_hurt_by_player(other_player_uuid);
         assert!(villager_mob.damage(
