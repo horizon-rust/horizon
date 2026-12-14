@@ -28,6 +28,7 @@ use horizon_mod_package::{Content, Manifest, Package, manifest::MANIFEST};
 mod bounded;
 mod check;
 mod dev;
+mod game_pins;
 mod internals;
 mod jar;
 mod layouts;
@@ -618,7 +619,12 @@ fn build(entry: mod_surface::child::ChildEntry) -> Result<(), String> {
     } else {
         None
     };
-    let path = pack_into(root, &root.join("target/horizon-mod"), uses.as_deref())?;
+    let path = pack_into(
+        root,
+        &root.join("target/horizon-mod"),
+        uses.as_deref(),
+        None,
+    )?;
     println!("Built {}", path.display());
     if package.manifest.native.is_some()
         && let Some(hint) = uses_table::package_hint(&path)
@@ -629,10 +635,15 @@ fn build(entry: mod_surface::child::ChildEntry) -> Result<(), String> {
 }
 
 fn build_in(root: &Path) -> Result<PathBuf, String> {
-    pack_into(root, &root.join("target/horizon-mod"), None)
+    pack_into(root, &root.join("target/horizon-mod"), None, None)
 }
 
-fn pack_into(root: &Path, dir: &Path, uses: Option<&[u8]>) -> Result<PathBuf, String> {
+fn pack_into(
+    root: &Path,
+    dir: &Path,
+    uses: Option<&[u8]>,
+    group_pins: Option<&game_pins::GamePins>,
+) -> Result<PathBuf, String> {
     let package = Package::read(root)?;
     let path = dir.join(format!("{}.hmod", package.manifest.id));
     // Remove any earlier package before checking/packing so a failed build does not leave a stale
@@ -652,7 +663,7 @@ fn pack_into(root: &Path, dir: &Path, uses: Option<&[u8]>) -> Result<PathBuf, St
         return Err(report.format_errors());
     }
     if package.manifest.native.is_some() || package.manifest.wasm.is_some() {
-        layouts::build(root)?;
+        layouts::build(root, group_pins)?;
     }
     let mut files = package.directory_files(root)?;
     recipe_compat::normalize_legacy_ingredients(&mut files)?;

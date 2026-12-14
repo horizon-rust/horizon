@@ -617,11 +617,8 @@ pub(super) fn build(root: &Path, additional: &[PathBuf]) -> Result<(), String> {
             .ok_or("no workspace root")?,
     )
     .join("Cargo.lock");
-    if lock.is_file() {
-        copy_file(&lock, &stage.join("Cargo.lock"))?;
-    } else if std::fs::symlink_metadata(stage.join("Cargo.lock")).is_ok() {
-        remove(&stage.join("Cargo.lock"))?;
-    }
+    let pins = crate::game_pins::GamePins::for_project(&root)?;
+    write_changed(&stage.join("Cargo.lock"), pins.seed(&lock)?.as_bytes())?;
     let mut workspace = toml_edit::DocumentMut::new();
     for metadata in &metadatas {
         let directory = Path::new(
@@ -660,14 +657,28 @@ pub(super) fn build(root: &Path, additional: &[PathBuf]) -> Result<(), String> {
     );
     workspace["workspace"]["resolver"] = toml_edit::value("3");
     write_changed(&stage.join("Cargo.toml"), workspace.to_string().as_bytes())?;
+    let mods = members
+        .iter()
+        .map(|m| {
+            (
+                m.package.as_str(),
+                m.manifest["id"].as_str().expect("checked mod id"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut cargo = pinned("cargo");
+    cargo.arg("metadata").current_dir(&stage);
     let mut command = cargo_command("build", "member", &stage, &target, &toolchain)?;
-    command.arg("--workspace").env(
+    command.args(["--workspace", "--locked"]).env(
         "HORIZON_GROUP_WRAPPER",
         serde_json::to_string(&configs).map_err(|e| e.to_string())?,
     );
     if !features.is_empty() {
-        command.args(["--features", &features.join(",")]);
+        let features = features.join(",");
+        cargo.args(["--features", &features]);
+        command.args(["--features", &features]);
     }
+    pins.resolve(cargo, &mods)?;
     if !command.status().map_err(|e| e.to_string())?.success() {
         return Err("Cargo group build failed".into());
     }
@@ -739,7 +750,7 @@ pub(super) fn build(root: &Path, additional: &[PathBuf]) -> Result<(), String> {
     }
     for member in &members {
         // A group member packs no uses table yet, so it counts as made for its build only.
-        crate::pack_into(&member.root, &target, None)?;
+        crate::pack_into(&member.root, &target, None, Some(&pins))?;
     }
     Ok(())
 }
