@@ -5233,6 +5233,7 @@ pub(super) mod tests {
                 Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.spawn_entity(
                 super::super::entity_id_to_wire(mob_id),
+                u128::from(mob_id),
                 "minecraft:pig",
                 [2.0, 0.0, 0.0],
                 [0.0; 3],
