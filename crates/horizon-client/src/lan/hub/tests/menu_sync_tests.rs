@@ -348,6 +348,7 @@ fn an_explicit_mod_type_settles_a_colliding_menu_kind() {
         slots: 9,
         data_slots: 2,
         results: Vec::new(),
+        inputs: Vec::new(),
         crafting: None,
         links: None,
     }));
