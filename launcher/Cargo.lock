@@ -3410,7 +3410,7 @@ dependencies = [
  "idna_adapter",
  "ipconfig",
  "log",
- "nix",
+ "nix 0.31.4",
  "serde_json",
  "sha1",
  "sha2",
@@ -4689,6 +4689,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -4701,7 +4702,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
- "memoffset",
 ]
 
 [[package]]
