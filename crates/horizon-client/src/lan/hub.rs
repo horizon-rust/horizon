@@ -9,7 +9,7 @@ use super::{
     chunk_watch::{ChunkWatchKind, ChunkWatchLog},
     chunks::ChunkEncoder,
     data::SyncData,
-    entity::{Entities, EntityState},
+    entity::{Entities, EntityState, States},
     equipment_cache,
     guest::{Guest, InboxItem, SentEffect, stack_to_network},
 };
@@ -509,6 +509,9 @@ pub struct Hub {
     /// tracking pass (arrows shot by players or dispensers): paired as they
     /// joined (IN_GROUND false), then updated in the next pass.
     fresh_joined: std::collections::HashMap<String, Vec<EntityState>>,
+    /// Reusable states for the players described by `track_entities`.
+    /// Their strings and vectors are written over from tick to tick.
+    guest_states: States,
     /// The ranges of entity ids taken this tick in the phases vanilla runs
     /// before the level's ChunkMap.tick (`Entities::synced`).
     pub synced: Vec<(i32, i32)>,
@@ -889,6 +892,7 @@ impl Hub {
             entities: Default::default(),
             joined: Default::default(),
             fresh_joined: Default::default(),
+            guest_states: Default::default(),
             synced: Vec::new(),
             entity_out: Vec::new(),
             entity_gone: Vec::new(),
@@ -3683,12 +3687,22 @@ impl Hub {
         &self,
         effects: impl IntoIterator<Item = crate::effects::ShownEffect>,
     ) -> Vec<(u8, i32, Value)> {
+        let mut meta = Vec::new();
+        self.effect_meta_into(effects, &mut meta);
+        meta
+    }
+
+    fn effect_meta_into(
+        &self,
+        effects: impl IntoIterator<Item = crate::effects::ShownEffect>,
+        meta: &mut Vec<(u8, i32, Value)>,
+    ) {
         let mut effects = effects.into_iter().peekable();
         if effects.peek().is_none() {
-            return Vec::new();
+            return;
         }
         let (particles, ambient) = crate::effects::effect_particles(effects);
-        self.particle_meta(&particles, ambient)
+        self.particle_meta_into(&particles, ambient, meta);
     }
 
     /// The synchronized registry tables, available to helper threads.
@@ -3712,17 +3726,24 @@ impl Hub {
         particles: &[crate::particles::ParticleOptions],
         ambient: bool,
     ) -> Vec<(u8, i32, Value)> {
-        let particles: Vec<_> = (particles.iter())
-            .filter_map(|p| self.particle(p, None))
-            .collect();
         let mut meta = Vec::new();
+        self.particle_meta_into(particles, ambient, &mut meta);
+        meta
+    }
+
+    fn particle_meta_into(
+        &self,
+        particles: &[crate::particles::ParticleOptions],
+        ambient: bool,
+        meta: &mut Vec<(u8, i32, Value)>,
+    ) {
+        let particles: Vec<_> = particles.iter().filter_map(|p| self.particle(p, None)).collect();
         if !particles.is_empty() {
             meta.push((10, serializer::PARTICLES, Value::Particles(particles)));
         }
         if ambient {
             meta.push((11, serializer::BOOLEAN, Value::Bool(true)));
         }
-        meta
     }
 
     /// A player's DATA_EFFECT_PARTICLES and DATA_EFFECT_AMBIENCE_ID: vanilla's,
@@ -3731,12 +3752,33 @@ impl Hub {
     /// the effects change; until it has, the last answer goes out (nothing
     /// before the first), as vanilla's synched data keeps its last value.
     pub fn player_effect_meta(&self, g: &Guest, modified: bool) -> Vec<(u8, i32, Value)> {
+        let mut meta = Vec::new();
+        self.player_effect_meta_into(g, modified, &mut meta);
+        meta
+    }
+
+    fn player_effect_meta_into(
+        &self,
+        g: &Guest,
+        modified: bool,
+        meta: &mut Vec<(u8, i32, Value)>,
+    ) {
+        meta.clear();
+        self.player_effect_meta_append(g, modified, meta);
+    }
+
+    fn player_effect_meta_append(
+        &self,
+        g: &Guest,
+        modified: bool,
+        meta: &mut Vec<(u8, i32, Value)>,
+    ) {
         if modified {
-            (g.modified_effect_particles.as_ref())
-                .map(|m| m.meta.clone())
-                .unwrap_or_default()
+            if let Some(m) = g.modified_effect_particles.as_ref() {
+                meta.extend(m.meta.iter().cloned());
+            }
         } else {
-            self.effect_meta(g.effects.list.iter().map(EffectInstance::shown))
+            self.effect_meta_into(g.effects.list.iter().map(EffectInstance::shown), meta);
         }
     }
 
@@ -3758,6 +3800,41 @@ impl Hub {
         attributes: Vec<play::AttributeSnapshot>,
         effect_meta: Vec<(u8, i32, Value)>,
     ) -> EntityState {
+        let mut state = EntityState::default();
+        state.reset(id, uuid, "minecraft:player");
+        state.equipment = equipment;
+        state.attributes = attributes;
+        Self::fill_player_state(
+            &mut state,
+            position,
+            rot,
+            on_ground,
+            flags,
+            body,
+            living_flags,
+            bed,
+            skin,
+            main_hand,
+            health,
+        );
+        state.meta.extend(effect_meta);
+        state
+    }
+
+    /// Fill the fields shared by newly built and reusable player states.
+    fn fill_player_state(
+        state: &mut EntityState,
+        position: [f64; 3],
+        rot: (f32, f32, f32),
+        on_ground: bool,
+        flags: (bool, bool, bool),
+        body: BodyFlags,
+        living_flags: i8,
+        bed: Option<[i32; 3]>,
+        skin: u8,
+        main_hand: i32,
+        health: f32,
+    ) {
         let (sneaking, sprinting, sleeping) = flags;
         let shared = shared_flags(sneaking, sprinting, &body);
         // Player.getDesiredPose (and updatePlayerPose's crawl): sleeping,
@@ -3775,69 +3852,77 @@ impl Hub {
         } else {
             0
         };
-        // Sized for every entry this and the callers (`stuck_meta`, `frozen_meta`, `shoulder_meta`)
-        // add: built for every player every tick, it is not grown on the way.
-        let mut meta = Vec::with_capacity(PLAYER_META_ENTRIES + effect_meta.len());
+        // Reserve the fixed entries this and the callers (`stuck_meta`, `frozen_meta`,
+        // `shoulder_meta`) add. Effect metadata is appended separately and has variable size.
+        state.meta.reserve(PLAYER_META_ENTRIES);
         if shared != 0 {
-            meta.push((0, serializer::BYTE, Value::Byte(shared)));
+            state
+                .meta
+                .push((0, serializer::BYTE, Value::Byte(shared)));
         }
         if pose != 0 {
-            meta.push((6, serializer::POSE, Value::Id(pose)));
+            state.meta.push((6, serializer::POSE, Value::Id(pose)));
         }
         // Always there: the trackers send the entries that changed, and an
         // item no longer in use is a change back to 0.
-        meta.push((8, serializer::BYTE, Value::Byte(living_flags)));
+        state
+            .meta
+            .push((8, serializer::BYTE, Value::Byte(living_flags)));
         // LivingEntity.SLEEPING_POS: the others draw the player lying in it,
         // a player paired later too.
         if let Some(bed) = bed.filter(|_| sleeping) {
-            meta.push((14, serializer::OPTIONAL_BLOCK_POS, Value::OptPos(Some(bed))));
+            state
+                .meta
+                .push((14, serializer::OPTIONAL_BLOCK_POS, Value::OptPos(Some(bed))));
         }
         if (health - 1.0).abs() > f32::EPSILON && health != 20.0 {
-            meta.push((9, serializer::FLOAT, Value::Float(health)));
+            state
+                .meta
+                .push((9, serializer::FLOAT, Value::Float(health)));
         }
         if skin != 0 {
-            meta.push((16, serializer::BYTE, Value::Byte(skin as i8)));
+            state
+                .meta
+                .push((16, serializer::BYTE, Value::Byte(skin as i8)));
         }
         // Avatar.DATA_PLAYER_MAIN_HAND (Avatar.java:38): anything but 1 is LEFT
         // (HumanoidArm.java:17), and RIGHT = 1, its default, is not sent.
         let arm = if main_hand == 1 { 1 } else { 0 };
         if arm != 1 {
-            meta.push((15, serializer::HUMANOID_ARM, Value::Id(arm)));
+            state
+                .meta
+                .push((15, serializer::HUMANOID_ARM, Value::Id(arm)));
         }
-        meta.extend(effect_meta);
-        EntityState {
-            id,
-            uuid,
-            kind: "minecraft:player".into(),
-            position,
-            yaw: rot.0,
-            pitch: rot.1,
-            head_yaw: rot.2,
-            on_ground,
-            meta,
-            forced_meta: [0; 4],
-            // What a client still holds goes back to its default: the effect
-            // swirls to none, the hand one holds LEFT back to RIGHT (send_dirty
-            // sends defaults, entity.rs), and the skin parts to 0, every outer
-            // layer hidden (Avatar.DATA_PLAYER_MODE_CUSTOMISATION).
-            defaults: {
-                let mut defaults = Vec::with_capacity(PLAYER_META_DEFAULTS);
-                defaults.extend([
-                    (10, serializer::PARTICLES, Value::Particles(Vec::new())),
-                    (11, serializer::BOOLEAN, Value::Bool(false)),
-                    (15, serializer::HUMANOID_ARM, Value::Id(1)),
-                    (16, serializer::BYTE, Value::Byte(0)),
-                ]);
-                defaults
-            },
-            equipment,
-            attributes,
-            ..EntityState::default()
-        }
+        // What a client still holds goes back to its default: the effect
+        // swirls to none, the hand one holds LEFT back to RIGHT (send_dirty
+        // sends defaults, entity.rs), and the skin parts to 0, every outer
+        // layer hidden (Avatar.DATA_PLAYER_MODE_CUSTOMISATION).
+        state.defaults.reserve(PLAYER_META_DEFAULTS);
+        state.defaults.extend([
+            (10, serializer::PARTICLES, Value::Particles(Vec::new())),
+            (11, serializer::BOOLEAN, Value::Bool(false)),
+            (15, serializer::HUMANOID_ARM, Value::Id(1)),
+            (16, serializer::BYTE, Value::Byte(0)),
+        ]);
+        state.position = position;
+        state.yaw = rot.0;
+        state.pitch = rot.1;
+        state.head_yaw = rot.2;
+        state.on_ground = on_ground;
     }
 
     /// Convert only equipment whose full typed source changed, including body and saddle.
     fn guest_equipment(&mut self, i: usize) -> Vec<(u8, Option<horizon_protocol::item::Stack>)> {
+        let mut equipment = Vec::new();
+        self.guest_equipment_into(i, &mut equipment);
+        equipment
+    }
+
+    fn guest_equipment_into(
+        &mut self,
+        i: usize,
+        equipment: &mut Vec<(u8, Option<horizon_protocol::item::Stack>)>,
+    ) {
         for index in 0..equipment_cache::SLOTS {
             let g = &self.guests[i];
             let source = equipment_source(g, index);
@@ -3849,7 +3934,7 @@ impl Hub {
             self.guests
                 .update(i, |g| g.equipment_cache.store(index, source, converted));
         }
-        self.guests[i].equipment_cache.equipment()
+        self.guests[i].equipment_cache.equipment_into(equipment);
     }
 
     /// Whether an entity is tracked by the current dimension's level.
@@ -3861,52 +3946,59 @@ impl Hub {
 
     /// All entities as one client sees them: the world's and the other players.
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {
-        let mut all: Vec<EntityState> = Vec::with_capacity(ctx.entities.len() + self.guests.len());
         let modified_particles =
             mod_api::__private::listened(mod_api::HookId::EffectParticleModification);
-        let placed: Vec<usize> = (0..self.guests.len())
-            .filter(|&i| self.here(&self.guests[i]) && self.guests[i].body_present())
+        let mut guest_states = std::mem::take(&mut self.guest_states);
+        guest_states.clear();
+        for i in 0..self.guests.len() {
+            if !self.here(&self.guests[i]) || !self.guests[i].body_present() {
+                continue;
+            }
+            let state = guest_states.add_reusing_equipment_and_attributes(
+                self.guests[i].entity_id,
+                self.guests[i].uuid,
+                "minecraft:player",
+            );
+            self.guest_equipment_into(i, &mut state.equipment);
+            let g = &self.guests[i];
+            Self::fill_player_state(
+                state,
+                g.position,
+                (g.yaw, g.pitch, g.head_yaw),
+                g.on_ground,
+                (g.sneaking, g.sprinting, g.sleeping),
+                guest_body(g),
+                g.living_flags,
+                g.bed,
+                g.info.model_customisation,
+                g.info.main_hand,
+                g.health,
+            );
+            if let Some(m) = g.motion.as_ref() {
+                super::attributes::syncable_into(&m.attributes, &mut state.attributes);
+            } else {
+                state.attributes.clear();
+            }
+            self.player_effect_meta_append(g, modified_particles, &mut state.meta);
+            // Leave room for the stuck, frozen and shoulder entries appended below, after
+            // this player's effect metadata has added its variable number of entries.
+            state.meta.reserve(PLAYER_META_ENTRIES);
+            state.spectator = g.spectator();
+            state.watching = g.watching;
+            state.hidden = self.tracker_hidden(g.uuid);
+            stuck_meta(&mut state.meta, &mut state.defaults, g.stuck);
+            frozen_meta(&mut state, g.motion.as_ref().map_or(0, |m| m.ticks_frozen));
+            // Entity.getDeltaMovement: the server copy's, which a glide sends.
+            if let Some(v) = g.motion.as_ref().map(|m| m.velocity) {
+                state.velocity = [v.x, v.y, v.z];
+            }
+            shoulder_meta(&mut state, g.shoulders);
+        }
+        let mut entities: Vec<&EntityState> = guest_states
+            .as_slice()
+            .iter()
+            .chain(ctx.entities)
             .collect();
-        let guest_states: Vec<_> = placed
-            .into_iter()
-            .map(|i| {
-                let equipment = self.guest_equipment(i);
-                let g = &self.guests[i];
-                let mut state = self.player_state(
-                    g.entity_id,
-                    g.uuid,
-                    g.position,
-                    (g.yaw, g.pitch, g.head_yaw),
-                    g.on_ground,
-                    (g.sneaking, g.sprinting, g.sleeping),
-                    guest_body(g),
-                    g.living_flags,
-                    g.bed,
-                    g.info.model_customisation,
-                    g.info.main_hand,
-                    g.health,
-                    equipment,
-                    g.motion
-                        .as_ref()
-                        .map(|m| super::attributes::syncable(&m.attributes))
-                        .unwrap_or_default(),
-                    self.player_effect_meta(g, modified_particles),
-                );
-                state.spectator = g.spectator();
-                state.watching = g.watching;
-                state.hidden = self.tracker_hidden(g.uuid);
-                stuck_meta(&mut state.meta, &mut state.defaults, g.stuck);
-                frozen_meta(&mut state, g.motion.as_ref().map_or(0, |m| m.ticks_frozen));
-                // Entity.getDeltaMovement: the server copy's, which a glide sends.
-                if let Some(v) = g.motion.as_ref().map(|m| m.velocity) {
-                    state.velocity = [v.x, v.y, v.z];
-                }
-                shoulder_meta(&mut state, g.shoulders);
-                state
-            })
-            .collect();
-        all.extend(guest_states);
-        let mut entities: Vec<&EntityState> = all.iter().chain(ctx.entities).collect();
         // ChunkMap.tick: the level's entities, once for all its players.
         let mut level = self
             .entities
@@ -3973,6 +4065,8 @@ impl Hub {
         self.entity_out = outs;
         self.send_view_entities(views);
         self.entities.insert(self.config.dimension.clone(), level);
+        drop(entities);
+        self.guest_states = guest_states;
     }
 
     /// ServerPlayer.stopSleepInBed: the wake-up animation goes to the player
