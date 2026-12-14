@@ -966,7 +966,7 @@ fn level_clip_without_backend_is_stale_level() {
     let entity = EntityRef::new(epoch, 1);
 
     assert_eq!(
-        level.clip(
+        level.clip_typed(
             &host,
             [0.0, 64.0, 0.0],
             [2.0, 64.0, 0.0],
@@ -977,7 +977,7 @@ fn level_clip_without_backend_is_stale_level() {
         Err(ClipError::StaleLevel)
     );
     assert_eq!(
-        level.clip(
+        level.clip_typed(
             &host,
             [0.0, 64.0, 0.0],
             [2.0, 64.0, 0.0],

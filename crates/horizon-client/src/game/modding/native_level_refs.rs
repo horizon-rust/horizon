@@ -810,6 +810,27 @@ impl Game<'_> {
             Vec3::new(flow.x, flow.y, flow.z)
         })
     }
+    /// `LivingEntity.hasLineOfSight`'s clip between two points (collider shapes, no fluids):
+    /// whether it misses. None on unloaded columns or errors.
+    pub(super) fn level_line_of_sight(
+        &self,
+        level: LevelRef,
+        from: [f64; 3],
+        to: [f64; 3],
+    ) -> Option<bool> {
+        match self.level_clip_typed(
+            level,
+            from,
+            to,
+            mod_api::ClipBlock::Collider,
+            mod_api::ClipFluid::None,
+            mod_api::CollisionContext::Empty,
+        ) {
+            Ok(mod_api::ClipOutcome::Miss) => Some(true),
+            Ok(mod_api::ClipOutcome::Hit(_)) => Some(false),
+            Ok(mod_api::ClipOutcome::Unloaded { .. }) | Ok(_) | Err(_) => None,
+        }
+    }
     /// The block at `pos` without its properties: `minecraft:oak_stairs`.
     /// None as for `block_state`. API 381.
     pub(super) fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<mod_api::BlockKey> {

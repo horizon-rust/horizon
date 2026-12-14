@@ -388,27 +388,6 @@ impl Game<'_> {
         }
     }
 
-    /// `LivingEntity.hasLineOfSight`'s clip between two points (collider shapes, no fluids):
-    /// whether it misses. None on unloaded columns or errors.
-    pub(super) fn level_line_of_sight(
-        &self,
-        level: LevelRef,
-        from: [f64; 3],
-        to: [f64; 3],
-    ) -> Option<bool> {
-        match self.level_clip_typed(
-            level,
-            from,
-            to,
-            ClipBlock::Collider,
-            ClipFluid::None,
-            ApiCollisionContext::Empty,
-        ) {
-            Ok(ClipOutcome::Miss) => Some(true),
-            Ok(ClipOutcome::Hit(_)) => Some(false),
-            Ok(ClipOutcome::Unloaded { .. }) | Ok(_) | Err(_) => None,
-        }
-    }
 }
 
 #[cfg(test)]
