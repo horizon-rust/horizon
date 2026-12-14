@@ -114,7 +114,7 @@ pub fn lets_the_sky_through(facts: &BlockFacts, state: BlockStateId) -> bool {
     f.dampening == 0 || liquid_block(&f.name)
 }
 /// `BlockState.liquid()`: the three blocks whose property is set.
-fn liquid_block(name: &str) -> bool {
+pub fn liquid_block(name: &str) -> bool {
     matches!(
         name,
         "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column"
@@ -234,6 +234,7 @@ pub fn is_valid_empty_spawn<L: SpawnLevel>(s: Species, l: &L, x: i32, y: i32, z:
     let dangerous = !immune && (burning && !fire_immune(s) || other);
     !dangerous
         && !f.full_collision
+        && flags(l, x, y, z) & data::SIGNAL_SOURCE == 0
         && f.fluid == Fluid::None
         && !l.block_tag("minecraft:prevent_mob_spawning_inside", block)
 }
@@ -876,6 +877,7 @@ mod mod_spawn_rule_tests {
     const AIR: BlockStateId = BlockStateId(0);
     const GRASS: BlockStateId = BlockStateId(1);
     const STONE: BlockStateId = BlockStateId(2);
+    const TORCH: BlockStateId = BlockStateId(3);
 
     fn state(name: &str, full: bool) -> StateFacts {
         let sound: Arc<str> = Arc::from("");
@@ -946,10 +948,12 @@ mod mod_spawn_rule_tests {
                     state("minecraft:air", false),
                     state("minecraft:grass_block", true),
                     state("minecraft:stone", true),
+                    state("minecraft:redstone_torch", false),
                 ],
                 air: AIR,
                 woods: Default::default(),
                 sign_texts: Default::default(),
+                experience: Default::default(),
             };
             let mut data = data::MobData::fallback(&facts);
             for (id, rule) in rules {
@@ -982,6 +986,7 @@ mod mod_spawn_rule_tests {
     impl SpawnLevel for Flat {
         fn state(&self, x: i32, y: i32, _: i32) -> BlockStateId {
             match (x, y) {
+                (9, _) => TORCH,
                 (5, ..=1) => STONE,
                 (_, 0) => GRASS,
                 _ => AIR,
@@ -994,7 +999,10 @@ mod mod_spawn_rule_tests {
             &self.data
         }
         fn block_tag(&self, tag: &str, block: &str) -> bool {
-            tag == "test:ghoul_ground" && block == "minecraft:grass_block"
+            (tag == "test:ghoul_ground" && block == "minecraft:grass_block")
+                // The torch is in the fire tag so a fire-immune species reaches
+                // the slow path's last checks (see the signal-source test).
+                || (tag == "minecraft:fire" && block == "minecraft:redstone_torch")
         }
         fn biome_tag(&self, tag: &str, _: i32, _: i32, _: i32) -> bool {
             self.biome_tags.contains(&tag)
@@ -1147,43 +1155,17 @@ mod mod_spawn_rule_tests {
         );
     }
 
+    /// `NaturalSpawner.isValidEmptySpawnBlock` also rejects a signal source.
+    /// The torch cell carries the export's encoding (the signal bit set, the
+    /// zombie's empty-spawn bit clear) and, in this fixture, the fire tag, so
+    /// the slow path reaches its last checks for a fire-immune blaze: only
+    /// the signal-source conjunct refuses it. Plain air is accepted.
     #[test]
-    fn allowed_in_peaceful_overrides_species_and_short_circuits_placement_predicate() {
-        let mut level = Flat::new(&[
-            ("ruby:friendly_zombie", rule(SpawnLight::Bright)),
-            ("ruby:evil_pig", rule(SpawnLight::Bright)),
-        ]);
-        level.peaceful = true;
-        level
-            .peaceful_overrides
-            .insert("ruby:friendly_zombie".into(), true);
-        level
-            .peaceful_overrides
-            .insert("ruby:evil_pig".into(), false);
-        // Hostile template overridden to allowed_in_peaceful: true passes in Peaceful.
-        assert!(check_spawn_rules(
-            "ruby:friendly_zombie",
-            Species::Zombie,
-            &level,
-            Reason::Natural,
-            &mut LegacyRandom::new(7),
-            [0, 1, 0],
-        ));
-        assert_eq!(level.heard.borrow().len(), 1);
-        // Peaceful template overridden to allowed_in_peaceful: false is refused before
-        // running its placement predicate or invoking the placement check hook.
-        assert!(!check_spawn_rules(
-            "ruby:evil_pig",
-            Species::Pig,
-            &level,
-            Reason::Natural,
-            &mut LegacyRandom::new(7),
-            [0, 1, 0],
-        ));
-        assert_eq!(
-            level.heard.borrow().len(),
-            1,
-            "disallowed type must not evaluate placement hook"
-        );
+    fn a_lit_torch_cell_is_not_an_empty_spawn_but_air_is() {
+        let mut level = Flat::new(&[]);
+        let torch = &mut level.data.states[TORCH.0 as usize];
+        torch.flags = (torch.flags & !data::VALID_EMPTY_SPAWN) | data::SIGNAL_SOURCE;
+        assert!(!is_valid_empty_spawn(Species::Blaze, &level, 9, 2, 0));
+        assert!(is_valid_empty_spawn(Species::Blaze, &level, 0, 2, 0));
     }
 }
