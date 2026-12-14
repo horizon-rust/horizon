@@ -859,9 +859,7 @@ impl Game<'_> {
             None => &self.stations().enchantments,
         }
     }
-    /// The banner patterns this client renders with: the host's synced
-    /// `minecraft:banner_pattern` entries over the game's own table on a
-    /// remote connection, the game's table otherwise.
+    /// The host's synchronized loom choices and textures, otherwise the local table.
     pub(super) fn active_banners(&self) -> &horizon_client::banner::Banners {
         match self.remote.as_ref().and_then(|r| r.banners.as_ref()) {
             Some(b) => b,

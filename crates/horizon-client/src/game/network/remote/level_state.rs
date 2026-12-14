@@ -27,27 +27,7 @@ impl Game<'_> {
                 return;
             }
         };
-        // The host's synced banner patterns over the game's table, rebuilt
-        // on every registries change like the enchantments above, so a pack
-        // pattern (or a built-in override) renders with its asset path and
-        // translation key on this guest.
-        let banner_entries: Vec<(&str, serde_json::Value)> = registries
-            .registries
-            .get("minecraft:banner_pattern")
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, data)| {
-                Some((
-                    name.as_str(),
-                    horizon_client::scoreboard::tag_to_json(data.as_ref()?),
-                ))
-            })
-            .collect();
-        let banners = Arc::new(
-            self.stations()
-                .banners
-                .with_entries(banner_entries.iter().map(|(n, v)| (*n, v))),
-        );
+        let banners = self.stations().banners.synced(&registries).map(Arc::new);
         // The server's biomes the game lacks (a world data pack's) join the
         // game's table, from the data it sent: colours, meshing and the
         // chunk format all go through that table. The window's own server
@@ -78,7 +58,7 @@ impl Game<'_> {
         self.set_server_items(items);
         if let Some(r) = self.remote.as_mut() {
             r.enchantments = enchantments;
-            r.banners = Some(banners);
+            r.banners = banners;
             let bits = ceil_log2(biomes.len());
             let column = r.chunk_format.layout();
             r.chunk_format =

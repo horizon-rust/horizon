@@ -592,9 +592,7 @@ pub(super) struct Remote {
     /// The game's enchantments and the server's that it lacks (a data
     /// pack's), from their synced data; `None` when the server has none.
     pub(super) enchantments: Option<Arc<horizon_client::enchant::Enchantments>>,
-    /// The game's banner patterns with the host's synced
-    /// `minecraft:banner_pattern` entries over them, rebuilt whenever the
-    /// registries change; `None` until the first sync.
+    /// The host's banner patterns and ordered loom tags, when synchronized.
     pub(super) banners: Option<Arc<horizon_client::banner::Banners>>,
     pub(super) joined: bool,
     /// The connection follows a `/transfer` (`ConnectScreen.startConnecting` with a

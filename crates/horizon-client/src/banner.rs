@@ -35,11 +35,10 @@ pub struct Banners {
     patterns: Vec<Pattern>,
     /// `Pattern::id` -> index in `patterns` for O(1) lookup.
     by_id: HashMap<Arc<str>, usize>,
-    /// `#minecraft:no_item_required`, in tag order.
-    no_item_required: Vec<Arc<str>>,
     /// Item -> `dye` component.
     dyes: HashMap<Arc<str>, Arc<str>>,
-    /// Item -> `provides_banner_patterns`, in tag order.
+    /// Unbound `provides_banner_patterns` ids and #tags, so a server tag
+    /// replacement also changes the choices for an unpatched pattern item.
     provided: HashMap<Arc<str>, Vec<Arc<str>>>,
     /// Banner-pattern tag id -> its members, for a component that names a tag.
     pattern_tags: HashMap<String, Vec<Arc<str>>>,
@@ -182,11 +181,6 @@ impl Banners {
                 .pattern_tags
                 .insert(tag, members.into_iter().map(Arc::<str>::from).collect());
         }
-        banners.no_item_required = banners
-            .pattern_tags
-            .get("minecraft:no_item_required")
-            .cloned()
-            .unwrap_or_default();
 
         for (item, c) in defaults.entries() {
             let id: Arc<str> = Arc::from(item.as_str());
@@ -195,14 +189,13 @@ impl Banners {
             }
             match &c["minecraft:provides_banner_patterns"] {
                 Value::String(tag) => {
-                    let patterns = banners.provides_one(tag);
-                    banners.provided.insert(id, patterns);
+                    banners.provided.insert(id, vec![Arc::from(tag.as_str())]);
                 }
                 Value::Array(list) => {
                     let patterns = list
                         .iter()
                         .filter_map(Value::as_str)
-                        .flat_map(|s| banners.provides_one(s))
+                        .map(Arc::from)
                         .collect();
                     banners.provided.insert(id, patterns);
                 }
@@ -222,19 +215,40 @@ impl Banners {
         }
     }
 
-    /// This table with the given registry entries over it, in order: a LAN
-    /// guest's projection of the host's synced `minecraft:banner_pattern`
-    /// data (see `set_registries_body`), so pack patterns and built-in
-    /// overrides render with the host's asset path and translation key.
-    pub fn with_entries<'a>(
-        &self,
-        entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
-    ) -> Self {
-        let mut banners = self.clone();
-        for (id, v) in entries {
-            banners.insert_pattern(parse_pattern(&namespaced(id), v));
+    /// `RegistryDataCollector`: use the server's registry order for tag ids.
+    /// Only known-pack entries sent without data use the local definition.
+    pub fn synced(&self, registries: &horizon_protocol::registry::Dynamic) -> Option<Self> {
+        const KEY: &str = "minecraft:banner_pattern";
+        let entries = registries.registries.get(KEY)?;
+        let mut banners = Self {
+            dyes: self.dyes.clone(),
+            provided: self.provided.clone(),
+            ..Self::default()
+        };
+        for (name, data) in entries {
+            let pattern = match data {
+                Some(data) => parse_pattern(name, &crate::scoreboard::tag_to_json(data)),
+                None => {
+                    let Some(pattern) = self.pattern(name) else {
+                        continue;
+                    };
+                    pattern.clone()
+                }
+            };
+            banners.insert_pattern(pattern);
         }
-        banners
+        if let Some(tags) = registries.tags.get(KEY) {
+            for (tag, ids) in tags {
+                let members = ids
+                    .iter()
+                    .filter_map(|&id| entries.get(id as usize))
+                    .filter_map(|(name, _)| banners.pattern(name))
+                    .map(|pattern| pattern.id.clone())
+                    .collect();
+                banners.pattern_tags.insert(tag.clone(), members);
+            }
+        }
+        Some(banners)
     }
 
     pub fn pattern(&self, id: &str) -> Option<&Pattern> {
@@ -335,7 +349,11 @@ impl Banners {
     /// `LoomMenu.getSelectablePatterns`.
     pub fn selectable(&self, pattern_item: Option<&ItemStack>) -> Vec<Arc<str>> {
         match pattern_item {
-            None => self.no_item_required.clone(),
+            None => self
+                .pattern_tags
+                .get("minecraft:no_item_required")
+                .cloned()
+                .unwrap_or_default(),
             Some(stack) => {
                 let data = stack.data();
                 if data.is_some_and(|d| d.other("!minecraft:provides_banner_patterns").is_some()) {
@@ -343,7 +361,13 @@ impl Banners {
                 }
                 match data.and_then(|d| d.other("minecraft:provides_banner_patterns")) {
                     Some(tag) => self.provides(tag),
-                    None => self.provided.get(&stack.item).cloned().unwrap_or_default(),
+                    None => {
+                        let mut choices = Vec::new();
+                        for value in self.provided.get(&stack.item).into_iter().flatten() {
+                            self.extend_choices(&mut choices, value);
+                        }
+                        choices
+                    }
                 }
             }
         }
@@ -351,26 +375,28 @@ impl Banners {
     /// A `provides_banner_patterns` value: a pattern id, a tag, or a list of
     /// either (`HolderSet`'s saved forms).
     fn provides(&self, tag: &Tag) -> Vec<Arc<str>> {
+        let mut choices = Vec::new();
         match tag {
-            Tag::String(value) => self.provides_one(&value.to_string_lossy()),
-            Tag::List(values) => values
-                .iter()
-                .flat_map(|value| match value {
-                    Tag::String(value) => self.provides_one(&value.to_string_lossy()),
-                    _ => Vec::new(),
-                })
-                .collect(),
-            _ => Vec::new(),
+            Tag::String(value) => self.extend_choices(&mut choices, &value.to_string_lossy()),
+            Tag::List(values) => {
+                for value in values {
+                    if let Tag::String(value) = value {
+                        self.extend_choices(&mut choices, &value.to_string_lossy());
+                    }
+                }
+            }
+            _ => {}
         }
+        choices
     }
-    fn provides_one(&self, value: &str) -> Vec<Arc<str>> {
-        match value.strip_prefix('#') {
-            Some(tag) => self
-                .pattern_tags
-                .get(&namespaced(tag))
-                .cloned()
-                .unwrap_or_default(),
-            None => vec![Arc::from(namespaced(value))],
+    fn extend_choices(&self, choices: &mut Vec<Arc<str>>, value: &str) {
+        if let Some(tag) = value.strip_prefix('#') {
+            let key = (!tag.contains(':')).then(|| namespaced(tag));
+            if let Some(members) = self.pattern_tags.get(key.as_deref().unwrap_or(tag)) {
+                choices.extend_from_slice(members);
+            }
+        } else if let Some(pattern) = self.pattern(value) {
+            choices.push(pattern.id.clone());
         }
     }
 }
@@ -422,13 +448,18 @@ mod tests {
     use super::*;
 
     fn banners() -> Banners {
-        let mut b = Banners {
-            no_item_required: vec![Arc::from("minecraft:stripe_top")],
-            ..Default::default()
-        };
+        let mut b = Banners::default();
+        b.pattern_tags.insert(
+            "minecraft:no_item_required".into(),
+            vec![Arc::from("minecraft:stripe_top")],
+        );
+        b.pattern_tags.insert(
+            "minecraft:pattern_item/flower".into(),
+            vec![Arc::from("minecraft:flower")],
+        );
         b.provided.insert(
             Arc::from("minecraft:flower_banner_pattern"),
-            vec![Arc::from("minecraft:flower")],
+            vec![Arc::from("#minecraft:pattern_item/flower")],
         );
         b
     }
@@ -796,24 +827,49 @@ mod tests {
     }
 
     #[test]
-    fn with_entries_projects_synced_patterns_over_the_table() {
-        // A LAN guest applies the host's synced `banner_pattern` entries over
-        // its own table: a pack pattern joins it and a built-in override
-        // replaces the asset/translation key, without touching the base.
-        let base = Banners::default().with_entries([(
-            "minecraft:stripe_top",
-            &serde_json::json!({"asset_id": "minecraft:stripe_top", "translation_key": "block.minecraft.banner.stripe_top"}),
-        )]);
-        let guest = base.with_entries([
-            (
-                "demo:sun",
-                &serde_json::json!({"asset_id": "demo:sun", "translation_key": "block.demo.banner.sun"}),
-            ),
-            (
-                "minecraft:stripe_top",
-                &serde_json::json!({"asset_id": "demo:fancy_stripe_top", "translation_key": "block.demo.banner.fancy_stripe_top"}),
-            ),
-        ]);
+    fn synced_patterns_and_tags_drive_guest_loom_buttons() {
+        let mut base = banners();
+        base.insert_pattern(parse_pattern("minecraft:stripe_top", &Value::Null));
+        base.insert_pattern(parse_pattern("minecraft:flower", &Value::Null));
+        let mut registries = horizon_protocol::registry::Dynamic::default();
+        let key = "minecraft:banner_pattern";
+        registries.registries.insert(
+            key.into(),
+            vec![
+                (
+                    "demo:sun".into(),
+                    Some(Tag::compound([
+                        ("asset_id", Tag::String("demo:sun".into())),
+                        (
+                            "translation_key",
+                            Tag::String("block.demo.banner.sun".into()),
+                        ),
+                    ])),
+                ),
+                (
+                    "minecraft:stripe_top".into(),
+                    Some(Tag::compound([(
+                        "asset_id",
+                        Tag::String("demo:fancy_stripe_top".into()),
+                    )])),
+                ),
+            ],
+        );
+        registries.tags.insert(
+            key.into(),
+            HashMap::from([
+                ("minecraft:no_item_required".into(), vec![1, 0]),
+                ("minecraft:pattern_item/flower".into(), vec![0]),
+            ]),
+        );
+        let guest = base.synced(&registries).unwrap();
+        let flower = ItemStack::new("minecraft:flower_banner_pattern", 1);
+        assert_eq!(guest.selectable(Some(&flower)), [Arc::from("demo:sun")]);
+        assert_eq!(
+            guest.selectable(None),
+            [Arc::from("minecraft:stripe_top"), Arc::from("demo:sun")]
+        );
+        assert!(guest.pattern("minecraft:flower").is_none());
         assert_eq!(guest.banner_texture("demo:sun"), "demo:entity/banner/sun");
         assert_eq!(
             guest.layer_key(&BannerLayer::new("demo:sun", "yellow")),
