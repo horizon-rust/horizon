@@ -183,7 +183,7 @@ impl Game<'_> {
                 };
                 self.as_guest(conn, |g| {
                     let outer = std::mem::replace(&mut g.stab_players, players);
-                    g.attack_ticks = g.attack_ticks.saturating_add(1);
+                    g.attack_ticks = g.attack_ticks.wrapping_add(1);
                     if let Some((pos, face)) = digging {
                         g.forced_hit = Some(Hit {
                             pos,
