@@ -39,6 +39,34 @@ pub trait LivingAirWorld {
     fn discard_friction(&mut self) -> Result<bool, Self::Error>;
     fn air_drag_modifier(&mut self) -> Result<f64, Self::Error>;
     fn omnidirectional_air_mover(&mut self) -> Result<bool, Self::Error>;
+    /// The numbers `LivingEntity.handleOnClimbable` and
+    /// `handleRelativeFrictionAndCalculateMovement` use on a climbable block. Vanilla's by
+    /// default; the player's impl is `#[replaceable]` so a native mod can change them.
+    fn climb_motion(&mut self) -> Result<ClimbMotion, Self::Error> {
+        Ok(ClimbMotion::VANILLA)
+    }
+}
+
+/// What a climbable block does to the velocity of an entity in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClimbMotion {
+    /// Horizontal speed limit (vanilla 0.15); infinite means no clamp.
+    pub horizontal_limit: f64,
+    /// Fastest descent, as a positive speed (vanilla 0.15).
+    pub max_fall_speed: f64,
+    /// Upward speed while jumping or pushing into a wall (vanilla 0.2).
+    pub climb_up_speed: f64,
+    /// Whether a horizontal collision alone climbs up (vanilla true; false needs `jumping`).
+    pub climb_on_collision: bool,
+}
+
+impl ClimbMotion {
+    pub const VANILLA: Self = Self {
+        horizontal_limit: 0.15f32 as f64,
+        max_fall_speed: 0.15f32 as f64,
+        climb_up_speed: 0.2,
+        climb_on_collision: true,
+    };
 }
 
 pub fn modified_friction(friction: f32, modifier: f32) -> f32 {
@@ -77,16 +105,24 @@ pub fn move_relative<W: LivingAirWorld>(
 }
 pub fn handle_on_climbable<W: LivingAirWorld>(
     world: &mut W,
+    velocity: Vec3,
+) -> Result<Vec3, W::Error> {
+    let motion = world.climb_motion()?;
+    handle_on_climbable_with(world, velocity, &motion)
+}
+fn handle_on_climbable_with<W: LivingAirWorld>(
+    world: &mut W,
     mut velocity: Vec3,
+    motion: &ClimbMotion,
 ) -> Result<Vec3, W::Error> {
     if world.on_climbable()? {
         world.reset_fall_distance()?;
-        let limit = f64::from(0.15f32);
+        let limit = motion.horizontal_limit;
         velocity.x = velocity.x.clamp(-limit, limit);
         velocity.z = velocity.z.clamp(-limit, limit);
         // Math.max must propagate NaN.
         if !velocity.y.is_nan() {
-            velocity.y = velocity.y.max(-limit);
+            velocity.y = velocity.y.max(-motion.max_fall_speed);
         }
         if velocity.y < 0.0
             && !world.in_scaffolding()?
@@ -121,15 +157,16 @@ pub fn relative_friction_movement<W: LivingAirWorld>(
 ) -> Result<Vec3, W::Error> {
     let speed = friction_influenced_speed(world, friction)?;
     move_relative(world, input, speed)?;
-    let velocity = handle_on_climbable(world, world.velocity())?;
+    let motion = world.climb_motion()?;
+    let velocity = handle_on_climbable_with(world, world.velocity(), &motion)?;
     world.set_velocity(velocity)?;
     world.move_self(gate, world.velocity())?;
     let mut velocity = world.velocity();
-    if (world.horizontal_collision() || world.jumping())
+    if ((motion.climb_on_collision && world.horizontal_collision()) || world.jumping())
         && (world.on_climbable()?
             || (world.was_in_powder_snow() && world.can_walk_powder_snow()?))
     {
-        velocity.y = 0.2;
+        velocity.y = motion.climb_up_speed;
     }
     Ok(velocity)
 }
