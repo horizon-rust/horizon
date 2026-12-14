@@ -1368,7 +1368,8 @@ impl Game<'_> {
         self.bind_guest_residency(&mut hub);
         self.passages.record_on(&mut hub);
         hub.rule_registry = self.level.rule_registry.clone();
-        hub.sync_attachments = !mod_api::__private::mods().is_empty();
+        hub.sync_attachments = !mod_api::__private::mods().is_empty()
+            || !mod_api::__private::general_entity_type_declarations().is_empty();
         hub.flat_world = self.world_flat;
         hub.debug_world = self.world_debug;
         let port = hub.lan.port;
@@ -2174,6 +2175,7 @@ impl Game<'_> {
             e.meta.push((8, serializer::INT, Value::Int(o.value)));
         }
         self.lan_object_states(out, drain_minecart_steps, after);
+        self.lan_general_states(out, after);
     }
 
     /// `LivingEntity.updateSynchronizedMobEffectParticles` while a native mod
