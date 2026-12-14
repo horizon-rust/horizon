@@ -1212,7 +1212,17 @@ fn register_block_entity_types(
         }
     }
     for block in mods.iter().flat_map(|m| &m.content.blocks) {
-        if let Some(kind) = horizon_client::lan::chunks::block_entity_type(&block.template) {
+        // A copper chest template has no `block_entity_type` arm of its own
+        // (its entity is the chest kind), so fall back to the stock item
+        // container type: without a registered template the stock container
+        // resolver cannot see what this block was templated on.
+        if let Some(kind) = horizon_client::lan::chunks::block_entity_type(&block.template)
+            .or_else(|| {
+                horizon_client::containers::BlockEntity::builtin_item_container_type(
+                    &block.template,
+                )
+            })
+        {
             types.template(block.id.clone(), block.template.clone(), kind.to_owned());
             // A template whose vanilla block holds items holds them here too, so a
             // content mod's chest opens as a chest.
@@ -1564,6 +1574,7 @@ fn not_built(
 pub(super) struct PreparedLoopContext {
     game: Arc<horizon_world::native_load_context::LoopContext>,
     audio: Option<horizon_world::native_load_context::LoopContext>,
+    particles: Option<horizon_world::native_load_context::LoopContext>,
     /// A server's context for the features it generates (`alter_ground`).
     worldgen: Option<horizon_world::native_load_context::WorldgenContext>,
 }
@@ -1625,10 +1636,12 @@ impl Game<'_> {
             .execution_role
             .is_client()
             .then(|| game.as_ref().clone());
+        let particles = audio.clone();
         let worldgen = self.is_logical_server().then(|| game.worldgen_context());
         PreparedLoopContext {
             game,
             audio,
+            particles,
             worldgen,
         }
     }
@@ -1640,6 +1653,9 @@ impl Game<'_> {
         self.setting_overrides.borrow_mut().clear();
         if let Some(audio) = context.audio {
             self.audio.set_loop_context(audio);
+        }
+        if let Some(particles) = context.particles {
+            self.particles.set_loop_context(particles);
         }
         if let Some(worldgen) = context.worldgen {
             horizon_world::native_worldgen_hooks::publish_context(Arc::new(worldgen));
