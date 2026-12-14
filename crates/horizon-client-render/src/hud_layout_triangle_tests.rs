@@ -1,6 +1,6 @@
 //! `GuiDraw::Triangles` through [`paint`]: per-corner ARGB colours, current pose and clip,
 //! and whole-call refusal of non-finite corners (before or after the pose).
-use super::{GuiDraw, GuiVertex, PoseOp, abgr, paint};
+use super::{GuiDraw, GuiVertex, PoseOp, paint};
 use crate::hud::{HudAtlas, HudBatch};
 
 fn atlas() -> HudAtlas {
@@ -37,9 +37,11 @@ fn shaded_triangles_land_in_the_batch_under_the_current_pose_with_packed_colours
             GuiDraw::Pop,
         ],
     );
-    let a = ([12.0, 26.0], abgr(red));
-    let b = ([18.0, 26.0], abgr(green));
-    let c = ([12.0, 35.0], abgr(blue));
+    // Literal packed RGBA expectations (not `abgr(..)`), so a red/blue swap in `abgr`
+    // cannot pass by construction: red 0x80FF_0000 packs to 0x8000_00FF, blue to 0x40FF_0000.
+    let a = ([12.0, 26.0], 0x8000_00FF);
+    let b = ([18.0, 26.0], 0xFF00_FF00);
+    let c = ([12.0, 35.0], 0x40FF_0000);
     assert_eq!(vertices(&batch), [a, b, c, a, c, c]);
 }
 
@@ -64,6 +66,17 @@ fn a_clipped_shaded_triangle_stays_in_the_clip_and_keeps_its_colour_ramp() {
             .vertices
             .iter()
             .all(|v| v.pos[0] >= 0.0 && v.pos[0] <= 10.0 && v.pos[1] >= 0.0 && v.pos[1] <= 4.0)
+    );
+    // The uncut corner keeps its literal packed colour: top is ARGB red 0xFFFF_0000,
+    // packed RGBA 0xFF00_00FF (the midpoint below is red/blue-symmetric and cannot pin the swap).
+    assert_eq!(
+        batch
+            .vertices
+            .iter()
+            .find(|v| v.pos == [0.0, 0.0])
+            .expect("uncut corner at (0, 0)")
+            .color,
+        0xFF00_00FF
     );
     // Halfway down the vertical edge (0, 4), the colour is halfway between top and bottom.
     let mid = batch
