@@ -2182,6 +2182,27 @@ pub fn stuck_in_body(
     light: u32,
     out: &mut Vec<Vertex>,
 ) {
+    stuck_in_body_with_posed(
+        m, id, alpha, camera, data, count, on_surface, item, uv, light, None, out,
+    );
+}
+
+/// [`stuck_in_body`] using an accepted humanoid pose snapshot when present.
+#[allow(clippy::too_many_arguments)]
+pub fn stuck_in_body_with_posed(
+    m: &Mob,
+    id: i32,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    count: i32,
+    on_surface: bool,
+    item: &Part,
+    uv: [f32; 4],
+    light: u32,
+    posed: Option<&mod_api::PosedParts>,
+    out: &mut Vec<Vertex>,
+) {
     if count <= 0 {
         return;
     }
@@ -2195,6 +2216,11 @@ pub fn stuck_in_body(
         .unwrap_or_else(|| m.kind.model.clone());
     let mut poses = Poses::new(&model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    if let Some(posed) = posed
+        && anim::extracts_humanoid(m)
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     // A part the model lacks has no cubes, which ends the copies as before.
     let cubes = BODY_PARTS.map(|name| find_part(&model, name).map(cube_bounds).unwrap_or_default());
     for stuck in stuck_placements(id, count, on_surface, |part| cubes[part].len()) {
