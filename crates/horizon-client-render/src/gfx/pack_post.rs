@@ -5662,7 +5662,7 @@ impl PackPost {
     /// Runs the pack over the world drawn into `world` (colour) and `world_depth`, then draws
     /// the result onto `screen`. `false` where video memory had no room for what the frame
     /// draws into (`targets.rs`): nothing reached `screen`, and the frame is given up.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[allow(clippy::too_many_arguments)]
     pub fn run(
         &mut self,
