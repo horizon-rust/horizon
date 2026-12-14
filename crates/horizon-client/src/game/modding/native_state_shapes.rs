@@ -1,5 +1,5 @@
 //! Shape queries for a supplied state without replacing the block in the world.
-use super::{Dim, Game, Mob, boats, dragon, perspective, tnt};
+use super::{Dim, Game, perspective};
 use horizon_client::{
     block_entity_anim::BlockEntityAnims, collisions::SceneCollisions, world::World,
 };
@@ -126,67 +126,29 @@ impl Game<'_> {
         if shape.is_empty() {
             return Ok(true);
         }
-        let boxed = |(lo, hi): ([f64; 3], [f64; 3])| {
-            Aabb::new(
-                Vec3::new(lo[0], lo[1], lo[2]),
-                Vec3::new(hi[0], hi[1], hi[2]),
-            )
-        };
         let check =
             |bounds: Aabb| shape_meets_box(shape, bounds).map_err(|_| LevelReadError::Unavailable);
         let dim = if level.dimension() == self.dim.key() {
-            for bounds in self
-                .carts
-                .iter()
-                .map(|c| {
-                    let p = c.position;
-                    Aabb::new(
-                        Vec3::new(p.x - 0.49, p.y, p.z - 0.49),
-                        Vec3::new(p.x + 0.49, p.y + 0.7, p.z + 0.49),
-                    )
-                })
-                .chain(self.mobs.iter().filter(|m| !m.removed).map(Mob::bounds))
-                .chain(
-                    self.armor_stands
-                        .iter()
-                        .filter(|s| !s.marker)
-                        .map(|s| s.bounds()),
-                )
-                .chain(self.boats.iter().map(boats::Boat::bounds))
-                .chain(self.crystals.iter().map(dragon::Crystal::bounds))
-                .chain(self.tnts.iter().map(tnt::PrimedTnt::bounds))
-                .chain(
-                    self.falling
-                        .iter()
-                        .map(|f| horizon_client::falling_block::bounds(f.position)),
-                )
-            {
-                if check(bounds)? {
-                    return Ok(false);
-                }
-            }
-            if !self.lan_acting_fake
-                && !self.spectator()
-                && let Some(player) = self.player.as_ref()
-                && check(player.bounds())?
-            {
-                return Ok(false);
-            }
             self.dim
         } else {
-            let parked = self
-                .levels
-                .parked_of(level.dimension_id())
-                .ok_or(LevelReadError::Stale)?;
-            for bounds in parked.building_blocker_boxes() {
-                if check(bounds)? {
-                    return Ok(false);
-                }
-            }
-            Dim::from_name(level.dimension_id().into())
+            Dim::from_id(level.dimension_id())
         };
+        for bounds in self
+            .level_building_blocker_boxes(dim)
+            .ok_or(LevelReadError::Stale)?
+        {
+            if check(bounds)? {
+                return Ok(false);
+            }
+        }
+        if dim == self.dim
+            && let Some(bounds) = self.acting_building_bounds()
+            && check(bounds)?
+        {
+            return Ok(false);
+        }
         if self.lan_acting.is_some() {
-            for bounds in self.lan_building_boxes.boxes(dim).into_iter().map(boxed) {
+            for bounds in self.lan_building_boxes.bounds(dim) {
                 if check(bounds)? {
                     return Ok(false);
                 }
@@ -330,6 +292,18 @@ mod tests {
             assert_eq!(overworld.is_unobstructed(game, pos, stone), Ok(true));
             game.armor_stands.get_mut(0).unwrap().marker = false;
 
+            // The body is still in its list, but a pending discard hides it even
+            // when the level is parked. Aborting must bring the obstruction back.
+            let stand = game.entity(101).unwrap();
+            let seal = game.transaction_open();
+            assert!(stand.discard(game));
+            assert_eq!(overworld.is_unobstructed(game, pos, stone), Ok(true));
+            assert_eq!(game.enter_command_level(Dim::Nether), Some(Dim::Overworld));
+            assert_eq!(overworld.is_unobstructed(game, pos, stone), Ok(true));
+            assert_eq!(game.enter_command_level(Dim::Overworld), Some(Dim::Nether));
+            game.transaction_close(&seal, false);
+            assert_eq!(overworld.is_unobstructed(game, pos, stone), Ok(false));
+
             // Parking the Overworld by entering the Nether still sees the stand in Overworld.
             assert!(game.enter_command_level(Dim::Nether).is_some());
             assert_eq!(overworld.is_unobstructed(game, pos, stone), Ok(false));
@@ -399,52 +373,44 @@ mod tests {
                 },
             )
             .unwrap();
-            let (tx, _rx) = mpsc::channel();
-            let mut guest = Guest::new(
-                Joined {
-                    conn: 2,
-                    uuid: 2,
-                    name: "Body".into(),
-                    properties: Vec::new(),
-                    info: ClientInformation::new(2),
-                    brand: "test".into(),
-                    sender: PlayerSender::new(tx, Arc::default()),
-                    latency: Arc::new(AtomicI32::new(0)),
-                    address: "127.0.0.1:25565".parse().unwrap(),
-                    expected: false,
-                },
-                2,
-                [6.5, 64.0, 6.5],
-                0,
-            );
-            guest.placed = true;
-            guest.loaded = true;
-            guest.dead = true;
-            guest.health = 0.0;
-            guest.death_time = 0;
-            game.lan.as_mut().unwrap().hub.guests.push(guest);
-
-            assert_eq!(
-                overworld.is_unobstructed(game, [6, 64, 6], stone),
-                Ok(false)
-            );
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .guests
-                .update(0, |g| g.death_time = 19);
-            assert_eq!(
-                overworld.is_unobstructed(game, [6, 64, 6], stone),
-                Ok(false)
-            );
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .guests
-                .update(0, |g| g.death_time = 20);
-            assert_eq!(overworld.is_unobstructed(game, [6, 64, 6], stone), Ok(true));
+            for (conn, name, x) in [(2, "Body", 6.5), (3, "Builder", 12.5)] {
+                let (tx, _rx) = mpsc::channel();
+                let mut guest = Guest::new(
+                    Joined {
+                        conn,
+                        uuid: u128::from(conn),
+                        name: name.into(),
+                        properties: Vec::new(),
+                        info: ClientInformation::new(2),
+                        brand: "test".into(),
+                        sender: PlayerSender::new(tx, Arc::default()),
+                        latency: Arc::new(AtomicI32::new(0)),
+                        address: "127.0.0.1:25565".parse().unwrap(),
+                        expected: false,
+                    },
+                    conn as i32,
+                    [x, 64.0, 6.5],
+                    0,
+                );
+                guest.placed = true;
+                guest.loaded = true;
+                game.lan.as_mut().unwrap().hub.guests.push(guest);
+            }
+            for (tick, clear) in [(0, false), (19, false), (20, true)] {
+                game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                    g.dead = true;
+                    g.health = 0.0;
+                    g.death_time = tick;
+                });
+                let query = |g: &Game<'_>| overworld.is_unobstructed(g, [6, 64, 6], stone);
+                assert_eq!(query(game), Ok(clear));
+                game.as_guest(2, |g| {
+                    assert_eq!(query(g), Ok(clear));
+                    g.as_guest(3, |nested| assert_eq!(query(nested), Ok(clear)))
+                        .unwrap();
+                })
+                .unwrap();
+            }
         });
     }
 }

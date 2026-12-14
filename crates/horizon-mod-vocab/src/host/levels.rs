@@ -932,7 +932,8 @@ pub trait LevelsBackend {
     /// This is the empty-context form of the obstruction test `BlockItem.canPlace`
     /// runs before placing a block (no entity is excepted, and shapes that depend on
     /// an entity context use the empty context). The state need not be the block
-    /// stored at `pos`; a state with an empty collision shape is always unobstructed.
+    /// stored at `pos`. On a valid server level an empty collision shape returns
+    /// `Ok(true)`. A fake player acting for a mod has no body in the level.
     ///
     /// Counts non-removed, non-spectator entities whose `blocksBuilding` is true
     /// (players, mobs, minecarts, boats, non-marker armor stands, end crystals,

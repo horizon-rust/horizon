@@ -3744,31 +3744,6 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_player_blocks_building_until_its_body_is_removed() {
-        let mut guest = guest_at([0.5, 64.0, 0.5]);
-        guest.placed = true;
-        guest.loaded = true;
-        assert!(guest.blocks_building());
-
-        guest.dead = true;
-        guest.health = 0.0;
-        assert!(guest.blocks_building());
-        for _ in 0..19 {
-            assert!(!guest.tick_death());
-            assert!(guest.blocks_building());
-        }
-        assert!(guest.tick_death());
-        assert!(!guest.blocks_building());
-
-        // Spectator never blocks building even when alive.
-        let mut spectator = guest_at([0.5, 64.0, 0.5]);
-        spectator.placed = true;
-        spectator.loaded = true;
-        spectator.game_mode = SPECTATOR;
-        assert!(!spectator.blocks_building());
-    }
-
-    #[test]
     fn the_client_has_loaded_once_it_says_so_or_after_60_ticks_and_not_while_dead() {
         let mut g = guest_at([0.0; 3]);
         assert!(!g.client_loaded());

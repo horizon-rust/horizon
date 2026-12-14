@@ -216,6 +216,30 @@ fn listed_guest(conn: u32) -> Guest {
     guest
 }
 
+/// Compared with `VanillaEntityObstructionOracle` by the entity obstruction harness.
+#[test]
+fn a_dead_player_blocks_building_until_its_body_is_removed() {
+    let mut guest = listed_guest(2);
+    let probe = |guest: &Guest, state: &str, expected: bool| {
+        let clear = building_player(guest).bounds.is_none();
+        println!("player-clear {state} {clear}");
+        assert_eq!(clear, expected, "{state}");
+    };
+    probe(&guest, "alive", false);
+    guest.game_mode = horizon_client::lan::guest::SPECTATOR;
+    probe(&guest, "spectator", true);
+    guest.game_mode = 0;
+    guest.dead = true;
+    guest.health = 0.0;
+    probe(&guest, "death-0", false);
+    for _ in 0..19 {
+        guest.tick_death();
+    }
+    probe(&guest, "death-19", false);
+    guest.tick_death();
+    probe(&guest, "death-20", true);
+}
+
 /// The bodies kept by write (`built_bodies`, then `refresh_bodies` after each burst of writes)
 /// are the bodies built afresh from the guests, to the bit, after every burst of whatever the
 /// guest list allows: moves, deaths, modes, poses, dimensions, a change of kind, joins, leaves,
