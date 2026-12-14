@@ -14,7 +14,7 @@ pub trait Hooks {
 
 `Hooks::register_render_pipelines` is the client registration-phase counterpart of NeoForge's
 `RegisterRenderPipelinesEvent` (and of 1.21.1's `RegisterShadersEvent`, which it replaced). A
-pipeline is plain data: its id, a WGSL fragment shader in the mod's assets, a blend mode and a
+pipeline is plain data: its id, shader assets, a blend mode and a
 depth mode. No GPU object or shader handle crosses the mod API, so a native mod and a wasm mod
 register the same way.
 
@@ -49,6 +49,13 @@ fn pipeline_fragment(input: PipelineInput) -> vec4<f32> {
 mod render colour rule (`docs/design/mod-api/mod-render-colour.md`): the function reads and returns linear
 light, 1.0 is paper white, more is brighter, and alpha is coverage. A file that declares its own
 bindings or entry points is refused.
+
+For vanilla-style GLSL, use `RenderPipeline::vertex_shader` to pair a `.vsh` and `.fsh`
+under `assets/<namespace>/shaders/core/`. The vertex inputs are `Position`, `UV0` and `Color`.
+`Globals`, `Projection`, `DynamicTransforms` and `Fog` are supplied by the renderer. Textured
+pipelines can declare `uniform sampler2D Sampler0;` and include `<horizon:pipeline_sprite.glsl>`.
+`Color` and `sampleSprite(uv)` provide linear RGB. Return linear RGB from the fragment shader;
+Horizon encodes it for the frame. Alpha remains coverage.
 
 Resolve the pipeline with `host.render_assets().render_pipeline(&id)` in `client_setup` and again
 in `client_resources_reloaded`, then draw with `WorldDrawContext::pipeline_quads` from

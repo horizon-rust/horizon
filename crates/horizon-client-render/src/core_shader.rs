@@ -146,7 +146,7 @@ pub(crate) fn translate_core_mapped(
         defines,
         include,
         glue,
-        provided,
+        (provided, &[]),
         fragment_glue,
     )
     .map_err(CoreStageError::into_message)
@@ -158,45 +158,24 @@ pub(crate) fn translate_core_in_dirs(
     defines: &[&str],
     include: &dyn Fn(&str) -> Option<String>,
     glue: &Glue,
-    provided: &dyn Fn(&str) -> bool,
+    (provided, reserved): (&dyn Fn(&str) -> bool, &[&str]),
     fragment_glue: Option<&FragmentGlue<'_>>,
 ) -> Result<CoreProgram, CoreStageError> {
-    let vertex_text = glsl_fixups::fixups(&strip_null_directives(&strip_comments(
-        &expand(vertex.src, vertex.dir, include).map_err(CoreStageError::Vertex)?,
-    )));
-    let fragment_text = glsl_fixups::fixups(&strip_null_directives(&strip_comments(
-        &expand(fragment.src, fragment.dir, include).map_err(CoreStageError::Fragment)?,
-    )));
     let mut names = Names::default();
-    let (vertex_code, vertex_prelude_lines) =
-        rewrite(&vertex_text, ShaderStage::Vertex, glue, &mut names, None)
-            .map_err(CoreStageError::Vertex)?;
-    let vertex = compile(
-        ShaderStage::Vertex,
-        &vertex_code,
-        vertex_prelude_lines,
-        defines,
-        &names,
-        provided,
-    )
-    .map_err(CoreStageError::Vertex)?;
-    let (fragment_code, fragment_prelude_lines) = rewrite(
-        &fragment_text,
-        ShaderStage::Fragment,
-        glue,
-        &mut names,
-        fragment_glue,
-    )
-    .map_err(CoreStageError::Fragment)?;
-    let fragment = compile(
-        ShaderStage::Fragment,
-        &fragment_code,
-        fragment_prelude_lines,
-        defines,
-        &names,
-        provided,
-    )
-    .map_err(CoreStageError::Fragment)?;
+    // Reserve fixed host bindings before scanning even inactive preprocessor branches.
+    for name in reserved {
+        names.other_binding(name);
+    }
+    let mut stage = |input: CoreStage<'_>, kind, fragment_glue: Option<&FragmentGlue<'_>>| {
+        let mut map = SourceMap::default();
+        let expanded = expand_mapped(input.src, input.dir, include, Some(&mut map))?;
+        let text = glsl_fixups::fixups(&strip_null_directives(&strip_comments(&expanded)));
+        let code = rewrite(&text, kind, glue, &mut names, fragment_glue, &mut map)?;
+        compile(kind, &code, &map, defines, &names, provided)
+    };
+    let vertex = stage(vertex, ShaderStage::Vertex, None).map_err(CoreStageError::Vertex)?;
+    let fragment =
+        stage(fragment, ShaderStage::Fragment, fragment_glue).map_err(CoreStageError::Fragment)?;
     let given = locations(&vertex, false);
     if let Some(missing) = locations(&fragment, true)
         .into_iter()
@@ -226,6 +205,52 @@ pub(crate) fn expand(
     dir: &str,
     include: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, String> {
+    expand_mapped(text, dir, include, None)
+}
+
+/// Record only discontinuities, not a path or a line number per shader line.
+#[derive(Default)]
+struct SourceMap {
+    files: Vec<String>,
+    // First expanded line, file (zero is the stage), first original line.
+    spans: Vec<(usize, usize, usize)>,
+    // First rewritten line, expanded line that produced it.
+    rewrites: Vec<(usize, usize)>,
+    expanded: usize,
+}
+
+impl SourceMap {
+    fn location(&self, raw: usize) -> String {
+        let i = self.rewrites.partition_point(|&(start, _)| start <= raw);
+        let line = match self.rewrites[..i].last() {
+            Some(&(start, original)) => original + raw - start,
+            None => raw,
+        };
+        let i = self.spans.partition_point(|&(start, _, _)| start <= line);
+        let Some(&(start, file, original)) = self.spans[..i].last() else {
+            return format!("line {line}");
+        };
+        let line = original + line - start;
+        if file == 0 {
+            return format!("line {line}");
+        }
+        let id = &self.files[file - 1];
+        let path = id.replace(':', "/");
+        format!("assets/{path}: line {line}")
+    }
+}
+
+fn expand_mapped(
+    text: &str,
+    dir: &str,
+    include: &dyn Fn(&str) -> Option<String>,
+    map: Option<&mut SourceMap>,
+) -> Result<String, String> {
+    struct Output<'a> {
+        text: String,
+        map: Option<&'a mut SourceMap>,
+        file: usize,
+    }
     fn walk(
         text: &str,
         dir: &str,
@@ -233,12 +258,12 @@ pub(crate) fn expand(
         seen: &mut HashSet<String>,
         pastes: &mut u32,
         depth: u32,
-        out: &mut String,
+        output: &mut Output<'_>,
     ) -> Result<(), String> {
         if depth > 16 {
             return Err("includes nest more than 16 deep".into());
         }
-        for line in text.lines() {
+        for (number, line) in text.lines().enumerate() {
             let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
             let target = directive.and_then(|d| {
                 d.strip_prefix("include")
@@ -254,18 +279,31 @@ pub(crate) fn expand(
                     }
                     let file = include(&id).ok_or_else(|| format!("{id} not found"))?;
                     let parent = &id[..id.rfind('/').map_or(id.len(), |i| i + 1)];
-                    walk(&file, parent, include, seen, pastes, depth + 1, out)?;
+                    let caller = output.file;
+                    if let Some(map) = &mut output.map {
+                        map.files.push(id.clone());
+                        output.file = map.files.len();
+                    }
+                    walk(&file, parent, include, seen, pastes, depth + 1, output)?;
+                    output.file = caller;
                 }
-                out.push('\n');
-            } else if directive
+            } else if !directive
                 .is_some_and(|d| d.starts_with("version") || d.starts_with("extension"))
             {
-                out.push('\n');
-            } else {
-                out.push_str(line);
-                out.push('\n');
+                output.text.push_str(line);
             }
-            if out.len() > MAX_EXPANDED {
+            output.text.push('\n');
+            if let Some(map) = &mut output.map {
+                map.expanded += 1;
+                if map
+                    .spans
+                    .last()
+                    .is_none_or(|&(_, file, _)| file != output.file)
+                {
+                    map.spans.push((map.expanded, output.file, number + 1));
+                }
+            }
+            if output.text.len() > MAX_EXPANDED {
                 return Err(format!(
                     "includes grow the shader past {MAX_EXPANDED} bytes"
                 ));
@@ -273,9 +311,13 @@ pub(crate) fn expand(
         }
         Ok(())
     }
-    let mut out = String::new();
+    let mut out = Output {
+        text: String::new(),
+        map,
+        file: 0,
+    };
     walk(text, dir, include, &mut HashSet::new(), &mut 0, 0, &mut out)?;
-    Ok(out)
+    Ok(out.text)
 }
 
 /// `<ns:path>` under `shaders/include` (`minecraft` when there's no namespace), or `"path"` from
@@ -489,7 +531,8 @@ fn rewrite(
     glue: &Glue,
     names: &mut Names,
     fragment_glue: Option<&FragmentGlue<'_>>,
-) -> Result<(String, usize), String> {
+    map: &mut SourceMap,
+) -> Result<String, String> {
     let vertex = stage == ShaderStage::Vertex;
     let mut out = String::from("#version 450 core\n");
     if vertex {
@@ -505,7 +548,8 @@ fn rewrite(
     }
     // Where the pack's own code starts: the glue above it is left as it is.
     let pack_start = out.len();
-    let prelude_lines = out.matches('\n').count();
+    let mut generated = out.matches('\n').count() + 1;
+    map.rewrites.push((generated, 1));
     let mut outputs: Vec<&str> = Vec::new();
     let mut color_output = false;
     let explicit: Vec<u32> = if vertex {
@@ -518,7 +562,8 @@ fn rewrite(
     } else {
         Vec::new()
     };
-    for source_line in text.lines() {
+    for (number, source_line) in text.lines().enumerate() {
+        let start = out.len();
         for line in declaration_lines(source_line) {
             if let Some(name) = block_name(line) {
                 let binding = BLOCKS
@@ -666,6 +711,14 @@ fn rewrite(
                 }
             }
         }
+        let count = out[start..].matches('\n').count();
+        if count != 1 {
+            for extra in 1..count {
+                map.rewrites.push((generated + extra, number + 1));
+            }
+            map.rewrites.push((generated + count, number + 2));
+        }
+        generated += count;
     }
     if !vertex {
         if let Some(glue) = fragment_glue {
@@ -681,9 +734,9 @@ fn rewrite(
                 glue.color,
             )
             .unwrap();
-            return Ok((code, prelude_lines));
+            return Ok(code);
         }
-        return Ok((out, prelude_lines));
+        return Ok(out);
     }
     // The pack's `gl_VertexID` and 26.3's `gl_VertexIndex` both mean vanilla's vertex number
     // (four per quad, an `int`): both read the glue's expression, which for a pipeline that
@@ -703,7 +756,7 @@ fn rewrite(
         glue.setup, glue.finish
     )
     .unwrap();
-    Ok((code, prelude_lines))
+    Ok(code)
 }
 
 /// `void main()` becomes `void hz_main()`.
@@ -732,7 +785,7 @@ fn rename_main(text: &str) -> String {
 fn compile(
     stage: ShaderStage,
     code: &str,
-    prelude_lines: usize,
+    map: &SourceMap,
     defines: &[&str],
     names: &Names,
     provided: &dyn Fn(&str) -> bool,
@@ -744,7 +797,7 @@ fn compile(
     }
     // Both recurse per level of the shader's nesting: on the stack sized for it.
     let (module, info) =
-        horizon_shaders::on_glsl_stack(|| parse_and_validate(&options, code, prelude_lines))??;
+        horizon_shaders::on_glsl_stack(|| parse_and_validate(&options, code, map))??;
     let entry = info.get_entry_point(0);
     for (handle, global) in module.global_variables.iter() {
         let Some(binding) = global.binding.as_ref().map(|b| b.binding) else {
@@ -766,7 +819,7 @@ fn compile(
 fn parse_and_validate(
     options: &Options,
     code: &str,
-    prelude_lines: usize,
+    map: &SourceMap,
 ) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
     let module = horizon_shaders::parse_glsl(options, code).map_err(|e| {
         const MAX_ERRORS: usize = 5;
@@ -779,11 +832,7 @@ fn parse_and_validate(
                 let start = e.meta.to_range().map_or(0, |r| r.start);
                 let raw_line = code[..start.min(code.len())].matches('\n').count() + 1;
                 let source = code.lines().nth(raw_line - 1).unwrap_or("").trim();
-                let line = raw_line
-                    .checked_sub(prelude_lines)
-                    .filter(|&l| l > 0)
-                    .unwrap_or(raw_line);
-                format!("line {line} ({source}): {}", e.kind)
+                format!("{} ({source}): {}", map.location(raw_line), e.kind)
             })
             .collect::<Vec<_>>()
             .join("; ");
@@ -1227,7 +1276,7 @@ mod tests {
         let err = compile(
             ShaderStage::Fragment,
             &code,
-            0,
+            &SourceMap::default(),
             &[],
             &Names::default(),
             &|_| true,

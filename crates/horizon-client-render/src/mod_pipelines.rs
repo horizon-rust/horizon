@@ -39,7 +39,8 @@ vec4 sampleSprite(vec2 uv) {
     vec2 origin = round(HorizonSpriteRect.xy * size);
     vec2 extent = max(round(HorizonSpriteRect.zw * size) - origin, vec2(1.0));
     vec2 local = clamp(floor(fract(uv) * extent), vec2(0.0), extent - vec2(1.0));
-    return texelFetch(Sampler0, ivec2(origin + local), 0);
+    vec4 texel = texelFetch(Sampler0, ivec2(origin + local), 0);
+    return vec4(pow(max(texel.rgb, vec3(0.0)), vec3(2.2)), texel.a);
 }
 #endif
 ";
@@ -50,7 +51,7 @@ const GLSL_GLUE: crate::core_shader::Glue<'static> = crate::core_shader::Glue {
     prelude: "layout(location = 0) in vec3 hz_pos;\n\
               layout(location = 1) in vec2 hz_uv;\n\
               layout(location = 2) in vec4 hz_color;",
-    setup: "Position = hz_pos; UV0 = hz_uv; Color = hz_color;",
+    setup: "Position = hz_pos; UV0 = hz_uv; Color = vec4(pow(max(hz_color.rgb, vec3(0.0)), vec3(2.2)), hz_color.a);",
     // Horizon's ProjMat already carries wgpu's reversed 0..1 depth (zZeroToOne).
     finish: "",
     vertex_id: "int(gl_VertexIndex)",
@@ -61,10 +62,10 @@ const GLSL_GLUE: crate::core_shader::Glue<'static> = crate::core_shader::Glue {
 const GLSL_FRAGMENT_GLUE: crate::core_shader::FragmentGlue<'static> =
     crate::core_shader::FragmentGlue {
         prelude: "",
-        color: "vec4(\
+        color: "vec4(pow(vec3(\
             hz_color.r > 0.0 ? min(hz_color.r, 65504.0) : 0.0,\
             hz_color.g > 0.0 ? min(hz_color.g, 65504.0) : 0.0,\
-            hz_color.b > 0.0 ? min(hz_color.b, 65504.0) : 0.0,\
+            hz_color.b > 0.0 ? min(hz_color.b, 65504.0) : 0.0), vec3(1.0 / 2.2)),\
             clamp(hz_color.a > 0.0 ? hz_color.a : 0.0, 0.0, 1.0)\
         )",
     };
@@ -462,7 +463,10 @@ fn translate_glsl(
         &define_refs,
         &include,
         &GLSL_GLUE,
-        &|name| textured && name == "SpriteRect",
+        (
+            &|name| textured && name == "SpriteRect",
+            if textured { &["SpriteRect"] } else { &[] },
+        ),
         Some(&GLSL_FRAGMENT_GLUE),
     )
     .map_err(|err| match err {
@@ -1326,7 +1330,7 @@ void main() {
         assert!(
             v_err.contains("assets/example/shaders/core/bad_v.vsh")
                 && v_err.contains("vertex shader")
-                && v_err.contains("line "),
+                && v_err.contains("line 5 ("),
             "{v_err}"
         );
 
@@ -1339,8 +1343,28 @@ void main() {
         assert!(
             f_err.contains("assets/example/shaders/core/bad_f.fsh")
                 && f_err.contains("fragment shader")
-                && f_err.contains("line "),
+                && f_err.contains("line 5 ("),
             "{f_err}"
+        );
+
+        let included = Pipelines::build(
+            &[pipeline("example:include", "example:bad_f").vertex_shader(id("example:ok"))],
+            1,
+            |path| match path {
+                "assets/example/shaders/core/bad_f.fsh" => Ok(broken_fsh.replace(
+                    "    fragColor = missing_symbol;",
+                    "#include <example:bad.glsl>",
+                )),
+                "assets/example/shaders/include/bad.glsl" => {
+                    Ok("// header\nfragColor = missing_symbol;".into())
+                }
+                _ => read(path),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            included.contains("assets/example/shaders/include/bad.glsl: line 2 ("),
+            "{included}"
         );
 
         // Optional broken GLSL pipeline resolves Invalid while a healthy one still resolves.

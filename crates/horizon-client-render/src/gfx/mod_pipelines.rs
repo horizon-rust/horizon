@@ -1256,10 +1256,20 @@ mod tests {
                 Identifier::parse("test:none").unwrap(),
             )),
             pipeline(3),
+            pipeline(4)
+                .vertex_shader(id(4))
+                .textured(PipelineTexture::Sprite(id(1))),
+            pipeline(5).vertex_shader(id(5)),
         ];
         let red_green = vec![255, 0, 0, 255, 0, 255, 0, 255];
         let set = Pipelines::build(&registered, 7, |file| {
-            Ok(if file.ends_with("p3.wgsl") {
+            Ok(if file.ends_with(".vsh") {
+                "#version 330\n#if 0\nlayout(std140) uniform Extra { vec4 unused; };\n#endif\nin vec3 Position;\nin vec4 Color;\nout vec4 tint;\nvoid main() { tint = Color; gl_Position = vec4(Position, 1.0); }"
+            } else if file.ends_with("p4.fsh") {
+                "#version 330\nuniform sampler2D Sampler0;\n#include <horizon:pipeline_sprite.glsl>\nin vec4 tint;\nout vec4 color;\nvoid main() { color = tint * sampleSprite(vec2(0.1)); }"
+            } else if file.ends_with("p5.fsh") {
+                "#version 330\nin vec4 tint;\nout vec4 color;\nvoid main() { color = vec4(0.5, tint.g, 0.0, 1.0); }"
+            } else if file.ends_with("p3.wgsl") {
                 PASS
             } else {
                 sample
@@ -1324,7 +1334,16 @@ mod tests {
             }
             vertices.extend(quad);
         }
-        let runs = [0, 1, 3].map(|slot| PipelineRun {
+        for left in [0.0, 32.0] {
+            let mut glsl = quad([left, 48.0, left + 32.0, 64.0], 2.0, [128, 128, 128, 255]);
+            for vertex in &mut glsl {
+                vertex.pos = view_proj()
+                    .project_point3(Vec3::from_array(vertex.pos))
+                    .to_array();
+            }
+            vertices.extend(glsl);
+        }
+        let runs = [0, 1, 3, 4, 5].map(|slot| PipelineRun {
             slot,
             stage: 4,
             quads: 1,
@@ -1347,5 +1366,17 @@ mod tests {
         assert_near(pixel(8, 24), green, 1.0, "the sprite, not the atlas's red");
         assert_near(pixel(40, 24), green, 1.0, "the sprite repeated");
         assert_near(pixel(8, 40), [255.0; 4], 1.0, "the untextured pipeline");
+        assert_near(
+            pixel(8, 56),
+            [0.0, 128.0, 0.0, 255.0],
+            1.0,
+            "GLSL sprite after an inactive block",
+        );
+        assert_near(
+            pixel(48, 56),
+            [186.0, 128.0, 0.0, 255.0],
+            1.0,
+            "GLSL linear output and vertex tint",
+        );
     }
 }

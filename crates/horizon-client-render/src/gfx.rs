@@ -11075,6 +11075,7 @@ impl Renderer {
             frame.weather_time,
         );
         let pack = self.pack_blocks(frame, fog, globals.fog_ends);
+        // Draw native world primitives with the world’s jittered projection and pixel widths.
         let world_primitives = !frame.title && {
             let (uploads, encoder) = (&mut self.uploads, &mut encoder);
             self.world_primitives
