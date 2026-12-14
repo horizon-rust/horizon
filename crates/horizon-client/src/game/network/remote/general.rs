@@ -195,6 +195,8 @@ impl Game<'_> {
                 let uuid = spawn.uuid;
                 let position = spawn.position;
                 let kind = spawn.kind.clone();
+                let kind_for_row = spawn.kind.clone();
+                let (yaw, pitch) = (spawn.yaw, spawn.pitch);
                 let occupied = r.entities.contains_key(&id);
                 if !r.general_entities.spawn(spawn, occupied) {
                     return;
@@ -212,6 +214,32 @@ impl Game<'_> {
                         vehicle: None,
                     },
                 );
+                // The draw (`general_entity_geometry`) reads the resident rows, and
+                // the server's rows never reach this client: give the entity one.
+                if let Some(slot) = crate::game::general::general_type_catalog().slot(&kind_for_row) {
+                    let at = Vec3::new(position[0], position[1], position[2]);
+                    self.resident_entities.general.rows.retain(|row| row.id != id as u32);
+                    self.resident_entities.general.rows.push(crate::game::general::GeneralRow {
+                        id: id as u32,
+                        uuid: [0; 4],
+                        join: horizon_client::join_seq::JoinSeq::UNJOINED,
+                        type_slot: slot,
+                        position: at,
+                        previous: at,
+                        velocity: Vec3::ZERO,
+                        rotation: [yaw, pitch],
+                        previous_rotation: [yaw, pitch],
+                        age: 0,
+                        dimensions_override: None,
+                        render_bounds_override: None,
+                        fall_distance: 0.0,
+                        payload_version: 0,
+                        payload_bytes: Vec::new(),
+                        mount: None,
+                        attachment_lifetime: Default::default(),
+                        base: Default::default(),
+                    });
+                }
             }
         }
     }
