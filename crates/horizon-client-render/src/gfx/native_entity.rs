@@ -237,6 +237,9 @@ const PREFIX: &str = "horizon_vanilla_";
 const ENTRIES: &str = "
 // The manifest's `[entity] coverage`: true for `pack`.
 override horizon_entity_coverage_pack: bool = false;
+// The hand's pipeline, drawn over the finished frame at the window's size, not the world's:
+// `screen` comes from the vertex's own projection there.
+override horizon_entity_overlay: bool = false;
 struct horizon_entity_out {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -258,6 +261,8 @@ struct horizon_entity_out {
     // quad as, `EntityInput.kind` + 1, or 0 for one Horizon draws itself. Bit 6: a retained
     // block entity's, which Horizon draws without HDR's mark. From bit 8: entity.wgsl's `tier`.
     @location(10) @interpolate(flat) flags: u32,
+    // The vertex's clip position, for `screen` where the pass isn't the world's size.
+    @location(11) screen_clip: vec4<f32>,
 }
 fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
     light: vec4<u32>, normal: vec4<f32>, glint_uv: vec2<f32>, kind: u32) -> horizon_entity_out {
@@ -303,6 +308,7 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
     let blended = ((layer >> 24u) & 1u) | u32(o == 15u || o == 32u || o == 33u);
     out.flags = v.cull | (full << 1u) | (blended << 2u) | (staged << 3u)
         | (((layer >> 16u) & 0xffu) << 8u)@entity_material_flags@;
+    out.screen_clip = out.clip;
     return out;
 }
 @vertex fn horizon_entity_vs(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
@@ -377,13 +383,16 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
     let lightmap = textureSampleLevel(horizon_vanilla_lightmap, horizon_vanilla_lightmap_sampler,
         clamp(light / 256.0 + 0.5 / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0)), 0.0).rgb;
     let colored = horizon_vanilla_native_colored_light(position);
+    let ndc = in.screen_clip.xy / in.screen_clip.w;
+    let screen = select(in.clip.xy / frame.resolution, vec2(0.5, -0.5) * ndc + 0.5,
+        horizon_entity_overlay);
     let lit = entity(EntityInput(horizon_decode_rgba(albedo), horizon_decode_rgba(tint),
         // Vanilla's texel says how much of the surface is kept, the stage's how much goes.
         vec4(horizon_decode(in.overlay_color.rgb), 1.0 - in.overlay_color.a),
         horizon_decode(lightmap), horizon_decode(vec3(shade)).x, position,
         ((in.flags >> 1u) & 1u) != 0u, horizon_entity_normal(position), kind - 1u,
         horizon_decode(colored), (in.flags & 4u) != 0u, min(light / 240.0, vec2(1.0)),
-        in.uv, in.clip.xy / frame.resolution@entity_material@@light_source@)).color;
+        in.uv, screen@entity_material@@light_source@)).color;
     // `entity_color`'s alpha test and blend weight: the texture's alpha times the layer's
     // opacity (the vertex alpha, 1 past a dissolve mask), unless the pack's `[entity] coverage`
     // is `pack` and its returned alpha decides. A cutout item run blends nothing, so its
@@ -669,12 +678,16 @@ impl NativeEntity {
         let pack = manifest.entity_coverage == horizon_shader_api::Coverage::Pack;
         constants.push(("horizon_entity_coverage_pack", f64::from(u8::from(pack))));
         // The hand's: on the overlays' target, which holds vanilla's gamma (the hand is staged
-        // only on such a frame).
+        // only on such a frame), and at the window's size.
+        let hand_frame = super::linear_blend::frame_constants(overlay, false);
         let mut hand_constants = constants.clone();
-        let [(_, write_light), (_, linear)] = super::linear_blend::frame_constants(overlay, false);
-        let n = hand_constants.len();
-        hand_constants[n - 3].1 = write_light;
-        hand_constants[n - 2].1 = linear;
+        for (name, value) in &mut hand_constants {
+            let own = name.strip_prefix(PREFIX);
+            if let Some(&(_, v)) = hand_frame.iter().find(|(n, _)| own == Some(*n)) {
+                *value = v;
+            }
+        }
+        hand_constants.push(("horizon_entity_overlay", 1.0));
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
