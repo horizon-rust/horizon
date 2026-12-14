@@ -8310,8 +8310,6 @@ impl Game<'_> {
         };
         let target = self.mob_entity(&self.mobs[index]);
         let parent_id = self.mobs[index].id;
-        // `Zombie.onOffspringSpawnedFromEgg` rolls from the parent's random.
-        let mut parent_random = self.mobs[index].random.clone();
         let special = self.local_difficulty(at).special();
         // SpawnEggItem.spawnOffspringFromSpawnEgg: `type.create(level, SPAWN_ITEM_USE)`
         // creates the baby without finalizeSpawn, and `snapTo(pos, 0, 0)` faces
@@ -8375,6 +8373,9 @@ impl Game<'_> {
             horizon_client::entity_nbt::apply_item_components(child, &stack);
         }
         self.apply_spawn_egg_entity_data(id, &stack, false);
+        // `Zombie.onOffspringSpawnedFromEgg` rolls from the parent's random,
+        // copied after the breed draws above so the write-back keeps them.
+        let mut parent_random = self.mobs[index].random.clone();
         if let Some(child) = self.mobs.iter_mut().find(|m| m.id == id) {
             horizon_client::mobs::finalize::zombie_egg_pick_up_loot(
                 child,

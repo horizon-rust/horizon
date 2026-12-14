@@ -150,6 +150,12 @@ fn an_egg_on_your_own_wolf_gives_a_tame_pup_of_yours() {
             child.extra.sound_variant, voice,
             "{kind}: the parent's own random picks the voice"
         );
+        let parent = game.mobs.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(
+            parent.random.state(),
+            expected.state(),
+            "{kind}: the parent's random keeps the breed draws"
+        );
         // The collar mix is `DyeColor.getMixedColor(level, c, c)`: no recipe
         // mixes a colour with itself, so the level's random answers it.
         let _ = level.next_boolean();
