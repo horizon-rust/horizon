@@ -18,10 +18,12 @@ mod tests {
                 Ok(None)
             );
 
-            // Logical writes (set_mapping_down / logical keys / mouse hold) do not affect physical state.
+            // Logical writes (held keys / mouse hold) do not affect physical state.
+            // (`set_mapping_down` needs a player; the fixture has none.)
             game.screen = crate::game::Screen::Playing;
-            game.set_mapping_down("key.forward", true).unwrap();
-            game.set_mapping_down("key.attack", true).unwrap();
+            game.keys
+                .press(KeyCode::KeyW, horizon_client::held::Source::Mod);
+            game.left = true;
             assert!(
                 ClientInputClientHost::mapping(game, "key.forward")
                     .unwrap()
@@ -63,8 +65,8 @@ mod tests {
             );
             game.physical_keys.clear();
 
-            // Mouse-bound mapping reads physical_buttons, including side and higher buttons.
-            game.physical_buttons.insert(MouseButton::Left);
+            // Mouse-bound mapping reads the raw button identity, including side and higher buttons.
+            game.raw_physical_buttons.insert(MouseButton::Left);
             assert_eq!(
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(true))
@@ -77,7 +79,7 @@ mod tests {
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(false))
             );
-            game.physical_buttons.insert(MouseButton::Back);
+            game.raw_physical_buttons.insert(MouseButton::Back);
             assert_eq!(
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(true))
@@ -89,7 +91,7 @@ mod tests {
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(false))
             );
-            game.physical_buttons.insert(MouseButton::Other(5));
+            game.raw_physical_buttons.insert(MouseButton::Other(5));
             assert_eq!(
                 ClientInputClientHost::mapping_physical_down(game, "key.attack"),
                 Ok(Some(true))
@@ -98,6 +100,18 @@ mod tests {
             assert!(!ScreensClientHost::is_key_down(game, "key.mouse.1"));
             assert!(!ScreensClientHost::is_key_down(game, "key.mouse.0"));
             assert!(!ScreensClientHost::is_key_down(game, "not-a-key"));
+
+            // A cancelled press (out of physical_keys) and inputs set aside
+            // for the loading-overlay preview still read as physically held.
+            game.rejected_keys.insert(KeyCode::KeyW);
+            assert!(ScreensClientHost::is_key_down(game, "key.keyboard.w"));
+            game.rejected_keys.clear();
+            game.loading_overlay_preview_input.keys.insert(KeyCode::KeyW);
+            game.loading_overlay_preview_input
+                .buttons
+                .insert(MouseButton::Right);
+            assert!(ScreensClientHost::is_key_down(game, "key.keyboard.w"));
+            assert!(ScreensClientHost::is_key_down(game, "key.mouse.right"));
 
             // Unbound mapping answers Ok(Some(false)).
             game.settings

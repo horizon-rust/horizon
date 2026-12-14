@@ -157,9 +157,17 @@ impl Game<'_> {
     /// Unknown names are not down. Modifier combinations use `ClientHost::modifiers`.
     pub(in crate::game) fn is_key_down(&self, key: &str) -> bool {
         if let Some(code) = horizon_client::keybinds::key_code(key) {
+            // A cancelled first press leaves `physical_keys` (gameplay must
+            // not hold it) and a loading-overlay preview moves held keys
+            // aside; both are still physically held until released.
             self.physical_keys.contains(&code)
+                || self.rejected_keys.contains(&code)
+                || self.loading_overlay_preview_input.keys.contains(&code)
         } else if let Some(button) = horizon_client::keybinds::mouse_button(key) {
-            self.physical_buttons.contains(&button)
+            // Raw (pre-emulation) buttons, as for keys: a cancelled press
+            // leaves `physical_buttons`, and the preview sets buttons aside.
+            self.raw_physical_buttons.contains(&button)
+                || self.loading_overlay_preview_input.buttons.contains(&button)
         } else {
             false
         }
