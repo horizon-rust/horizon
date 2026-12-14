@@ -894,6 +894,22 @@ pub fn head_skin(
     downloads: &mut Downloader,
     atlas: impl Fn(&str) -> bool,
 ) -> String {
+    head_skin_paced(profile, resolver, downloads, atlas, false)
+}
+
+/// [`head_skin`] with the caller's profile-lookup pacing: `paced` callers (a
+/// mod's `GuiDraw::PlayerFace` draws) spend the shared lookup budget and
+/// leave the last fetch slot to the game, as [`Resolver::state`] does, while
+/// unpaced (the game's own heads) use [`Resolver::state_for_game`]. Either
+/// way a pending lookup answers the profile's default skin and a later call
+/// retries, so nothing blocks on the network.
+fn head_skin_paced(
+    profile: &serde_json::Value,
+    resolver: &mut Resolver,
+    downloads: &mut Downloader,
+    atlas: impl Fn(&str) -> bool,
+    paced: bool,
+) -> String {
     // The profile's skin patch, decoded once: a malformed `texture` drops
     // that field (and falls through to the profile's own skin below), as
     // `Patch.MAP_CODEC`'s partial value does in vanilla.
@@ -909,7 +925,11 @@ pub fn head_skin(
         if p.info.textures.is_some() {
             return None;
         }
-        match resolver.state_for_game(key) {
+        match if paced {
+            resolver.state(key)
+        } else {
+            resolver.state_for_game(key)
+        } {
             Resolve::Done(Some(profile)) => {
                 let (_, value, signature) = profile
                     .properties
@@ -958,7 +978,10 @@ pub fn head_skin(
 
 /// `PlayerSkinRenderCache.getOrDefault` for an id-only profile (`ResolvableProfile.createUnresolved(UUID)`):
 /// resolves the profile and downloads its skin without blocking, returning the atlas sprite key
-/// once uploaded or the UUID's default skin until then.
+/// once uploaded or the UUID's default skin until then. Mod-originated draws pace their lookups
+/// through the shared budget (`Resolver::state`, as `Profiles::resolve_id` does) instead of the
+/// game's unpaced path, so a mod submitting distinct UUIDs cannot consume the fetch slot the
+/// game's own lookups rely on; pending admission still answers the default skin.
 pub fn face_skin(
     uuid: u128,
     resolver: &mut Resolver,
@@ -973,7 +996,7 @@ pub fn face_skin(
             uuid as u32 as i32,
         ]
     });
-    head_skin(&profile, resolver, downloads, atlas)
+    head_skin_paced(&profile, resolver, downloads, atlas, true)
 }
 
 /// `PlayerSkin.Patch.apply` for a head: the sprite of a profile's `texture`
@@ -2845,6 +2868,27 @@ mod tests {
             location
         );
         assert!(downloads.take_drawn().contains(&location));
+    }
+
+    #[test]
+    fn face_skin_paces_new_lookups_through_the_mod_budget() {
+        let uuid: u128 = 0xfedc_ba98_7654_3210_0123_4567_89ab_cdef;
+        let mut resolver = super::Resolver::new();
+        // Exhaust the minute's mod budget; the refill timestamp is pushed out
+        // so no slot is earned back during the call.
+        resolver.lookups = 0;
+        resolver.last_lookup_refill = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut downloads =
+            super::Downloader::new(std::env::temp_dir().join("horizon-test-face-skin-paced"));
+
+        assert_eq!(
+            super::face_skin(uuid, &mut resolver, &mut downloads, |_| true),
+            crate::tab_list::default_skin(uuid)
+        );
+        // Paced pending answers are not cached (a later call retries once a
+        // slot frees) and no fetch is started on the game's slot.
+        assert!(!resolver.entries.contains_key(&super::NameOrId::Id(uuid)));
+        assert_eq!(resolver.lookups, 0);
     }
 
     #[test]
