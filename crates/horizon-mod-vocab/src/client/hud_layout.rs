@@ -173,8 +173,8 @@ impl ContextualBar {
     }
 }
 /// Read-only facts about the local player's HUD for one frame.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the game builds it with a literal; mods only read it
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct HudStatusFacts {
     /// Whether the current game mode lets the player take damage.
