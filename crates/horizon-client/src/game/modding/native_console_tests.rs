@@ -4,12 +4,18 @@ use super::native_console::console_log_text;
 use super::native_guest_turn_tests::with_guests;
 use horizon_client::logging;
 use mod_api::{
-    CommandResult, ConsoleLevel, ConsoleLineEvent, ConsoleLogRefusal, Hooks, ServerHost,
+    CommandResult, ConsoleLevel, ConsoleLineEvent, ConsoleLineV2Event, ConsoleLogRefusal, Hooks,
+    ServerHost,
 };
 use std::sync::{Arc, Mutex};
 
-/// Records the probe lines it hears (with `dropped`) and logs a line of its own for each.
-struct Mirror(Arc<Mutex<Vec<(String, String, String, u64)>>>);
+/// Records the probe lines it hears through `console_line` and through
+/// `console_line_v2` (with `dropped`), and logs a line of its own for each
+/// `console_line` line.
+struct Mirror(
+    Arc<Mutex<Vec<(String, String, String)>>>,
+    Arc<Mutex<Vec<(String, String, String, u64)>>>,
+);
 
 #[mod_api::__subscriptions]
 impl Hooks for Mirror {
@@ -19,9 +25,19 @@ impl Hooks for Mirror {
                 event.level.to_owned(),
                 event.thread.to_owned(),
                 event.message.to_owned(),
-                event.dropped,
             ));
             log::info!("console probe echo");
+        }
+    }
+
+    fn console_line_v2(&self, _: &mut dyn ServerHost, event: &mut ConsoleLineV2Event<'_>) {
+        if event.message.starts_with("console probe") {
+            self.1.lock().unwrap().push((
+                event.level.to_owned(),
+                event.thread.to_owned(),
+                event.message.to_owned(),
+                event.dropped,
+            ));
         }
     }
 }
@@ -30,9 +46,10 @@ impl Hooks for Mirror {
 #[ignore = "daily"]
 fn logged_lines_reach_a_listener_but_not_its_own() {
     let heard = Arc::new(Mutex::new(Vec::new()));
+    let heard_v2 = Arc::new(Mutex::new(Vec::new()));
     let mods = vec![mod_api::ModEntry::new(
         "mirror",
-        Box::new(Mirror(heard.clone())),
+        Box::new(Mirror(heard.clone(), heard_v2.clone())),
     )]
     .into();
     mod_platform::testing::with_mods(mods, || {
@@ -50,6 +67,25 @@ fn logged_lines_reach_a_listener_but_not_its_own() {
                         (
                             "WARN".into(),
                             "Server thread".into(),
+                            "console probe 1".into()
+                        ),
+                        (
+                            "INFO".into(),
+                            "Server thread".into(),
+                            "console probe 2".into()
+                        ),
+                    ]
+                );
+                heard.clear();
+            }
+            {
+                let mut heard_v2 = heard_v2.lock().unwrap();
+                assert_eq!(
+                    *heard_v2,
+                    [
+                        (
+                            "WARN".into(),
+                            "Server thread".into(),
                             "console probe 1".into(),
                             0
                         ),
@@ -61,10 +97,11 @@ fn logged_lines_reach_a_listener_but_not_its_own() {
                         ),
                     ]
                 );
-                heard.clear();
+                heard_v2.clear();
             }
-            // Under flood, the earliest `TAP_LINES` lines are retained and the overflow count is
-            // reported once on the first event, never leaking into the next batch.
+            // Under flood, the earliest `TAP_LINES` lines are retained for both
+            // hooks and the overflow count is reported once on the first
+            // `console_line_v2` event, never leaking into the next batch.
             for i in 0..logging::TAP_LINES + 4 {
                 logging::write_as(
                     "Server thread",
@@ -74,16 +111,25 @@ fn logged_lines_reach_a_listener_but_not_its_own() {
             }
             game.native_console_lines();
             {
-                let mut heard = heard.lock().unwrap();
+                let heard = heard.lock().unwrap();
                 assert_eq!(heard.len(), logging::TAP_LINES);
                 assert_eq!(heard[0].2, "console probe flood 0");
-                assert_eq!(heard[0].3, 4);
                 assert_eq!(
                     heard.last().unwrap().2,
                     format!("console probe flood {}", logging::TAP_LINES - 1)
                 );
-                assert!(heard[1..].iter().all(|(_, _, _, dropped)| *dropped == 0));
-                heard.clear();
+            }
+            {
+                let mut heard_v2 = heard_v2.lock().unwrap();
+                assert_eq!(heard_v2.len(), logging::TAP_LINES);
+                assert_eq!(heard_v2[0].2, "console probe flood 0");
+                assert_eq!(heard_v2[0].3, 4);
+                assert_eq!(
+                    heard_v2.last().unwrap().2,
+                    format!("console probe flood {}", logging::TAP_LINES - 1)
+                );
+                assert!(heard_v2[1..].iter().all(|(_, _, _, dropped)| *dropped == 0));
+                heard_v2.clear();
             }
             logging::write_as(
                 "Server thread",
@@ -91,9 +137,20 @@ fn logged_lines_reach_a_listener_but_not_its_own() {
                 "console probe after flood",
             );
             game.native_console_lines();
-            let heard = heard.lock().unwrap();
+            {
+                let heard = heard.lock().unwrap();
+                assert_eq!(
+                    *heard,
+                    [(
+                        "INFO".into(),
+                        "Server thread".into(),
+                        "console probe after flood".into()
+                    )]
+                );
+            }
+            let heard_v2 = heard_v2.lock().unwrap();
             assert_eq!(
-                *heard,
+                *heard_v2,
                 [(
                     "INFO".into(),
                     "Server thread".into(),
