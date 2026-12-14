@@ -431,6 +431,7 @@ struct GameLevel<'w> {
     loot: Option<std::sync::Arc<horizon_world::loot::LootData>>,
     registry: &'static horizon_world::registry::BlockRegistry,
     block_registries: &'w horizon_client::command::args::Registries,
+    block_tables: native_block_states::BlockTables<'w>,
     rules: horizon_world::level::GameRules,
     /// `Difficulty.getId()` (peaceful 0 .. hard 3).
     difficulty: i32,
@@ -3370,6 +3371,14 @@ impl Game<'_> {
             },
             registry: self.pack.assets.registry,
             block_registries: &self.pack.block_registries,
+            block_tables: native_block_states::BlockTables {
+                registry: self.pack.assets.registry,
+                block_registries: &self.pack.block_registries,
+                facts: self.res.facts(),
+                behaviours: self.res.behaviours(),
+                items: world_items!(self),
+                motion: self.motion,
+            },
             rules,
             difficulty: i32::from(self.ui.difficulty),
             fire_players,
