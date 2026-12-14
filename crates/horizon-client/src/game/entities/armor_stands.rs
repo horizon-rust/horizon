@@ -1371,9 +1371,12 @@ impl Game<'_> {
         let ticks = self.native_tick_pre_one(round, id, "minecraft:armor_stand");
         // The Pre hook had `&mut self` and may have added or moved an
         // obstacle: the pass's grid and rest answer predate it, so drop
-        // both and let this stand rebuild them.
-        pass.obstacles = None;
-        pass.obstacle_free = None;
+        // both and let this stand rebuild them. No listener, no callback,
+        // no drop: the pass keeps sharing its grid.
+        if round.listening() {
+            pass.obstacles = None;
+            pass.obstacle_free = None;
+        }
         if !ticks {
             return Ok(());
         }
@@ -1466,8 +1469,10 @@ impl Game<'_> {
             self.native_tick_post_one(round, id, "minecraft:armor_stand");
             // The Post hook had `&mut self` and may have added or moved an
             // obstacle: the next stand must not reuse the stale grid.
-            pass.obstacles = None;
-            pass.obstacle_free = None;
+            if round.listening() {
+                pass.obstacles = None;
+                pass.obstacle_free = None;
+            }
             return Ok(());
         }
         let dead_before = pass.dead.len();
@@ -1677,8 +1682,10 @@ impl Game<'_> {
             self.native_tick_post_one(round, id, "minecraft:armor_stand");
             // The Post hook had `&mut self` and may have added or moved an
             // obstacle: the next stand must not reuse the stale grid.
-            pass.obstacles = None;
-            pass.obstacle_free = None;
+            if round.listening() {
+                pass.obstacles = None;
+                pass.obstacle_free = None;
+            }
         }
         Ok(())
     }
