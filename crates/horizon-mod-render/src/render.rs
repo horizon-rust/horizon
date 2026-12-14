@@ -389,15 +389,14 @@ pub fn celestial_sky(sky: &mut CelestialSky<'_>) {
     let _ = sky;
 }
 
-/// Whether a mixin replaced [`native_upscale`]: while none has, the renderer allocates no
-/// external upscaler output target.
-pub fn native_upscale_hooked() -> bool {
-    replaced!(native_upscale)
-}
-
 /// Replace Horizon's temporal upscaler for a frame (see [`NativeUpscale`]).
-/// Call [`NativeUpscale::mark_handled`] when the mod wrote [`NativeUpscale::output`]; leave it
-/// unmarked to fall back to Horizon's built-in upscaler for that frame.
+///
+/// Runs only when Horizon's TAA pass is active (not on the title screen, under `shaders/` packs,
+/// or under native packs with `engine_resolve = false`). Record GPU commands onto
+/// [`NativeUpscale::encoder`] without calling `queue.submit` mid-frame.
+/// Call [`NativeUpscale::mark_handled`] when the mod wrote [`NativeUpscale::output`] (and
+/// optionally [`NativeUpscale::skip_sharpen`] to suppress Horizon's post-upscale sharpen pass);
+/// leave it unmarked to fall back to Horizon's built-in upscaler for that frame.
 #[inline(never)]
 #[horizon_mod_api_macros::replaceable]
 pub fn native_upscale(frame: &mut NativeUpscale<'_>) {

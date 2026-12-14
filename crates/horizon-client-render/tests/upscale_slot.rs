@@ -6,15 +6,13 @@ fn upscale_slot_is_optional_and_installed_once() {
 
     fn first_listener(frame: &mut NativeUpscale<'_>) {
         frame.mark_handled();
-    }
-
-    fn second_listener(_frame: &mut NativeUpscale<'_>) {
-        panic!("second upscale selector replaced the first");
+        frame.skip_sharpen();
     }
 
     upscale::install(|| Some(first_listener));
     assert!(upscale::is_installed());
 
-    upscale::install(|| Some(second_listener));
+    // Second installation is ignored; returning None here proves the first selector remains active.
+    upscale::install(|| None);
     assert!(upscale::is_installed());
 }

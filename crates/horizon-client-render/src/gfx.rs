@@ -14443,7 +14443,6 @@ impl Renderer {
                         &self.queue,
                         &mut self.uploads,
                         &mut encoder,
-                        None,
                         self.own_timing.as_mut(),
                     )
                 })
@@ -14458,7 +14457,6 @@ impl Renderer {
                     &mut self.uploads,
                     &mut encoder,
                     &fxaa,
-                    None,
                     self.own_timing.as_mut(),
                 );
                 Some(fxaa)
@@ -14519,7 +14517,6 @@ impl Renderer {
                 &mut self.uploads,
                 &mut encoder,
                 &view_target,
-                None,
                 self.own_timing.as_mut(),
             );
         }

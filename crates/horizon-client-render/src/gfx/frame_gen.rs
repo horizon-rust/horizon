@@ -562,7 +562,6 @@ impl super::Renderer {
                     &self.queue,
                     &mut self.uploads,
                     encoder,
-                    None,
                     self.own_timing.as_mut(),
                 )
             })
@@ -577,7 +576,6 @@ impl super::Renderer {
                     &mut self.uploads,
                     encoder,
                     &fxaa,
-                    None,
                     self.own_timing.as_mut(),
                 );
                 Some(fxaa)
@@ -590,7 +588,6 @@ impl super::Renderer {
                 &mut self.uploads,
                 encoder,
                 &world,
-                None,
                 timing,
             );
         } else {
