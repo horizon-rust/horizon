@@ -6,7 +6,9 @@ impl Game<'_> {
     /// points of experience; the vanilla conditions have been checked.
     /// `attacking_player` is the player who last hurt it, if any. Change
     /// `amount` (0 or less drops nothing), or set `cancel` to drop none. A
-    /// sculk catalyst that takes the experience does not call this.
+    /// sculk catalyst that takes the experience does not call this. Fires
+    /// before `living_drops`; item entities still spawn before the orbs from
+    /// the resulting amount.
     /// Server-side.
     pub(in crate::game) fn native_living_experience_drop(
         &mut self,
@@ -92,6 +94,7 @@ mod tests {
                         from: Some([0.0; 3]),
                         attacker_species: None,
                         direct: false,
+                        direct_on_fire: false,
                     },
                     0,
                 ));
@@ -106,7 +109,7 @@ mod tests {
                 let mob_drops = drop_count.lock().unwrap().expect("mob drops hook fired");
                 assert!(mob_drops > 0, "sheep drops items");
                 assert_eq!(game.dropped.len(), mob_drops);
-                let total_orb_xp: i32 = game.orbs.iter().map(|o| o.value).sum();
+                let total_orb_xp: i32 = game.orbs.iter().map(|o| o.value * o.count as i32).sum();
                 assert_eq!(total_orb_xp, mob_xp);
                 let max_item_id = game.dropped.iter().map(|d| d.id).max().unwrap();
                 let min_orb_id = game.orbs.iter().map(|o| o.id).min().unwrap();
@@ -139,7 +142,8 @@ mod tests {
                 assert_eq!(player_drops, 1);
                 assert_eq!(game.dropped.len(), 1);
                 assert_eq!(&*game.dropped[0].stack.item, "minecraft:stone");
-                let total_player_orb_xp: i32 = game.orbs.iter().map(|o| o.value).sum();
+                let total_player_orb_xp: i32 =
+                    game.orbs.iter().map(|o| o.value * o.count as i32).sum();
                 assert_eq!(total_player_orb_xp, 35);
                 let max_item_id = game.dropped.iter().map(|d| d.id).max().unwrap();
                 let min_orb_id = game.orbs.iter().map(|o| o.id).min().unwrap();
