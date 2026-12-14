@@ -936,6 +936,17 @@ impl crate::prelude::LevelsBackendMut for FakeHost {
         source: crate::SoundSource,
         volume: f32,
         pitch: f32,
+    ) -> bool {
+        self.level_play_sound_except(level, sound, at, source, volume, pitch, None)
+    }
+    fn level_play_sound_except(
+        &mut self,
+        level: LevelRef,
+        sound: &str,
+        at: [f64; 3],
+        source: crate::SoundSource,
+        volume: f32,
+        pitch: f32,
         except: Option<PlayerRef>,
     ) -> bool {
         if level != self.level.level() {

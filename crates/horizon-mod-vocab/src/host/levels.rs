@@ -1708,14 +1708,27 @@ pub trait LevelsBackendMut {
     /// Side: server.
     /// Plays sound event `sound` at `at` for the players in this level
     /// within range (16 blocks, times the volume above 1), as
-    /// `ServerLevel.playSound(except, ...)` does, under `source`'s volume
-    /// slider. `except`, when given, leaves that player's client out: a fake
-    /// player has no client and leaves no one out; a stale handle queues
-    /// nothing and returns `false`. A `minecraft:` event must be registered;
-    /// a mod's goes by name and is heard where its resources define it. True
-    /// means queued, not heard.
+    /// `ServerLevel.playSound(null, ...)` does, under `source`'s volume
+    /// slider. A `minecraft:` event must be registered; a mod's goes by name
+    /// and is heard where its resources define it. True means queued, not
+    /// heard.
     #[access(WorldOnly)]
     fn level_play_sound(
+        &mut self,
+        level: LevelRef,
+        sound: &str,
+        at: [f64; 3],
+        source: SoundSource,
+        volume: f32,
+        pitch: f32,
+    ) -> bool;
+    /// Side: server.
+    /// `level_play_sound`, leaving `except`'s player's client out, as
+    /// `ServerLevel.playSound(except, ...)` does: a fake player has no client
+    /// and leaves no one out; a stale handle queues nothing and returns
+    /// `false`.
+    #[access(WorldOnly)]
+    fn level_play_sound_except(
         &mut self,
         level: LevelRef,
         sound: &str,

@@ -91,9 +91,8 @@ fn level_play_sound_records_excluded_player_and_rejects_stale_handles() {
         crate::SoundSource::Blocks,
         1.0,
         1.0,
-        None,
     ));
-    assert!(level.play_sound(
+    assert!(level.play_sound_except(
         &mut host,
         "minecraft:block.bell.use",
         at,
@@ -102,7 +101,7 @@ fn level_play_sound_records_excluded_player_and_rejects_stale_handles() {
         1.0,
         Some(player),
     ));
-    assert!(!level.play_sound(
+    assert!(!level.play_sound_except(
         &mut host,
         "minecraft:block.bell.use",
         at,
