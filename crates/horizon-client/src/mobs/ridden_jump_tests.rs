@@ -8,19 +8,22 @@ use super::*;
 use crate::mobs::world::with_built_test_world;
 use std::sync::Arc;
 
-/// A stone floor over x, z in 0..8, with a honey block at (4, 0, 4).
+/// A stone floor over x, z in 0..8, with a honey block at (4, 0, 4) and
+/// soul sand at (2, 0, 4).
 fn build(world: &mut crate::world::World, registry: &horizon_world::registry::BlockRegistry) {
     world
         .chunks
         .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
     let stone = registry.default_state("minecraft:stone").unwrap();
     let honey = registry.default_state("minecraft:honey_block").unwrap();
+    let soul_sand = registry.default_state("minecraft:soul_sand").unwrap();
     for x in 0..8 {
         for z in 0..8 {
             world.set(x, 0, z, stone).unwrap();
         }
     }
     world.set(4, 0, 4, honey).unwrap();
+    world.set(2, 0, 4, soul_sand).unwrap();
 }
 
 /// A saddled mount standing on the floor at `at`, with a rider whose released
@@ -43,6 +46,7 @@ fn a_ridden_jump_reads_the_blocks_under_it_and_jump_boost() {
         let close = |a: f64, b: f64| (a - b).abs() < 1.0e-6;
         let stone = Vec3::new(0.5, 1.0, 0.5);
         let honey = Vec3::new(4.5, 1.0, 4.5);
+        let soul = Vec3::new(2.5, 1.0, 4.5);
         // The blocks really carry those coefficients (honey: speed 0.4,
         // jump 0.5), so the expectations below are the vanilla ones.
         let probe = mounted(types, "minecraft:horse", honey, 0.0);
@@ -139,6 +143,23 @@ fn a_ridden_jump_reads_the_blocks_under_it_and_jump_boost() {
             close(on_honey.velocity.y, lift(0.42_f32 * 0.5)),
             "honey halves the dash's lift: {}",
             on_honey.velocity.y
+        );
+        // Soul sand also slows the dash to 0.4, but its jump factor is 1.0,
+        // so the lift keeps its full size.
+        assert_eq!(
+            mounted(types, "minecraft:camel", soul, 0.0).block_speed_factor(w),
+            0.4
+        );
+        let on_soul_sand = camel(soul, None);
+        assert!(
+            close(on_soul_sand.velocity.z, dash * 0.4),
+            "soul sand slows the dash to 0.4: {}",
+            on_soul_sand.velocity.z
+        );
+        assert!(
+            close(on_soul_sand.velocity.y, lift(0.42_f32)),
+            "soul sand does not change the lift: {}",
+            on_soul_sand.velocity.y
         );
         let boosted = camel(stone, Some(2));
         assert!(
