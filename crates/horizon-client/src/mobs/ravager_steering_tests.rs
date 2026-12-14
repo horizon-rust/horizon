@@ -76,6 +76,7 @@ fn ravager_steering_follows_resolved_raiders_tag() {
         air: BlockStateId(0),
         woods: Default::default(),
         sign_texts: Default::default(),
+        experience: Default::default(),
     };
     let empty = VoxelShape::empty();
     let (min, max) = empty.discrete_bounds();
