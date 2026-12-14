@@ -1008,7 +1008,7 @@ struct Game<'a> {
         Vec<(String, u64, Option<std::time::SystemTime>)>,
     )>,
     /// A pack reload staged on a worker (`LoadingOverlay`): the frame draws
-    /// its progress until `drive_pack_reload` applies it.
+    /// its progress and fades back to the screen after application.
     pack_reload: Option<packs::PackReload>,
     loading_overlay_preview: Cell<Option<LoadingOverlayPreview>>,
     loading_overlay_preview_input: LoadingOverlayPreviewInput,
@@ -8972,28 +8972,6 @@ impl Game<'_> {
             }
             return Ok(false);
         }
-        // A pack reload covers the frame with its progress
-        // (`LoadingOverlay`) until `drive_pack_reload` applies it.
-        if let Some(reload) = &self.pack_reload {
-            if let Some(renderer) = &mut self.renderer {
-                let mut hud = HudBatch::new(
-                    [renderer.config.width, renderer.config.height],
-                    self.settings.gui_scale_inputs(),
-                );
-                Self::draw_native_loading_overlay(
-                    &mut hud,
-                    &self.gui.atlas,
-                    reload.progress.line(),
-                    reload.progress.fraction(),
-                    self.settings.file.bool("darkMojangStudiosBackground"),
-                    mod_api::LoadingOverlayPhase::Reload,
-                );
-                pr.lap("pr_loading");
-                drop(prepare);
-                return consume(renderer, &loading_frame(&hud));
-            }
-            return Ok(false);
-        }
         let Some(size) = self
             .renderer
             .as_ref()
@@ -9001,6 +8979,32 @@ impl Game<'_> {
         else {
             return Ok(false);
         };
+        // `LoadingOverlay.extractRenderState`: draw the actual screen underneath
+        // during both transitions. Skip preparing the world only when fully covered.
+        let reload_frame = self.pack_reload.as_mut().map(|reload| {
+            let frame = reload
+                .overlay
+                .frame(Instant::now(), reload.progress.fraction());
+            let mut style = horizon_client::level_loading::stock_style(
+                self.settings.file.bool("darkMojangStudiosBackground"),
+            );
+            Self::native_loading_overlay_style(
+                mod_api::LoadingOverlayPhase::Reload,
+                frame.progress,
+                &mut style,
+            );
+            (frame, style)
+        });
+        if let Some((frame, style)) = &reload_frame
+            && frame.background_alpha == 255
+            && style.background >> 24 == 255
+        {
+            let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
+            frame.draw(&mut hud, &self.gui.atlas, style);
+            pr.lap("pr_loading");
+            drop(prepare);
+            return consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+        }
         if let Some((progress, next)) = self.loading_overlay_preview_frame() {
             let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
             Self::draw_native_loading_overlay(
@@ -9037,7 +9041,7 @@ impl Game<'_> {
                 self.native_camera_frame = None;
                 self.locator_camera = None;
                 self.screen_blur_requested.set(false);
-                let mut hud = self.prepare_frame_hud(size);
+                let mut hud = self.prepare_frame_hud(size, reload_frame);
                 hud.patches.append(&mut self.map_patches);
                 hud.patches.append(self.text_patches.get_mut());
                 pr.lap("pr_hud");
@@ -9437,7 +9441,7 @@ impl Game<'_> {
         let _projection_frame = world_camera_active.then(|| self.activate_projection_frame());
         pr.lap("pr_projection");
         // GUI hooks project against this frame's camera, including its bob/spin and FOV.
-        let mut hud = self.prepare_frame_hud(size);
+        let mut hud = self.prepare_frame_hud(size, reload_frame);
         pr.lap("pr_hud");
         self.locator_camera =
             (!title).then_some((camera.to_array(), view_yaw, view_pitch, fov_degrees));
@@ -9861,12 +9865,22 @@ impl Game<'_> {
     }
 
     /// Takes `hud_batch` for this frame's HUD; the frame gives it back when it ends.
-    fn prepare_frame_hud(&mut self, size: [u32; 2]) -> HudBatch {
+    fn prepare_frame_hud(
+        &mut self,
+        size: [u32; 2],
+        reload: Option<(
+            horizon_client::level_loading::ReloadFrame,
+            mod_api::LoadingOverlayStyle,
+        )>,
+    ) -> HudBatch {
         let mut hud = std::mem::replace(&mut self.hud_batch, HudBatch::scratch([1, 1]));
         horizon_client::spans::time("hud", || self.hud_into(size, &mut hud));
         self.flush_ime(&mut hud);
         self.native_gui_render_post(&mut hud, self.ui.hide_gui, self.focused);
         self.resolve_inline_profiles(&hud.inline_profiles);
+        if let Some((frame, style)) = reload {
+            frame.draw(&mut hud, &self.gui.atlas, &style);
+        }
         hud
     }
 

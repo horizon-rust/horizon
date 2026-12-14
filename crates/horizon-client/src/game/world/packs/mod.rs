@@ -19,7 +19,7 @@ use mod_api::{__private::reload::ReloadFiles, FileToIdConverter, Identifier};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 /// Where overlay roots are built (beside options.txt).
@@ -431,10 +431,19 @@ impl Game<'_> {
     /// applied on the render thread, and its outcome goes to whoever asked
     /// (`reloadResourcePacks`' callback, or `PackReloadConfig.Callbacks`).
     pub(super) fn drive_pack_reload(&mut self) {
-        let Some((kind, staged)) = self.pack_reload.as_mut().and_then(PackReload::finished) else {
+        let Some(reload) = &mut self.pack_reload else {
             return;
         };
-        self.pack_reload = None;
+        let now = Instant::now();
+        if reload.overlay.complete(now) {
+            self.pack_reload = None;
+            return;
+        }
+        // A headless client has no overlay to wait for.
+        let Some((kind, staged)) = reload.finished(self.renderer.is_some().then_some(now)) else {
+            return;
+        };
+        let mut applied = self.pack_reload.take().unwrap();
         let result =
             staged.and_then(|staged| self.apply_staged_pack(staged).map_err(|e| e.to_string()));
         match kind {
@@ -450,6 +459,11 @@ impl Game<'_> {
                 }
                 self.finish_pack_reload(result.is_ok());
             }
+        }
+        // Both failure paths may have installed a recovery reload instead.
+        if self.renderer.is_some() && self.pack_reload.is_none() {
+            applied.overlay.finish(Instant::now());
+            self.pack_reload = Some(applied);
         }
     }
     /// The render-thread half: the renderer on the new pack's textures, then
@@ -801,13 +815,6 @@ pub(super) struct StagedPack {
     pub language: lang::Language,
 }
 
-/// `LoadingOverlay`'s stage lines for a pack reload, indexed by `progress`.
-const RELOAD_LINES: [&str; 4] = [
-    "Preparing resources",
-    "Loading assets",
-    "Loading pack tables",
-    "Applying resources",
-];
 /// Whether a reload asked for now waits: for the world's resources, or for
 /// the reload already under its overlay (`Minecraft.reloadResourcePacks`
 /// hands back `pendingReload` while a `LoadingOverlay` is up).
@@ -829,32 +836,16 @@ pub(super) struct PackReload {
     pub(super) progress: super::Progress,
     kind: ReloadKind,
     handle: Option<std::thread::JoinHandle<StageResult>>,
-    /// When the overlay went up. `LoadingOverlay.fadeInStart`, set on the
-    /// first frame it draws.
-    started: Instant,
-    /// How long the overlay stays up before the reload may be applied.
-    hold: Duration,
+    pub(super) overlay: horizon_client::level_loading::ReloadOverlay,
 }
-/// `LoadingOverlay.isReadyToFadeOut`: a reload started from inside the game
-/// (`fadeIn`) is not ready while `Util.getMillis() - fadeInStart < 1000L`, so
-/// a pack that stages in a few frames still shows its overlay for a second
-/// instead of flashing.
-pub(super) const OVERLAY_HOLD: Duration = Duration::from_millis(1000);
 impl PackReload {
     /// Starts `stage` on its own thread and returns at once.
     fn spawn(
         kind: ReloadKind,
         stage: impl FnOnce(&super::Progress) -> StageResult + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::spawn_holding(kind, OVERLAY_HOLD, stage)
-    }
-    /// `spawn` with the overlay's hold spelled out, so a test need not wait it.
-    fn spawn_holding(
-        kind: ReloadKind,
-        hold: Duration,
-        stage: impl FnOnce(&super::Progress) -> StageResult + Send + 'static,
-    ) -> std::io::Result<Self> {
-        let progress = super::Progress::with(&RELOAD_LINES);
+        // Four checkpoints (0..=3) like the startup loader, but no stage labels.
+        let progress = super::Progress::with(&[""; 4]);
         let worker = progress.clone();
         let handle = horizon_guest_stack::builder()
             .name("pack-reload".into())
@@ -863,17 +854,17 @@ impl PackReload {
             progress,
             kind,
             handle: Some(handle),
-            started: Instant::now(),
-            hold,
+            overlay: Default::default(),
         })
     }
     pub(super) fn kind(&self) -> ReloadKind {
         self.kind
     }
-    /// The staged pack once the worker is done and the overlay has had its
-    /// second (taken once); none while either is outstanding.
-    fn finished(&mut self) -> Option<(ReloadKind, StageResult)> {
-        if self.started.elapsed() < self.hold || !self.handle.as_ref()?.is_finished() {
+    /// Take the result once both the worker and the visible overlay are ready.
+    fn finished(&mut self, frame_time: Option<Instant>) -> Option<(ReloadKind, StageResult)> {
+        if frame_time.is_some_and(|now| !self.overlay.ready_to_finish(now))
+            || !self.handle.as_ref()?.is_finished()
+        {
             return None;
         }
         let staged = self
@@ -1034,10 +1025,10 @@ mod tests {
         );
     }
 
-    fn wait(reload: &mut PackReload) -> (ReloadKind, StageResult) {
+    fn wait_for_worker(reload: &PackReload) {
         for _ in 0..500 {
-            if let Some(done) = reload.finished() {
-                return done;
+            if reload.handle.as_ref().unwrap().is_finished() {
+                return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1190,21 +1181,23 @@ mod tests {
             Err("staged".into())
         })
         .unwrap();
-        assert!(reload.finished().is_none(), "still staging");
-        assert_eq!(reload.progress.line(), "Preparing resources");
+        assert!(reload.finished(None).is_none(), "still staging");
+        assert_eq!(reload.progress.fraction(), 0.0);
         release.send(()).unwrap();
-        let (kind, staged) = wait(&mut reload);
+        wait_for_worker(&reload);
+        let (kind, staged) = reload.finished(None).unwrap();
         assert_eq!(kind, ReloadKind::Selection);
         assert_eq!(staged.err().as_deref(), Some("staged"));
-        assert_eq!(reload.progress.line(), "Loading pack tables");
+        assert_eq!(reload.progress.fraction(), 2.0 / 3.0);
         assert_eq!(ran_on.recv().unwrap().as_deref(), Some("pack-reload"));
-        assert!(reload.finished().is_none(), "the outcome is taken once");
+        assert!(reload.finished(None).is_none(), "the outcome is taken once");
     }
 
     #[test]
     fn a_panicking_stage_fails_the_reload() {
         let mut reload = PackReload::spawn(ReloadKind::Server, |_| panic!("bad pack")).unwrap();
-        let (kind, staged) = wait(&mut reload);
+        wait_for_worker(&reload);
+        let (kind, staged) = reload.finished(None).unwrap();
         assert_eq!(kind, ReloadKind::Server);
         assert_eq!(
             staged.err().as_deref(),
@@ -1217,31 +1210,19 @@ mod tests {
     /// does not flash the Mojang logo for a frame or two.
     #[test]
     fn a_fast_reload_keeps_the_overlay_up_before_it_applies() {
-        assert_eq!(OVERLAY_HOLD, Duration::from_millis(1000));
-        let mut quick = PackReload::spawn_holding(ReloadKind::Selection, Duration::ZERO, |_| {
-            Err("staged".into())
-        })
-        .unwrap();
-        assert_eq!(wait(&mut quick).0, ReloadKind::Selection);
-        // A hold no test machine outlasts, however loaded: the worker is done long
-        // before the overlay has had its time.
-        let hold = Duration::from_secs(3600);
-        let mut held =
-            PackReload::spawn_holding(ReloadKind::Selection, hold, |_| Err("staged".into()))
-                .unwrap();
-        for _ in 0..500 {
-            if held.handle.as_ref().is_some_and(|h| h.is_finished()) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(held.handle.as_ref().is_some_and(|h| h.is_finished()));
-        assert!(held.finished().is_none(), "the overlay is still up");
-        // Once the hold has passed, the staged pack is handed over.
-        held.hold = Duration::ZERO;
-        assert_eq!(wait(&mut held).0, ReloadKind::Selection);
+        let mut reload =
+            PackReload::spawn(ReloadKind::Selection, |_| Err("staged".into())).unwrap();
+        wait_for_worker(&reload);
+        let start = Instant::now();
+        assert!(reload.finished(Some(start)).is_none());
+        reload.overlay.frame(start, 1.0);
+        let before = start + Duration::from_millis(999);
+        assert!(reload.finished(Some(before)).is_none());
+        let ready = start + Duration::from_secs(1);
+        let (kind, result) = reload.finished(Some(ready)).unwrap();
+        assert_eq!(kind, ReloadKind::Selection);
+        assert_eq!(result.err().as_deref(), Some("staged"));
     }
-
     #[test]
     fn a_reload_waits_for_world_resources_and_the_one_in_flight() {
         assert!(!reload_waits(false, false));
