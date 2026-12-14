@@ -291,6 +291,9 @@ impl Game<'_> {
         if counts_openers && !spectator && self.container_openers_changed(pos, true) {
             self.container_edge_sound(pos, true);
         }
+        if !spectator && matches!(slots, Slots::Block(_)) && self.mod_menu_at(pos).is_some() {
+            self.mod_container_guest_opener_changed(conn, pos, true);
+        }
         // The menu is installed: only now does the guest hold the ender chest.
         if matches!(slots, Slots::Ender) {
             self.native_ender_chest_opened(uuid, [pos.0, pos.1, pos.2]);
@@ -405,28 +408,40 @@ impl Game<'_> {
     /// `playSound` with no player), the guest included, once the last opener
     /// has left.
     pub(in crate::game) fn guest_container_closed(&mut self, conn: u32) {
-        let pos = self.lan.as_ref().and_then(|host| {
+        let closed = self.lan.as_ref().and_then(|host| {
             let guest = host.hub.guest(conn)?;
-            (!guest.spectator())
-                .then(|| guest.menu.as_ref().and_then(|m| m.pos))
-                .flatten()
+            if guest.spectator() {
+                return None;
+            }
+            let menu = guest.menu.as_ref()?;
+            Some((menu.pos?, matches!(menu.slots, Slots::Block(_))))
         });
-        if let Some(pos) = pos
-            && self.container_openers_changed(pos, false)
-        {
-            self.container_edge_sound(pos, false);
-            let post = |game: &mut Self| {
-                game.post_block_game_event(
-                    "minecraft:container_close",
-                    [pos.0, pos.1, pos.2],
-                    Some(horizon_client::mobs::Who::Player),
-                    None,
-                );
-            };
-            if self.lan_acting == Some(conn) {
-                post(self);
-            } else {
-                self.as_guest(conn, post);
+        if let Some((pos, is_block_slot)) = closed {
+            let last = self.container_openers_changed(pos, false);
+            if last {
+                self.container_edge_sound(pos, false);
+            }
+            if is_block_slot
+                && (self.mod_menu_at(pos).is_some()
+                    || self
+                        .mod_container_viewers
+                        .contains_key(&(self.dim.id(), pos)))
+            {
+                self.mod_container_guest_opener_changed(conn, pos, false);
+            } else if last {
+                let post = |game: &mut Self| {
+                    game.post_block_game_event(
+                        "minecraft:container_close",
+                        [pos.0, pos.1, pos.2],
+                        Some(horizon_client::mobs::Who::Player),
+                        None,
+                    );
+                };
+                if self.lan_acting == Some(conn) {
+                    post(self);
+                } else {
+                    self.as_guest(conn, post);
+                }
             }
         }
     }

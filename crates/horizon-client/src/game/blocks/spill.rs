@@ -1494,6 +1494,9 @@ impl Game<'_> {
             }
             if self.container == Some(key) {
                 self.container_opener_event(key, false);
+                if self.lan_acting.is_none() && !self.spectator() {
+                    self.mod_container_opener_changed(key, false, None);
+                }
                 self.container = None;
                 self.set_screen(Screen::Playing);
             }
