@@ -235,6 +235,7 @@ mod tests {
     /// A client reads block face support and sky visibility from both `LevelRef` (own and viewed)
     /// and `LevelHost` (its own level) without loading chunks.
     #[test]
+    #[ignore = "daily"]
     fn a_client_reads_block_face_sturdy_and_can_see_sky() {
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;
@@ -307,6 +308,49 @@ mod tests {
         );
         assert_eq!(
             own.block_face_sturdy(&game, POCKET, BlockFace::Down, SupportType::Full),
+            Some(true)
+        );
+
+        let block = game
+            .remote
+            .as_ref()
+            .unwrap()
+            .builtin
+            .get("minecraft:block")
+            .unwrap()
+            .id("minecraft:shulker_box")
+            .unwrap();
+        let event = |b1| {
+            C::BlockEvent(play::BlockEvent {
+                pos: POCKET,
+                block,
+                b0: 1,
+                b1,
+            })
+        };
+        game.handle_packet(run(1, &[set(POCKET, shulker.0), event(1)]))
+            .unwrap();
+        assert_eq!(
+            viewed.block_face_sturdy(&game, POCKET, BlockFace::Up, SupportType::Full),
+            Some(false)
+        );
+        for _ in 0..10 {
+            game.remote
+                .as_mut()
+                .unwrap()
+                .viewed
+                .tick_shulkers(&game.be_anims);
+        }
+        game.handle_packet(run(1, &[event(0)])).unwrap();
+        for _ in 0..10 {
+            game.remote
+                .as_mut()
+                .unwrap()
+                .viewed
+                .tick_shulkers(&game.be_anims);
+        }
+        assert_eq!(
+            viewed.block_face_sturdy(&game, POCKET, BlockFace::Up, SupportType::Full),
             Some(true)
         );
 
