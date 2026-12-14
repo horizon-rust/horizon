@@ -1341,6 +1341,8 @@ struct Game<'a> {
     ambience: horizon_client::ambience::Ambience,
     /// The sound engine was told the game paused (pauseAllExcept).
     sound_paused: bool,
+    /// A client mod asked to pause every sound (`set_sounds_paused`), applied on the next audio tick.
+    mod_sounds_paused: bool,
     /// Minecarts whose `MinecartSoundInstance` is playing.
     cart_sounds: HashSet<u32>,
     /// The minecart the riding sounds were started for (`LocalPlayer.startRiding`).
@@ -5360,6 +5362,7 @@ impl Game<'_> {
         }
         self.settle_title_toasts();
         if let Some(title) = &mut self.title {
+            title.mods = self.settings.mods.installed.len();
             if std::mem::take(&mut title.onboarding_finished) {
                 // Options.onboardingAccessibilityFinished.
                 self.settings.file.set(
@@ -11976,6 +11979,7 @@ impl<'a> Game<'a> {
             music_notes: Default::default(),
             ambience: Default::default(),
             sound_paused: false,
+            mod_sounds_paused: false,
             cart_sounds: HashSet::new(),
             riding_cart_sounds: None,
             riding_sound: None,
