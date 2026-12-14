@@ -457,12 +457,16 @@ impl Game<'_> {
             Target::Player => self.player.as_ref()?.health.tick_count,
             Target::Guest(conn) => {
                 let guest = self.command_guest(conn)?;
+                // The next body's count, in `guest_body::initialize`'s order: the
+                // loaded body first, then a carried count overwriting it. A guest
+                // with none of these gets its fresh body's 0 (`new_body(false)`
+                // clears the carried count, so a respawned body starts at 0 too).
                 guest
                     .motion
                     .as_deref()
                     .map(|m| m.health.tick_count)
-                    .or_else(|| guest.loaded_body.map(|b| b.tick_count))
                     .or(guest.carried_ticks)
+                    .or_else(|| guest.loaded_body.map(|b| b.tick_count))
                     .unwrap_or(0)
             }
             Target::Mob(id) => self.mobs.iter().find(|m| m.id == id)?.age as i32,
@@ -800,6 +804,34 @@ mod tests {
             })
             .unwrap();
             assert_eq!(parked.tick_count(game), Some(513));
+
+            // With no live body, a carried count wins over the loaded body (the
+            // order `guest_body::initialize` applies them in), and a guest with
+            // neither reads its fresh body's 0.
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(13, |g| {
+                    let mut motion = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+                    motion.health.tick_count = 512;
+                    g.loaded_body = Some(SavedBody::of(&motion));
+                    g.carried_ticks = Some(600);
+                    g.motion = None;
+                })
+                .unwrap();
+            assert_eq!(parked.tick_count(game), Some(600));
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(13, |g| {
+                    g.loaded_body = None;
+                    g.carried_ticks = None;
+                    g.motion = None;
+                })
+                .unwrap();
+            assert_eq!(parked.tick_count(game), Some(0));
 
             let kind = game
                 .res
