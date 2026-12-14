@@ -826,8 +826,8 @@ impl Item {
             Pvp(o) => return o.parent().map(Pvp),
             Fullbright | DynamicLights | HideBlockParticles | MouseTweaks | Sort
             | ShaderPackKey | AutoReconnect | NoAi | AgentControl | ReproKeys | Splitscreen
-            | ChatAnimation | WheelCyclesSettings | MusicPage | PackBrowser | TitleBannerParallax
-            | SpyglassPolarLook => {
+            | ChatAnimation | WheelCyclesSettings | MusicPage | PackBrowser
+            | TitleBannerParallax | SpyglassPolarLook => {
                 return None;
             }
         })
@@ -1151,10 +1151,7 @@ mod tests {
         // A pack folder whose name starts with a space keeps that space: the value is
         // not trimmed on the way back in.
         e.last_shader_pack = " PackA".into();
-        assert_eq!(
-            Extras::parse(&e.serialize()).last_shader_pack,
-            " PackA"
-        );
+        assert_eq!(Extras::parse(&e.serialize()).last_shader_pack, " PackA");
         // Unbinding via Escape stores key.keyboard.unknown and round-trips.
         assert!(e.set_key(SHADER_PACK_KEY, "key.keyboard.unknown".into()));
         assert_eq!(
