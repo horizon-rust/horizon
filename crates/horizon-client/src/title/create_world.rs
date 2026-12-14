@@ -497,6 +497,7 @@ pub(super) fn buttons(
         y,
         w,
         label,
+        label_key: None,
         enabled,
         id,
         agent_id: None,

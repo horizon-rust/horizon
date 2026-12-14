@@ -563,6 +563,10 @@ pub struct Title {
     pub mods: usize,
     #[cfg(test)]
     added_buttons_override: Option<&'static [&'static dyn horizon_hooks::title::Button]>,
+    /// Control ids removed by `screen_init_post` listeners for the current
+    /// title initialization; cleared on every re-init (mode change, reopen, or
+    /// resize).
+    removed_children: std::collections::HashSet<String>,
 }
 /// First button id reserved for buttons registered through `horizon_hooks::title`.
 const ADDED_BUTTON_BASE: u8 = 128;
@@ -571,6 +575,7 @@ pub(crate) struct Button {
     y: f32,
     w: f32,
     label: String,
+    label_key: Option<&'static str>,
     enabled: bool,
     id: u8,
     agent_id: Option<&'static str>,
@@ -584,6 +589,11 @@ pub(crate) struct Button {
 impl Button {
     fn identified(mut self, id: &'static str) -> Self {
         self.agent_id = Some(id);
+        self
+    }
+
+    fn key(mut self, key: &'static str) -> Self {
+        self.label_key = Some(key);
         self
     }
 
@@ -938,8 +948,79 @@ impl Title {
             self.requested = Some(mode);
         } else {
             self.requested = None;
+            if mode.id() != self.mode.id() {
+                self.clear_removed_children();
+            }
             self.mode = mode;
         }
+    }
+    /// The child id of the main title screen's bottom notice (`PlainTextButton`).
+    pub const NOTICE_CHILD_ID: &'static str = "not-affiliated-with-mojang-or-microsoft";
+
+    fn child_id(&self, button: &Button) -> std::borrow::Cow<'static, str> {
+        // SelectWorldScreen.updateButtonStatus changes the primary action's label and
+        // automation id without rebuilding the button.
+        if matches!(self.mode, Mode::Select { .. }) && button.id == 10 {
+            return "play-selected-world".into();
+        }
+        button
+            .agent_id
+            .map_or_else(|| format!("button-{}", button.id).into(), Into::into)
+    }
+
+    /// The current mode's full built controls in registration order, before any
+    /// `screen_init_post` removals, for `screen_init_post` listeners.
+    pub fn init_children(&self, w: f32, h: f32, atlas: &HudAtlas) -> Vec<mod_api::ScreenChild> {
+        self.prepare_child_layout(atlas, w.ceil(), h.ceil());
+        let mut children: Vec<mod_api::ScreenChild> = self
+            .raw_buttons(w, h)
+            .into_iter()
+            .map(|b| {
+                mod_api::ScreenChild::new(
+                    self.child_id(&b),
+                    b.label_key.map_or(b.label, str::to_owned),
+                    [b.x, b.y, b.w, 20.0],
+                    b.enabled,
+                )
+            })
+            .collect();
+        if matches!(self.mode, Mode::Main) {
+            let (cw, ch) = (w.ceil(), h.ceil());
+            let notice = lang::get_or(
+                "horizon.title.not_affiliated",
+                "Not affiliated with Mojang or Microsoft",
+            );
+            let tw = HudBatch::text_width(atlas, &notice).ceil();
+            let rect = [cw - tw - 2.0, ch - 10.0, tw, 10.0];
+            self.credits_button.set(rect);
+            children.push(mod_api::ScreenChild::new(
+                Self::NOTICE_CHILD_ID,
+                "horizon.title.not_affiliated",
+                rect,
+                true,
+            ));
+        }
+        children
+    }
+
+    /// Clears all `screen_init_post` control removals (called on every re-init).
+    pub fn clear_removed_children(&mut self) {
+        self.removed_children.clear();
+    }
+
+    /// Records the control ids removed by `screen_init_post` listeners for the
+    /// current initialization.
+    pub fn set_removed_children(&mut self, removed: std::collections::HashSet<String>) {
+        self.removed_children = removed;
+        if self.is_child_removed(Self::NOTICE_CHILD_ID) {
+            self.credits_button.set([0.0; 4]);
+        }
+    }
+
+    /// Whether `id` was removed by a `screen_init_post` listener for the
+    /// current initialization.
+    pub fn is_child_removed(&self, id: &str) -> bool {
+        self.removed_children.contains(id)
     }
     /// The screen `set_mode` left for the game to announce and apply.
     pub fn take_requested(&mut self) -> Option<Mode> {
@@ -1065,6 +1146,7 @@ impl Title {
             mods: 0,
             #[cfg(test)]
             added_buttons_override: None,
+            removed_children: std::collections::HashSet::new(),
         }
     }
     /// Gate idle 3D cursor parallax on the off-by-default `titleBannerParallax` Extra.
@@ -2726,7 +2808,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 return (Action::None, true);
             }
         }
-        if matches!(self.mode, Mode::Main) {
+        if matches!(self.mode, Mode::Main) && !self.is_child_removed(Self::NOTICE_CHILD_ID) {
             let [bx, by, bw, bh] = self.credits_button.get();
             if (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y) {
                 return (Action::Credits, true);
@@ -4674,6 +4756,7 @@ mod classic_tests {
         let buttons = title.buttons(w, h);
         let realms = buttons.iter().find(|b| b.id == 8).unwrap();
         let added = buttons.iter().find(|b| b.id == ADDED_BUTTON_BASE).unwrap();
+        assert_eq!(title.child_id(added), "mods");
         let icon = buttons.iter().find(|b| b.id == 6).unwrap();
         let options = buttons.iter().find(|b| b.id == 3).unwrap();
         assert_eq!((added.x, added.w, added.enabled), (cx - 100.0, 200.0, true));
