@@ -482,6 +482,9 @@ pub enum ShadowCulling {
     Reversed,
 }
 
+mod mod_bindings;
+pub use mod_bindings::{ModPassSlot, ModPostProgram, ModProgramRequest};
+
 #[derive(Clone)]
 pub struct Post {
     /// The folder the programs came from: `""` for `shaders` itself, else `world0`...
@@ -589,12 +592,18 @@ pub struct Post {
     pub config: Config,
     /// Programs skipped and why, as `program: message` or `file:line: message`.
     pub notes: Vec<String>,
+    /// Resolved pack programs for mod-registered `RenderPipeline`s with `PackBinding`.
+    pub mod_programs: Vec<ModPostProgram>,
+    /// Auxiliary depth samplers declared by mods: `(sampler_name, depth_target_id)`.
+    pub mod_depth_samplers: Vec<(String, String)>,
+    /// Previous-frame uniform mappings declared by mods: `(previous_name, current_name)`.
+    pub mod_uniform_previous: Vec<(String, String)>,
 }
 
 impl Post {
     /// Every program that loaded: the passes', what draws the game's geometry, the shadow
-    /// pass's and its composites.
-    fn every_program(&self) -> impl Iterator<Item = &PostProgram> {
+    /// pass's and its composites, and any mod-bound pack programs.
+    pub fn every_program(&self) -> impl Iterator<Item = &PostProgram> {
         let draws = [
             &self.terrain,
             &self.terrain_cutout,
@@ -607,12 +616,16 @@ impl Post {
             &self.entities_translucent,
             &self.particles,
             &self.particles_translucent,
+            &self.beacon_beam,
             &self.damaged_block,
             &self.clouds,
+            &self.lines,
             &self.weather,
             &self.hand,
+            &self.hand_water,
             &self.shadow,
             &self.shadow_water,
+            &self.shadow_water_plain,
             &self.shadow_entities,
             &self.shadow_block,
         ];
@@ -620,6 +633,7 @@ impl Post {
             .iter()
             .chain(draws.into_iter().flatten())
             .chain(&self.shadow_comp)
+            .chain(self.mod_programs.iter().map(|m| &m.program))
     }
 
     /// The fewest bytes each storage buffer (`bufferObject.<n>`, set 4) needs for every stage
@@ -720,6 +734,8 @@ pub struct GameInputs {
     pub terrain_geometry: Option<crate::GeometryInputs>,
     /// Entities and block entities read vertex by vertex, for the same.
     pub entity_geometry: Option<crate::GeometryInputs>,
+    /// Declarative shader-pack bindings from mod-registered `RenderPipeline`s.
+    pub mod_programs: Vec<ModProgramRequest>,
 }
 
 /// Loads the post-processing programs of `folder` and, for the geometry `inputs` describes, the
@@ -812,7 +828,30 @@ pub fn load_post(
         },
         config: Config::default(),
         notes: Vec::new(),
+        mod_programs: Vec::new(),
+        mod_depth_samplers: Vec::new(),
+        mod_uniform_previous: Vec::new(),
     };
+    let mut macros_with_mods = macros.clone();
+    for req in &inputs.mod_programs {
+        for (name, value) in &req.defines {
+            macros_with_mods.define(name, value);
+        }
+        if let (Some(sampler), Some(id)) = (&req.depth_sampler, &req.depth_target_id)
+            && !post.mod_depth_samplers.iter().any(|(s, _)| s == sampler)
+        {
+            post.mod_depth_samplers.push((sampler.clone(), id.clone()));
+        }
+        for (current, prev) in &req.uniforms {
+            if let Some(prev) = prev
+                && !post.mod_uniform_previous.iter().any(|(p, _)| p == prev)
+            {
+                post.mod_uniform_previous
+                    .push((prev.clone(), current.clone()));
+            }
+        }
+    }
+    let macros = &macros_with_mods;
     let options = crate::with_options(pack, macros);
     for e in &properties.entries {
         if let Some(n) = e.key.strip_prefix("bufferObject.") {
@@ -1149,6 +1188,8 @@ pub fn load_post(
     loader.post.weather = weather;
     loader.post.hand = hand;
     loader.post.hand_water = hand_water;
+    loader.post.mod_programs =
+        mod_bindings::load_mod_programs(&mut loader, properties, &inputs.mod_programs);
     let flag = |key: &str| properties.get(key).map(|v| v.trim() == "true");
     loader.post.translucent_late = flag("separateEntityDraws").unwrap_or(false);
     // Keep the legacy timing here. The renderer moves ordinary mixed particles earlier
@@ -1208,18 +1249,24 @@ fn load_shadow(
             )
         })
     };
-    let reads = (post.programs.iter())
-        .chain(gbuffers.into_iter().flatten())
-        .flat_map(|p| {
-            let stages = p.program.iter().map(|q| &q.interface);
-            stages.chain(p.compute.iter().map(|(_, c)| &c.interface))
-        })
-        .any(|i| {
-            i.samplers.iter().any(|s| {
-                SHADOW_SAMPLERS.contains(&s.name.as_str())
-                    || config::shadow_color(&s.name).is_some_and(|n| n < loader.post.shadow_colors)
-            }) || image_reads(i)
-        })
+    let reads = post
+        .mod_programs
+        .iter()
+        .any(|m| m.slot == ModPassSlot::Shadow)
+        || (post.programs.iter())
+            .chain(gbuffers.into_iter().flatten())
+            .chain(post.mod_programs.iter().map(|m| &m.program))
+            .flat_map(|p| {
+                let stages = p.program.iter().map(|q| &q.interface);
+                stages.chain(p.compute.iter().map(|(_, c)| &c.interface))
+            })
+            .any(|i| {
+                i.samplers.iter().any(|s| {
+                    SHADOW_SAMPLERS.contains(&s.name.as_str())
+                        || config::shadow_color(&s.name)
+                            .is_some_and(|n| n < loader.post.shadow_colors)
+                }) || image_reads(i)
+            })
         || post.lines.iter().any(|program| {
             program
                 .program
@@ -3554,6 +3601,7 @@ blend.composite1.colortex3 = ONE ONE ONE ONE
             terrain_one_pass: None,
             terrain_geometry: None,
             entity_geometry: None,
+            mod_programs: Vec::new(),
         };
         let post = load_post(&pack, "", &Properties::default(), &macros, &inputs);
         let (terrain, water) = (post.terrain.unwrap(), post.water.unwrap());

@@ -67,6 +67,19 @@ pub struct TextureSources<'a> {
     pub sprite: &'a dyn Fn(&str) -> Option<[f32; 4]>,
 }
 
+/// Adapts Horizon's world clip space (screen rows, reversed-Z `[1..0]`) to a shader pack's
+/// `colortex0` + `depthtex0` (GL rows, GL `[0..1]` depth): `(x, y, z, w) -> (x, -y, w - z, w)`.
+/// This is the exact inverse of `pack_post.wgsl:fs_blit` and preserves TAA jitter and planes.
+pub fn pack_clip_matrix(view_proj: Mat4) -> Mat4 {
+    const ADAPT: Mat4 = Mat4::from_cols_array(&[
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, -1.0, 0.0, 0.0, //
+        0.0, 0.0, -1.0, 0.0, //
+        0.0, 0.0, 1.0, 1.0, //
+    ]);
+    ADAPT * view_proj
+}
+
 /// A built pipeline, with its texture's bind group (group 1) when it is textured.
 type Compiled = (wgpu::RenderPipeline, Option<wgpu::BindGroup>);
 
@@ -81,12 +94,21 @@ pub struct ModPipelines {
     sampler: wgpu::Sampler,
     group: wgpu::BindGroup,
     view: wgpu::Buffer,
+    /// Pack-space view uniform (`pack_clip_matrix(view_proj)`) and bind group.
+    pack_group: wgpu::BindGroup,
+    pack_view: wgpu::Buffer,
     frame: wgpu::Buffer,
     vertices: wgpu::Buffer,
     /// The load `pipelines` was built from; 0 before any.
     generation: u64,
     /// By slot; `None` for a pipeline the load refused.
     pipelines: Vec<Option<Compiled>>,
+    /// The `Built` specs for `generation`, kept so pack-target pipelines can be built lazily.
+    built: Vec<Option<Built>>,
+    /// The shader-pack `colortex0` format `pack_pipelines` were built for.
+    pack_format: Option<wgpu::TextureFormat>,
+    /// Pack-target pipelines by slot (sharing texture bind groups from `pipelines`).
+    pack_pipelines: Vec<Option<wgpu::RenderPipeline>>,
     runs: Vec<Run>,
 }
 
@@ -155,6 +177,7 @@ impl ModPipelines {
             })
         };
         let view = buffer("Mod pipeline view", 64, wgpu::BufferUsages::UNIFORM);
+        let pack_view = buffer("Mod pipeline pack view", 64, wgpu::BufferUsages::UNIFORM);
         let frame = buffer(
             "Mod pipeline frame",
             std::mem::size_of::<FrameUniform>() as u64,
@@ -174,6 +197,20 @@ impl ModPipelines {
                 },
             ],
         });
+        let pack_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Mod pipelines pack"),
+            layout: &group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: pack_view.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: frame.as_entire_binding(),
+                },
+            ],
+        });
         Self {
             color_format,
             layout,
@@ -182,10 +219,15 @@ impl ModPipelines {
             sampler,
             group,
             view,
+            pack_group,
+            pack_view,
             frame,
             vertices: buffer("Mod pipeline quads", 0, wgpu::BufferUsages::VERTEX),
             generation: 0,
             pipelines: Vec::new(),
+            built: Vec::new(),
+            pack_format: None,
+            pack_pipelines: Vec::new(),
             runs: Vec::new(),
         }
     }
@@ -254,10 +296,9 @@ impl ModPipelines {
                 cull_mode: None,
                 ..Default::default()
             },
-            // No depth is written. Reversed depth: nearer is greater.
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
+                depth_write_enabled: Some(built.depth_write),
                 depth_compare: Some(match built.depth {
                     WorldDepth::ThroughWalls => wgpu::CompareFunction::Always,
                     _ => wgpu::CompareFunction::GreaterEqual,
@@ -388,7 +429,163 @@ impl ModPipelines {
         }
         self.generation = set.generation();
         self.pipelines = pipelines;
+        self.built = set.built().to_vec();
+        self.pack_format = None;
+        self.pack_pipelines.clear();
         Ok(())
+    }
+
+    /// Lazily compiles pack-target render pipelines matching `color_format` (GL depth `LessEqual`
+    /// for tested draws, `Always` for through-walls).
+    pub fn ensure_pack_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+    ) {
+        if self.pack_format == Some(color_format) && self.pack_pipelines.len() == self.built.len() {
+            return;
+        }
+        self.pack_format = Some(color_format);
+        self.pack_pipelines = self
+            .built
+            .iter()
+            .enumerate()
+            .map(|(slot, built)| {
+                let built = built.as_ref()?;
+                let has_texture = self
+                    .pipelines
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|(_, tex)| tex.is_some());
+                self.compile_pack_pipeline(device, built, color_format, has_texture)
+                    .ok()
+            })
+            .collect();
+    }
+
+    fn compile_pack_pipeline(
+        &self,
+        device: &wgpu::Device,
+        built: &Built,
+        color_format: wgpu::TextureFormat,
+        has_texture: bool,
+    ) -> Result<wgpu::RenderPipeline, String> {
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Mod pipeline (pack)"),
+            source: wgpu::ShaderSource::Wgsl(built.shader.as_str().into()),
+        });
+        let attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Unorm8x4];
+        let blend = match built.blend {
+            PipelineBlend::Additive => wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            },
+            _ => wgpu::BlendState::ALPHA_BLENDING,
+        };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Mod pipeline (pack)"),
+            layout: Some(if has_texture {
+                &self.textured_layout
+            } else {
+                &self.layout
+            }),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(VERTEX_ENTRY),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<PipelineVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attributes,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            // Pack depth uses GL [0..1] convention: nearer is less.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(built.depth_write),
+                depth_compare: Some(match built.depth {
+                    WorldDepth::ThroughWalls => wgpu::CompareFunction::Always,
+                    _ => wgpu::CompareFunction::LessEqual,
+                }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(FRAGMENT_ENTRY),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let internal = pollster::block_on(internal.pop());
+        let validation = pollster::block_on(validation.pop());
+        match internal.or(validation) {
+            None => Ok(pipeline),
+            Some(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Uploads the adapted pack-space clip matrix for this frame.
+    pub fn prepare_pack(&self, upload: Upload<'_>, view_proj: Mat4) {
+        if self.runs.is_empty() {
+            return;
+        }
+        let adapted = pack_clip_matrix(view_proj);
+        upload(
+            &self.pack_view,
+            bytemuck::cast_slice(&adapted.to_cols_array()),
+        );
+    }
+
+    /// Whether any prepared pipeline runs belong to stages `first..=last`.
+    pub fn has_runs(&self, first: usize, last: usize) -> bool {
+        self.runs
+            .iter()
+            .any(|run| run.stage >= first && run.stage <= last)
+    }
+
+    /// The uploaded vertex buffer containing this frame's pipeline quads.
+    pub fn vertex_buffer(&self) -> &wgpu::Buffer {
+        &self.vertices
+    }
+
+    /// Collects quad ranges for `slot` into `out` without allocating when `out` has capacity.
+    pub fn fill_runs_for_slot(&self, slot: usize, out: &mut Vec<std::ops::Range<u32>>) {
+        out.clear();
+        for run in &self.runs {
+            if run.slot == slot && run.stage < 4 {
+                out.push(run.quads.clone());
+            }
+        }
+    }
+
+    /// Whether any prepared run uses `slot`.
+    pub fn has_runs_for_slot(&self, slot: usize) -> bool {
+        self.runs
+            .iter()
+            .any(|run| run.slot == slot && run.stage < 4)
     }
 
     /// Uploads the frame's quads, drawn with `view_proj` into a frame `viewport` pixels big. The
@@ -462,9 +659,21 @@ impl ModPipelines {
         first: usize,
         last: usize,
     ) {
+        self.draw_excluding(pass, indices, first, last, &[]);
+    }
+
+    /// Like [`Self::draw`], skipping any pipeline slot listed in `excluded_slots`.
+    pub fn draw_excluding(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        indices: &wgpu::Buffer,
+        first: usize,
+        last: usize,
+        excluded_slots: &[usize],
+    ) {
         let mut bound = false;
         for run in &self.runs {
-            if run.stage < first || run.stage > last {
+            if run.stage < first || run.stage > last || excluded_slots.contains(&run.slot) {
                 continue;
             }
             let Some(Some((pipeline, texture))) = self.pipelines.get(run.slot) else {
@@ -478,6 +687,43 @@ impl ModPipelines {
             }
             pass.set_pipeline(pipeline);
             // Only a textured pipeline has group 1; the others draw as they did before it.
+            if let Some(texture) = texture {
+                pass.set_bind_group(1, texture, &[]);
+            }
+            pass.draw_indexed(run.quads.start * 6..run.quads.end * 6, 0, 0..1);
+        }
+    }
+
+    /// Draws the prepared runs of stages `first..=last` into a shader pack's `colortex0` +
+    /// `depthtex0` pass, skipping any slot listed in `excluded_slots`.
+    pub fn draw_pack(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        indices: &wgpu::Buffer,
+        first: usize,
+        last: usize,
+        excluded_slots: &[usize],
+    ) {
+        let mut bound = false;
+        for run in &self.runs {
+            if run.stage < first || run.stage > last || excluded_slots.contains(&run.slot) {
+                continue;
+            }
+            let Some(Some(pipeline)) = self.pack_pipelines.get(run.slot) else {
+                continue;
+            };
+            let texture = self
+                .pipelines
+                .get(run.slot)
+                .and_then(Option::as_ref)
+                .and_then(|(_, tex)| tex.as_ref());
+            if !bound {
+                bound = true;
+                pass.set_bind_group(0, &self.pack_group, &[]);
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            pass.set_pipeline(pipeline);
             if let Some(texture) = texture {
                 pass.set_bind_group(1, texture, &[]);
             }
@@ -1112,5 +1358,20 @@ mod tests {
         assert_near(pixel(8, 24), green, 1.0, "the sprite, not the atlas's red");
         assert_near(pixel(40, 24), green, 1.0, "the sprite repeated");
         assert_near(pixel(8, 40), [255.0; 4], 1.0, "the untextured pipeline");
+    }
+
+    #[test]
+    fn pack_clip_matrix_inverts_y_and_reverses_depth_for_shader_packs() {
+        let proj = crate::gfx::world_projection(70.0, 16.0 / 9.0, 256.0);
+        let adapted = pack_clip_matrix(proj);
+        let p = glam::Vec4::new(1.5, 2.25, -5.0, 1.0);
+        let world_clip = proj * p;
+        let pack_clip = adapted * p;
+        assert!((pack_clip.x - world_clip.x).abs() < 1e-5);
+        assert!((pack_clip.y + world_clip.y).abs() < 1e-5);
+        assert!((pack_clip.w - world_clip.w).abs() < 1e-5);
+        let world_z = world_clip.z / world_clip.w;
+        let pack_z = pack_clip.z / pack_clip.w;
+        assert!(((1.0 - world_z) - pack_z).abs() < 1e-5);
     }
 }

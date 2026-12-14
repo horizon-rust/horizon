@@ -7969,6 +7969,13 @@ impl Renderer {
             _ => None,
         }
     }
+    /// Mod pipeline slots handled by a compiled shader-pack program in the active pack.
+    pub fn pack_bound_mod_slots(&self) -> &[usize] {
+        self.pack_post
+            .as_ref()
+            .and_then(|(_, post)| post.as_ref())
+            .map_or(&[], pack_post::PackPost::bound_mod_slots)
+    }
     /// Whether the running Horizon pack's terrain takes the quads' looks (`looks::wanted`).
     fn native_looks(&self) -> bool {
         self.executor.is_some_and(|c| c.looks)
@@ -14246,6 +14253,18 @@ impl Renderer {
                 _ => None,
             };
             post.set_weather(weather);
+            let routed_in_pack = primitives_after_pack && post.colortex0_blendable();
+            if routed_in_pack {
+                let (uploads, encoder) = (&mut self.uploads, &mut encoder);
+                self.world_primitives.prepare_pack_pass(
+                    &self.device,
+                    &mut |buffer, bytes| uploads.buffer(encoder, buffer, 0, bytes),
+                    post.colortex0_format(),
+                    jittered,
+                    size,
+                    &self.entity_atlas,
+                );
+            }
             let flat = self.flat.as_ref().filter(|_| flat_frame);
             self.pack_pages.clear();
             if flat.is_some() && (pack_draws_terrain || pack_draws_shadow) {
@@ -14356,19 +14375,16 @@ impl Renderer {
                 indices: self.indices.clone(),
                 quads: cloud_quads,
             }));
-            let drawn = post.run(
-                &self.device,
-                &self.queue,
-                &mut encoder,
-                color,
-                depth,
-                &view_target,
-                frame,
-                &frame.pack,
-                size,
-                [self.config.width, self.config.height],
-                pages,
-                &mut terrain,
+            let drawn = post.run_with_mod_geometry(
+                (&self.device, &self.queue, &mut encoder),
+                (color, depth, &view_target),
+                (frame, &frame.pack),
+                (size, [self.config.width, self.config.height]),
+                (pages, &mut terrain),
+                pack_post::ModFrame {
+                    primitives: routed_in_pack.then_some(&self.world_primitives),
+                    uniforms: frame.world_primitives.pack_uniforms,
+                },
             );
             // Keep the capacity, not the buffers: a page the arena frees must not stay alive
             // here until the next shader-pack frame (or forever once the pack is off).
@@ -14420,9 +14436,15 @@ impl Renderer {
                     }),
                     ..Default::default()
                 });
-                // A stage at a time: each stage's plain quads, then its pipeline quads.
-                let mut next = 0;
-                for stage in 0..world_primitives::STAGES {
+                // When stages 0..=3 were already routed through the pack's colortex0 + depthtex0
+                // targets, only AfterLevel (the final stage) draws here over the finished picture.
+                let first_stage = if routed_in_pack {
+                    world_primitives::STAGES - 1
+                } else {
+                    0
+                };
+                let mut next = first_stage;
+                for stage in first_stage..world_primitives::STAGES {
                     self.world_primitives
                         .draw_through(&mut pass, &mut next, stage);
                 }
@@ -14570,6 +14592,7 @@ impl Renderer {
                         filtered: &self.sprite_sampler,
                     },
                     look,
+                    shader_pack_active: self.shader_pack_kind().is_some(),
                 });
             }
         }
