@@ -445,10 +445,9 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
                 "entity/axolotl/axolotl_blue_baby",
             ];
             let i = usize::from(m.extra.variant).min(4);
-            (
-                baby_or(m, "axolotl#main", "axolotl_baby#main"),
-                if baby { BABY[i] } else { ADULT[i] }.into(),
-            )
+            let texture = super::axolotl_variants::texture(m.extra.variant, baby)
+                .map_or_else(|| if baby { BABY[i] } else { ADULT[i] }.into(), Into::into);
+            (baby_or(m, "axolotl#main", "axolotl_baby#main"), texture)
         }
         // SalmonRenderer.submit: the model of the salmon's size.
         S::Salmon => {

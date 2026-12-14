@@ -302,7 +302,11 @@ pub(super) fn apply(
             }
             // Axolotl.DATA_VARIANT (lucy 0 to blue 4) and Parrot.DATA_VARIANT_ID
             // (after TamableAnimal's flags and owner).
-            (Species::Axolotl, 18, Value::Int(v)) => m.extra.variant = (*v).clamp(0, 4) as u8,
+            (Species::Axolotl, 18, Value::Int(v)) => {
+                // Vanilla's five, and a content mod's (`axolotl_variants`) when this build has them.
+                let last = (crate::mobs::axolotl_variants::count() - 1) as i32;
+                m.extra.variant = (*v).clamp(0, last) as u8
+            }
             (Species::Parrot, 20, Value::Int(v)) => m.extra.variant = (*v).clamp(0, 4) as u8,
             // Rabbit.DATA_TYPE_ID: the killer bunny's 99 has no model here.
             (Species::Rabbit, 18, Value::Int(t)) if (0..=5).contains(t) => {

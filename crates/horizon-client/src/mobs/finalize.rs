@@ -2256,8 +2256,11 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
                         Group::Axolotl(a, types)
                     }
                     _ => {
-                        let a = self.int(4) as u8;
-                        let b = self.int(4) as u8;
+                        // `Variant.getCommonSpawnVariant`: one of vanilla's four, or a content
+                        // mod's by its `spawn_weight` (the same one draw each).
+                        let bound = super::axolotl_variants::spawn_bound();
+                        let a = super::axolotl_variants::spawn_pick(self.int(bound));
+                        let b = super::axolotl_variants::spawn_pick(self.int(bound));
                         Group::Axolotl(Ageable::babies(false), [a, b])
                     }
                 };

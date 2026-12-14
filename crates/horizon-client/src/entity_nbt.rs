@@ -1294,10 +1294,8 @@ pub fn mob_to_nbt(
         }
         "minecraft:axolotl" => {
             write_axolotl_memories(m, map);
-            map.insert(
-                "Variant".into(),
-                Tag::Int(i32::from(m.extra.variant.min(4))),
-            );
+            // Vanilla's five, then a content mod's (mobs::axolotl_variants).
+            map.insert("Variant".into(), Tag::Int(i32::from(m.extra.variant)));
         }
         "minecraft:parrot" => {
             map.insert(
@@ -4448,7 +4446,8 @@ fn read_variant(m: &mut Mob, tag: &Tag) {
     let int = |key| number(tag.get(key)).unwrap_or(0) as i32;
     match m.species() {
         S::Parrot => m.extra.variant = int("Variant").clamp(0, 4) as u8, // CLAMP
-        S::Axolotl => m.extra.variant = ((int("Variant") as u32).min(5) % 5) as u8, // ZERO: lucy
+        // ZERO: lucy; a content mod's variants follow vanilla's five (`axolotl_variants`).
+        S::Axolotl => m.extra.variant = crate::mobs::axolotl_variants::from_nbt(int("Variant")),
         // Rabbit.Variant.LEGACY_CODEC: an unknown id is brown.
         S::Rabbit => {
             m.extra.variant = match int("RabbitType") {
@@ -4585,10 +4584,8 @@ pub fn bucket_components(m: &Mob) -> crate::item_data::StackData {
         );
     }
     if m.species() == crate::mobs::Species::Axolotl {
-        let variant = AXOLOTL_VARIANTS
-            .get(usize::from(m.extra.variant))
-            .unwrap_or(&"lucy");
-        data.set_other("minecraft:axolotl/variant", Some(string(variant)));
+        let variant = crate::mobs::axolotl_variants::name(m.extra.variant);
+        data.set_other("minecraft:axolotl/variant", Some(string(&variant)));
     }
     // Salmon.saveToBucketTag: the size.
     if m.species() == crate::mobs::Species::Salmon {
@@ -4672,11 +4669,9 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
     }
     if m.species() == crate::mobs::Species::Axolotl
         && let Some(name) = text(components.other("minecraft:axolotl/variant"))
-        && let Some(id) = AXOLOTL_VARIANTS
-            .iter()
-            .position(|&v| v == name.trim_start_matches("minecraft:"))
+        && let Some(id) = crate::mobs::axolotl_variants::position(&name)
     {
-        m.extra.variant = id as u8;
+        m.extra.variant = id;
     }
     // Salmon.applyImplicitComponents: the size.
     if m.species() == crate::mobs::Species::Salmon

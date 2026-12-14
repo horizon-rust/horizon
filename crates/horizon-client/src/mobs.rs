@@ -13,6 +13,7 @@ pub mod aquatic;
 pub mod armadillo;
 pub mod armor;
 pub mod axolotl;
+pub mod axolotl_variants;
 pub mod bat;
 pub mod bee;
 pub mod behaviour_flags;

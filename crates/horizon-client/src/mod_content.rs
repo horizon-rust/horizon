@@ -131,6 +131,48 @@ pub fn block_menus(mods: &[ContentMod]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The axolotl variants the mods declare (`data/<ns>/axolotl_variant/<name>.json`), as
+/// `(<ns>:<name>, file text)`; a file `axolotl_variants::parse` refuses is left out and logged.
+pub fn axolotl_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
+    use horizon_assets::resource_source::ResourceSource;
+    let mut out = Vec::new();
+    for m in mods {
+        let source = m.content.source();
+        let files = if source.is_dir() {
+            ResourceSource::directory(source.to_path_buf())
+        } else {
+            match horizon_assets::zip::Zip::open_exact(source) {
+                Ok(zip) => ResourceSource::opened_archive(zip),
+                Err(e) => {
+                    log::warn!("Horizon: mod {}: axolotl variants unread: {e}", m.id);
+                    continue;
+                }
+            }
+        };
+        for file in files.list("data/") {
+            let Some((ns, name)) = file
+                .strip_prefix("data/")
+                .and_then(|r| r.split_once("/axolotl_variant/"))
+                .filter(|(ns, _)| !ns.contains('/'))
+            else {
+                continue;
+            };
+            let Some(name) = name.strip_suffix(".json") else {
+                continue;
+            };
+            let id = format!("{ns}:{name}");
+            match files.read_to_string(&file) {
+                Ok(text) => match crate::mobs::axolotl_variants::parse(&id, &text) {
+                    Ok(_) => out.push((id, text)),
+                    Err(e) => log::warn!("Horizon: mod {}: {file}: {e}", m.id),
+                },
+                Err(e) => log::warn!("Horizon: mod {}: {file}: {e}", m.id),
+            }
+        }
+    }
+    out
+}
+
 static FLUID_LOOKS: std::sync::RwLock<BTreeMap<String, FluidLook>> =
     std::sync::RwLock::new(BTreeMap::new());
 
@@ -2678,9 +2720,13 @@ const BIOME_TAGS: &str = "worldgen/biome_tags.json";
 /// Worldgen registries a content mod may add to, and the bundle the
 /// worldgen loader reads each from (id → the file's text): what structure
 /// mods hold, and a mod's own biomes (never vanilla's: `worldgen_entry`) and
-/// the carvers they name. Noise and density functions change the terrain and
-/// are not read from mods.
-const WORLDGEN_BUNDLES: [(&str, &str); 8] = [
+/// the carvers they name, and a mod's own noises, density functions and noise
+/// settings (never vanilla's: a mod reaches the Nether's climate through a
+/// `horizon:router_override` file, see `Addition`).
+const WORLDGEN_BUNDLES: [(&str, &str); 11] = [
+    ("noise", "worldgen/noises.json"),
+    ("density_function", "worldgen/densities.json"),
+    ("noise_settings", SETTINGS),
     ("biome", BIOMES),
     ("carver", CARVERS),
     ("structure", "worldgen/structures.json"),
@@ -2722,7 +2768,9 @@ fn worldgen_entry(file: &str) -> Option<(&'static str, String)> {
     let (ns, rest) = file.strip_prefix("data/")?.split_once('/')?;
     let rest = rest.strip_prefix("worldgen/")?;
     let (kind, path) = rest.split_once('/')?;
-    if kind == "biome" && ns == "minecraft" {
+    if ns == "minecraft"
+        && matches!(kind, "biome" | "noise" | "density_function" | "noise_settings")
+    {
         return None;
     }
     let (_, bundle) = WORLDGEN_BUNDLES.iter().find(|(k, _)| *k == kind)?;
@@ -2752,10 +2800,32 @@ struct Addition {
     list: &'static str,
     entries: Vec<J>,
     priority: i64,
+    /// `horizon:router_override`'s `noise_router` entries, set in each target noise settings'
+    /// router in place of its own (the climate inputs of a dimension's biome source:
+    /// `temperature`, `vegetation`, `continents`, `erosion`, `depth`, `ridges`). Not read from
+    /// anything but a noise settings file; empty for the lists above.
+    router: Vec<(String, J)>,
 }
+/// A noise settings file's key that overrides the climate of the settings it names (ids or an
+/// id), instead of being settings of its own: the datapack way (`noise_router` replacing
+/// `minecraft:nether`'s `continents`, `erosion`, `depth`, `ridges`, `temperature`,
+/// `vegetation`) without replacing the terrain.
+const ROUTER_OVERRIDE: &str = "horizon:router_override";
+/// The only router inputs an override may set: those the biome source's climate reads.
+const CLIMATE_INPUTS: [&str; 6] = [
+    "temperature",
+    "vegetation",
+    "continents",
+    "erosion",
+    "depth",
+    "ridges",
+];
 impl Addition {
     /// What a mod file of `bundle` adds, if it is an addition file.
     fn read(bundle: &str, text: &str) -> Result<Option<Self>> {
+        if bundle == SETTINGS {
+            return Self::read_router(text);
+        }
         let Some((_, list)) = ADDABLE.iter().find(|(b, _)| *b == bundle) else {
             return Ok(None);
         };
@@ -2791,6 +2861,51 @@ impl Addition {
             list,
             entries: entries.clone(),
             priority,
+            router: Vec::new(),
+        }))
+    }
+    /// A noise settings file with `horizon:router_override`: the settings it overrides and the
+    /// climate inputs it sets.
+    fn read_router(text: &str) -> Result<Option<Self>> {
+        if !text.contains(ROUTER_OVERRIDE) {
+            return Ok(None);
+        }
+        let doc: J = serde_json::from_str(text)?;
+        let Some(targets) = doc.get(ROUTER_OVERRIDE) else {
+            return Ok(None);
+        };
+        let targets = match targets {
+            J::Str(s) => vec![s.clone()],
+            J::Arr(a) => a
+                .iter()
+                .map(|v| match v {
+                    J::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect::<Option<_>>()
+                .ok_or(format!("{ROUTER_OVERRIDE}: not a list of ids"))?,
+            _ => return Err(format!("{ROUTER_OVERRIDE}: not an id or a list of ids").into()),
+        };
+        let Some(J::Obj(inputs)) = doc.get("noise_router") else {
+            return Err(format!("{ROUTER_OVERRIDE} without a noise_router object").into());
+        };
+        if let Some((k, _)) = inputs.iter().find(|(k, _)| !CLIMATE_INPUTS.contains(&k.as_str())) {
+            return Err(format!(
+                "{ROUTER_OVERRIDE}: noise_router.{k} is not a climate input (only {CLIMATE_INPUTS:?})"
+            )
+            .into());
+        }
+        let priority = match doc.get(PRIORITY) {
+            None => 1000,
+            Some(J::Num(n)) => n.as_i64().ok_or(format!("{PRIORITY}: not an integer"))?,
+            Some(_) => return Err(format!("{PRIORITY}: not an integer").into()),
+        };
+        Ok(Some(Self {
+            targets,
+            list: "",
+            entries: Vec::new(),
+            priority,
+            router: inputs.clone(),
         }))
     }
     /// Appends the entries to each target in the bundle `doc` (id → the
@@ -2802,6 +2917,16 @@ impl Addition {
                 continue;
             };
             let mut v: J = serde_json::from_str(text).map_err(|e| format!("{target}: {e}"))?;
+            if !self.router.is_empty() {
+                let Some(router) = v.get_mut("noise_router") else {
+                    continue;
+                };
+                for (input, value) in &self.router {
+                    router.set(input, value.clone());
+                }
+                doc.set(target, J::Str(serde_json::to_string(&v)?));
+                continue;
+            }
             let Some(J::Arr(list)) = v.get_mut(self.list) else {
                 continue;
             };
@@ -2819,7 +2944,8 @@ fn apply_additions(doc: &mut J, additions: &mut [Addition]) -> Result<()> {
     additions.iter().try_for_each(|a| a.apply(doc))
 }
 
-/// The worldgen loader's bundles of biomes and of placed feature tags.
+/// The worldgen loader's bundles of noise settings, of biomes and of placed feature tags.
+const SETTINGS: &str = "worldgen/settings.json";
 const BIOMES: &str = "worldgen/biomes.json";
 const FEATURE_TAGS: &str = "worldgen/feature_tags.json";
 const PLACED_FEATURES: &str = "worldgen/placed_features.json";

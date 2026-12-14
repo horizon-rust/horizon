@@ -218,7 +218,8 @@ fn mob_variant_meta(
     let (kind, e) = (m.kind.id.as_str(), &m.extra);
     let id = |registry: &str, name: &str| sync.id(registry, &format!("minecraft:{name}"));
     match kind {
-        // Axolotl.DATA_VARIANT (after AgeableMob's two).
+        // Axolotl.DATA_VARIANT (after AgeableMob's two). A content mod's variants are sent by
+        // index too: a vanilla client wraps an index it does not know (`ByIdMap` WRAP).
         "minecraft:axolotl" => {
             if e.variant != 0 {
                 meta.push((18, serializer::INT, Value::Int(i32::from(e.variant))));

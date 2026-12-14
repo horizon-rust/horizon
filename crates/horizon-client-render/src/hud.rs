@@ -919,10 +919,12 @@ fn atlas_sprites(root: &ResourceSource, packed: &[PackedImage]) -> (Vec<PackedIm
         // looked up by their texture paths here.
         // The paintings atlas too: a mod's `painting_variant` names a texture of its own namespace
         // (`PaintingTextureManager`), which no walked `minecraft` folder holds.
+        // A mod's `assets/<ns>/atlases/axolotl_variants.json` names the textures of its
+        // axolotl variants (`data/<ns>/horizon/axolotl_variant/`) the same way.
         let item_models = matches!(
             atlas.as_str(),
             "minecraft:blocks" | "minecraft:items" | "minecraft:paintings"
-        );
+        ) || atlas.ends_with(":axolotl_variants");
         for (id, origin) in atlas_sources::list(&sources, &textures, &mut unasked) {
             if !item_models && matches!(origin, SpriteOrigin::File(_)) {
                 continue;

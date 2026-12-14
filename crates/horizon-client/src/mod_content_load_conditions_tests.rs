@@ -331,3 +331,54 @@ fn a_higher_mod_adds_back_what_a_lower_one_removed() {
         ["a:x", "minecraft:sand", "b:y"]
     );
 }
+
+#[test]
+fn a_mods_noise_density_and_settings_files_are_its_own_never_vanillas() {
+    assert_eq!(
+        worldgen_entry("data/inc/worldgen/noise/climate/erosion.json"),
+        Some(("worldgen/noises.json", "inc:climate/erosion".to_owned()))
+    );
+    assert_eq!(
+        worldgen_entry("data/inc/worldgen/density_function/climate/depth.json"),
+        Some(("worldgen/densities.json", "inc:climate/depth".to_owned()))
+    );
+    assert_eq!(
+        worldgen_entry("data/inc/worldgen/noise_settings/nether_climate.json"),
+        Some((SETTINGS, "inc:nether_climate".to_owned()))
+    );
+    for vanilla in [
+        "data/minecraft/worldgen/noise/temperature.json",
+        "data/minecraft/worldgen/density_function/y.json",
+        "data/minecraft/worldgen/noise_settings/nether.json",
+    ] {
+        assert_eq!(worldgen_entry(vanilla), None, "{vanilla}");
+    }
+}
+
+#[test]
+fn a_router_override_replaces_only_the_climate_inputs_of_the_settings_it_names() {
+    let text = r#"{"horizon:router_override":"minecraft:nether","noise_router":{"erosion":"inc:climate/erosion","depth":0.5}}"#;
+    let addition = Addition::read(SETTINGS, text).unwrap().expect("an override");
+    let mut doc: J = serde_json::from_str(
+        r#"{"minecraft:nether":"{\"noise_router\":{\"erosion\":0.0,\"depth\":0.0,\"final_density\":1.0}}","minecraft:overworld":"{\"noise_router\":{\"erosion\":1.0}}"}"#,
+    )
+    .unwrap();
+    addition.apply(&mut doc).unwrap();
+    let nether: J = match doc.get("minecraft:nether") {
+        Some(J::Str(t)) => serde_json::from_str(t).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let router = nether.get("noise_router").unwrap();
+    assert_eq!(router.get("erosion"), Some(&J::Str("inc:climate/erosion".into())));
+    assert_eq!(router.get("depth"), Some(&J::Num(serde_json::Number::from_f64(0.5).unwrap())));
+    assert_eq!(router.get("final_density"), Some(&J::Num(serde_json::Number::from_f64(1.0).unwrap())));
+    // The Overworld's settings are not named: untouched.
+    assert_eq!(
+        doc.get("minecraft:overworld"),
+        Some(&J::Str(r#"{"noise_router":{"erosion":1.0}}"#.into()))
+    );
+    // Terrain inputs are refused, a plain settings file is no override.
+    let terrain = r#"{"horizon:router_override":"minecraft:nether","noise_router":{"final_density":0}}"#;
+    assert!(Addition::read(SETTINGS, terrain).is_err());
+    assert!(Addition::read(SETTINGS, r#"{"noise_router":{}}"#).unwrap().is_none());
+}
