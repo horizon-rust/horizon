@@ -88,7 +88,8 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        native_client_session::tests::logged_client, native_entity_refs::tests::with_client_game,
+        native_client_session::tests::logged_client,
+        native_entity_refs::tests::{bind_local_player, with_client_game},
         native_guest_turn_tests::with_guests,
     };
     use horizon_client::entities::ArmorStand;
@@ -105,6 +106,10 @@ mod tests {
         }
         with_guests(|game| {
             // Integrated server owner: flag + `minecraft:sprinting` speed modifier.
+            // The fixture opens no body for the host: place one and bind it as
+            // entity 1, as the other owner-entity tests do.
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.0, 64.0, 0.0)).unwrap());
+            bind_local_player(game, 1, 99);
             let owner = game.entity(1).unwrap();
             let walking = game
                 .player
