@@ -30,6 +30,30 @@ def setup(*commands):
     return [cmd(c, False) for c in commands]
 
 
+def gone(target):
+    """The guard that a chunk's unload saved and dropped `target`, read while the chunk is out (#16772).
+
+    `/execute unless loaded` alone doesn't prove it: `ExecuteCommand.isChunkLoaded` wants ENTITY_TICKING, and the
+    entities stay loaded while any ticket keeps the chunk FULL (`PersistentEntitySectionManager.processUnloads`
+    unloads only HIDDEN chunks). A command that reaches the chunk (`ServerChunkCache.getChunkFutureMainThread`)
+    adds a `TicketType.UNKNOWN` ticket at FULL, and `ServerChunkCache.tick` purges none while `/tick freeze`
+    holds: unloaded frozen, the second read is of the same live entity. So these groups unload unfrozen and
+    freeze only before the chunk comes back."""
+    return cmd(f'/execute unless entity {target}', expect_result=1)
+
+
+# Feedback names: an item summoned with no item reads as air; a named ominous
+# item spawner is called by its CustomName.
+SUMMON_NAME_CASES = [
+    cmd('/summon minecraft:item 4.5 210 4.5'),
+    cmd('/summon minecraft:item 4.5 210 4.5 {}'),
+    cmd('/kill @e[type=minecraft:item]'),
+    cmd('/summon minecraft:ominous_item_spawner 4.5 210 8.5 {CustomName:"sw",Tags:["n"]}'),
+    cmd('/tp @e[type=minecraft:ominous_item_spawner,tag=n] 4.5 215 8.5'),
+    cmd('/kill @e[type=minecraft:ominous_item_spawner,tag=n]'),
+]
+
+
 def weather_predicate_cases():
     return [('any', None, None), ('rain', True, None), ('dry', False, None),
             ('thunder', None, True), ('quiet', None, False),
@@ -529,6 +553,9 @@ def player_state():
         cmd('/setworldspawn 0 20000000 0'),
         cmd('/spawnpoint @s 30000000 64 0'),
         cmd('/spawnpoint @s 29999999 64 29999999'),
+        # Mth.wrapDegrees keeps a yaw inside [-180, 180) as typed (#20738).
+        cmd('/spawnpoint @s 8 230 8 37.3 0'),
+        cmd('/spawnpoint @s 8 230 8 200.2 -12.5'),
         cmd('/setworldspawn 8 230 8'),
         cmd('/spawnpoint @s 8 230 8'),
         cmd('/tp @s 8.5 230 8.5'),
@@ -668,6 +695,10 @@ def entities():
         cmd('/waypoint modify @e[tag=h,type=minecraft:pig,limit=1] color red'),
         cmd('/waypoint modify @e[type=minecraft:armor_stand,limit=1] color red'),
         cmd('/fetchprofile entity @e[tag=h,type=minecraft:pig,limit=1]'),
+        # A mannequin is an Avatar: printForEntity reports the profile it was given (#20671).
+        cmd('/summon minecraft:mannequin 4.5 210 8.5 {UUID:[I;20671,0,0,1],Tags:["fp"],NoGravity:1b,profile:{name:"Notch"}}'),
+        cmd('/fetchprofile entity @e[tag=fp,limit=1]'),
+        cmd('/kill @e[tag=fp]'),
         cmd('/kill @e[tag=h,type=minecraft:pig]'),
         cmd('/kill @e[tag=h,type=minecraft:pig]'),
         cmd('/execute as @e[tag=h] run say mob'),
@@ -761,6 +792,7 @@ def entities():
         cmd('/summon minecraft:ominous_item_spawner 4.5 210 8.5'),
         cmd('/data get entity @e[type=minecraft:ominous_item_spawner,limit=1] item'),
         cmd('/kill @e[type=minecraft:ominous_item_spawner]'),
+        *SUMMON_NAME_CASES,
         cmd('/summon minecraft:ominous_item_spawner 4.5 210 8.5 {spawn_item_after_ticks:5L}'),
         {'op': 'tick', 'n': 10},
         cmd('/execute if entity @e[type=minecraft:ominous_item_spawner]'),
@@ -900,6 +932,9 @@ def scores():
         cmd('/scoreboard objectives setdisplay list harness'),
         cmd('/scoreboard objectives setdisplay sidebar harness'),
         cmd('/scoreboard objectives modify harness displayname "Shown"'),
+        cmd('/scoreboard objectives modify harness displayname {"text":"Shown"}'),
+        cmd('/scoreboard objectives modify harness displayname {"text":"Shown","bold":true}'),
+        cmd('/scoreboard objectives modify harness displayname [{"text":"Shown","bold":true}]'),
         cmd('/scoreboard objectives modify harness rendertype hearts'),
         cmd('/execute store result score @s harness run scoreboard players get @s harness'),
         cmd('/execute if score @s harness matches 15'),
@@ -1004,6 +1039,52 @@ def item_command_damage():
             cmd(f'/damage {mob} 3', expect_result=1),
             cmd(f'/data get entity {mob} Health', expect_result=7)]
     return ops + setup('/kill @e[tag=item_hurt_actor]', '/scoreboard objectives remove item_hurt', '/tick unfreeze')
+
+
+def spawn_egg_stack_config():
+    """SpawnEggItem.useOn and the dispenser's spawn egg behaviour spawn through
+    EntityType.spawn with createDefaultStackConfig: the egg's custom name (as text, styled) and
+    custom data (Entity.applyImplicitComponent, saved as `data`), then minecraft:entity_data merged
+    over the mob."""
+    ops = setup('/forceload add 0 0 15 15', '/fill 0 199 0 15 199 15 stone', '/fill 0 200 0 15 203 15 air',
+                '/gamemode creative', '/tp @s 4.5 200 4.5 0 0')
+    ops += [{'op': 'settle'}]
+    near = '@e[type=minecraft:pig,x={x}.5,y=200,z={z}.5,distance=..1.5,limit=1]'
+    for i, (item, reads) in enumerate((
+        ('pig_spawn_egg[custom_name={text:"Egg",color:"red"},custom_data={e:1b}]', ('CustomName', 'data')),
+        ('pig_spawn_egg[custom_name="Kept",entity_data={id:"minecraft:pig",Tags:["egg"]}]', ('CustomName', 'Tags')),
+        ('pig_spawn_egg[custom_data={a:1b},entity_data={id:"minecraft:pig",data:{b:2b}}]', ('data',)),
+    )):
+        x, z = 1 + i * 3, 7
+        ops += setup(f'/item replace entity @s weapon.mainhand with minecraft:{item}')
+        ops += [{'op': 'use_block', 'pos': [x, 199, z], 'face': 1}]
+        sel = near.format(x=x, z=z)
+        ops += [cmd(f'/execute if entity {sel}')]
+        ops += [cmd(f'/data get entity {sel} {r}') for r in reads]
+    # Dispensed: no user.
+    ops += setup('/setblock 12 200 3 dispenser[facing=south]',
+                 '/item replace block 12 200 3 container.0 with minecraft:pig_spawn_egg[custom_name={text:"Disp",'
+                 'color:"blue"},custom_data={d:1b}]',
+                 '/setblock 12 201 3 redstone_block')
+    ops += [{'op': 'tick', 'n': 6}]
+    sel = near.format(x=12, z=4)
+    ops += [cmd(f'/execute if entity {sel}')]
+    ops += [cmd(f'/data get entity {sel} {r}') for r in ('CustomName', 'data')]
+    # MobBucketItem.spawn from a dispenser: the same config, the bucket's name and custom data.
+    ops += setup('/setblock 8 200 3 dispenser[facing=south]', '/setblock 8 199 4 water', '/setblock 8 200 4 water',
+                 '/item replace block 8 200 3 container.0 with minecraft:axolotl_bucket[custom_name={text:"Axo",'
+                 'color:"gold"},custom_data={b:1b}]',
+                 '/setblock 8 201 3 redstone_block')
+    ops += [{'op': 'tick', 'n': 6}]
+    sel = '@e[type=minecraft:axolotl,x=8.5,y=200,z=4.5,distance=..2,limit=1]'
+    ops += [cmd(f'/execute if entity {sel}')]
+    ops += [cmd(f'/data get entity {sel} {r}') for r in ('CustomName', 'data')]
+    # Entity.getDisplayName in a command reply: the custom name's whole text, style included.
+    ops += setup('/summon pig 13.5 200 10.5 {NoAI:1b,CustomName:{text:"Sum",color:"green",bold:true}}')
+    ops += [cmd('/data get entity @e[type=minecraft:pig,x=13.5,y=200,z=10.5,distance=..1,limit=1] NoAI')]
+    ops += setup('/kill @e[type=minecraft:pig]', '/kill @e[type=minecraft:axolotl]', '/setblock 8 199 4 stone', '/fill 0 200 0 15 203 15 air',
+                 '/gamemode survival', '/forceload remove 0 0 15 15')
+    return ops
 
 
 def vehicle_item_stack_config():
@@ -1189,6 +1270,78 @@ def minecart_numeric_fields():
                        '/tick unfreeze', '/forceload remove 0 0 15 15')
 
 
+def projectile_honey_slide():
+    """#14469: a projectile beside a honey block slides down it. `Entity.applyEffectsFromBlocks` runs
+    `HoneyBlock.entityInside` for every honey block the move's box went through: off the ground, below
+    its top (y + 0.9375), falling faster than -0.08 by `getOldDeltaY` and outside its inset collision shape
+    (`isSlidingDown`), `doSlideMovement` sets the motion to `getNewDeltaY(-0.05)`, scaling the horizontal by
+    `-0.05 / getOldDeltaY` when that is below -0.13, and resets the fall. Its sound and entity event are for
+    living entities, minecarts, TNT and boats only. Snowballs and ender pearls (`ThrowableProjectile`), a
+    small fireball and a dragon fireball (`AbstractHurtingProjectile`), an arrow and a trident
+    (`AbstractArrow`) and a slow
+    snowball that does not slide; frozen, then read tick by tick.
+    """
+    x0, y0, z0 = 5440, 200, 5440
+    # Entities tick once every chunk within 2 columns is loaded (ChunkMap.prepareEntityTickingChunk).
+    chunk = [[(x0 >> 4) + dx, (z0 >> 4) + dz] for dx in range(-2, 3) for dz in range(-2, 3)]
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk},
+           cmd('/tick freeze', False),
+           cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} stone', expect_result=256)]
+    # (name, entity, NBT); each beside its own honey column, 0.6 east of its centre (0.72 for the arrows,
+    # 0.5 wide, 0.96 for the dragon fireball, 1 wide): inside the block's cell, outside its shape
+    # (0.4375 + half the width).
+    cases = [('snowball', 'snowball', 'Motion:[0d,-0.5d,0d],fall_distance:5d'),
+             ('sideways', 'snowball', 'Motion:[0.1d,-0.6d,0.05d]'),
+             ('pearl', 'ender_pearl', 'Motion:[0d,-0.4d,0d],fall_distance:3d'),
+             ('fireball', 'small_fireball', 'Motion:[0d,-0.5d,0d],acceleration_power:0d'),
+             ('slow', 'snowball', 'Motion:[0d,0d,0d]'),
+             ('arrow', 'arrow', 'Motion:[0d,-0.5d,0d],fall_distance:4d,pickup:0b'),
+             ('trident', 'trident', 'Motion:[0.05d,-0.6d,0d],fall_distance:6d,pickup:0b'),
+             ('dragon', 'dragon_fireball', 'Motion:[0d,-0.5d,0d],acceleration_power:0d')]
+    for n, (name, entity, nbt) in enumerate(cases, 1):
+        z = z0 + 1 + (n - 1) * 2  # all in the forced chunk
+        ops.append(cmd(f'/fill {x0 + 2} {y0} {z} {x0 + 2} {y0 + 9} {z} honey_block', expect_result=10))
+        east = {'arrow': 3.22, 'trident': 3.22, 'dragon_fireball': 3.46}.get(entity, 3.1)
+        ops.append(cmd(f'/summon {entity} {x0 + east} {y0 + 9} {z}.5 {{UUID:[I;21000,0,{n},1],{nbt}}}',
+                       expect_result=1))
+    # A trident that slides and hits a chicken in the same move: `stepMoveAndHit` stops it where the
+    # move met the chicken's top (halfway, y0 + 8.7), though honey slows the motion before `onHit`.
+    impale = len(cases) + 1
+    ops += [cmd(f'/fill {x0 + 8} {y0} {z0 + 1} {x0 + 8} {y0 + 9} {z0 + 1} honey_block', expect_result=10),
+            cmd(f'/summon chicken {x0 + 9.22} {y0 + 8} {z0 + 1}.5 '
+                '{NoAI:1b,NoGravity:1b,Invulnerable:1b,UUID:[I;21000,0,99,1]}', expect_result=1),
+            cmd(f'/summon trident {x0 + 9.22} {y0 + 9} {z0 + 1}.5 {{UUID:[I;21000,0,{impale},1],'
+                'Motion:[0.05d,-0.6d,0d],pickup:0b}', expect_result=1)]
+    # A piston pushes a falling arrow south along an upward bubble column (x = xs) into the honey beside it
+    # (xs + 1, one block south). `moveEntityByPiston`'s `applyEffectsFromBlocks` visits each block the push
+    # crossed once, in the sweep's order: the column's push and the honey's slide each act once.
+    # The arrow's box reaches 0.03 into the honey's cell, outside its inset shape (it slides).
+    xs, yb, zb = x0 + 12, y0, z0 + 6
+    pushed = impale + 1
+    ops += [cmd(f'/setblock {xs} {yb - 1} {zb} soul_sand', expect_result=1),
+            cmd(f'/setblock {xs} {yb - 1} {zb + 1} soul_sand', expect_result=1),
+            cmd(f'/fill {xs} {yb} {zb} {xs} {yb + 3} {zb + 1} bubble_column[drag=false]', expect_result=8),
+            cmd(f'/fill {xs + 1} {yb} {zb + 1} {xs + 1} {yb + 3} {zb + 1} honey_block', expect_result=4),
+            cmd(f'/setblock {xs + 1} {yb + 2} {zb - 2} piston[facing=south]', expect_result=1),
+            cmd(f'/setblock {xs + 1} {yb + 2} {zb - 1} stone', expect_result=1),
+            cmd(f'/summon arrow {xs + 0.78} {yb + 2.6} {zb}.5 {{UUID:[I;21000,0,{pushed},1],'
+                'Motion:[0d,-0.5d,0d],NoGravity:1b,fall_distance:4d,pickup:0b}', expect_result=1),
+            cmd(f'/setblock {xs + 1} {yb + 3} {zb - 2} redstone_block', expect_result=1)]
+
+    def reads():
+        for n in range(1, pushed + 1):
+            for key in ('Motion', 'Pos', 'fall_distance'):
+                ops.append(cmd(f'/data get entity 00005208-0000-0000-0000-{n:04x}00000001 {key}'))
+
+    reads()
+    for _ in range(6):
+        ops += [cmd('/tick unfreeze', False), {'op': 'tick', 'n': 1}, cmd('/tick freeze', False)]
+        reads()
+    return ops + setup('/tick unfreeze',
+                       f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=32,dz=16]',
+                       f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 + 12} {z0 + 15} air',
+                       f'/forceload remove {x0} {z0}')
+
 def tnt_minecart_explosion_power():
     """MinecartTNT reads explosion_power / explosion_speed_factor with getFloatOr (4 and 1), clamped
     to 0..128, and writes each only when it is not the default. explode() blows with
@@ -1299,7 +1452,8 @@ def vehicle_saved_ground_and_fall():
 
     AbstractBoat.checkFallDamage resets the fall on the ground and adds the drop off it; a cart that loads on
     the ground slows as one on the ground does. Read after summoning, after one and five ticks, after an
-    unload and reload (frozen, so only the save and the load count), and three ticks later.
+    unload and reload (frozen from before the load, so only the save and the load count), and three ticks
+    later.
     """
     x0, y0, z0 = 3264, 300, 3264
     chunk = [[x0 >> 4, z0 >> 4]]
@@ -1327,8 +1481,9 @@ def vehicle_saved_ground_and_fall():
     reads()
     ops.append({'op': 'tick', 'n': 4})
     reads()
-    ops += [cmd('/tick freeze', False), cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+    ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            gone('000030e5-0000-0000-0000-000100000001'), cmd('/tick freeze', False),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
     reads()
     ops += [cmd('/tick unfreeze', False), {'op': 'tick', 'n': 3}]
@@ -1342,7 +1497,8 @@ def ravager_saved_movement_speed():
     """Ravager.aiStep sets the movement_speed base to 0.0 while biting, stunned or roaring, then lerps it back
     toward 0.3. The instance exists only from that first aiStep (AttributeMap.getInstance makes it lazily), and
     AttributeMap.pack saves it with the current base, so a reloaded ravager keeps its speed. Read after
-    summoning, after one and five ticks, after an unload and reload (frozen), and two ticks later.
+    summoning, after one and five ticks, after an unload and reload (frozen from before the load), and two
+    ticks later.
     """
     x0, y0, z0 = 3904, 300, 3904
     chunk = [[x0 >> 4, z0 >> 4]]
@@ -1362,8 +1518,9 @@ def ravager_saved_movement_speed():
     reads()
     ops.append({'op': 'tick', 'n': 4})
     reads()
-    ops += [cmd('/tick freeze', False), cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+    ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            gone('@e[tag=rav_speed_0,limit=1]'), cmd('/tick freeze', False),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
     reads()
     ops += [cmd('/tick unfreeze', False), {'op': 'tick', 'n': 2}]
@@ -1847,6 +2004,44 @@ def loot_set_name_and_components():
             {'type': 'minecraft:set_name', 'name': {'text': 'Potion of Escape', 'italic': False}}]),
         # A removal patch drops a component the item has by default.
         ('minecraft:apple', {'type': 'minecraft:set_components', 'components': {'!minecraft:food': {}}}),
+        # Strict-invalid rollback: a count of 64 over a lowered max stack
+        # size fails validateStrict, so the whole patch (custom_data
+        # included) reverts; the raised-limit control instead lands.
+        ('minecraft:ender_pearl', [
+            {'type': 'minecraft:set_count', 'count': 64, 'add': False},
+            {'type': 'minecraft:set_components', 'components': {
+                'minecraft:max_stack_size': 16,
+                'minecraft:custom_data': {'kept': 1}}}]),
+        ('minecraft:ender_pearl', [
+            {'type': 'minecraft:set_count', 'count': 64, 'add': False},
+            {'type': 'minecraft:set_components', 'components': {
+                'minecraft:max_stack_size': 99,
+                'minecraft:custom_data': {'kept': 1}}}]),
+        # SetEnchantmentsFunction through /loot: replace clamps to the 255
+        # Mutable.set cap, add sums clamped, zero removes, and a negative
+        # provider counts down (or clamps to removal without add).
+        ('minecraft:diamond_sword', {'type': 'minecraft:set_enchantments',
+         'enchantments': {'minecraft:sharpness': 300}}),
+        ('minecraft:diamond_sword', [
+            {'type': 'minecraft:set_enchantments',
+             'enchantments': {'minecraft:sharpness': 250}},
+            {'type': 'minecraft:set_enchantments', 'add': True,
+             'enchantments': {'minecraft:sharpness': 10}}]),
+        ('minecraft:diamond_sword', [
+            {'type': 'minecraft:set_enchantments',
+             'enchantments': {'minecraft:sharpness': 3, 'minecraft:mending': 1}},
+            {'type': 'minecraft:set_enchantments',
+             'enchantments': {'minecraft:sharpness': 0}}]),
+        ('minecraft:diamond_sword', [
+            {'type': 'minecraft:set_enchantments',
+             'enchantments': {'minecraft:sharpness': 3}},
+            {'type': 'minecraft:set_enchantments', 'add': True,
+             'enchantments': {'minecraft:sharpness': -1}}]),
+        ('minecraft:diamond_sword', [
+            {'type': 'minecraft:set_enchantments',
+             'enchantments': {'minecraft:sharpness': 3}},
+            {'type': 'minecraft:set_enchantments',
+             'enchantments': {'minecraft:sharpness': -3}}]),
     ]
     ops = setup('/setblock 2 220 2 minecraft:chest')
     for item, modifier in cases:
@@ -1959,7 +2154,19 @@ def loot_world_pack_tables():
         cmd('/function parity:pack_loot_give'),
         cmd('/clear @s minecraft:emerald 0'),
         cmd('/loot give @s loot parity:missing'),
-        *setup('/clear @s', '/setblock 2 220 2 minecraft:air'),
+        # An int provider's constant is read by Codec.INT, which cuts 2.5 to 2.
+        *setup('/clear @s'),
+        cmd('/loot give @s loot parity:pack_fraction'),
+        cmd('/clear @s minecraft:emerald 0'),
+        # EnchantedCountIncreaseFunction: grow(Math.round(level * count)), so 5 + round(-1.5) is 4.
+        *setup('/clear @s', '/kill @e[type=minecraft:endermite]',
+               '/summon minecraft:endermite 2.5 221 2.5 {NoAI:1b,Tags:["pack_round"]}',
+               '/item replace entity @s weapon.mainhand with minecraft:iron_sword'
+               '[minecraft:enchantments={"minecraft:looting":1}]'),
+        cmd('/loot give @s kill @e[type=minecraft:endermite,tag=pack_round,limit=1]'),
+        cmd('/clear @s minecraft:emerald 0'),
+        *setup('/clear @s', '/tp @e[type=minecraft:endermite,tag=pack_round] 2.5 -100 2.5',
+               '/setblock 2 220 2 minecraft:air'),
     ]
 
 
@@ -2070,6 +2277,7 @@ def dispensed_spawn_egg_persistence():
     # Unload the chunk (saving its mobs), then load it again.
     ops += [*setup(f'/forceload remove {x} {z} {x + 15} {z + 15}'), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x} {y} {z}', expect_result=1),
+            gone(f'@e[type=minecraft:pig,x={x},y={y - 8},z={z},dx=16,dy=24,dz=16,limit=1]'),
             *setup(f'/forceload add {x} {z} {x + 15} {z + 15}'),
             {'op': 'wait_chunks', 'chunks': [[x >> 4, z >> 4]]}]
     ops += reads()
@@ -2500,6 +2708,31 @@ def world_misc():
         cmd('/particle minecraft:flame 4 300 4 0 0 0 0 1 force @e[type=minecraft:pig]'),
         cmd('/particle minecraft:dust{color:[1.0,0.0,0.0],scale:1.0} 4 210 4 0 0 0 0 5 force @s'),
         cmd('/particle minecraft:block{block_state:"minecraft:stone"} 4 210 4 1 1 1 0.1 10 normal @a'),
+        # ParticleArgument decodes the options through the type's codec: a scale
+        # outside [0.01;4.0], a colour that is neither an int nor three floats and
+        # an item id the registry does not hold all fail before the particle is
+        # made; the success line names the type's registry key, not the typed text.
+        cmd('/particle flame 4 210 4'),
+        cmd('/particle minecraft:dust{color:0,scale:10} 4 210 4'),
+        cmd('/particle minecraft:dust{color:0,scale:0.01} 4 210 4'),
+        cmd('/particle minecraft:dust{color:"red",scale:1} 4 210 4'),
+        cmd('/particle minecraft:item{item:"minecraft:not_an_item"} 4 210 4'),
+        cmd('/particle minecraft:item{item:{}} 4 210 4'),
+        cmd('/particle minecraft:item{item:"minecraft:stone"} 4 210 4'),
+        cmd('/particle minecraft:item{item:{id:"minecraft:stone"}} 4 210 4'),
+        cmd('/particle minecraft:dust{color:[1,"a",2],scale:1} 4 210 4'),
+        cmd('/particle minecraft:dust{color:[1,2,3,4],scale:1} 4 210 4'),
+        cmd('/particle minecraft:dust{color:0} 4 210 4'),
+        cmd('/particle minecraft:dust{color:0,scale:"x"} 4 210 4'),
+        cmd('/particle minecraft:dust_color_transition{from_color:0,to_color:0,scale:10} 4 210 4'),
+        cmd('/particle minecraft:item{item:{id:"minecraft:air"}} 4 210 4'),
+        cmd('/particle minecraft:item 4 210 4'),
+        cmd('/particle minecraft:item{item:{id:"minecraft:stone",count:0}} 4 210 4'),
+        # Every field's error, joined last to first.
+        cmd('/particle minecraft:dust{color:"red",scale:10} 4 210 4'),
+        cmd('/particle minecraft:dust{color:"red"} 4 210 4'),
+        cmd('/particle minecraft:item{item:{id:"minecraft:not_an_item",count:0}} 4 210 4'),
+        cmd('/particle minecraft:item{item:{id:"minecraft:stone",count:"x"}} 4 210 4'),
         cmd('/playsound minecraft:block.note_block.harp master @s'),
         cmd('/playsound minecraft:block.note_block.harp record @s 4 210 4 1 2 0'),
         cmd('/playsound minecraft:block.note_block.harp master @a 1000 210 1000'),
@@ -2932,6 +3165,15 @@ def compute():
         cmd('/compute default integer {type:"minecraft:from_float",input:{type:"minecraft:div",left:1,right:0}}'),
         cmd('/compute default integer {type:"minecraft:uniform",min:3,max:3}'),
         cmd('/compute default integer {type:"minecraft:conditional",condition:{type:"minecraft:inverted",term:{type:"minecraft:match_block",blocks:"minecraft:stone"}},on_true:5}'),
+        # The condition's `random_chance` chance is a ContextFloatProvider, and
+        # a non-finite value reads as 0 there (ContextFloatProvider.getFloat).
+        cmd('/compute default integer {type:"minecraft:conditional",condition:{type:"minecraft:random_chance",chance:{type:"minecraft:constant",value:1.0}},on_true:5,on_false:7}'),
+        cmd('/compute default integer {type:"minecraft:conditional",condition:{type:"minecraft:random_chance",chance:{type:"minecraft:constant",value:0.0}},on_true:5,on_false:7}'),
+        cmd('/compute default integer {type:"minecraft:conditional",condition:{type:"minecraft:random_chance",chance:{type:"minecraft:div",left:1,right:0}},on_true:5,on_false:7}'),
+        # `binomial` asks for p with getFloatOrThrow: a non-finite one throws.
+        cmd('/compute default integer {type:"minecraft:binomial",n:3,p:{type:"minecraft:constant",value:1.0}}'),
+        cmd('/compute default integer {type:"minecraft:binomial",n:3,p:{type:"minecraft:constant",value:0.0}}'),
+        cmd('/compute default integer {type:"minecraft:binomial",n:3,p:{type:"minecraft:div",left:1,right:0}}'),
         cmd('/compute default integer {type:"minecraft:nope"}'),
         cmd('/compute default integer minecraft:brewing/uses_default'),
         cmd('/compute default integer minecraft:cooking/time_coal'),
@@ -3082,10 +3324,11 @@ def social():
         cmd('/tellraw @s {"text":"click","click_event":{"action":"run_command","command":"/say x"},"underlined":true}'),
         cmd('/title @s title {"selector":"@s"}'),
         cmd('/list uuids'),
-        cmd('/help'),
+        cmd('/help', comparison='vanilla_help'),
         cmd('/help execute'),
         cmd('/help scoreboard players'),
         cmd('/help nonexistent'),
+        cmd('/help give @s minecraft:stone 64'),
         *setup('/scoreboard objectives remove trig', '/scoreboard objectives remove plain'),
     ]
 
@@ -3644,6 +3887,7 @@ def experience_orb_saved_value():
     # Unload the chunk (saving its entities), then load it again.
     ops += [*setup(f'/forceload remove {x} {z}'), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x} {y} {z}', expect_result=1),
+            gone('0000c0de-0000-0000-0000-000000000001'),
             *setup(f'/forceload add {x} {z}'), {'op': 'wait_chunks', 'chunks': [[x >> 4, z >> 4]]},
             {'op': 'tick', 'n': 2}]
     ops += reads()
@@ -3769,6 +4013,7 @@ def ominous_spawner_saved_motion():
     # Unload the chunk (saving its entities), then load it again.
     ops += [*setup(f'/forceload remove {x} {z}'), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x} {y} {z}', expect_result=1),
+            gone('0000c0df-0000-0000-0000-000000000001'),
             *setup(f'/forceload add {x} {z}'), {'op': 'wait_chunks', 'chunks': [[x >> 4, z >> 4]]}]
     ops += reads()
     return ops + setup(f'/kill @e[type=minecraft:ominous_item_spawner,x={x},y={y - 8},z={z},dx=16,dy=24,dz=16]',
@@ -5307,6 +5552,7 @@ def entity_ticking_gate():
     # The chunk stays loaded for a while after it stops ticking entities.
     ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            gone('000031e1-0000-0000-0000-000100000001'),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
     reads()
     ops.append({'op': 'tick', 'n': 3})
@@ -5348,6 +5594,7 @@ def summoned_eye_of_ender():
     ops.append({'op': 'tick', 'n': 50})
     ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            gone(last),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
     ops.append(cmd(f'/data get entity {last} Pos'))
     ops.append({'op': 'tick', 'n': 80})
@@ -5440,6 +5687,7 @@ def sulfur_cube_size_attributes():
             ops += setup(f'/forceload remove {x} {z}')
             ops.append({'op': 'tick', 'n': 60})
             ops.append(cmd(f'/execute unless loaded {x} 300 {z}', expect_result=1))
+            ops.append(gone('00000000-0000-0000-0000-031500000001'))
             ops += setup(f'/forceload add {x} {z}')
             ops.append({'op': 'wait_chunks', 'chunks': chunk})
         for uuid in uuids:
@@ -6536,6 +6784,15 @@ def advancement_loot_fixtures(group_names):
         tables['parity:pack_loot'] = {'type': 'minecraft:chest', 'pools': [{'rolls': 1, 'entries': [
             {'type': 'minecraft:item', 'name': 'minecraft:emerald',
              'modifier': {'type': 'minecraft:set_count', 'count': 3}}]}]}
+        tables['parity:pack_fraction'] = {'type': 'minecraft:chest', 'pools': [{'rolls': 1, 'entries': [
+            {'type': 'minecraft:item', 'name': 'minecraft:emerald',
+             'modifier': {'type': 'minecraft:set_count', 'count': 2.5}}]}]}
+        # No other group summons an endermite, so its table is this group's to replace.
+        tables['minecraft:entities/endermite'] = {'type': 'minecraft:entity', 'pools': [{'rolls': 1, 'entries': [
+            {'type': 'minecraft:item', 'name': 'minecraft:emerald', 'modifier': [
+                {'type': 'minecraft:set_count', 'count': 5},
+                {'type': 'minecraft:enchanted_count_increase', 'enchantment': 'minecraft:looting',
+                 'count': -1.5}]}]}]}
     try:
         from . import player_food_predicate_corpus as player_food
     except ImportError:
@@ -7177,6 +7434,65 @@ def primed_tnt_fall():
     return ops
 
 
+def end_crystal_saved_motion():
+    """`Entity.load` reads `Motion` (a part over 10 loads as 0) and `Rotation` (`setXRot`: the pitch `% 360`
+    within +-90), and `saveWithoutId` writes them back. `EndCrystal.tick` never moves or turns the crystal, so both
+    keep what was loaded, after ticks and through a save and a reload of the chunk."""
+    x0, y0, z0 = 4096 - 160, 260, 3648
+    ring = [[(x0 >> 4) + i, (z0 >> 4) + k] for i in range(-2, 3) for k in range(-2, 3)]
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': ring}]
+    subjects = ['Motion:[0.0d,0.4d,0.0d]', 'Motion:[12.0d,0.1d,-0.2d]', 'Rotation:[45.0f,10.0f]',
+                'Rotation:[400.0f,100.0f],Motion:[0.3d,0.0d,0.0d]', 'Rotation:[-30.0f,-450.0f]']
+    for n, fields in enumerate(subjects, 1):
+        ops.append(cmd(f'/summon end_crystal {x0 + 3 * n}.5 {y0} {z0 + 8}.5 {{UUID:[I;{TAG_CRYSTAL},0,{n},1],'
+                       f'ShowBottom:0b,{fields}}}', expect_result=1))
+
+    def reads():
+        for n in range(1, len(subjects) + 1):
+            for key in ('Motion', 'Rotation'):
+                ops.append(cmd(f'/data get entity {TAG_CRYSTAL:08x}-0000-0000-0000-{n:04x}00000001 {key}'))
+
+    reads()
+    ops.append({'op': 'tick', 'n': 2})
+    reads()
+    # The chunk saves and drops its entities, then loads them back.
+    ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+            {**cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1), 'guard': True},
+            cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': ring}]
+    reads()
+    return ops + setup(f'/kill @e[type=end_crystal,x={x0},y={y0 - 8},z={z0},dx=16,dy=32,dz=16]',
+                       f'/forceload remove {x0} {z0}')
+
+
+TAG_CRYSTAL = 15995  # UUIDs of end_crystal_saved_motion's crystals
+
+def armor_stand_air_refills():
+    """#16823: an armor stand is a `LivingEntity`, so `LivingEntity.baseTick` refills its air by 4 a
+    tick up to 300 (`increaseAirSupply`), a marker's too, and in water as well: `armor_stand` is in
+    the `can_breathe_under_water` tag. Read after summoning and after 1, 2 and 22 ticks."""
+    x0, y0, z0 = 3456, 260, 3648
+    chunk = [[x0 >> 4, z0 >> 4]]
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk},
+           cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} stone', False),
+           cmd(f'/fill {x0 + 13} {y0} {z0 + 8} {x0 + 13} {y0 + 1} {z0 + 8} water', False)]
+    uuids = []
+    subjects = (('-1s', ''), ('100s', ''), ('298s', ''), ('-1s', ',Marker:1b'), ('-1s', ',NoGravity:1b'),
+                ('100s', None))
+    for n, (air, extra) in enumerate(subjects, 1):
+        uuids.append(f'000041b7-0000-0000-0000-{n:04x}00000001')
+        x = x0 + 13 if extra is None else x0 + 2 * n
+        ops.append(cmd(f'/summon armor_stand {x}.5 {y0} {z0 + 8}.5 '
+                       f'{{UUID:[I;16823,0,{n},1],Air:{air}{extra or ""}}}', expect_result=1))
+    for wait in (0, 1, 1, 20):
+        if wait:
+            ops.append({'op': 'tick', 'n': wait})
+        for uuid in uuids:
+            ops.append(cmd(f'/data get entity {uuid} Air'))
+    return ops + setup(*[f'/kill {uuid}' for uuid in uuids],
+                       f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 + 1} {z0 + 15} air',
+                       f'/forceload remove {x0} {z0}')
+
+
 def end_crystal_saved_fall():
     """#14671: `Entity.load` reads `OnGround` (`getBooleanOr`) and `fall_distance`, and `saveWithoutId` writes them
     back; `EndCrystal.tick` never moves the crystal nor runs `baseTick`, so both keep what was loaded, through a save
@@ -7211,6 +7527,7 @@ def end_crystal_saved_fall():
     # The chunk saves and drops its entities, then loads them back.
     ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             {**cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1), 'guard': True},
+            gone('0000394f-0000-0000-0000-000100000001'),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': ring}]
     reads()
     # A new crystal where the third (OnGround:3b, fall_distance:4.0d) was.
@@ -7274,7 +7591,8 @@ def loaded_health_above_max():
     to the max health the saved `attributes` leave. A saved Health Boost doesn't raise that bound: its
     modifier comes back after the read. A slime's saved attributes replace its size's
     (`AbstractCubeMob.readAdditionalSaveData` sets the size first). Read after summoning, after a tick,
-    after an unload and reload (frozen, so only the save and the load count), and two ticks later."""
+    after an unload and reload (frozen from before the load, so only the save and the load count), and two
+    ticks later."""
     x0, y0, z0 = 3840, 260, 3776
     chunk = [[x0 >> 4, z0 >> 4]]
     leader = '{id:"minecraft:leader_zombie_bonus",amount:50.0d,operation:"add_value"}'
@@ -7310,8 +7628,9 @@ def loaded_health_above_max():
     reads()
     ops.append({'op': 'tick', 'n': 1})
     reads()
-    ops += [cmd('/tick freeze', False), cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+    ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            gone('0000410e-0000-0000-0000-000100000001'), cmd('/tick freeze', False),
             cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
     reads()
     ops += [cmd('/tick unfreeze', False), {'op': 'tick', 'n': 2}]
@@ -7322,6 +7641,106 @@ def loaded_health_above_max():
               for kind in ('slime', 'magma_cube', 'sulfur_cube')]
     return ops + setup(*shrink, f'/kill @e[type=!player,{box}]',
                        f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} air',
+                       f'/forceload remove {x0} {z0}')
+
+
+def loaded_wolf_taming():
+    """#16709: `TamableAnimal.readAdditionalSaveData` calls `setTame(true, false)` for a wolf with an
+    owner, the flag alone, so its max health stays what the save says (the type's 8 when it says
+    nothing). Without an owner it calls `setTame(false, true)`, and `Wolf.applyTamingSideEffects`
+    sets the base to 8. Read after summoning and after an unload and reload. The reload is not
+    frozen: under `/tick freeze` vanilla can unload the chunk and keep its entities (it did for
+    this group), so nothing would be loaded again. The `if entity` read shows the wolves gone
+    before the chunk comes back. The wolf with a saved base of 40
+    and no owner has Health 40 over a max of 8 until that reload's `setHealth` clamps it."""
+    x0, y0, z0 = 3968, 260, 3776
+    chunk = [[x0 >> 4, z0 >> 4]]
+    owner = 'Owner:[I;1,2,3,4],'
+    subjects = [owner, owner + 'attributes:[{id:"minecraft:max_health",base:80.0d}],', '',
+                'attributes:[{id:"minecraft:max_health",base:40.0d}],']
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk},
+           cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} stone', False)]
+    uuids = []
+    for n, fields in enumerate(subjects, 1):
+        uuids.append(f'00004145-0000-0000-0000-{n:04x}00000001')
+        ops.append(cmd(f'/summon wolf {x0 + 4 * n - 2}.5 {y0} {z0 + 8}.5 '
+                       f'{{UUID:[I;16709,0,{n},1],{fields}NoAI:1b,PersistenceRequired:1b}}', expect_result=1))
+
+    def reads():
+        for uuid in uuids:
+            ops.append(cmd(f'/data get entity {uuid} attributes[{{id:"minecraft:max_health"}}].base'))
+            ops.append(cmd(f'/data get entity {uuid} Health'))
+
+    reads()
+    ops += [cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 400},
+            cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            cmd(f'/execute if entity {uuids[0]}'),
+            cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
+    reads()
+    return ops + setup(f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=32,dz=16]',
+                       f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} air',
+                       f'/forceload remove {x0} {z0}')
+
+
+def loaded_dragon_health_above_max():
+    """#16724: `LivingEntity.readAdditionalSaveData` reads the ender dragon's `Health` through
+    `setHealth` too, which clamps it to its max health of 200. Read after summoning and after an
+    unload and reload (frozen, so only the save and the load count)."""
+    x0, y0, z0 = 4032, 260, 3776
+    chunk = [[x0 >> 4, z0 >> 4]]
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
+    uuids = []
+    # One dragon: Horizon has a single dragon per level, so it refuses to summon a second.
+    for n, health in enumerate(('1000.0f',), 1):
+        uuids.append(f'00004154-0000-0000-0000-{n:04x}00000001')
+        ops.append(cmd(f'/summon ender_dragon {x0 + 8}.5 {y0 + 12 * n} {z0 + 8}.5 '
+                       f'{{UUID:[I;16724,0,{n},1],Health:{health},NoAI:1b}}', expect_result=1))
+
+    def reads():
+        for uuid in uuids:
+            ops.append(cmd(f'/data get entity {uuid} Health'))
+
+    reads()
+    ops += [cmd('/tick freeze', False), cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+            cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
+    reads()
+    return ops + setup('/tick unfreeze', *[f'/kill {uuid}' for uuid in uuids], f'/forceload remove {x0} {z0}')
+
+
+def loaded_minecart_fire():
+    """#16736: a minecart has no `baseTick`, so nothing counts its fire ticks down, and `Entity.move`
+    resets them only on an entity that is not on fire: a cart loaded with `Fire` above 0 keeps it.
+    Read after summoning, after a tick, and after an unload and reload (frozen, so only the save
+    and the load count). Water puts a burning cart out (`WaterFluid.entityInside`)."""
+    x0, y0, z0 = 3648, 260, 3776
+    chunk = [[x0 >> 4, z0 >> 4]]
+    subjects = [('minecart', 'Fire:100s'), ('chest_minecart', 'Fire:100s'), ('hopper_minecart', 'Fire:1s'),
+                ('minecart', 'Fire:0s'), ('minecart', 'Fire:100s')]
+    # The last cart stands in water.
+    wet = f'{x0 + 3 * len(subjects)} {y0} {z0 + 8}'
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk},
+           cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} stone', False),
+           cmd(f'/setblock {wet} water', False)]
+    uuids = []
+    for n, (kind, fields) in enumerate(subjects, 1):
+        uuids.append(f'00004160-0000-0000-0000-{n:04x}00000001')
+        ops.append(cmd(f'/summon {kind} {x0 + 3 * n}.5 {y0} {z0 + 8}.5 {{UUID:[I;16736,0,{n},1],{fields}}}',
+                       expect_result=1))
+
+    def reads():
+        for uuid in uuids:
+            ops.append(cmd(f'/data get entity {uuid} Fire'))
+
+    reads()
+    ops.append({'op': 'tick', 'n': 1})
+    reads()
+    ops += [cmd('/tick freeze', False), cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+            cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
+    reads()
+    return ops + setup('/tick unfreeze', f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=32,dz=16]',
+                       f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0} {z0 + 15} air',
                        f'/forceload remove {x0} {z0}')
 
 
@@ -7550,40 +7969,10 @@ def ominous_spawner_loaded_entity_fields():
     ops += reads() + [{'op': 'tick', 'n': 1}] + reads()
     ops += [*setup(f'/forceload remove {x0} {z0}'), {'op': 'tick', 'n': 60},
             cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+            gone('0000396c-0000-0000-0000-000100000001'),
             *setup(f'/forceload add {x0} {z0}'), {'op': 'wait_chunks', 'chunks': [[x0 >> 4, z0 >> 4]]}]
     return ops + reads() + setup(f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=24,dz=16]',
                                  f'/forceload remove {x0} {z0}')
-
-
-def thrown_item_kept():
-    """#16698: `ThrowableItemProjectile` keeps the stack it was loaded with in its entity data and
-    saves it back as `Item`, wherever it has flown to since. Read after summoning, after a tick of
-    flight, and after an unload and reload (frozen, so only the save and the load count)."""
-    x0, y0, z0 = 3904, 260, 3776
-    chunk = [[x0 >> 4, z0 >> 4]]
-    subjects = [('egg', 'diamond_pickaxe'), ('snowball', 'diamond_pickaxe'), ('egg', 'blue_egg'),
-                ('experience_bottle', 'stick'), ('ender_pearl', 'stick'), ('egg', None)]
-    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
-    uuids = []
-    for n, (kind, item) in enumerate(subjects, 1):
-        uuids.append(f'0000413a-0000-0000-0000-{n:04x}00000001')
-        held = f'Item:{{id:"minecraft:{item}",count:1}},' if item else ''
-        ops.append(cmd(f'/summon {kind} {x0 + 2}.5 {y0 + 2 * n} {z0 + 8}.5 '
-                       f'{{UUID:[I;16698,0,{n},1],{held}Motion:[0.6d,0.0d,0.0d],NoGravity:1b}}', expect_result=1))
-
-    def reads():
-        for uuid in uuids:
-            ops.append(cmd(f'/data get entity {uuid} Item.id'))
-
-    reads()
-    ops.append({'op': 'tick', 'n': 1})
-    reads()
-    ops += [cmd('/tick freeze', False), cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
-            cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
-            cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}]
-    reads()
-    return ops + setup(f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=32,dz=16]', '/tick unfreeze',
-                       f'/forceload remove {x0} {z0}')
 
 
 def thrown_projectile_rotation():
@@ -8118,6 +8507,106 @@ def mob_fall_clip():
                        f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 + 30} {z0 + 15} air',
                        f'/forceload remove {x0} {z0}')
 
+def dispensed_projectile_rotation():
+    """Projectile.shoot sets the angles from the motion as (float)(Mth.atan2(..) * 180.0F / (float)Math.PI): the
+    table Mth.atan2 and the float pi, as every later turn (updateRotation, rotateTowardsMovement) does too.
+    Dispensers shoot each kind; their Rotation is read as they fly."""
+    x0, y0, z0 = 5696, 250, 5696
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': [[x0 >> 4, z0 >> 4]]},
+           cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} stone', expect_result=256),
+           {'op': 'sync_randoms', 'uniquifier': 16609, 'entity_id': 16609000, 'level_seed': 16609}]
+    shots = [('lingering_potion', 'lingering_potion', 'south'), ('small_fireball', 'fire_charge', 'east'),
+             ('splash_potion', 'splash_potion', 'up'), ('egg', 'egg', 'east'), ('arrow', 'arrow', 'south'),
+             ('snowball', 'snowball', 'west'), ('spectral_arrow', 'spectral_arrow', 'north')]
+    for n, (kind, item, facing) in enumerate(shots):
+        x, z = x0 + 1 + n * 2, z0 + 7
+        ops.append(cmd(f'/setblock {x} {y0} {z} dispenser[facing={facing}]{{Items:[{{Slot:0b,id:"minecraft:{item}",'
+                       f'count:1}}]}}', expect_result=1))
+    for n, _ in enumerate(shots):
+        ops.append(cmd(f'/setblock {x0 + 1 + n * 2} {y0 + 1} {z0 + 7} redstone_block', False))
+
+    def reads():
+        for n, (kind, _, _) in enumerate(shots):
+            ops.append(cmd(f'/data get entity @e[type={kind},x={x0 + 1 + n * 2}.5,y={y0},z={z0 + 7}.5,distance=..6,'
+                           f'sort=nearest,limit=1] Rotation'))
+
+    ops.append({'op': 'tick', 'n': 5})
+    reads()
+    ops.append({'op': 'tick', 'n': 1})
+    reads()
+    return ops + setup(f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=48,dz=16]',
+                       f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 + 2} {z0 + 15} air',
+                       f'/forceload remove {x0} {z0}')
+
+
+def text_component_key_order():
+    """ComponentSerialization writes a text component's contents, then `extra`, then its style, and the
+    CompoundTag's HashMap keeps that order among keys sharing a bucket: `text` and `bold` (bucket 11),
+    `keybind`, `extra` and `underlined` (bucket 7). A mob's CustomName and an item's custom_name are
+    read back with /data get."""
+    x0, y0, z0 = 5600, 250, 5600
+    ops = [cmd(f'/forceload add {x0} {z0}', False),
+           {'op': 'wait_chunks', 'chunks': [[x0 >> 4, z0 >> 4]]},
+           cmd('/tick freeze', False)]
+    names = ['{text:"Sum",color:"green",bold:true}', '{bold:true,color:"green",text:"Sum"}',
+             '{underlined:true,extra:["a"],keybind:"key.jump"}',
+             '{translate:"entity.minecraft.pig",italic:true,fallback:"Pig",strikethrough:true}']
+    for n, name in enumerate(names, 1):
+        # The mob's name is read through command storage (CompoundTag.copy keeps the order): a reply naming
+        # the mob itself would also compare its styled display name.
+        ops.append(cmd(f'/summon pig {x0 + 2 * n}.5 {y0} {z0}.5 {{UUID:[I;16500,0,{n},1],NoAI:1b,NoGravity:1b,'
+                       f'CustomName:{name}}}', False))
+        ops.append(cmd(f'/data modify storage horizon:key_order name set from entity '
+                       f'00004074-0000-0000-0000-{n:04x}00000001 CustomName'))
+        ops.append(cmd('/data get storage horizon:key_order name'))
+        ops.append(cmd(f'/summon item {x0 + 2 * n}.5 {y0} {z0 + 3}.5 {{UUID:[I;16500,1,{n},1],NoGravity:1b,'
+                       f'PickupDelay:32767s,Item:{{id:"minecraft:stone",components:{{"minecraft:custom_name":{name}}}}}}}',
+                       expect_result=1))
+        ops.append(cmd(f'/data get entity 00004074-0000-0001-0000-{n:04x}00000001 Item.components'))
+    return ops + setup('/tick unfreeze', '/data remove storage horizon:key_order name', f'/kill @e[type=!player,x={x0},y={y0 - 8},z={z0},dx=16,dy=24,dz=16]',
+                       f'/forceload remove {x0} {z0}')
+
+def primed_tnt_base_fields():
+    """PrimedTnt keeps Entity's own fields: Entity.load sets the saved Rotation (setXRot clamps xRot % 360 to
+    +-90, then setRot takes both % 360), PrimedTnt.tick's handlePortal counts PortalCooldown down, and
+    applyEffectsFromBlocks sets a fire immune entity's Fire to -getFireImmuneTicks(), 0, every tick
+    (PrimedTnt.tick never runs baseTick). Read before a tick, after /data merge, after a tick, and after the
+    chunk is unloaded and loaded again."""
+    x0, y0, z0 = 5664, 250, 5664
+    chunk = [[(x0 >> 4) + dx, (z0 >> 4) + dz] for dx in range(-2, 3) for dz in range(-2, 3)]
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk},
+           cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} stone', expect_result=256)]
+    cases = ['Rotation:[-170.5f,-90.0f],Fire:40s,PortalCooldown:1200',
+             'Rotation:[45.0f,135.0f],Fire:-20s,PortalCooldown:3',
+             'Rotation:[400.0f,-400.0f],HasVisualFire:1b']
+    for n, extra in enumerate(cases, 1):
+        ops.append(cmd(f'/summon tnt {x0 + 3 * n}.5 {y0} {z0 + 8}.5 {{UUID:[I;16530,0,{n},1],fuse:400,{extra}}}',
+                       expect_result=1))
+
+    def reads():
+        for n, _ in enumerate(cases, 1):
+            for key in ('Rotation', 'Fire', 'PortalCooldown'):
+                ops.append(cmd(f'/data get entity 00004092-0000-0000-0000-{n:04x}00000001 {key}'))
+
+    reads()
+    # /data merge runs Entity.load on the live TNT: the same angles, and the merged PortalCooldown, from a portal
+    # state or none.
+    ops.append(cmd('/data merge entity 00004092-0000-0000-0000-000100000001 {PortalCooldown:0}'))
+    ops.append(cmd('/data merge entity 00004092-0000-0000-0000-000300000001 {Rotation:[400.0f,135.0f],PortalCooldown:50}'))
+    # getIntOr takes any numeric tag, on a live portal state (TNT 2) or none (TNT 1).
+    ops.append(cmd('/data merge entity 00004092-0000-0000-0000-000200000001 {PortalCooldown:40s}'))
+    ops.append(cmd('/data merge entity 00004092-0000-0000-0000-000100000001 {PortalCooldown:7.9d}'))
+    reads()
+    ops.append({'op': 'tick', 'n': 1})
+    reads()
+    ops.extend([cmd(f'/forceload remove {x0} {z0}', False), {'op': 'tick', 'n': 60},
+                cmd(f'/execute unless loaded {x0} {y0} {z0}', expect_result=1),
+                cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk}])
+    reads()
+    return ops + setup(f'/kill @e[type=tnt,x={x0},y={y0 - 8},z={z0},dx=16,dy=24,dz=16]',
+                       f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 + 4} {z0 + 15} air',
+                       f'/forceload remove {x0} {z0}')
+
 def orb_fall_distance():
     """#14440: an experience orb's fall (`Entity.fallDistance`). `Entity.move` casts a move of a block or
     more over fall-resetting blocks and water, then `checkFallDamage` adds the drop outside water and on
@@ -8217,6 +8706,43 @@ def rocket_fall_distance():
     ops.append(cmd('/data merge entity 00004268-0000-0000-0000-000700000001 {fall_distance:9d}', expect_result=1))
     ops.append(cmd('/data get entity 00004268-0000-0000-0000-000700000001 fall_distance'))
     return ops + setup('/tick unfreeze', f'/kill @e[type=firework_rocket,x={x0},y={y0 - 8},z={z0},dx=16,dy=48,dz=16]',
+                       f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 + 20} {z0 + 15} air',
+                       f'/forceload remove {x0} {z0}')
+
+
+def falling_block_fall_on():
+    """A falling block lands through `Entity.checkFallDamage`: the block under it runs `Block.fallOn`,
+    whose `causeFallDamage` distance `FallingBlockEntity.causeFallDamage` hurts by. Anvils fall 10 blocks
+    onto stone, a bed (half the fall), hay (its multiplier changes nothing for a falling block), powder
+    snow (no causeFallDamage) and a stalagmite's tip (the fall plus 2.5), each through a husk standing
+    there (no sunburn); its health is read once they have landed.
+    """
+    x0, y0, z0 = 4928, 250, 4928
+    # Entities tick once every chunk within 2 columns is loaded (ChunkMap.prepareEntityTickingChunk).
+    chunk = [[(x0 >> 4) + dx, (z0 >> 4) + dz] for dx in range(-2, 3) for dz in range(-2, 3)]
+    ops = [cmd(f'/forceload add {x0} {z0}', False), {'op': 'wait_chunks', 'chunks': chunk},
+           cmd('/tick freeze', False),
+           cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} stone', expect_result=256)]
+    cases = [('stone', None), ('bed', 'red_bed[part=foot,facing=south]'), ('hay', 'hay_block'),
+             ('snow', 'powder_snow'), ('tip', 'pointed_dripstone[vertical_direction=up,thickness=tip]')]
+    for n, (name, block) in enumerate(cases, 1):
+        x = x0 + 1 + (n - 1) * 3
+        top = y0
+        if block:
+            ops.append(cmd(f'/setblock {x} {y0} {z0 + 8} {block}', expect_result=1))
+            top = y0 + 1
+        # Leather boots keep the husk on powder snow; it stands still and lives through the blow.
+        ops.append(cmd(f'/summon husk {x}.5 {top} {z0 + 8}.5 {{UUID:[I;19000,0,{n},1],NoAI:1b,Silent:1b,'
+                       'PersistenceRequired:1b,attributes:[{id:"minecraft:max_health",base:100d}],Health:100f,'
+                       'equipment:{feet:{id:"minecraft:leather_boots",count:1}}}', expect_result=1))
+        ops.append(cmd(f'/summon falling_block {x}.5 {y0 + 10} {z0 + 8}.5 {{BlockState:{{id:"minecraft:anvil"}},'
+                       'Time:1,HurtEntities:1b,FallHurtAmount:2f,FallHurtMax:40}', expect_result=1))
+    ops.append(cmd('/tick unfreeze', False))
+    ops.append({'op': 'tick', 'n': 40})
+    ops.append(cmd('/tick freeze', False))
+    for n, _ in enumerate(cases, 1):
+        ops.append(cmd(f'/data get entity 00004a38-0000-0000-0000-{n:04x}00000001 Health'))
+    return ops + setup('/tick unfreeze', f'/kill @e[x={x0},y={y0 - 8},z={z0},dx=16,dy=48,dz=16,type=!player]',
                        f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 + 20} {z0 + 15} air',
                        f'/forceload remove {x0} {z0}')
 
@@ -8363,6 +8889,44 @@ def explosion_creaking_heart_experience():
     return ops + setup('/gamemode creative @p', '/gamerule block_drops true', '/tick unfreeze',
                        f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 + 6} {z0 + 15} air',
                        f'/forceload remove {x0} {z0}')
+
+
+def discovered_groups(directory=None):
+    """The groups that live in a file of their own under `tools/command_exec_groups/` (#16833).
+
+    A module there defines `GROUP` (the group's name) and `cases(cmd, setup)` (its ops) and is
+    found by its file: adding a group touches no shared line, so two pull requests that each add
+    one don't conflict. Sorted by file name, so the order is the same everywhere."""
+    import importlib.util
+    from pathlib import Path
+    import sys
+
+    directory = Path(directory) if directory else Path(__file__).resolve().parent / 'command_exec_groups'
+    found = []
+    for path in sorted(directory.glob('*.py')):
+        if path.name.startswith('_'):
+            continue
+        # In sys.modules with its file, so `parity.py --trace` records it as a dependency.
+        name = f'command_exec_groups.{path.stem}'
+        module = sys.modules.get(name)
+        if module is None or Path(getattr(module, '__file__', '')) != path:
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+        found.append((module.GROUP, module.cases(cmd, setup)))
+    return found
+
+
+def with_discovered(result, found):
+    """`result` with the discovered groups before its last group, which has to stay last (it
+    leaves the player in other food than it found). A name used twice is an error."""
+    result = [*result[:-1], *found, result[-1]]
+    names = [name for name, _ in result]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise ValueError(f'command_exec group names used twice: {", ".join(twice)}')
+    return result
 
 
 def groups():
@@ -8554,6 +9118,7 @@ def groups():
         ('animal signed InLove', animal_signed_in_love()),
         ('mob fire resistance damage', mob_fire_resistance_damage()),
         ('armor stand climbing', armor_stand_climbing()),
+        ('armor stand air refills', armor_stand_air_refills()),
         ('painting saved ground', painting_saved_ground()),
         ('mob armor damage', mob_armor_damage()),
         ('mob max health bounds', mob_max_health_bounds()),
@@ -8567,6 +9132,7 @@ def groups():
         ('primed tnt box', primed_tnt_box()),
         ('primed tnt fall', primed_tnt_fall()),
         ('end crystal saved fall', end_crystal_saved_fall()),
+        ('end crystal saved motion', end_crystal_saved_motion()),
         ('dispensed item escape', dispensed_item_escape()),
         ('command block last output', command_block_last_output()),
         ('explosion player experience', explosion_player_experience()),
@@ -8578,13 +9144,15 @@ def groups():
         ('projectile fall distance', projectile_fall_distance()),
         ('ominous spawner loaded fields', ominous_spawner_loaded_entity_fields()),
         ('thrown projectile rotation', thrown_projectile_rotation()),
-        ('thrown item kept', thrown_item_kept()),
         ('item frame rotation', item_frame_rotation()),
         ('item fall distance', item_fall_distance()),
         ('beacon levels load', beacon_levels_load()),
         ('zombie villager summoned data', zombie_villager_summoned_data()),
         ('loaded dead mob', loaded_dead_mob()),
         ('loaded health above max', loaded_health_above_max()),
+        ('loaded wolf taming', loaded_wolf_taming()),
+        ('loaded dragon health above max', loaded_dragon_health_above_max()),
+        ('loaded minecart fire', loaded_minecart_fire()),
         ('falling block fall float', falling_block_fall_float()),
         ('explosion infested blocks', explosion_infested_blocks()),
         ('jigsaw default joint', jigsaw_default_joint()),
@@ -8609,6 +9177,7 @@ def groups():
         ('mannequin pose anchors', mannequin_pose_anchors()),
         ('item command damage', item_command_damage()),
         ('dragon command damage', dragon_command_damage()),
+        ('spawn egg stack config', spawn_egg_stack_config()),
         ('vehicle item stack config', vehicle_item_stack_config()),
         ('hanging item stack config', hanging_item_stack_config()),
         ('minecart numeric fields', minecart_numeric_fields()),
@@ -8691,14 +9260,19 @@ def groups():
         ('rocket data merge', rocket_data_merge()),
         ('mob fall clip', mob_fall_clip()),
         ('armadillo scute time', armadillo_scute_time()),
+        ('dispensed projectile rotation', dispensed_projectile_rotation()),
+        ('falling block fall on', falling_block_fall_on()),
         ('orb fall distance', orb_fall_distance()),
         ('rocket fall distance', rocket_fall_distance()),
         ('vehicle ground and fall', vehicle_ground_and_fall()),
         ('vehicle saved ground and fall', vehicle_saved_ground_and_fall()),
         ('ravager saved movement speed', ravager_saved_movement_speed()),
+        ('text component key order', text_component_key_order()),
+        ('projectile honey slide', projectile_honey_slide()),
+        ('primed tnt base fields', primed_tnt_base_fields()),
         # Last: it leaves the player in other food than it found.
         (player_food.GROUP, player_food.cases(cmd, setup)),
     ]
     result.insert(1, ('vehicle kill contents', vehicle_kill_contents(cmd)))
     result.insert(1, ('trader llama NoAI delay', llama_delay(cmd)))
-    return result
+    return with_discovered(result, discovered_groups())
