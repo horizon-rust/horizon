@@ -190,8 +190,7 @@ impl Game<'_> {
         {
             return false;
         }
-        self.inv_clicks = Default::default();
-        self.inv_drag.take().is_some()
+        cancel_inventory_drag(&mut self.inv_drag, &mut self.inv_clicks)
     }
 
     fn inventory_menu_hovered_slot(&self, menu: MenuRef, batch: &super::HudBatch) -> Option<usize> {
@@ -620,6 +619,14 @@ impl Game<'_> {
         Some(had)
     }
 }
+fn cancel_inventory_drag(
+    drag: &mut Option<(i32, Vec<usize>)>,
+    clicks: &mut horizon_client::container_screen::Clicks,
+) -> bool {
+    *clicks = Default::default();
+    drag.take().is_some()
+}
+
 fn client_click_ops(
     menu: &str,
     clicks: &[MenuClick],
@@ -788,6 +795,22 @@ mod tests {
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), None);
             assert_eq!(game.menu_slot_holds(inventory, 0, &stone), None);
         });
+    }
+
+    #[test]
+    fn cancelling_left_drag_allows_immediate_right_click_outside() {
+        use horizon_client::container_screen::{Button, Clicks, Release, Target};
+        let mut clicks = Clicks::default();
+        clicks.press(&Target::Slot(9), Button::Left, false, false, false);
+        let mut drag = Some((0, vec![9]));
+        assert!(cancel_inventory_drag(&mut drag, &mut clicks));
+        assert!(drag.is_none());
+        let outside = Target::<usize>::Outside;
+        clicks.press(&outside, Button::Right, false, false, false);
+        assert_eq!(
+            clicks.release(&outside, Button::Right, false, false, false, false),
+            Release::Click(Input::Pickup)
+        );
     }
 
     #[test]
