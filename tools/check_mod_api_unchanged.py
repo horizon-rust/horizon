@@ -496,34 +496,22 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
     nothing = set(), set(), set(), set()
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
-        print("Additive explanation stage: unexpected generated files")
         return nothing
     parts = set()
     if PARTS_REGISTRATION in changed:
         parts_diff = next(lines for name, lines in diffs if name == PARTS_REGISTRATION)
         parts = added_parts_modules(base_root, head_root, parts_diff, base_revision)
         if not parts:
-            print("Additive explanation stage: parts registration")
             return nothing
     hooks = added_catalog_hooks(base_dir, head_dir) if HOOK_CATALOG in changed else set()
     if HOOK_CATALOG in changed and not hooks:
-        print("Additive explanation stage: hook catalog")
         return nothing
     if "hook-notes.md" in changed:
         revisions = load_note_updates(Path(head_root or ROOT) / NOTE_UPDATES)
-        base_notes = read_text(base_dir / "hook-notes.md", [base_root] if base_root else [])
-        head_notes = read_text(head_dir / "hook-notes.md", [head_root] if head_root else [])
         if not notes_only_add_sections(
-                base_notes, head_notes, allow_new=bool(hooks), revisions=revisions):
-            heading = "## Hook and helper capabilities"
-            old = next((section for section in note_sections(base_notes)
-                        if section.startswith(heading + "\n")), "")
-            new = next((section for section in note_sections(head_notes)
-                        if section.startswith(heading + "\n")), "")
-            key = (heading, hashlib.sha256(old.encode()).hexdigest(), hashlib.sha256(new.encode()).hexdigest())
-            print("Additive explanation stage: hook notes; sections "
-                  f"{len(note_sections(base_notes))}/{len(note_sections(head_notes))}; "
-                  f"revision {key in revisions}; hashes {key[1]}/{key[2]}")
+                read_text(base_dir / "hook-notes.md", [base_root] if base_root else []),
+                read_text(head_dir / "hook-notes.md", [head_root] if head_root else []),
+                allow_new=bool(hooks), revisions=revisions):
             return nothing
     calls, handlers = set(), set()
     if GUEST_WIRE in changed:
@@ -532,20 +520,15 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         full = head
         head, base, calls = guest_wire_without_calls(head, base)
         if head is None:
-            print("Additive explanation stage: host calls")
             return nothing
         head, handlers = guest_wire_without_handlers(head, base, handlers_taken_by_calls(full, calls))
         if hooks:
             try:
                 native_records = hook_records(head_dir / NATIVE_HOOK_RECORDS)
-            except ValueError as error:
-                print(f"Cannot read hook record provenance: {error}")
+            except ValueError:
                 return nothing
             explained = guest_wire_without_hooks(
                 head, hooks, base, added_calls=bool(calls), native_records=native_records)
-            if explained is None:
-                print("Added hook record provenance: "
-                      + repr({name: native_records.get(name) for name in sorted(hooks)}))
             if calls:
                 base = records_in_order(base)
         elif calls:
