@@ -315,6 +315,8 @@ mod tests {
     use super::*;
 
     fn mapped_timer() -> Option<(wgpu::Device, wgpu::Queue, GpuTimer)> {
+        // `test_gpu::adapter` opens Windows instances with PRIMARY backends only,
+        // avoiding WGL hangs while creating test instances (#5238).
         let adapter = crate::gfx::test_gpu::adapter()?;
         if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             crate::gfx::test_gpu::skip_or_fail("adapter lacks TIMESTAMP_QUERY");

@@ -233,7 +233,9 @@ mod tests {
         // Six-MiB buffers: enough of them to open the largest shared block size.
         let buffers: Vec<_> = (0..12).map(|_| buffer(6)).chain([buffer(40)]).collect();
         let Some(report) = device.generate_allocator_report() else {
-            return; // Metal and OpenGL have none.
+            // Metal and OpenGL have none.
+            crate::gfx::test_gpu::skip_or_fail("adapter provides no allocator report");
+            return;
         };
         for block in &report.blocks {
             let inside = &report.allocations[block.allocations.clone()];
