@@ -47,7 +47,7 @@ struct Made {
 
 /// A face of the entity as seen: its depth, corners, UVs, ABGR colour and its
 /// place in the model's order.
-type SeenQuad = (f32, [[f32; 3]; 4], [[f32; 2]; 4], u32, usize);
+type SeenQuad = (f32, [[f32; 3]; 4], [[f32; 2]; 4], u32, usize, Option<u32>);
 
 #[derive(Default)]
 struct Scratch {
@@ -225,7 +225,7 @@ impl Game<'_> {
         .map_err(|_| GuiPlayerSkinError::BadView)?;
         for (_, blend) in batch.blends.iter_mut().skip(blend_start) {
             if let horizon_client::hud::Blend::Depth(clip) = *blend {
-                *blend = horizon_client::hud::Blend::DepthDynamicTexture(clip, handle);
+                *blend = horizon_client::hud::Blend::DepthDynamicTexture(clip, handle, None);
             }
         }
         Ok(())
@@ -587,10 +587,16 @@ fn emit_gui_geometry(
         return Err(GuiEntityError::BadView);
     }
     let start = batch.vertices.len();
-    for &(_, p, uv, color, _) in &scratch.quads {
+    let mut textured = false;
+    for &(_, p, uv, color, _, handle) in &scratch.quads {
         batch.quad_3d(p, uv, color);
+        textured |= handle.is_some();
     }
-    batch.depth_glint_since(start, batch.vertices.len(), view.rect);
+    if textured {
+        batch.depth_materials_since(start, view.rect, scratch.quads.iter().map(|q| q.5));
+    } else {
+        batch.depth_since(start, view.rect);
+    }
     Ok(())
 }
 
@@ -631,6 +637,8 @@ fn seen_quads(verts: &[Vertex], gui: Mat4, quads: &mut Vec<SeenQuad>) {
             std::array::from_fn(|i| q[i].uv),
             color,
             order,
+            horizon_client::gfx::is_dynamic_overlay(q[0].layer)
+                .then(|| horizon_client::gfx::dynamic_texture_handle(&q[0])),
         ));
     }
     // Translucent faces over what is behind them; faces at one depth (a layer

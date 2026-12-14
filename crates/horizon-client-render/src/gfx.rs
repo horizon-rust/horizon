@@ -9141,6 +9141,20 @@ impl Renderer {
         if self.device_lost() {
             return Err("the graphics device was lost".into());
         }
+        // Submit mutations independently of surface acquisition and discardable frame work.
+        if !frame.hud.dynamic_commands.is_empty()
+            && let Some(store) = &frame.hud.dynamic_store
+        {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            store.lock().unwrap().apply(
+                &self.device,
+                &mut self.uploads,
+                &mut encoder,
+                &frame.hud.dynamic_commands,
+            );
+            self.uploads.finish(&encoder);
+            self.queue.submit([encoder.finish()]);
+        }
         if let Some(pages) = self.hud.font_pages() {
             if pages.needs_upload() {
                 pages.upload(&self.device, &self.queue);
@@ -9206,6 +9220,10 @@ impl Renderer {
     fn refuse(&mut self, why: NotDrawn) -> Result<bool> {
         self.refusal = Some(why);
         Ok(false)
+    }
+    /// The largest side of a texture the active device can allocate.
+    pub fn max_texture_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
     }
     /// Whether the device's loss callback has fired. A surface reconfigure
     /// alone cannot restore resources belonging to a lost device.
@@ -13662,8 +13680,12 @@ impl Renderer {
             // moving-block sampler, their own alpha cutoffs, and ordinary opaque
             // depth. Storage follows the existing materials without moving their
             // indices or frame tails.
-            let mut first =
-                world_quads - native_solid_quads - native_cutout_quads - native_cutout_mipped_quads;
+            let mut first = world_quads
+                - native_solid_quads
+                - native_cutout_quads
+                - native_cutout_mipped_quads
+                - dynamic_opaque_quads
+                - dynamic_translucent_quads;
             for (i, count) in [
                 native_solid_quads,
                 native_cutout_quads,

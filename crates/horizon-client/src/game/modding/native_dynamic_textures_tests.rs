@@ -225,11 +225,10 @@ fn title_previews_an_owned_skin_with_both_models_and_outer_layers() {
             assert!(refused.vertices.is_empty());
 
             let commands = game.dynamic_textures.take_commands();
-            let store = game.dynamic_textures.gpu_store();
-            let draw = |model, cmds: &[_]| {
+            let draw = |model| {
                 let mut batch = HudBatch::scratch(SIZE);
-                batch.dynamic_commands = cmds.to_vec();
-                batch.dynamic_store = Some(store.clone());
+                batch.dynamic_commands = commands.clone();
+                batch.dynamic_store = Some(Default::default());
                 GameDrawContext::new(game, &mut batch)
                     .player_skin(&skin, model, view)
                     .unwrap();
@@ -240,10 +239,7 @@ fn title_previews_an_owned_skin_with_both_models_and_outer_layers() {
                 assert_eq!(pixel(&pixels, 32, 58), BLACK, "box clipping");
                 pixels
             };
-            assert_ne!(
-                draw(PlayerModel::Slim, &commands),
-                draw(PlayerModel::Wide, &[])
-            );
+            assert_ne!(draw(PlayerModel::Slim), draw(PlayerModel::Wide));
         });
     });
 }
@@ -277,7 +273,8 @@ fn a_mods_dynamic_texture_draws_under_its_id_until_it_is_freed() {
             let mut batch = HudBatch::scratch(SIZE);
             batch.dynamic_commands = game.dynamic_textures.take_commands();
             batch.dynamic_store = Some(game.dynamic_textures.gpu_store());
-            let (src, dst) = ([0.0, 0.0, 16.0, 16.0], [16.0, 16.0, 32.0, 32.0]);
+            assert!(game.gui_sprite(&id).is_some());
+            let (src, dst) = ([32.0, 0.0, 16.0, 16.0], [16.0, 16.0, 32.0, 32.0]);
             assert!(game.native_sprite(&mut batch, name, src, dst, None));
             let pixels = render_hud(&batch, &game.gui.atlas, SIZE).expect("software Vulkan draw");
             assert_eq!(pixel(&pixels, 32, 32), GREEN, "the mod's image");

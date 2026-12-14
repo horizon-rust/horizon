@@ -1387,11 +1387,9 @@ fn validate_mob_effect_modifiers(
         let mut seen_ids = std::collections::HashSet::new();
         for m in &e.attribute_modifiers {
             if !known_attributes.contains(&m.attribute) {
-                return Err(format!(
-                    "mob effect {}: unknown attribute {}",
-                    e.id, m.attribute
-                )
-                .into());
+                return Err(
+                    format!("mob effect {}: unknown attribute {}", e.id, m.attribute).into(),
+                );
             }
             if !namespaced_id(&m.id) {
                 return Err(format!(
@@ -1435,15 +1433,16 @@ fn register_mob_effects(
     prepared: &std::path::Path,
     mods: &[horizon_client::mod_content::ContentMod],
 ) -> horizon_client::Result<()> {
-    use horizon_client::brewing::{
-        self, Category, ModEffectModifier, ModEffectRegistration,
-    };
+    use horizon_client::brewing::{self, Category, ModEffectModifier, ModEffectRegistration};
     use horizon_mod_package::content::EffectCategory;
     let effects = horizon_client::mod_content::mob_effects_with_owners(mods);
     if effects.is_empty() {
         return Ok(());
     }
-    if effects.iter().any(|(_, e)| !e.attribute_modifiers.is_empty()) {
+    if effects
+        .iter()
+        .any(|(_, e)| !e.attribute_modifiers.is_empty())
+    {
         let known = known_attribute_ids(prepared)?;
         validate_mob_effect_modifiers(&effects, &known)?;
     }
@@ -1982,7 +1981,14 @@ impl Game<'_> {
         }
     }
     /// Apply the player's switches at the canonical native and wasm dispatch boundary.
-    pub(super) fn sync_native_switches(&self) {
+    pub(super) fn sync_native_switches(&mut self) {
+        for owner in &self.settings.mods.disabled {
+            self.dynamic_textures.release_owner(owner);
+        }
+        self.gui
+            .atlas
+            .dynamic_sprites
+            .retain(|name, _| self.dynamic_textures.lookup(name).is_some());
         self.instance_groups
             .borrow_mut()
             .retire_disabled(&self.settings.mods.disabled);
@@ -3480,9 +3486,7 @@ mod tests {
 
     #[test]
     fn mob_effect_attribute_modifier_validation_refuses_unknown_attribute_and_duplicates() {
-        use horizon_mod_package::content::{
-            EffectAttributeModifier, EffectCategory, MobEffect,
-        };
+        use horizon_mod_package::content::{EffectAttributeModifier, EffectCategory, MobEffect};
         let known: std::collections::HashSet<String> = [
             "minecraft:movement_speed".to_owned(),
             "minecraft:attack_damage".to_owned(),
@@ -3525,7 +3529,10 @@ mod tests {
         let err = validate_mob_effect_modifiers(&[("ruby", &bad_op)], &known)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("unknown attribute modifier operation"), "{err}");
+        assert!(
+            err.contains("unknown attribute modifier operation"),
+            "{err}"
+        );
 
         let dup_id = make(vec![
             EffectAttributeModifier {

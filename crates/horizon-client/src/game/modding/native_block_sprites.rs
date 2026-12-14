@@ -117,6 +117,9 @@ impl Game<'_> {
     /// (a server's metrics-only atlas lacks them all). The atlas names vanilla's sprites by path alone
     /// (`gui/sprites/container/slot`) and a mod's with its namespace (`mymod:gui/panel`).
     pub(super) fn gui_sprite(&self, sprite: &Identifier) -> Option<AtlasRegion> {
+        if let Some((_, size)) = self.dynamic_textures.lookup(&sprite.to_string()) {
+            return Some(AtlasRegion::new([0.0, 0.0, 1.0, 1.0], size));
+        }
         let r = if sprite.namespace() == "minecraft" {
             self.gui.atlas.sprites.get(sprite.path())
         } else {

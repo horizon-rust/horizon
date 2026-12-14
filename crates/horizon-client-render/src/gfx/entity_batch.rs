@@ -140,6 +140,13 @@ impl EntityDynamicTextures {
     ) {
         self.opaque_runs.clear();
         self.translucent_runs.clear();
+        let Some(store_arc) = ctx.hud.dynamic_store.as_ref() else {
+            self.groups.clear();
+            return;
+        };
+        let mut store = store_arc.lock().unwrap();
+        self.groups
+            .retain(|handle, (revision, _)| store.revision(*handle) == Some(*revision));
         if opaque_quads == 0 && translucent_quads == 0 {
             return;
         }
@@ -156,10 +163,6 @@ impl EntityDynamicTextures {
                 ..first_dynamic_quad + opaque_quads + translucent_quads],
             &mut self.translucent_runs,
         );
-        let Some(store_arc) = ctx.hud.dynamic_store.as_ref() else {
-            return;
-        };
-        let mut store = store_arc.lock().unwrap();
         let sampler = store.sampler(ctx.device);
         let make_group = |view: &wgpu::TextureView, label: &'static str| {
             ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1295,5 +1298,41 @@ mod tests {
         let particles: Vec<_> = additive_runs(&additive, true).collect();
         assert_eq!(entities, [(2..3, false), (3..5, true)]);
         assert_eq!(particles, [(0..2, false), (5..6, false)]);
+    }
+
+    #[test]
+    fn dynamic_texture_handle_survives_vertex_encoding_and_runs_coalesce() {
+        let quad = |layer: u32, handle: u32, z: f32| {
+            [Vertex {
+                pos: [0.0, 0.0, z],
+                uv: [0.0, 0.0],
+                layer,
+                color: u32::MAX,
+                light: 0x00F0_00F0,
+                normal: [0; 4],
+                glint_uv: encode_dynamic_texture_handle(handle),
+            }; 4]
+        };
+        let mut entities = Vec::new();
+        entities.extend_from_slice(&quad(DYNAMIC_OPAQUE_OVERLAY, 7, 1.0));
+        entities.extend_from_slice(&quad(DYNAMIC_OPAQUE_OVERLAY, 7, 2.0));
+        entities.extend_from_slice(&quad(DYNAMIC_OPAQUE_OVERLAY, 19, 3.0));
+        entities.extend_from_slice(&quad(DYNAMIC_TRANSLUCENT_OVERLAY, 5, 2.0));
+        entities.extend_from_slice(&quad(DYNAMIC_TRANSLUCENT_OVERLAY, 9, 10.0));
+
+        let mut batch = EntityBatch::default();
+        let counts = batch.update(&entities, &[], &[], &[], true);
+        assert_eq!(counts[16], 3);
+        assert_eq!(counts[17], 2);
+
+        let combined_quads = batch.combined.as_chunks::<4>().0;
+        let mut opaque_runs = Vec::new();
+        collect_dynamic_texture_runs(&combined_quads[..3], &mut opaque_runs);
+        assert_eq!(opaque_runs, vec![(7, 0..2), (19, 2..3)]);
+
+        // Translucent dynamic quads sort far to near: z=10 (handle 9) before z=2 (handle 5).
+        let mut trans_runs = Vec::new();
+        collect_dynamic_texture_runs(&combined_quads[3..5], &mut trans_runs);
+        assert_eq!(trans_runs, vec![(9, 0..1), (5, 1..2)]);
     }
 }

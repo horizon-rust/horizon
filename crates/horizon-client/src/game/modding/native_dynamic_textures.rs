@@ -22,7 +22,11 @@ impl Game<'_> {
         }
         let owner = mod_api::content::crash::current_native_mod();
         self.dynamic_textures
-            .create(&self.gui.atlas, owner, id, [width, height], rgba)
+            .create(&self.gui.atlas, owner, id, [width, height], rgba)?;
+        let name = id.to_string();
+        let (handle, _) = self.dynamic_textures.lookup(&name).expect("just created");
+        self.gui.atlas.dynamic_sprites.insert(name, handle);
+        Ok(())
     }
 
     /// Replaces the pixels (and optionally size) of the calling mod's live dynamic texture `id`.
@@ -67,7 +71,9 @@ impl Game<'_> {
             return Err(DynamicTextureError::Unavailable);
         }
         let owner = mod_api::content::crash::current_native_mod();
-        self.dynamic_textures.free(owner, id)
+        self.dynamic_textures.free(owner, id)?;
+        self.gui.atlas.dynamic_sprites.remove(&id.to_string());
+        Ok(())
     }
 
     /// Remaining budget for the calling mod (unbounded for standalone GPU dynamic textures).

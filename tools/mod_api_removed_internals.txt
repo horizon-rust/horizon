@@ -256,3 +256,11 @@ horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
+# Standalone textures replace the HUD atlas page and its slot allocator.
+horizon_client_render::hud::dynamic_textures::Cuts  #19396
+horizon_client_render::hud::dynamic_textures::Image  #19396
+horizon_client_render::hud::dynamic_textures::Limits  #19396
+horizon_client_render::hud::dynamic_textures::Node  #19396
+horizon_client_render::hud::dynamic_textures::Page  #19396
+horizon_client_render::hud::dynamic_textures::Space  #19396
+horizon_client_render::hud::dynamic_textures::State  #19396

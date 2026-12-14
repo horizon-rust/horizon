@@ -128,6 +128,10 @@ impl Default for DynamicTextureGpuStore {
 }
 
 impl DynamicTextureGpuStore {
+    pub(crate) fn revision(&self, handle: u32) -> Option<u64> {
+        self.textures.get(&handle).map(|t| t.revision)
+    }
+
     /// Applies queued dynamic texture commands in exact submission order.
     pub fn apply(
         &mut self,

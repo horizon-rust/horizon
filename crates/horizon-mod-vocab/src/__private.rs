@@ -576,6 +576,7 @@ pub mod game {
         }
     }
 
+    #[non_exhaustive]
     pub struct RenderTypeRefFields {
         pub id: u64,
     }

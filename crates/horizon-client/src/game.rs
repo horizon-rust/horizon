@@ -8079,6 +8079,8 @@ impl Game<'_> {
             ),
         )?;
         (renderer.screenshot, renderer.screenshot_result) = (screenshot, screenshot_result);
+        self.dynamic_textures.on_device_lost();
+        self.gui.atlas.dynamic_sprites.clear();
         self.adopt_renderer(renderer);
         self.safe_start_proof.recovered(Instant::now());
         log::info!("Horizon: graphics device recovered; rebuilding world meshes");
@@ -9041,6 +9043,8 @@ impl Game<'_> {
                 self.locator_camera = None;
                 self.screen_blur_requested.set(false);
                 let mut hud = self.prepare_frame_hud(size);
+                hud.dynamic_store = Some(self.dynamic_textures.gpu_store());
+                hud.dynamic_commands = self.dynamic_textures.take_commands();
                 hud.patches.append(&mut self.map_patches);
                 hud.patches.append(self.text_patches.get_mut());
                 pr.lap("pr_hud");

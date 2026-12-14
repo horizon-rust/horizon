@@ -548,10 +548,9 @@ impl Game<'_> {
             .settings
             .extras
             .skip_modded_splashes_if_vanilla_modified;
+        let dynamic_sprites = std::mem::take(&mut self.gui.atlas.dynamic_sprites);
         self.gui = gui.with_splashes(&self.pack.source, &self.vanilla_root(), skip);
-        // Client mods' dynamic textures keep their names and places in the new atlas's page,
-        // and their kept pixels upload with the next frame: no mod uploads them again.
-        // Standalone dynamic GPU textures survive resource reloads without atlas rebinding.
+        self.gui.atlas.dynamic_sprites = dynamic_sprites;
         self.standalone_geometry = standalone_geometry;
         self.instance_groups.borrow_mut().clear();
         // The new atlas's skin and map slots are blank: players and maps

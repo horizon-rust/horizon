@@ -397,13 +397,10 @@ impl HudRenderer {
             return;
         };
         let mut store = store_arc.lock().unwrap();
-        if !batch.dynamic_commands.is_empty() {
-            store.apply(device, uploads, encoder, &batch.dynamic_commands);
-        }
         let mut needed: Vec<u32> = Vec::new();
         for (_, blend) in &batch.blends {
             let handle = match *blend {
-                Blend::DynamicTexture(h) | Blend::DepthDynamicTexture(_, h) => h,
+                Blend::DynamicTexture(h) | Blend::DepthDynamicTexture(_, h, _) => h,
                 _ => continue,
             };
             if !needed.contains(&handle) {

@@ -4,21 +4,15 @@
 //! each dynamic texture owns a standalone GPU texture keyed by id, supports full and sub-region
 //! updates with no atlas slot budget, and survives resource reloads until released.
 
-/// The longest side of a dynamic texture: a longer one is [`DynamicTextureError::TooLarge`].
+/// Former atlas-page side limit. Standalone textures use the live device's maximum side.
 pub const DYNAMIC_TEXTURE_MAX_SIDE: u32 = 1024;
-/// The most dynamic textures one mod holds at once ([`DynamicTextureError::OverBudget`]): an
-/// emoji set of 32 x 32 images fills it with the byte budget below.
+/// Former atlas-page image budget, no longer enforced for standalone textures.
 pub const DYNAMIC_TEXTURE_MOD_IMAGES: u32 = 1024;
-/// The most bytes of pixels (`width * height * 4` an image) one mod's dynamic textures hold
-/// together, 4 MiB ([`DynamicTextureError::OverBudget`]): one 1024 x 1024 image, or 1024 images
-/// of 32 x 32. The game keeps each image's last pixels in memory to upload them again after a
-/// resource reload, and this is what they may take.
+/// Former atlas-page pixel budget, no longer enforced for standalone textures.
 pub const DYNAMIC_TEXTURE_MOD_BYTES: u64 = 4 << 20;
 
-/// What the calling mod may still create: images and bytes of pixels left of its budget
-/// ([`DYNAMIC_TEXTURE_MOD_IMAGES`], [`DYNAMIC_TEXTURE_MOD_BYTES`]). It does not say whether the
-/// mod's half of the atlas page has room for an image: a half with no space for it is
-/// [`DynamicTextureError::NoSlot`]. Only the game makes one.
+/// Remaining texture capacity. Standalone textures report the maximum integer values
+/// because there is no fixed per-mod atlas budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
