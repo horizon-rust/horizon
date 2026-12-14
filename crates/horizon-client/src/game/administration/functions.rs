@@ -14,6 +14,7 @@ use super::{
         execute::{ExecState, Source},
     },
 };
+use horizon_assets::resource_source::{Resource, ResourceSource};
 use horizon_client::{
     command::{Arg, Context},
     datapack::{self, DataPack, DataStore, Function},
@@ -22,6 +23,7 @@ use horizon_client::{
     text::{self, Text},
 };
 use horizon_core::nbt::Tag;
+use horizon_world::pack_filter::PackFilter;
 use mod_api::__private::reload::ReloadStageError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -140,6 +142,9 @@ pub(super) struct FnState {
     /// replaced.
     ticking: Option<Arc<[String]>>,
     packs: Vec<Arc<DataPack>>,
+    /// The published resource manager, lowest priority first. Keep each filter
+    /// with its source: it hides lower layers but never the pack's own files.
+    resources: Arc<[(ResourceSource, Option<PackFilter>)]>,
     /// Enabled pack ids, in load order (later overrides earlier).
     enabled: Vec<String>,
     loaded: bool,
@@ -159,19 +164,13 @@ pub(super) struct FnState {
     pack_changes_waiting: Vec<(String, Context)>,
 }
 impl FnState {
-    /// A region's game takes what the server's game loaded from the world's packs: the functions, their tags, the
-    /// predicates and item modifiers they name. A region never loads packs itself (a reload is the server
-    /// thread's); it is copied when the server's differs in size (a reload), not at every lend.
-    pub(super) fn share_from(&mut self, from: &FnState) {
-        let (a, b) = (&self.store, &from.store);
-        if self.loaded
-            && a.functions.len() == b.functions.len()
-            && a.function_tags.len() == b.function_tags.len()
-            && a.predicates.len() == b.predicates.len()
-            && a.item_modifiers.len() == b.item_modifiers.len()
-        {
-            return;
+    /// A region takes the server's command data once per successful reload.
+    /// Report a new generation even when only a template or filter changed.
+    pub(super) fn share_from(&mut self, from: &FnState) -> bool {
+        if self.loaded && Arc::ptr_eq(&self.resources, &from.resources) {
+            return false;
         }
+        self.resources = Arc::clone(&from.resources);
         self.store.functions.clone_from(&from.store.functions);
         self.store
             .function_tags
@@ -183,6 +182,7 @@ impl FnState {
         self.ticking = None;
         self.permission = from.permission;
         self.loaded = true;
+        true
     }
     /// Installs a reloaded store; what was resolved from the old one is dropped.
     fn replace_store(&mut self, store: DataStore) {
@@ -393,16 +393,18 @@ impl FnState {
             .map(|pack| pack.source())
     }
 
-    /// The highest enabled world pack providing this data resource.
-    pub(super) fn data_resource(
-        &self,
-        name: &str,
-    ) -> Option<horizon_assets::resource_source::Resource> {
-        self.pack_sources()
-            .find(|source| source.contains(name))
-            .map(|source| {
-                horizon_assets::resource_source::Resource::file(source.clone(), name.to_owned())
-            })
+    /// `FallbackResourceManager.getResource`: stop at the first provider or
+    /// blocking filter. A broken winning file is not a request for a lower one.
+    pub(super) fn data_resource(&self, name: &str) -> Option<Resource> {
+        for (source, filter) in self.resources.iter().rev() {
+            if source.contains(name) {
+                return Some(Resource::file(source.clone(), name.to_owned()));
+            }
+            if filter.as_ref().is_some_and(|f| f.hides_file(name)) {
+                break;
+            }
+        }
+        None
     }
 
     /// Enabled pack ids, in load order (later overrides earlier).
@@ -659,6 +661,12 @@ impl Game<'_> {
         for (id, e) in &store.errors {
             log::warn!("Horizon: failed to load function {id}: {e}");
         }
+        // The built-in source already includes passive content. Without
+        // vanilla, only those content changes remain below the world packs.
+        self.fns.resources = std::iter::once(stack.builtin.as_ref().unwrap_or(&stack.content))
+            .chain(stack.enabled_packs())
+            .map(|pack| (pack.source().clone(), pack.filter()))
+            .collect();
         self.fns.replace_store(store);
         self.sync_function_registries(stack);
     }
@@ -2747,19 +2755,23 @@ mod tests {
         }
         let scratch = Scratch(root);
         let archive = scratch.0.join("datapacks/templates.zip");
-        let publish = |marker: &str| {
+        let template = |marker: &str| {
             let named = nbt::NamedTag {
                 name: "".into(),
                 tag: Tag::compound([("marker", Tag::String(marker.into()))]),
             };
-            let bytes = Compression::Gzip
+            Compression::Gzip
                 .encode(&nbt::write_named(&named, Limits::templates()).unwrap())
-                .unwrap();
+                .unwrap()
+        };
+        let publish = |marker: &str| {
+            let bytes = template(marker);
             let next = archive.with_extension("next");
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&next).unwrap());
             zip.start_file("pack.mcmeta", zip::write::SimpleFileOptions::default())
                 .unwrap();
-            zip.write_all(b"{}").unwrap();
+            zip.write_all(br#"{"pack":{"description":"Template test"}}"#)
+                .unwrap();
             zip.start_file(
                 "data/generation_test/structure/probe.nbt",
                 zip::write::SimpleFileOptions::default(),
@@ -2776,9 +2788,9 @@ mod tests {
             game.world_root = scratch.0.clone();
             game.set_allow_commands(true);
             game.reload_datapacks(false, &[]).unwrap();
-            let marker = |game: &Game<'_>| {
-                game.read_template_tag("generation_test:probe")
-                    .and_then(|tag| tag.get("marker").cloned())
+            let marker = |game: &mut Game<'_>| {
+                game.template_entry("generation_test:probe")
+                    .and_then(|entry| entry.tag.get("marker").cloned())
             };
             assert_eq!(marker(game), Some(Tag::String("old".into())));
             publish("new");
@@ -2786,6 +2798,28 @@ mod tests {
             assert_eq!(marker(game), None);
             assert!(game.run_command("datapack enable \"file/templates.zip\""));
             assert_eq!(marker(game), Some(Tag::String("new".into())));
+
+            let builtin = "minecraft:village/plains/houses/plains_small_house_7";
+            assert!(game.template_entry(builtin).is_some());
+            let upper = scratch.0.join("datapacks/upper");
+            std::fs::create_dir_all(&upper).unwrap();
+            std::fs::write(
+                upper.join("pack.mcmeta"),
+                r#"{"pack":{"description":"Hide lower templates"},
+                    "filter":{"block":[{"path":"^structure/.*[.]nbt$"}]}}"#,
+            )
+            .unwrap();
+            assert!(game.run_command("reload"));
+            assert_eq!(marker(game), None);
+            assert!(game.template_entry(builtin).is_none());
+            let own = upper.join("data/generation_test/structure");
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("probe.nbt"), template("own")).unwrap();
+            assert!(game.run_command("reload"));
+            assert_eq!(marker(game), Some(Tag::String("own".into())));
+            assert!(game.run_command("datapack disable \"file/upper\""));
+            assert_eq!(marker(game), Some(Tag::String("new".into())));
+            assert!(game.template_entry(builtin).is_some());
             assert!(
                 !scratch
                     .0

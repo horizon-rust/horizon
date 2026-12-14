@@ -1005,7 +1005,9 @@ impl Game<'_> {
     /// table it holds has a different size (a datapack reload), not at every lend.
     fn copy_command_tables_from(&mut self, from: &Game<'_>) {
         // The functions a command runs (`/function`, a command block's), loaded by the server's game.
-        self.fns.share_from(&from.fns);
+        if self.fns.share_from(&from.fns) {
+            self.structure_templates.clear();
+        }
         let (a, b) = (&self.ui.registries, &from.ui.registries);
         let same = a.items.len() == b.items.len()
             && a.functions.len() == b.functions.len()
