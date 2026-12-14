@@ -548,15 +548,19 @@ impl Game<'_> {
             if gone.is_empty() {
                 continue;
             }
-            let Some(observer) = self.lan.as_ref().and_then(|lan| lan.hub.provenance_host()) else {
-                return;
+            // The host's lock is dropped with the snapshot, before the departure is recorded.
+            let before = {
+                let Some(observer) = self.lan.as_ref().and_then(|lan| lan.hub.provenance_host())
+                else {
+                    return;
+                };
+                let max = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
+                let mut view = observer.snapshot(&max);
+                for (uuid, mut stack) in gone {
+                    view.stack(Location::Entity { uuid, slot: 0 }, &mut stack);
+                }
+                view.finish()
             };
-            let max = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
-            let mut view = observer.snapshot(&max);
-            for (uuid, mut stack) in gone {
-                view.stack(Location::Entity { uuid, slot: 0 }, &mut stack);
-            }
-            let before = view.finish();
             self.record_provenance_departure(
                 first_entity,
                 &before,
@@ -831,7 +835,9 @@ impl Game<'_> {
         #[cfg(test)]
         crate::game::entity::taken_pass_tests::after_take(self);
         let mut picked_id = None;
-        if let Some(area) = bounds {
+        if let Some(area) = bounds
+            && let Some(player) = self.player.as_mut()
+        {
             let touching: Vec<usize> = touching_orbs(&orbs, area)
                 .into_iter()
                 .filter(|&i| !self.target_removed(&super::commands::Target::Orb(orbs[i].id)))
@@ -847,8 +853,8 @@ impl Game<'_> {
         }
         self.orbs
             .restore(orbs, horizon_client::join_seq::RestoreOrder::SurvivorsFirst);
-        if let Some(orb_id) = picked_id {
-            self.take_local_orb(orb_id);
+        if let Some(id) = picked_id {
+            self.host_take_orb(id);
         }
     }
 
@@ -866,14 +872,17 @@ impl Game<'_> {
         {
             // Quarantine keeps a held stack with its holder through the death, as it refuses
             // the drop key: on the ground it would be anyone's to take, or nobody's.
-            let standing = (self.lan.as_ref()).and_then(|host| host.hub.provenance_host());
-            let mut drop = |slot: &mut Option<ItemStack>| {
-                slot.take_if(|stack| !standing.is_some_and(|standing| standing.holds(stack)))
-            };
-            stacks.extend(self.inventory.iter_mut().filter_map(&mut drop));
-            stacks.extend(self.armor.iter_mut().rev().filter_map(&mut drop));
-            stacks.extend(drop(&mut self.offhand));
-            stacks.extend(self.equipment.iter_mut().filter_map(&mut drop));
+            {
+                let standing = (self.lan.as_ref()).and_then(|host| host.hub.provenance_host());
+                let standing = standing.as_deref();
+                let mut drop = |slot: &mut Option<ItemStack>| {
+                    slot.take_if(|stack| !standing.is_some_and(|standing| standing.holds(stack)))
+                };
+                stacks.extend(self.inventory.iter_mut().filter_map(&mut drop));
+                stacks.extend(self.armor.iter_mut().rev().filter_map(&mut drop));
+                stacks.extend(drop(&mut self.offhand));
+                stacks.extend(self.equipment.iter_mut().filter_map(&mut drop));
+            }
             let enchantments = &world_stations!(self).enchantments;
             stacks.retain(|s| !enchantments.has_component(s, "minecraft:prevent_equipment_drop"));
             self.apply_equipment();

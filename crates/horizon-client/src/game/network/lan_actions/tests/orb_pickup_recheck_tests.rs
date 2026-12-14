@@ -116,6 +116,7 @@ fn local_pickup_xp_killing_orb_grants_no_xp_and_leaves_other_orb_untouched() {
         .into();
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
+                open_to_lan(game);
                 game.player = Some(
                     horizon_client::motion::PlayerMotion::new(
                         game.motion,
