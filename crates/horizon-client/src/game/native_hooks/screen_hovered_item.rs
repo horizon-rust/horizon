@@ -14,9 +14,10 @@ impl Game<'_> {
         }
         let slot = self.slot_at(batch, self.cursor.0, self.cursor.1)?;
         if slot >= Creative::DISPLAY {
-            let first = self.creative_screen.first_row(&self.pack.names);
             self.creative_screen
-                .shown(&self.pack.names, first * 9 + slot - Creative::DISPLAY)
+                .display_window(&self.pack.names)
+                .stack(slot)
+                .cloned()
         } else {
             self.slot_view(slot)
         }
