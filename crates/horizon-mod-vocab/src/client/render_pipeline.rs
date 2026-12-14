@@ -169,7 +169,7 @@ impl RenderPipelineRef {
 /// [`crate::BlockEntityDrawContext::textured_quad`].
 ///
 /// Handles are memoized per render-type kind and texture id and survive resource reloads.
-// Wire decoding uses from_id to reject zero (an unpublished handle).
+// no wire: the manual codec calls from_id to reject zero (an unpublished handle).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // exhaustive: private field; only the engine constructs render type handles
 pub struct RenderTypeRef(pub(crate) u64);
