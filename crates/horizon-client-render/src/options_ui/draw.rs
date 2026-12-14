@@ -454,7 +454,22 @@ impl OptionsUi {
                             true,
                         );
                     } else {
-                        batch.text_styled(atlas, text, wd.x, wd.y, *color, true);
+                        // Clip to the widget width so a long label (e.g. a translated
+                        // keybind name) cannot run into the buttons after it.
+                        let m = crate::screen_draw::Measure(&atlas.font);
+                        let max = wd.w as i32;
+                        let shown = if max <= 0 || m.width(text) <= max {
+                            if max <= 0 {
+                                Text::empty()
+                            } else {
+                                text.clone()
+                            }
+                        } else if max < m.width_str("...") {
+                            Text::empty()
+                        } else {
+                            crate::screen_draw::clip(&m, text, max)
+                        };
+                        batch.text_styled(atlas, &shown, wd.x, wd.y, *color, true);
                     }
                 }
                 WKind::Header { text } => {
@@ -550,7 +565,8 @@ impl OptionsUi {
             if self.focus == Some(FocusId::Search) {
                 search.focused = true;
             }
-            search.draw(batch, atlas, None);
+            let hovered = search.hovered_at(cursor);
+            search.draw_hovered(batch, atlas, None, hovered);
             // LanguageSelectScreen's header search box (no message), added
             // before the list.
             crate::widgets::last_narratable(|n| n.order = -1);
@@ -574,7 +590,8 @@ impl OptionsUi {
             if self.focus == Some(FocusId::Search) {
                 search.focused = true;
             }
-            search.draw(batch, atlas, None);
+            let hovered = search.hovered_at(cursor);
+            search.draw_hovered(batch, atlas, None, hovered);
             let hint = match self.page() {
                 Page::ModBrowser => "horizon.mods.browse.search",
                 _ => "horizon.options.search",
