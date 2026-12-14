@@ -1,5 +1,8 @@
 //! The `render_living_model` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
 
+// Keep this additive hook after the existing unnumbered declarations so retained wire records stay stable.
+// catalog-order: append
+
 pub trait Hooks {
     /// After a living humanoid model is posed (`HumanoidModel.setupAnim`, including
     /// `PlayerModel.setupAnim`) and before its model or layers draw. `entity` is the
