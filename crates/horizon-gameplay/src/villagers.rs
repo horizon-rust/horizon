@@ -687,8 +687,7 @@ mod tests {
                 direct_on_fire: false,
             },
         ));
-        villager::ext_mut(&mut villager_mob)
-            .stamp_pending_hurt_by_player(other_player_uuid);
+        villager::ext_mut(&mut villager_mob).stamp_pending_hurt_by_player(other_player_uuid);
         assert!(villager_mob.damage(
             &mut test_level.level(),
             6.0,
@@ -736,7 +735,8 @@ mod tests {
             "the first player's hit counts against the first player only"
         );
         assert_eq!(
-            ext.gossips.get(other_player_uuid, GossipType::MinorNegative),
+            ext.gossips
+                .get(other_player_uuid, GossipType::MinorNegative),
             gossip::REPUTATION_CHANGE_PER_EVENT,
             "the second player's hit counts against the second player only"
         );
