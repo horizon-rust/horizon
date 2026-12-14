@@ -250,7 +250,10 @@ impl<'a> GoalContext<'a> {
     /// searched target untouched: a block change near the path keeps the
     /// supplied path when no search has run, and re-searches to that last
     /// searched target otherwise; the stuck check and per-node timeout drop it
-    /// as for any path. As in vanilla, a goal of the mob's own that creates a
+    /// as for any path. Stopping navigation clears the path but does not cancel
+    /// a queued recompute: a nearby block update may restore a path to the last
+    /// searched target on a later tick, possibly after the timing gate defers
+    /// it. As in vanilla, a goal of the mob's own that creates a
     /// path replaces this one next tick. The mob this
     /// goal runs on is always there, so the refusals are `NotFinite` and
     /// `Empty`, the same [`MoveToPathError`] the handle answers.
