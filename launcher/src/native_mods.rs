@@ -1700,13 +1700,19 @@ fn source_until(revision: &str, stop: &dyn Fn() -> Result<(), String>) -> Result
         if !made_under(&dir, DEVELOPER_PIN) {
             let partial = root().join("source").join(format!(".{revision}.partial"));
             let _ = fs::remove_dir_all(&partial);
-            fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
-            let file =
-                fs::File::open(&snapshot).map_err(|e| format!("{}: {e}", snapshot.display()))?;
-            unpack_source(file, &partial, stop)?;
-            fs::write(partial.join(PIN), DEVELOPER_PIN).map_err(|e| e.to_string())?;
-            let _ = fs::remove_dir_all(&dir);
-            fs::rename(&partial, &dir).map_err(|e| e.to_string())?;
+            let made = (|| {
+                fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
+                let file = fs::File::open(&snapshot)
+                    .map_err(|e| format!("{}: {e}", snapshot.display()))?;
+                unpack_source(file, &partial, stop)?;
+                fs::write(partial.join(PIN), DEVELOPER_PIN).map_err(|e| e.to_string())?;
+                let _ = fs::remove_dir_all(&dir);
+                fs::rename(&partial, &dir).map_err(|e| e.to_string())
+            })();
+            if made.is_err() {
+                let _ = fs::remove_dir_all(&partial);
+            }
+            made?;
         }
         crate::storage::mark_used(&dir).map_err(cache_error)?;
         return Ok(dir);
