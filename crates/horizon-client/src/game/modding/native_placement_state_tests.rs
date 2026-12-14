@@ -182,6 +182,14 @@ fn part_substitution_refusal_fallback_and_fluid_context() {
 
     #[mod_api::horizon_part]
     impl BlockPart for FurnacePlacementPart {
+        fn fire_odds(
+            &self,
+            _: &dyn LevelHost,
+            event: &mut mod_api::FireOddsEvent,
+        ) -> Option<(i32, i32)> {
+            (event.face == Direction::West).then_some((5, 0))
+        }
+
         fn state_for_placement(
             &self,
             host: &dyn LevelHost,
@@ -229,6 +237,21 @@ fn part_substitution_refusal_fallback_and_fluid_context() {
         with_game(|game| {
             let level = setup_loaded(game);
             let furnace = game.block_key("minecraft:furnace").unwrap();
+            let neighbour = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:furnace")
+                .unwrap();
+            game.world.set(5, 64, 4, neighbour).unwrap();
+            let fire = game.block_key("minecraft:fire").unwrap();
+            let fire_ctx = PlacementContext::new(BlockPos::new(4, 64, 4), Direction::Up, None);
+            let candidate = level
+                .state_for_placement(game, fire, &fire_ctx)
+                .unwrap()
+                .unwrap();
+            assert_eq!(state_prop(game, candidate, "east").as_deref(), Some("true"));
+
             let water = game
                 .pack
                 .assets

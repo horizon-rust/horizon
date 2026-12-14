@@ -7,6 +7,7 @@ pub(in crate::game) struct DryLevel<'w> {
     base: &'w dyn horizon_world::level::LevelAccess,
     max_y: i32,
     pub(super) changed: HashMap<horizon_core::position::BlockPos, BlockStateId>,
+    order: Vec<horizon_core::position::BlockPos>,
     random: horizon_core::random::LegacyRandom,
     /// The sounds the use plays (a door's creak).
     pub(super) sounds: Vec<DrySound>,
@@ -18,6 +19,7 @@ impl<'w> DryLevel<'w> {
             base,
             max_y: base.max_y(),
             changed: HashMap::new(),
+            order: Vec::new(),
             random: horizon_core::random::LegacyRandom::new(0),
             sounds: Vec::new(),
         }
@@ -28,6 +30,13 @@ impl<'w> DryLevel<'w> {
     pub(in crate::game) fn with_max_y(mut self, max_y: i32) -> Self {
         self.max_y = max_y;
         self
+    }
+
+    pub(super) fn into_changes(self) -> DryChanges {
+        self.order
+            .into_iter()
+            .filter_map(|pos| self.changed.get(&pos).map(|&state| (pos, state)))
+            .collect()
     }
 }
 
@@ -217,6 +226,15 @@ impl horizon_world::level::LevelAccess for DryLevel<'_> {
         self.base
             .before_may_place_on(state, ground, ground_pos, may);
     }
+    fn before_fire_odds(
+        &self,
+        state: BlockStateId,
+        pos: horizon_core::position::BlockPos,
+        face: horizon_core::geometry::Direction,
+        odds: &mut Option<(i32, i32)>,
+    ) {
+        self.base.before_fire_odds(state, pos, face, odds);
+    }
     fn before_is_fire_source(
         &self,
         state: BlockStateId,
@@ -269,6 +287,9 @@ impl horizon_world::level::LevelAccess for DryLevel<'_> {
         state: BlockStateId,
     ) -> Option<BlockStateId> {
         let previous = self.block_state(pos);
+        if !self.changed.contains_key(&pos) {
+            self.order.push(pos);
+        }
         self.changed.insert(pos, state);
         Some(previous)
     }
