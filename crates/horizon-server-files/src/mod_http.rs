@@ -221,7 +221,16 @@ impl ModHttpRule {
                 .iter()
                 .filter_map(|entry| entry.parse::<HostEntry>().ok())
                 .any(|entry| {
-                    entry.host == name
+                    let host_matches = match &host {
+                        Target::Address(IpAddr::V6(url_ip)) => entry
+                            .host
+                            .strip_prefix('[')
+                            .and_then(|s| s.strip_suffix(']'))
+                            .and_then(|s| s.parse::<Ipv6Addr>().ok())
+                            .is_some_and(|entry_ip| entry_ip == *url_ip),
+                        _ => entry.host == name,
+                    };
+                    host_matches
                         && match entry.port {
                             // The URL's own port, which the url crate drops when it is the scheme's default.
                             None => url.port().is_none(),
@@ -554,13 +563,15 @@ mod tests {
 
     #[test]
     fn non_canonical_ipv6_entries_match_normalised_urls() {
-        let toml = "[my_mod]\nhosts = [\"[0:0:0:0:0:0:0:1]:8080\", \"[2606:4700:4700:0000:0000:0000:0000:1111]\"]\n";
+        let toml = "[my_mod]\nhosts = [\"[0:0:0:0:0:0:0:1]:8080\", \"[2606:4700:4700:0000:0000:0000:0000:1111]\", \"[::ffff:102:304]:8080\"]\n";
         let table: ModHttp = toml::from_str(toml).unwrap();
         assert!(table.check().is_ok());
         let rule = table.rule("my_mod").unwrap();
         assert!(rule.allow("http://[0:0:0:0:0:0:0:1]:8080/ping").is_ok());
         assert!(rule.allow("http://[::1]:8080/ping").is_ok());
         assert!(rule.allow("https://[2606:4700:4700::1111]/v1").is_ok());
+        assert!(rule.allow("http://[::ffff:102:304]:8080/mapped").is_ok());
+        assert!(rule.allow("http://[::ffff:1.2.3.4]:8080/mapped").is_ok());
         assert_eq!(
             rule.allow("http://[::1]:9090/ping").unwrap_err(),
             UrlRefusal::HostNotAllowed
