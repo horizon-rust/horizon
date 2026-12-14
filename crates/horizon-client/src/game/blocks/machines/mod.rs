@@ -4862,12 +4862,14 @@ mod stack_size_tests {
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;
         }
-        use crate::game::api_values::{TryIntoApi, install_parts};
+        use crate::game::api_values::{TryIntoEngine, install_parts};
         use horizon_client::containers::{ModBlockEntity, ModContainer};
+        use horizon_world::registry::BlockStateId;
         use mod_api::{
             BlockEntityPart, BlockKey, BlockPart, BlockPos as ApiBlockPos, CanPlaceItemEvent,
             Hooks, ItemKey, ModEntry, Mods, Registrar, RegistrationContext,
         };
+        use mod_api::BlockState as ApiBlockState;
         use std::sync::{Arc, Mutex};
 
         struct StateAwareFilter {
@@ -4875,18 +4877,14 @@ mod stack_size_tests {
             furnace_block: BlockKey,
             ore: ItemKey,
             coal: ItemKey,
-            seen: Arc<Mutex<Vec<(ApiBlockPos, BlockKey, u16)>>>,
+            seen: Arc<Mutex<Vec<(ApiBlockPos, ApiBlockState)>>>,
         }
         #[mod_api::horizon_part]
         impl BlockPart for StateAwareFilter {}
         #[mod_api::horizon_part]
         impl BlockEntityPart for StateAwareFilter {
             fn can_place_item(&self, event: &mut CanPlaceItemEvent<'_>) -> Option<bool> {
-                self.seen.lock().unwrap().push((
-                    event.pos,
-                    event.state.block(),
-                    event.state.ordinal(),
-                ));
+                self.seen.lock().unwrap().push((event.pos, event.state));
                 if event.pos == ApiBlockPos::new(4, 4, 3) {
                     return Some(false);
                 }
@@ -4901,7 +4899,7 @@ mod stack_size_tests {
         }
 
         struct TestMod {
-            seen: Arc<Mutex<Vec<(ApiBlockPos, BlockKey, u16)>>>,
+            seen: Arc<Mutex<Vec<(ApiBlockPos, ApiBlockState)>>>,
         }
         #[mod_api::__subscriptions]
         impl Hooks for TestMod {
@@ -5005,6 +5003,30 @@ mod stack_size_tests {
                     &ore
                 ));
 
+                // The state the hook saw at `pos_furnace` before the change is the unlit
+                // furnace, checked through the registry's block metadata rather than by
+                // rebuilding the expected value through the same conversion the dispatch uses.
+                let lit_of = |state: ApiBlockState| {
+                    let id: BlockStateId = state.try_into_engine(&()).unwrap();
+                    registry
+                        .state(id)
+                        .unwrap()
+                        .properties
+                        .get("lit")
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let furnace_pos = ApiBlockPos::new(pos_furnace.0, pos_furnace.1, pos_furnace.2);
+                let before = seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(pos, _)| *pos == furnace_pos)
+                    .map(|(_, state)| *state)
+                    .unwrap();
+                assert_eq!(lit_of(before), "false");
+
                 // Changing the block state at `pos_furnace` updates the state passed to the hook.
                 seen.lock().unwrap().clear();
                 game.world
@@ -5015,15 +5037,10 @@ mod stack_size_tests {
                     0,
                     &coal
                 ));
-                let expected_lit = lit_furnace.try_into_api().unwrap();
-                assert_eq!(
-                    *seen.lock().unwrap(),
-                    vec![(
-                        ApiBlockPos::new(pos_furnace.0, pos_furnace.1, pos_furnace.2),
-                        expected_lit.block(),
-                        expected_lit.ordinal(),
-                    )]
-                );
+                let seen_after = seen.lock().unwrap().clone();
+                assert_eq!(seen_after.len(), 1);
+                assert_eq!(seen_after[0].0, furnace_pos);
+                assert_eq!(lit_of(seen_after[0].1), "true");
             });
         });
     }
