@@ -559,7 +559,8 @@ impl Launcher {
         let stop_pre_launch = (is_selected_starting || (other_is_starting && other_without_home))
             && self.pre_launch_stoppable();
         let stop_other = other_is_running && other_without_home && busy.is_none();
-        let more = if building || stop_pre_launch || stop_other {
+        let stop_prepare = self.prepare_job.is_some() && installing.is_none() && own.is_none();
+        let more = if building || stop_pre_launch || stop_other || stop_prepare {
             div()
                 .id("play-cancel")
                 .occlude()
@@ -585,6 +586,8 @@ impl Launcher {
                         if !this.native_stopping {
                             this.stop_native_build();
                         }
+                    } else if stop_prepare {
+                        this.cancel_preparation();
                     } else if stop_pre_launch {
                         this.stop_pre_launch();
                     } else {

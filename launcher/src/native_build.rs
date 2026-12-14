@@ -228,7 +228,7 @@ impl Launcher {
         match self.native_prepare_first.take() {
             Some(waiting) => {
                 if waiting.started {
-                    horizon_launcher::mojang::CANCEL.store(true, Ordering::Relaxed);
+                    self.cancel_preparation();
                 }
                 self.native_step = None;
                 self.native_done = Some(tr(native_mods::CANCELLED).into());

@@ -809,6 +809,7 @@
   "Prepare": "准备",
   "Prepare again": "重新准备",
   "Prepare the game files": "准备游戏文件",
+  "Preparation cancelled": "准备已取消",
   "Prepared for Minecraft {version}": "已为 Minecraft {version} 准备好",
   "Prepared for Minecraft {version}, without its sounds: the game will be silent. Prepare again to copy them from your Minecraft install.": "已为 Minecraft {version} 准备好，但缺少声音：游戏将没有声音。重新准备即可从你的 Minecraft 安装中复制声音。",
   "Preparing": "准备中",

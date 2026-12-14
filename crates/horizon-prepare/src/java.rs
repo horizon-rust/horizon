@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub struct Jdk {
@@ -94,12 +94,14 @@ fn path_homes(path: &OsStr, tool: &str) -> Vec<PathBuf> {
 }
 
 /// The major version `javac -version` or `java -version` reports, including Java 8's `1.8`.
-fn tool_major(program: &Path, name: &str) -> Result<u32, String> {
-    let output = command(program)
-        .arg("-version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("{}: {e}", program.display()))?;
+fn tool_major(
+    program: &Path,
+    name: &str,
+    probe: &dyn Fn(Command) -> std::io::Result<Output>,
+) -> Result<u32, String> {
+    let mut cmd = command(program);
+    cmd.arg("-version").stdin(Stdio::null());
+    let output = probe(cmd).map_err(|e| format!("{}: {e}", program.display()))?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
     // macOS ships /usr/bin/java and /usr/bin/javac as placeholders.
@@ -243,15 +245,22 @@ pub fn runtime_home(dir: &Path) -> Option<PathBuf> {
 /// `/usr/libexec/java_home -v <major>` reports, else the homes in `more` (the launcher's pick,
 /// Minecraft's own runtimes), else the folders installers use (`jdk_parents`).
 pub fn find(major: i64, more: &[PathBuf]) -> Result<Jdk, String> {
-    find_tools(major, more, true)
+    find_with_probe(major, more, true, &|mut cmd| cmd.output())
 }
 
 /// Finds a compatible runtime; precompiled exporters do not need javac.
 pub fn find_runtime(major: i64, more: &[PathBuf]) -> Result<Jdk, String> {
-    find_tools(major, more, false)
+    find_with_probe(major, more, false, &|mut cmd| cmd.output())
 }
 
-fn find_tools(major: i64, more: &[PathBuf], compiler: bool) -> Result<Jdk, String> {
+/// As [`find`] (or [`find_runtime`] when `compiler` is false), with the caller
+/// supervising the version probes and macOS's Java home lookup.
+pub fn find_with_probe(
+    major: i64,
+    more: &[PathBuf],
+    compiler: bool,
+    probe: &dyn Fn(Command) -> std::io::Result<Output>,
+) -> Result<Jdk, String> {
     let tool = if compiler { "javac" } else { "java" };
     let need = format!(
         "Java {major} is needed ({tool}, e.g. Eclipse Temurin {major}). \
@@ -273,11 +282,9 @@ fn find_tools(major: i64, more: &[PathBuf], compiler: bool) -> Result<Jdk, Strin
         }
     }
     if cfg!(target_os = "macos") {
-        if let Ok(out) = command("/usr/libexec/java_home")
-            .args(["-v", &major.to_string()])
-            .stderr(Stdio::null())
-            .output()
-        {
+        let mut cmd = command("/usr/libexec/java_home");
+        cmd.args(["-v", &major.to_string()]).stderr(Stdio::null());
+        if let Ok(out) = probe(cmd) {
             let home = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if out.status.success() && !home.is_empty() {
                 let bin = Path::new(&home).join("bin");
@@ -318,7 +325,7 @@ fn find_tools(major: i64, more: &[PathBuf], compiler: bool) -> Result<Jdk, Strin
             .into_iter()
             .filter(|(_, name)| compiler || *name == "java")
             .try_for_each(|(program, name)| {
-                let found = tool_major(program, name)?;
+                let found = tool_major(program, name, probe)?;
                 if i64::from(found) >= major {
                     Ok(())
                 } else {

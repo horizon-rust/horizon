@@ -35,6 +35,12 @@ impl Forward {
         }
         Ok(guard)
     }
+    /// A preparation handles the signal as cancellation of its whole process tree.
+    pub(crate) fn pending(&self) -> Option<i32> {
+        let pending = PENDING.load(Ordering::SeqCst);
+        SIGNALS.get(pending.trailing_zeros() as usize).copied()
+    }
+
     /// Forward exact requests and reap. Set group only for a child spawned with process_group(0).
     /// Ownership stays here until reaping, so the delivery id cannot be reused in this interval.
     pub fn wait(&self, child: &mut Child, group: bool) -> io::Result<i32> {

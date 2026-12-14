@@ -55,6 +55,9 @@ pub(super) fn add_fonts(cx: &mut App) {
 fn run_launcher() {
     // First, before any other thread reads the environment.
     horizon_launcher::update_handoff::take_min_restarted_env();
+    if let Some(code) = backend::prepare_job::worker() {
+        std::process::exit(code);
+    }
     horizon_platform::mod_package::holder::retain_capability();
     if let Some(code) = native_mods::internals_rustc_wrapper() {
         std::process::exit(code);

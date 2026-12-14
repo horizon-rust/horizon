@@ -509,9 +509,14 @@ impl Launcher {
                     match job {
                         Job::Prepare => {
                             self.preparing = false;
-                            let tag = self.prepare_tag.take();
-                            let error =
-                                prepare_outcome(error, tag.as_deref(), backend::check_prepared);
+                            let job = self.prepare_job.take();
+                            let cancelled = job.as_ref().is_some_and(|job| job.cancelled());
+                            let tag = job.as_ref().map(|job| job.tag.as_str());
+                            let error = if cancelled {
+                                Some(backend::prepare_job::cancelled())
+                            } else {
+                                prepare_outcome(error, tag, backend::check_prepared)
+                            };
                             // A Play waiting for this preparation starts below once nothing
                             // else is starting; one it failed for cannot.
                             if error.is_some() {
@@ -532,20 +537,21 @@ impl Launcher {
                                 tail.map_or(e.clone(), |t| format!("{e}: {t}"))
                             });
                             self.prepare_fix = prepare_fix_after(
-                                self.prepare_error.is_some(),
+                                !cancelled && self.prepare_error.is_some(),
                                 backend::prepare_offers_mojang(),
-                                tag.as_deref(),
+                                tag,
                             );
                             // Deleted while it was being prepared: said as Prepare says it.
                             if let Some(tag) =
-                                tag.as_deref().filter(|_| self.prepare_error.is_some())
+                                tag.filter(|_| !cancelled && self.prepare_error.is_some())
                             {
                                 self.version_still_installed(tag);
                             }
-                            let (ended, error) = (
-                                tag.map(|t| backend::prepared_in(&t)),
-                                self.prepare_error.clone(),
-                            );
+                            let (ended, error) =
+                                (tag.map(backend::prepared_in), self.prepare_error.clone());
+                            if cancelled {
+                                horizon_launcher::mojang::CANCEL.store(false, Ordering::Relaxed);
+                            }
                             self.start_next_install();
                             self.native_look_again(ended.as_deref(), error.as_deref());
                         }
