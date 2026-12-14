@@ -374,19 +374,18 @@ impl Game<'_> {
                 let mut faded_alpha = None;
                 let mut exact_light = false;
                 if hooks {
-                    self.native_render_name_tag(mod_api::__private::RenderNameTagCall {
-                        entity_id: m.id,
-                        kind: if player {
-                            "minecraft:player"
-                        } else {
-                            &m.kind.id
-                        },
-                        vanilla_visible: name_shown,
-                        visible: &mut visible,
-                        text: &mut text,
-                        faded_alpha: &mut faded_alpha,
-                        exact_light: &mut exact_light,
-                    });
+                    let kind = if player {
+                        "minecraft:player"
+                    } else {
+                        &m.kind.id
+                    };
+                    self.native_render_name_tag(m.id, kind, name_shown, &mut visible, &mut text);
+                    self.native_render_name_tag_style(
+                        m.id,
+                        kind,
+                        &mut faded_alpha,
+                        &mut exact_light,
+                    );
                 }
                 if !visible {
                     if let Some(text) = description {
@@ -401,8 +400,8 @@ impl Game<'_> {
                             light: l,
                             discrete,
                             marks: Marks::default(),
-                            faded_alpha: None,
-                            exact_light: false,
+                            faded_alpha,
+                            exact_light,
                         });
                     }
                     continue;
@@ -508,15 +507,19 @@ impl Game<'_> {
                 let mut faded_alpha = None;
                 let mut exact_light = false;
                 if hooks {
-                    self.native_render_name_tag(mod_api::__private::RenderNameTagCall {
-                        entity_id: a.id,
-                        kind: "minecraft:armor_stand",
-                        vanilla_visible: name_shown,
-                        visible: &mut visible,
-                        text: &mut text,
-                        faded_alpha: &mut faded_alpha,
-                        exact_light: &mut exact_light,
-                    });
+                    self.native_render_name_tag(
+                        a.id,
+                        "minecraft:armor_stand",
+                        name_shown,
+                        &mut visible,
+                        &mut text,
+                    );
+                    self.native_render_name_tag_style(
+                        a.id,
+                        "minecraft:armor_stand",
+                        &mut faded_alpha,
+                        &mut exact_light,
+                    );
                 }
                 if !visible {
                     continue;
@@ -591,15 +594,19 @@ impl Game<'_> {
                     let mut faded_alpha = None;
                     let mut exact_light = false;
                     if hooks {
-                        self.native_render_name_tag(mod_api::__private::RenderNameTagCall {
-                            entity_id: frame.id,
-                            kind: frame.kind(),
-                            vanilla_visible: name_shown,
-                            visible: &mut visible,
-                            text: &mut text,
-                            faded_alpha: &mut faded_alpha,
-                            exact_light: &mut exact_light,
-                        });
+                        self.native_render_name_tag(
+                            frame.id,
+                            frame.kind(),
+                            name_shown,
+                            &mut visible,
+                            &mut text,
+                        );
+                        self.native_render_name_tag_style(
+                            frame.id,
+                            frame.kind(),
+                            &mut faded_alpha,
+                            &mut exact_light,
+                        );
                     }
                     if !visible {
                         continue;
