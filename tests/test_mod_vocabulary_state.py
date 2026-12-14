@@ -124,10 +124,11 @@ class VocabularyStateGate(unittest.TestCase):
         self.assertTrue(unsafe_violations(
             {'lib.rs': '#![deny(unsafe_code)]',
              '__private/points.rs': '#[expect(unsafe_code)] unsafe impl Send for Raw {}'}))
-        # A cfg(test)-only item (the test hooks symbol in lib.rs) is not production source.
-        files['lib.rs'] = ('#![deny(unsafe_code)]\n#[cfg(test)] #[allow(unsafe_code)] '
-                           '#[unsafe(no_mangle)] fn hooks() {}')
-        self.assertEqual(unsafe_violations(files), [])
+        # A cfg(test) attribute exempts nothing: on a match arm it would otherwise hide the next arm.
+        files['arms.rs'] = ('fn f() { match 1 { #[cfg(test)] 0 => (), '
+                            '#[allow(unsafe_code)] _ => unsafe { read() }, } }')
+        self.assertEqual(len(unsafe_violations(files)), 2)
+        del files['arms.rs']
         files['value.rs'] = '#[allow(unsafe_code)] unsafe fn added() {}'
         self.assertEqual(len(unsafe_violations(files)), 2)
         files['value.rs'] = '// unsafe fn text() {}\nconst HELP: &str = "unsafe";'

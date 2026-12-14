@@ -4,10 +4,8 @@
 
 Part of #2587. The vocabulary is **not stateless**, and this first change does **not** claim it is
 free of unsafe. Its crate-level `deny(unsafe_code)` remains in force; the injection points and
-their former open registry were removed (#19576), so no production source carries an unsafe
-exception. A `cfg(test)`-only item may still declare the test hooks symbol, which the crate-level
-deny would otherwise refuse to compile in a test build. The #2587 follow-up installs
-`forbid(unsafe_code)` once that test item moves.
+their former open registry were removed (#19576), so no vocabulary source carries an unsafe
+exception. The #2587 follow-up installs `forbid(unsafe_code)`.
 
 Crash detail buffers, profiling, borrowed resource scopes, static-string storage, retained fluids,
 package/phase/registration snapshots, live authoring requests, concrete Part registrars and diagnostic
@@ -20,8 +18,8 @@ Every production static/TLS declaration, including declarations behind the `test
 listed below. The `test-support` category requires a direct `cfg(test)`, `cfg(feature = "testing")`,
 or their two-way `cfg(any(...))`; broader or unrecognized predicates are refused. Its entries hold
 set-once installed test metadata, never live authoring requests, and are absent from production builds. Unconditional unit-test items and explicitly test-only module files are excluded.
-CI rejects an unlisted declaration, a changed type, a stale entry, unsafe in production source,
-or a production `unsafe_code` lint suppression. State-declaring macro definitions and unchecked
+CI rejects an unlisted declaration, a changed type, a stale entry, unsafe source, or an
+`unsafe_code` lint suppression. State-declaring macro definitions and unchecked
 include boundaries are refused. Path modules must target the scanned vocabulary source set;
 generated module declarations are checked against its canonical file paths as well. Source symlinks
 are refused, including directory links that recursive scans do not enter. Path attributes nested
