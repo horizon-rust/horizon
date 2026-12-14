@@ -305,6 +305,8 @@ pub struct Guest {
     pub yaw: f32,
     pub pitch: f32,
     pub head_yaw: f32,
+    /// `LivingEntity.yBodyRot`: the server player's stored body yaw.
+    pub body_yaw: f32,
     pub on_ground: bool,
     pub game_mode: i32,
     /// `previousPlayerGameType`: the mode left last, which the game mode
@@ -936,6 +938,7 @@ impl Guest {
             yaw: 0.0,
             pitch: 0.0,
             head_yaw: 0.0,
+            body_yaw: 0.0,
             on_ground: false,
             game_mode: SURVIVAL,
             previous_game_mode: None,
@@ -1422,6 +1425,7 @@ impl Guest {
     /// after a death. The old body, for what else it hands over.
     pub fn new_body(&mut self, restore_all: bool) -> Option<Box<PlayerMotion>> {
         if !restore_all {
+            self.body_yaw = 0.0;
             self.carried_hit = None;
             self.carried_ticks = None;
             self.death_canceled = false;
@@ -3999,5 +4003,16 @@ mod tests {
         assert_eq!(guest.menu_sent[39].as_ref().map(|s| s.count), Some(63));
         guest.inventory[3].as_mut().unwrap().count = 64;
         assert_ne!(guest.menu_sent[39], guest.menu_slot(39));
+    }
+
+    #[test]
+    fn guest_body_yaw_survives_dimension_transfer_and_resets_on_respawn() {
+        let mut guest = guest_at([0.5, 64.0, 0.5]);
+        assert_eq!(guest.body_yaw, 0.0);
+        guest.body_yaw = 412.5;
+        let _ = guest.new_body(true);
+        assert_eq!(guest.body_yaw, 412.5);
+        let _ = guest.new_body(false);
+        assert_eq!(guest.body_yaw, 0.0);
     }
 }

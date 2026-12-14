@@ -462,7 +462,7 @@ impl Game<'_> {
                     p.id,
                     &kind,
                     p.position,
-                    (rotation[0], rotation[1]),
+                    (rotation[0], rotation[1], rotation[2]),
                     p.data,
                 ) {
                     self.spawn_added_projectile(&p, &kind, (rotation[0], rotation[1]), replace);
@@ -1439,7 +1439,9 @@ impl Game<'_> {
                 }
                 if flash
                     && self.player.is_some()
-                    && let Some(damage) = previous.map(|health| health - p.health).filter(|v| *v > 0.0)
+                    && let Some(damage) = previous
+                        .map(|health| health - p.health)
+                        .filter(|v| *v > 0.0)
                 {
                     self.input_feedback(horizon_client::input_source::Feedback::Hurt(damage));
                 }
@@ -1952,16 +1954,13 @@ impl Game<'_> {
                                         Signature::Unsigned,
                                         skins::texture_uris(),
                                     );
-                                    r.skin_textures
-                                        .entry(e.uuid)
-                                        .or_insert(super::StoredTextures {
+                                    r.skin_textures.entry(e.uuid).or_insert(
+                                        super::StoredTextures {
                                             textures,
-                                            property: Some((
-                                                t.value.clone(),
-                                                t.signature.clone(),
-                                            )),
+                                            property: Some((t.value.clone(), t.signature.clone())),
                                             verified: false,
-                                        });
+                                        },
+                                    );
                                 }
                             }
                         }
@@ -2127,20 +2126,16 @@ impl Game<'_> {
             C::OpenBook(p) => self.remote_open_book(p.hand),
             // handleSetSpawn: ClientLevel.setRespawnData, which spawn compasses point at.
             C::SetDefaultSpawnPosition(p) => {
-                let [x, y, z] = border_adjusted_spawn(
-                    self.border.geometry(),
-                    p.pos.pos,
-                    |x, z| {
-                        self.world.motion_blocking(x, z, |s| {
-                            horizon_world::heightmap::HeightmapType::MotionBlocking.is_opaque(
-                                horizon_world::worldgen::terrain::TerrainBlockStates::heightmap_state(
-                                    &self.pack.assets.properties,
-                                    s,
-                                ),
-                            )
-                        })
-                    },
-                );
+                let [x, y, z] = border_adjusted_spawn(self.border.geometry(), p.pos.pos, |x, z| {
+                    self.world.motion_blocking(x, z, |s| {
+                        horizon_world::heightmap::HeightmapType::MotionBlocking.is_opaque(
+                            horizon_world::worldgen::terrain::TerrainBlockStates::heightmap_state(
+                                &self.pack.assets.properties,
+                                s,
+                            ),
+                        )
+                    })
+                });
                 self.spawn = (p.pos.dimension == "minecraft:overworld")
                     .then(|| Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
                 // 1.20.2 handleSetSpawn notified ReceivingLevelScreen here; the later
