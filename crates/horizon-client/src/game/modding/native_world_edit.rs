@@ -42,8 +42,9 @@ impl Game<'_> {
         Ok(changed)
     }
     /// For a server mod: place `block` at `pos` in the level `dimension` (the one being ticked),
-    /// as a one-block edit. True when the block changed. `Err` says why nothing was made: another dimension or a
-    /// client of a server, or a position outside the column.
+    /// as a one-block edit. True when the block changed; false when it did not, as for a position outside the
+    /// column or in a chunk that is not loaded (the one-block edit is clipped away, as `edit_blocks` clips runs).
+    /// `Err` says why nothing was made: another dimension or a client of a server.
     pub(super) fn place_block(
         &mut self,
         dimension: &str,

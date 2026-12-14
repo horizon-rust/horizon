@@ -223,12 +223,26 @@ impl GoalCx<'_, '_> {
     }
 
     pub(super) fn r_entity_level(&self, entity: EntityRef) -> Option<mod_api::LevelRef> {
-        self.entity_mob(entity)?;
+        match self.resolve(entity)? {
+            Resolved::Own
+            | Resolved::Live(_)
+            | Resolved::Seen(_)
+            | Resolved::Dragon(_)
+            | Resolved::Player => {}
+            Resolved::Unavailable => return None,
+        }
         self.host.level(self.w.level.id())
     }
 
     pub(super) fn r_entity_dimension_id(&self, entity: EntityRef) -> Option<String> {
-        self.entity_mob(entity)?;
+        match self.resolve(entity)? {
+            Resolved::Own
+            | Resolved::Live(_)
+            | Resolved::Seen(_)
+            | Resolved::Dragon(_)
+            | Resolved::Player => {}
+            Resolved::Unavailable => return None,
+        }
         Some(self.w.level.id().to_owned())
     }
 

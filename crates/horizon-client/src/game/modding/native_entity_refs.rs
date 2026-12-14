@@ -1270,6 +1270,9 @@ impl Game<'_> {
         let key = match self.native_entity_read_target(entity) {
             Some(t) if self.is_logical_server() => self.target_level(t).key(),
             Some(_) => self.native_level_key(),
+            None if self.is_logical_server() => {
+                Dim::from_id(&self.far_entity(entity)?.place?.dimension).key()
+            }
             None => self
                 .native_client_tracked(entity)
                 .map(|_| self.native_level_key())?,

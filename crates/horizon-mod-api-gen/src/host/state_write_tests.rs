@@ -76,3 +76,64 @@ fn boolean_state_writes_refuse_before_mutation_without_changing_the_bool_contrac
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn string_checked_writes_refuse_before_mutation_with_a_string_error() {
+    let method: syn::TraitItemFn =
+        syn::parse_str("fn place(&mut self, block: BlockState) -> Result<bool, String>;").unwrap();
+    let (setup, args, checked_write) = boundary_arguments(&method.sig, "place", false).unwrap();
+    assert!(checked_write);
+    assert_eq!(args, "block");
+    let source = format!(
+        r#"
+        struct BlockState(u8);
+        #[derive(Debug)]
+        struct BadBlock(u8);
+        trait TryIntoEngine {{ type Output; fn try_into_engine(self, _: &()) -> Result<Self::Output, BadBlock>; }}
+        impl TryIntoEngine for BlockState {{
+            type Output = u8;
+            fn try_into_engine(self, _: &()) -> Result<u8, BadBlock> {{
+                if self.0 == 255 {{ Err(BadBlock(self.0)) }} else {{ Ok(self.0) }}
+            }}
+        }}
+        struct Game {{ value: Option<u8>, writes: usize }}
+        impl Game {{
+            fn items(&self) -> &() {{ &() }}
+            fn place(&mut self, block: BlockState) -> Result<bool, String> {{ {setup} self.value = Some(block); self.writes += 1; Ok(true) }}
+        }}
+        fn main() {{
+            let mut game = Game {{ value: Some(17), writes: 0 }};
+            assert_eq!(game.place(BlockState(255)), Err("BadBlock(255)".to_string()));
+            assert_eq!((game.value, game.writes), (Some(17), 0));
+            assert_eq!(game.place(BlockState(23)), Ok(true));
+            assert_eq!((game.value, game.writes), (Some(23), 1));
+        }}
+    "#
+    );
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("state-string-proof-{}", std::process::id()));
+    std::fs::create_dir_all(&target).unwrap();
+    let input = target.join("proof.rs");
+    let binary = target.join("proof");
+    std::fs::write(&input, source).unwrap();
+    let compile = std::process::Command::new("rustc")
+        .args(["--edition", "2024"])
+        .arg(&input)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "generated String-error crossing did not compile: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        run.status.success(),
+        "generated String refusal changed state or return contract: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

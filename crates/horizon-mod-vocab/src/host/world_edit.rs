@@ -19,8 +19,10 @@ pub trait WorldEditServerHost {
     /// For a server mod: place `block` at `pos` in the level `dimension` (the one being ticked),
     /// as a one-block edit: the block entity at the position is dropped and a new block entity is made for the
     /// new block when one fits, as `edit_blocks` does. No neighbour is told, and the changed chunk goes to the
-    /// players whole. True when the block changed. `Err` says why nothing was made: another dimension or a client
-    /// of a server, or a position outside the column.
+    /// players whole. True when the block changed; false when it did not, as for a position outside the column
+    /// or in a chunk that is not loaded (the one-block edit is clipped away, as `edit_blocks` clips runs).
+    /// `Err` says why nothing was made: another dimension, a client of a server, or a block state that does
+    /// not convert.
     #[access(WorldOnly)]
     fn place_block(
         &mut self,
