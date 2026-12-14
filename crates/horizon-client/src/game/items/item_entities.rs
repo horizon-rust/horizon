@@ -835,9 +835,7 @@ impl Game<'_> {
         #[cfg(test)]
         crate::game::entity::taken_pass_tests::after_take(self);
         let mut picked_id = None;
-        if let Some(area) = bounds
-            && let Some(player) = self.player.as_mut()
-        {
+        if let Some(area) = bounds {
             let touching: Vec<usize> = touching_orbs(&orbs, area)
                 .into_iter()
                 .filter(|&i| !self.target_removed(&super::commands::Target::Orb(orbs[i].id)))
