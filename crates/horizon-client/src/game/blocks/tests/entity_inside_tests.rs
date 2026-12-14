@@ -12,7 +12,8 @@ use std::sync::Arc;
 #[test]
 #[ignore = "daily"]
 fn a_boat_breaks_a_lily_pad_only_inside_the_simulation_distance() {
-    let mut game = server_game();
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
     game.settings.simulation_distance = 4;
     game.settings.render_distance = 12;
     let registry = game.pack.assets.registry;

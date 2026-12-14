@@ -25,7 +25,8 @@ fn click(game: &mut Game<'_>, hit: Hit, stack: ItemStack) {
 #[test]
 #[ignore = "daily"]
 fn a_lily_pad_places_on_the_water_above_a_kelp_plant() {
-    let mut game = server_game();
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
     game.set_mode(GameMode::Survival);
     let registry = game.pack.assets.registry;
     let sand = registry.default_state("minecraft:sand").unwrap();
