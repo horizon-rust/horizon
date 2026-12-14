@@ -1231,6 +1231,11 @@ fn ai_and_finish_tick(
         if horse || camel {
             super::equine::tail_tick(m);
         }
+        // AbstractFish.aiStep flops out-of-water fish and tadpoles before
+        // super.aiStep(), including when NoAI skips serverAiStep and travel.
+        if family(m.species()) == Family::Aquatic {
+            aquatic::pre_ai_step(m, events);
+        }
         // LivingEntity.aiStep: without AI there is no serverAiStep and no
         // travel, but the motion below 0.003 is still dropped, the blocks'
         // effects still apply (a bubble column's lift, kept for the next
@@ -2440,9 +2445,9 @@ fn base_tick(
     if m.alive() {
         let roll = m.random.next_int_bound(1000).unwrap_or(999);
         let t = m.ambient_timer;
-        m.ambient_timer += 1;
+        m.ambient_timer = m.ambient_timer.wrapping_add(1);
         if roll < t {
-            m.ambient_timer = -m.ambient_interval();
+            m.ambient_timer = m.ambient_interval().wrapping_neg();
             super::entity_sounds::ambient(m, w, events);
         }
     }
@@ -2533,8 +2538,12 @@ pub(super) fn play_ambient(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>
         Species::Fox => {
             if super::fox::awake_ambient(m, w) == super::fox::SCREECH {
                 let pitch = m.voice_pitch();
-                let at = [m.position.x, m.position.y, m.position.z];
-                events.push(MobEvent::Sound(super::fox::SCREECH, at, 2.0, pitch));
+                // `Fox.playAmbientSound`: `playSound` at volume 2, drawn pitch
+                // and all, but nothing from a silent fox.
+                if !m.silent {
+                    let at = [m.position.x, m.position.y, m.position.z];
+                    events.push(MobEvent::Sound(super::fox::SCREECH, at, 2.0, pitch));
+                }
                 return;
             }
             super::fox::awake_ambient(m, w)
@@ -2750,6 +2759,11 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
     // Blaze.aiStep slows the fall before super.aiStep(), so before travel.
     if m.species() == Species::Blaze {
         super::nether::blaze_ai_step(m);
+    }
+    // AbstractFish.aiStep flops out-of-water fish and tadpoles before
+    // super.aiStep(), so before travel.
+    if family(m.species()) == Family::Aquatic {
+        aquatic::pre_ai_step(m, events);
     }
     // AbstractHorse.aiStep: the tail swishes now and then (moveTail).
     if super::equine::is_equine(m.species()) {
@@ -3881,6 +3895,9 @@ pub fn eating_sound_is_bound(species: Species) -> bool {
     matches!(species, Species::Frog | Species::Goat | Species::Sniffer)
 }
 pub fn sound_volume(m: &Mob) -> f32 {
+    if let Some(volume) = m.kind.sound_overrides.volume {
+        return volume;
+    }
     match m.species() {
         Species::Ghast => 5.0,
         Species::HappyGhast => super::happy_ghast::volume(m),

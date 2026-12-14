@@ -6,7 +6,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc, RwLock,
+        Arc, LazyLock, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -24,7 +24,7 @@ impl LanguageInfo {
         format!("{} ({})", self.name, self.region)
     }
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Language {
     pub code: String,
     /// `LanguageInfo.bidirectional`: text without a strong character reads
@@ -35,6 +35,19 @@ pub struct Language {
 pub const DEFAULT: &str = "en_us";
 
 static CURRENT: RwLock<Option<Arc<Language>>> = RwLock::new(None);
+/// Per-mod runtime translation entries: mod id -> language code -> (key -> value).
+/// Mods apply in `BTreeMap` key (id) order.
+type ModEntries = BTreeMap<String, HashMap<String, HashMap<String, String>>>;
+
+#[derive(Default)]
+struct ModOverlay {
+    entries: ModEntries,
+    /// Pack values shadowed by mod entries in the currently published `CURRENT` language:
+    /// `Some(pack_value)` if the pack defined the key, `None` if the pack did not.
+    shadowed: HashMap<String, Option<String>>,
+}
+
+static MOD_OVERLAY: LazyLock<Mutex<ModOverlay>> = LazyLock::new(Default::default);
 /// A language that only the calling thread sees, and the keys it was asked for and did not have
 /// (`scoped`).
 struct Scope {
@@ -695,17 +708,23 @@ pub fn available(sources: &[&dyn ResourceSource]) -> Vec<LanguageInfo> {
     found.into_values().collect()
 }
 
-#[cfg(feature = "test-language-publication")]
+#[cfg(any(test, feature = "test-language-publication"))]
+struct IsolatedPublication {
+    language: Arc<Language>,
+    shadowed: HashMap<String, Option<String>>,
+}
+
+#[cfg(any(test, feature = "test-language-publication"))]
 thread_local! {
-    static PUBLICATION: RefCell<Option<Arc<Language>>> = const { RefCell::new(None) };
+    static PUBLICATION: RefCell<Option<IsolatedPublication>> = const { RefCell::new(None) };
 }
 
 /// Isolate language reload publication on this fixture thread, including nested scopes.
 /// Unlike `scoped`, subsequent `set` calls replace the visible language.
-#[cfg(feature = "test-language-publication")]
+#[cfg(any(test, feature = "test-language-publication"))]
 pub fn isolate_publication(language: Language) -> impl Drop {
     struct Restore(
-        Option<Arc<Language>>,
+        Option<IsolatedPublication>,
         std::marker::PhantomData<std::rc::Rc<()>>,
     );
     impl Drop for Restore {
@@ -714,7 +733,12 @@ pub fn isolate_publication(language: Language) -> impl Drop {
             scope_changed();
         }
     }
-    let previous = PUBLICATION.with(|slot| slot.replace(Some(Arc::new(language))));
+    let previous = PUBLICATION.with(|slot| {
+        slot.replace(Some(IsolatedPublication {
+            language: Arc::new(language),
+            shadowed: HashMap::new(),
+        }))
+    });
     scope_changed();
     Restore(previous, std::marker::PhantomData)
 }
@@ -748,12 +772,150 @@ fn isolated_reload_publications_are_mutable_nested_and_thread_local() {
     });
 }
 
-pub fn set(language: Language) {
-    #[cfg(feature = "test-language-publication")]
-    let language = match PUBLICATION.with(|slot| {
+fn apply_mod_entries(
+    language: &mut Language,
+    entries: &ModEntries,
+    shadowed: &mut HashMap<String, Option<String>>,
+) {
+    let mut codes = vec![DEFAULT];
+    if language.code != DEFAULT {
+        codes.push(language.code.as_str());
+    }
+    for c in codes {
+        for langs in entries.values() {
+            if let Some(mod_map) = langs.get(c) {
+                for (key, value) in mod_map {
+                    shadowed
+                        .entry(key.clone())
+                        .or_insert_with(|| language.map.get(key).cloned());
+                    language.map.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+}
+
+fn reapply_onto(
+    existing: &Language,
+    entries: &ModEntries,
+    shadowed: &mut HashMap<String, Option<String>>,
+) -> Language {
+    let mut language = existing.clone();
+    for (key, original) in shadowed.drain() {
+        match original {
+            Some(value) => {
+                language.map.insert(key, value);
+            }
+            None => {
+                language.map.remove(&key);
+            }
+        }
+    }
+    apply_mod_entries(&mut language, entries, shadowed);
+    language
+}
+
+fn republish_with_overlay(overlay: &mut ModOverlay) {
+    #[cfg(any(test, feature = "test-language-publication"))]
+    let handled = PUBLICATION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(isolated) = slot.as_mut() else {
+            return false;
+        };
+        let language = reapply_onto(&isolated.language, &overlay.entries, &mut isolated.shadowed);
+        isolated.language = Arc::new(language);
+        true
+    });
+    #[cfg(any(test, feature = "test-language-publication"))]
+    if handled {
+        scope_changed();
+        return;
+    }
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    let Some(existing) = current.as_ref() else {
+        overlay.shadowed.clear();
+        return;
+    };
+    let language = reapply_onto(existing, &overlay.entries, &mut overlay.shadowed);
+    *current = Some(Arc::new(language));
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn active_code() -> Option<String> {
+    #[cfg(any(test, feature = "test-language-publication"))]
+    if let Some(code) =
+        PUBLICATION.with(|slot| slot.borrow().as_ref().map(|p| p.language.code.clone()))
+    {
+        return Some(code);
+    }
+    CURRENT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|l| l.code.clone())
+}
+
+/// Replaces `mod_id`'s runtime translation entries for language `code`. An empty slice drops
+/// `mod_id`'s entries for `code`. Re-applies over the currently published language when `code`
+/// can affect it (`en_us` or the active language).
+pub fn set_mod_entries(mod_id: &str, code: &str, entries: &[(String, String)]) {
+    let mut overlay = MOD_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+    if entries.is_empty() {
+        let removed = if let Some(langs) = overlay.entries.get_mut(mod_id) {
+            let had = langs.remove(code).is_some();
+            if langs.is_empty() {
+                overlay.entries.remove(mod_id);
+            }
+            had
+        } else {
+            false
+        };
+        if !removed {
+            return;
+        }
+    } else {
+        let map: HashMap<String, String> = entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        overlay
+            .entries
+            .entry(mod_id.to_owned())
+            .or_default()
+            .insert(code.to_owned(), map);
+    }
+    let affects_current = active_code().is_some_and(|c| code == DEFAULT || c == code);
+    if affects_current {
+        republish_with_overlay(&mut overlay);
+    }
+}
+
+/// Removes all runtime translation entries registered by `mod_id`, restoring any shadowed pack
+/// values in the currently published language.
+pub fn clear_mod_entries(mod_id: &str) {
+    let mut overlay = MOD_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(removed) = overlay.entries.remove(mod_id) else {
+        return;
+    };
+    let affects_current =
+        active_code().is_some_and(|c| removed.contains_key(DEFAULT) || removed.contains_key(&c));
+    if affects_current {
+        republish_with_overlay(&mut overlay);
+    }
+}
+
+pub fn set(mut language: Language) {
+    #[cfg(any(test, feature = "test-language-publication"))]
+    let mut language = match PUBLICATION.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_some() {
-            *slot = Some(Arc::new(language));
+            let overlay = MOD_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shadowed = HashMap::new();
+            apply_mod_entries(&mut language, &overlay.entries, &mut shadowed);
+            *slot = Some(IsolatedPublication {
+                language: Arc::new(language),
+                shadowed,
+            });
             None
         } else {
             Some(language)
@@ -765,6 +927,10 @@ pub fn set(language: Language) {
             return;
         }
     };
+    let mut overlay = MOD_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let overlay = &mut *overlay;
+    overlay.shadowed.clear();
+    apply_mod_entries(&mut language, &overlay.entries, &mut overlay.shadowed);
     BIDIRECTIONAL.store(language.bidirectional, Ordering::Relaxed);
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(language));
     GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -773,8 +939,10 @@ pub fn current() -> Option<Arc<Language>> {
     if let Some(language) = SCOPE.with(|s| s.borrow().as_ref().map(|s| s.language.clone())) {
         return Some(language);
     }
-    #[cfg(feature = "test-language-publication")]
-    if let Some(language) = PUBLICATION.with(|slot| slot.borrow().clone()) {
+    #[cfg(any(test, feature = "test-language-publication"))]
+    if let Some(language) =
+        PUBLICATION.with(|slot| slot.borrow().as_ref().map(|p| p.language.clone()))
+    {
         return Some(language);
     }
     CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -822,9 +990,11 @@ fn missed(key: &str) {
 }
 /// `ClientLanguage.defaultRightToLeft` of the current language.
 pub fn bidirectional() -> bool {
-    #[cfg(feature = "test-language-publication")]
-    if let Some(language) = PUBLICATION.with(|slot| slot.borrow().clone()) {
-        return language.bidirectional;
+    #[cfg(any(test, feature = "test-language-publication"))]
+    if let Some(bidirectional) =
+        PUBLICATION.with(|slot| slot.borrow().as_ref().map(|p| p.language.bidirectional))
+    {
+        return bidirectional;
     }
     BIDIRECTIONAL.load(Ordering::Relaxed)
 }

@@ -91,6 +91,15 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
     }))
 }
 
+/// An inline chat type's decoration styles in 1.21.4's event spelling (a registry holder
+/// carries no inline styles).
+fn chat_type_styles_down(holder: &mut play::ChatTypeHolder) {
+    if let play::ChatTypeHolder::Direct(inline) = holder {
+        text::component_down(&mut inline.chat.style);
+        text::component_down(&mut inline.narration.style);
+    }
+}
+
 /// A packet that carries text components, with their click and hover events in 1.21.4's form: `None` for any
 /// other packet. Not converted yet: books, server links and the item components of a `show_item` hover.
 fn text_packet_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -103,11 +112,13 @@ fn text_packet_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
             down(&mut c.message);
             down(&mut c.chat_type.name);
             c.chat_type.target.as_mut().map(down);
+            chat_type_styles_down(&mut c.chat_type.chat_type);
         }
         P::PlayerChat(c) => {
             c.unsigned_content.as_mut().map(down);
             down(&mut c.chat_type.name);
             c.chat_type.target.as_mut().map(down);
+            chat_type_styles_down(&mut c.chat_type.chat_type);
         }
         P::TabList(t) => {
             down(&mut t.header);
@@ -257,6 +268,29 @@ pub(super) fn horse_flags_data(ids: &'static Ids, entity: i32, flags: i8) -> Vec
         values: vec![(17, serializer::BYTE, Value::Byte(flags))],
     });
     super::encode_down(ids, &data)
+}
+
+/// The entity data a client through 1.21.4 reads for a pig's or strider's saddle, from a set_equipment in 26.3's layout
+/// (`payload`, for an entity of `kind`). Clients 1.20.2 to 1.21.4 keep the saddle in a boolean (`DATA_SADDLE_ID`): index
+/// 17 on a pig and 19 on a strider (counted by hierarchy, the same in those releases). It is set while the saddle slot
+/// holds an item. The body is without the packet id, in the client's numbering. `None` when the packet has no saddle
+/// slot or the entity has no such boolean.
+pub(super) fn saddle_data(ids: &'static Ids, kind: Option<i32>, payload: &[u8]) -> Option<Vec<u8>> {
+    let index: u8 = match kind? {
+        translate::client_layout_v1_21_4::PIG => 17,
+        translate::client_layout_v1_21_4::STRIDER => 19,
+        _ => return None,
+    };
+    let equipment = play::SetEquipment::read(&mut Reader::new(payload)).ok()?;
+    let (_, saddle) = equipment
+        .slots
+        .iter()
+        .find(|(slot, _)| *slot == SADDLE_SLOT)?;
+    let data = play::Clientbound::SetEntityData(play::SetEntityData {
+        id: equipment.id,
+        values: vec![(index, serializer::BOOLEAN, Value::Bool(saddle.is_some()))],
+    });
+    Some(super::encode_down(ids, &data))
 }
 
 /// A paletted container as 1.21.5 sends it, back to 1.21.4's: its data array's length (a VarInt) comes before
@@ -958,6 +992,40 @@ mod tests {
     }
 
     #[test]
+    fn an_inline_chat_type_style_takes_the_old_event_spelling() {
+        let decoration = |key: &str| play::ChatTypeDecoration {
+            translation_key: key.into(),
+            parameters: Vec::new(),
+            style: click_new(),
+        };
+        let packet = play::Clientbound::DisguisedChat(play::DisguisedChat {
+            message: click_new(),
+            chat_type: play::ChatTypeBound {
+                chat_type: play::ChatTypeHolder::Direct(play::InlineChatType {
+                    chat: decoration("chat.type.text"),
+                    narration: decoration("chat.type.narration"),
+                }),
+                name: click_new(),
+                target: None,
+            },
+        })
+        .encode();
+        let mut r = Reader::new(&packet);
+        let id = r.varint().unwrap();
+        let down = clientbound(State::Play, id, r.rest()).unwrap().unwrap();
+        let Ok(play::Clientbound::DisguisedChat(c)) = play::Clientbound::decode(id, &down) else {
+            panic!("disguised chat");
+        };
+        assert_eq!(c.message, click_old());
+        assert_eq!(c.chat_type.name, click_old());
+        let play::ChatTypeHolder::Direct(inline) = &c.chat_type.chat_type else {
+            panic!("inline holder");
+        };
+        assert_eq!(inline.chat.style, click_old());
+        assert_eq!(inline.narration.style, click_old());
+    }
+
+    #[test]
     fn a_signs_styled_line_has_the_old_event_spelling() {
         let mut tag = Tag::compound([(
             "front_text",
@@ -1152,6 +1220,35 @@ mod tests {
         let (newer, back) = up_then_down(translate::client_layout_v1_21_4::PIG, older);
         assert_eq!(newer, vec![(17, serializer::INT, Value::Int(7))]);
         assert_eq!(back, vec![(18, serializer::INT, Value::Int(7))]);
+    }
+
+    #[test]
+    fn a_saddle_slot_is_the_boolean_a_pig_or_strider_reads_up_to_1_21_4() {
+        let ids = ServerVersion::V1_21_4.ids().unwrap();
+        let equipment = |slots: Vec<(u8, Option<Stack>)>| {
+            let mut w = Writer::new();
+            play::SetEquipment::write(&play::SetEquipment { id: 42, slots }, &mut w);
+            w.data
+        };
+        // Entity 42 (VarInt 0x2A), the pig's boolean 17 (serializer 8) set to true, then the end of the list (0xFF).
+        let saddled = equipment(vec![(SADDLE_SLOT, Some(Stack::new(1, 1)))]);
+        assert_eq!(
+            saddle_data(ids, Some(translate::client_layout_v1_21_4::PIG), &saddled),
+            Some(vec![0x2a, 0x11, 0x08, 0x01, 0xff])
+        );
+        // A strider's boolean is 19; an empty saddle slot sets it to false.
+        let empty = equipment(vec![(SADDLE_SLOT, None)]);
+        assert_eq!(
+            saddle_data(ids, Some(translate::client_layout_v1_21_4::STRIDER), &empty),
+            Some(vec![0x2a, 0x13, 0x08, 0x00, 0xff])
+        );
+        // No saddle slot in the packet, or an entity without that boolean: nothing is sent.
+        let helmet = equipment(vec![(0, Some(Stack::new(1, 1)))]);
+        assert_eq!(
+            saddle_data(ids, Some(translate::client_layout_v1_21_4::PIG), &helmet),
+            None
+        );
+        assert_eq!(saddle_data(ids, None, &empty), None);
     }
 
     #[test]

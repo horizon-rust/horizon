@@ -2018,6 +2018,44 @@ impl GameLevel<'_> {
     /// authoritative server, for a position that is not loaded or outside the
     /// build height, an invalid state, or an unchanged state. Never loads a
     /// chunk.
+    /// `LevelWriteHost::update_neighbors`: the neighbour updates of a block change at `pos`
+    /// (`Level.updateNeighborsAt` and its kin), run inside this write. False, with nothing
+    /// done, off an authoritative level, unloaded, or for a `source` that is no block state.
+    pub(super) fn write_update_neighbors(
+        &mut self,
+        ticks: &mut Ticks,
+        pos: [i32; 3],
+        source: BlockStateId,
+        update: horizon_core::neighbour_update::NeighbourUpdate,
+    ) -> bool {
+        if !self.native_authoritative
+            || !self.world.is_loaded_at(pos[0], pos[1], pos[2])
+            || self.registry.state(source).is_none()
+        {
+            return false;
+        }
+        let b = self.behaviours;
+        b.neighbour_update(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), b.block(source), update);
+        true
+    }
+    /// `LevelWriteHost::neighbor_changed`: `Level.neighborChanged` at `pos` for `source`'s
+    /// block beside it, inside this write. False as for `write_update_neighbors`.
+    pub(super) fn write_neighbor_changed(
+        &mut self,
+        ticks: &mut Ticks,
+        pos: [i32; 3],
+        source: BlockStateId,
+    ) -> bool {
+        if !self.native_authoritative
+            || !self.world.is_loaded_at(pos[0], pos[1], pos[2])
+            || self.registry.state(source).is_none()
+        {
+            return false;
+        }
+        let b = self.behaviours;
+        b.neighbor_changed_at(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), b.block(source));
+        true
+    }
     pub(super) fn native_set_block(
         &mut self,
         ticks: &mut Ticks,
@@ -2290,7 +2328,7 @@ impl Game<'_> {
         let items = m.items.clone();
         let out = change(m);
         let moved = m.items != items;
-        self.world.modified.insert((key.0 >> 4, key.2 >> 4));
+        self.world.mark_dirty((key.0 >> 4, key.2 >> 4));
         if moved {
             self.container_changed(key);
         }
@@ -3376,7 +3414,7 @@ impl Game<'_> {
             **m = taken;
             // BlockEntity.setChanged: the next save writes its chunk, and
             // comparators read a container whose items changed.
-            self.world.modified.insert((pos.0 >> 4, pos.2 >> 4));
+            self.world.mark_dirty((pos.0 >> 4, pos.2 >> 4));
             if moved {
                 self.container_changed(pos);
             }
@@ -3555,6 +3593,12 @@ impl Game<'_> {
                     value,
                     category: mod_api::__private::setting_category(mod_id, &spec.key)
                         .map(str::to_owned),
+                    show_when: mod_api::__private::setting_visibility(mod_id, &spec.key).map(
+                        |(when_key, value)| NativeSettingVisibility {
+                            key: when_key.to_owned(),
+                            value,
+                        },
+                    ),
                 }
             })
             .collect()
