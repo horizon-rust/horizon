@@ -5919,6 +5919,10 @@ impl Renderer {
         self.animated_tick.forget();
         self.last_hud_animated_tick = None;
         self.hud.forget_pictures();
+        // The given-up frame's commands never reached the GPU, so TAA history from it is
+        // stale (including an external-upscaler handoff recorded into its encoder): the
+        // next frame resets instead of sampling it.
+        self.world_post.forget_history();
         if let Some(gpu) = &mut self.gpu_culling {
             gpu.forget();
         }

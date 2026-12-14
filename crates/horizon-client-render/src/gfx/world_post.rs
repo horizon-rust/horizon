@@ -1536,6 +1536,18 @@ mod tests {
         assert!(!post.will_replace_target(window, false, false));
     }
 
+    static EXTERNAL_SEEN_LINEAR_LIGHT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(true);
+    static EXTERNAL_LISTENER_CALLS: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
+
+    fn recording_upscale_listener(frame: &mut crate::render_slots::upscale::NativeUpscale<'_>) {
+        EXTERNAL_SEEN_LINEAR_LIGHT.store(frame.linear_light, std::sync::atomic::Ordering::SeqCst);
+        EXTERNAL_LISTENER_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        frame.mark_handled();
+        frame.skip_sharpen();
+    }
+
     #[test]
     fn unhooked_external_upscaler_allocates_nothing_and_handoff_resets_history() {
         let _gpu = crate::gfx::test_gpu::lock();
@@ -1559,52 +1571,78 @@ mod tests {
             "no external output texture allocated when no upscaler mod is hooked"
         );
 
-        // Exercise ExternalUpscaler via UpscalerBackend directly and verify linear_light == false
-        // plus skip_sharpen + handoff reset back to TAA.
+        // Exercise ExternalUpscaler via UpscalerBackend with a recording listener: the
+        // dispatch must report the TAA target's true gamma encoding, and the listener's
+        // handled/skip_sharpen choices must reach the caller.
+        let external = {
+            let target = post.target.as_ref().unwrap();
+            let taa = target.taa.as_ref().unwrap();
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: taa.size[0],
+                    height: taa.size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HISTORY_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let show = post.bind(&device, &view);
+            ExternalOutput {
+                texture,
+                view,
+                show,
+            }
+        };
+        post.target.as_mut().unwrap().taa.as_mut().unwrap().external = Some(external);
+        EXTERNAL_SEEN_LINEAR_LIGHT.store(true, std::sync::atomic::Ordering::SeqCst);
+        EXTERNAL_LISTENER_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let (_, frame, taa) = post.taa_frame().expect("TAA frame after jitter+prepare");
         let target = post.target.as_ref().unwrap();
-        let taa = target.taa.as_ref().unwrap();
-        let ext_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: taa.size[0],
-                height: taa.size[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: HISTORY_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let ext_view = ext_tex.create_view(&Default::default());
+        let ext = ExternalUpscaler {
+            device: &device,
+            queue: &queue,
+            color_texture: &target.color_texture,
+            depth_texture: &target.depth_texture,
+            color_format: post.format,
+            listener: recording_upscale_listener,
+            handled: Cell::new(false),
+            skip_sharpen: Cell::new(false),
+        };
         let mut encoder = device.create_command_encoder(&Default::default());
-        let mut hook_frame = crate::render_slots::upscale::NativeUpscale::new(
-            &device,
-            &queue,
-            &mut encoder,
-            &target.color_texture,
-            &target.color,
-            &target.depth_texture,
-            &target.depth,
-            &ext_tex,
-            &ext_view,
-            post.format,
-            false,
-            target.size,
-            taa.size,
-            [0.0; 2],
-            [0.0; 2],
-            Mat4::IDENTITY.to_cols_array_2d(),
-            false,
-            0,
-            1.0,
+        let mut uploads = crate::gfx::upload::Uploads::new(&device);
+        let shown = ext.resolve(&mut uploads, &mut encoder, &frame, taa, None);
+        let external_show = &taa.external.as_ref().unwrap().show;
+        assert!(
+            std::ptr::eq(shown, external_show),
+            "external output is shown"
         );
-        assert!(!hook_frame.linear_light);
-        hook_frame.mark_handled();
-        hook_frame.skip_sharpen();
-        assert!(hook_frame.is_handled());
-        assert!(hook_frame.wants_skip_sharpen());
+        assert_eq!(
+            EXTERNAL_LISTENER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the installed listener ran exactly once"
+        );
+        assert!(
+            !EXTERNAL_SEEN_LINEAR_LIGHT.load(std::sync::atomic::Ordering::SeqCst),
+            "dispatch reports the 2.2-encoded TAA target, not linear light"
+        );
+        assert!(
+            ext.handled.get(),
+            "listener's mark_handled reached the backend"
+        );
+        assert!(
+            ext.skip_sharpen.get(),
+            "listener's skip_sharpen reached the backend"
+        );
 
         post.external_was_active.set(true);
         post.forget_history();
