@@ -17,6 +17,18 @@ fn folder_names_are_plain() {
 }
 
 #[test]
+fn the_panel_port_never_lands_on_the_game_port() {
+    // Everything below the game port is taken or busy, and the game port
+    // itself binds: the panel scan must skip it, not select it.
+    let (port, panel) = create_ports_with(&[], |p| p >= 25565);
+    assert_eq!(port, 25565);
+    assert_eq!(panel, 25566);
+    // The common case: distinct first choices.
+    let (port, panel) = create_ports_with(&[25565, 8130], |_| true);
+    assert_eq!((port, panel), (25566, 8131));
+}
+
+#[test]
 fn create_asks_init_and_config_set() {
     let spec = NewServer {
         name: "Friends".into(),
@@ -625,4 +637,48 @@ fn hosting_rejects_invalid_research_lock_version() {
     assert!(!game_files_ready_in(&rt));
 
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn hosting_refuses_to_refresh_a_runtime_set_up_for_another_minecraft_version() {
+    let root = scratch("runtime-version-mismatch");
+    let versions = root.join("versions");
+    let rt = root.join("runtime");
+
+    let current = versions.join("v0.3.3");
+    fs::create_dir_all(current.join(".local/horizon-client/26.3")).unwrap();
+    fs::write(current.join(PROGRAM), "server").unwrap();
+    fs::write(
+        current.join(".local/horizon-client/26.3/horizon-resources.json"),
+        "{}",
+    )
+    .unwrap();
+    write_research_lock(&current, "26.3");
+    set_up_from_versions(&rt, &versions, "v0.3.3").unwrap();
+    assert!(game_files_ready_in(&rt));
+
+    let other = versions.join("v0.4.0");
+    fs::create_dir_all(other.join(".local/horizon-client/26.3-pre-1")).unwrap();
+    fs::write(other.join(PROGRAM), "other-server").unwrap();
+    fs::write(
+        other.join(".local/horizon-client/26.3-pre-1/horizon-resources.json"),
+        "{}",
+    )
+    .unwrap();
+    write_research_lock(&other, "26.3-pre-1");
+
+    let err = set_up_from_versions(&rt, &versions, "v0.4.0").unwrap_err();
+    assert!(err.contains("already set up for Minecraft 26.3"), "{err}");
+    assert!(!game_files(&rt, "26.3-pre-1")
+        .join("horizon-resources.json")
+        .is_file());
+    assert!(game_files_ready_in(&rt));
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_server_command_refuses_the_game_home() {
+    let refused = command(&crate::backend::game_home(), &["status"]).unwrap_err();
+    assert!(refused.contains("Horizon"), "{refused}");
 }

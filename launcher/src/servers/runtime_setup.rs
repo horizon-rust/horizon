@@ -171,19 +171,7 @@ pub fn game_files_ready() -> bool {
     game_files_ready_in(&runtime_root())
 }
 
-#[cfg(test)]
 pub(crate) fn game_files_ready_in(root: &Path) -> bool {
-    let current = root.join("current");
-    let Ok(game_version) = validated_game_version(&current) else {
-        return false;
-    };
-    game_files(root, &game_version)
-        .join("horizon-resources.json")
-        .is_file()
-}
-
-#[cfg(not(test))]
-fn game_files_ready_in(root: &Path) -> bool {
     let current = root.join("current");
     let Ok(game_version) = validated_game_version(&current) else {
         return false;
@@ -236,7 +224,8 @@ fn set_up_with_resources_in(
     let releases = root.join("releases");
     fs::create_dir_all(&releases).map_err(|e| format!("{}: {e}", releases.display()))?;
     let release = releases.join(tag);
-    if !root.join("current").exists() {
+    let had_current = root.join("current").exists();
+    if !had_current {
         if !release.join(PROGRAM).is_file() {
             let scratch = releases.join(format!(".{tag}.copying"));
             let _ = fs::remove_dir_all(&scratch);
@@ -262,6 +251,23 @@ fn set_up_with_resources_in(
             point(&link, &root.join("game-files/horizon-client")).map_err(|e| e.to_string())?;
         }
         point(&root.join("current"), &release).map_err(|e| e.to_string())?;
+    }
+    // A refresh keeps the programs already set up, so it can only refresh the game files for the
+    // Minecraft version those programs run: copying another version's files would leave the
+    // runtime not ready while reporting success.
+    if had_current {
+        if let Ok(current_version) = validated_game_version(&root.join("current")) {
+            if current_version != game_version {
+                return Err(trf(
+                    "Server programs are already set up for Minecraft {current}; Horizon {tag} uses Minecraft {version}. Choose a Horizon version for Minecraft {current} to refresh the game files.",
+                    &[
+                        ("current", &current_version),
+                        ("tag", tag),
+                        ("version", game_version),
+                    ],
+                ));
+            }
+        }
     }
     // The game leases the folder it is started from and opens its completion marker there. A copy
     // of a release is an installation, as install.sh lays one out, so it needs the marker too.
