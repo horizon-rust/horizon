@@ -489,6 +489,16 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.enabled_features.clone())
     }
+    fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
+        crate::game::machines::native_items::world_has_item_capability(
+            self.world,
+            self.registry,
+            self.api_level,
+            self,
+            pos,
+            side,
+        )
+    }
 }
 
 impl mod_api::AttachmentHost for Game<'_> {
@@ -704,6 +714,9 @@ impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::Lev
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(&*self.level)
+    }
+    fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
+        mod_api::LevelHost::has_item_capability(&*self.level, pos, side)
     }
 }
 

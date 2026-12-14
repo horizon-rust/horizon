@@ -1680,6 +1680,15 @@ pub trait LevelHost {
     fn enabled_features(&self) -> FeatureFlags {
         unimplemented!("LevelHost::enabled_features")
     }
+    /// Whether the resident block at `pos` offers the item capability (`ITEMS`) on `side`,
+    /// without constructing a handler, inspecting slots, opening loot, or loading chunks.
+    /// `None` for `side` is an unsided query, not a search through faces.
+    /// Returns `Some(true)` when a provider offers an item handler, `Some(false)` when the
+    /// position is resident with no provider, and `None` when the view cannot resolve the
+    /// position (unloaded chunk, outside world bounds, or unavailable residency context).
+    fn has_item_capability(&self, _pos: [i32; 3], _side: Option<Direction>) -> Option<bool> {
+        None
+    }
 }
 
 /// An entity's read-only motion and posture during a block's `entity_inside` callback.

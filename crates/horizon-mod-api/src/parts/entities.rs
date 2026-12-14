@@ -199,7 +199,7 @@ impl EntitiesRegistrar for PartRegistrar {
             {
                 let handler =
                     mod_vocab::__private::parts_installation::entity_provider_handler(&provider);
-                (provider, handler)
+                (provider, handler, None)
             },
         );
     }

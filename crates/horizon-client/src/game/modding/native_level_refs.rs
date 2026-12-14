@@ -1153,6 +1153,18 @@ impl Game<'_> {
         self.native_level_read_world(level)
             .is_some_and(|w| w.is_loaded_at(pos[0], pos[1], pos[2]))
     }
+    pub(super) fn level_has_item_capability(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        side: Option<mod_api::Direction>,
+    ) -> Option<bool> {
+        use mod_api::LevelHost;
+        if !self.level_in_place(level) {
+            return None;
+        }
+        super::native_level_signals::ReadLevel { game: self, level }.has_item_capability(pos, side)
+    }
     /// Whether `pos` is inside a village (`ServerLevel.isVillage`: within one section of an
     /// occupied village POI section, using the same occupied POI sections as raid logic).
     /// Reads already-loaded chunks only, without loading chunks or adding tickets.
