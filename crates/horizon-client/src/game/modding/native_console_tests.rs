@@ -111,13 +111,14 @@ fn logged_lines_reach_a_listener_but_not_its_own() {
             }
             game.native_console_lines();
             {
-                let heard = heard.lock().unwrap();
+                let mut heard = heard.lock().unwrap();
                 assert_eq!(heard.len(), logging::TAP_LINES);
                 assert_eq!(heard[0].2, "console probe flood 0");
                 assert_eq!(
                     heard.last().unwrap().2,
                     format!("console probe flood {}", logging::TAP_LINES - 1)
                 );
+                heard.clear();
             }
             {
                 let mut heard_v2 = heard_v2.lock().unwrap();
