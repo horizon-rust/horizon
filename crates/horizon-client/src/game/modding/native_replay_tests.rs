@@ -1,10 +1,11 @@
 //! A client mod reads and drives replay playback, and the person's gameplay input stays off the
 //! recording while it plays (#19247).
 use super::native_replay::{
-    FileIdentity, open_in_folder, open_recording, recording_path, recordings_folder, take_request,
+    open_in_folder, open_recording, recording_path, recordings_folder, take_request,
 };
+use horizon_client::file_id::FileIdentity;
 use horizon_client::packet_source::PacketSource;
-use horizon_client::studio::mcpr::TimestampedPacket;
+use horizon_client::studio::mcpr::{REPLAY_STUDIO_OWNER, TimestampedPacket};
 use horizon_client::studio::{CameraKeyframe, CameraTrack, ReplayDriver};
 use mod_api::{ClientHost, Hooks, ModEntry, ReplayError};
 use mod_platform::testing::with_mods;
@@ -16,7 +17,7 @@ use std::time::Duration;
 
 /// A recording `/studio record` could have written: the Play login, then a packet at each of
 /// `later` ms; its metadata says it lasts `duration` ms.
-fn write_recording(path: &Path, duration: u32, later: &[u32]) {
+pub(super) fn write_recording(path: &Path, duration: u32, later: &[u32]) {
     write_recording_at(path, 0, duration, later);
 }
 
@@ -524,6 +525,23 @@ fn finish_opening(game: &mut crate::game::Game<'_>) {
     }
 }
 
+#[test]
+#[ignore = "daily"]
+fn a_rebuilt_replay_player_model_ages_once_per_tick() {
+    with_heard(|game| {
+        use horizon_client::motion::PlayerMotion;
+        use horizon_core::geometry::Vec3;
+
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        game.clock.set_frozen(false);
+        assert!(game.player_model.is_none());
+        game.tick_replay_player_model();
+        assert_eq!(game.player_model.as_ref().unwrap().age, 1);
+        game.tick_replay_player_model();
+        assert_eq!(game.player_model.as_ref().unwrap().age, 2);
+    });
+}
+
 /// Pause, resume, speed and the state read act at once; seek and close wait for the frame's end.
 /// The clock's moves are heard once a frame they happen, never on a paused frame; after a seek
 /// the next one is exactly the seek's position, then the clock runs on.
@@ -850,7 +868,6 @@ fn a_replay_open_never_displaces_a_joining_or_multiplayer_session() {
                 recording: "trip".into(),
                 request: 7,
                 archive: None,
-                identity: None,
                 replacing: None,
             },
         });
@@ -895,10 +912,10 @@ fn a_replay_open_never_displaces_a_joining_or_multiplayer_session() {
 }
 
 /// The control socket's seek goes the way chat's, Studio's and mods' do: to the end, the world
-/// is rebuilt there and the clock reports exactly that, ended.
+/// is brought there and the clock reports exactly that, ended.
 #[test]
 #[ignore = "daily"]
-fn a_control_socket_seek_to_the_end_rebuilds_the_world_there() {
+fn a_control_socket_seek_to_the_end_brings_the_world_there() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("trip.mcpr");
     write_packets(
@@ -929,7 +946,7 @@ fn a_control_socket_seek_to_the_end_rebuilds_the_world_there() {
         assert_eq!((state.position_ms, state.ended), (1_000, true));
         assert!(
             said(game),
-            "the world rebuilt at the end holds what was said before it"
+            "the world at the end holds what was said before it"
         );
         assert!(
             game.replay.seek_report,
@@ -1189,6 +1206,220 @@ fn a_replay_with_a_late_login_is_set_up_before_it_is_heard_open() {
     );
 }
 
+#[test]
+#[ignore = "daily"]
+fn an_open_replay_persists_markers_and_owned_data() {
+    use mod_api::{REPLAY_EDIT_MAX_BYTES, ReplayEditError, ReplayMarker};
+    use std::io::Write;
+
+    fn as_mod<T>(id: &'static str, f: impl FnOnce() -> T) -> T {
+        use horizon_client::crash::{ModCall, enter_native_mod};
+        let _scope = enter_native_mod(ModCall {
+            id,
+            hook: "replay fixture",
+            part: None,
+        });
+        f()
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("trip.mcpr");
+    write_packets(
+        &path,
+        1_000,
+        vec![
+            (0, login_packet()),
+            (400, chat_packet("from the recording")),
+        ],
+    );
+    let old_keyframe = CameraKeyframe::new(100, [1.0, 2.0, 3.0], 0.0, 0.0, 70.0);
+    let mut track = CameraTrack::default();
+    track.insert(old_keyframe.clone());
+    let legacy = serde_json::to_vec(&track).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new_append(file).unwrap();
+    for (name, data) in [
+        ("camera.json", legacy.as_slice()),
+        ("other.dat", &[2, 1, 0]),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+
+    let preserved = || {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        [
+            "metaData.json",
+            "recording.tmcpr",
+            "recording.tmcpr.crc32",
+            "other.dat",
+        ]
+        .map(|name| {
+            let index = zip.index_for_name(name).unwrap();
+            let mut raw = Vec::new();
+            zip.by_index_raw(index)
+                .unwrap()
+                .read_to_end(&mut raw)
+                .unwrap();
+            raw
+        })
+    };
+    let original_entries = preserved();
+    let mut stale_request = 0;
+    let marks = [
+        ReplayMarker::new(100, "first"),
+        ReplayMarker::new(100, "tie"),
+        ReplayMarker::new(550, "later"),
+    ];
+    let heard = with_heard(|game| {
+        let host: &mut dyn ClientHost = game;
+        assert_eq!(host.replay_markers(), Err(ReplayEditError::NotOpen));
+        assert_eq!(host.replay_read_mod_data(), Err(ReplayEditError::NotOpen));
+        game.replay.recordings_dir = Some(root.path().to_path_buf());
+        game.replay_open("trip").unwrap();
+        finish_opening(game);
+        assert_eq!(game.studio.freecam.track.keyframes(), [old_keyframe]);
+
+        let host: &mut dyn ClientHost = game;
+        assert_eq!(
+            host.replay_read_mod_data(),
+            Err(ReplayEditError::NoCallingMod)
+        );
+        assert_eq!(
+            as_mod(REPLAY_STUDIO_OWNER, || host.replay_read_mod_data()),
+            Ok(Some(legacy.clone()))
+        );
+        as_mod("editor_a", || {
+            assert_eq!(host.replay_read_mod_data(), Ok(None));
+            host.replay_write_mod_data(Some(vec![0xff, 0x00])).unwrap();
+        });
+        as_mod("editor_b", || {
+            assert_eq!(host.replay_read_mod_data(), Ok(None));
+            host.replay_write_mod_data(Some(Vec::new())).unwrap();
+        });
+        assert_eq!(
+            as_mod("editor_a", || host.replay_read_mod_data()),
+            Ok(Some(vec![0xff, 0x00]))
+        );
+        assert!(host.replay_markers().unwrap().is_empty());
+        let playhead = host.replay_state().unwrap().position_ms;
+        assert_eq!(
+            host.replay_add_marker("bookmark"),
+            Ok(ReplayMarker::new(playhead, "bookmark"))
+        );
+        assert_eq!(
+            host.replay_markers().unwrap(),
+            [ReplayMarker::new(playhead, "bookmark")]
+        );
+        host.replay_replace_markers(vec![marks[2].clone(), marks[0].clone(), marks[1].clone()])
+            .unwrap();
+        assert_eq!(host.replay_markers().unwrap(), marks);
+        assert_eq!(game.studio.timeline.markers[0].label, "first");
+
+        let original = std::fs::read(&path).unwrap();
+        let host: &mut dyn ClientHost = game;
+        assert_eq!(
+            as_mod("editor_a", || host.replay_write_mod_data(Some(vec![
+                0;
+                REPLAY_EDIT_MAX_BYTES
+                    + 1
+            ]))),
+            Err(ReplayEditError::TooLarge)
+        );
+        assert_eq!(
+            host.replay_add_marker(&"x".repeat(REPLAY_EDIT_MAX_BYTES)),
+            Err(ReplayEditError::TooLarge)
+        );
+        assert_eq!(host.replay_markers().unwrap(), marks);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(
+            as_mod(REPLAY_STUDIO_OWNER, || host.replay_read_mod_data()),
+            Ok(Some(legacy.clone()))
+        );
+
+        stale_request = host.replay_open("trip").unwrap();
+        as_mod(REPLAY_STUDIO_OWNER, || {
+            host.replay_write_mod_data(Some(b"{\"keyframes\":[]}".to_vec()))
+        })
+        .unwrap();
+        assert!(
+            game.studio.freecam.track.is_empty(),
+            "the editor sees its updated data"
+        );
+        finish_opening(game);
+        game.replay_open("trip").unwrap();
+        finish_opening(game);
+
+        let host: &mut dyn ClientHost = game;
+        assert_eq!(host.replay_markers().unwrap(), marks);
+        assert_eq!(
+            as_mod("editor_a", || host.replay_read_mod_data()),
+            Ok(Some(vec![0xff, 0x00]))
+        );
+        assert_eq!(
+            as_mod("editor_b", || host.replay_read_mod_data()),
+            Ok(Some(Vec::new()))
+        );
+        assert_eq!(
+            as_mod(REPLAY_STUDIO_OWNER, || host.replay_read_mod_data()),
+            Ok(Some(b"{\"keyframes\":[]}".to_vec()))
+        );
+        as_mod(REPLAY_STUDIO_OWNER, || host.replay_write_mod_data(None)).unwrap();
+        assert_eq!(
+            as_mod(REPLAY_STUDIO_OWNER, || host.replay_read_mod_data()),
+            Ok(None)
+        );
+        assert_eq!(preserved(), original_entries);
+
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        assert!(
+            zip.by_name("camera.json").is_err(),
+            "the legacy value can't reappear"
+        );
+        let markers: serde_json::Value =
+            serde_json::from_reader(zip.by_name("markers.json").unwrap()).unwrap();
+        assert_eq!(
+            markers,
+            serde_json::json!([
+                {"timeMs": 100, "label": "first"}, {"timeMs": 100, "label": "tie"}, {"timeMs": 550, "label": "later"}
+            ])
+        );
+        drop(zip);
+        game.seek_studio_replay(500).unwrap();
+        assert!(
+            game.ui
+                .chat
+                .recent_lines(10)
+                .iter()
+                .any(|line| line == "from the recording")
+        );
+
+        // A new file at this name must not receive either mod data or markers from the replay.
+        write_recording(&path, 2_000, &[]);
+        let replacement = std::fs::read(&path).unwrap();
+        let host: &mut dyn ClientHost = game;
+        assert_eq!(
+            as_mod("editor_b", || host.replay_write_mod_data(None)),
+            Err(ReplayEditError::Stale)
+        );
+        assert_eq!(
+            host.replay_replace_markers(Vec::new()),
+            Err(ReplayEditError::Stale)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), replacement);
+    });
+    assert!(
+        heard.contains(&format!("failed trip Unavailable #{stale_request}")),
+        "{heard:?}"
+    );
+}
+
 /// A replacement never costs the camera path edited in the replay playing: when it can't be
 /// saved, or the replacement was read from the archive it was just saved into, the replay
 /// playing stays and the request fails with `Unavailable`.
@@ -1214,9 +1445,12 @@ fn a_replacement_keeps_the_replay_whose_camera_edits_it_would_lose() {
         finish_opening(game);
         assert!(!game.studio.camera_track_dirty, "the edits were saved");
         assert_eq!(game.replay_state().unwrap().recording, "trip");
-        let saved = ReplayDriver::open(&path).unwrap();
-        let saved: CameraTrack =
-            serde_json::from_slice(saved.camera_path().expect("a camera path")).unwrap();
+        let saved = ReplayDriver::open(&path)
+            .unwrap()
+            .read_mod_data(REPLAY_STUDIO_OWNER)
+            .unwrap()
+            .expect("a camera path");
+        let saved: CameraTrack = serde_json::from_slice(&saved).unwrap();
         assert_eq!(
             saved.keyframes(),
             std::slice::from_ref(&first),
@@ -1426,4 +1660,559 @@ fn a_reopen_of_the_playing_archive_after_an_editor_save_is_refused() {
             "closed trip".into(),
         ]
     );
+}
+
+/// What a replay shows that its packets set: the chat, where entity 50 is, the block at
+/// (1, 64, 1).
+fn shown(game: &crate::game::Game<'_>) -> (Vec<String>, Option<[f64; 3]>, Option<String>) {
+    let host: &dyn ClientHost = game;
+    let position = game
+        .entity(50)
+        .and_then(|entity| game.entity_position(entity));
+    let block = host
+        .level("minecraft:overworld")
+        .and_then(|level| level.block(host, [1, 64, 1]))
+        .and_then(mod_api::__private::block_key_id)
+        .map(str::to_owned);
+    (game.ui.chat.recent_lines(10), position, block)
+}
+
+/// An air column at chunk (0, 0), for a recorded block change to land in.
+fn air_column(game: &crate::game::Game<'_>) -> horizon_protocol::packets::play::Clientbound {
+    use horizon_protocol::chunk::{ChunkData, LightData, Paletted, Section, Strategy};
+    use horizon_protocol::packets::play;
+    let air = game.res.facts().air.0 as i32;
+    let sections: Vec<_> = (0..24)
+        .map(|_| Section {
+            non_empty: 0,
+            fluids: 0,
+            states: Paletted::from_values(&[air; 4096], Strategy::Blocks, 16),
+            biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 2),
+        })
+        .collect();
+    play::Clientbound::LevelChunkWithLight(play::LevelChunkWithLight {
+        x: 0,
+        z: 0,
+        chunk: ChunkData {
+            heightmaps: vec![],
+            buffer: ChunkData::from_sections(&sections),
+            block_entities: vec![],
+        },
+        light: LightData {
+            sky_mask: vec![],
+            block_mask: vec![],
+            empty_sky_mask: vec![],
+            empty_block_mask: vec![],
+            sky: vec![],
+            block: vec![],
+        },
+    })
+}
+
+/// A mod's seek, carried out at the frame's end, and the frame drawn after it.
+fn seek_frame(game: &mut crate::game::Game<'_>, ms: u32) {
+    game.replay_seek(ms).unwrap();
+    game.native_replay_requests();
+    frame(game, 16);
+}
+
+/// A paused replay sought forward in steps shows what one rebuilt at the same position shows:
+/// the chat said by then, the entity where it is drawn and where the game's ticks then carry
+/// it, the block changed. Each step is heard exactly where it went.
+#[test]
+#[ignore = "daily"]
+fn a_replay_sought_forward_in_steps_shows_what_a_rebuild_there_shows() {
+    use horizon_protocol::packets::play;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("trip.mcpr");
+    let mut steps = Vec::new();
+    let heard = with_heard(|game| {
+        // The session's ids for a pig and stone, read off a replay's session first.
+        let ids = root.path().join("ids.mcpr");
+        write_recording(&ids, 1_000, &[]);
+        let answer = game.open_studio_replay(&ids.display().to_string()).unwrap();
+        assert_eq!(answer["ok"], true);
+        let pig = game
+            .remote
+            .as_ref()
+            .unwrap()
+            .builtin
+            .get("minecraft:entity_type")
+            .unwrap()
+            .id("minecraft:pig")
+            .unwrap();
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap()
+            .0 as i32;
+        assert!(game.close_studio_replay());
+
+        write_packets(
+            &path,
+            1_000,
+            vec![
+                (0, login_packet()),
+                (0, air_column(game)),
+                (200, chat_packet("said at 200")),
+                (
+                    300,
+                    play::Clientbound::AddEntity(play::AddEntity {
+                        id: 50,
+                        uuid: 50,
+                        kind: pig,
+                        position: [0.5, 64.0, 0.5],
+                        velocity: [0.0; 3],
+                        pitch: 0,
+                        yaw: 0,
+                        head_yaw: 0,
+                        data: 0,
+                    }),
+                ),
+                (500, chat_packet("said at 500")),
+                (
+                    600,
+                    play::Clientbound::EntityPositionSync(play::EntityPositionSync {
+                        id: 50,
+                        path: play::PositionPath::Linear([3.5, 64.0, 2.5]),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        on_ground: true,
+                    }),
+                ),
+                (
+                    700,
+                    play::Clientbound::BlockUpdate(play::BlockUpdate {
+                        pos: [1, 64, 1],
+                        state: stone,
+                    }),
+                ),
+                (900, chat_packet("said at 900")),
+            ],
+        );
+        let answer = game
+            .open_studio_replay(&path.display().to_string())
+            .unwrap();
+        assert_eq!(answer["ok"], true);
+        game.replay_pause().unwrap();
+        let opened = shown(game);
+        assert_eq!(opened.1, None, "no entity yet");
+        assert_eq!(opened.2.as_deref(), Some("minecraft:air"));
+
+        // Forward in steps, each past some of the packets.
+        for ms in [250, 400, 650, 800] {
+            seek_frame(game, ms);
+            assert_eq!(game.replay_state().unwrap().position_ms, ms);
+            steps.push(shown(game));
+        }
+        let forward = steps.last().unwrap().clone();
+        assert_eq!(
+            forward
+                .0
+                .iter()
+                .filter(|line| line.starts_with("said at"))
+                .count(),
+            2,
+            "{:?}",
+            forward.0
+        );
+        // Drawn where it was added on the seek's frame, whichever way the seek went: the game's
+        // own ticks (they run while the replay is paused) then carry it to where the sync at
+        // 600 sends it.
+        assert_eq!(forward.1, Some([0.5, 64.0, 0.5]));
+        assert_eq!(forward.2.as_deref(), Some("minecraft:stone"));
+        let ticked = |game: &mut crate::game::Game<'_>| {
+            for _ in 0..3 {
+                game.tick_remote_level().unwrap();
+            }
+            shown(game).1
+        };
+        assert_eq!(
+            ticked(game),
+            Some([3.5, 64.0, 2.5]),
+            "where the sync sent it"
+        );
+
+        // To the end, then back: the world rebuilt from the start at the same position.
+        seek_frame(game, 1_000);
+        assert!(game.replay_state().unwrap().ended);
+        seek_frame(game, 800);
+        assert_eq!(shown(game), forward, "a rebuild at 800 shows the same");
+        assert_eq!(ticked(game), Some([3.5, 64.0, 2.5]), "and moves the same");
+
+        game.replay_close().unwrap();
+        game.native_replay_requests();
+    });
+    assert_eq!(steps[0].1, None, "the pig comes at 300");
+    assert_eq!(steps[1].1, Some([0.5, 64.0, 0.5]), "added there");
+    assert_eq!(steps[1].2.as_deref(), Some("minecraft:air"));
+    let heard: Vec<_> = heard
+        .into_iter()
+        .filter(|line| line.starts_with("advanced"))
+        .collect();
+    assert_eq!(
+        heard,
+        [
+            "advanced 250",
+            "advanced 400",
+            "advanced 650",
+            "advanced 800",
+            "advanced 1000",
+            "advanced 800",
+        ]
+    );
+}
+
+/// A seek forward plays on in the same session; only a seek back makes a new one.
+#[test]
+#[ignore = "daily"]
+fn a_forward_seek_plays_on_and_only_a_backward_one_rebuilds() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("trip.mcpr");
+    write_recording(&path, 1_000, &[200, 600]);
+    with_heard(|game| {
+        let answer = game
+            .open_studio_replay(&path.display().to_string())
+            .unwrap();
+        assert_eq!(answer["ok"], true);
+        let session = game.replay.connections;
+        game.seek_studio_replay(300).unwrap();
+        game.seek_studio_replay(900).unwrap();
+        assert_eq!(game.replay.connections, session, "played on");
+        assert_eq!(game.replay.connection, session);
+        game.seek_studio_replay(100).unwrap();
+        assert_eq!(game.replay.connections, session + 1, "rebuilt");
+        assert_eq!(game.replay.connection, game.replay.connections);
+        game.replay_close().unwrap();
+        game.native_replay_requests();
+    });
+}
+
+/// A seek to where the clock is, between two whole milliseconds or paused on one, reports that
+/// position; a seek forward past a packet that leaves the session ends the replay once, the
+/// rest of the batch not applied and nothing heard after.
+#[test]
+#[ignore = "daily"]
+fn a_seek_to_the_clock_reports_it_and_a_seek_past_a_leave_ends_the_replay_once() {
+    use horizon_protocol::packets::play;
+    let root = tempfile::tempdir().unwrap();
+    write_packets(
+        &root.path().join("kick.mcpr"),
+        1_000,
+        vec![
+            (0, login_packet()),
+            (
+                500,
+                play::Clientbound::DeleteChat(play::DeleteChat {
+                    signature: (5, None),
+                }),
+            ),
+            (500, chat_packet("said after the kick")),
+        ],
+    );
+    let mut request = 0;
+    let heard = with_heard(|game| {
+        game.replay.recordings_dir = Some(root.path().to_path_buf());
+        request = game.replay_open("kick").unwrap();
+        finish_opening(game);
+        let session = game.replay.connections;
+        // The open's first frame ran 16 ms; 33 ms at half speed puts the clock at 32.5.
+        game.replay_set_speed(0.5).unwrap();
+        frame(game, 33);
+        assert_eq!(game.replay_state().unwrap().position_ms, 32);
+        seek_frame(game, 32);
+        game.replay_pause().unwrap();
+        seek_frame(game, 32);
+        assert_eq!(game.replay.connections, session, "never rebuilt");
+
+        game.replay_seek(600).unwrap();
+        game.native_replay_requests();
+        assert_eq!(game.replay_state(), None);
+        frame(game, 16);
+        game.native_replay_requests();
+        assert!(
+            !game
+                .ui
+                .chat
+                .recent_lines(10)
+                .iter()
+                .any(|line| line == "said after the kick"),
+            "the rest of the batch went nowhere"
+        );
+    });
+    assert_eq!(
+        heard,
+        [
+            format!("opened kick 1000 true #{request}"),
+            "advanced 32".into(),
+            "advanced 32".into(),
+            "advanced 32".into(),
+            "closed kick".into(),
+        ]
+    );
+}
+
+/// A seek forward across a recorded relative teleport of the player is rebuilt: the player
+/// lands where a fresh open sought there puts it, not on wherever the game's ticks had moved it.
+#[test]
+#[ignore = "daily"]
+fn a_forward_seek_across_a_relative_teleport_lands_where_a_rebuild_does() {
+    use horizon_protocol::packets::play;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("hop.mcpr");
+    let at = |relatives, position| {
+        play::Clientbound::PlayerPosition(play::PlayerPosition {
+            teleport: 0,
+            position,
+            delta: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relatives,
+        })
+    };
+    let height = |game: &crate::game::Game<'_>| game.player.as_ref().unwrap().position;
+    with_heard(|game| {
+        // The session's air, read off a replay's session first.
+        let ids = root.path().join("ids.mcpr");
+        write_recording(&ids, 1_000, &[]);
+        let answer = game.open_studio_replay(&ids.display().to_string()).unwrap();
+        assert_eq!(answer["ok"], true);
+        let column = air_column(game);
+        assert!(game.close_studio_replay());
+        write_packets(
+            &path,
+            1_000,
+            vec![
+                (0, login_packet()),
+                (0, column),
+                (0, at(0, [8.5, 80.0, 8.5])),
+                (500, at(play::relative::Y, [0.0, 2.0, 0.0])),
+            ],
+        );
+
+        let answer = game
+            .open_studio_replay(&path.display().to_string())
+            .unwrap();
+        assert_eq!(answer["ok"], true);
+        for _ in 0..10 {
+            game.tick_remote_level().unwrap();
+        }
+        assert!(height(game).y < 80.0, "the game's ticks moved the player");
+        let session = game.replay.connections;
+        game.seek_studio_replay(600).unwrap();
+        assert_eq!(game.replay.connections, session + 1, "rebuilt");
+        let sought = height(game);
+        assert!(game.close_studio_replay());
+
+        let answer = game
+            .open_studio_replay(&path.display().to_string())
+            .unwrap();
+        assert_eq!(answer["ok"], true);
+        game.seek_studio_replay(600).unwrap();
+        assert_eq!(sought, height(game), "as a fresh open sought there");
+        assert_eq!(sought.y, 82.0);
+        assert!(game.close_studio_replay());
+    });
+}
+
+/// A recording whose reads all fail from here on, as a damaged archive's would: playing and
+/// every seek that reads fail.
+struct FailingReads(Box<dyn PacketSource>);
+
+impl FailingReads {
+    fn error() -> io::Error {
+        io::Error::other("injected read failure")
+    }
+}
+
+impl PacketSource for FailingReads {
+    fn position_ms(&self) -> u32 {
+        self.0.position_ms()
+    }
+    fn duration_ms(&self) -> u32 {
+        self.0.duration_ms()
+    }
+    fn packet_count(&self) -> usize {
+        self.0.packet_count()
+    }
+    fn progress(&self) -> f32 {
+        self.0.progress()
+    }
+    fn speed(&self) -> f64 {
+        self.0.speed()
+    }
+    fn set_speed(&mut self, speed: f64) {
+        self.0.set_speed(speed);
+    }
+    fn is_paused(&self) -> bool {
+        self.0.is_paused()
+    }
+    fn set_paused(&mut self, paused: bool) {
+        self.0.set_paused(paused);
+    }
+    fn toggle_pause(&mut self) {
+        self.0.toggle_pause();
+    }
+    fn set_looping(&mut self, looping: bool) {
+        self.0.set_looping(looping);
+    }
+    fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+    fn advance(&mut self, _: Duration) -> io::Result<Vec<TimestampedPacket>> {
+        Err(Self::error())
+    }
+    fn seek(&mut self, _: u32) -> io::Result<()> {
+        Err(Self::error())
+    }
+    fn seek_and_collect(&mut self, _: u32) -> io::Result<Vec<TimestampedPacket>> {
+        Err(Self::error())
+    }
+    fn seek_forward(&mut self, _: u32) -> io::Result<Vec<TimestampedPacket>> {
+        Err(Self::error())
+    }
+    fn restart(&mut self) -> io::Result<()> {
+        Err(Self::error())
+    }
+    // The editor's close reaches the real driver (its camera path).
+    fn as_any(&self) -> &dyn Any {
+        self.0.as_any()
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self.0.as_any_mut()
+    }
+}
+
+/// A read that fails while a replay seeks or plays ends it as a close does: mods hear it closed
+/// once, a standalone replay's session goes, and the seek's caller gets the error. A refused
+/// backward seek of an in-world replay ends nothing.
+#[test]
+#[ignore = "daily"]
+fn a_failed_read_ends_the_replay_as_a_close_does() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("worn.mcpr");
+    write_recording(&path, 1_000, &[200, 600]);
+    let open = |game: &mut crate::game::Game<'_>| {
+        let answer = game
+            .open_studio_replay(&path.display().to_string())
+            .unwrap();
+        assert_eq!(answer["ok"], true);
+        let driver = game.replay.driver.take().unwrap();
+        game.replay.driver = Some(Box::new(FailingReads(driver)));
+    };
+    let ended = |game: &mut crate::game::Game<'_>| {
+        assert_eq!(game.replay_state(), None);
+        assert!(game.remote.is_none(), "the replay's session went");
+        frame(game, 16);
+        game.native_replay_requests();
+    };
+    let heard = with_heard(|game| {
+        // A seek back rebuilds; a seek forward whose read fails falls back to a rebuild.
+        for target in [0, 900] {
+            open(game);
+            assert!(game.seek_studio_replay(target).is_err());
+            ended(game);
+        }
+        open(game);
+        game.replay_seek(900).unwrap();
+        game.native_replay_requests();
+        ended(game);
+        open(game);
+        let answer = game
+            .studio_control(&["studio", "replay", "seek", "900"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer["error"], "injected read failure");
+        ended(game);
+        open(game);
+        assert!(game.studio_command("studio replay seek 900"));
+        ended(game);
+        open(game);
+        frame(game, 16);
+        ended(game);
+
+        play(game, 10_000);
+        let mut clock = Clock::new(10_000);
+        clock.seek(500).unwrap();
+        game.replay.driver = Some(Box::new(FailingReads(Box::new(clock))));
+        assert_eq!(
+            game.seek_studio_replay(100).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(game.replay_state().is_some(), "refused, not ended");
+        assert!(game.seek_studio_replay(800).is_err());
+        assert_eq!(game.replay_state(), None);
+    });
+    let closed: Vec<_> = heard
+        .iter()
+        .filter(|line| line.starts_with("closed"))
+        .collect();
+    // A replay opened by path has no recording id.
+    assert_eq!(
+        closed,
+        ["closed "; 6]
+            .into_iter()
+            .chain(["closed demo"])
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A close whose save of the edited camera path fails keeps the path in a new draft beside the
+/// recording and says where in chat, whether a failed read or the player closed it; a later
+/// draft never replaces an earlier one.
+#[test]
+#[ignore = "daily"]
+fn a_close_that_cannot_save_the_camera_path_keeps_it_in_a_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("trip.mcpr");
+    write_recording(&path, 1_000, &[200, 600]);
+    let draft = |name: &str| {
+        let json = std::fs::read(root.path().join(name)).unwrap();
+        serde_json::from_slice::<CameraTrack>(&json).unwrap()
+    };
+    with_heard(|game| {
+        game.replay.recordings_dir = Some(root.path().to_path_buf());
+        let edited = |game: &mut crate::game::Game<'_>, at| {
+            game.replay_open("trip").unwrap();
+            finish_opening(game);
+            let keyframe = CameraKeyframe::new(at, [1.0, 2.0, 3.0], 10.0, 5.0, 70.0);
+            game.studio.freecam.track.insert(keyframe.clone());
+            game.studio.camera_track_dirty = true;
+            // Another file put at the recording's path: the save into it is refused.
+            std::fs::remove_file(&path).unwrap();
+            write_recording(&path, 1_000, &[200, 600]);
+            keyframe
+        };
+        let said = |game: &crate::game::Game<'_>, name: &str| {
+            let draft = root.path().join(name).display().to_string();
+            game.ui
+                .chat
+                .recent_lines(10)
+                .iter()
+                .any(|line| line.contains(&draft))
+        };
+
+        let first = edited(game, 250);
+        let driver = game.replay.driver.take().unwrap();
+        game.replay.driver = Some(Box::new(FailingReads(driver)));
+        assert!(game.seek_studio_replay(900).is_err());
+        assert_eq!(game.replay_state(), None);
+        assert_eq!(draft("trip.camera-draft.json").keyframes(), [first]);
+        assert!(said(game, "trip.camera-draft.json"));
+
+        let second = edited(game, 750);
+        assert!(game.close_studio_replay());
+        assert_eq!(draft("trip.camera-draft-2.json").keyframes(), [second]);
+        assert!(said(game, "trip.camera-draft-2.json"));
+        assert!(
+            ReplayDriver::open(&path)
+                .unwrap()
+                .read_mod_data(REPLAY_STUDIO_OWNER)
+                .unwrap()
+                .is_none(),
+            "the file put in its place is untouched"
+        );
+    });
 }

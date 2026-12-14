@@ -27,8 +27,8 @@ pub trait ReplayClientHost {
     /// with `Superseded`; once a read request waits for a world to be left, a later one is
     /// `WorldBusy` instead. An open asked while a replay plays fails with
     /// `Unavailable` when the camera path edited in that replay can't be saved first, or when
-    /// it reads the very archive the editor saved into since the request (its camera path or a
-    /// marker); the replay playing stays.
+    /// it reads the very archive that was edited since the request (markers or mod data);
+    /// the replay playing stays.
     ///
     /// A replay is never played over a live session it would end: from a plain single-player
     /// world, the world is saved and left as Save and Quit does once the recording is ready,
@@ -73,12 +73,44 @@ pub trait ReplayClientHost {
     /// state of a screen a packet opened). State that came only from the client's own
     /// simulation between packets (an entity moving between its updates, particles) is not
     /// promised either way. How the game gets there, and how long it takes, is not part of this
-    /// contract: today a seek can take time in proportion to the position, so an exporter
-    /// should let the replay advance where it can.
+    /// contract: today a seek forward costs the packets between the clock and the target,
+    /// while a seek back in a standalone replay replays every packet from the start, as does a
+    /// seek forward across a relative teleport of the player or one whose read fails. When a
+    /// rebuild fails, or the forward read fails in a replay that doesn't own its session, the
+    /// replay closes (`replay_closed`) and no `replay_advanced` reports the seek.
     /// A standalone replay seeks either way; one that doesn't own its session only forward
     /// (`BackwardSeek`). A later `replay_close` or `replay_seek` in the same frame
     /// replaces this request, and a request for a replay closed or replaced since is
     /// dropped. `NotOpen` while no replay is open.
     #[access(WorldOnly)]
     fn replay_seek(&mut self, ms: u32) -> Result<(), ReplayError>;
+    /// Side: client.
+    /// Lists the open replay's ReplayMod bookmarks in timeline order. `NotOpen` without a replay.
+    #[access(ClientSetup)]
+    fn replay_markers(&self) -> Result<Vec<ReplayMarker>, ReplayEditError>;
+    /// Side: client.
+    /// Atomically adds a bookmark at the open replay's current position and returns it.
+    /// The full on-disk marker list must fit in [`REPLAY_EDIT_MAX_BYTES`].
+    #[access(WorldOnly)]
+    fn replay_add_marker(&mut self, label: &str) -> Result<ReplayMarker, ReplayEditError>;
+    /// Side: client.
+    /// Atomically replaces the open replay's bookmarks, ordered by time (ties keep their
+    /// input order). An empty list removes them. Times are not clipped to the replay duration.
+    /// The full on-disk marker list must fit in [`REPLAY_EDIT_MAX_BYTES`].
+    #[access(WorldOnly)]
+    fn replay_replace_markers(&mut self, markers: Vec<ReplayMarker>)
+    -> Result<(), ReplayEditError>;
+    /// Side: client.
+    /// Reads this mod's one opaque entry in the open replay, bound to its package id by
+    /// the host. `Ok(None)` means absent. For `replay_studio` only, a legacy `camera.json`
+    /// supplies the data if the new entry is absent. No path or owner is selected by the mod.
+    #[access(WorldOnly)]
+    fn replay_read_mod_data(&mut self) -> Result<Option<Vec<u8>>, ReplayEditError>;
+    /// Side: client.
+    /// Atomically replaces this mod's opaque entry in the open replay. `None` removes it;
+    /// an empty byte vector is a present, zero-length entry. Data over
+    /// [`REPLAY_EDIT_MAX_BYTES`] is refused. Updating or removing `replay_studio`'s entry
+    /// also removes any legacy `camera.json`. The archive rewrite runs before this call returns.
+    #[access(WorldOnly)]
+    fn replay_write_mod_data(&mut self, data: Option<Vec<u8>>) -> Result<(), ReplayEditError>;
 }
