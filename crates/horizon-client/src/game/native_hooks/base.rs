@@ -4985,10 +4985,12 @@ impl Game<'_> {
         self.remote
             .as_ref()
             .is_some_and(|r| r.has_level())
-            .then(|| mod_api::ClientTickRate {
-                tick_rate: self.clock.rate(),
-                frozen: self.clock.frozen(),
-                frozen_ticks_to_run: self.clock.frozen_ticks_to_run(),
+            .then(|| {
+                mod_api::ClientTickRate::new(
+                    self.clock.rate(),
+                    self.clock.frozen(),
+                    self.clock.frozen_ticks_to_run(),
+                )
             })
     }
     /// The saved key and modifiers for an owner-bound registration, or its declared default.

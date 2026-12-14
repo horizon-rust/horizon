@@ -53,11 +53,7 @@ fn tick_rate_reads_the_clients_tick_rate_manager() {
         .unwrap();
         assert_eq!(
             ClientViewClientHost::tick_rate(game),
-            Some(ClientTickRate {
-                tick_rate: 20.0,
-                frozen: false,
-                frozen_ticks_to_run: 0,
-            })
+            Some(ClientTickRate::new(20.0, false, 0))
         );
 
         // After TickingState and TickingStep packets: reads synced rate, freeze flag, and steps
@@ -69,11 +65,7 @@ fn tick_rate_reads_the_clients_tick_rate_manager() {
         .unwrap();
         game.handle_packet(C::TickingStep(play::TickingStep { steps: 7 }))
             .unwrap();
-        let expected = Some(ClientTickRate {
-            tick_rate: 5.0,
-            frozen: true,
-            frozen_ticks_to_run: 7,
-        });
+        let expected = Some(ClientTickRate::new(5.0, true, 7));
         assert_eq!(ClientViewClientHost::tick_rate(game), expected);
         assert_eq!(
             ClientViewClientHost::tick_rate(game),
