@@ -13,37 +13,36 @@ impl Game<'_> {
         if self.tnts.is_empty() {
             return;
         }
-        let Some(state) = self.pack.assets.registry.default_state("minecraft:tnt") else {
-            return;
-        };
-        // Face sprites from the block model: up, down, north, south, west, east.
-        let Ok(models) = self
-            .pack
-            .render
-            .model_catalog
-            .collect(state, BlockPos::new(0, 0, 0))
-        else {
-            return;
-        };
-        let mut sprites = [None; 6];
-        for face in models.iter().flat_map(|(_, m)| m.faces.iter()) {
-            use horizon_assets::model::Direction as D;
-            let index = match face.quad.facing {
-                D::Up => 0,
-                D::Down => 1,
-                D::North => 2,
-                D::South => 3,
-                D::West => 4,
-                D::East => 5,
-            };
-            if sprites[index].is_none() {
-                sprites[index] = self
-                    .pack
-                    .layer_names
-                    .get(&face.layer)
-                    .and_then(|name| self.gui.atlas.sprites.get(name).copied());
+        let mut fallback = None;
+        let load_sprites = || {
+            let state = self.pack.assets.registry.default_state("minecraft:tnt")?;
+            let models = self
+                .pack
+                .render
+                .model_catalog
+                .collect(state, BlockPos::new(0, 0, 0))
+                .ok()?;
+            let mut sprites = [None; 6];
+            for face in models.iter().flat_map(|(_, m)| m.faces.iter()) {
+                use horizon_assets::model::Direction as D;
+                let index = match face.quad.facing {
+                    D::Up => 0,
+                    D::Down => 1,
+                    D::North => 2,
+                    D::South => 3,
+                    D::West => 4,
+                    D::East => 5,
+                };
+                if sprites[index].is_none() {
+                    sprites[index] = self
+                        .pack
+                        .layer_names
+                        .get(&face.layer)
+                        .and_then(|name| self.gui.atlas.sprites.get(name).copied());
+                }
             }
-        }
+            Some(sprites)
+        };
         let mod_renderer = super::native_entity_renderers::tnt_renderer();
         let range = super::entity_culling::default_range(
             glam::DVec3::splat(PrimedTnt::SIZE),
@@ -83,16 +82,25 @@ impl Game<'_> {
             ) - camera;
             if let Some(resolved) = mod_renderer.as_ref() {
                 let partial = alpha as f32;
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
                         id: t.id,
                         partial,
-                        age: 80_i32.saturating_sub(t.fuse).max(0) as f32 + partial,
+                        age: t.ticks as f32 + partial,
                         yaw: t.rotation[0],
                         pitch: t.rotation[1],
                         living: None,
+                        values: Default::default(),
                     }
                     .into();
+                if let Some(entity_ref) = self.entity(t.id) {
+                    super::native_entity_render_state_modifiers::apply(
+                        self,
+                        entity_ref,
+                        "minecraft:tnt",
+                        &mut entity,
+                    );
+                }
                 if self.mod_entity_renderer_geometry(resolved, &entity, feet, block, packed, out) {
                     if !sight.camera {
                         self.ray_only(out, start);
@@ -100,6 +108,9 @@ impl Game<'_> {
                     continue;
                 }
             }
+            let Some(sprites) = *fallback.get_or_insert_with(load_sprites) else {
+                continue;
+            };
             let fuse = t.fuse as f32 - alpha as f32 + 1.0;
             let scale = if fuse < 10.0 {
                 let g = (1.0 - fuse / 10.0).clamp(0.0, 1.0);

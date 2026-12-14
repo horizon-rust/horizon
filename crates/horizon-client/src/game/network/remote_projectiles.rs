@@ -428,6 +428,7 @@ impl Game<'_> {
         match kind {
             "minecraft:evoker_fangs" => self.insert_fangs(id, position, yaw, 0, 0),
             "minecraft:tnt" => self.tnts.push(super::tnt::PrimedTnt {
+                ticks: 0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
@@ -572,6 +573,13 @@ impl Game<'_> {
         if self.rockets.iter().any(|r| r.id == id) {
             for (index, _, value) in values {
                 match (index, value) {
+                    // Entity.DATA_SHARED_FLAGS_ID's FLAG_ONFIRE, as a trident's:
+                    // the 0/1 fire state the next update replaces.
+                    (0, Value::Byte(flags)) => {
+                        if let Some(r) = self.rockets.iter_mut().find(|r| r.id == id) {
+                            r.fire_ticks = i32::from(flags & 1);
+                        }
+                    }
                     // FireworkRocketEntity.DATA_ID_FIREWORKS_ITEM: its
                     // explosions for `createFireworks`.
                     (8, Value::Item(stack)) => {

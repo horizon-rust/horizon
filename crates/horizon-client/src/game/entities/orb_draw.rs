@@ -48,7 +48,7 @@ impl Game<'_> {
             let packed = o.render_light(i32::from(light));
             if let Some(resolved) = mod_renderer.as_ref() {
                 let start = out.len();
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
                         id: o.id,
                         partial,
@@ -56,8 +56,17 @@ impl Game<'_> {
                         yaw: o.rotation[0],
                         pitch: o.rotation[1],
                         living: None,
+                        values: Default::default(),
                     }
                     .into();
+                if let Some(entity_ref) = self.entity(o.id) {
+                    super::native_entity_render_state_modifiers::apply(
+                        self,
+                        entity_ref,
+                        "minecraft:experience_orb",
+                        &mut entity,
+                    );
+                }
                 let feet = glam::DVec3::new(at[0], at[1], at[2]) - camera;
                 if self.mod_entity_renderer_geometry(resolved, &entity, feet, block, packed, out) {
                     if out.len() > start {

@@ -19,12 +19,14 @@ use std::{
 struct Raised {
     height: f32,
     drew: AtomicBool,
+    age: AtomicU32,
 }
 impl Raised {
     fn new(height: f32) -> Arc<Self> {
         Arc::new(Self {
             height,
             drew: AtomicBool::new(false),
+            age: AtomicU32::new(0),
         })
     }
     fn drew(&self) -> bool {
@@ -34,9 +36,10 @@ impl Raised {
 impl EntityRenderer for Raised {
     fn submit(
         &self,
-        _: &EntityRenderState,
+        state: &EntityRenderState,
         draw: &mut dyn BlockEntityDrawContext,
     ) -> Result<(), String> {
+        self.age.store(state.age.to_bits(), Ordering::Relaxed);
         let drew = raised_quad(draw, self.height);
         self.drew.store(drew, Ordering::Relaxed);
         Ok(())
@@ -342,17 +345,27 @@ fn a_registered_thrown_type_draws_the_later_renderer_and_no_item() {
             assert!(bolt.iter().all(|v| (200.0..=201.0).contains(&above(v))));
             assert!(scene.second.drew());
             assert!(!scene.first.drew(), "the replaced registration never draws");
+        },
+    );
+}
 
+#[test]
+#[ignore = "daily"]
+fn primed_tnt_and_experience_orbs_draw_their_registered_renderers() {
+    in_scene(
+        "primed_tnt_and_experience_orbs_draw_their_registered_renderers",
+        |game, scene| {
             game.tnts.clear();
             game.add_primed_tnt(
                 horizon_core::position::BlockPos::new(0, 64, 0),
                 0.0,
-                80,
+                20,
                 None,
                 None,
             );
             let mut tnt = Vec::new();
-            game.tnt_geometry(CAMERA, 1.0, &mut tnt);
+            game.tnt_geometry(CAMERA, 0.5, &mut tnt);
+            assert_eq!(scene.tnt.age.load(Ordering::Relaxed), 0.5_f32.to_bits());
             assert_eq!(tnt.len(), 4, "one quad and no built-in TNT cube: {tnt:?}");
             assert!(tnt.iter().all(|v| (500.0..=501.0).contains(&above(v))));
             assert!(scene.tnt.drew());
