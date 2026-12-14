@@ -99,7 +99,9 @@ pub fn update_entity_fluids(
     fluids: &FluidResources,
     context: &LoopContext,
 ) -> (f64, f64, bool) {
-    update_entity_fluids_with_budget(bounds, position, eye_y, velocity, world, fluids, context, 4096)
+    update_entity_fluids_with_budget(
+        bounds, position, eye_y, velocity, world, fluids, context, 4096,
+    )
 }
 /// [`update_entity_fluids`] with a caller-sized scan budget: an entity whose
 /// box spans more cells than the default budget (an area effect cloud at the
