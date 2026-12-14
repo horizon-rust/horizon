@@ -229,7 +229,9 @@ impl Game<'_> {
             );
         }
         let (_, unknown_modifiers) =
-            super::native_entity_render_state_modifiers::resolve(|id| rows.contains(id));
+            super::native_entity_render_state_modifiers::resolve(|id| {
+                rows.contains(id) || general.slot(id).is_some()
+            });
         for id in unknown_modifiers {
             log::warn!(
                 "Horizon: an entity render-state modifier is registered for {id}, which is no entity type; it is left out"

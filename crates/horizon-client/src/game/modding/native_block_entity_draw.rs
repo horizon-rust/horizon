@@ -1101,6 +1101,16 @@ impl Game<'_> {
     pub(super) fn native_draw_model_frame(&self, draw: &mut BlockEntityDraw) -> bool {
         draw.model_frame()
     }
+    /// A sprite a mod names in a draw call: its own (`ns:entity/x`) or a vanilla one by its
+    /// namespaced id (`minecraft:block/iron_chain`), which the atlas keys without `minecraft:`.
+    fn draw_sprite(&self, name: &str) -> Option<Rect> {
+        let sprites = &self.gui.atlas.sprites;
+        sprites
+            .get(name)
+            .or_else(|| name.strip_prefix("minecraft:").and_then(|n| sprites.get(n)))
+            .copied()
+    }
+
     /// Draws a quad with `corners` in blocks under `draw`'s pose, in a model
     /// face's order (top left, bottom left, bottom right, top right as seen
     /// from its front), textured with the `uv` rectangle (u0, v0, u1, v1 in
@@ -1115,7 +1125,7 @@ impl Game<'_> {
         uv: [f32; 4],
         tint: u32,
     ) -> bool {
-        let Some(rect) = self.gui.atlas.sprites.get(sprite).copied() else {
+        let Some(rect) = self.draw_sprite(sprite) else {
             return false;
         };
         let [u0, v0, u1, v1] = uv.map(|t| t / 16.0);
@@ -1235,7 +1245,7 @@ impl Game<'_> {
         let start = draw.vertices.len();
         for (direction, face) in Direction::ALL.into_iter().zip(faces) {
             let Some(face) = face else { continue };
-            let Some(rect) = self.gui.atlas.sprites.get(face.sprite).copied() else {
+            let Some(rect) = self.draw_sprite(face.sprite) else {
                 all = false;
                 continue;
             };
@@ -1368,7 +1378,7 @@ impl Game<'_> {
         sprite: &str,
         tint: u32,
     ) -> bool {
-        let Some(rect) = self.gui.atlas.sprites.get(sprite).copied() else {
+        let Some(rect) = self.draw_sprite(sprite) else {
             return false;
         };
         let start = draw.vertices.len();
