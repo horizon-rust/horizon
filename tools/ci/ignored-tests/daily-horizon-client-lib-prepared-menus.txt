@@ -12,6 +12,7 @@ horizon-client-lib menu::place::transfer_all_tests::a_transfer_takes_a_worn_tool
 horizon-client-lib menu::place::transfer_all_tests::quick_move_crafting_records_only_items_moved lib daily resources
 horizon-client-lib menu::place::transfer_check_tests::a_check_answers_as_the_transfer_would lib daily resources
 horizon-client-lib menu::place::transfer_check_tests::a_check_counts_sources_and_changes_nothing lib daily resources
+horizon-client-lib menu::place::transfer_check_tests::check_transfer_reports_exact_missing_cells_for_shared_and_worn_items lib daily resources
 horizon-client-lib menu::tests::a_mod_crafting_grid_crafts_as_the_crafting_table lib daily resources
 horizon-client-lib menu::tests::a_mod_crafting_result_is_the_menus_own lib daily resources
 horizon-client-lib menu::tests::a_shift_click_craft_records_each_batch_with_its_grid lib daily resources

@@ -111,6 +111,7 @@ fn a_check_counts_sources_and_changes_nothing() {
 /// exact recipe cells that transfer cannot fill (preserving shaped slot
 /// indices).
 #[test]
+#[ignore = "daily"]
 fn check_transfer_reports_exact_missing_cells_for_shared_and_worn_items() {
     // Shaped recipe with empty cells and alternative ingredients:
     // wooden_pickaxe is 3x3: [P, P, P, _, S, _, _, S, _].
