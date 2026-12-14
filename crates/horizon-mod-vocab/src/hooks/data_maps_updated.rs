@@ -16,7 +16,8 @@ pub trait Hooks {
     ///
     /// `ClientSync`: fired on a client after it installs data maps synced from
     /// the server during join (right after `tags_updated`) or after a server
-    /// `/reload`, once for each synced registry in id order. Client reads
+    /// `/reload`, once for each registry in the previous or new snapshot in id
+    /// order, including registries that lost their last synced map. Client reads
     /// (`ItemKey::data`, `data_map_value`, `data_map_entries`,
     /// `data_map_decoded_entries`) see the new values.
     ///

@@ -3,8 +3,8 @@
 use crate::{
     AttachmentCodec, AttachmentError, AttachmentType, Backend, BiomeKey, BlockEntityTypeKey,
     BlockKey, DataMapEntryKey, DataMapMerger, DataMapRemover, DataMapSync, DataMapType, EffectKey,
-    EnchantmentKey, EntityTypeKey, FluidKey, Holder, Host, ItemKey, NoBackend, ProfessionKey,
-    ServerHost,
+    EnchantmentKey, EntityTypeKey, FluidKey, Holder, Host, Identifier, ItemKey, NoBackend,
+    ProfessionKey, ServerHost,
 };
 use horizon_core::nbt::{Limits, NamedTag, Tag};
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,6 +260,131 @@ pub fn data_map_entries(
 ) -> Result<Vec<(String, Tag)>, DataMapError> {
     let backend = crate::backend_of(host).ok_or_else(DataMapError::no_backend)?;
     backend.data_map_entries(registry, map)
+}
+
+/// Read-only registry and tag view for inspecting or merging raw data-map values.
+///
+/// Supports both the map's own entry registry ([`DataMapContext::registry`]) and
+/// cross-registry lookups (for example, an item-keyed map whose values reference
+/// another registry's entries or `#tag` holder sets).
+pub trait DataMapContext {
+    /// The canonical identifier of the map's own entry registry.
+    fn registry(&self) -> &Identifier;
+
+    /// Whether `entry` is a known entry of `registry` in the active registry tables.
+    fn contains_entry(&self, registry: &Identifier, entry: &Identifier) -> bool;
+
+    /// The members of `tag` in `registry` in holder order.
+    ///
+    /// Returns `Some(members)` for any bound tag (including `Some(vec![])` for a bound
+    /// empty tag), and `None` for an unbound tag or unknown registry.
+    fn tag_members(&self, registry: &Identifier, tag: &Identifier) -> Option<Vec<Identifier>>;
+
+    /// Expand a holder-set value (`#tag`, an admitted direct entry ID, or a list) in `registry`,
+    /// preserving order and deduplicating first occurrences.
+    ///
+    /// Returns `None` when `value` references an unbound tag, an unknown direct ID, or has an
+    /// invalid shape.
+    fn holder_set(&self, registry: &Identifier, value: &Tag) -> Option<Vec<Identifier>> {
+        expand_holder_set(self, registry, value)
+    }
+}
+
+fn push_unique(seen: &mut BTreeSet<Identifier>, out: &mut Vec<Identifier>, id: Identifier) {
+    if seen.insert(id.clone()) {
+        out.push(id);
+    }
+}
+
+fn expand_holder_ref<C: DataMapContext + ?Sized>(
+    ctx: &C,
+    registry: &Identifier,
+    text: &str,
+    seen: &mut BTreeSet<Identifier>,
+    out: &mut Vec<Identifier>,
+) -> Option<()> {
+    if let Some(tag) = text.strip_prefix('#') {
+        let tag_id = Identifier::parse(tag).ok()?;
+        let members = ctx.tag_members(registry, &tag_id)?;
+        for member in members {
+            push_unique(seen, out, member);
+        }
+        return Some(());
+    }
+    let entry_id = Identifier::parse(text).ok()?;
+    if !ctx.contains_entry(registry, &entry_id) {
+        return None;
+    }
+    push_unique(seen, out, entry_id);
+    Some(())
+}
+
+fn expand_holder_set<C: DataMapContext + ?Sized>(
+    ctx: &C,
+    registry: &Identifier,
+    value: &Tag,
+) -> Option<Vec<Identifier>> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    match value {
+        Tag::String(text) => {
+            let text = text.to_string().ok()?;
+            expand_holder_ref(ctx, registry, &text, &mut seen, &mut out)?;
+            Some(out)
+        }
+        Tag::List(items) => {
+            for item in items {
+                let Tag::String(text) = item else {
+                    return None;
+                };
+                let text = text.to_string().ok()?;
+                expand_holder_ref(ctx, registry, &text, &mut seen, &mut out)?;
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// A read-only [`DataMapContext`] backed by a live [`Host`], built with [`data_map_context`].
+// no wire: borrows the active host backend for read-only registry and tag queries.
+// exhaustive: fields are private; constructed only through `data_map_context`.
+pub struct HostDataMapContext<'a> {
+    backend: &'a dyn Backend,
+    registry: Identifier,
+}
+
+impl DataMapContext for HostDataMapContext<'_> {
+    fn registry(&self) -> &Identifier {
+        &self.registry
+    }
+
+    fn contains_entry(&self, registry: &Identifier, entry: &Identifier) -> bool {
+        self.backend
+            .data_map_contains_entry(&registry.to_string(), &entry.to_string())
+            .unwrap_or(false)
+    }
+
+    fn tag_members(&self, registry: &Identifier, tag: &Identifier) -> Option<Vec<Identifier>> {
+        self.backend
+            .data_map_tag_members(&registry.to_string(), &tag.to_string())
+            .ok()
+            .flatten()
+    }
+}
+
+/// Build a read-only [`DataMapContext`] for data map `map` of `registry` against `host`.
+///
+/// Returns [`DataMapError::Unavailable`] when data maps are not loaded on `host`, and
+/// [`DataMapError::UnknownType`] when `map` is not registered for `registry`.
+pub fn data_map_context<'a>(
+    host: &'a dyn Host,
+    registry: &str,
+    map: &str,
+) -> Result<HostDataMapContext<'a>, DataMapError> {
+    let backend = crate::backend_of(host).ok_or_else(DataMapError::no_backend)?;
+    let registry = backend.data_map_registry(registry, map)?;
+    Ok(HostDataMapContext { backend, registry })
 }
 
 /// Why one entry yielded by [`data_map_decoded_entries`] could not be decoded.

@@ -89,6 +89,11 @@ maps, fire `data_maps_updated` with `DataMapsUpdateCause::ClientSync`, and serve
 store. Override `DataMap::entry_key` with `DataMapEntryKey::UncheckedId` or `Literal` when a map's
 files use keys outside the registry's static id list.
 
+`ClientSync` also fires for registries removed by a reload, so listeners can clear stale
+caches. Synced keys are limited to 32,767 UTF-16 units. Values must fit network NBT
+(including the 65,535-byte modified UTF-8 limit per string) and the whole snapshot must
+fit in 64 MiB. A load that exceeds these limits fails before publishing the new tables.
+
 The server merges every map when its data loads: a world's first open and every `/reload`. A
 read sees the last load whole, never part of one, and a value a reload drops is gone at once.
 `data_maps_updated` fires after each load. Use it to rebuild anything computed from the

@@ -179,6 +179,7 @@ pub(crate) struct DataMaps {
     pub(super) biome_keys: mod_api::__private::BiomeKeys,
     maps: BTreeMap<String, HashMap<String, MapValues>>,
     meta: BTreeMap<String, HashMap<String, MapMeta>>,
+    pub(crate) publication: Option<Arc<horizon_client::data_maps_net::Publication>>,
     pub(super) mob_maps: std::sync::Arc<horizon_client::neoforge_mob_maps::NeoForgeMobMaps>,
 }
 
@@ -581,9 +582,15 @@ impl DataMaps {
             .map(|(entry, value)| (entry.as_str(), value))
     }
 
-    /// Build a wire snapshot of all maps registered with `Optional` or `Required` sync.
-    /// Returns `None` when no registered map opts into client sync.
-    pub(crate) fn sync_snapshot(&self) -> Option<Arc<SyncedDataMaps>> {
+    /// Validate and encode once while the world tables are still staged.
+    pub(crate) fn prepare_sync(mut self) -> Result<Self, String> {
+        if let Some(snapshot) = self.sync_snapshot()? {
+            self.publication = Some(snapshot.prepare()?);
+        }
+        Ok(self)
+    }
+
+    fn sync_snapshot(&self) -> Result<Option<SyncedDataMaps>, String> {
         let mut synced_maps: BTreeMap<String, BTreeMap<String, SyncedDataMap>> = BTreeMap::new();
         let mut has_required = false;
         for (registry, reg_meta) in &self.meta {
@@ -605,16 +612,10 @@ impl DataMaps {
                     MapValues::Json(json) => {
                         let mut out = BTreeMap::new();
                         for (entry, value) in json {
-                            match to_tag(value) {
-                                Ok(tag) => {
-                                    out.insert(entry.clone(), tag);
-                                }
-                                Err(_) => {
-                                    log::warn!(
-                                        "Horizon: synced data map {map_id} entry {entry} cannot be represented as NBT: skipped from client sync"
-                                    );
-                                }
-                            }
+                            let tag = to_tag(value).map_err(|_| {
+                                format!("Cannot sync data map {map_id}: invalid entry {entry}")
+                            })?;
+                            out.insert(entry.clone(), tag);
                         }
                         out
                     }
@@ -629,9 +630,9 @@ impl DataMaps {
             }
         }
         if synced_maps.is_empty() {
-            return None;
+            return Ok(None);
         }
-        Some(Arc::new(SyncedDataMaps {
+        Ok(Some(SyncedDataMaps {
             generation: horizon_client::data_maps_net::next_generation(),
             has_required,
             maps: synced_maps,
@@ -639,16 +640,16 @@ impl DataMaps {
     }
 
     /// Build a client-side store from a synced snapshot received from the server.
-    pub(crate) fn from_synced(snapshot: &SyncedDataMaps) -> Self {
+    fn from_synced(snapshot: SyncedDataMaps) -> Self {
         let mut maps: BTreeMap<String, HashMap<String, MapValues>> = BTreeMap::new();
         let mut meta: BTreeMap<String, HashMap<String, MapMeta>> = BTreeMap::new();
-        for (registry, reg_maps) in &snapshot.maps {
+        for (registry, reg_maps) in snapshot.maps {
             let reg_values = maps.entry(registry.clone()).or_default();
-            let reg_meta = meta.entry(registry.clone()).or_default();
+            let reg_meta = meta.entry(registry).or_default();
             for (map_id, synced) in reg_maps {
-                reg_values.insert(map_id.clone(), MapValues::Decoded(synced.entries.clone()));
+                reg_values.insert(map_id.clone(), MapValues::Decoded(synced.entries));
                 reg_meta.insert(
-                    map_id.clone(),
+                    map_id,
                     MapMeta {
                         entry_key: synced.entry_key,
                         sync: DataMapSync::Optional,
@@ -734,21 +735,19 @@ impl Game<'_> {
     /// Install a synced data map snapshot received by a remote client (at join or after a
     /// server `/reload`), replacing the client's store and firing `data_maps_updated` with
     /// [`mod_api::DataMapsUpdateCause::ClientSync`] for each synced registry in id order.
-    pub(in crate::game) fn install_remote_data_maps(&mut self, snapshot: &SyncedDataMaps) {
-        let data_maps = DataMaps::from_synced(snapshot);
-        let registries = data_maps.registries();
-        if let Some(r) = self.remote.as_mut() {
-            r.data_maps = Some(data_maps);
+    pub(in crate::game) fn install_remote_data_maps(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let data_maps = DataMaps::from_synced(SyncedDataMaps::decode(bytes)?);
+        let remote = self.remote.as_mut().expect("a remote data map packet");
+        let mut registries = data_maps.registries();
+        if let Some(old) = remote.data_maps.replace(data_maps) {
+            registries.extend(old.maps.into_keys());
+            registries.sort_unstable();
+            registries.dedup();
         }
-        self.data_map_registries = registries;
-        self.announce_data_maps_updated(mod_api::DataMapsUpdateCause::ClientSync);
-    }
-
-    /// Install any data map snapshot that arrived during the configuration phase of a join.
-    pub(in crate::game) fn install_initial_remote_data_maps(&mut self) {
-        if let Some(snapshot) = horizon_client::data_maps_net::received() {
-            self.install_remote_data_maps(&snapshot);
+        for registry in registries {
+            self.native_data_maps_updated(&registry, mod_api::DataMapsUpdateCause::ClientSync);
         }
+        Ok(())
     }
 
     /// The loaded data maps: the server's merged store when serving, or the client's
@@ -1479,18 +1478,18 @@ mod tests {
         assert_eq!(summarize(server_items), expected);
 
         // Sync across the wire (encode -> chunk -> reassemble -> decode -> client DataMaps).
-        let snapshot = server_maps.sync_snapshot().expect("synced snapshot");
+        let snapshot = server_maps.sync_snapshot().unwrap().expect("synced snapshot");
         let encoded = snapshot.encode().expect("encodes");
         let mut decoded_snapshot = None;
-        horizon_client::data_maps_net::clear_received();
+        let mut transfer = horizon_client::data_maps_net::Assembly::default();
         for chunk in horizon_client::data_maps_net::chunks(&encoded).expect("chunks") {
-            if let Some(done) =
-                horizon_client::data_maps_net::accept_chunk(&chunk).expect("chunk accepted")
-            {
+            if let Some(done) = transfer.push(&chunk).expect("chunk accepted") {
                 decoded_snapshot = Some(done);
             }
         }
-        let client_maps = DataMaps::from_synced(decoded_snapshot.as_ref().expect("synced"));
+        let client_maps = DataMaps::from_synced(
+            SyncedDataMaps::decode(&decoded_snapshot.expect("synced")).unwrap(),
+        );
         let client_items: Vec<_> =
             mod_api::data_map_decoded_entries(&StoreHost(&client_maps), &TraitsMap)
                 .expect("client map")
