@@ -6003,33 +6003,6 @@ impl Game<'_> {
         let posed = self.skin_frame.borrow().vertices;
         self.entity_motion_posed.borrow_mut().push(posed);
     }
-    /// Visible block entities inside the view frustum (or marked off-screen),
-    /// matching live block states that `BlockEntityRenderer` renders.
-    fn frustum_block_entities<'a>(
-        &'a self,
-        r: &'a Renderer,
-        camera: glam::DVec3,
-        view: Option<horizon_client::gfx::JoinedFrusta>,
-        reach: &'a Arc<[u8]>,
-    ) -> impl Iterator<Item = &'a ([i32; 3], u32)> {
-        r.visible_block_entities_in_frustum(self.settings.chunk_fade, camera, view, Some(reach))
-            .filter(move |(block, section_inside)| {
-                let (pos, state) = **block;
-                self.live_block_entity_render(pos, state)
-                    && (block_entity_off_screen(reach, state)
-                        || *section_inside
-                        || view.is_none_or(|v| {
-                            let o = (glam::DVec3::new(
-                                f64::from(pos[0]),
-                                f64::from(pos[1]),
-                                f64::from(pos[2]),
-                            ) - camera)
-                                .as_vec3();
-                            v.intersects(o - glam::Vec3::ONE, o + glam::Vec3::splat(2.0))
-                        }))
-            })
-            .map(|(block, _)| block)
-    }
     /// ItemEntityRenderer: items bob and spin; blocks render as small cubes.
     fn entity_geometry(
         &mut self,
@@ -6237,15 +6210,22 @@ impl Game<'_> {
             // asks them of every block entity within 256 blocks.
             let reach = block_entity_reach(&self.res);
             let has_pack = self.pack_ids.is_some();
+            let frame_blocks = |warm_cache| {
+                r.block_entities_for_frame(
+                    self.settings.chunk_fade,
+                    camera,
+                    view.as_ref(),
+                    &reach,
+                    warm_cache,
+                    |pos, state| self.live_block_entity_render(pos, state),
+                )
+            };
             // Only materialize `camera_list` / `shadow_only` when a shader pack needs
-            // shadow-pass span hiding (#8464); the default path streams frustum-visible
-            // block entities directly in a single pass with zero heap allocations.
+            // shadow-pass span hiding (#8464).
             let (camera_list, shadow_only, shadow_only_at) = if has_pack
                 && self.occlusion.shadow_casters.0
             {
-                let camera_list: Vec<&([i32; 3], u32)> = self
-                    .frustum_block_entities(r, camera, view, &reach)
-                    .collect();
+                let camera_list: Vec<_> = frame_blocks(false).0.collect();
                 // A shader pack's shadow pass draws the block entities of every section it draws,
                 // in the view or not (`Renderer::shadow_pass_block_entities`, #8464): those the
                 // view leaves out go in hidden from the camera.
@@ -6372,7 +6352,7 @@ impl Game<'_> {
                         .block_entity_render()
                         .render_with_cache_options_and_callbacks(
                             &scene,
-                            self.frustum_block_entities(r, camera, view, &reach),
+                            frame_blocks(false).0,
                             block_entity_cache,
                             r.block_entity_revision(),
                             Some(&section_revision),
@@ -6385,11 +6365,8 @@ impl Game<'_> {
                         )
                 };
             } else {
-                let visible = self.frustum_block_entities(r, camera, view, &reach);
-                let cache_candidates = r
-                    .visible_block_entities_in_frustum(self.settings.chunk_fade, camera, None, None)
-                    .filter(|(block, _)| self.live_block_entity_render(block.0, block.1))
-                    .map(|(block, _)| block);
+                let (visible, cache_candidates) =
+                    frame_blocks(block_entity_cache.any_model_cache());
                 (
                     static_block_entities,
                     visible_static_block_entity_sections,
@@ -6400,7 +6377,7 @@ impl Game<'_> {
                     .render_with_gpu_cache_options(
                         &scene,
                         visible,
-                        cache_candidates,
+                        cache_candidates.into_iter(),
                         block_entity_cache,
                         r.block_entity_revision(),
                         |pos| r.block_entity_section_revision(pos),
