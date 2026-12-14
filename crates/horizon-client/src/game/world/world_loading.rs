@@ -1121,7 +1121,9 @@ fn mod_terrain(
 }
 
 /// Registers the flat default sea level (`FlatLevelSource.getSeaLevel`, -63) only when no
-/// explicit sea level is already registered for `key`.
+/// explicit sea level is already registered for `key`. A runtime level's entry is removed
+/// when it is unpublished (`unpublish_runtime_level`), so a reopened id registers the
+/// default instead of inheriting the previous generator's sea level.
 pub(super) fn register_flat_sea_level_if_unset(key: horizon_core::LevelKey) {
     if horizon_world::level::registered_sea_level(key).is_none() {
         horizon_world::level::register_sea_level(key, -63);

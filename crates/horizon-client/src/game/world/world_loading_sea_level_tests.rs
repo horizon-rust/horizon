@@ -86,3 +86,21 @@ fn flat_sea_level_default_preserves_explicit_mod_sea_level() {
     assert_eq!(horizon_world::level::sea_level_of(runtime), -63);
     horizon_world::level::set_sea_levels(Vec::new());
 }
+
+#[test]
+fn reopened_runtime_flat_level_does_not_inherit_the_previous_generators_sea_level() {
+    let _guard = SEA_LEVEL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = horizon_core::LevelKey::parse("test:flat_reused").unwrap();
+    // A staged mod generator registers its sea level when the level opens.
+    horizon_world::level::register_sea_level(key, 90);
+    assert_eq!(horizon_world::level::sea_level_of(key), 90);
+    // Unpublishing the runtime level removes it, as `unpublish_runtime_level` does.
+    horizon_world::level::remove_sea_level(key);
+    assert_eq!(horizon_world::level::registered_sea_level(key), None);
+    // Reopening the same id as flat therefore registers the -63 default.
+    register_flat_sea_level_if_unset(key);
+    assert_eq!(horizon_world::level::sea_level_of(key), -63);
+    horizon_world::level::set_sea_levels(Vec::new());
+}
