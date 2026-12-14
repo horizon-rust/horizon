@@ -105,6 +105,9 @@ pub(super) struct Trip {
     /// A spectator taken along by the entity it watched (`Entity.teleportSpectators`):
     /// it lands where that traveller lands.
     with: Option<spectators::With>,
+    /// A gateway trip's exit resolve failed once already: logged, so a trip
+    /// waiting on a failing resolve does not warn every tick.
+    gateway_warned: bool,
 }
 
 /// A vehicle a player rides: an animal, a boat or a minecart. It travels
@@ -322,6 +325,7 @@ impl Game<'_> {
             origin: self.guest_position_or(conn, [target.x, target.y, target.z]),
             cause: None,
             with: None,
+            gateway_warned: false,
         });
     }
     /// A command hold follows the player where a mod sent them (`native_player_teleport` may
@@ -1349,6 +1353,7 @@ impl Game<'_> {
                 Some("nether_portal")
             },
             with: None,
+            gateway_warned: false,
         });
         if let Err(e) = self.enter_level(source) {
             log::error!("could not reopen {}: {e}", source.id());
@@ -1403,6 +1408,7 @@ impl Game<'_> {
             origin: self.guest_position_or(conn, [x as f64 + 0.5, y as f64, z as f64 + 0.5]),
             cause: None,
             with: None,
+            gateway_warned: false,
         });
     }
 
@@ -1478,6 +1484,7 @@ impl Game<'_> {
             origin: self.guest_position_or(conn, [x as f64 + 0.5, y as f64, z as f64 + 0.5]),
             cause: None,
             with: None,
+            gateway_warned: false,
         });
     }
 
@@ -1619,6 +1626,7 @@ impl Game<'_> {
             origin,
             cause: Some("end_gateway"),
             with: None,
+            gateway_warned: false,
         });
     }
 
@@ -1678,6 +1686,7 @@ impl Game<'_> {
                 origin: note.origin,
                 cause: Some("end_gateway"),
                 with: None,
+                gateway_warned: false,
             });
         }
     }
@@ -1823,10 +1832,11 @@ impl Game<'_> {
                     Err(e) => {
                         // Keep waiting held rather than landing the player at
                         // the trip's target: for a jump still searching that is
-                        // the tentative spot, which may be empty void, and the
-                        // failures here (a chunk the search needs not loaded
-                        // yet) are transient.
-                        log::warn!("End gateway exit: {e}");
+                        // the tentative spot, which may be empty void.
+                        if !trip.gateway_warned {
+                            trip.gateway_warned = true;
+                            log::warn!("End gateway exit: {e}");
+                        }
                         self.server_trips.insert(k, trip);
                         k += 1;
                         continue;
@@ -2232,6 +2242,7 @@ impl Game<'_> {
                 origin,
                 cause: None,
                 with: None,
+                gateway_warned: false,
             });
             if let Err(e) = self.enter_level(place) {
                 log::error!("could not reopen {}: {e}", place.id());

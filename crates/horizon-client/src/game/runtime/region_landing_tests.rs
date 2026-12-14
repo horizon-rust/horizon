@@ -212,6 +212,56 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
             // Where they arrive, the game holding them finishes the jump: a trip that waits for the exit's chunks.
             let kit = handed.into_iter().next().unwrap().kit;
             a.lan.as_mut().unwrap().give_player_kit(kit, dim);
+            // Until a region owns the tentative spot the player waits as a
+            // stray: held by a game, not placed in its level, so their jump's
+            // note is not adopted yet. The carried hold must survive that
+            // game's travel ticks, and end when the note expires.
+            a.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.placed = false)
+                .unwrap();
+            let hold = |a: &Game<'_>| {
+                let g = a.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                (g.landing, g.tp_held)
+            };
+            a.tick_server_travel();
+            assert_eq!(
+                hold(a),
+                (true, true),
+                "the carried hold survives a travel tick while the jump's note is pending"
+            );
+            for _ in 0..1201 {
+                a.regions.tasks.tick();
+            }
+            a.tick_server_travel();
+            assert_eq!(
+                hold(a),
+                (false, false),
+                "an expired note releases the carried hold"
+            );
+            // Placed in the level again with the jump noted anew, the game
+            // holding them makes the trip that waits for the exit's chunks.
+            a.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.placed = true)
+                .unwrap();
+            a.regions
+                .tasks
+                .note_gateway(super::region_tasks::GatewayHandoff {
+                    conn: 12,
+                    dim,
+                    job: super::end::GatewayJob::Known {
+                        exit: [-4000, 64, 0],
+                        exact: false,
+                    },
+                    destination: [-3999.5, 64.0, 0.5],
+                    origin: [3.5, 64.0, 5.5],
+                    since: a.regions.tasks.now(),
+                });
             a.bind_lan_residents();
             assert!(!a.on_server_trip(12));
             a.adopt_gateway_trips();
