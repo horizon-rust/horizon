@@ -455,13 +455,21 @@ impl Game<'_> {
             if !matrix.is_finite() {
                 continue;
             }
-            if text_display::no_culling(display.data.width, display.data.height) {
+            if cached.batch.vertices.is_empty() {
+                continue;
+            }
+            // Vanilla never frustum-tests a display without a culling box. Testing the glyphs'
+            // transformed bounds is Horizon's shortcut, true only while they draw where they
+            // are: a pack's `core/text` may move them anywhere (GameUI puts its menus at
+            // y = -200000 and its vertex shader pins them to the screen).
+            if text_display::no_culling(display.data.width, display.data.height)
+                && !self.gui.atlas.text_shaders.has_world()
+            {
                 let (lo, hi) = cached.transformed_bounds(matrix);
-                if cached.batch.vertices.is_empty()
-                    || self
-                        .view_frustum
-                        .as_ref()
-                        .is_some_and(|v| !v.intersects(lo, hi))
+                if self
+                    .view_frustum
+                    .as_ref()
+                    .is_some_and(|v| !v.intersects(lo, hi))
                 {
                     continue;
                 }
