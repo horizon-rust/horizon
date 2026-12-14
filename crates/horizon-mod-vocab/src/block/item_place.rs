@@ -351,10 +351,7 @@ pub const ITEM_ITEMS: ItemCapabilityKey<dyn ResourceHandler<ItemResource>> = Ite
         if backend_of(host)?.item_container_slots(stack).is_some() {
             Some(Box::new(GameItemItems(place.clone())))
         } else {
-            backend_of(host)?
-                .item_bundle_slots(stack, &crate::BundleConfig::vanilla())
-                .ok()
-                .flatten()?;
+            backend_of(host)?.item_bundle_slots(stack)?;
             Some(Box::new(BundleItems::new(place.clone())))
         }
     }),

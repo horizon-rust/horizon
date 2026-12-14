@@ -200,12 +200,14 @@ fn contents_weight_for(
         total: Fraction,
         /// Count of the parent stack that owns this nested frame (unused for root frame).
         parent_count: i32,
+        prototype: Option<std::sync::Arc<str>>,
     }
     let mut stack = vec![Frame {
         items: inside.to_vec(),
         index: 0,
         total: Fraction::ZERO,
         parent_count: 1,
+        prototype: None,
     }];
     let base = one_sixteenth();
     while let Some(frame) = stack.last_mut() {
@@ -214,7 +216,20 @@ fn contents_weight_for(
             frame.index += 1;
             let count = i32::try_from(item.count).map_err(|_| CustomBundleError::Weight)?;
             if let Some(nested) = nested_contents_of(items, item, component)? {
+                // Only an inherited custom list can introduce an unbounded edge.
+                let prototype = (component != BundleSpec::VANILLA.component
+                    && item.data().is_none_or(|d| {
+                        d.other(component).is_none() && d.other(&format!("!{component}")).is_none()
+                    })
+                    && items
+                        .get(&item.item)
+                        .is_some_and(|info| info.custom_components.contains_key(component)))
+                .then(|| item.item.clone());
+                if prototype.is_some() && stack.iter().any(|f| f.prototype == prototype) {
+                    return Err(CustomBundleError::UnsupportedFormat);
+                }
                 stack.push(Frame {
+                    prototype,
                     items: nested,
                     index: 0,
                     total: Fraction::ZERO,
@@ -297,7 +312,7 @@ pub fn destroyed_for(
     }
     let spilled = std::mem::take(&mut contents.items);
     contents.weight = Fraction::ZERO;
-    contents.store(items, stack);
+    contents.store(items, stack)?;
     Ok(spilled)
 }
 
@@ -380,7 +395,7 @@ impl CustomBundleContents {
     }
 
     /// `tryInsert`: what fits moves to the front, merged with its kind and split at `max_stack`
-    /// when capacity multipliers exceed 1. Leaves contents untouched on error.
+    /// as needed. Leaves contents untouched on error.
     pub fn try_insert(
         &mut self,
         items: &Items,
@@ -397,36 +412,58 @@ impl CustomBundleContents {
         if amount == 0 {
             return Ok(0);
         }
-        let amount_i32 = i32::try_from(amount).map_err(|_| CustomBundleError::Weight)?;
-        let added_weight = weight.checked_multiply(Fraction::new(amount_i32, 1)?)?;
-        let new_weight = self.weight.checked_add(added_weight)?;
-        self.weight = new_weight;
-
-        let limit = max_stack(items, stack).max(1);
-        // ItemStack.isStackable: a damaged stack is damageable.
-        let stackable = limit > 1 && stack.damage == 0;
-        let mut left = amount;
-        if stackable
-            && let Some(i) = self
-                .items
+        let mut limit = max_stack(items, stack).max(1);
+        if &*self.component != BundleSpec::VANILLA.component {
+            limit = limit.min(99);
+        }
+        let merge = if limit > 1 && stack.damage == 0 {
+            self.items
                 .iter()
                 .position(|s| s.count < limit && s.same_item_same_components(stack))
-        {
-            let mut merged = self.items.remove(i);
-            let add = left.min(limit - merged.count);
-            merged.count += add;
-            left -= add;
-            self.items.insert(0, merged);
+        } else {
+            None
+        };
+        let existing = merge.map_or(0, |i| self.items[i].count);
+        let total = u64::from(amount) + u64::from(existing);
+        let chunks = total.div_ceil(u64::from(limit));
+        let front = ((total - 1) % u64::from(limit)) as u32 + 1;
+        // Prepending reverses the split order. Check every prefix, not just the
+        // mathematical sum: checked Fraction addition is not associative.
+        let mut next = Fraction::ZERO;
+        for i in 0..chunks {
+            let count = if i == 0 { front } else { limit };
+            next = next.checked_add(weight.checked_multiply(Fraction::new(count as i32, 1)?)?)?;
         }
-        while left > 0 {
-            let chunk = left.min(limit);
+        self.weight = self.remainder_weight(items, next, merge)?;
+        if let Some(i) = merge {
+            self.items.remove(i);
+        }
+        let chunks = chunks as usize;
+        self.items.reserve(chunks);
+        for i in 0..chunks {
             let mut part = stack.clone();
-            part.count = chunk;
-            left -= chunk;
-            self.items.insert(0, part);
+            part.count = if i == 0 { front } else { limit };
+            self.items.push(part);
         }
+        self.items.rotate_right(chunks);
         stack.count -= amount;
         Ok(amount)
+    }
+
+    fn remainder_weight(
+        &self,
+        items: &Items,
+        mut total: Fraction,
+        skip: Option<usize>,
+    ) -> Result<Fraction, CustomBundleError> {
+        for (index, entry) in self.items.iter().enumerate() {
+            if Some(index) != skip {
+                let count = i32::try_from(entry.count).map_err(|_| CustomBundleError::Weight)?;
+                let weight = item_weight_for(items, entry, &self.component)?;
+                total = total.checked_add(weight.checked_multiply(Fraction::new(count, 1)?)?)?;
+            }
+        }
+        Ok(total)
     }
 
     /// `removeOne`: the selected stack, else the first; nothing is selected after.
@@ -436,10 +473,7 @@ impl CustomBundleContents {
         }
         let at =
             usize::try_from(self.selected).map_or(0, |i| if i < self.items.len() { i } else { 0 });
-        let count = i32::try_from(self.items[at].count).map_err(|_| CustomBundleError::Weight)?;
-        let removed_weight = item_weight_for(items, &self.items[at], &self.component)?
-            .checked_multiply(Fraction::new(count, 1)?)?;
-        let new_weight = self.weight.checked_subtract(removed_weight)?;
+        let new_weight = self.remainder_weight(items, Fraction::ZERO, Some(at))?;
         let stack = self.items.remove(at);
         self.weight = new_weight;
         self.selected = -1;
@@ -457,10 +491,15 @@ impl CustomBundleContents {
             return Ok(None);
         }
         let take = self.items[0].count.min(max);
-        let take_i32 = i32::try_from(take).map_err(|_| CustomBundleError::Weight)?;
-        let removed_weight = item_weight_for(items, &self.items[0], &self.component)?
-            .checked_multiply(Fraction::new(take_i32, 1)?)?;
-        let new_weight = self.weight.checked_subtract(removed_weight)?;
+        let remaining = self.items[0].count - take;
+        let first = if remaining == 0 {
+            Fraction::ZERO
+        } else {
+            let count = i32::try_from(remaining).map_err(|_| CustomBundleError::Weight)?;
+            item_weight_for(items, &self.items[0], &self.component)?
+                .checked_multiply(Fraction::new(count, 1)?)?
+        };
+        let new_weight = self.remainder_weight(items, first, Some(0))?;
         let mut out = self.items[0].clone();
         out.count = take;
         if take == self.items[0].count {
@@ -536,16 +575,22 @@ impl CustomBundleContents {
         self.weight.compare_to(self.capacity) != Ordering::Less
     }
 
+    fn scaled_fill(&self, factor: i32) -> i32 {
+        if &*self.component == BundleSpec::VANILLA.component && self.capacity == Fraction::ONE {
+            return mul_and_truncate(self.weight, factor);
+        }
+        let scaled = i64::from(self.weight.numerator()) * i64::from(factor);
+        let divisor = i64::from(self.weight.denominator()) * i64::from(self.capacity.numerator());
+        (scaled / divisor).clamp(0, i64::from(factor)) as i32
+    }
+
     /// `BundleItem.isBarVisible`, `getBarWidth` and `getBarColor`: the fullness bar
     /// (width, RGB), blue until full, then red.
     pub fn bar(&self) -> Option<(i32, u32)> {
         if self.weight.numerator() <= 0 {
             return None;
         }
-        let width = match self.normalized_weight() {
-            Ok(w) => (1 + mul_and_truncate(w, 12)).min(13),
-            Err(_) => (1 + (self.weight_fraction() * 12.0) as i32).min(13),
-        };
+        let width = (1 + self.scaled_fill(12)).min(13);
         let color = if self.is_full() { 0xFF5454 } else { 0x7087FF };
         Some((width, color))
     }
@@ -598,10 +643,7 @@ impl CustomBundleContents {
                 }
             }
         }
-        let fill = match self.normalized_weight() {
-            Ok(w) => mul_and_truncate(w, 94).clamp(0, 94) as f32,
-            Err(_) => (self.weight_fraction() * 94.0).trunc().clamp(0.0, 94.0),
-        };
+        let fill = self.scaled_fill(94).clamp(0, 94) as f32;
         let full = self.is_full();
         TooltipLayout {
             width: 96.0,
@@ -622,13 +664,20 @@ impl CustomBundleContents {
     }
 
     /// Write these contents back into the configured component on `bundle`.
-    pub fn store(self, items: &Items, bundle: &mut ItemStack) {
+    pub fn store(self, items: &Items, bundle: &mut ItemStack) -> Result<(), CustomBundleError> {
         if &*self.component == BundleSpec::VANILLA.component {
             let data = bundle.data_mut();
             data.bundle_contents = self.items;
             data.bundle_selected = BundleSelected(self.selected);
             bundle.tidy();
-            return;
+            return Ok(());
+        }
+        if self
+            .items
+            .iter()
+            .any(|entry| !(1..=99).contains(&entry.count) || items.get(&entry.item).is_none())
+        {
+            return Err(CustomBundleError::UnsupportedFormat);
         }
         let encoded = Tag::List(
             self.items
@@ -636,6 +685,8 @@ impl CustomBundleContents {
                 .map(|stack| crate::item_nbt::item_to_nbt_with_items(stack, items))
                 .collect(),
         );
+        horizon_core::nbt::validate_component_value(&encoded)
+            .map_err(|_| CustomBundleError::UnsupportedFormat)?;
         let default = items
             .get(&bundle.item)
             .and_then(|item| item.custom_components.get(&*self.component));
@@ -645,6 +696,7 @@ impl CustomBundleContents {
         data.set_other(&removed, None);
         data.set_other(&self.component, value);
         bundle.tidy();
+        Ok(())
     }
 }
 
@@ -1077,13 +1129,101 @@ mod custom_bundle_tests {
         assert_eq!(contents.bar(), Some((13, 0xFF5454)));
 
         // Store and reload from custom component NBT.
-        contents.store(&items, &mut pouch);
+        contents.store(&items, &mut pouch).unwrap();
         let mut reloaded = CustomBundleContents::of(&items, &pouch, spec).unwrap();
         assert_eq!(reloaded.items().len(), 2);
         assert!(reloaded.is_full());
         let first = reloaded.remove_one(&items).unwrap().unwrap();
         assert_eq!(first, ItemStack::new("minecraft:stone", 64));
         assert!(!reloaded.is_full());
+    }
+
+    #[test]
+    fn custom_bundle_defaults_only_reject_active_cycles() {
+        let mut items = test_items();
+        let spec = BundleSpec::new(POUCH_COMPONENT, 2);
+        let pouch = ItemStack::new("mymod:pouch", 1);
+        let siblings = vec![pouch.clone(), pouch.clone()];
+        let contents = CustomBundleContents::from_items(&items, siblings, spec).unwrap();
+        assert_eq!(contents.weight(), Fraction::new(1, 8).unwrap());
+        std::sync::Arc::make_mut(&mut items.items)
+            .get_mut("mymod:pouch")
+            .unwrap()
+            .custom_components
+            .insert(
+                POUCH_COMPONENT.into(),
+                Tag::List(vec![crate::item_nbt::item_to_nbt(&pouch)]),
+            );
+        assert_eq!(
+            CustomBundleContents::of(&items, &pouch, spec).err(),
+            Some(CustomBundleError::UnsupportedFormat)
+        );
+        assert_eq!(
+            CustomBundleContents::of(&items, &pouch_with_raw(Tag::List(vec![])), spec)
+                .unwrap()
+                .weight(),
+            Fraction::ZERO
+        );
+    }
+
+    #[test]
+    fn custom_bundle_checks_prefixes_before_mutation() {
+        let items = test_items();
+        let spec = BundleSpec::new(POUCH_COMPONENT, 2);
+        let entry = |limit, count| {
+            let mut stack = ItemStack::new("minecraft:stone", count);
+            stack
+                .data_mut()
+                .set_other("minecraft:max_stack_size", Some(Tag::Int(limit)));
+            stack
+        };
+        let mut list: Vec<_> = [43, 47, 53, 59, 61]
+            .into_iter()
+            .map(|limit| entry(limit, 1))
+            .collect();
+        list.push(entry(64, 64));
+        let display = CustomBundleContents::from_items(&items, list.clone(), spec).unwrap();
+        assert_eq!(display.bar().unwrap().0, 7);
+        list.pop();
+        list.push(entry(43, 42));
+        let mut contents = CustomBundleContents::from_items(&items, list.clone(), spec).unwrap();
+        let mut offered = entry(37, 1);
+        assert_eq!(
+            contents.try_insert(&items, &mut offered, true),
+            Err(CustomBundleError::Weight)
+        );
+        assert_eq!(offered.count, 1);
+        assert_eq!(contents.items(), list);
+        list.insert(0, entry(37, 1));
+        list.insert(0, entry(37, 36));
+        let mut contents = CustomBundleContents::from_items(&items, list.clone(), spec).unwrap();
+        assert_eq!(contents.remove_one(&items), Err(CustomBundleError::Weight));
+        assert_eq!(
+            contents.extract_front(&items, 36),
+            Err(CustomBundleError::Weight)
+        );
+        assert_eq!(contents.items(), list);
+    }
+
+    #[test]
+    fn custom_bundle_store_rejects_unsendable_entries_without_overwriting() {
+        let items = test_items();
+        let spec = BundleSpec::new(POUCH_COMPONENT, 2);
+        let mut pouch = ItemStack::new("mymod:pouch", 1);
+        let mut deep = ItemStack::new("minecraft:stone", 1);
+        let mut tag = Tag::Int(1);
+        for _ in 0..512 {
+            tag = Tag::List(vec![tag]);
+        }
+        deep.data_mut().set_other("mymod:payload", Some(tag));
+        for entry in [ItemStack::new("minecraft:stone", 100), deep] {
+            let contents = CustomBundleContents::from_items(&items, vec![entry], spec).unwrap();
+            assert_eq!(
+                contents.store(&items, &mut pouch),
+                Err(CustomBundleError::UnsupportedFormat)
+            );
+            assert_eq!(pouch, ItemStack::new("mymod:pouch", 1));
+        }
     }
 
     #[test]
@@ -1096,7 +1236,7 @@ mod custom_bundle_tests {
             let mut c = CustomBundleContents::of(&items, &outer, spec).unwrap();
             let moved = c.try_insert(&items, &mut current, true).unwrap();
             assert_eq!(moved, 1);
-            c.store(&items, &mut outer);
+            c.store(&items, &mut outer).unwrap();
             current = outer;
         }
         let contents = CustomBundleContents::of(&items, &current, spec).unwrap();
@@ -1117,7 +1257,7 @@ mod custom_bundle_tests {
         ])]));
         let contents = CustomBundleContents::of(&items, &pouch, spec).unwrap();
         assert_eq!(contents.items(), &[ItemStack::new("minecraft:stone", 4)]);
-        contents.store(&items, &mut pouch);
+        contents.store(&items, &mut pouch).unwrap();
         let Tag::List(entries) = pouch.data().unwrap().other(POUCH_COMPONENT).unwrap() else {
             panic!("expected list");
         };
@@ -1181,7 +1321,7 @@ mod custom_bundle_tests {
                 .unwrap(),
             64
         );
-        contents.store(&items, &mut pouch);
+        contents.store(&items, &mut pouch).unwrap();
 
         // Half-full 2x pouch: fill is 47 out of 94, not full.
         let layout = tooltip_layout_for(&items, &pouch, spec, 0.0, 0.0, 96.0, 2).unwrap();

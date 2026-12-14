@@ -137,7 +137,7 @@ impl BundleConfig {
     ) -> Result<Option<Vec<Option<ItemStack>>>, BundleReadError> {
         backend_of(host)
             .ok_or(BundleReadError::Unavailable)?
-            .item_bundle_slots(stack, self)
+            .item_bundle_slots_configured(stack, self)
     }
 
     /// Remaining capacity for `item` in `slot` (slot 0 only) of one item of `stack`.
@@ -150,7 +150,7 @@ impl BundleConfig {
     ) -> Result<u32, BundleReadError> {
         backend_of(host)
             .ok_or(BundleReadError::Unavailable)?
-            .item_bundle_capacity(stack, self, slot, item)
+            .item_bundle_capacity_configured(stack, self, slot, item)
     }
 
     /// Insert as much of `item` as fits into `slot` (slot 0 only) of one item of `stack`,
@@ -164,7 +164,7 @@ impl BundleConfig {
     ) -> Result<Option<(u32, ItemStack)>, BundleReadError> {
         backend_of(host)
             .ok_or(BundleReadError::Unavailable)?
-            .item_bundle_insert_slot(stack, self, slot, item)
+            .item_bundle_insert_slot_configured(stack, self, slot, item)
     }
 
     /// Extract up to `max` items from the front stack (`slot == 0`) of one item of `stack`,
@@ -178,7 +178,7 @@ impl BundleConfig {
     ) -> Result<Option<(Option<ItemStack>, ItemStack)>, BundleReadError> {
         backend_of(host)
             .ok_or(BundleReadError::Unavailable)?
-            .item_bundle_extract(stack, self, slot, max)
+            .item_bundle_extract_configured(stack, self, slot, max)
     }
 
     /// Compute fullness and bar metrics from `stack`'s configured bundle component.

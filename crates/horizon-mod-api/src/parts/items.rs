@@ -1840,28 +1840,30 @@ pub mod tests {
         assert_eq!(charm.amount(&mut player), 3);
     }
 
+    #[cfg(test)]
     /// Player 1 holding one stack in their hand, which has game slots (`item_container`) when
     /// its damage is 1.
     pub(crate) struct HeldItem(pub(crate) ItemStack);
+    #[cfg(test)]
     impl mod_api::prelude::ItemsBackend for HeldItem {
-        fn item_bundle_slots(
-            &self,
-            _: &ItemStack,
-            _: &mod_api::BundleConfig,
-        ) -> Result<Option<Vec<Option<ItemStack>>>, mod_api::BundleReadError> {
-            Ok(None)
+        fn item_bundle_slots(&self, _: &ItemStack) -> Option<Vec<Option<ItemStack>>> {
+            None
         }
         fn item_container_slots(&self, stack: &ItemStack) -> Option<Vec<Option<ItemStack>>> {
             (stack.damage() == 1).then(|| vec![None; 27])
         }
     }
+    #[cfg(test)]
     impl Backend for HeldItem {}
+    #[cfg(test)]
     mod_api::impl_backend_areas!(HeldItem, except(items));
+    #[cfg(test)]
     impl mod_api::prelude::ItemsBackendMut for HeldItem {
         fn game_stack(&mut self, place: &ItemPlace) -> Option<ItemStack> {
             (*place == HAND).then(|| self.0.clone())
         }
     }
+    #[cfg(test)]
     impl BackendMut for HeldItem {}
     #[cfg(test)]
     mod_api::impl_backend_mut_areas!(HeldItem, except(items));

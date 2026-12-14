@@ -1,9 +1,5 @@
 ids = [
-    "call:Backend::item_bundle_slots",
-    "call:Backend::item_bundle_capacity",
-    "call:Backend::item_bundle_insert_slot",
-    "call:Backend::item_bundle_extract",
     "type:BundleItems",
 ]
-why = "Generalize bundle-like item storage to registered custom data components parameterized by component id, capacity multiplier, and optional allowed item tag (horizon-rust/horizon#22877). The hidden ItemsBackend bundle calls now accept a BundleConfig and return Result<..., BundleReadError> instead of infallible vanilla-only answers, and BundleItems now carries a private BundleConfig alongside its ItemPlace."
-migrate = "Mods using BundleItems::new keep working unchanged; rebuild wasm mods against this SDK for the updated item_bundle_* backend signatures. To use a custom bundle component, construct a BundleConfig and pass it to BundleItems::with_config or call BundleConfig's slots/capacity/insert_slot/extract/metrics helpers directly."
+why = "Generalize bundle-like item storage to registered custom data components parameterized by component id, capacity multiplier, and optional allowed item tag (horizon-rust/horizon#22877). New ItemsBackend bundle calls accept a BundleConfig and return Result<..., BundleReadError> alongside the original vanilla-only calls, and BundleItems now carries a private BundleConfig alongside its ItemPlace."
+migrate = "Mods using BundleItems::new keep working unchanged. To use a custom bundle component, construct a BundleConfig and pass it to BundleItems::with_config or call BundleConfig's slots/capacity/insert_slot/extract/metrics helpers directly."

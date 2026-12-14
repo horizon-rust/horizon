@@ -333,10 +333,43 @@ pub trait ItemsBackend {
     #[access(WorldOnly)]
     fn item_container_capacity(&self, stack: &ItemStack, slot: usize, item: &ItemStack) -> u32;
     /// Side: both.
+    /// The stacks in one item of `stack`'s `minecraft:bundle_contents`, front first (the
+    /// stack the bundle gives back next is slot 0). None for an item without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_slots(&self, stack: &ItemStack) -> Option<Vec<Option<ItemStack>>>;
+    /// Side: both.
+    /// `ResourceHandler.isValid` and `getCapacityAsLong` for a bundle: how many of `item` one
+    /// item of `stack` still takes, by `BundleContents.getMaxAmountToAdd` (weight left, nested
+    /// bundles' weight); 0 for an item the bundle refuses, or without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_capacity(&self, stack: &ItemStack, slot: usize, item: &ItemStack) -> u32;
+    /// Side: both.
+    /// `ResourceHandler.insert` for a bundle: as much of `item` as the bundle takes goes in at
+    /// the front, as the bundle screen inserts. Gives how many went in and the changed bundle;
+    /// None without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_insert_slot(
+        &self,
+        stack: &ItemStack,
+        slot: usize,
+        item: &ItemStack,
+    ) -> Option<(u32, ItemStack)>;
+    /// Side: both.
+    /// `ResourceHandler.extract` for a bundle: up to `max` of the front stack (slot 0 only), as
+    /// the bundle screen takes out. Gives the taken stack, if any, and the changed bundle; None
+    /// without the component.
+    #[access(WorldOnly)]
+    fn item_bundle_extract(
+        &self,
+        stack: &ItemStack,
+        slot: usize,
+        max: u32,
+    ) -> Option<(Option<ItemStack>, ItemStack)>;
+    /// Side: both.
     /// The stacks in one item of `stack`'s configured bundle component, front first (the
     /// stack the bundle gives back next is slot 0). `Ok(None)` for an item without the component.
     #[access(WorldOnly)]
-    fn item_bundle_slots(
+    fn item_bundle_slots_configured(
         &self,
         stack: &ItemStack,
         config: &BundleConfig,
@@ -346,7 +379,7 @@ pub trait ItemsBackend {
     /// item of `stack` still takes, by `BundleContents.getMaxAmountToAdd` (weight left, nested
     /// bundles' weight); `Ok(0)` for an item the bundle refuses, or without the component.
     #[access(WorldOnly)]
-    fn item_bundle_capacity(
+    fn item_bundle_capacity_configured(
         &self,
         stack: &ItemStack,
         config: &BundleConfig,
@@ -358,7 +391,7 @@ pub trait ItemsBackend {
     /// the front, as the bundle screen inserts. Gives how many went in and the changed bundle;
     /// `Ok(None)` without the component.
     #[access(WorldOnly)]
-    fn item_bundle_insert_slot(
+    fn item_bundle_insert_slot_configured(
         &self,
         stack: &ItemStack,
         config: &BundleConfig,
@@ -370,7 +403,7 @@ pub trait ItemsBackend {
     /// the bundle screen takes out. Gives the taken stack, if any, and the changed bundle;
     /// `Ok(None)` without the component.
     #[access(WorldOnly)]
-    fn item_bundle_extract(
+    fn item_bundle_extract_configured(
         &self,
         stack: &ItemStack,
         config: &BundleConfig,

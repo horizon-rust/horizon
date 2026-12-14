@@ -6,14 +6,14 @@ struct World;
 impl mod_api::Backend for World {}
 mod_api::impl_backend_areas!(World, except(items));
 impl ItemsBackend for World {
-    fn item_bundle_slots(
+    fn item_bundle_slots_configured(
         &self,
         stack: &mod_api::ItemStack,
         _: &mod_api::BundleConfig,
     ) -> Result<Option<Vec<Option<mod_api::ItemStack>>>, mod_api::BundleReadError> {
         Ok(Some(vec![Some(stack.clone())]))
     }
-    fn item_bundle_capacity(
+    fn item_bundle_capacity_configured(
         &self,
         _: &mod_api::ItemStack,
         _: &mod_api::BundleConfig,
@@ -22,7 +22,7 @@ impl ItemsBackend for World {
     ) -> Result<u32, mod_api::BundleReadError> {
         Ok(if slot == 0 { 13 } else { 0 })
     }
-    fn item_bundle_insert_slot(
+    fn item_bundle_insert_slot_configured(
         &self,
         stack: &mod_api::ItemStack,
         _: &mod_api::BundleConfig,
@@ -31,7 +31,7 @@ impl ItemsBackend for World {
     ) -> Result<Option<(u32, mod_api::ItemStack)>, mod_api::BundleReadError> {
         Ok((slot == 0).then(|| (item.count().min(13), stack.clone())))
     }
-    fn item_bundle_extract(
+    fn item_bundle_extract_configured(
         &self,
         stack: &mod_api::ItemStack,
         _: &mod_api::BundleConfig,
@@ -96,23 +96,23 @@ fn bundle_backend_operations_round_trip() {
     })));
     let config = mod_api::BundleConfig::vanilla();
     assert_eq!(
-        guest::Guest.item_bundle_slots(&stack, &config),
+        guest::Guest.item_bundle_slots_configured(&stack, &config),
         Ok(Some(vec![Some(stack.clone())]))
     );
     assert_eq!(
-        guest::Guest.item_bundle_capacity(&stack, &config, 0, &stack),
+        guest::Guest.item_bundle_capacity_configured(&stack, &config, 0, &stack),
         Ok(13)
     );
     assert_eq!(
-        guest::Guest.item_bundle_capacity(&stack, &config, 1, &stack),
+        guest::Guest.item_bundle_capacity_configured(&stack, &config, 1, &stack),
         Ok(0)
     );
     assert_eq!(
-        guest::Guest.item_bundle_insert_slot(&stack, &config, 0, &stack),
+        guest::Guest.item_bundle_insert_slot_configured(&stack, &config, 0, &stack),
         Ok(Some((3, stack.clone())))
     );
     assert_eq!(
-        guest::Guest.item_bundle_extract(&stack, &config, 0, 1),
+        guest::Guest.item_bundle_extract_configured(&stack, &config, 0, 1),
         Ok(Some((Some(stack.clone()), stack.clone())))
     );
     assert_eq!(

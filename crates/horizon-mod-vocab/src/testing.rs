@@ -558,7 +558,10 @@ impl crate::prelude::ItemsBackend for FakeHost {
     fn entity_equipment_size(&self, _: u32) -> Option<usize> {
         None
     }
-    fn item_bundle_slots(
+    fn item_bundle_slots(&self, _: &ItemStack) -> Option<Vec<Option<ItemStack>>> {
+        None
+    }
+    fn item_bundle_slots_configured(
         &self,
         _: &ItemStack,
         _: &crate::BundleConfig,

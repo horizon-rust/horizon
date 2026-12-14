@@ -49,6 +49,52 @@ impl Game<'_> {
     pub(in crate::game) fn item_bundle_slots(
         &self,
         stack: &ItemStack,
+    ) -> Option<Vec<Option<ItemStack>>> {
+        self.item_bundle_slots_configured(stack, &mod_api::BundleConfig::vanilla())
+            .ok()
+            .flatten()
+    }
+
+    pub(in crate::game) fn item_bundle_capacity(
+        &self,
+        stack: &ItemStack,
+        slot: usize,
+        item: &ItemStack,
+    ) -> u32 {
+        self.item_bundle_capacity_configured(stack, &mod_api::BundleConfig::vanilla(), slot, item)
+            .unwrap_or(0)
+    }
+
+    pub(in crate::game) fn item_bundle_insert_slot(
+        &self,
+        stack: &ItemStack,
+        slot: usize,
+        item: &ItemStack,
+    ) -> Option<(u32, ItemStack)> {
+        self.item_bundle_insert_slot_configured(
+            stack,
+            &mod_api::BundleConfig::vanilla(),
+            slot,
+            item,
+        )
+        .ok()
+        .flatten()
+    }
+
+    pub(in crate::game) fn item_bundle_extract(
+        &self,
+        stack: &ItemStack,
+        slot: usize,
+        max: u32,
+    ) -> Option<(Option<ItemStack>, ItemStack)> {
+        self.item_bundle_extract_configured(stack, &mod_api::BundleConfig::vanilla(), slot, max)
+            .ok()
+            .flatten()
+    }
+
+    pub(in crate::game) fn item_bundle_slots_configured(
+        &self,
+        stack: &ItemStack,
         config: &mod_api::BundleConfig,
     ) -> Result<Option<Vec<Option<ItemStack>>>, mod_api::BundleReadError> {
         let Some(contents) = self.open_bundle_contents(stack, config)? else {
@@ -57,7 +103,7 @@ impl Game<'_> {
         Ok(Some(contents.items().iter().cloned().map(Some).collect()))
     }
 
-    pub(in crate::game) fn item_bundle_capacity(
+    pub(in crate::game) fn item_bundle_capacity_configured(
         &self,
         stack: &ItemStack,
         config: &mod_api::BundleConfig,
@@ -78,7 +124,7 @@ impl Game<'_> {
             .map_err(map_bundle_error)
     }
 
-    pub(in crate::game) fn item_bundle_insert_slot(
+    pub(in crate::game) fn item_bundle_insert_slot_configured(
         &self,
         stack: &ItemStack,
         config: &mod_api::BundleConfig,
@@ -101,13 +147,15 @@ impl Game<'_> {
         }
         let mut changed = stack.clone();
         changed.count = 1;
-        contents.store(self.res.items(), &mut changed);
+        contents
+            .store(self.res.items(), &mut changed)
+            .map_err(map_bundle_error)?;
         changed.data_mut().wire = Default::default();
         changed.tidy();
         Ok(Some((moved, changed)))
     }
 
-    pub(in crate::game) fn item_bundle_extract(
+    pub(in crate::game) fn item_bundle_extract_configured(
         &self,
         stack: &ItemStack,
         config: &mod_api::BundleConfig,
@@ -128,7 +176,9 @@ impl Game<'_> {
         };
         let mut changed = stack.clone();
         changed.count = 1;
-        contents.store(self.res.items(), &mut changed);
+        contents
+            .store(self.res.items(), &mut changed)
+            .map_err(map_bundle_error)?;
         changed.data_mut().wire = Default::default();
         changed.tidy();
         Ok(Some((Some(out), changed)))

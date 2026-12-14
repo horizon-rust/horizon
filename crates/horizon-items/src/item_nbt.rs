@@ -238,6 +238,9 @@ fn decode_persistent_item<'a>(
     let saved = match tag.get("components") {
         None => None,
         Some(tag @ Tag::Compound(_)) => {
+            if let Some(raw) = tag.get("minecraft:damage") {
+                persistent_int_value(raw)?;
+            }
             if let Some(raw) = tag.get("minecraft:consumable") {
                 if !valid_consume_effects(raw, "on_consume_effects") {
                     return None;
@@ -382,6 +385,19 @@ mod tests {
     use horizon_core::nbt::{Limits, NamedTag, read_named, write_named};
     use horizon_core::provenance::with_disk_codec;
     use std::hash::{DefaultHasher, Hash, Hasher};
+
+    #[test]
+    fn persistent_nbt_refuses_bad_damage_and_partial_effect_lists() {
+        for patch in [
+            r#"{"minecraft:damage":"bad"}"#,
+            r#"{"minecraft:consumable":{on_consume_effects:[{type:"minecraft:apply_effects",effects:[{id:"minecraft:speed"},{}]}]}}"#,
+        ] {
+            let input = format!(r#"{{id:"minecraft:stick",components:{patch}}}"#);
+            let (tag, _) = horizon_core::nbt::parse_snbt(&input).unwrap();
+            assert!(item_from_persistent_nbt(&tag).is_none(), "{input}");
+            assert!(item_from_nbt(&tag).is_some());
+        }
+    }
 
     #[test]
     fn stack_provenance_does_not_change_value_semantics() {

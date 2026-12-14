@@ -65,7 +65,7 @@ fn custom_bundle_component_survives_save_and_network_round_trip() {
     let mut contents = CustomBundleContents::of(&items, &quiver, spec).unwrap();
     let mut arrows = ItemStack::new("minecraft:arrow", 64);
     assert_eq!(contents.try_insert(&items, &mut arrows, true).unwrap(), 64);
-    contents.store(&items, &mut quiver);
+    contents.store(&items, &mut quiver).unwrap();
 
     // Save NBT round-trip.
     let saved = item_from_nbt(&item_to_nbt(&quiver)).unwrap();
