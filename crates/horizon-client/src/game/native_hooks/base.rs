@@ -726,6 +726,34 @@ impl Game<'_> {
     pub(in crate::game) fn native_level_tick_post(&mut self, level: LevelRef) {
         self.fire_level_tick_post(level);
     }
+    /// Before one tick of the End's dragon fight (`EnderDragonFight.tick`). Set `canceled`
+    /// to skip the fight tick; the dragon and crystals still tick as entities. Server-side.
+    pub(in crate::game) fn native_dragon_fight_tick(
+        &mut self,
+        level: LevelRef,
+        canceled: &mut bool,
+    ) {
+        self.fire_dragon_fight_tick(level, canceled);
+    }
+    /// The End's dragon fight entered a respawn stage (`EnderDragonFight.setRespawnStage`
+    /// and `respawnDragon`'s start). Server-side.
+    pub(in crate::game) fn native_dragon_respawn_stage(
+        &mut self,
+        level: LevelRef,
+        stage: mod_api::DragonRespawnStage,
+    ) {
+        self.fire_dragon_respawn_stage(level, stage);
+    }
+    /// An end crystal in the End was destroyed (`EnderDragonFight.onCrystalDestroyed`),
+    /// after the fight reacted. Server-side.
+    pub(in crate::game) fn native_end_crystal_destroyed(
+        &mut self,
+        level: LevelRef,
+        pos: [f64; 3],
+        respawn_crystal: bool,
+    ) {
+        self.fire_end_crystal_destroyed(level, pos, respawn_crystal);
+    }
     /// Before one of vanilla's HUD layers is drawn (`RenderGuiLayerEvent.Pre`):
     /// draw here to put something below the layer, or set `canceled` to hide
     /// it. `layer` is the layer's id, in the order Horizon draws them:
@@ -932,6 +960,10 @@ impl Game<'_> {
         distance: &mut f32,
     ) {
         self.fire_camera_distance(partial, mirrored, entity, distance);
+    }
+    /// Whether client mods see the current camera as detached (`Camera.isDetached`).
+    pub(in crate::game) fn native_camera_detached(&self, detached: &mut Option<bool>) {
+        self.fire_camera_detached(detached);
     }
     /// Change the colours of `biome` (`minecraft:plains`) on this client: the
     /// grass, foliage (leaves, vines), dry foliage (leaf litter) and water
@@ -1173,9 +1205,8 @@ impl Game<'_> {
     /// (NeoForge's `getRenderBoundingBox`): `bounds` is min x, y, z then max
     /// x, y, z, in blocks from the block's lower north-west corner. It starts
     /// as the block with a block of margin around it; widen it when your
-    /// `native_block_entity_submit` draws further (a tall shaft, a beam), or
-    /// set an infinite value for one never culled. Asked once a frame for each
-    /// within its view distance (`block_entity_view_distance`) whose chunk is drawn.
+    /// `native_block_entity_submit` draws further (a tall shaft, a beam), or set an infinite
+    /// value for one never frustum-culled (view distance still applies). Asked once a frame for each within its view distance (`block_entity_view_distance`) whose chunk is drawn.
     pub(in crate::game) fn native_block_entity_render_bounding_box(
         &self,
         pos: [i32; 3],
@@ -2199,6 +2230,20 @@ impl Game<'_> {
     /// The catalyst block state has changed. Server-side.
     pub(in crate::game) fn native_sculk_bloom(&mut self, dimension: &str, pos: [i32; 3]) {
         self.fire_sculk_bloom(dimension, pos);
+    }
+    /// A sculk pulse may have its length overridden by a native mod.
+    /// `kind` is one of `"sensor_active"`, `"catalyst_bloom"` or `"shrieker"`.
+    /// `default_ticks` is the vanilla duration. A listener writes the replacement
+    /// into `ticks`; the engine uses `ticks` clamped to 1..=200, or
+    /// `default_ticks` when unset, so an unmodified game keeps vanilla behaviour.
+    /// Server-side.
+    pub(in crate::game) fn native_sculk_pulse_length(
+        &mut self,
+        kind: &str,
+        default_ticks: i32,
+        ticks: &mut Option<i32>,
+    ) {
+        self.fire_sculk_pulse_length(kind, default_ticks, ticks);
     }
 
     /// A projectile hit the target block at `pos`, which now has `strength`
@@ -3922,14 +3967,14 @@ impl Game<'_> {
     /// back out as if never added, and a `/summon` of it fails. Tells every
     /// kind in the game's entity lists (items, orbs, mobs, boats, minecarts,
     /// armor stands, primed TNT, falling blocks, projectiles, rockets,
-    /// tridents, end crystals, the dragon, cushions, paintings, item frames),
+    /// tridents, end crystals, the dragon, cushions, paintings, item frames,
+    /// displays, markers, interactions),
     /// once each, in the order they were created; check `kind`. A drop, an
     /// orb, a mob, a `/summon` and a chunk's entities are told at once, any
     /// other spawn between the tick's phases (it is checked after the blocks,
     /// the vehicles, the projectiles, the items and the mobs, and at the
     /// tick's end). A mod that cancels one of the others sees it removed
-    /// before it ticks again. Not told: the entities Horizon keeps without
-    /// simulating (displays, markers, interactions). Server-side.
+    /// before it ticks again. Server-side.
     pub(in crate::game) fn native_entity_join_level(
         &mut self,
         dimension: &str,
@@ -4781,6 +4826,13 @@ impl Game<'_> {
     pub(in crate::game) fn options_page(&self) -> Option<String> {
         options_page_name(self.screen, self.ui.options.page())
     }
+    pub(in crate::game) fn named_options_page(
+        name: &str,
+    ) -> Option<horizon_client::options_ui::Page> {
+        OPTIONS_PAGE_NAMES
+            .iter()
+            .find_map(|&(page, id)| (id == name).then_some(page))
+    }
     /// The open menu's title (the block's name, or the one it was given),
     /// as plain text.
     pub(in crate::game) fn screen_title(&self) -> Option<String> {
@@ -4812,6 +4864,33 @@ impl Game<'_> {
             y,
             rgba(r, g, b, a),
             shadow,
+        );
+    }
+    /// [`native_text`](Self::native_text) scaled by `scale` about `at`, for
+    /// `DrawContext::text_scaled`: a scale that is not finite, zero or
+    /// negative draws nothing, as does fully transparent text.
+    pub(in crate::game) fn native_text_scaled(
+        &self,
+        batch: &mut HudBatch,
+        text: &str,
+        at: [f32; 2],
+        argb: u32,
+        shadow: bool,
+        scale: f32,
+    ) {
+        let [a, r, g, b] = argb.to_be_bytes();
+        if a == 0 {
+            return;
+        }
+        let [x, y] = at;
+        batch.text_styled_scaled(
+            &self.gui.atlas,
+            &Text::literal(text),
+            x,
+            y,
+            rgba(r, g, b, a),
+            shadow,
+            scale,
         );
     }
     /// The clock of the world this window shows, for client mods: its game
@@ -4964,8 +5043,9 @@ impl Game<'_> {
         };
         let known: Vec<String> = ingredient
             .order
-            .into_iter()
+            .iter()
             .filter(|item| items.get(item).is_some())
+            .cloned()
             .collect();
         Ok((ingredient.items.is_empty() || !known.is_empty()).then(|| Ingredient::of(known)))
     }
@@ -5023,31 +5103,35 @@ impl Game<'_> {
     }
 }
 
+const OPTIONS_PAGE_NAMES: &[(horizon_client::options_ui::Page, &str)] = {
+    use horizon_client::options_ui::Page;
+    &[
+        (Page::Main, "main"),
+        (Page::Video, "video"),
+        (Page::Sound, "sound"),
+        (Page::Controls, "controls"),
+        (Page::KeyBinds, "key_binds"),
+        (Page::Mouse, "mouse"),
+        (Page::Chat, "chat"),
+        (Page::Accessibility, "accessibility"),
+        (Page::Language, "language"),
+        (Page::Font, "font"),
+        (Page::Packs, "packs"),
+        (Page::Mods, "mods"),
+        (Page::Graphics, "graphics"),
+        (Page::ShaderPacks, "shader_packs"),
+    ]
+};
+
 fn options_page_name(screen: Screen, page: horizon_client::options_ui::Page) -> Option<String> {
     if screen != Screen::Options {
         return None;
     }
-    use horizon_client::options_ui::Page;
-    Some(
-        match page {
-            Page::Main => "main",
-            Page::Video => "video",
-            Page::Sound => "sound",
-            Page::Controls => "controls",
-            Page::KeyBinds => "key_binds",
-            Page::Mouse => "mouse",
-            Page::Chat => "chat",
-            Page::Accessibility => "accessibility",
-            Page::Language => "language",
-            Page::Font => "font",
-            Page::Packs => "packs",
-            Page::Mods => "mods",
-            Page::Graphics => "graphics",
-            Page::ShaderPacks => "shader_packs",
-            _ => "other",
-        }
-        .to_owned(),
-    )
+    let name = OPTIONS_PAGE_NAMES
+        .iter()
+        .find_map(|&(named_page, id)| (named_page == page).then_some(id))
+        .unwrap_or("other");
+    Some(name.to_owned())
 }
 
 #[cfg(test)]
@@ -5164,7 +5248,10 @@ mod held_break_slot_tests {
         game.damage_held_in_slot(1, EquipmentSlot::OffHand);
         assert_eq!(game.offhand.as_ref().unwrap().damage, 1);
         assert!(game.guest_equipment_breaks.is_empty());
-        for (explicit, event) in [(true, 48), (false, 47)] {
+        // `hurtAndBreak(1, player, hand.asEquipmentSlot())`: the default
+        // break slot is the acting hand's, explicit or not.
+        for (explicit, event) in [(true, 48), (false, 48)] {
+            game.guest_equipment_breaks.clear();
             let mut tool = ItemStack::new("minecraft:flint_and_steel", 1);
             tool.damage = max - 1;
             game.offhand = Some(tool);
@@ -5175,8 +5262,19 @@ mod held_break_slot_tests {
             }
             assert!(game.offhand.is_none());
             assert_eq!(game.inventory[game.selected], Some(main.clone()));
-            assert_eq!(*game.guest_equipment_breaks.last().unwrap(), event);
+            assert_eq!(game.guest_equipment_breaks, [event]);
         }
+        // The main hand acting still reports the main-hand slot.
+        game.guest_equipment_breaks.clear();
+        game.hand = Hand::Main;
+        let mut tool = ItemStack::new("minecraft:flint_and_steel", 1);
+        tool.damage = max - 1;
+        game.inventory[game.selected] = Some(tool);
+        game.damage_held(1);
+        assert!(game.inventory[game.selected].is_none());
+        assert_eq!(game.guest_equipment_breaks, [47]);
+        game.inventory[game.selected] = Some(main);
+        game.hand = Hand::Off;
         game.set_mode_id(1);
         game.offhand = Some(ItemStack::new("minecraft:flint_and_steel", 1));
         game.damage_held_in_slot(1, EquipmentSlot::OffHand);
