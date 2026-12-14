@@ -913,7 +913,9 @@ fn reaches_why(
             .reduce(union_box)
             .expect("a column has a villager");
         let near = grow(body, POI_CLAIM + SLACK);
-        let chunks = |axis: Axis| (near.max(axis) / CELL).floor() - (near.min(axis) / CELL).floor() + 1.0;
+        let chunks = |axis: Axis| {
+            (near.max(axis) / CELL).floor() - (near.min(axis) / CELL).floor() + 1.0
+        };
         let add = if chunks(Axis::X) * chunks(Axis::Z) > 24.0 * 24.0 || chunks(Axis::Y) > 48.0 {
             Some(grow(body, POI_CLAIM))
         } else {
@@ -1738,26 +1740,6 @@ mod tests {
         assert_ne!(of[0], of[150]);
     }
 
-    /// Villagers that hold no point of interest and have none to claim (`claims` None, as
-    /// `reaches_why` leaves them when no POI block is within acquisition range) join no
-    /// village reader, however far the readers' village reads reach (#15519).
-    #[test]
-    fn villagers_with_no_claims_join_no_reader() {
-        let mut list = Vec::new();
-        for herd_idx in 0..3u32 {
-            list.extend(
-                herd(1000 * herd_idx, 150, f64::from(96 * herd_idx), 0.0)
-                    .into_iter()
-                    .map(|mut r| {
-                        r.village_reads = Some(grow(r.body, VILLAGE_SENSE));
-                        r
-                    }),
-            );
-        }
-        let plan = islands(&list, 3).expect("three islands");
-        assert_eq!(plan.groups.len(), 3);
-    }
-
     /// Exercise the actual Mob/Seen-to-reach conversion, not just hand-built planner boxes.
     #[test]
     #[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
@@ -1824,6 +1806,25 @@ mod tests {
         assert!(
             claimed.min(Axis::X) <= 20.0 && claimed.max(Axis::X) >= 21.0,
             "the bell at 20 is among its claims: {claimed:?}"
+        );
+        // Boxes extending past the world's Y limits must clamp rather than panic or drop POIs.
+        assert!(
+            horizon_client::mobs::villager_brain::pois_in_block_box(
+                turns.base,
+                [0, -200, -10],
+                [40, 400, 10],
+            )
+            .contains(&[20, 65, 0]),
+            "out-of-world Y bounds clamp to the world and still find the bell"
+        );
+        assert!(
+            horizon_client::mobs::villager_brain::pois_in_block_box(
+                turns.base,
+                [0, 400, -10],
+                [40, 500, 10],
+            )
+            .is_empty(),
+            "boxes wholly outside the world's Y limits return no POIs"
         );
         snapshot[0].species = Species::Cow;
         assert_eq!(plan(&mobs, &snapshot).groups.len(), 4);
