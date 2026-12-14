@@ -71,6 +71,29 @@ impl Game<'_> {
         true
     }
 
+    /// The server's `destroy_carried`: the carried (cursor) stack of a guest's open menu is
+    /// deleted, in survival and creative alike, and the guest's client is sent the menu and the
+    /// empty cursor again. `Some(had)`; None for a client or a menu the game cannot address.
+    pub(super) fn menu_discard_carried(&mut self, menu: MenuRef) -> Option<bool> {
+        if !self.is_logical_server() {
+            return None;
+        }
+        let conn = self.native_menu_guest(menu)?.conn;
+        let window = menu.fields().window;
+        let host = self.lan.as_mut()?;
+        let gi = host.hub.guests.iter().position(|g| g.conn == conn)?;
+        let had = host.hub.guests.update(gi, |guest| {
+            guest.retained_cursor = false;
+            guest.carried.take().is_some_and(|stack| stack.count > 0)
+        });
+        if window == 0 {
+            host.hub.send_inventory(gi);
+        } else {
+            host.hub.resend_menu(conn, window, &self.world);
+        }
+        Some(had)
+    }
+
     /// `AbstractContainerMenu.slotsChanged` of every crafting grid guest `player` has open, the
     /// grids unchanged, for a mod whose `crafting_recipe_choice` answer changed: the inventory's
     /// grid, an open crafting table, and a mod's crafting menu (made again by this tick's
@@ -1028,6 +1051,82 @@ mod tests {
             assert_eq!(inventory.container_id(game), Some(0));
             assert_eq!(inventory.state_id(game), Some(inv_state));
             assert!(!inventory.close_container(game));
+        });
+    }
+
+    /// `menu_discard_carried` is the server's `destroy_carried`: it deletes a guest's cursor stack in
+    /// survival, in their inventory menu and in an open container, and a client is refused.
+    #[test]
+    #[ignore = "daily"]
+    fn a_server_discards_a_guests_carried_stack() {
+        with_game(|game| {
+            let config = HubConfig {
+                default_game_mode: 0,
+                guest_commands: false,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 4,
+                simulation_distance: 4,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: true,
+                seed: 0,
+                max_players: 10,
+                integrated: true,
+                levels: game.level_shapes,
+                level_seeds: game.levels.runtime.seeds(),
+            };
+            let mut net = NetConfig::lan(0, "test".into(), 10);
+            net.listen = false;
+            game.lan_host(
+                LanSettings {
+                    port: 0,
+                    guest_commands: false,
+                    force_game_mode: false,
+                },
+                net,
+                config,
+            )
+            .unwrap();
+            game.lan.as_mut().unwrap().hub.guests.push(guest());
+            let player = game.player(123).unwrap();
+            let stone = ItemStack::new("minecraft:stone", 4);
+            let host = game.lan.as_mut().unwrap();
+            let value = Some(stone.clone());
+            host.hub.guests.update(0, |guest| guest.carried = value);
+            let inventory = game.player_container_menu(player).unwrap();
+            assert_eq!(
+                inventory.discard_carried(game),
+                Some(true),
+                "the cursor stack is destroyed"
+            );
+            let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+            assert!(guest.carried.is_none());
+            assert!(
+                guest.inventory.iter().flatten().next().is_none(),
+                "destroyed, not returned to the inventory"
+            );
+            assert_eq!(
+                inventory.discard_carried(game),
+                Some(false),
+                "an empty cursor"
+            );
+
+            // An open container's menu, window != 0.
+            let host = game.lan.as_mut().unwrap();
+            let value = Some(stone.clone());
+            host.hub.guests.update(0, |guest| guest.carried = value);
+            host.hub
+                .open_native_menu(
+                    1,
+                    1,
+                    horizon_core::nbt::Tag::String("test".into()),
+                    vec![None],
+                )
+                .unwrap();
+            let menu = game.player_container_menu(player).unwrap();
+            assert_ne!(menu.container_id(game), Some(0));
+            assert_eq!(menu.discard_carried(game), Some(true));
+            assert!(game.lan.as_ref().unwrap().hub.guests[0].carried.is_none());
         });
     }
 
