@@ -450,6 +450,11 @@ impl Game<'_> {
             self.container_screen_visible().then_some(())?;
             return self.inventory_menu_slot_holds(name, slot, stack);
         }
+        if let Some(MenuSlotBacking::Place(place)) = self.menu_slot_backing(menu, slot)
+            && place.is_result()
+        {
+            return Some(0);
+        }
         let rules = self.native_menu_rules(menu, slot)?;
         Some(rules.slot_holds(&self.menu_env(), slot, stack))
     }
