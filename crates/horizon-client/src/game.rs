@@ -10762,7 +10762,7 @@ impl Game<'_> {
                     if pressed
                         && (self.sort_mouse_press(button) || {
                             let name = horizon_client::keybinds::mouse_name(button);
-                            self.hud_editor_key_press(&name) || self.shader_pack_key_press(&name)
+                            self.hud_editor_key_press(&name)
                         })
                     {
                         return Ok(());
@@ -10798,6 +10798,12 @@ impl Game<'_> {
                             // is. It is not swallowed: the mappings on this button still run below.
                             if pressed {
                                 self.fullbright_key_press(&input);
+                            }
+                            // The Extras shader pack key on a button, likewise: it
+                            // toggles here, inside the captured path, without taking
+                            // the button's mappings below.
+                            if pressed {
+                                self.shader_pack_key_press(&input);
                             }
                             for mapped in self.settings.keys.translate_mouse_all(button) {
                                 match mapped {

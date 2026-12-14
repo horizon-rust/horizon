@@ -129,6 +129,11 @@ impl Game<'_> {
     /// The Extras shader pack toggle key (`shaderPackKey`), from play: turns the picked pack off
     /// or restores the remembered one (`lastShaderPack`).
     pub(super) fn shader_pack_key_press(&mut self, name: &str) -> bool {
+        // Without `horizon-extras` there is no Extras page to rebind the key on, so
+        // the key does nothing at all (`docs/forking.md`).
+        if !cfg!(feature = "horizon-extras") {
+            return false;
+        }
         if self.screen != super::Screen::Playing
             || self.settings.extras.shader_pack_key != name
             || name == "key.keyboard.unknown"
@@ -255,5 +260,124 @@ mod toggle_tests {
         assert!(msg.is_some());
         assert!(s.horizon.shader_pack.is_empty());
         assert_eq!(s.extras.last_shader_pack, "horizon:visuals");
+    }
+
+    /// A playing game with PackA picked, its settings saved into a scratch
+    /// player folder (a toggle press saves them).
+    fn with_toggle_game(test: impl FnOnce(&mut crate::game::Game<'_>)) {
+        use crate::game::{Screen, game_tests::tests::server_game};
+        let scratch =
+            std::env::temp_dir().join(format!("horizon-shader-toggle-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        if horizon_client::logging::player_dir_override().is_none() {
+            horizon_client::logging::set_player_dir(scratch.clone());
+        }
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        game.screen = Screen::Playing;
+        game.settings.set_shader_pick("PackA".into());
+        test(&mut game);
+        // The scratch folder is left: the player folder is set once for the
+        // process, and removing it here could take it from a parallel test.
+    }
+
+    /// The toggle key is read from the physical press, before vanilla
+    /// translation, and only on a press: with inventory rebound to R and the
+    /// toggle on inventory's old key E, physical E toggles (a held key's
+    /// repeats do not), and physical R opens the inventory instead of
+    /// toggling.
+    #[test]
+    #[ignore = "daily"]
+    fn a_physical_press_toggles_once_and_a_translated_press_does_not() {
+        use winit::keyboard::KeyCode;
+        with_toggle_game(|game| {
+            game.settings.keys.set("key.inventory", "key.keyboard.r");
+            game.settings.extras.shader_pack_key = "key.keyboard.e".into();
+
+            game.mapped_key_event(KeyCode::KeyE, true, false).unwrap();
+            assert!(
+                game.settings.horizon.shader_pack.is_empty(),
+                "the physical press turns the pack off"
+            );
+            assert_eq!(game.settings.extras.last_shader_pack, "PackA");
+            // A held key's repeats toggle nothing.
+            game.mapped_key_event(KeyCode::KeyE, true, true).unwrap();
+            assert!(
+                game.settings.horizon.shader_pack.is_empty(),
+                "a repeat toggled the pack back on"
+            );
+            game.mapped_key_event(KeyCode::KeyE, false, false).unwrap();
+
+            // Physical R translates to inventory's old E: the inventory
+            // opens, and the pack stays off.
+            game.mapped_key_event(KeyCode::KeyR, true, false).unwrap();
+            assert!(
+                matches!(
+                    game.screen,
+                    crate::game::Screen::Inventory | crate::game::Screen::Creative
+                ),
+                "the translated press opened the inventory"
+            );
+            assert!(
+                game.settings.horizon.shader_pack.is_empty(),
+                "a translated press toggled the pack"
+            );
+            game.mapped_key_event(KeyCode::KeyR, false, false).unwrap();
+        });
+    }
+
+    /// Bound to a mouse button, the toggle fires on the captured press
+    /// without taking the button's mappings; an uncaptured press only
+    /// grabs the pointer, and a release toggles nothing.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mouse_bound_press_toggles_and_keeps_the_buttons_mappings() {
+        use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+        use winit::event_loop::ControlFlow;
+        use winit::keyboard::KeyCode;
+
+        struct Loop;
+        impl crate::game::event_loop::EventLoopCtl for Loop {
+            fn exit(&self) {}
+            fn set_control_flow(&self, _: ControlFlow) {}
+        }
+
+        with_toggle_game(|game| {
+            game.settings.extras.shader_pack_key = "key.mouse.7".into();
+            // The same button drives a vanilla mapping too.
+            game.settings.keys.set("key.forward", "key.mouse.7");
+            let mouse = |state| WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state,
+                button: MouseButton::Other(6),
+            };
+
+            // Uncaptured, the press only takes the pointer.
+            game.handle_window_event_inner(&Loop, mouse(ElementState::Pressed));
+            assert_eq!(
+                game.settings.horizon.shader_pack, "PackA",
+                "an uncaptured press toggled the pack"
+            );
+
+            // Captured, the press toggles and its mapping still runs.
+            game.captured = true;
+            game.handle_window_event_inner(&Loop, mouse(ElementState::Pressed));
+            assert!(
+                game.settings.horizon.shader_pack.is_empty(),
+                "the press turns the pack off"
+            );
+            assert_eq!(game.settings.extras.last_shader_pack, "PackA");
+            assert!(
+                game.keys.raw(&KeyCode::KeyW),
+                "the button's other mapping still ran"
+            );
+
+            game.handle_window_event_inner(&Loop, mouse(ElementState::Released));
+            assert!(
+                game.settings.horizon.shader_pack.is_empty(),
+                "a release toggled the pack"
+            );
+            assert!(!game.keys.raw(&KeyCode::KeyW));
+        });
     }
 }

@@ -312,6 +312,9 @@ impl Extras {
             let Some((key, value)) = line.split_once(':') else {
                 continue;
             };
+            // `lastShaderPack` keeps its value untrimmed below: a pack folder's name can
+            // itself start or end with a space, and trimming it would lose its identity.
+            let untrimmed = value;
             let value = value.trim();
             let flag = |d: bool| match value {
                 "true" => true,
@@ -377,7 +380,7 @@ impl Extras {
                 "shaderPackKey" if value.starts_with("key.") => {
                     e.shader_pack_key = value.to_owned();
                 }
-                "lastShaderPack" => e.last_shader_pack = value.to_owned(),
+                "lastShaderPack" => e.last_shader_pack = untrimmed.to_owned(),
                 EMOTE_KEY if value.starts_with("key.") => e.emote_key = value.to_owned(),
                 FULLBRIGHT_KEY if value.starts_with("key.") => e.fullbright_key = value.to_owned(),
                 "chatAnimation" => e.chat_animation = flag(e.chat_animation),
@@ -1111,6 +1114,13 @@ mod tests {
         let parsed = Extras::parse(&e.serialize());
         assert_eq!(parsed.shader_pack_key, "key.keyboard.v");
         assert_eq!(parsed.last_shader_pack, "horizon:golden_hour");
+        // A pack folder whose name starts with a space keeps that space: the value is
+        // not trimmed on the way back in.
+        e.last_shader_pack = " PackA".into();
+        assert_eq!(
+            Extras::parse(&e.serialize()).last_shader_pack,
+            " PackA"
+        );
         // Unbinding via Escape stores key.keyboard.unknown and round-trips.
         assert!(e.set_key(SHADER_PACK_KEY, "key.keyboard.unknown".into()));
         assert_eq!(
