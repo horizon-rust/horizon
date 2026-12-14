@@ -139,10 +139,9 @@ fn cpu_rate_uses_cpu_time_and_counts_signals_even_when_the_ring_is_full() {
         let stats = session.stop(|_, _| {});
         // 100 Hz is below the CPU-timer ceiling of both the 250 Hz and 1 kHz kernels.
         // Sleeping and wall samples must not dilute or inflate the rate, nor must lost records.
-        ensure(
-            (75.0..=125.0).contains(&stats.cpu_hz.unwrap()),
-            || format!("{stats:?}"),
-        )?;
+        ensure((75.0..=125.0).contains(&stats.cpu_hz.unwrap()), || {
+            format!("{stats:?}")
+        })?;
         ensure(stats.dropped > stats.samples, || format!("{stats:?}"))
     });
 }
