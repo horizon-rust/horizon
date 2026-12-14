@@ -1730,6 +1730,7 @@ impl SweptEntity {
 
 /// Access vanilla's `Level.random`, so draws come in vanilla's order.
 pub trait LevelRandomHost: LevelHost {
+    // hidden: native dispatch bridge for damage callbacks; mods use `level.hit()`.
     #[doc(hidden)]
     fn hit_host(&self) -> Option<&dyn HitHost> {
         None
