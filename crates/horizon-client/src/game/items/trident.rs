@@ -1005,10 +1005,14 @@ impl Game<'_> {
                         // `doPostAttackEffectsWithItemSourceOnBreak` — the
                         // victim's worn loop answers the thrower (Thorns),
                         // then the trident item's attacker loop runs on the
-                        // victim. Stock Fire Aspect and Bane refuse here:
-                        // both require a direct source, and a trident's is
-                        // indirect; a datapack effect without that
-                        // requirement applies.
+                        // victim. Stock Fire Aspect and Bane refuse here
+                        // for an owned trident: both require a direct
+                        // source, and an owned trident's is indirect (its
+                        // causing entity is the owner). An ownerless
+                        // trident's causing entity is the trident itself,
+                        // so its source is direct and they apply; a
+                        // datapack effect without that requirement applies
+                        // either way.
                         if hurt_at.is_some() {
                             let stack = t.stack.clone();
                             // `ThrownTrident.onHitEntity`:
@@ -1453,9 +1457,10 @@ mod tests {
     /// `ThrownTrident.onHitEntity`:
     /// `doPostAttackEffectsWithItemSourceOnBreak` runs the trident item's
     /// attacker loop on the victim. Stock Fire Aspect does not ignite from
-    /// a trident — its `is_direct` requirement fails, a trident's damage
-    /// source is indirect — but a datapack `post_attack` ignite on the
-    /// trident item with no such requirement does (4 seconds = 80 ticks).
+    /// an owned trident — its `is_direct` requirement fails, an owned
+    /// trident's damage source is indirect — but a datapack `post_attack`
+    /// ignite on the trident item with no such requirement does
+    /// (4 seconds = 80 ticks).
     #[test]
     #[ignore = "daily"]
     fn a_tridents_own_post_attack_effects_run_on_the_victim() {
@@ -1518,6 +1523,10 @@ mod tests {
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            // The thrower's own trident below: without this its
+            // `owner_uuid` would be `None` and it would be ownerless
+            // (direct), not the player-owned (indirect) hit meant here.
+            game.level.player_uuid = Some([92, 0, 0, 1]);
             let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             let throw = |game: &mut super::Game<'_>,
                          mob_id: u32,
@@ -1560,6 +1569,48 @@ mod tests {
             );
             assert_eq!(game.mobs[1].fire_ticks, 80, "4 seconds of fire");
             let _ = std::fs::remove_dir_all(root);
+        });
+    }
+
+    /// `ThrownTrident.onHitEntity` builds
+    /// `damageSources().trident(this, owner == null ? this : owner)`: an
+    /// ownerless (dispenser) trident is its own causing entity, so its
+    /// source is direct and stock Fire Aspect's `is_direct` requirement
+    /// passes where an owned trident's refuses it.
+    #[test]
+    #[ignore = "daily"]
+    fn an_ownerless_trident_with_fire_aspect_ignites_its_victim() {
+        use crate::game::PlayerMotion;
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let mut mob = Mob::new(4246, kind, Vec3::new(2.5, 64.0, 2.5), 0.0);
+            mob.no_ai = true;
+            game.mobs.push(mob);
+            let mut t = super::ThrownTrident::remote(
+                4347,
+                Vec3::new(1.5, 64.5, 2.5),
+                0.0,
+                0.0,
+            );
+            t.stack.enchant("minecraft:fire_aspect", 1);
+            t.velocity = Vec3::new(1.0, 0.0, 0.0);
+            t.owner_uuid = None;
+            game.tridents.push(t);
+            game.tickets.update(None);
+            game.tick_tridents();
+            let victim = &game.mobs[0];
+            assert!(victim.health < 10.0, "the hit itself landed");
+            assert!(
+                victim.fire_ticks > 0,
+                "an ownerless trident is direct, so fire aspect ignites"
+            );
         });
     }
 

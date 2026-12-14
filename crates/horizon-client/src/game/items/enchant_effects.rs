@@ -457,11 +457,15 @@ impl Game<'_> {
     /// attacker loop for one weapon `stack` (a melee weapon, a thrown
     /// trident's item): its `enchanted: attacker`, `affected: victim`
     /// effects on the victim (a melee weapon's fire aspect ignite or bane
-    /// mob effect; from a trident both refuse, each requiring a direct
-    /// source, while a datapack effect without that requirement applies),
-    /// and its bursts on the attacker when `bursts` (the attacker is this
-    /// game's player) says they land here. No attacker (`None`, an
-    /// ownerless trident) still runs the item's loop. A mod's own kind
+    /// mob effect; from an owned trident both refuse, each requiring a
+    /// direct source, while a datapack effect without that requirement
+    /// applies), and its bursts on the attacker when `bursts` (the attacker
+    /// is this game's player) says they land here. No resolved attacker
+    /// (`None` or an owner that no longer resolves, an ownerless trident)
+    /// still runs the item's loop, with the direct entity itself as the
+    /// causing one — vanilla's `trident(this, owner == null ? this :
+    /// owner)` — so the source is direct and fire aspect applies. A mod's
+    /// own kind
     /// answers only through the `enchant_effect` hook, whose acting player
     /// is the weapon's owner: a mob-owned or ownerless hit queues none.
     pub(super) fn item_post_attack(
@@ -492,8 +496,13 @@ impl Game<'_> {
                         .as_ref()
                         .filter(|d| d.id == id)
                         .map(|_| "minecraft:ender_dragon".to_owned())
-                }),
-            None => None,
+                })
+                // An owner that no longer resolves: the direct entity is
+                // the causing one, as for an ownerless trident below.
+                .or_else(|| Some(direct.to_owned())),
+            // No resolved attacker: vanilla builds the source with the
+            // direct entity as its own causing entity, so it is direct.
+            None => Some(direct.to_owned()),
         };
         let ctx = EffectContext {
             this: Some(&kind),
