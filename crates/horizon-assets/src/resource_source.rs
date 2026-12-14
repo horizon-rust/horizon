@@ -144,6 +144,7 @@ struct Root {
     source: ResourceSource,
     data: ResourceSource,
     data_changes: ResourceSource,
+    packs_override_leaves: bool,
 }
 impl ResourceRoot {
     pub fn directory(path: PathBuf) -> Self {
@@ -157,6 +158,7 @@ impl ResourceRoot {
             source,
             data,
             data_changes: ResourceSource::default(),
+            packs_override_leaves: false,
         }))
     }
     /// Passive server data is independent of the client's selected asset packs.
@@ -167,7 +169,17 @@ impl ResourceRoot {
             source: self.0.source.clone(),
             data,
             data_changes,
+            packs_override_leaves: self.0.packs_override_leaves,
         }))
+    }
+    /// Record whether any active resource pack in this root overrides or filters leaf assets.
+    pub fn with_packs_override_leaves(mut self, overrides: bool) -> Self {
+        Arc::make_mut(&mut self.0).packs_override_leaves = overrides;
+        self
+    }
+    /// Whether any active resource pack in this root overrides or filters leaf assets.
+    pub fn packs_override_leaves(&self) -> bool {
+        self.0.packs_override_leaves
     }
     /// Add generated client textures as the highest asset layer, keeping the
     /// prepared tables and passive server data on their original sources.
