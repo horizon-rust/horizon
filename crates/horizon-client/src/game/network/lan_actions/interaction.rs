@@ -900,6 +900,12 @@ impl Game<'_> {
             .guests
             .update(gi, |g| g.may_reach_block(context, hit.pos))
         {
+            // The client may have predicted this placement and consumed the
+            // held block locally; the acknowledgement only undoes predicted
+            // blocks, so resend the authoritative inventory to restore the
+            // held stack (a mod shortening reach can refuse a block the
+            // client predicted in reach).
+            host.hub.send_inventory(gi);
             return Err(ActionRefused::OutOfReach);
         }
         let inside = (0..3).all(|k| (hit.point[k] - f64::from(hit.pos[k]) - 0.5).abs() < 1.0000001);
