@@ -474,14 +474,18 @@ impl Game<'_> {
             fluid,
             usize::MAX,
             || {
-                let items = self.native_tag_items()?;
                 let fluid_resources = &self.res.motion().fluids;
-                Some(FluidClip {
+                FluidClip {
                     world,
                     fluids: fluid_resources.states(),
-                    water_tag: items.fluid_tags.get("minecraft:water"),
+                    water_tag: if fluid == RayFluidMode::Water {
+                        self.native_tag_items()
+                            .and_then(|items| items.fluid_tags.get("minecraft:water"))
+                    } else {
+                        None
+                    },
                     shapes: &fluid_resources.shapes,
-                })
+                }
             },
         )
         .ok()?;

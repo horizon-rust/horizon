@@ -783,6 +783,7 @@ where
 
     fn block_state(&mut self, p: BlockPos) -> std::result::Result<BlockStateId, Self::Error> {
         let state = self.world.block_state(p)?;
+        // clip_world asks for the fluid immediately after the block at the same cell.
         self.last_block = state;
         Ok(state)
     }
@@ -885,8 +886,7 @@ impl FluidRayProvider for FluidClip<'_> {
 /// Clip a ray against blocks and optional fluids through `horizon_world::world_ray::clip_world`.
 ///
 /// When `fluids` is [`RayFluidMode::None`], `make_fluids` is never called and no fluid lookups
-/// occur. When `make_fluids` returns `None` (for example, before fluid tags are installed),
-/// every fluid mode behaves as [`RayFluidMode::None`].
+/// occur. Only water-tag matching needs installed tags.
 pub fn clip_world_with_fluids<W, F>(
     world: &mut W,
     start: Vec3,
@@ -894,7 +894,7 @@ pub fn clip_world_with_fluids<W, F>(
     blocks: RayBlockMode,
     fluids: RayFluidMode,
     max_visits: usize,
-    make_fluids: impl FnOnce() -> Option<F>,
+    make_fluids: impl FnOnce() -> F,
 ) -> std::result::Result<RayResult, RayError<W::Error>>
 where
     W: RayWorld<Block = BlockStateId>,
@@ -903,12 +903,9 @@ where
     if fluids == RayFluidMode::None {
         return clip_world(world, start, end, blocks, RayFluidMode::None, max_visits);
     }
-    let Some(provider) = make_fluids() else {
-        return clip_world(world, start, end, blocks, RayFluidMode::None, max_visits);
-    };
     let mut wrapped = FluidRays {
         world,
-        fluids: provider,
+        fluids: make_fluids(),
         last_block: BlockStateId(0),
     };
     clip_world(&mut wrapped, start, end, blocks, fluids, max_visits)
@@ -1096,13 +1093,11 @@ mod fluid_clip_tests {
                 RayBlockMode::Outline,
                 mode,
                 usize::MAX,
-                || {
-                    Some(FluidClip {
-                        world,
-                        fluids: &fluid_table,
-                        water_tag: Some(tag),
-                        shapes: &cache,
-                    })
+                || FluidClip {
+                    world,
+                    fluids: &fluid_table,
+                    water_tag: Some(tag),
+                    shapes: &cache,
                 },
             )
         };
@@ -1313,7 +1308,7 @@ mod fluid_clip_tests {
             usize::MAX,
             || {
                 builds.fetch_add(1, Ordering::Relaxed);
-                Some(CountingFluids {
+                CountingFluids {
                     inner: FluidClip {
                         world: &world,
                         fluids: &fluid_table,
@@ -1321,7 +1316,7 @@ mod fluid_clip_tests {
                         shapes: &cache,
                     },
                     lookups: &lookups,
-                })
+                }
             },
         )
         .unwrap();
@@ -1329,22 +1324,29 @@ mod fluid_clip_tests {
         assert_eq!(builds.load(Ordering::Relaxed), 0);
         assert_eq!(lookups.load(Ordering::Relaxed), 0);
 
-        // Missing tags (`make_fluids` returning `None`) reports no fluids on every mode.
-        let mut rays = MiniRayWorld {
-            world: &world,
-            shapes: shapes.clone(),
-        };
-        let no_tags = clip_world_with_fluids::<_, FluidClip<'_>>(
-            &mut rays,
-            Vec3::new(0.5, 64.5, 1.5),
-            Vec3::new(3.5, 64.5, 1.5),
-            RayBlockMode::Outline,
-            RayFluidMode::Any,
-            usize::MAX,
-            || None,
-        )
-        .unwrap();
-        assert_eq!(no_tags.hit.block, BlockPos::new(2, 64, 1));
+        // Tag availability affects only WATER, not intrinsic source/empty predicates.
+        for (mode, x) in [
+            (RayFluidMode::Any, 1),
+            (RayFluidMode::SourceOnly, 1),
+            (RayFluidMode::Water, 2),
+        ] {
+            let no_tags = clip_world_with_fluids(
+                &mut rays,
+                Vec3::new(0.5, 64.5, 1.5),
+                Vec3::new(3.5, 64.5, 1.5),
+                RayBlockMode::Outline,
+                mode,
+                usize::MAX,
+                || FluidClip {
+                    world: &world,
+                    fluids: &fluid_table,
+                    water_tag: None,
+                    shapes: &cache,
+                },
+            )
+            .unwrap();
+            assert_eq!(no_tags.hit.block, BlockPos::new(x, 64, 1));
+        }
 
         // 7. Unloaded chunk and NaN refusal without loading chunks.
         let chunks_before = world.chunks.len();
