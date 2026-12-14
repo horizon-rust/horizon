@@ -141,7 +141,8 @@ impl Game<'_> {
     }
 
     pub(super) fn menu_inventory_type(&self, menu: MenuRef) -> Option<String> {
-        if self.screen != super::Screen::Inventory || self.station.is_some() || self.mount_active() {
+        if self.screen != super::Screen::Inventory || self.station.is_some() || self.mount_active()
+        {
             return None;
         }
         self.native_client_menu_name(menu).map(str::to_owned)
@@ -167,7 +168,11 @@ impl Game<'_> {
         Some(self.inv_drag.as_ref().map_or(0, |(_, slots)| slots.len()))
     }
 
-    pub(super) fn menu_quick_move_landing(&mut self, menu: MenuRef, slot: usize) -> Option<Vec<usize>> {
+    pub(super) fn menu_quick_move_landing(
+        &mut self,
+        menu: MenuRef,
+        slot: usize,
+    ) -> Option<Vec<usize>> {
         let name = self.native_client_menu_name(menu)?;
         let source = Self::inventory_screen_slot(name, i32::try_from(slot).ok()?)?;
         let mut landing = None;
@@ -806,7 +811,8 @@ mod tests {
 
             // Single-slot drag: mod sees count 1 and can cancel cleanly.
             use horizon_client::container_screen::{Button, Release, Target};
-            game.inv_clicks.press(&Target::Slot(9), Button::Left, false, false, false);
+            game.inv_clicks
+                .press(&Target::Slot(9), Button::Left, false, false, false);
             game.inv_drag = Some((0, vec![9]));
             assert_eq!(game.menu_quick_craft_slot_count(menu), Some(1));
             assert!(game.menu_cancel_quick_craft(menu));
@@ -814,9 +820,11 @@ mod tests {
             assert!(!game.menu_cancel_quick_craft(menu));
 
             let outside = Target::<usize>::Outside;
-            game.inv_clicks.press(&outside, Button::Right, false, false, false);
+            game.inv_clicks
+                .press(&outside, Button::Right, false, false, false);
             assert_eq!(
-                game.inv_clicks.release(&outside, Button::Right, false, false, false, false),
+                game.inv_clicks
+                    .release(&outside, Button::Right, false, false, false, false),
                 Release::Click(Input::Pickup)
             );
 

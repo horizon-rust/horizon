@@ -737,10 +737,9 @@ impl Item {
             UiSoundReserve => return None,
             ChatIndicator => ChatAnimation,
             Pvp(o) => return o.parent().map(Pvp),
-            Fullbright | DynamicLights | HideBlockParticles
-            | AutoReconnect | NoAi | AgentControl | ReproKeys | Splitscreen | ChatAnimation
-            | WheelCyclesSettings | MusicPage | PackBrowser | TitleBannerParallax
-            | SpyglassPolarLook => {
+            Fullbright | DynamicLights | HideBlockParticles | AutoReconnect | NoAi
+            | AgentControl | ReproKeys | Splitscreen | ChatAnimation | WheelCyclesSettings
+            | MusicPage | PackBrowser | TitleBannerParallax | SpyglassPolarLook => {
                 return None;
             }
         })

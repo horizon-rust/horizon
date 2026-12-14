@@ -35,8 +35,10 @@ fn carry_legacy_builtin_opt_ins(
     let mut changed = false;
     for manifest in manifests {
         let id = &manifest.id;
-        if !manifest.builtin || manifest.default_enabled
-            || list.enabled.contains(id) || list.disabled.contains(id)
+        if !manifest.builtin
+            || manifest.default_enabled
+            || list.enabled.contains(id)
+            || list.disabled.contains(id)
         {
             continue;
         }
@@ -48,7 +50,9 @@ fn carry_legacy_builtin_opt_ins(
             };
             let enabled = text.lines().rev().find_map(|line| {
                 let (key, value) = line.split_once(':')?;
-                (key.trim() == entry.key).then(|| value.trim().parse::<bool>().ok()).flatten()
+                (key.trim() == entry.key)
+                    .then(|| value.trim().parse::<bool>().ok())
+                    .flatten()
             });
             if enabled != Some(true) {
                 continue;
@@ -61,7 +65,11 @@ fn carry_legacy_builtin_opt_ins(
                     &text,
                     &mut |key, value| settings.push((dir.join(key), value)),
                     &mut |key, value| {
-                        list.keys.entry(id.clone()).or_default().entry(key.to_owned()).or_insert(value);
+                        list.keys
+                            .entry(id.clone())
+                            .or_default()
+                            .entry(key.to_owned())
+                            .or_insert(value);
                     },
                 );
                 for (path, value) in settings {
@@ -385,7 +393,8 @@ mod tests {
         std::fs::write(
             player.join("horizon-extras.txt"),
             "sort:true\nsort:false\nsort:invalid\n",
-        ).unwrap();
+        )
+        .unwrap();
         super::carry_legacy_builtin_opt_ins(&legacy, &player, &manifests, &[]).unwrap();
         assert!(!legacy.join(horizon_mod_package::mod_list::FILE).exists());
         std::fs::write(

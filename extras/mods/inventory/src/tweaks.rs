@@ -7,9 +7,7 @@
 //!   item (scroll up) between the opposite inventory sides, preserving vanilla bundle scroll.
 
 use crate::plan::same_stack_kind;
-use mod_api::{
-    ClientHost, DragKind, ItemStack, MenuClick, MenuRef, MenuSlotKind, MouseButton,
-};
+use mod_api::{ClientHost, DragKind, ItemStack, MenuClick, MenuRef, MenuSlotKind, MouseButton};
 
 /// Active drag gesture tracked by Mouse Tweaks.
 #[derive(Clone, Debug)]
@@ -49,7 +47,10 @@ impl TweaksState {
         let Some(kinds) = menu.slot_kinds(host) else {
             return false;
         };
-        if !menu.inventory_type(host).is_some_and(|id| tweak_menu_supported(&id)) {
+        if !menu
+            .inventory_type(host)
+            .is_some_and(|id| tweak_menu_supported(&id))
+        {
             return false;
         }
         let held = menu.carried(host).flatten();
@@ -144,7 +145,11 @@ impl TweaksState {
     /// Handle mouse button release. Returns `true` if the release belongs to a drag taken over
     /// by Mouse Tweaks (so vanilla's release handler should not run).
     pub fn on_release(&mut self, button: i32) -> bool {
-        if self.drag.as_ref().is_some_and(|d| i32::from(d.right) != button) {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| i32::from(d.right) != button)
+        {
             return false;
         }
         self.drag.take().is_some_and(|d| d.active)
@@ -162,7 +167,10 @@ impl TweaksState {
         let Some(kinds) = menu.slot_kinds(host) else {
             return false;
         };
-        if !menu.inventory_type(host).is_some_and(|id| tweak_menu_supported(&id)) {
+        if !menu
+            .inventory_type(host)
+            .is_some_and(|id| tweak_menu_supported(&id))
+        {
             return false;
         }
         // Leave vanilla bundle scrolling alone.
@@ -325,17 +333,57 @@ fn find_pull_slots(kinds: &[MenuSlotKind], slot: usize) -> Vec<usize> {
             let table = kinds.iter().filter(|&&k| k == CraftingGrid).count() == 9;
             let container = kinds.contains(&Storage);
             let hotbar = *p < 9;
-            kinds.iter().enumerate().filter_map(|(i, k)| {
-                let eligible = if table || container {
-                    matches!(k, Storage | CraftingGrid)
-                } else {
-                    matches!(k, Player(n @ 0..=35) if (*n < 9) != hotbar)
-                };
-                eligible.then_some(i)
-            }).collect()
+            kinds
+                .iter()
+                .enumerate()
+                .filter_map(|(i, k)| {
+                    let eligible = if table || container {
+                        matches!(k, Storage | CraftingGrid)
+                    } else {
+                        matches!(k, Player(n @ 0..=35) if (*n < 9) != hotbar)
+                    };
+                    eligible.then_some(i)
+                })
+                .collect()
         }
-        Some(Storage | CraftingGrid) => kinds.iter().enumerate().rev()
-            .filter_map(|(i, k)| matches!(k, Player(0..=35)).then_some(i)).collect(),
+        Some(Storage | CraftingGrid) => kinds
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(i, k)| matches!(k, Player(0..=35)).then_some(i))
+            .collect(),
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auxiliary_release_does_not_finish_right_drag() {
+        let mut state = TweaksState {
+            drag: Some(Drag {
+                right: true,
+                held: None,
+                active: true,
+                visited: vec![1],
+            }),
+            ..Default::default()
+        };
+        assert!(!state.on_release(3));
+        assert!(state.on_release(1));
+        assert!(!state.on_release(1));
+    }
+
+    #[test]
+    fn pull_uses_table_inputs_but_not_personal_crafting_grid() {
+        use MenuSlotKind::{CraftingGrid, Player, Result};
+        let mut table = vec![Result];
+        table.extend([CraftingGrid; 9]);
+        table.extend([Player(9), Player(0)]);
+        assert_eq!(find_pull_slots(&table, 10), (1..10).collect::<Vec<_>>());
+        assert_eq!(find_pull_slots(&table, 1), [11, 10]);
+        assert_eq!(find_pull_slots(&table[5..], 5), [6]);
     }
 }
