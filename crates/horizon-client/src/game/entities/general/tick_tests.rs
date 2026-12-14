@@ -294,6 +294,7 @@ fn record_at(type_key: &str, uuid: [i32; 4], at: [f64; 3], riders: Vec<Tag>) -> 
             payload_bytes: Vec::new(),
         },
         passengers: Vec::new(),
+        base: Default::default(),
     }
     .to_tag();
     if let (Tag::Compound(map), false) = (&mut tag, riders.is_empty()) {
