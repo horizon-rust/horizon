@@ -255,6 +255,7 @@ horizon_client::game::recipe_book::CHECK_REFRESHES  #22539
 horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
 horizon_items::primary_items::PrimaryAnswerTable  #22848
 horizon_items::primary_items::PrimaryAnswers  #22848
+horizon_client::game::world_entry::Game<'_>::resolve_parts  kind=method  #22848
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
