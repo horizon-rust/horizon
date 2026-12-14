@@ -9084,7 +9084,7 @@ impl Game<'_> {
                     camera,
                     alpha as f32,
                     packed,
-                    None,
+                    posed.as_ref(),
                     out,
                 );
             } else if layers && !modded {
@@ -9116,7 +9116,7 @@ impl Game<'_> {
                 if !modded && !worn_first {
                     // Held items join the GPU path's draws, their silhouette too.
                     let skin = (skinning && silhouette_on_gpu).then_some(&mut skinned);
-                    self.mob_block_geometry(mob, camera, alpha, packed, skin, None, out);
+                    self.mob_block_geometry(mob, camera, alpha, packed, skin, posed.as_ref(), out);
                 }
                 self.mod_layer_geometry(mob, who, parts, added, alpha as f32, camera, packed, out);
             }
