@@ -102,6 +102,7 @@ fn a_pearl_feels_the_water_its_box_touches() {
         landing: &motion.landing,
         biomes: &biomes,
         behaviours: None,
+        block_registries: None,
         enabled_features: None,
         api_level: None,
         mob_griefing: true,

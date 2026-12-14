@@ -4771,7 +4771,7 @@ pub(crate) mod tests {
                 client_side: context.side() == LoopSide::Client,
             };
             let mut sound = crate::block_sounds::own(&stone);
-            crate::block_sounds::native_sound_type(
+            crate::native_client_hooks::sound_type_v2(
                 &level,
                 horizon_core::position::BlockPos::new(0, 0, 0),
                 horizon_world::registry::BlockStateId(0),

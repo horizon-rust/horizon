@@ -1,3 +1,0 @@
-ids = ["hook:sound_type", "method:BlockPart::sound_type"]
-why = "BlockPart::sound_type now receives a read-only LevelSide<'_> from the asking side instead of &dyn LoopContext, so block parts can inspect neighbouring blocks and level state when choosing a sound type (IBlockExtension.getSoundType)."
-migrate = "Update BlockPart::sound_type implementations to take level: LevelSide<'_> instead of &dyn LoopContext. Named injections request hook_version = 2. Rebuild against this SDK."

@@ -54,7 +54,7 @@ impl<'a> SoundLevel<'a> {
             behaviours: w.behaviours,
             biomes: Some(w.biomes),
             items: w.items,
-            block_registries: None,
+            block_registries: w.block_registries,
             enabled_features: w.enabled_features,
             api_level: w.api_level,
             dimension,
@@ -69,17 +69,17 @@ impl<'a> SoundLevel<'a> {
 /// answer whose volume or pitch is not finite and at least 0, or with an event that is not a
 /// `namespace:path` id, is dropped whole for the state's own. `entity` is the stepping, landing,
 /// placing or digging entity's id and type, `None` for a break or a placement by no entity. Fires
-/// on the side that plays the sound, with `level` as that side's read-only level view.
+/// on the side that plays the sound, so a listener must be a pure function of its inputs.
 #[inline(never)]
 pub fn native_sound_type(
-    level: &SoundLevel<'_>,
+    context: &LoopContext,
     pos: BlockPos,
     state: BlockStateId,
     entity: Option<(u32, &str)>,
     cause: BlockSoundCause,
     sound: &mut BlockSoundType,
 ) {
-    crate::native_client_hooks::sound_type(level, pos, state, entity, cause, sound);
+    crate::native_client_hooks::sound_type(context, pos, state, entity, cause, sound);
 }
 
 /// `sounds`, a state's own sound type (`BlockState.getSoundType()`), as the mod API's record.
@@ -98,6 +98,20 @@ pub fn own(sounds: &Sounds) -> BlockSoundType {
 /// The sound type of `state` at `pos` for `cause`: the state's own (`facts`), through
 /// [`native_sound_type`].
 pub fn sound_type(
+    context: &LoopContext,
+    facts: &BlockFacts,
+    pos: BlockPos,
+    state: BlockStateId,
+    entity: Option<(u32, &str)>,
+    cause: BlockSoundCause,
+) -> BlockSoundType {
+    let mut sound = own(&facts.get(state).sounds);
+    native_sound_type(context, pos, state, entity, cause, &mut sound);
+    sound
+}
+
+/// Ask both generations in order, starting with the state's own sound type.
+pub fn sound_type_v2(
     level: &SoundLevel<'_>,
     facts: &BlockFacts,
     pos: BlockPos,
@@ -106,7 +120,7 @@ pub fn sound_type(
     cause: BlockSoundCause,
 ) -> BlockSoundType {
     let mut sound = own(&facts.get(state).sounds);
-    native_sound_type(level, pos, state, entity, cause, &mut sound);
+    crate::native_client_hooks::sound_type_v2(level, pos, state, entity, cause, &mut sound);
     sound
 }
 
@@ -122,6 +136,6 @@ impl MobWorld<'_> {
     ) -> BlockSoundType {
         let (pos, entity) = (BlockPos::new(x, y, z), Some((m.id, m.kind.id.as_str())));
         let level = SoundLevel::from_mob_world(self);
-        sound_type(&level, self.facts, pos, state, entity, cause)
+        sound_type_v2(&level, self.facts, pos, state, entity, cause)
     }
 }
