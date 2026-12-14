@@ -137,7 +137,6 @@ impl Game<'_> {
         }
         self.tick_subtitles();
         self.tick_client_load();
-        let entity_collisions = self.player_entity_collisions();
         // Those added before it tick before it: their pushes reach this move.
         let pushed = pushed_after.add_vector(self.remote_pushes(true));
         let sprint_window = self.settings.sprint_window;
@@ -157,6 +156,7 @@ impl Game<'_> {
         if let Some(player) = player {
             self.native_player_tick_pre(mod_api::__private::PlayerTickPreCall { player });
         }
+        let entity_collisions = self.player_entity_collisions();
         let result = horizon_client::block_contact::in_client_level(self.dim.id(), || {
             self.tick_local_player(entity_collisions, pushed, sprint_window, pre_hook_gliding)
         });
@@ -315,24 +315,30 @@ impl Game<'_> {
                         .map(|m| (m.id, m.bounds())),
                 );
             }
-            let mut motion = MotionWorld {
-                entities: &entity_collisions,
-                player,
-                scene: &mut self.world,
-                assets: &self.pack.assets,
-                collision_binding: self.collision,
-                resources: self.motion,
-                health: &self.health_resources,
-                loop_context: &self.loop_context,
-                damage_hooks: &self.damage_hooks,
-                tag_items: None,
-                block_registries: None,
-            };
-            if bypass_square_movement {
-                motion.controlled_simulation_tick_with_linear_stick(keys, sprint_window)?;
-            } else {
-                motion.controlled_simulation_tick_with_sprint_window(keys, sprint_window)?;
-            }
+            self.with_local_player_section_observer(|game| -> Result<()> {
+                let Some(player) = game.player.as_mut() else {
+                    return Ok(());
+                };
+                let mut motion = MotionWorld {
+                    entities: &entity_collisions,
+                    player,
+                    scene: &mut game.world,
+                    assets: &game.pack.assets,
+                    collision_binding: game.collision,
+                    resources: game.motion,
+                    health: &game.health_resources,
+                    loop_context: &game.loop_context,
+                    damage_hooks: &game.damage_hooks,
+                    tag_items: None,
+                    block_registries: None,
+                };
+                if bypass_square_movement {
+                    motion.controlled_simulation_tick_with_linear_stick(keys, sprint_window)?;
+                } else {
+                    motion.controlled_simulation_tick_with_sprint_window(keys, sprint_window)?;
+                }
+                Ok(())
+            })?;
         } else {
             // LivingEntity.baseTick counts hurtTime down for a dead or riding
             // player too (controlled_simulation_tick does it otherwise): left
@@ -359,6 +365,9 @@ impl Game<'_> {
                 passenger.passenger_block_effects_tick()?;
             }
         }
+        let Some(player) = self.player.as_mut() else {
+            return Ok(());
+        };
         // Player.tick holds the player at the world's edge after the move: X
         // and Z clamp, Y does not (Player.java:264-265). A passenger is left
         // alone: Entity.rideTick runs Player.tick and only then seats the rider
