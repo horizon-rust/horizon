@@ -10,6 +10,7 @@ fn enchant_applies_to_targeted_mob_held_item() {
     with_game(|game| {
         game.build_registries();
         game.set_allow_commands(true);
+        assert!(game.run_command("difficulty normal"));
         assert!(game.run_command(
             r#"summon minecraft:zombie 0.5 100 0.5 {NoAI:1b,Tags:["armed_mob"],equipment:{mainhand:{id:"minecraft:iron_sword",count:1}}}"#,
         ));
@@ -71,5 +72,29 @@ fn enchant_applies_to_targeted_mob_held_item() {
         let armed_mob = game.mobs.iter().find(|m| m.id == armed_id).unwrap();
         let stack = finalize::item_stack(armed_mob, finalize::MAINHAND).expect("held iron sword");
         assert_eq!(stack.enchantment_level("minecraft:fire_aspect"), 1);
+
+        // An armor stand's held item is enchanted the same way.
+        assert!(game.run_command(
+            r#"summon minecraft:armor_stand 4.5 100 0.5 {NoGravity:1b,Tags:["armed_stand"],equipment:{mainhand:{id:"minecraft:iron_sword",count:1}}}"#,
+        ));
+        let stand_id = game
+            .armor_stands
+            .last()
+            .expect("summoned armor stand")
+            .id;
+        assert!(game.run_command(
+            "enchant @e[tag=armed_stand,limit=1] minecraft:sharpness 2"
+        ));
+        let feedback = serde_json::to_string(&game.ui.chat.recent_components(1)).unwrap();
+        assert!(
+            feedback.contains("commands.enchant.success.single"),
+            "expected success feedback, got: {feedback}"
+        );
+        let stand = game.armor_stands.iter().find(|a| a.id == stand_id).unwrap();
+        let stack = stand
+            .equipment
+            .get(finalize::MAINHAND)
+            .expect("held iron sword");
+        assert_eq!(stack.enchantment_level("minecraft:sharpness"), 2);
     });
 }
