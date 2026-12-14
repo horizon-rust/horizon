@@ -459,7 +459,10 @@ struct GameLevel<'w> {
     /// `Level.isClientSide`: a client's copy of the level (a guest of a LAN
     /// world, a window on its server thread, a dedicated server's client).
     client_side: bool,
-    /// Only the integrated or dedicated server dispatches native observations.
+    /// Writes from client-side block behaviour (e.g. piston replay). The
+    /// client host can read the level again once the adapter releases it.
+    client_block_changes: Vec<(BlockPos, BlockStateId, BlockStateId)>,
+    /// Only the integrated or dedicated server dispatches server observations.
     native_authoritative: bool,
     native_player: Option<u128>,
     /// The acting player's entity id, beside `native_player`.
@@ -3383,6 +3386,7 @@ impl Game<'_> {
             open_containers: &open_containers,
             golem_chests: &golem_chests,
             client_side: self.remote.is_some(),
+            client_block_changes: Vec::new(),
             native_authoritative,
             native_player: self.lan_acting_uuid,
             native_player_entity: self.lan_acting_entity.map(|id| id as i32),
@@ -3397,6 +3401,9 @@ impl Game<'_> {
             drop_into: None,
         };
         let result = f(self.res.behaviours(), &mut level, &mut self.block_ticks);
+        for (pos, old, new) in level.client_block_changes {
+            self.client_block_changed(pos, old, new, false);
+        }
         self.flush_spill();
         if self.lan.is_some() {
             self.flush_lan_particles();
