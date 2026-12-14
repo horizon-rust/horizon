@@ -191,6 +191,9 @@ pub struct Session {
     pub level: i32,
     /// A villager (progress bar, restocks, level-ups), not a wandering trader.
     pub villager: bool,
+    /// `Merchant.isClientSide`: a server's merchant on its client
+    /// (`ClientSideMerchant`), which only predicts a trade's use and xp.
+    pub client_side: bool,
     /// `minecraft:` ids of the profession and villager type.
     pub profession: String,
     pub variant: String,
@@ -208,6 +211,8 @@ pub struct Session {
     pub future_xp: i32,
     /// `Mob.ambientSoundTime`.
     pub ambient_sound_time: i32,
+    /// `Mob.getAmbientSoundInterval`.
+    pub ambient_sound_interval: i32,
     /// `Villager.lastTradedPlayer` is set: the TRADE reputation event is due.
     pub last_traded: bool,
     pub events: Vec<Event>,
@@ -219,6 +224,7 @@ impl Session {
             xp: 0,
             level: 1,
             villager,
+            client_side: false,
             profession: String::new(),
             variant: "minecraft:plains".into(),
             random: horizon_core::random::LegacyRandom::new(0),
@@ -230,9 +236,15 @@ impl Session {
             active: None,
             future_xp: 0,
             ambient_sound_time: 0,
+            ambient_sound_interval: 80,
             last_traded: false,
             events: Vec::new(),
         }
+    }
+    /// Copy the trading mob's ambient sound clock and interval into this session.
+    pub fn take_mob_clock(&mut self, mob: &crate::mobs::Mob) {
+        self.ambient_sound_time = mob.ambient_timer;
+        self.ambient_sound_interval = mob.ambient_interval();
     }
     /// `Merchant.showProgressBar` / `canRestock`.
     pub fn show_progress(&self) -> bool {
@@ -264,8 +276,14 @@ impl Session {
             return false;
         };
         offer.uses += 1;
+        if self.client_side {
+            // `ClientSideMerchant.notifyTrade`, then `MerchantResultSlot.onTake`'s
+            // `overrideXp`: the server rewards the trade and says so.
+            self.xp += offer.xp;
+            return false;
+        }
         let offer = offer.clone();
-        self.ambient_sound_time = -80;
+        self.ambient_sound_time = self.ambient_sound_interval.wrapping_neg();
         self.events
             .push(Event::Traded(index, Box::new(offer.clone())));
         let mut prices = false;
@@ -320,10 +338,11 @@ impl Session {
         self.sequences.insert(sequence, random);
         out
     }
-    /// `AbstractVillager.notifyTradeUpdated`.
+    /// `AbstractVillager.notifyTradeUpdated` (`ClientSideMerchant`'s says nothing).
     pub fn notify_trade_updated(&mut self, has_result: bool) {
-        if self.ambient_sound_time > -80 + 20 {
-            self.ambient_sound_time = -80;
+        let reset = self.ambient_sound_interval.wrapping_neg();
+        if !self.client_side && self.ambient_sound_time > reset.wrapping_add(20) {
+            self.ambient_sound_time = reset;
             let pitch = self.voice_pitch();
             self.events.push(Event::TradeUpdated(has_result, pitch));
         }
@@ -335,6 +354,7 @@ impl Session {
 }
 
 /// The trade registries.
+#[derive(Clone)]
 pub struct Trades {
     pub professions: std::sync::Arc<crate::mobs::villager::ResolvedProfessions>,
     pub trades: HashMap<String, Value>,
@@ -368,6 +388,11 @@ impl Trades {
         walk(&data.join("trade_set"), &mut sets);
         let mut raw_potions = HashMap::new();
         walk(&data.join("tags/potion"), &mut raw_potions);
+        // A pack's filter hides the game's own files (`FallbackResourceManager`).
+        trades.retain(|id, _| !overlay.hides_id("villager_trade", id));
+        raw_tags.retain(|id, _| !overlay.hides_id("tags/villager_trade", id));
+        sets.retain(|id, _| !overlay.hides_id("trade_set", id));
+        raw_potions.retain(|id, _| !overlay.hides_id("tags/potion", id));
         // The packs' trade files: a trade or set's top pack file replaces
         // the game's own (`SimpleJsonResourceReloadListener` sees one
         // resource per id), a tag's entries join in pack order with a
@@ -618,8 +643,15 @@ fn cost<R: RandomSource>(items: &Items, v: &Value, additional: i32, random: &mut
     let count = v.get("count").map_or(1, |v| int_provider(v, random));
     let count = count.wrapping_add(additional).clamp(0, max);
     let mut stack = ItemStack::new(id, count as u32);
-    if let Some(potion) = v["components"]["minecraft:potion_contents"]["potion"].as_str() {
-        stack = stack.with_potion(potion);
+    // `TradeCost.toItemCost` builds the payment stack from the trade's exact
+    // component predicate (`DataComponentExactPredicate.asPatch`): potion
+    // contents and stack limits both land on the cost, and the price clamp
+    // reads the stack's own limit.
+    if let Some(components) = v.get("components") {
+        let (damage, extra) =
+            crate::item_data::decode_components(Some(&crate::scoreboard::json_to_tag(components)));
+        stack.damage = damage;
+        stack.extra = extra;
     }
     ItemCost { stack }
 }
@@ -962,6 +994,85 @@ mod tests {
         assert_eq!(o.cost_a_count(&items), 1);
     }
 
+    /// `MerchantOffer.getModifiedCostCount` clamps to the payment stack's own
+    /// `getMaxStackSize`, which a saved or networked offer can override.
+    #[test]
+    fn cost_clamps_to_the_payments_own_stack_limit() {
+        let items = items();
+        let mut o = offer(10, None);
+        // 10 + floor(10 * 20 * 0.2) = 50.
+        o.demand = 20;
+        assert_eq!(o.cost_a_count(&items), 50);
+        o.base_cost_a.stack.data_mut().set_other(
+            "minecraft:max_stack_size",
+            Some(horizon_core::nbt::Tag::Int(16)),
+        );
+        assert_eq!(o.cost_a_count(&items), 16);
+        // A removed limit is `getOrDefault(MAX_STACK_SIZE, 1)`: one, not the item's.
+        o.base_cost_a
+            .stack
+            .data_mut()
+            .set_other("minecraft:max_stack_size", None);
+        o.base_cost_a.stack.data_mut().set_other(
+            "!minecraft:max_stack_size",
+            Some(horizon_core::nbt::Tag::compound(Vec::<(
+                &str,
+                horizon_core::nbt::Tag,
+            )>::new())),
+        );
+        assert_eq!(o.cost_a_count(&items), 1);
+    }
+
+    /// `TradeCost.toItemCost` builds the payment with the trade's exact
+    /// component predicate (`DataComponentExactPredicate.asPatch`), so the
+    /// payment must match it and the price clamp reads its stack limit.
+    #[test]
+    fn trade_costs_keep_their_exact_components() {
+        let items = items();
+        let mut random = sequence_random(1, "cost");
+        let t = json!({
+            "id": "minecraft:emerald",
+            "count": 4,
+            "components": {"minecraft:max_stack_size": 16}
+        });
+        let c = cost(&items, &t, 0, &mut random);
+        assert_eq!(c.stack.count, 4);
+        assert_eq!(
+            c.stack
+                .data()
+                .and_then(|d| d.other("minecraft:max_stack_size")),
+            Some(&horizon_core::nbt::Tag::Int(16))
+        );
+        let mut priced = offer(4, None);
+        priced.base_cost_a = c;
+        priced.demand = 20;
+        assert_eq!(priced.cost_a_count(&items), 16);
+        let plain = ItemStack::new("minecraft:emerald", 16);
+        assert!(!priced.base_cost_a.test(&plain));
+        let mut matching = plain.clone();
+        matching.data_mut().set_other(
+            "minecraft:max_stack_size",
+            Some(horizon_core::nbt::Tag::Int(16)),
+        );
+        assert!(priced.base_cost_a.test(&matching));
+        assert_eq!(
+            priced
+                .cost_a(&items)
+                .data()
+                .and_then(|d| d.other("minecraft:max_stack_size")),
+            Some(&horizon_core::nbt::Tag::Int(16))
+        );
+        // The one exact component vanilla's own trade data uses stays modelled.
+        let potion = json!({
+            "id": "minecraft:potion",
+            "components": {"minecraft:potion_contents": {"potion": "minecraft:swiftness"}}
+        });
+        assert_eq!(
+            cost(&items, &potion, 0, &mut random).stack.potion(),
+            Some("minecraft:swiftness")
+        );
+    }
+
     #[test]
     fn restocks_twice_a_day() {
         let mut t = Trader {
@@ -1173,6 +1284,55 @@ mod tests {
         );
         assert_eq!(o.base_cost_a.stack.count, 7);
         assert_eq!(o.cost_b.unwrap().stack.count, 2);
+    }
+
+    #[test]
+    fn a_trade_resets_the_mobs_ambient_clock_to_its_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("entity-types.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "bird:trader": {
+                    "template": "minecraft:villager",
+                    "sounds": {"ambient_interval": 200}
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let attributes =
+            horizon_world::attributes::entity::Catalog::from_json(&serde_json::json!({
+                "data_version": horizon_world::DATA_VERSION,
+                "attributes": [],
+                "entities": {},
+            }))
+            .unwrap();
+        let types = crate::mobs::MobTypes::load_for_server(dir.path(), &attributes).unwrap();
+        let mob = crate::mobs::Mob::new(
+            1,
+            Arc::new(types.types["bird:trader"].clone()),
+            horizon_core::geometry::Vec3::ZERO,
+            0.0,
+        );
+        let mut session = Session::new(vec![offer(1, None)], true);
+        session.take_mob_clock(&mob);
+        assert_eq!(session.ambient_sound_interval, 200);
+        let items = crate::enchant::tests::sample_items();
+        session.notify_trade(0, None, &items);
+        assert_eq!(session.ambient_sound_time, -200);
+
+        session.events.clear();
+        session.ambient_sound_time = -180;
+        session.notify_trade_updated(true);
+        assert!(session.events.is_empty());
+
+        session.ambient_sound_time = -179;
+        session.notify_trade_updated(true);
+        assert_eq!(session.ambient_sound_time, -200);
+        assert!(matches!(
+            session.events.as_slice(),
+            [Event::TradeUpdated(true, _)]
+        ));
     }
 }
 

@@ -30,7 +30,9 @@ pub struct MovingPiston {
     /// `PistonMovingBlockEntity.deathTicks`: on a client the entity waits
     /// five ticks past progress 1.0 before placing the block itself.
     pub death_ticks: i32,
-    /// Identity of this block entity (a replaced entity is a new ticker).
+    /// Identity of this block entity (a replaced entity is a new ticker),
+    /// from [`horizon_core::ticker_seq`]: it also says when its ticker joined
+    /// the list, against the other block entities' tickers.
     pub id: u64,
 }
 impl MovingPiston {
@@ -144,6 +146,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     /// `BlockState.triggerEvent`.
     fn trigger_event(&mut self, state: BlockStateId, pos: BlockPos, a: i32, b: i32) -> bool {
+        // A piston template would extend or retract; one already moving still lands.
+        if self.level.template_suppressed(state) {
+            return false;
+        }
         let data = self.b.data(state);
         if data.is(super::classes::Class::PistonBase) {
             self.piston_trigger_event(pos, state, a, b)
@@ -315,7 +321,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 && piston.extending
                 && (piston.progress_o < 0.5
                     || self.level.game_time() == piston.last_ticked
-                    || self.ticks.handling_tick)
+                    || self.ticks.is_handling_tick())
             {
                 event = 2;
             }
@@ -466,10 +472,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         };
         let next = self.state(r.start);
         if !self.is_pushable(next, r.start, r.push_direction, false, r.piston_direction) {
-            if r.extending
-                && self.b.piston_reaction(next) == PushReaction::Popped
-                && self.is_pushable(next, r.start, r.push_direction, true, r.piston_direction)
-            {
+            // PistonStructureResolver.resolve(): a POPPED block is destroyed
+            // even at the build limit, where isPushable fails on the Y bound.
+            if r.extending && self.b.piston_reaction(next) == PushReaction::Popped {
                 r.to_destroy.push(r.start);
                 return Ok(r);
             }
@@ -716,7 +721,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 b.fluid(state),
             );
             self.set_block(*pos, b.air(), 18);
-            self.game_event(*pos, "minecraft:block_destroy");
+            self.game_event_state(*pos, "minecraft:block_destroy", state);
             to_update.push(state);
         }
         for (i, pos) in to_push.iter().enumerate().rev() {
@@ -848,7 +853,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 volume: 0.5,
                 pitch,
             });
-            self.game_event(pos, "minecraft:block_activate");
+            self.game_event_state(pos, "minecraft:block_activate", extended_state);
         } else if a == 1 || a == 2 {
             self.moving_piston_final_tick(rel(pos, direction));
             let moving = self.moving_piston_state(direction, sticky);
@@ -917,7 +922,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 volume: 0.5,
                 pitch,
             });
-            self.game_event(pos, "minecraft:block_deactivate");
+            self.game_event_state(pos, "minecraft:block_deactivate", moving);
         }
         !refused
     }
@@ -943,8 +948,24 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
 }
 
 impl Behaviours {
+    /// `ServerLevel.tick`'s block phases for a caller with nothing to do
+    /// between them: the scheduled block and fluid ticks, then the block
+    /// events, inside the tick's `handlingTick`
+    /// ([`Ticks::begin_handling_tick`] … [`Ticks::end_handling_tick`],
+    /// ServerLevel.java:360 sets it, :394-396 runs the ticks, :409 the
+    /// events, :412 clears it). The game splits the same span to apply each
+    /// scheduled tick's side effects (level events, spilled items) before the
+    /// next runs, as vanilla runs them inline.
+    pub fn tick_level_blocks<L: LevelAccess + ?Sized>(&self, level: &mut L, ticks: &mut Ticks) {
+        ticks.begin_handling_tick();
+        self.tick_scheduled(level, ticks);
+        self.run_block_events(level, ticks);
+        ticks.end_handling_tick();
+    }
     /// `ServerLevel.runBlockEvents`: run queued block events (piston moves).
-    /// Call once per tick after scheduled and random ticks.
+    /// Call once per tick after scheduled and random ticks, inside the level
+    /// tick's `handlingTick` ([`Ticks::begin_handling_tick`]): vanilla runs
+    /// these events at ServerLevel.java:409, between :360 and :412.
     pub fn run_block_events<L: LevelAccess + ?Sized>(&self, level: &mut L, ticks: &mut Ticks) {
         let mut reschedule = Vec::new();
         while let Some(event) = ticks.pop_block_event() {
@@ -954,14 +975,20 @@ impl Behaviours {
             }
             let mut sim = self.sim(level, ticks);
             let state = sim.state(event.pos);
+            let cause = super::change_cause::active().then(|| sim.tick_cause(state));
             if self.block(state) == event.block
-                && sim.trigger_event(
-                    event.note_override.map_or(state, |(instrument, note)| {
-                        sim.note_played_state(state, instrument, note)
-                    }),
-                    event.pos,
-                    event.param_a,
-                    event.param_b,
+                && super::change_cause::scope(
+                    || cause.unwrap_or(super::change_cause::ChangeCause::Natural),
+                    || {
+                        sim.trigger_event(
+                            event.note_override.map_or(state, |(instrument, note)| {
+                                sim.note_played_state(state, instrument, note)
+                            }),
+                            event.pos,
+                            event.param_a,
+                            event.param_b,
+                        )
+                    },
                 )
             {
                 // ServerLevel.runBlockEvents broadcasts a handled event to
@@ -981,7 +1008,10 @@ impl Behaviours {
     }
     /// `Level.tickBlockEntities` for moving pistons (the only block entities
     /// whose ticking changes blocks). Entries added during the pass wait for
-    /// the next tick, as vanilla's pending tickers do.
+    /// the next tick, as vanilla's pending tickers do. Outside the level
+    /// tick's `handlingTick`: vanilla ticks block entities at
+    /// ServerLevel.java:455, below :412, so a neighbour change a piston's
+    /// `finalTick` makes here answers `checkIfExtend` with event 1.
     pub fn tick_block_entities<L: LevelAccess + ?Sized>(&self, level: &mut L, ticks: &mut Ticks) {
         let tickers: Vec<(BlockPos, u64)> = ticks
             .moving_pistons
@@ -989,11 +1019,26 @@ impl Behaviours {
             .map(|(p, m)| (*p, m.id))
             .collect();
         for (pos, id) in tickers {
-            if !level.is_ticking_chunk(pos.chunk()) || !ticks.moving_piston_has(pos, id) {
-                continue;
-            }
-            self.sim(level, ticks).moving_piston_tick(pos);
+            self.tick_moving_piston(level, ticks, pos, id);
         }
+    }
+    /// One ticker of [`Self::tick_block_entities`]: the moving piston at `pos`
+    /// whose block entity is `id`, unless an earlier ticker replaced or
+    /// removed it, or its chunk does not tick.
+    pub fn tick_moving_piston<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        id: u64,
+    ) {
+        if !level.is_ticking_chunk(pos.chunk()) || !ticks.moving_piston_has(pos, id) {
+            return;
+        }
+        super::change_cause::scope(
+            || super::change_cause::ChangeCause::Piston,
+            || self.sim(level, ticks).moving_piston_tick(pos),
+        );
     }
     /// `ClientLevel.blockEvent`: the client re-runs the block's
     /// `triggerEvent` on its own level (a piston's `moveBlocks` builds the

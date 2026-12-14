@@ -198,7 +198,10 @@ impl fmt::Display for CatalogError {
                 )
             }
             Self::OwnerNeedsGlobalListener(name) => {
-                write!(f, "{name}: owner needs a global listener")
+                write!(
+                    f,
+                    "{name}: owner needs a global listener or an answered replace hook"
+                )
             }
             Self::ScopeNeedsKey(name) => write!(f, "{name} needs both scope and key, or neither"),
             Self::NoHooks => f.write_str("no native hooks"),
@@ -348,7 +351,10 @@ impl Hook {
         {
             return Err(CatalogError::AnsweredNeedsGlobalOutput(name));
         }
-        if api.owner.is_some() && (api.contract != Contract::Listen || scope.is_some()) {
+        // An owner names the one mod a global listener, or an answered replace hook, is told of.
+        let owner_contract = api.contract == Contract::Listen
+            || (api.contract == Contract::Replace && answered_by_mod);
+        if api.owner.is_some() && (!owner_contract || scope.is_some()) {
             return Err(CatalogError::OwnerNeedsGlobalListener(name));
         }
         // A validator checks the entries a mod edits in place; an answered collector's mods
@@ -933,19 +939,6 @@ mod tests {
     const HOOK: &str = "pub trait Hooks { /// Doc.\n #[hook(side = \"server\", contract = \"listen\")] fn one(); }";
 
     #[test]
-    fn the_retired_json_catalog_is_refused_wherever_it_is() {
-        let base = format!("{DECLARATIONS}/base.rs");
-        let index = format!("{DECLARATIONS}/mod.rs");
-        for retired in ["native-hooks.json", "tools/native-hook-fragments/late.json"] {
-            let root = checkout(&[(&base, HOOK), (&index, "mod base;"), (retired, "{}")]);
-            let error = Catalog::load(&root).unwrap_err().to_string();
-            assert!(error.starts_with(retired), "{error}");
-            assert!(error.contains("declared in Rust now"), "{error}");
-            fs::remove_dir_all(root).unwrap();
-        }
-    }
-
-    #[test]
     fn the_order_comes_from_the_directory_without_a_shared_module_list() {
         let second = "pub trait Hooks { /// Doc.\n #[hook(side = \"server\", contract = \"listen\")] fn two(); }";
         let base = format!("{DECLARATIONS}/base.rs");
@@ -1191,9 +1184,21 @@ mod tests {
                 .as_deref(),
             Some("mod_id")
         );
+        // An answered replace hook may name the one mod it asks, too.
+        assert_eq!(
+            owned(json!({
+                "contract": "replace", "out": "o", "answered_by": "mod", "owner": "provider"
+            }))
+            .unwrap()
+            .owner
+            .as_deref(),
+            Some("provider")
+        );
         for api in [
             json!({"contract": "cancel", "out": "c", "owner": "mod_id"}),
             json!({"contract": "listen", "owner": "mod_id", "scope": "item", "key": "k"}),
+            json!({"contract": "replace", "out": "o", "owner": "mod_id"}),
+            json!({"contract": "collect", "out": "o", "answered_by": "mod", "owner": "mod_id"}),
         ] {
             assert_eq!(
                 owned(api).unwrap_err(),

@@ -211,7 +211,8 @@ impl Config {
                 let size = |key: &str| -> Result<Option<u32>, String> {
                     match t.get(key) {
                         None => Ok(None),
-                        Some(v) => match v.as_u64() {
+                        // ExtraCodecs.POSITIVE_INT: an int from 1 up.
+                        Some(v) => match v.as_u64().and_then(|n| i32::try_from(n).ok()) {
                             Some(n) if n > 0 => Ok(Some(n as u32)),
                             _ => Err(format!("target {id}: a bad {key}")),
                         },
@@ -757,26 +758,19 @@ impl PostEffects {
         let (tx, rx) = mpsc::channel();
         let (device, queue, root) = (device.clone(), queue.clone(), root.to_owned());
         let format = format.remove_srgb_suffix();
-        let spawned = std::thread::Builder::new()
-            .name("Post effects".into())
-            .spawn({
-                let ids = ids.clone();
-                move || {
-                    for id in ids {
-                        let mut chain = Self::load(&root, &device, &queue, &id, &Extras::default());
-                        if let Ok(Some(chain)) = &mut chain {
-                            for pass in &mut chain.passes {
-                                if let Some(translated) = &mut pass.translated {
-                                    translated.ensure_pipeline(&device, format);
-                                }
-                            }
-                        }
-                        if tx.send((id, chain)).is_err() {
-                            return;
-                        }
+        // wgpu validates each pass's module again, and runs its backend, on this thread.
+        let spawned = horizon_shaders::spawn_on_glsl_stack("Post effects", {
+            let ids = ids.clone();
+            move || {
+                for id in ids {
+                    let chain =
+                        Self::load_checked(&root, &device, &queue, &id, &Extras::default(), format);
+                    if tx.send((id, chain)).is_err() {
+                        return;
                     }
                 }
-            });
+            }
+        });
         if let Ok(worker) = spawned {
             #[cfg(test)]
             self.test_workers.push(worker);
@@ -860,6 +854,32 @@ impl PostEffects {
             })
     }
 
+    /// `load`, then the pipelines for `format`, in an error scope of their own: whatever
+    /// the GPU refuses in a pack's chain fails that chain (`failedPostEffects`) instead
+    /// of the frame it was loaded in.
+    fn load_checked(
+        root: &ResourceSource,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: &str,
+        extras: &Extras,
+        format: wgpu::TextureFormat,
+    ) -> Result<Option<Chain>, String> {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut chain = Self::load(root, device, queue, id, extras);
+        if let Ok(Some(chain)) = &mut chain {
+            for pass in &mut chain.passes {
+                if let Some(translated) = &mut pass.translated {
+                    translated.ensure_pipeline(device, format);
+                }
+            }
+        }
+        match pollster::block_on(scope.pop()) {
+            Some(e) => Err(e.to_string()),
+            None => chain,
+        }
+    }
+
     /// `PostChain.load` for the file of `id`: `Ok(None)` when it does not exist,
     /// except registered spectator chains, whose missing resources are diagnosed.
     fn load(
@@ -878,6 +898,15 @@ impl PostEffects {
                 .targets
                 .entry(target.clone())
                 .or_insert_with(|| t.clone());
+        }
+        // A target the GPU cannot make fails the chain, rather than the frame.
+        let max = device.limits().max_texture_dimension_2d;
+        if let Some((target, _)) = config
+            .targets
+            .iter()
+            .find(|(_, t)| t.width.is_some_and(|w| w > max) || t.height.is_some_and(|h| h > max))
+        {
+            return Err(format!("target {target} is larger than {max} pixels"));
         }
         // isPostEffectValid / LevelTargetBundle.MAIN_TARGETS: the frame is the one
         // external target Horizon has.
@@ -1118,22 +1147,9 @@ impl PostEffects {
         Ok(pass)
     }
 
-    /// `textures/effect/<location>.png` as a texture (`PostChain.createPass`'s `TextureInput`).
-    fn image(
-        root: &ResourceSource,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        location: &str,
-    ) -> Result<(wgpu::Texture, wgpu::TextureView, [u32; 2]), String> {
-        let (ns, path) = location.split_once(':').unwrap_or(("minecraft", location));
-        let file = format!("assets/{ns}/textures/effect/{path}.png");
-        let bytes = root.read(&file).map_err(|e| format!("{file}: {e}"))?;
-        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-        // As the other resource-pack images: stb_image never checks chunk CRCs.
-        decoder.ignore_checksums(true);
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-        let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
-        let mut data = vec![0; reader.output_buffer_size().ok_or("a huge image")?];
+    /// A post effect image's PNG `bytes` as its frame and RGBA pixels.
+    fn decode_image(bytes: Vec<u8>) -> Result<(png::OutputInfo, Vec<u8>), String> {
+        let (mut reader, mut data) = crate::hud::read_png(bytes)?;
         let info = reader.next_frame(&mut data).map_err(|e| e.to_string())?;
         let rgba: Vec<u8> = match info.color_type {
             png::ColorType::Rgba => data[..info.buffer_size()].to_vec(),
@@ -1155,6 +1171,27 @@ impl PostEffects {
                 .collect(),
             png::ColorType::Indexed => return Err("an indexed image".into()),
         };
+        Ok((info, rgba))
+    }
+
+    /// `textures/effect/<location>.png` as a texture (`PostChain.createPass`'s `TextureInput`).
+    fn image(
+        root: &ResourceSource,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        location: &str,
+    ) -> Result<(wgpu::Texture, wgpu::TextureView, [u32; 2]), String> {
+        let (ns, path) = location.split_once(':').unwrap_or(("minecraft", location));
+        let file = format!("assets/{ns}/textures/effect/{path}.png");
+        let bytes = root.read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let (info, rgba) = Self::decode_image(bytes)?;
+        let max = device.limits().max_texture_dimension_2d;
+        if info.width == 0 || info.height == 0 || info.width > max || info.height > max {
+            return Err(format!(
+                "{file}: {}x{} is not a size the GPU can make",
+                info.width, info.height
+            ));
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Post effect image"),
             size: wgpu::Extent3d {
@@ -1234,6 +1271,7 @@ impl PostEffects {
         self.use_root(req.root);
         self.collect_preloaded();
         self.extra_blocks = req.extras.map(|e| e.blocks.clone()).unwrap_or_default();
+        let format = frame.format().remove_srgb_suffix();
         let mut applied = Vec::new();
         for effect in req.effects {
             let id = normalise(effect);
@@ -1244,14 +1282,15 @@ impl PostEffects {
             if !self.chains.contains_key(&id) {
                 let empty = Extras::default();
                 let extras = req.extras.unwrap_or(&empty);
-                let loaded = match Self::load(&self.root, device, queue, &id, extras) {
-                    Ok(chain) => chain,
-                    Err(e) => {
-                        log::warn!("Failed to load post effect {id}: {e}");
-                        self.failed.insert(id.clone());
-                        None
-                    }
-                };
+                let loaded =
+                    match Self::load_checked(&self.root, device, queue, &id, extras, format) {
+                        Ok(chain) => chain,
+                        Err(e) => {
+                            log::warn!("Failed to load post effect {id}: {e}");
+                            self.failed.insert(id.clone());
+                            None
+                        }
+                    };
                 self.chains.insert(id.clone(), loaded);
             }
             if matches!(self.chains.get(&id), Some(Some(_))) {
@@ -1261,7 +1300,6 @@ impl PostEffects {
         if applied.is_empty() {
             return false;
         }
-        let format = frame.format().remove_srgb_suffix();
         if self.work.as_ref().is_none_or(|(t, _)| {
             t.size().width != size[0] || t.size().height != size[1] || t.format() != format
         }) {
@@ -1903,6 +1941,8 @@ mod tests {
         // 0x81FF0000: alpha 129, red 255.
         assert_eq!(t.clear, [1.0, 0.0, 0.0, 129.0 / 255.0]);
         assert!(Config::parse(r#"{"targets":{"a":{"width":0}}}"#).is_err());
+        // Past an int: refused, not wrapped round to 0.
+        assert!(Config::parse(r#"{"targets":{"a":{"width":4294967296}}}"#).is_err());
     }
 
     #[test]
@@ -2586,6 +2626,25 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod effect_image_size_tests {
+    /// A post effect image whose header claims more pixels than a full atlas fails the chain as
+    /// an undecodable one does, before memory for its pixels is reserved.
+    #[test]
+    fn an_effect_image_claiming_a_huge_size_is_refused() {
+        let png = crate::hud::claimed_size_png(16_385, 16_384);
+        let error = super::PostEffects::decode_image(png).unwrap_err();
+        assert!(error.contains("16385x16384 PNG is larger"), "{error}");
+    }
+
+    #[test]
+    fn an_effect_image_still_decodes() {
+        let (info, rgba) = super::PostEffects::decode_image(crate::hud::grey_png(4, 2)).unwrap();
+        assert_eq!((info.width, info.height), (4, 2));
+        assert_eq!(rgba, [128, 128, 128, 255].repeat(8));
     }
 }
 

@@ -4,21 +4,35 @@
 //! draws it with (a mod's renderer for its type, else its model, then the
 //! mods' layers), then seen as the inventory's player is (`draw_player_preview`):
 //! the box's centre, `size` pixels a block, turned, depth-sorted, back faces
-//! culled and lit by `Lighting.ENTITY_IN_UI`.
+//! culled where the model's render type culls them (as in the world) and lit by
+//! `Lighting.ENTITY_IN_UI`.
 //!
 //! Nothing here runs unless a mod calls `DrawContext::entity`. The buffers and
 //! the entities made for `GuiEntity::Kind` are kept per thread and reused, so a
 //! screen drawing the same entity every frame makes it once and allocates
 //! nothing once the buffers have grown.
-use super::{Game, commands::Target};
+use super::{Game, WorldRest, commands::Target, remote::OwnProfile};
 use glam::{DVec3, Mat4, Vec3};
-use horizon_client::{hud::HudBatch, mesher::Vertex, mobs::Mob};
+use horizon_client::{
+    auth::AuthSession,
+    hud::{HudBatch, Rect},
+    mesher::Vertex,
+    mobs::Mob,
+    skins,
+};
 use horizon_core::{
     geometry::Vec3 as Position,
     nbt::{Compound, JavaString, Tag},
 };
-use mod_api::{GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView};
-use std::{cell::RefCell, sync::Arc};
+use mod_api::{
+    GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView, GuiPlayerProfile,
+    GuiPlayerProfileError, GuiPlayerSkinError, Identifier, PlayerModel,
+};
+use std::{
+    cell::RefCell,
+    sync::{Arc, Weak},
+    time::{Duration, Instant},
+};
 
 /// How many entities made for `GuiEntity::Kind` are kept: a mob page shows a
 /// few at once, and a learner's four models.
@@ -31,8 +45,9 @@ struct Made {
     mob: Mob,
 }
 
-/// A face of the entity as seen: its depth, corners, UVs and ABGR colour.
-type SeenQuad = (f32, [[f32; 3]; 4], [[f32; 2]; 4], u32);
+/// A face of the entity as seen: its depth, corners, UVs, ABGR colour and its
+/// place in the model's order.
+type SeenQuad = (f32, [[f32; 3]; 4], [[f32; 2]; 4], u32, usize);
 
 #[derive(Default)]
 struct Scratch {
@@ -47,6 +62,74 @@ thread_local! {
 
 /// Full bright, as `renderEntityInInventory` draws (`LightTexture.FULL_BRIGHT`).
 const FULL_BRIGHT: u32 = 240 | 240 << 8;
+const PROFILE_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// An on-demand preview shares the normal account fetch and holds no session token of its own.
+/// The weak identity prevents a completed lookup from being reused after changing accounts.
+#[derive(Default)]
+pub(super) struct PlayerPreviewAccount {
+    session: Weak<AuthSession>,
+    lookup: OwnProfile,
+    retry_at: Option<Instant>,
+}
+
+impl PlayerPreviewAccount {
+    fn textures(
+        &mut self,
+        auth: Arc<AuthSession>,
+    ) -> Result<skins::Textures, GuiPlayerProfileError> {
+        let session = Arc::downgrade(&auth);
+        if !self.session.ptr_eq(&session) {
+            self.session = session;
+            self.lookup = OwnProfile::Idle;
+            self.retry_at = None;
+        }
+        self.poll_textures(Instant::now(), |lookup| lookup.poll(Some(auth)))
+    }
+
+    fn poll_textures(
+        &mut self,
+        now: Instant,
+        poll: impl FnOnce(&mut OwnProfile),
+    ) -> Result<skins::Textures, GuiPlayerProfileError> {
+        if self.retry_at.is_some_and(|retry_at| now >= retry_at) {
+            self.lookup = OwnProfile::Idle;
+            self.retry_at = None;
+        }
+        poll(&mut self.lookup);
+        match &self.lookup {
+            OwnProfile::Done(Some(textures)) => Ok(textures.clone()),
+            OwnProfile::Done(None) => {
+                self.retry_at.get_or_insert(now + PROFILE_RETRY_DELAY);
+                Err(GuiPlayerProfileError::Pending)
+            }
+            _ => Err(GuiPlayerProfileError::Pending),
+        }
+    }
+}
+
+fn preview_profile_textures(
+    value: &str,
+    signature: skins::Signature,
+) -> Result<skins::Textures, GuiPlayerProfileError> {
+    let textures = skins::unpack_known(value, signature);
+    if textures.signed {
+        return Ok(textures);
+    }
+    // The shared unpacker returns the same empty value for absent textures and invalid data.
+    // A valid signed empty map selects the default skin, while a malformed payload is refused.
+    let signed_empty = signature == skins::Signature::Signed
+        && skins::base64_decode(value)
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|json| {
+                matches!(json.get("textures"), Some(serde_json::Value::Object(map)) if map.is_empty())
+            });
+    if signed_empty {
+        Ok(textures)
+    } else {
+        Err(GuiPlayerProfileError::BadTexture)
+    }
+}
 
 /// The turn `look` gives an entity standing in the box centred at `centre`:
 /// its body yaw, head yaw and head pitch (degrees, as the mob keeps them), and
@@ -99,6 +182,152 @@ impl Game<'_> {
         result
     }
 
+    /// A preview owns no entity handle. The model and the atlas may be ready while the title
+    /// screen is open, and the model's vertex data stays in this draw call.
+    pub(in crate::game) fn native_draw_player_skin(
+        &self,
+        batch: &mut HudBatch,
+        texture: &Identifier,
+        model: PlayerModel,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerSkinError> {
+        if self.is_logical_server() {
+            return Err(GuiPlayerSkinError::Unavailable);
+        }
+        let centre = view_centre(view).ok_or(GuiPlayerSkinError::BadView)?;
+        let rest = self.res.rest.get().ok_or(GuiPlayerSkinError::Unavailable)?;
+        let kind = rest
+            .player_type
+            .as_ref()
+            .ok_or(GuiPlayerSkinError::Unavailable)?;
+        let atlas = &self.gui.atlas;
+        let owner = mod_api::content::crash::current_native_mod();
+        let name = texture.to_string();
+        let rect = self
+            .dynamic_textures
+            .owned_sprite(atlas, owner, &name, [64, 64])
+            .ok_or(GuiPlayerSkinError::BadTexture)?;
+        draw_player_model(
+            batch,
+            (rest, kind),
+            (name, rect, model == PlayerModel::Slim),
+            view,
+            centre,
+        )
+        .map_err(|_| GuiPlayerSkinError::BadView)
+    }
+
+    pub(in crate::game) fn native_draw_player_profile(
+        &self,
+        batch: &mut HudBatch,
+        profile: &GuiPlayerProfile,
+        view: GuiEntityView,
+    ) -> Result<(), GuiPlayerProfileError> {
+        if self.is_logical_server() {
+            return Err(GuiPlayerProfileError::Unavailable);
+        }
+        let centre = view_centre(view).ok_or(GuiPlayerProfileError::BadView)?;
+        let rest = self
+            .res
+            .rest
+            .get()
+            .ok_or(GuiPlayerProfileError::Unavailable)?;
+        let kind = rest
+            .player_type
+            .as_ref()
+            .ok_or(GuiPlayerProfileError::Unavailable)?;
+        let sprite = match profile {
+            GuiPlayerProfile::Local => self.local_profile_sprite()?,
+            _ => {
+                let key = preview_profile_key(profile).ok_or(GuiPlayerProfileError::BadProfile)?;
+                match self.skin_profiles.borrow_mut().state(&key) {
+                    skins::Resolve::Pending => return Err(GuiPlayerProfileError::Pending),
+                    skins::Resolve::Done(None) => return Err(GuiPlayerProfileError::BadProfile),
+                    skins::Resolve::Done(Some(profile)) => self.resolved_profile_sprite(profile)?,
+                }
+            }
+        };
+        draw_player_model(batch, (rest, kind), sprite, view, centre)
+            .map_err(|_| GuiPlayerProfileError::BadView)
+    }
+
+    fn local_profile_sprite(&self) -> Result<(String, Rect, bool), GuiPlayerProfileError> {
+        if self.replay.standalone {
+            return Err(GuiPlayerProfileError::Unavailable);
+        }
+        if let Some(auth) = self.auth() {
+            let id = auth.uuid;
+            let textures = self.player_preview_account.borrow_mut().textures(auth)?;
+            return self.profile_texture_sprite(id, &textures);
+        }
+        if let Some((rgba, slim)) = skins::offline_skin() {
+            let name = skins::OFFLINE_SKIN_LOCATION;
+            let mut downloader = self.skin_downloads.borrow_mut();
+            if let Some(&rect) = self.gui.atlas.sprites.get(name) {
+                downloader.drawn(name);
+                return Ok((name.into(), rect, *slim));
+            }
+            downloader.queue_offline_skin(rgba);
+            return Err(GuiPlayerProfileError::Pending);
+        }
+        let uuid = horizon_protocol::crypto::offline_uuid(&self.options.player_name());
+        self.default_profile_sprite(uuid)
+    }
+
+    fn resolved_profile_sprite(
+        &self,
+        profile: skins::ResolvedProfile,
+    ) -> Result<(String, Rect, bool), GuiPlayerProfileError> {
+        let Some((value, signature)) = profile.textures(skins::profile_property_keys()) else {
+            return self.default_profile_sprite(profile.id);
+        };
+        let textures = preview_profile_textures(&value, signature)?;
+        self.profile_texture_sprite(profile.id, &textures)
+    }
+
+    fn default_profile_sprite(
+        &self,
+        id: u128,
+    ) -> Result<(String, Rect, bool), GuiPlayerProfileError> {
+        let name = horizon_client::tab_list::default_skin(id);
+        let rect = self
+            .gui
+            .atlas
+            .sprites
+            .get(name)
+            .copied()
+            .ok_or(GuiPlayerProfileError::BadTexture)?;
+        Ok((name.into(), rect, name.contains("/slim/")))
+    }
+
+    fn profile_texture_sprite(
+        &self,
+        id: u128,
+        textures: &skins::Textures,
+    ) -> Result<(String, Rect, bool), GuiPlayerProfileError> {
+        let Some(url) = &textures.skin else {
+            return self.default_profile_sprite(id);
+        };
+        let hash = skins::texture_hash(url)
+            .filter(|hash| !hash.is_empty())
+            .ok_or(GuiPlayerProfileError::BadTexture)?;
+        let name = skins::skin_location(&hash);
+        let mut downloader = self.skin_downloads.borrow_mut();
+        if let Some(&rect) = self.gui.atlas.sprites.get(&name) {
+            downloader.drawn(&name);
+            return Ok((name, rect, textures.slim));
+        }
+        match downloader.state(skins::Kind::Skin, url) {
+            skins::Download::Failed => Err(GuiPlayerProfileError::BadTexture),
+            skins::Download::Pending => Err(GuiPlayerProfileError::Pending),
+            skins::Download::Ready => {
+                // A downloaded image can lose its atlas slot, for instance on pack reload.
+                downloader.again(&name);
+                Err(GuiPlayerProfileError::Pending)
+            }
+        }
+    }
+
     fn draw_entity_with(
         &self,
         batch: &mut HudBatch,
@@ -106,12 +335,7 @@ impl Game<'_> {
         view: GuiEntityView,
         scratch: &mut Scratch,
     ) -> Result<(), GuiEntityError> {
-        let rect = view.rect;
-        let centre = [(rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0];
-        // Finite view values can still overflow once combined: refused before any vertex.
-        if !centre.iter().all(|v| v.is_finite()) {
-            return Err(GuiEntityError::BadView);
-        }
+        let centre = view_centre(view).ok_or(GuiEntityError::BadView)?;
         let turned = turn(view.look, centre);
         let mut existing;
         let mob: &mut Mob = match entity {
@@ -130,28 +354,7 @@ impl Game<'_> {
         scratch.verts.clear();
         self.gui_entity_geometry(mob, &mut scratch.verts);
         let height = mob.height();
-        // PictureInPictureRenderer: the box centre, (size, size, -size); then
-        // the translation and Rz(pi) * Rx(the look's pitch).
-        let gui = Mat4::from_translation(Vec3::new(centre[0], centre[1], 0.0))
-            * Mat4::from_scale(Vec3::new(view.size, view.size, -view.size))
-            * Mat4::from_translation(Vec3::new(0.0, height / 2.0 + view.offset_y, 0.0))
-            * Mat4::from_rotation_z(std::f32::consts::PI)
-            * Mat4::from_rotation_x(turned.3.to_radians());
-        if !gui.is_finite() {
-            return Err(GuiEntityError::BadView);
-        }
-        seen_quads(&scratch.verts, gui, &mut scratch.quads);
-        let placed = |q: &SeenQuad| q.0.is_finite() && q.1.iter().flatten().all(|v| v.is_finite());
-        if !scratch.quads.iter().all(placed) {
-            return Err(GuiEntityError::BadView);
-        }
-        let start = batch.vertices.len();
-        for &(_, p, uv, color) in &scratch.quads {
-            batch.quad_3d(p, uv, color);
-        }
-        let end = batch.vertices.len();
-        batch.depth_glint_since(start, end, rect);
-        Ok(())
+        emit_gui_geometry(batch, scratch, view, centre, height, turned.3)
     }
 
     /// The index in `made` of the entity of `kind` loaded from `data`, made
@@ -261,6 +464,7 @@ impl Game<'_> {
         let atlas = &self.gui.atlas;
         let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         // A screen's entity: custom entity model animations see is_in_gui = 1.
+        let worn = self.mob_armor_layers(mob);
         horizon_client::mobs::cem_anim::in_gui(|| {
             if modded {
                 return;
@@ -272,6 +476,7 @@ impl Game<'_> {
                 &lookup,
                 FULL_BRIGHT,
                 self.res.mob_data(),
+                &worn,
                 &[],
                 Default::default(),
                 added.is_some().then_some(&mut parts),
@@ -282,37 +487,285 @@ impl Game<'_> {
     }
 }
 
+fn preview_profile_key(profile: &GuiPlayerProfile) -> Option<skins::NameOrId> {
+    match profile {
+        GuiPlayerProfile::ById(id) if *id != 0 => Some(skins::NameOrId::Id(*id)),
+        GuiPlayerProfile::ByName(name)
+            if (1..=16).contains(&name.len())
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') =>
+        {
+            Some(skins::NameOrId::Name(name.to_ascii_lowercase()))
+        }
+        _ => None,
+    }
+}
+
+fn draw_player_model(
+    batch: &mut HudBatch,
+    (rest, kind): (&WorldRest, &Arc<horizon_client::mobs::MobType>),
+    (name, rect, slim): (String, Rect, bool),
+    view: GuiEntityView,
+    centre: [f32; 2],
+) -> Result<(), GuiEntityError> {
+    let skin = [rect.u0, rect.v0, rect.u1, rect.v1];
+    let mut mob = Mob::new_remote(u32::MAX, kind.clone(), Position::ZERO, 0.0);
+    mob.skin = Some(name.clone());
+    mob.slim = slim;
+    let turned = turn(view.look, centre);
+    pose(&mut mob, turned);
+    SCRATCH.with_borrow_mut(|scratch| {
+        scratch.verts.clear();
+        let lookup = |id: &str| (id == name).then_some(skin);
+        horizon_client::mobs::cem_anim::in_gui(|| {
+            horizon_client::mobs::render::render_with(
+                &mob,
+                1.0,
+                DVec3::ZERO,
+                &lookup,
+                FULL_BRIGHT,
+                &rest.mob_data,
+                &Default::default(),
+                &[],
+                &mut scratch.verts,
+            );
+        });
+        emit_gui_geometry(batch, scratch, view, centre, mob.height(), turned.3)
+    })
+}
+
+fn view_centre(view: GuiEntityView) -> Option<[f32; 2]> {
+    let [x0, y0, x1, y1] = view.rect;
+    let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+    // Finite view values can still overflow once combined.
+    (view.is_drawable() && centre.iter().all(|v| v.is_finite())).then_some(centre)
+}
+
+fn emit_gui_geometry(
+    batch: &mut HudBatch,
+    scratch: &mut Scratch,
+    view: GuiEntityView,
+    centre: [f32; 2],
+    height: f32,
+    pitch: f32,
+) -> Result<(), GuiEntityError> {
+    // PictureInPictureRenderer: the box centre, (size, size, -size); then
+    // the translation and Rz(pi) * Rx(the look's pitch).
+    let gui = Mat4::from_translation(Vec3::new(centre[0], centre[1], 0.0))
+        * Mat4::from_scale(Vec3::new(view.size, view.size, -view.size))
+        * Mat4::from_translation(Vec3::new(0.0, height / 2.0 + view.offset_y, 0.0))
+        * Mat4::from_rotation_z(std::f32::consts::PI)
+        * Mat4::from_rotation_x(pitch.to_radians());
+    if !gui.is_finite() {
+        return Err(GuiEntityError::BadView);
+    }
+    seen_quads(&scratch.verts, gui, &mut scratch.quads);
+    let placed = |q: &SeenQuad| q.0.is_finite() && q.1.iter().flatten().all(|v| v.is_finite());
+    if !scratch.quads.iter().all(placed) {
+        return Err(GuiEntityError::BadView);
+    }
+    let start = batch.vertices.len();
+    for &(_, p, uv, color, _) in &scratch.quads {
+        batch.quad_3d(p, uv, color);
+    }
+    batch.depth_glint_since(start, batch.vertices.len(), view.rect);
+    Ok(())
+}
+
 /// `verts` seen through `gui`, into `quads` far to near: the faces that look
-/// away left out, each lit by `Lighting.ENTITY_IN_UI` (`entity_in_ui_shade`).
+/// away left out where the world's entity shader drops them
+/// (`mesher::culls_back`), each lit by `Lighting.ENTITY_IN_UI`
+/// (`entity_in_ui_shade`) from the side facing out, or the seen side of a
+/// two-sided quad.
 fn seen_quads(verts: &[Vertex], gui: Mat4, quads: &mut Vec<SeenQuad>) {
     quads.clear();
-    for q in verts.as_chunks::<4>().0 {
+    for (order, q) in verts.as_chunks::<4>().0.iter().enumerate() {
         let p: [Vec3; 4] =
             std::array::from_fn(|i| gui.transform_point3(Vec3::from_array(q[i].pos)));
         let n = (p[1] - p[0]).cross(p[2] - p[0]);
         // The winding gives inward normals: faces with n.z >= 0 point away.
-        if n.z >= 0.0 {
+        let back = n.z >= 0.0;
+        if back && horizon_client::mesher::culls_back(q[0].normal) {
             continue;
         }
-        let shade = super::perspective::entity_in_ui_shade(-n.normalize_or_zero());
+        // The outward normal; `entity.wgsl` lights the back of a two-sided
+        // quad (normal w -127 or -128) by the negated normal, its visible side.
+        let outward = -n.normalize_or_zero();
+        let two_sided = matches!(q[0].normal[3], -128 | -127);
+        let shade = super::perspective::entity_in_ui_shade(if back && two_sided {
+            -outward
+        } else {
+            outward
+        });
         let c = q[0].color;
         let ch = |s: u32| ((((c >> s) & 255) as f32 * shade) as u32) << s;
         let color = (c & 0xFF00_0000) | ch(0) | ch(8) | ch(16);
         let depth = p.iter().map(|v| v.z).sum::<f32>() / 4.0;
+        // Kept in their order (the HUD pipelines cull neither winding), so
+        // the quad splits along the same diagonal from either side.
         quads.push((
             depth,
             p.map(|v| v.to_array()),
             std::array::from_fn(|i| q[i].uv),
             color,
+            order,
         ));
     }
-    // Translucent faces over what is behind them; unstable, so no buffer is allocated.
-    quads.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    // Translucent faces over what is behind them; faces at one depth (a layer
+    // over its model) keep the model's order. Unstable on (depth, order), so no
+    // buffer is allocated and the order is still total.
+    quads.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.4.cmp(&b.4)));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_preview_checks_names_and_uuids_before_resolving() {
+        assert_eq!(
+            preview_profile_key(&GuiPlayerProfile::ByName("Preview_42".into())),
+            Some(skins::NameOrId::Name("preview_42".into()))
+        );
+        assert_eq!(
+            preview_profile_key(&GuiPlayerProfile::ById(42)),
+            Some(skins::NameOrId::Id(42))
+        );
+        for name in ["", "profile/other", "abcdefghijklmnopqrstuvwxyz", "üser"] {
+            assert!(preview_profile_key(&GuiPlayerProfile::ByName(name.into())).is_none());
+        }
+        assert!(preview_profile_key(&GuiPlayerProfile::ById(0)).is_none());
+    }
+
+    #[test]
+    fn signed_empty_preview_textures_select_the_default_skin() {
+        let empty = skins::pack(&skins::Textures::default());
+        assert_eq!(
+            preview_profile_textures(&empty, skins::Signature::Signed),
+            Ok(skins::Textures::default())
+        );
+        assert_eq!(
+            preview_profile_textures(&empty, skins::Signature::Unsigned),
+            Err(GuiPlayerProfileError::BadTexture)
+        );
+        assert_eq!(
+            preview_profile_textures("invalid payload", skins::Signature::Signed),
+            Err(GuiPlayerProfileError::BadTexture)
+        );
+    }
+
+    #[test]
+    fn local_preview_retries_a_failed_lookup_after_a_delay_and_keeps_success() {
+        let now = Instant::now();
+        let mut account = PlayerPreviewAccount::default();
+        let mut fetches = 0;
+        let mut complete = |lookup: &mut OwnProfile| {
+            if matches!(lookup, OwnProfile::Idle) {
+                fetches += 1;
+                let textures = (fetches > 1).then(skins::Textures::default);
+                *lookup = OwnProfile::Done(textures);
+            }
+        };
+        assert_eq!(
+            account.poll_textures(now, &mut complete),
+            Err(GuiPlayerProfileError::Pending)
+        );
+        assert_eq!(
+            account.poll_textures(now + Duration::from_secs(1), &mut complete),
+            Err(GuiPlayerProfileError::Pending)
+        );
+        assert_eq!(
+            account.poll_textures(now + PROFILE_RETRY_DELAY, &mut complete),
+            Ok(skins::Textures::default())
+        );
+        assert_eq!(
+            account.poll_textures(now + 2 * PROFILE_RETRY_DELAY, &mut complete),
+            Ok(skins::Textures::default())
+        );
+        assert_eq!(fetches, 2);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn title_profile_previews_draw_a_cached_skin_without_opening_a_world() {
+        use crate::game::host::draw::GameDrawContext;
+        use mod_api::DrawContext;
+
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let saves = tempfile::tempdir().unwrap();
+            game.show_title(game.new_title(saves.path().to_path_buf()));
+            assert!(game.player.is_none() && game.remote.is_none());
+            let auth = Arc::new(AuthSession::new("PreviewFixture", 42, ""));
+            let (send, receive) = std::sync::mpsc::channel();
+            game.options.split_guest = true;
+            game.split_auth = Some(auth.clone());
+            *game.player_preview_account.borrow_mut() = PlayerPreviewAccount {
+                session: Arc::downgrade(&auth),
+                lookup: OwnProfile::Fetching(receive),
+                retry_at: None,
+            };
+            let size = [64, 64];
+            let view = GuiEntityView::new(
+                [9.0, 7.0, 55.0, 57.0],
+                24.0,
+                0.0,
+                GuiEntityLook::At([32.0, 32.0]),
+            );
+            let mut batch = HudBatch::scratch(size);
+            assert_eq!(
+                GameDrawContext::new(game, &mut batch)
+                    .player_profile(&GuiPlayerProfile::Local, view),
+                Err(GuiPlayerProfileError::Pending),
+            );
+            assert_eq!(
+                GameDrawContext::new(game, &mut batch)
+                    .player_profile(&GuiPlayerProfile::ById(0), view),
+                Err(GuiPlayerProfileError::BadProfile),
+            );
+            assert!(batch.vertices.is_empty());
+
+            let hash = "0123456789abcdef".repeat(4);
+            let textures = skins::Textures {
+                skin: Some(format!("https://textures.minecraft.net/texture/{hash}")),
+                slim: true,
+                signed: true,
+                ..Default::default()
+            };
+            let location = skins::skin_location(&hash);
+            let image = [0, 255, 0, 255].repeat(64 * 64);
+            {
+                let mut downloader = game.skin_downloads.borrow_mut();
+                downloader.remember_image(&location, &image);
+                assert!(downloader.again(&location));
+            }
+            send.send(Some(textures.clone())).unwrap();
+            assert!(!game.gui.atlas.sprites.contains_key(&location));
+            game.hud_layers(size);
+            assert!(game.gui.atlas.sprites.contains_key(&location));
+            GameDrawContext::new(game, &mut batch)
+                .player_profile(&GuiPlayerProfile::Local, view)
+                .unwrap();
+            assert!(!batch.vertices.is_empty());
+
+            let signed = skins::ResolvedProfile {
+                id: 43,
+                name: "OtherFixture".into(),
+                properties: vec![(
+                    "textures".into(),
+                    skins::pack(&textures),
+                    Some("fixture".into()),
+                )],
+            };
+            let (name, _, slim) = game.resolved_profile_sprite(signed.clone()).unwrap();
+            assert_eq!(name, location);
+            assert!(slim);
+            let mut malformed = signed;
+            malformed.properties[0].1 = "not a texture property".into();
+            assert!(matches!(
+                game.resolved_profile_sprite(malformed),
+                Err(GuiPlayerProfileError::BadTexture),
+            ));
+        });
+    }
 
     #[test]
     fn the_cursor_turns_the_entity_as_follows_mouse_does() {
@@ -342,37 +795,91 @@ mod tests {
         assert_eq!(fixed, (210.0, 210.0, 10.0, 0.0));
     }
 
-    #[test]
-    fn faces_looking_away_are_culled_and_the_rest_sorted_far_to_near() {
-        let v = |pos: [f32; 3]| Vertex {
+    /// A quad of four vertices at depth `z` with `normal`, towards the viewer
+    /// or (reversed) away from it, its UVs telling the corners apart.
+    fn face(z: f32, normal: [i8; 4], toward: bool) -> [Vertex; 4] {
+        let v = |pos: [f32; 3], uv: [f32; 2]| Vertex {
             pos,
-            uv: [0.0; 2],
+            uv,
             layer: 0,
             color: 0xFFFF_FFFF,
             light: 0,
-            normal: [0; 4],
+            normal,
             glint_uv: [0.0; 2],
         };
-        // Two faces towards the viewer at z 1 and 2, and one facing away.
-        let toward = |z: f32| {
-            [
-                v([0.0, 0.0, z]),
-                v([0.0, 1.0, z]),
-                v([1.0, 1.0, z]),
-                v([1.0, 0.0, z]),
-            ]
-        };
+        let mut face = [
+            v([0.0, 0.0, z], [0.0, 0.0]),
+            v([0.0, 1.0, z], [0.0, 1.0]),
+            v([1.0, 1.0, z], [1.0, 1.0]),
+            v([1.0, 0.0, z], [1.0, 0.0]),
+        ];
+        if !toward {
+            face.reverse();
+        }
+        face
+    }
+
+    #[test]
+    fn faces_looking_away_are_culled_and_the_rest_sorted_far_to_near() {
+        let cull = horizon_client::mesher::CULL_BACK;
         let mut verts = Vec::new();
-        verts.extend(toward(2.0));
-        verts.extend(toward(1.0));
-        let mut away = toward(0.0);
-        away.reverse();
-        verts.extend(away);
+        verts.extend(face(2.0, cull, true));
+        verts.extend(face(1.0, cull, true));
+        verts.extend(face(0.0, cull, false));
         let mut quads = Vec::new();
         seen_quads(&verts, Mat4::IDENTITY, &mut quads);
         let depths: Vec<f32> = quads.iter().map(|q| q.0).collect();
         assert_eq!(depths.len(), 2, "{depths:?}");
         assert!(depths[0] < depths[1]);
+    }
+
+    /// `NoCull` model parts (a mob's legs and clothes drawn as single planes)
+    /// draw from behind as the world draws them, and layers at the depth of
+    /// their model keep the model's order.
+    #[test]
+    fn double_sided_faces_are_kept_and_equal_depths_keep_the_model_order() {
+        let two_sided = [0, 0, 127, -127];
+        // A double-sided face seen from behind, nearest of all.
+        let mut verts = Vec::from(face(3.0, two_sided, false));
+        // Layers over two parts at depths 1 and 2, in the model's order (the
+        // alpha byte): enough faces that a sort without a tie-break reorders them.
+        for order in 0..64u32 {
+            let mut quad = face(1.0 + (order % 2) as f32, two_sided, true);
+            for v in &mut quad {
+                v.color = order << 24 | 0x00FF_FFFF;
+            }
+            verts.extend(quad);
+        }
+        let mut quads = Vec::new();
+        seen_quads(&verts, Mat4::IDENTITY, &mut quads);
+        assert_eq!(quads.len(), 65, "the face seen from behind is kept");
+        assert_eq!(quads.last().unwrap().0, 3.0);
+        let order = |depth: f32| -> Vec<u32> {
+            quads
+                .iter()
+                .filter(|q| q.0 == depth)
+                .map(|q| q.3 >> 24)
+                .collect()
+        };
+        assert_eq!(order(1.0), (0..64u32).step_by(2).collect::<Vec<_>>());
+        assert_eq!(order(2.0), (1..64u32).step_by(2).collect::<Vec<_>>());
+    }
+
+    /// `entity.wgsl` lights the back of a two-sided quad as its visible side:
+    /// a face turned straight away is as bright as one turned straight at the
+    /// viewer. A one-sided shaded quad (w 127) keeps its own normal's light.
+    #[test]
+    fn the_back_of_a_two_sided_face_is_lit_as_its_visible_side() {
+        let shade_of = |normal: [i8; 4], toward: bool| {
+            let mut quads = Vec::new();
+            seen_quads(&face(0.0, normal, toward), Mat4::IDENTITY, &mut quads);
+            quads[0].3 & 0xFF
+        };
+        let front = shade_of([0, 0, 127, -127], true);
+        for w in [-127, -128] {
+            assert_eq!(shade_of([0, 0, -127, w], false), front, "w {w}");
+        }
+        assert!(shade_of([0, 0, -127, 127], false) < front);
     }
 
     #[test]
