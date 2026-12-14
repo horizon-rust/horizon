@@ -21,6 +21,8 @@ pub enum RegionError {
     Version(u32),
     /// A cell width outside `1..=2^30` quarts.
     Cell(u32),
+    /// Version 2 needs a numeric world seed in the layout salt.
+    Seed,
     /// A mod weight is outside 1..=1000, or the weights sum outside 1..=i32::MAX.
     Weight,
 }
@@ -29,6 +31,7 @@ impl std::fmt::Display for RegionError {
         match self {
             Self::Version(version) => write!(f, "unknown region selector version {version}"),
             Self::Cell(cell) => write!(f, "region cell width {cell} is outside 1..={MAX_CELL}"),
+            Self::Seed => f.write_str("selector version 2 needs the decimal world seed as its salt"),
             Self::Weight => {
                 f.write_str("mod region weights must be 1..=1000 and total weight 1..=2147483647")
             }
@@ -46,6 +49,8 @@ pub struct RegionSelector {
     ends: Vec<i32>,
     /// A cell's jitter x, jitter z and weight pick, drawn in that order.
     draw: Box<CellDraw>,
+    /// Selector version 2: the TerraBlender layered stack, which replaces the cells.
+    layered: Option<super::region_layers::LayeredRegions>,
 }
 impl std::fmt::Debug for RegionSelector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63,10 +68,14 @@ impl RegionSelector {
         <P::Source as RandomSource>::Positional: Send + Sync + 'static,
     {
         let params = &layout.selector;
-        if params.version != 1 {
+        if params.version != 1 && params.version != 2 {
             return Err(RegionError::Version(params.version));
         }
-        if !(1..=MAX_CELL).contains(&params.cell) {
+        if params.version == 2 {
+            if !(2..=6).contains(&params.cell) {
+                return Err(RegionError::Cell(params.cell));
+            }
+        } else if !(1..=MAX_CELL).contains(&params.cell) {
             return Err(RegionError::Cell(params.cell));
         }
         if layout
@@ -101,10 +110,17 @@ impl RegionSelector {
             };
             [next(cell), next(cell), next(total)]
         };
+        let layered = if params.version == 2 {
+            let seed: i64 = params.salt.parse().map_err(|_| RegionError::Seed)?;
+            Some(super::region_layers::LayeredRegions::new(seed, params.cell, ends.clone()))
+        } else {
+            None
+        };
         Ok(Self {
             cell,
             ends,
             draw: Box::new(draw),
+            layered,
         })
     }
     /// The cell's jitter point in quarts and the slot its pick chose.
@@ -119,11 +135,17 @@ impl RegionSelector {
     }
     /// The slot a cell's pick chose (cell coordinates, not quarts).
     pub fn cell_slot(&self, cell_x: i32, cell_z: i32) -> usize {
+        if let Some(layered) = &self.layered {
+            return layered.owner(cell_x, cell_z);
+        }
         self.seed(cell_x.into(), cell_z.into()).2
     }
     /// The slot owning the column: the nearest jitter point among the 3x3 cells around it,
     /// the first one on a tie.
     pub fn owner(&self, quart_x: i32, quart_z: i32) -> usize {
+        if let Some(layered) = &self.layered {
+            return layered.owner(quart_x, quart_z);
+        }
         let (qx, qz) = (i64::from(quart_x), i64::from(quart_z));
         let cell = i64::from(self.cell);
         let (cx, cz) = (qx.div_euclid(cell), qz.div_euclid(cell));
@@ -296,6 +318,7 @@ mod cache_tests {
                     calls.fetch_add(1, Ordering::Relaxed);
                     [0, 0, 0]
                 }),
+                layered: None,
             },
         };
         let climate = ClimateSampler::new(std::array::from_fn(|_| {
@@ -323,6 +346,7 @@ mod cache_tests {
             cell: 8,
             ends: vec![10, 11],
             draw: Box::new(|x, _| [0, 0, if x < 0 { 10 } else { 9 }]),
+            layered: None,
         };
         assert_eq!(selector.seed(-1, 0), (-8, 0, 1));
         assert_eq!(selector.seed(0, 0), (0, 0, 0));

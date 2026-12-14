@@ -3,6 +3,7 @@ mod codec;
 pub mod region_selector;
 #[cfg(test)]
 mod region_selector_tests;
+pub mod region_layers;
 pub mod regions;
 mod runtime;
 pub use codec::{BiomeSet, BiomeSourceCatalog, BiomeSourceDefinition, MappedBiomeSource};

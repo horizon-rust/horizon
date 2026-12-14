@@ -548,7 +548,7 @@ fn decode_layout(tag: &Tag, dimension: &str) -> Decoded<RegionLayout> {
         salt: text(selector, "salt", &at)?,
         vanilla_weight: int(selector, "vanilla_weight", &at)?,
     };
-    if selector.version != REGION_SELECTOR_VERSION {
+    if selector.version != REGION_SELECTOR_VERSION && selector.version != 2 {
         return Err(format!("{at}: unknown version {}", selector.version));
     }
     if !(1..=1 << 30).contains(&selector.cell)

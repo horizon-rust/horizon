@@ -301,8 +301,8 @@ fn a_substituted_region_resolves_through_vanilla_and_moves_no_border() {
 fn layouts_this_build_cannot_run_are_refused() {
     let refused = |layout: RegionLayout| RegionSelector::new(&layout, &root(0)).err();
     let mut version = layout(10, vec![region("a", 1)]);
-    version.selector.version = 2;
-    assert_eq!(refused(version.clone()), Some(RegionError::Version(2)));
+    version.selector.version = 3;
+    assert_eq!(refused(version.clone()), Some(RegionError::Version(3)));
     for weight in [0, 1001, u32::MAX] {
         assert_eq!(
             refused(layout(10, vec![region("a", weight)])),
@@ -335,7 +335,7 @@ fn layouts_this_build_cannot_run_are_refused() {
     );
     assert!(matches!(
         ResolvedBiomeSource::MultiNoise(vanilla()).with_regions(Some(&version), &root(0)),
-        Err(BiomeSourceError::Regions(RegionError::Version(2)))
+        Err(BiomeSourceError::Regions(RegionError::Version(3)))
     ));
 }
 
