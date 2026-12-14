@@ -294,7 +294,7 @@ pub fn open_vulkan_device_with_extensions(
     if filtered.is_empty() {
         let res = crate::open_vulkan_device(adapter, desc);
         if let Some(Ok((ref device, _))) = res {
-            record_device_extensions_from_device(device);
+            record_granted_from_device(device);
         }
         return res;
     }
@@ -360,7 +360,7 @@ pub fn open_vulkan_device_with_extensions(
             let res = unsafe { adapter.create_device_from_hal(opened, desc) };
             match res {
                 Ok((device, queue)) => {
-                    record_device_extensions_from_device(&device);
+                    record_granted_from_device(&device);
                     Some(Ok((device, queue)))
                 }
                 Err(err) => {
@@ -370,7 +370,7 @@ pub fn open_vulkan_device_with_extensions(
                     );
                     let fallback = crate::open_vulkan_device(adapter, desc);
                     if let Some(Ok((ref device, _))) = fallback {
-                        record_device_extensions_from_device(device);
+                        record_granted_from_device(device);
                     }
                     fallback
                 }
@@ -383,7 +383,7 @@ pub fn open_vulkan_device_with_extensions(
             );
             let fallback = crate::open_vulkan_device(adapter, desc);
             if let Some(Ok((ref device, _))) = fallback {
-                record_device_extensions_from_device(device);
+                record_granted_from_device(device);
             }
             fallback
         }
@@ -400,7 +400,7 @@ pub fn open_vulkan_device_with_extensions(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn record_device_extensions_from_device(device: &wgpu::Device) {
+pub fn record_granted_from_device(device: &wgpu::Device) {
     use wgpu::hal::api::Vulkan;
     // Safety: read-only access while `device` is alive.
     if let Some(hal) = unsafe { device.as_hal::<Vulkan>() } {
@@ -418,6 +418,9 @@ fn record_device_extensions_from_device(device: &wgpu::Device) {
         record_granted_device(inst, dev);
     }
 }
+
+#[cfg(target_os = "macos")]
+pub fn record_granted_from_device(_device: &wgpu::Device) {}
 
 /// Extracts raw Vulkan handles for a live Vulkan `wgpu::Device`.
 /// Returns `None` on non-Vulkan backends or macOS.

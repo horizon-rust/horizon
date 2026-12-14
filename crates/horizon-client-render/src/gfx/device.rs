@@ -561,8 +561,9 @@ async fn open_backend(
     allow_cpu: bool,
 ) -> std::result::Result<Opened, NoDevice> {
     let name = backends_name(backends);
-    let vulkan_req = (cfg!(not(target_os = "macos")) && backends.contains(wgpu::Backends::VULKAN))
-        .then(crate::render_slots::vulkan_device::collect_once);
+    let vulkan_req = (cfg!(not(target_os = "macos"))
+        && backends.with_env().contains(wgpu::Backends::VULKAN))
+    .then(crate::render_slots::vulkan_device::collect_once);
     let open = |dx12_compiler| {
         let desc = instance_descriptor(backends, Some(window), allow_nonconformant, dx12_compiler);
         if let Some(req) = vulkan_req
