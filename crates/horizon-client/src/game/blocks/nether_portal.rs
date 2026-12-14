@@ -819,9 +819,7 @@ impl Game<'_> {
         let switched = target != self.dim;
         let previous = self.dim;
         if switched {
-            if self.levels.parked_world(target).is_none() {
-                return None;
-            }
+            self.levels.parked_world(target)?;
             self.enter_level(target).ok()?;
         }
         let created = self.with_level(|b, level, ticks| {
