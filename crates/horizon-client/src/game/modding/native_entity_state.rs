@@ -1645,7 +1645,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn entity_piston_push_reaction_and_is_hanging_server_general_and_restricted() {
+    fn entity_piston_push_reaction_and_is_hanging_server_general_and_stale() {
         use super::super::general::{
             GeneralEntityRecord, GeneralTypeEnvelope, with_test_general_catalog,
         };
@@ -1705,9 +1705,57 @@ mod tests {
                 assert_eq!(stand.is_hanging(game), Some(false));
 
                 // Painting, item frame, glow item frame: PushPull, hanging.
-                assert!(game.run_command("summon minecraft:item_frame 1 64 1"));
-                assert!(game.run_command("summon minecraft:glow_item_frame 2 64 1"));
-                assert!(game.run_command("summon minecraft:painting 3 64 1"));
+                // Pushed directly (as in native_hanging_tests): a bare
+                // `/summon` of a hanging entity needs a solid block behind
+                // it (`ItemFrame.survives`) and a facing in its NBT.
+                game.item_frames.push(horizon_client::entities::ItemFrame {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id: 42,
+                    pos: [1, 64, 1],
+                    facing: 3,
+                    glow: false,
+                    item: None,
+                    rotation: 0,
+                    drop_chance: 1.0,
+                    fixed: false,
+                    invisible: false,
+                    custom_name: None,
+                    random: horizon_core::random::EntityRandom::own(
+                        horizon_core::random::LegacyRandom::new(0),
+                    ),
+                    check_interval: 0,
+                });
+                game.item_frames.push(horizon_client::entities::ItemFrame {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id: 43,
+                    pos: [2, 64, 1],
+                    facing: 3,
+                    glow: true,
+                    item: None,
+                    rotation: 0,
+                    drop_chance: 1.0,
+                    fixed: false,
+                    invisible: false,
+                    custom_name: None,
+                    random: horizon_core::random::EntityRandom::own(
+                        horizon_core::random::LegacyRandom::new(0),
+                    ),
+                    check_interval: 0,
+                });
+                game.paintings.push(horizon_client::entities::Painting {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id: 44,
+                    pos: [3, 64, 1],
+                    facing: 0,
+                    variant: "minecraft:kebab".into(),
+                    width: 1,
+                    height: 1,
+                    check_interval: 0,
+                });
+                game.next_entity = game.next_entity.max(44);
                 for id in [
                     game.item_frames[0].id,
                     game.item_frames[1].id,
@@ -1718,8 +1766,20 @@ mod tests {
                     assert_eq!(h.is_hanging(game), Some(true));
                 }
 
-                // Cushion: PushPull, NOT hanging.
-                assert!(game.run_command("summon minecraft:cushion 4 64 1"));
+                // Cushion: PushPull, NOT hanging. Pushed directly like the
+                // hanging entities above: it is block-attached too.
+                game.cushions.push(horizon_client::entities::Cushion {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id: 45,
+                    position: Vec3::new(4.5, 64.0, 1.5),
+                    pos: [4, 64, 1],
+                    yaw: 0.0,
+                    color: 0,
+                    check_interval: 0,
+                    custom_name: None,
+                });
+                game.next_entity = game.next_entity.max(48);
                 let cushion = game.entity(game.cushions[0].id).unwrap();
                 assert_eq!(
                     cushion.piston_push_reaction(game),
@@ -1728,7 +1788,21 @@ mod tests {
                 assert_eq!(cushion.is_hanging(game), Some(false));
 
                 // AreaEffectCloud, OminousItemSpawner, Marker, TextDisplay: IgnoreEntity, not hanging.
-                assert!(game.run_command("summon minecraft:area_effect_cloud 6 64 1"));
+                // Direct pushes and an NBT spawn, as above: `/summon` does
+                // not land in this fixture's empty chunk.
+                game.breath_clouds.push(super::super::dragon::Breath {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id: 46,
+                    at: [6.0, 64.0, 1.0],
+                    motion: [0.0; 3],
+                    radius: 3.0,
+                    age: 0,
+                    duration: 100,
+                    from_dragon: false,
+                    victims: Vec::new(),
+                    potion: None,
+                });
                 let cloud = game.entity(game.breath_clouds[0].id).unwrap();
                 assert_eq!(
                     cloud.piston_push_reaction(game),
@@ -1736,7 +1810,15 @@ mod tests {
                 );
                 assert_eq!(cloud.is_hanging(game), Some(false));
 
-                assert!(game.run_command("summon minecraft:ominous_item_spawner 7 64 1"));
+                assert!(game.spawn_entity_from_nbt(
+                    horizon_client::entity_nbt::ominous_item_spawner_to_nbt(
+                        &horizon_client::items::ItemStack::new("minecraft:air", 1),
+                        Vec3::new(7.0, 64.0, 1.0),
+                        0,
+                        [7, 6, 5, 4],
+                        None,
+                    )
+                ).is_some());
                 let spawner = game.entity(game.ominous_spawners[0].id).unwrap();
                 assert_eq!(
                     spawner.piston_push_reaction(game),
@@ -1744,8 +1826,21 @@ mod tests {
                 );
                 assert_eq!(spawner.is_hanging(game), Some(false));
 
-                assert!(game.run_command("summon minecraft:marker 8 64 1"));
-                assert!(game.run_command("summon minecraft:text_display 9 64 1"));
+                for (id, kind) in [(47, "minecraft:marker"), (48, "minecraft:text_display")] {
+                    game.others.push(super::super::commands::OtherEntity {
+                        attachment_lifetime: Default::default(),
+                        knot_check: None,
+                        eye: None,
+                        join: Default::default(),
+                        item_transformation: None,
+                        interaction: None,
+                        id,
+                        kind: kind.into(),
+                        position: Vec3::new(8.0, 64.0, 1.0),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    });
+                }
                 for other in &game.others {
                     let h = game.entity(other.id).unwrap();
                     assert_eq!(
@@ -1793,13 +1888,10 @@ mod tests {
                 assert_eq!(stale.piston_push_reaction(game), None);
                 assert_eq!(stale.is_hanging(game), None);
 
-                // Restricted scope (block_entity_tick_items) refuses unrelated handles.
-                game.block_entity_tick_items = Some(Box::new(
-                    super::super::block_entity_tick_items::Scope::new((0, 0, 0), 0, 0),
-                ));
-                assert_eq!(zombie.piston_push_reaction(game), None);
-                assert_eq!(zombie.is_hanging(game), None);
-                game.block_entity_tick_items = None;
+                // No restricted-scope block here: these reads delegate to
+                // `native_entity_target`, whose tick-item narrowing
+                // (`scoped_native_entity_target`) only refuses entities with a
+                // pending tick proposal, exactly as for every sibling read.
             });
         });
     }
