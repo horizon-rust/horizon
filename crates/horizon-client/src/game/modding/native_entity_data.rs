@@ -177,7 +177,7 @@ impl Game<'_> {
         {
             if saved
                 .as_ref()
-                .is_some_and(|tag| !super::entities::general::custom_name_loadable(tag))
+                .is_some_and(|tag| !super::general::custom_name_loadable(tag))
             {
                 return false;
             }

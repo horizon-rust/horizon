@@ -182,6 +182,7 @@ impl Game<'_> {
                     custom_name_visible: false,
                     mount: None,
                     attachment_lifetime: Default::default(),
+                    base: Default::default(),
                 });
         } else {
             return false;

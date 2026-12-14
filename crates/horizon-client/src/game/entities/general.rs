@@ -366,14 +366,12 @@ fn data_nesting(tag: &Tag, passengers_key: &horizon_core::nbt::JavaString) -> u3
 pub(crate) fn custom_name_loadable(tag: &Tag) -> bool {
     fn deepest(tag: &Tag) -> u32 {
         match tag {
-            Tag::Compound(map) => {
-                1 + map.values().map(deepest).max().unwrap_or(0)
-            }
+            Tag::Compound(map) => 1 + map.values().map(deepest).max().unwrap_or(0),
             Tag::List(values) => 1 + values.iter().map(deepest).max().unwrap_or(0),
             _ => 1,
         }
     }
-    deepest(tag) <= limits::MAX_NESTING - 1
+    deepest(tag) < limits::MAX_NESTING
 }
 
 /// The encoded NBT size of a tag, as its writer emits it (name payloads

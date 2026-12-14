@@ -1911,6 +1911,7 @@ mod interaction_meta_tests {
             custom_name_visible: false,
             mount: None,
             attachment_lifetime: Default::default(),
+            base: Default::default(),
         };
 
         let styled = Text::colored("Clank", 0xFFAA00);

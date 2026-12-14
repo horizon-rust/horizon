@@ -662,6 +662,9 @@ fn general_entity_custom_name_and_visibility_save_reload_and_sync() {
     use horizon_protocol::entity_data::{Value, serializer};
 
     with_types(|game| {
+        // The fixture scopes Registration (for the type declarations); the
+        // entity name API face is runtime-only, so checks run in World.
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
         let named_uuid = [11, 22, 33, 44];
         let unnamed_uuid = [55, 66, 77, 88];
         game.load_listed(
@@ -748,7 +751,12 @@ fn general_entity_custom_name_and_visibility_save_reload_and_sync() {
             .find(|s| s.id == unnamed_id as i32)
             .unwrap()
             .clone();
-        let expected_tag = horizon_client::scoreboard::component_tag(&styled.component());
+        // Independent literal, not derived from `styled`: the API round-trip
+        // stores the gold color in its hex form, and the wire tag is that
+        // stored component as NBT.
+        let expected_tag = horizon_client::scoreboard::json_to_tag(
+            &serde_json::json!({"text": "Clank", "color": "#FFAA00"}),
+        );
         assert!(named_state.meta.contains(&(
             2,
             serializer::OPTIONAL_COMPONENT,
@@ -778,6 +786,7 @@ fn general_entity_custom_name_and_visibility_save_reload_and_sync() {
         // Reload both saved records into a clean level (clear live rows & UUIDs first).
         assert!(named.discard(game));
         assert!(unnamed.discard(game));
+        game.native_removals_flush();
         assert!(game.resident_entities.general.rows.is_empty());
 
         game.load_listed("mymod:robot", None, None, named_tag)
@@ -864,6 +873,8 @@ fn general_entity_custom_name_too_deep_to_reload_is_refused() {
     use horizon_client::text::Text;
 
     with_types(|game| {
+        // Runtime-only API face, as in the test above.
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
         game.load_listed(
             "mymod:robot",
             None,
