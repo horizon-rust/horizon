@@ -930,7 +930,14 @@ fn a_viewed_sound_reaches_a_viewer_holding_its_chunk_within_its_distance() {
     // `Level.playSound(except, ...)` leaves it out in its own level; excluding
     // someone else changes nothing.
     let excluded = hub.guests[0].conn;
-    hub.sound("minecraft:block.anvil.land", at, 2.0, 1.25, 4, Some(excluded));
+    hub.sound(
+        "minecraft:block.anvil.land",
+        at,
+        2.0,
+        1.25,
+        4,
+        Some(excluded),
+    );
     assert_eq!(got(&rx[0]), [], "the excluded viewer hears nothing");
     hub.sound(
         "minecraft:block.anvil.land",
@@ -979,7 +986,14 @@ fn with_no_viewer_no_copy_is_built() {
         wrapped_columns(&got(&rx[0]), ids::LEVEL_CHUNK_WITH_LIGHT).len(),
         9
     );
-    hub.send_viewed_sound("minecraft:the_end", [8.5, 64.0, 8.5], 16.0, None, None, built);
+    hub.send_viewed_sound(
+        "minecraft:the_end",
+        [8.5, 64.0, 8.5],
+        16.0,
+        None,
+        None,
+        built,
+    );
     hub.send_viewed_sound(NETHER, [40.5, 64.0, 8.5], 16.0, None, None, built);
     assert_eq!(got(&rx[0]), []);
 }
