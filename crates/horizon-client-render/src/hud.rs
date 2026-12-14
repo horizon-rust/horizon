@@ -158,6 +158,29 @@ pub const GLYPH_ROWS: u32 = 512;
 /// The largest atlas side: the 2D texture limit of the GPUs Horizon runs on
 /// (Apple silicon, RADV and Intel allow 16384; NVIDIA 32768).
 pub const MAX_ATLAS_SIZE: u32 = 16384;
+/// The opened device's `max_texture_dimension_2d`, noted by `Renderer::new`
+/// (`gfx.rs`): a resource load runs on its own threads and reads it here, as it
+/// reads the adapter's sprite arrays there. Until a renderer has opened (a
+/// headless test), [`MAX_ATLAS_SIZE`].
+static ATLAS_TEXTURE_LIMIT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(MAX_ATLAS_SIZE);
+/// `gpu_limit` as an atlas side: at least a texel, at most [`MAX_ATLAS_SIZE`].
+fn clamp_atlas_limit(gpu_limit: u32) -> u32 {
+    gpu_limit.clamp(1, MAX_ATLAS_SIZE)
+}
+/// Note the device's texture limit for the atlases built from now on
+/// (`Renderer::new`, before it wakes the loads waiting for its adapter).
+pub(crate) fn note_atlas_limit(gpu_limit: u32) {
+    ATLAS_TEXTURE_LIMIT.store(
+        clamp_atlas_limit(gpu_limit),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+/// The largest atlas side a pack may lay out: the GPU's limit, at most
+/// [`MAX_ATLAS_SIZE`].
+pub(crate) fn atlas_limit() -> u32 {
+    clamp_atlas_limit(ATLAS_TEXTURE_LIMIT.load(std::sync::atomic::Ordering::Relaxed))
+}
 /// 128x128 atlas slots for map textures. A lobby paints its signs as walls of
 /// framed maps, so the pool holds a wall; too few slots re-upload every map
 /// every frame. 26.3's `MapTextureManager` keeps a texture per map instead.
@@ -1176,7 +1199,18 @@ impl HudAtlas {
         defaults: &ResourceSource,
         mod_image: bool,
     ) -> Result<Self> {
-        let mut atlas = Self::pack(root, defaults, WALKED_TEXTURE_FOLDERS, true, mod_image)?;
+        // A load beside the loading renderer waits for its device (as
+        // block-texture planning does), so the atlas is laid out for the GPU
+        // it will be uploaded to.
+        crate::gfx::await_adapter();
+        let mut atlas = Self::pack(
+            root,
+            defaults,
+            WALKED_TEXTURE_FOLDERS,
+            true,
+            mod_image,
+            atlas_limit(),
+        )?;
         // Only the page the builder reserved: without a mod, a pack texture under the page's
         // name stays one of the pack's sprites.
         if mod_image {
@@ -1430,13 +1464,16 @@ impl HudAtlas {
         (placements, glyph_region)
     }
     /// Pack the textures under these folders of `textures/`, and for the
-    /// `full` atlas the generated sprites and the run-time slots too.
+    /// `full` atlas the generated sprites and the run-time slots too, within
+    /// `atlas_limit` texels a side (the GPU's texture limit, at most
+    /// [`MAX_ATLAS_SIZE`]).
     fn pack(
         root: &ResourceSource,
         defaults: &ResourceSource,
         folders: &[&str],
         full: bool,
         mod_image: bool,
+        atlas_limit: u32,
     ) -> Result<Self> {
         let textures = "assets/minecraft/textures";
         let mut files = Vec::new();
@@ -1813,14 +1850,14 @@ impl HudAtlas {
         }
         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         let (width, placements, glyph_region) =
-            Self::layout_leaving_out(&mut images, &mut animated, &cit_names, MAX_ATLAS_SIZE)
+            Self::layout_leaving_out(&mut images, &mut animated, &cit_names, atlas_limit)
                 .or_else(|error| -> Result<_> {
                     let models = reducible_model_sprites(root, &images, &bordered);
                     let reduced = Self::layout_reducing_models(
                         &mut images,
                         &mut gui_sizes,
                         &models,
-                        MAX_ATLAS_SIZE,
+                        atlas_limit,
                     );
                     let layout = match reduced {
                         Ok(layout) => layout,
@@ -1831,7 +1868,7 @@ impl HudAtlas {
                                 &mut gui_sizes,
                                 &keep,
                                 &mod_namespaces(),
-                                MAX_ATLAS_SIZE,
+                                atlas_limit,
                             );
                             match capped {
                                 Ok(layout) => {
@@ -1841,15 +1878,31 @@ impl HudAtlas {
                                     return Ok(layout);
                                 }
                                 Err(_) => {
-                                    let layout = Self::layout_reducing_hires(
+                                    match Self::layout_reducing_hires(
                                         &mut images,
                                         &gui_sizes,
-                                        MAX_ATLAS_SIZE,
-                                    )?;
-                                    log::warn!(
-                                        "reduced the pack's high-resolution sprites toward their logical sizes to keep the resource pack: {error}"
-                                    );
-                                    return Ok(layout);
+                                        atlas_limit,
+                                    ) {
+                                        Ok(layout) => {
+                                            log::warn!(
+                                                "reduced the pack's high-resolution sprites toward their logical sizes to keep the resource pack: {error}"
+                                            );
+                                            return Ok(layout);
+                                        }
+                                        Err(error) => {
+                                            let layout = Self::layout_halving(
+                                                &mut images,
+                                                &mut gui_sizes,
+                                                &bordered,
+                                                &keep,
+                                                atlas_limit,
+                                            )?;
+                                            log::warn!(
+                                                "halved the larger HUD sprites to fit a {atlas_limit}x{atlas_limit} atlas and keep the resource pack: {error}"
+                                            );
+                                            return Ok(layout);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1964,7 +2017,7 @@ impl HudAtlas {
                     })
                 })
                 .collect();
-            crate::paged_maps::build((width, height), &mapped, MAX_ATLAS_SIZE)
+            crate::paged_maps::build((width, height), &mapped, atlas_limit)
         };
         let white = sprites["horizon/white"];
         let glint = Self::glint_texture(root, defaults, "enchanted_glint_item");
