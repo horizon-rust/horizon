@@ -191,5 +191,19 @@ mod tests {
         let json = instance_json(&java, false);
         assert!(json["channel"].is_null());
         assert!(json["pinned"].is_null());
+
+        // A Java-switched instance can retain its old pinned version: the
+        // version field stays, but it is dormant (no channel, no pin).
+        let mut dormant = test_instance(instances::Channel::Stable, Some("v0.2.97"), None);
+        dormant.java = java.java.clone();
+        let text = instance_line(&dormant, false);
+        assert!(
+            text.contains("Minecraft 1.21.4 (Java Edition)"),
+            "unexpected text: {text}"
+        );
+        let json = instance_json(&dormant, false);
+        assert_eq!(json["version"], "v0.2.97");
+        assert!(json["channel"].is_null());
+        assert!(json["pinned"].is_null());
     }
 }
