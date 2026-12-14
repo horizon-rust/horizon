@@ -1932,5 +1932,11 @@
   "Nothing signed this program: Horizon can't check where it came from. It runs with your rights, so it can read and change your files. Import it only if you trust who built it.": "此程序未经任何签名：Horizon 无法核查其来源。它以你的权限运行，因此可以读取和更改你的文件。只有在你信任其构建者时才导入它。",
   "Trust and import": "信任并导入",
   "{file} is an unsigned game build: if you trust it, import it with horizon-launcher import-build --trust-unsigned.": "{file} 是未签名的游戏构建：如果你信任它，请使用 horizon-launcher import-build --trust-unsigned 导入。",
+  "Ask its author for an update made for this game.": "请联系作者，获取适用于此游戏版本的更新。",
+  "Native mods skipped for compatibility: {count}.": "因兼容性问题跳过了 {count} 个原生模组。",
+  "No published version of {mod} is made for the Horizon you play. The newest available version is made for {build}.": "{mod} 已发布的版本均不适用于你正在使用的 Horizon。最新版本适用于 {build}。",
+  "The Horizon build for this instance couldn't be determined. Pick an installed game version in the instance's settings.": "无法确定此实例使用的 Horizon 构建版本。请在实例设置中选择已安装的游戏版本。",
+  "{mod} has no version for {game} to install.": "{mod} 没有适用于 {game} 的可安装版本。",
+  "{mod} was taken down: {reason}": "{mod} 已下架：{reason}",
   "the pinned address has no host": "固定的地址没有主机"
 }
