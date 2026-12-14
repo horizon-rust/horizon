@@ -1716,24 +1716,34 @@ impl Title {
         if self.wheel_missing_mods(delta, size) {
             return false;
         }
-        // CycleButton.mouseScrolled reads only the vertical wheel.
-        if let Mode::Create {
-            creative, options, ..
-        } = &mut self.mode
-            && delta != 0.0
-        {
+        // CycleButton.mouseScrolled reads only the vertical wheel. A control
+        // removed by a `screen_init_post` listener does not cycle, so the hit
+        // test reads the filtered set before the mutable cycle.
+        if delta != 0.0 {
             let (w, h) = size;
-            let buttons =
-                create_world::buttons(w, h, *creative, options, self.preset_data.is_some());
-            if let Some(b) = buttons.iter().find(|b| {
-                b.enabled
-                    && cursor.0 >= b.x
-                    && cursor.0 < b.x + b.w
-                    && cursor.1 >= b.y
-                    && cursor.1 < b.y + 20.0
-            }) {
+            let hit = match &self.mode {
+                Mode::Create {
+                    creative, options, ..
+                } => create_world::buttons(w, h, *creative, options, self.preset_data.is_some())
+                    .into_iter()
+                    .find(|b| {
+                        b.enabled
+                            && !self.is_child_removed(&self.child_id(b))
+                            && cursor.0 >= b.x
+                            && cursor.0 < b.x + b.w
+                            && cursor.1 >= b.y
+                            && cursor.1 < b.y + 20.0
+                    })
+                    .map(|b| b.id),
+                _ => None,
+            };
+            if let Some(id) = hit
+                && let Mode::Create {
+                    creative, options, ..
+                } = &mut self.mode
+            {
                 let step = if delta > 0.0 { -1 } else { 1 };
-                options.cycle(b.id, creative, step);
+                options.cycle(id, creative, step);
                 return true;
             }
         }
@@ -3612,19 +3622,27 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
     }
     /// Tab navigation through widgets and fields in either forward or reverse order.
     pub fn tab_dir(&mut self, reverse: bool, size: (f32, f32)) {
-        if let Mode::Realms(screen) = &mut self.mode {
+        if matches!(self.mode, Mode::Realms(_)) {
             // `RealmsScreen`'s buttons take the keyboard like every other screen's: Tab
             // steps through the enabled ones (`MenuTabBar`'s tabs included). A product
             // page's list is a stop too, after its last button, as `ObjectSelectionList`
-            // is the screen's contents widget.
+            // is the screen's contents widget. Candidates come from the filtered
+            // controls, as elsewhere: a removal hides the control from drawing and
+            // hit-testing, so it must not stay a Tab stop either. Realms buttons export
+            // as `button-{id}`, their fallback child id.
             let (w, h) = size;
-            let enabled: Vec<u8> = screen
-                .buttons(w, h)
-                .iter()
-                .filter(|b| b.4)
-                .map(|b| b.5)
-                .collect();
-            let list = screen.list_stop();
+            let (enabled, list) = match &self.mode {
+                Mode::Realms(screen) => (
+                    screen
+                        .buttons(w, h)
+                        .iter()
+                        .filter(|b| b.4 && !self.is_child_removed(&format!("button-{}", b.5)))
+                        .map(|b| b.5)
+                        .collect::<Vec<u8>>(),
+                    screen.list_stop(),
+                ),
+                _ => (Vec::new(), false),
+            };
             let focus = &mut self.focused_button;
             *focus = match (*focus, reverse) {
                 (Some(cur), false) => match enabled.iter().position(|&id| id == cur) {
@@ -4449,6 +4467,85 @@ mod classic_tests {
         title.tab_dir(false, (854.0, 480.0));
         assert!(title.focused_button.is_some());
         assert_ne!(title.focused_button, first, "and the next moves on");
+    }
+
+    /// A control a `screen_init_post` listener removed is not a Tab stop on
+    /// the Realms screen either, even though that screen's buttons come from
+    /// its own list rather than `Title::buttons`.
+    #[test]
+    fn tab_skips_removed_realms_buttons() {
+        let mut title = Title::new(
+            PathBuf::new(),
+            Path::new("/nonexistent/horizon-test-resources"),
+            "",
+        );
+        let mut screen = crate::realms::Screen::with_saves(None);
+        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        let removed_id = screen
+            .buttons(854.0, 480.0)
+            .into_iter()
+            .find(|b| b.4)
+            .map(|b| b.5)
+            .expect("Realms Main always supplies an enabled button");
+        title.mode = Mode::Realms(screen);
+        title.set_removed_children([format!("button-{removed_id}")].into_iter().collect());
+        title.focused_button = None;
+        title.tab_dir(false, (854.0, 480.0));
+        assert_ne!(
+            title.focused_button,
+            Some(removed_id),
+            "Tab must not focus the removed Realms control"
+        );
+        assert!(
+            title.focused_button.is_some(),
+            "the remaining Realms controls are still Tab stops"
+        );
+    }
+
+    /// The mouse wheel cycles a create-world button only while the control
+    /// is present: removing `game-mode` stops the wheel over its old bounds
+    /// from changing the game mode.
+    #[test]
+    fn wheel_does_not_cycle_a_removed_game_mode_button() {
+        let size = (854.0, 480.0);
+        let options = WorldOptions::default();
+        let game_mode = create_world::buttons(size.0, size.1, false, &options, false)
+            .into_iter()
+            .find(|b| b.agent_id == Some("game-mode"))
+            .expect("the game-mode cycle button");
+        let cursor = (game_mode.x + game_mode.w / 2.0, game_mode.y + 10.0);
+        let create = |title: &mut Title| {
+            title.mode = Mode::Create {
+                name: String::new(),
+                seed: String::new(),
+                creative: false,
+                focus: 0,
+                options: WorldOptions::default(),
+            };
+        };
+        let creative = |title: &Title| match &title.mode {
+            Mode::Create { creative, .. } => *creative,
+            _ => unreachable!(),
+        };
+        // Positive control: present, the wheel cycles it.
+        let mut title = Title::new(
+            PathBuf::new(),
+            Path::new("/nonexistent/horizon-test-resources"),
+            "",
+        );
+        create(&mut title);
+        assert!(title.scroll_worlds(1.0, cursor, size));
+        assert!(creative(&title), "the wheel cycled the game mode");
+        // Removed: the same wheel stroke does nothing.
+        let mut title = Title::new(
+            PathBuf::new(),
+            Path::new("/nonexistent/horizon-test-resources"),
+            "",
+        );
+        create(&mut title);
+        title.set_removed_children(["game-mode".to_owned()].into_iter().collect());
+        assert!(!title.scroll_worlds(1.0, cursor, size));
+        assert!(!creative(&title), "a removed control does not cycle");
     }
 
     /// Enter activates the Realms button the keyboard focus is on, the way it
