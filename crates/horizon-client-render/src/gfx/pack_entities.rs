@@ -1318,10 +1318,9 @@ mod gpu_span_tests {
     #[ignore = "daily"]
     fn native_fluid_stays_native_while_model_uses_pack() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
         let mut geometry = PackEntities::new(&device, &layout.layout);
         for overlay in [
@@ -1466,12 +1465,7 @@ mod gpu_span_tests {
     #[test]
     fn end_portal_faces_reach_the_shadow_pass_with_their_block_entity() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
@@ -1521,12 +1515,7 @@ mod gpu_span_tests {
     #[test]
     fn a_boats_water_patch_draws_depth_only() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
@@ -1595,12 +1584,7 @@ mod gpu_span_tests {
     #[test]
     fn a_beams_glow_is_a_draw_of_its_own() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
@@ -1651,12 +1635,7 @@ mod gpu_span_tests {
     #[test]
     fn banner_patterns_blend_after_the_flag() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);
@@ -1722,12 +1701,7 @@ mod gpu_span_tests {
     #[test]
     fn posed_and_cpu_draws_keep_offsets_uniforms_and_special_fallbacks() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         let layout = super::super::pack_draw::DrawUniforms::new(&device);

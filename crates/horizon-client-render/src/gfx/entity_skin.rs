@@ -617,9 +617,7 @@ mod tests {
     }
 
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        pollster::block_on(adapter.request_device(&Default::default())).ok()
+        crate::gfx::test_gpu::optional_device().map(|(_, device, queue)| (device, queue))
     }
 
     /// A cube's 24 vertices for part `part`, its faces on every axis.
@@ -662,7 +660,7 @@ mod tests {
             return;
         };
         let Some(mut skin) = EntitySkin::new(&device, true) else {
-            eprintln!("no compute shaders: skipped");
+            crate::gfx::test_gpu::skip_or_fail(format_args!("no compute shaders"));
             return;
         };
         let model: Vec<SkinVertex> = cube(0).into_iter().chain(cube(1)).collect();
@@ -910,7 +908,7 @@ mod tests {
             return;
         };
         let Some(mut skin) = EntitySkin::new(&device, true) else {
-            eprintln!("no compute shaders: skipped");
+            crate::gfx::test_gpu::skip_or_fail(format_args!("no compute shaders"));
             return;
         };
         let model: Vec<SkinVertex> = cube(0).into_iter().chain(cube(1)).collect();

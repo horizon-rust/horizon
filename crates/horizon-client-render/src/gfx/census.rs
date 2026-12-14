@@ -210,16 +210,16 @@ mod tests {
     /// small, and a larger buffer gets a block of its own size (#15723).
     #[test]
     fn larger_buffers_get_their_own_block_and_shared_blocks_stay_small() {
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
-        let Ok((device, _queue)) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let Some((device, _queue)) = crate::gfx::test_gpu::request_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
                 memory_hints: super::super::surface_setup::MEMORY_HINTS,
                 ..Default::default()
-            }))
-        else {
+            },
+        ) else {
             return;
         };
         let buffer = |mb: u64| {

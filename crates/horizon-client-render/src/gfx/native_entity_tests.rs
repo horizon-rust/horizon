@@ -150,12 +150,7 @@ fn the_entries_around_a_stage_horizon_fogs_are_unchanged() {
 #[test]
 fn a_pack_reads_the_light_source_tier_the_engine_s_look_reads() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-        return;
-    };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-    else {
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;
     };
     let entity = "fn entity(input: EntityInput) -> Surface {\n    \
@@ -558,6 +553,7 @@ fn marks_give_a_run_s_quads_their_material_ids() {
 fn an_entity_s_surface_is_present_where_its_depth_is() {
     let _gpu = crate::gfx::test_gpu::lock();
     let instance = crate::gfx::test_gpu::instance();
+    let mut tested = false;
     // Every adapter: whether the fragment's depth holds the bias is the driver's.
     for adapter in pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all())) {
         let name = format!(
@@ -799,8 +795,10 @@ fn an_entity_s_surface_is_present_where_its_depth_is() {
             );
         }
         assert_eq!(surfaces[n], [0.0; 4], "{name}: a texel no entity covers");
+        tested = true;
         eprintln!("{name}: every depth present");
     }
+    crate::gfx::test_gpu::require_any_tested(tested, "no GPU device for entity surface depth");
 }
 
 /// Under `[entity] coverage = "engine"`, a texel whose texture alpha times tint alpha is below
@@ -809,12 +807,7 @@ fn an_entity_s_surface_is_present_where_its_depth_is() {
 #[test]
 fn engine_coverage_discards_before_the_entity_stage_runs() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-        return;
-    };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-    else {
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;
     };
     let entity = "fn entity(input: EntityInput) -> Surface {\n    \

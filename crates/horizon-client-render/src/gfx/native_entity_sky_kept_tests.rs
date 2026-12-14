@@ -263,11 +263,9 @@ fn a_pack_reads_eight_resources_in_its_material_entities_and_sky() {
             }
         );
     }
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     for (name, file, body) in [("entity", "e.wgsl", &e), ("sky", "s.wgsl", &s)] {
         let manifest = format!("{kept}{}", stage(name, file));
         let files = [("w.wgsl", writes.as_str()), (file, body)];

@@ -1880,14 +1880,18 @@ mod tests {
         };
         // First pass needs three storage buffers, second pass needs four.
         // Limit a real device to exercise the same optional setup failure.
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_storage_buffers_per_shader_stage: 3,
-                ..wgpu::Limits::downlevel_defaults()
+        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
+                required_limits: wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: 3,
+                    ..wgpu::Limits::downlevel_defaults()
+                },
+                ..Default::default()
             },
-            ..Default::default()
-        }))
-        .expect("GPU test device with three storage buffers");
+        ) else {
+            return;
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[],
@@ -1920,14 +1924,13 @@ mod tests {
     #[test]
     fn flatten_writes_the_indices_of_the_per_section_draws() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
+        let Some((device, queue)) =
+            crate::gfx::test_gpu::request_device(&adapter, &Default::default())
         else {
-            eprintln!("no GPU device: skipped");
             return;
         };
         use wgpu::util::DeviceExt;
