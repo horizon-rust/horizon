@@ -2080,6 +2080,30 @@ fn a_stamped_world_with_an_unconverted_player_file_is_upgraded_on_opening() {
     assert!(!needs_world_upgrade(&dir));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The same pending-conversion probe finds a statistics file (the JSON branch,
+/// read at the version a missing `DataVersion` counts as 1343) still below the
+/// current DataVersion under a current level.dat.
+#[test]
+fn a_stamped_world_with_an_old_statistics_file_needs_the_upgrade() {
+    use super::*;
+    let dir = std::env::temp_dir().join(format!("horizon-stamped-stats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let current = horizon_world::DATA_VERSION;
+    write_dat(
+        &dir.join("level.dat"),
+        Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(current))]))]),
+    )
+    .unwrap();
+    assert!(!needs_world_upgrade(&dir));
+    let stats = dir.join("players/stats/a.json");
+    std::fs::create_dir_all(stats.parent().unwrap()).unwrap();
+    std::fs::write(&stats, format!(r#"{{"DataVersion":{}}}"#, current - 1)).unwrap();
+    assert!(needs_world_upgrade(&dir));
+    std::fs::write(&stats, format!(r#"{{"DataVersion":{current}}}"#)).unwrap();
+    assert!(!needs_world_upgrade(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
 #[test]
 fn region_files_kept_open_stay_under_vanillas_cache_size() {
     let open_fds = || std::fs::read_dir("/dev/fd").map_or(0, |d| d.count());
