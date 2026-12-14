@@ -9,12 +9,14 @@ use std::path::Path;
 
 impl Game<'_> {
     /// Write the new world's selection (`datapacks.json`, which the pack stack reads) and return
-    /// its feature flags, which level.dat's `enabled_features` keeps from then on.
+    /// its feature flags and its whole selection (enabled including `vanilla`, disabled the packs
+    /// left out), which level.dat's `enabled_features` and `DataPacks` keep from then on, as
+    /// `configureRepositoryWithSelection` saves them.
     pub(super) fn write_initial_packs(
         &self,
         world: &Path,
         props: &ServerProperties,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, horizon_client::datapack::Selection)> {
         let additional = pack_finders::data_packs(&self.mods);
         let packs = pack_finders::data_repository(world, &self.options.resources, &additional);
         let (enabled, disabled, features, warnings) = horizon_client::datapack::initial_selection(
@@ -25,6 +27,7 @@ impl Game<'_> {
         for warning in warnings {
             log_from("main", "WARN", &warning);
         }
+        let selection = (enabled.clone(), disabled.clone());
         // Horizon's file never names `vanilla`: the built-in pack stays on.
         let enabled: Vec<&String> = enabled.iter().filter(|id| *id != "vanilla").collect();
         let disabled: Vec<&String> = disabled.iter().filter(|id| *id != "vanilla").collect();
@@ -33,6 +36,6 @@ impl Game<'_> {
             world.join("datapacks.json"),
             serde_json::json!({ "enabled": enabled, "disabled": disabled }).to_string(),
         )?;
-        Ok(features)
+        Ok((features, selection))
     }
 }
