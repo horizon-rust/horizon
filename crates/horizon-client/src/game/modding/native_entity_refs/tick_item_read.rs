@@ -55,6 +55,7 @@ mod general_handle_tests {
             custom_name_visible: false,
             mount: None,
             attachment_lifetime: Default::default(),
+            base: Default::default(),
         }
     }
 
