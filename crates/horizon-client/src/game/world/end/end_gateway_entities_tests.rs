@@ -16,8 +16,8 @@ const GATEWAY: [i32; 3] = [40, 64, 8];
 const EXIT: [i32; 3] = [80, 64, 8];
 
 /// The End with a fresh gateway at [`GATEWAY`] whose exit is [`EXIT`].
-fn world() -> Game<'static> {
-    let mut game = server_game();
+fn world(resources: &mut Option<Arc<crate::game::Resources>>) -> Game<'_> {
+    let mut game = server_game(resources);
     game.dim = Dim::End;
     // This fixture relocates the level in place rather than loading another one.
     // Rebind its owners to the new dimension as well.
@@ -76,7 +76,8 @@ fn assert_moved(position: Vec3, velocity: Vec3, motion: Vec3) {
 #[test]
 #[ignore = "daily"]
 fn an_arrow_through_an_end_gateway_keeps_its_motion() {
-    let mut game = world();
+    let mut resources = None;
+    let mut game = world(&mut resources);
     let at = Vec3::new(40.5, 64.3, 8.5);
     let mut arrow = Projectile::new(
         ProjectileKind::Arrow {
@@ -103,7 +104,8 @@ fn an_arrow_through_an_end_gateway_keeps_its_motion() {
 #[test]
 #[ignore = "daily"]
 fn an_experience_orb_through_an_end_gateway_keeps_its_motion() {
-    let mut game = world();
+    let mut resources = None;
+    let mut game = world(&mut resources);
     game.add_orb([40.5, 64.2, 8.5], 1);
     let orb = game.orbs.last_mut().unwrap();
     orb.velocity = Vec3::new(0.1, 0.2, 0.0);
@@ -120,7 +122,8 @@ fn an_experience_orb_through_an_end_gateway_keeps_its_motion() {
 #[test]
 #[ignore = "daily"]
 fn primed_tnt_through_an_end_gateway_keeps_its_motion() {
-    let mut game = world();
+    let mut resources = None;
+    let mut game = world(&mut resources);
     game.add_primed_tnt(
         BlockPos::new(GATEWAY[0], GATEWAY[1], GATEWAY[2]),
         0.0,
@@ -142,7 +145,8 @@ fn primed_tnt_through_an_end_gateway_keeps_its_motion() {
 #[test]
 #[ignore = "daily"]
 fn a_falling_block_through_an_end_gateway_keeps_its_motion() {
-    let mut game = world();
+    let mut resources = None;
+    let mut game = world(&mut resources);
     let state = game
         .pack
         .assets
@@ -190,7 +194,8 @@ fn a_falling_block_through_an_end_gateway_keeps_its_motion() {
 #[test]
 #[ignore = "daily"]
 fn a_moving_mob_through_an_end_gateway_keeps_its_motion() {
-    let mut game = world();
+    let mut resources = None;
+    let mut game = world(&mut resources);
     let kind = game
         .res
         .mob_types()
@@ -217,7 +222,8 @@ fn a_moving_mob_through_an_end_gateway_keeps_its_motion() {
 #[test]
 #[ignore = "daily"]
 fn primed_tnt_holds_its_fuse_while_its_exit_loads() {
-    let mut game = world();
+    let mut resources = None;
+    let mut game = world(&mut resources);
     // The exit's chunk is not there yet.
     let exit_chunk = (EXIT[0] >> 4, EXIT[2] >> 4);
     game.world.chunks.remove(&exit_chunk);
