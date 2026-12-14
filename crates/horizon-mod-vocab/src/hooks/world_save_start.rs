@@ -9,6 +9,9 @@ pub trait Hooks {
     /// Fires once per whole-world save before every `level_save` and before
     /// `world_saved`; per-level saves do not fire it. On a server stop,
     /// connected players are saved before the final world save cycle begins.
+    #[notes = r#"## World save start
+
+- **`world_save_start(wait)`**: the server has admitted a whole-world save (autosave, `/save-all`, pause or stop), but has not started writing level, player or level data for this cycle. `wait` is true when chunk writes will be flushed before returning. Fires once before every `level_save` and before `world_saved`, never for a per-level save. On stop, connected players are saved before the final world save cycle begins."#]
     #[hook(
         side = "server",
         contract = "listen",
