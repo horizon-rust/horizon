@@ -1,6 +1,23 @@
 # Standalone server export
 
-Build a dedicated-server runtime with your native mods:
+## Try the mod locally
+
+For a [local client run](../../start/first-mod.md#3-build-and-play), use the mod tool in your project:
+
+```sh
+cargo horizon-mod build
+cargo horizon-mod run
+```
+
+`build` packs the `.hmod` and compiles the native library. `run` compiles and plays in a scratch
+game folder without installing the mod. Both write compiler output to
+`target/horizon-mod/native/<commit>/build.log` (first 12 characters of the pinned Horizon commit).
+Neither command exports a server.
+
+## Export a dedicated server
+
+Choose an installed launcher base with a dedicated-server SDK for your host. Use the launcher
+to build from the mod folder, not the client library:
 
 ```sh
 horizon-launcher native-build FOLDER --server-output DIR --version TAG --trust-native-code
@@ -15,8 +32,9 @@ It uses the pinned prebuilt dedicated-server SDK and builds only the mods and na
 function-replacement libraries, never the game. `--version` pins the Horizon release/Nightly
 for reproducibility. The export holds the engine executable, prepared resources,
 `horizon-native-mods/<id>/` projects and provenance `native-mods.json`, and prints the exported engine executable's path. Use that value for `engine.path`.
-It runs on the same OS/architecture as the host and requires an installed launcher base.
-It is copied outside managed cache folders. On Windows use `horizon-engine.exe`.
+The export lives outside managed cache folders and runs on the same OS/architecture as the host.
+On Windows use `horizon-engine.exe`. For export failures, check the launcher's
+[`native/build.log`](05-build-log.md).
 
 Wasm packages use API hooks, not engine internals. Install and enable their `.hmod` packages
 in the server game folder's `horizon-mods/`.

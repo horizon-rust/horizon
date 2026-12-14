@@ -1,6 +1,10 @@
 # Build log
 
-The full log of a build is `native/build.log`, beside the build's own folders under the launcher's data
+For `cargo horizon-mod build` and `cargo horizon-mod run`, look in the mod project:
+`target/horizon-mod/native/<commit>/build.log` holds the latest compiler output. Replace `<commit>`
+with the first 12 characters of the pinned Horizon commit. Errors before compilation appear in the terminal.
+
+The full log of a launcher build is `native/build.log`, beside the build's own folders under the launcher's data
 folder. Each new attempt replaces it. Compiler output and the final result
 stay in the log, including failures before compilation or while selecting or exporting the built game.
 
