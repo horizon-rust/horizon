@@ -1731,7 +1731,12 @@ pub(crate) mod tests {
     /// The prepared resources' item catalog; panics loudly when absent.
     fn prepared_rules() -> ItemRules {
         let root = crate::menu::tests::mandatory_resource_root("items.json");
-        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let defaults = horizon_world::item_defaults::read(&root).unwrap_or_else(|e| {
+            panic!(
+                "prepared item defaults missing at {}: {e}",
+                root.join("items.json").display()
+            )
+        });
         ItemRules(Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap())
     }
 

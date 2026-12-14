@@ -3273,7 +3273,12 @@ pub(crate) mod tests {
     /// A menu over the game's prepared data (`mandatory_resource_root`).
     pub(crate) fn with_menu(kind: Kind, test: impl FnOnce(&Env, &mut Menu)) {
         let root = mandatory_resource_root("items.json");
-        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let defaults = horizon_world::item_defaults::read(&root).unwrap_or_else(|e| {
+            panic!(
+                "prepared item defaults missing at {}: {e}",
+                root.join("items.json").display()
+            )
+        });
         let items = Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap();
         let recipes = Recipes::load(
             &root,
@@ -3516,7 +3521,12 @@ pub(crate) mod tests {
             r#"{"minecraft:coal": {"minecraft:cooking_fuel": {"burn_time": 1600, "speed_multiplier": 1.0}}, "minecraft:stone": {}}"#,
         )
         .unwrap();
-        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let defaults = horizon_world::item_defaults::read(&root).unwrap_or_else(|e| {
+            panic!(
+                "prepared item defaults missing at {}: {e}",
+                root.join("items.json").display()
+            )
+        });
         let items = Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap();
         let recipes = Recipes::empty();
         let brewing = Brewing::load(std::path::Path::new(""), &items, &PackOverlay::NONE);
@@ -3787,7 +3797,12 @@ pub(crate) mod tests {
                 assert_eq!(to, if added { vec![0] } else { vec![3] });
                 let apple = stack("apple", 1).unwrap();
                 let root = resource_root();
-                let defaults = horizon_world::item_defaults::read(&root).unwrap();
+                let defaults = horizon_world::item_defaults::read(&root).unwrap_or_else(|e| {
+                    panic!(
+                        "prepared item defaults missing at {}: {e}",
+                        root.join("items.json").display()
+                    )
+                });
                 let stations = crate::stations::StationData::load(
                     &root,
                     env.items,
