@@ -81,6 +81,8 @@ mod tests {
         use super::super::lan::LanSettings;
 
         with_guests(|game| {
+            // `publish` needs an installed `Serving`, not just the dedicated flag.
+            let _serving = crate::game::integrated::tests::install_serving(game, false);
             // Headless integrated server: `options.dedicated` is set, but execution role is still integrated.
             game.options.dedicated = Some(Vec::new());
             let host: &dyn mod_api::ServerHost = game;
