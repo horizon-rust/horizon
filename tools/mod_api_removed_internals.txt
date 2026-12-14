@@ -256,3 +256,6 @@ horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
+# Piston movement now lasts the entire tick; only cactus damage is local to a run of pushes.
+horizon_client::game::piston_push::Game<'_>::end_piston_pushes  #22878
+horizon_client::game::piston_push::PistonDeltas::pricked  #22878

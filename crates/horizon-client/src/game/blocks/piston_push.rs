@@ -9,7 +9,8 @@
 //! does: limited to 0.51 blocks per tick per axis (`Entity.limitPistonMovement`),
 //! then run through the block collision scan, so a pushed entity stops at a
 //! wall instead of passing through it.
-//!
+#[path = "piston_push/displace.rs"]
+mod displace;
 use super::{
     Game,
     entity::{Entity, EntityHandle, with_entity, with_entity_mut},
@@ -34,15 +35,19 @@ use horizon_world::{
 /// `moveCollidedEntities` runs at (before the tick stores it).
 pub(super) type Push = (BlockPos, MovingPiston, f32);
 
-/// What the tick's piston pushes keep from one piston to the next: how far
-/// they have moved each entity on each axis (`Entity.pistonDeltas`), and the
-/// vehicles a cactus pricked on the way, hurt once the pushes end. Split
-/// pushes (a geyser launching between two runs of pistons, in ticker order)
-/// carry it across the runs.
+/// `Entity.pistonDeltas` for bodies without their own accumulator. A list
+/// slot can change during a tick and a late-assigned entity id may still be
+/// zero, so key by join sequence. Guests without a motion body use their connection.
 #[derive(Default)]
 pub(super) struct PistonDeltas {
-    moves: std::collections::HashMap<MoveWho, PistonMovement>,
-    pricked: Vec<u32>,
+    tick: i64,
+    moves: std::collections::HashMap<PistonBody, PistonMovement>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum PistonBody {
+    Listed(horizon_client::join_seq::JoinSeq),
+    Guest(u32),
 }
 
 /// What one shulker box asks for this tick (`moveCollidedEntities`): where it
@@ -118,24 +123,17 @@ impl Game<'_> {
         if pushes.is_empty() {
             return;
         }
-        let mut deltas = PistonDeltas::default();
-        self.push_piston_entities_in(pushes, &mut deltas);
-        self.end_piston_pushes(deltas);
+        let mut pricked = Vec::new();
+        self.push_piston_entities_in(pushes, &mut pricked);
+        self.hurt_cactus_pricked_vehicles(pricked);
     }
 
-    /// [`Self::push_piston_entities`] for a part of the tick's pistons: the
-    /// limit on how far one tick's pistons move an entity
-    /// (`Entity.limitPistonMovement`) and the vehicles a cactus pricked carry
-    /// over in `deltas` between the parts; [`Self::end_piston_pushes`] ends
-    /// the tick's pushes.
-    pub(super) fn push_piston_entities_in(&mut self, pushes: Vec<Push>, deltas: &mut PistonDeltas) {
+    /// Carry vehicles pricked by cactus across split runs. The movement
+    /// budget lives with the level, shared with `EntityRef::displace`.
+    pub(super) fn push_piston_entities_in(&mut self, pushes: Vec<Push>, pricked: &mut Vec<u32>) {
         if pushes.is_empty() {
             return;
         }
-        let PistonDeltas {
-            moves: accumulators,
-            pricked,
-        } = deltas;
         // Where each moving piston first sits in both lists, so a clock of a
         // thousand pistons doesn't scan them a thousand times a tick.
         let mut index = PistonIndex::default();
@@ -149,15 +147,9 @@ impl Game<'_> {
         let targets = self.piston_push_targets(&pushes, &steps);
         for push in pushes {
             let pos = push.0;
-            self.push_for_piston(push, &targets, &steps, accumulators, pricked);
+            self.push_for_piston(push, &targets, &steps, pricked);
             self.advance_piston_collision(pos, &index);
         }
-    }
-
-    /// After the tick's last pushes: the vehicles a cactus pricked on the way
-    /// are hurt.
-    pub(super) fn end_piston_pushes(&mut self, deltas: PistonDeltas) {
-        self.hurt_cactus_pricked_vehicles(deltas.pricked);
     }
 
     /// `moveEntityByPiston`'s `applyEffectsFromBlocks` for a boat or a
@@ -198,7 +190,7 @@ impl Game<'_> {
     /// found, in the order of their pushes (`VehicleEntity.hurtServer`: one
     /// more point of damage; a vehicle a piston pushes in a chunk that does
     /// not tick entities never wears it off, so the fifth breaks it).
-    fn hurt_cactus_pricked_vehicles(&mut self, pricked: Vec<u32>) {
+    pub(super) fn hurt_cactus_pricked_vehicles(&mut self, pricked: Vec<u32>) {
         for id in pricked {
             if let Some(i) = self.boats.iter().position(|b| b.id == id) {
                 self.hurt_boat(i, 1.0, false);
@@ -654,7 +646,6 @@ impl Game<'_> {
         (pos, piston, new_progress): Push,
         targets: &[MoveWho],
         steps: &StepHeights,
-        accumulators: &mut std::collections::HashMap<MoveWho, PistonMovement>,
         pricked: &mut Vec<u32>,
     ) {
         let delta_progress = f64::from(new_progress - piston.progress);
@@ -741,7 +732,6 @@ impl Game<'_> {
                     body.on_ground,
                     step.scale(amount),
                     movement,
-                    accumulators,
                     pricked,
                 );
                 // `fixEntityWithinPistonBase`: a retracting source piston drags
@@ -765,7 +755,6 @@ impl Game<'_> {
                         after.on_ground,
                         back.scale(fix),
                         movement,
-                        accumulators,
                         pricked,
                     );
                 }
@@ -794,7 +783,6 @@ impl Game<'_> {
                         body.on_ground,
                         piston_push::step_vector(movement).scale(delta_progress),
                         movement,
-                        accumulators,
                         pricked,
                     );
                 }
@@ -977,7 +965,6 @@ impl Game<'_> {
         on_ground: bool,
         movement: Vec3,
         piston_direction: Direction,
-        accumulators: &mut std::collections::HashMap<MoveWho, PistonMovement>,
         pricked: &mut Vec<u32>,
     ) {
         let cause = MoverType::Piston;
@@ -986,7 +973,7 @@ impl Game<'_> {
             return;
         }
         let movement = gate.delta();
-        let Some(limited) = self.limit_piston(target, movement, accumulators) else {
+        let Some(limited) = self.limit_piston(target, movement) else {
             return;
         };
         // `limitPistonMovement` returns zero once the tick's budget is spent.
@@ -1202,26 +1189,27 @@ impl Game<'_> {
 
     /// `Entity.limitPistonMovement`: each axis may travel at most 0.51 blocks
     /// per game tick, and a move touches only its first non-zero axis.
-    fn limit_piston(
-        &mut self,
-        target: MoveWho,
-        movement: Vec3,
-        accumulators: &mut std::collections::HashMap<MoveWho, PistonMovement>,
-    ) -> Option<Vec3> {
+    pub(super) fn limit_piston(&mut self, target: MoveWho, movement: Vec3) -> Option<Vec3> {
+        use horizon_client::join_seq::Joined as _;
         let time = self.world.game_time;
         let limit = |state: &mut PistonMovement| state.limit(movement, || Ok::<i64, ()>(time)).ok();
-        match target {
-            MoveWho::Player => {
-                let p = self.player.as_mut()?;
-                limit(&mut p.piston)
-            }
+        let body = match target {
+            MoveWho::Player => return limit(&mut self.player.as_mut()?.piston),
             MoveWho::Guest(conn) => {
-                let host = self.lan.as_mut()?;
-                limit(&mut host.hub.guests.motion_mut(conn)?.piston)
+                if let Some(motion) = self.lan.as_mut()?.hub.guests.motion_mut(conn) {
+                    return limit(&mut motion.piston);
+                }
+                PistonBody::Guest(conn)
             }
-            MoveWho::Entity(EntityHandle::Mob(i)) => limit(&mut self.mobs[i].piston),
-            _ => limit(accumulators.entry(target).or_default()),
+            MoveWho::Entity(EntityHandle::Mob(i)) => return limit(&mut self.mobs[i].piston),
+            MoveWho::Entity(h) => PistonBody::Listed(with_entity!(self, h, e => e.join_seq())),
+        };
+        let deltas = &mut self.persist.piston_deltas;
+        if deltas.tick != time {
+            deltas.tick = time;
+            deltas.moves.clear();
         }
+        limit(deltas.moves.entry(body).or_default())
     }
 
     fn apply_push(&mut self, gate: &mut MoveGate, target: MoveWho, movement: Vec3) {
@@ -2099,7 +2087,10 @@ mod h255_mob_piston_ground_tests {
             let age = game.mobs[pig].age;
             game.tick_creature_entities().unwrap();
             let pig = mob_index(game, 3);
-            assert_eq!(game.mobs[pig].age, age, "the lazy cart's passenger does not tick");
+            assert_eq!(
+                game.mobs[pig].age, age,
+                "the lazy cart's passenger does not tick"
+            );
             assert_eq!(game.mobs[pig].position, displaced);
             assert_eq!(game.mobs[pig].velocity, velocity);
             assert_eq!(game.mobs[pig].extra.mount, Some(cart));
@@ -2157,7 +2148,10 @@ mod h255_mob_piston_ground_tests {
             let age = game.mobs[rider].age;
             game.tick_creature_entities().unwrap();
             let rider = mob_index(game, 5);
-            assert_eq!(game.mobs[rider].age, age, "a lazy mount's rider does not tick");
+            assert_eq!(
+                game.mobs[rider].age, age,
+                "a lazy mount's rider does not tick"
+            );
             assert_eq!(game.mobs[rider].position, displaced);
             assert_eq!(game.mobs[rider].extra.mount, Some(horse));
 
@@ -2284,7 +2278,6 @@ mod h255_mob_piston_ground_tests {
             m.max_up_step(&game.motion.attributes),
             m.on_ground,
         );
-        // Mob owns its actual piston budget; the map is for other entity kinds.
         game.move_pushed(
             MoveWho::Entity(EntityHandle::Mob(i)),
             bounds,
@@ -2293,7 +2286,6 @@ mod h255_mob_piston_ground_tests {
             ground,
             movement,
             Direction::East,
-            &mut std::collections::HashMap::new(),
             &mut Vec::new(),
         );
     }
@@ -2321,7 +2313,6 @@ mod h255_mob_piston_ground_tests {
                 ground,
                 Vec3::new(0.3, 0.0, 0.0),
                 Direction::East,
-                &mut std::collections::HashMap::new(),
                 &mut Vec::new(),
             );
             let stand = &game.armor_stands[0];
@@ -2365,7 +2356,6 @@ mod h255_mob_piston_ground_tests {
                 false,
                 Vec3::new(0.3, 0.0, 0.0),
                 Direction::East,
-                &mut std::collections::HashMap::new(),
                 &mut Vec::new(),
             );
             let p = &game.creatures.projectiles[i];
@@ -2407,7 +2397,6 @@ mod h255_mob_piston_ground_tests {
                     false,
                     Vec3::new(0.0, 0.0, 0.1),
                     Direction::South,
-                    &mut std::collections::HashMap::new(),
                     &mut Vec::new(),
                 );
                 game.creatures.projectiles[i].velocity
@@ -2430,10 +2419,7 @@ mod h255_mob_piston_ground_tests {
                 assert!(
                     game.run_command("summon tnt 5.5 200.5 5.5 {fuse:80,Motion:[0d,-0.4d,0d]}")
                 );
-                let mut budget = std::collections::HashMap::new();
-                let push = |game: &mut Game<'_>,
-                            budget: &mut std::collections::HashMap<_, _>,
-                            movement| {
+                let push = |game: &mut Game<'_>, movement| {
                     let tnt = &game.tnts[0];
                     game.move_pushed(
                         MoveWho::Entity(EntityHandle::Tnt(0)),
@@ -2443,14 +2429,13 @@ mod h255_mob_piston_ground_tests {
                         tnt.on_ground,
                         movement,
                         Direction::Down,
-                        budget,
                         &mut Vec::new(),
                     );
                 };
-                push(game, &mut budget, Vec3::ZERO);
+                push(game, Vec3::ZERO);
                 assert_eq!(game.tnts[0].position.y, 200.5);
                 assert_eq!(game.tnts[0].velocity.y, -0.4);
-                push(game, &mut budget, Vec3::new(0.0, -0.51, 0.0));
+                push(game, Vec3::new(0.0, -0.51, 0.0));
                 let expected = if role.is_client() {
                     0.0_f64
                 } else {
@@ -2459,7 +2444,7 @@ mod h255_mob_piston_ground_tests {
                 assert_eq!(game.tnts[0].velocity.y.to_bits(), expected.to_bits());
                 game.tnts[0].position.y = 200.5;
                 game.tnts[0].velocity.y = -0.4;
-                push(game, &mut budget, Vec3::new(0.0, -0.51, 0.0));
+                push(game, Vec3::new(0.0, -0.51, 0.0));
                 assert_eq!(game.tnts[0].position.y, 200.5);
                 assert_eq!(game.tnts[0].velocity.y, -0.4);
             });
