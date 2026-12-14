@@ -95,14 +95,18 @@ impl Game<'_> {
         }
     }
 
-    /// A user screenshot is queued, being read back, read back untaken, or
-    /// being written: nothing the exit may drop while any of it is in
-    /// flight (see `poll_closing_save`'s quit).
+    /// A capture — a user screenshot or the world icon — is being
+    /// written, being read back, read back untaken, or queued on a
+    /// renderer that can still draw the frame that takes it: nothing the
+    /// exit may drop while any of it is in flight (see
+    /// `poll_closing_save`'s quit). A request merely queued on a
+    /// suspended renderer does not count: a minimised window draws no
+    /// frame to take it, so holding the exit for it would spin forever.
     pub(super) fn screenshot_outstanding(&self) -> bool {
         !self.ui.screenshot_writes.is_empty()
             || self
                 .renderer
                 .as_ref()
-                .is_some_and(|r| r.screenshot_in_flight())
+                .is_some_and(|r| r.screenshot_blocks_exit())
     }
 }
