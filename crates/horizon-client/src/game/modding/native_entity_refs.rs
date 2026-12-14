@@ -602,7 +602,7 @@ impl Game<'_> {
         // `set_placed_by_state` skips the dried ghast (its place sound is the
         // caller's in a real placement); nothing has played it here.
         if self.res.facts().get(state).has_class("DriedGhastBlock") {
-            let sound = if self.state_property(state, "waterlogged") == Some("true") {
+            let sound = if self.block_state_property(state, "waterlogged") == Some("true") {
                 "minecraft:block.dried_ghast.place_in_water"
             } else {
                 "minecraft:block.dried_ghast.place"
