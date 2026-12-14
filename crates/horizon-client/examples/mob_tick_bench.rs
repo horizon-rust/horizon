@@ -84,17 +84,21 @@ fn real_main() -> Result<ExitCode, String> {
         })
         .collect();
 
-    let resources = flag_value(&args, "--resources").or_else(|| {
-        args.iter()
-            .find(|a| !a.starts_with("--") && PathBuf::from(a).is_dir())
-            .cloned()
-            .or_else(|| std::env::var_os("HORIZON_TEST_RESOURCES").map(|v| v.to_string_lossy().into_owned()))
-            .or_else(|| {
-                let local = PathBuf::from(".local/horizon-client/26.3");
-                local.is_dir().then(|| local.to_string_lossy().into_owned())
-            })
-    })
-    .ok_or_else(|| format!("no resources directory\n{}", usage()))?;
+    let resources = flag_value(&args, "--resources")
+        .or_else(|| {
+            args.iter()
+                .find(|a| !a.starts_with("--") && PathBuf::from(a).is_dir())
+                .cloned()
+                .or_else(|| {
+                    std::env::var_os("HORIZON_TEST_RESOURCES")
+                        .map(|v| v.to_string_lossy().into_owned())
+                })
+                .or_else(|| {
+                    let local = PathBuf::from(".local/horizon-client/26.3");
+                    local.is_dir().then(|| local.to_string_lossy().into_owned())
+                })
+        })
+        .ok_or_else(|| format!("no resources directory\n{}", usage()))?;
 
     let spawning = match flag_value(&args, "--spawning").as_deref().unwrap_or("on") {
         "on" => true,
@@ -137,14 +141,23 @@ fn real_main() -> Result<ExitCode, String> {
         report["repeats"],
         if config.spawning { "on" } else { "off" },
     );
-    for row in report["repeats_detail"].as_array().cloned().unwrap_or_default() {
+    for row in report["repeats_detail"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
         println!(
             "repeat {}: entities={} hash={} total={:.0} ns/tick",
-            row["repeat"], row["entities"], row["hash"], row["total_ns_per_tick"].as_f64().unwrap_or(0.0),
+            row["repeat"],
+            row["entities"],
+            row["hash"],
+            row["total_ns_per_tick"].as_f64().unwrap_or(0.0),
         );
     }
-    let mut phases: Vec<(&String, &serde_json::Value)> =
-        report["phases"].as_object().map(|phases| phases.iter().collect()).unwrap_or_default();
+    let mut phases: Vec<(&String, &serde_json::Value)> = report["phases"]
+        .as_object()
+        .map(|phases| phases.iter().collect())
+        .unwrap_or_default();
     phases.sort_by(|a, b| {
         b.1["median_ns_per_tick"]
             .as_f64()
@@ -162,7 +175,11 @@ fn real_main() -> Result<ExitCode, String> {
     }
     println!(
         "deterministic: {}",
-        if outcome.deterministic { "yes" } else { "NO (repeats diverged)" }
+        if outcome.deterministic {
+            "yes"
+        } else {
+            "NO (repeats diverged)"
+        }
     );
     if let Some(path) = &json_path {
         let text = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
