@@ -1206,23 +1206,6 @@ fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
                     worn: Some(part),
                 });
             }
-        } else if show_glint && !(show_trim && piece.trim.is_some()) {
-            // Standalone foil pass when base is hidden and no trim carries the glint.
-            for (texture, undyed) in piece.layers {
-                let color = armor_tint(*undyed, stack);
-                if color == 0 {
-                    continue;
-                }
-                v.push(Layer {
-                    model: model.clone(),
-                    texture: interned(format_args!("{texture}")),
-                    color,
-                    full_bright: false,
-                    scroll: 0.0,
-                    worn: Some(part),
-                });
-                break;
-            }
         }
         // `EquipmentLayerRenderer.renderLayers`: the trim over the armour layers,
         // drawn white (`RenderTypes.armorTrim`), with the armour's glint.
@@ -1235,6 +1218,16 @@ fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
                 scroll: 0.0,
                 worn: Some(part),
             });
+        }
+        // A visible, resolved trim can carry the foil. Queue candidate masks after it so
+        // the draw loop can fall back if equipment visibility or sprite lookup rejects it.
+        if !show_base && show_glint && super::gear::enchanted(m, slot) {
+            for (texture, undyed) in piece.layers {
+                let color = armor_tint(*undyed, stack);
+                if color != 0 {
+                    v.push(Layer { model: model.clone(), texture: interned(format_args!("{texture}")), color, full_bright:false, scroll:0.0, worn:Some(part) });
+                }
+            }
         }
     }
 }
@@ -1351,9 +1344,12 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
         let pitch = m.previous_head_pitch + (m.head_pitch - m.previous_head_pitch) * alpha;
         base *= glam::Mat4::from_rotation_x((-90.0 - pitch).to_radians())
             * glam::Mat4::from_rotation_y(((m.age as f32 + alpha) * -75.0).to_radians());
-    } else if anim::upside_down(m) {
-        // isEntityUpsideDown
-        base *= glam::Mat4::from_translation(glam::Vec3::new(0.0, m.height() + 0.1, 0.0))
+    } else if anim::upside_down(m) && m.pose() != mod_api::Pose::Sleeping {
+        // `setupRotations`: translate `(boundingBoxHeight + 0.1F) / scale` (the stack is
+        // already scaled and `height()` is scaled, so the world lift stays `height() + 0.1`),
+        // then 180 around Z. Sleeping is checked first in vanilla, so sleepers never flip.
+        let lift = (m.height() + 0.1) / m.model_scale();
+        base *= glam::Mat4::from_translation(glam::Vec3::new(0.0, lift, 0.0))
             * glam::Mat4::from_rotation_z(PI);
     }
     // IronGolemRenderer.setupRotations, after LivingEntityRenderer's: the body
@@ -1958,6 +1954,7 @@ pub fn render_skinned_with_packs(
         parts,
         out,
         Some(skin),
+        false,
     );
 }
 /// `CapeLayer.submit` with `PlayerCapeModel`: the player model's body posed
@@ -2298,96 +2295,7 @@ pub fn render_armor_only(
     out: &mut Vec<Vertex>,
 ) {
     let base = base_transform(m, alpha, camera);
-    let (_, poses, _) = posed_body(m, alpha, data);
-    for (part, uv, color, layer_overlay, glows) in extra {
-        let light = if *glows { FULL_BRIGHT } else { light };
-        draw(part, base, &poses, *uv, *color, light, *layer_overlay, out);
-    }
-    if worn.armor.iter().all(Option::is_none) {
-        return;
-    }
-    let mut armor_layers = Vec::new();
-    humanoid_armor(m, worn, &mut armor_layers);
-    if armor_layers.is_empty() {
-        return;
-    }
-    let s = anim::state(m, alpha);
-    let packs = packs(data);
-    let cem = &packs.cem;
-    let shown = shown_equipment();
-    let hidden_stock = super::stock_layer_mask::hidden_stock_layers();
-    let mut layer_poses = Poses::pooled();
-    for layer in &armor_layers {
-        let Some((custom, part)) = resolve_layer(cem, m, &layer.model) else {
-            continue;
-        };
-        let Some(uv) = atlas(&layer.texture) else {
-            continue;
-        };
-        pose_layer(part, custom, m, &s, data, None, &mut layer_poses);
-        let overlay = match armor_slot(&layer.model) {
-            Some(slot) if super::gear::enchanted(m, slot) => ARMOR_GLINT,
-            _ => 0,
-        };
-        let (color, overlay) = match layer.worn {
-            Some(slot) => {
-                let trim = layer.texture.starts_with("horizon/trim/");
-                if trim && shown.hides(slot, mod_api::EquipmentRenderPart::Trim) {
-                    continue;
-                }
-                if let Some(armor_slot) = super::stock_layer_mask::armor_layer_slot(slot) {
-                    let (show_base, show_trim, show_glint) =
-                        hidden_stock.armor_visibility(armor_slot);
-                    if trim && !show_trim {
-                        continue;
-                    }
-                    if !trim && !show_base {
-                        if overlay == ARMOR_GLINT
-                            && show_glint
-                            && !shown.hides(slot, mod_api::EquipmentRenderPart::Base)
-                            && !shown.hides(slot, mod_api::EquipmentRenderPart::Glint)
-                        {
-                            (
-                                tinted(layer.color, shown.tint_color(slot)),
-                                ARMOR_GLINT_ONLY,
-                            )
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        let overlay = if overlay == ARMOR_GLINT && !show_glint {
-                            0
-                        } else {
-                            overlay
-                        };
-                        match shown_draw(
-                            &shown,
-                            slot,
-                            mod_api::EquipmentRenderPart::Base,
-                            layer.color,
-                            overlay,
-                        ) {
-                            Some(co) => co,
-                            None => continue,
-                        }
-                    }
-                } else {
-                    match shown_draw(
-                        &shown,
-                        slot,
-                        mod_api::EquipmentRenderPart::Base,
-                        layer.color,
-                        overlay,
-                    ) {
-                        Some(co) => co,
-                        None => continue,
-                    }
-                }
-            }
-            None => (layer.color, overlay),
-        };
-        draw(part, base, &layer_poses, uv, color, light, overlay, out);
-    }
+    render_visible_with_packs(m,alpha,base,atlas,light,data,&packs(data),worn,extra,None,Default::default(),None,out,None,true);
 }
 /// `LivingEntityRenderer.getRenderType` for a body no one sees (`isBodyVisible` false, invisible
 /// to the viewer) that appears glowing: `RenderTypes.outline(texture)`, the body drawn into the
@@ -2478,6 +2386,11 @@ pub fn drawn_textures_picking(
             names.push(texture.to_owned());
         }
         names.push(vanilla);
+        // A bone's own texture picks its variant too (ETF's texture overrides: FA Details'
+        // dyed wool).
+        if let Some(custom) = custom {
+            names.extend(custom.part_textures.iter().map(|(_, t)| t.clone()));
+        }
     }
     let cem = data
         .cem
@@ -2565,6 +2478,85 @@ fn pose_layer(
     if let Some(animation) = custom.and_then(|c| c.animation.as_ref()) {
         animation.run(m, s, poses);
     }
+}
+/// A bone of a `.jem` that names a texture of its own: the sprite it draws with (the variant
+/// the mob wears) and that sprite's emissive overlay. `uv` is `None` when the atlas lacks the
+/// texture: the bone and the bones below it then draw with the layer's texture, as EMF draws
+/// them with its missing texture rather than the parent's.
+struct BoneTexture<'a> {
+    bone: &'a str,
+    uv: Option<[f32; 4]>,
+    glow: Option<[f32; 4]>,
+}
+/// The bones of `custom` that name a texture of their own, with `uv`'s sprite and emissive
+/// overlay for it.
+fn part_textures<'a>(
+    custom: Option<&'a super::cem::CemLayer>,
+    uv: &dyn Fn(&str) -> Option<([f32; 4], Option<[f32; 4]>)>,
+) -> Vec<BoneTexture<'a>> {
+    custom.map_or(Vec::new(), |c| {
+        c.part_textures
+            .iter()
+            .map(|(bone, texture)| {
+                let found = uv(texture);
+                BoneTexture {
+                    bone: bone.as_str(),
+                    uv: found.map(|(uv, _)| uv),
+                    glow: found.and_then(|(_, glow)| glow),
+                }
+            })
+            .collect()
+    })
+}
+/// The painter of each bone of `model`, in pre-order: the index in `textured` of the nearest
+/// bone at or above it that names a texture the atlas has, or `None` for the layer's own
+/// texture (no such bone, or the nearest names one the atlas lacks).
+fn painters(model: &Part, textured: &[BoneTexture], out: &mut Vec<Option<usize>>) {
+    fn walk(
+        part: &Part,
+        painter: Option<usize>,
+        textured: &[BoneTexture],
+        out: &mut Vec<Option<usize>>,
+    ) {
+        let painter = match textured.iter().position(|t| t.bone == part.name) {
+            Some(i) => textured[i].uv.map(|_| i),
+            None => painter,
+        };
+        out.push(painter);
+        for child in &part.children {
+            walk(child, painter, textured, out);
+        }
+    }
+    out.clear();
+    walk(model, None, textured, out);
+}
+/// `from`, with the boxes skipped of every bone of `model` whose painter ([`painters`]) isn't
+/// `only`.
+fn only_painted_by(
+    model: &Part,
+    painters: &[Option<usize>],
+    only: Option<usize>,
+    from: &Poses,
+    out: &mut Poses,
+) {
+    fn walk(
+        part: &Part,
+        painters: &[Option<usize>],
+        next: &mut usize,
+        only: Option<usize>,
+        out: &mut Poses,
+    ) {
+        let painter = painters.get(*next).copied().flatten();
+        *next += 1;
+        if painter != only && !part.polygons.is_empty() {
+            out.skip_draw(&part.name);
+        }
+        for child in &part.children {
+            walk(child, painters, next, only, out);
+        }
+    }
+    out.copy_from(from);
+    walk(model, painters, &mut 0, only, out);
 }
 /// Whether `layers[i]` is the layer its model's `.jem` was made for, so the `.jem`'s texture
 /// paints it: the first drawn with that model (`sheep#wool`, a wolf's armour). Later layers
@@ -2706,7 +2698,7 @@ fn render_visible(
 ) {
     let packs = packs(data);
     render_visible_with_packs(
-        m, alpha, base, atlas, light, data, &packs, worn, extra, paint, hidden, parts, out, skin,
+        m, alpha, base, atlas, light, data, &packs, worn, extra, paint, hidden, parts, out, skin, false,
     );
 }
 
@@ -2727,6 +2719,7 @@ fn render_visible_with_packs(
     parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
     skin: Option<&mut super::skin::Skin>,
+    armor_only: bool,
 ) {
     // The armour is a layer: none for a spectator.
     let extra = if layers_shown(m) { extra } else { &[] };
@@ -2787,10 +2780,14 @@ fn render_visible_with_packs(
     let mut poses = Poses::pooled();
     pose_layer(model, custom_body, m, &s, data, skin.as_deref(), &mut poses);
     let mut all_layers = PooledLayers::take();
-    layers_into(m, s.age, worn, &mut all_layers);
+    if armor_only {
+        if layers_shown(m) { humanoid_armor(m, worn, &mut all_layers); }
+    } else {
+        layers_into(m, s.age, worn, &mut all_layers);
+    }
     // WardenRenderer: the translucent emissive layers fade with the animations. They are
     // `LivingEntityEmissiveLayer`s that aren't `alwaysVisible`: none on an invisible body.
-    if m.species() == Species::Warden && !m.is_invisible() {
+    if !armor_only && m.species() == Species::Warden && !m.is_invisible() {
         for (model, texture, a) in super::warden::emissive_layers(m, alpha) {
             if a > 0.0 {
                 all_layers.push(Layer {
@@ -2858,6 +2855,25 @@ fn render_visible_with_packs(
     {
         *parts = posed_parts(body_poses);
     }
+    // A `.jem`'s bones with a texture of their own (Fresh Animations Details' sheep wool) draw
+    // in it, after the rest of the body in the body's.
+    // The variant the mob wears for each (`sprite`), else the texture itself.
+    // Its emissive overlay is the drawn sprite's, as the body's is.
+    let part_uv = |t: &str| {
+        let (drawn, uv) = sprite(t).or_else(|| Some((t, atlas(t)?)))?;
+        Some((uv, emissive_uv(drawn)))
+    };
+    let body_textured = part_textures(custom_body, &part_uv);
+    let mut body_painters = Vec::new();
+    let mut body_split = Option::<anim::PooledPoses>::None;
+    let body_main: &Poses = if body_textured.is_empty() {
+        body_poses
+    } else {
+        painters(model, &body_textured, &mut body_painters);
+        let split = body_split.get_or_insert_with(Poses::pooled);
+        only_painted_by(model, &body_painters, None, body_poses, split);
+        &*split
+    };
     let draw_body = |out: &mut Vec<Vertex>, skin: &mut Option<&mut super::skin::Skin>| {
         // A player or mannequin whose skin has no atlas sprite (an evicted or
         // never stored download) draws with its default skin, not invisibly.
@@ -2876,7 +2892,7 @@ fn render_visible_with_packs(
                 skin,
                 model,
                 base,
-                body_poses,
+                body_main,
                 uv,
                 0.0,
                 tint,
@@ -2889,7 +2905,7 @@ fn render_visible_with_packs(
                     skin,
                     model,
                     base,
-                    body_poses,
+                    body_main,
                     glow,
                     0.0,
                     tint,
@@ -2897,6 +2913,39 @@ fn render_visible_with_packs(
                     0,
                     out,
                 );
+            }
+            if !body_textured.is_empty() {
+                let mut painted = Poses::pooled();
+                for (j, bone) in body_textured.iter().enumerate() {
+                    let Some(uv) = bone.uv else { continue };
+                    only_painted_by(model, &body_painters, Some(j), body_poses, &mut painted);
+                    put(
+                        skin,
+                        model,
+                        base,
+                        &painted,
+                        uv,
+                        0.0,
+                        tint,
+                        light,
+                        body_overlay(m, alpha),
+                        out,
+                    );
+                    if let Some(glow) = bone.glow {
+                        put(
+                            skin,
+                            model,
+                            base,
+                            &painted,
+                            glow,
+                            0.0,
+                            tint,
+                            FULL_BRIGHT,
+                            0,
+                            out,
+                        );
+                    }
+                }
             }
             // A body below full alpha (`forceTransparent`'s 654311423) blends too.
             if translucent_body(m) || tint >> 24 != 0xFF {
@@ -2925,6 +2974,7 @@ fn render_visible_with_packs(
     let body_keys = [&*model_key, cem_key];
     let shown = shown_equipment();
     let hidden_stock = super::stock_layer_mask::hidden_stock_layers();
+    let mut foil_slot = None;
     for (i, layer) in all_layers.iter().enumerate() {
         let (custom, part): (Option<&super::cem::CemLayer>, &std::sync::Arc<Part>) =
             if custom_body.is_none() && m.skin_3d.is_none() && layer.model == model_key {
@@ -2944,11 +2994,11 @@ fn render_visible_with_packs(
             };
         // `layer.texture` stays the vanilla name (the villager hats below look for its
         // `/type/` folder).
-        let texture = cem_texture(
-            custom.filter(|_| paints_with_jem(&all_layers, i, body_keys)),
-            &layer.texture,
-            atlas,
-        );
+        // A layer that borrows another's `.jem` for its geometry (the cat's collar from `cat`)
+        // is an overlay on that model: its bones' own textures aren't its to paint.
+        let paints =
+            paints_with_jem(&all_layers, i, body_keys) && !custom.is_some_and(|c| c.borrowed);
+        let texture = cem_texture(custom.filter(|_| paints), &layer.texture, atlas);
         let Some((drawn, uv)) = sprite(texture).or_else(|| Some((texture, atlas(texture)?))) else {
             continue;
         };
@@ -3015,6 +3065,7 @@ fn render_visible_with_packs(
                     }
                     if !trim && !show_base {
                         if overlay == ARMOR_GLINT
+                            && foil_slot != Some(slot)
                             && show_glint
                             && !shown.hides(slot, base_part)
                             && !shown.hides(slot, mod_api::EquipmentRenderPart::Glint)
@@ -3046,13 +3097,28 @@ fn render_visible_with_packs(
             }
             None => (layer.color, overlay),
         };
+        if matches!(overlay, ARMOR_GLINT | ARMOR_GLINT_ONLY) { foil_slot = layer.worn; }
+        // The `.jem`'s bones with a texture of their own draw in it on the layer the file is
+        // for, and not at all on an overlay that keeps its own texture over the model (EMF
+        // leaves them out of the layers drawn over the main model).
+        let textured = part_textures(custom, &part_uv);
+        let mut layer_painters = Vec::new();
+        let mut split = Option::<anim::PooledPoses>::None;
+        let main_poses: &Poses = if textured.is_empty() {
+            active_poses
+        } else {
+            painters(part, &textured, &mut layer_painters);
+            let sp = split.get_or_insert_with(Poses::pooled);
+            only_painted_by(part, &layer_painters, None, active_poses, sp);
+            &*sp
+        };
         let start = out.len();
         let first_job = skin.as_deref().map(|skin| skin.frame.jobs.len());
         put(
             &mut skin,
             part,
             base,
-            active_poses,
+            main_poses,
             uv,
             layer.scroll,
             color,
@@ -3067,7 +3133,7 @@ fn render_visible_with_packs(
                 &mut skin,
                 part,
                 base,
-                active_poses,
+                main_poses,
                 glow,
                 layer.scroll,
                 color,
@@ -3075,6 +3141,39 @@ fn render_visible_with_packs(
                 0,
                 out,
             );
+        }
+        if paints && !textured.is_empty() {
+            let mut painted = Poses::pooled();
+            for (j, bone) in textured.iter().enumerate() {
+                let Some(bone_uv) = bone.uv else { continue };
+                only_painted_by(part, &layer_painters, Some(j), active_poses, &mut painted);
+                put(
+                    &mut skin,
+                    part,
+                    base,
+                    &painted,
+                    bone_uv,
+                    layer.scroll,
+                    color,
+                    light,
+                    overlay,
+                    out,
+                );
+                if overlay != ARMOR_GLINT_ONLY && let Some(glow) = bone.glow {
+                    put(
+                        &mut skin,
+                        part,
+                        base,
+                        &painted,
+                        glow,
+                        layer.scroll,
+                        color,
+                        FULL_BRIGHT,
+                        0,
+                        out,
+                    );
+                }
+            }
         }
         if translucent_layer(m, layer) {
             mark_oit(&mut out[start..]);
@@ -3110,6 +3209,7 @@ fn render_visible_with_packs(
             }
         }
     }
+    if armor_only { return; }
     // EnergySwirlLayer: the armour model, additive, scrolling over the sprite.
     if let Some((model, texture, x_offset)) = energy_swirl(m, s.age)
         && let Some((custom, part)) = resolve_layer(cem, m, model)
@@ -3409,30 +3509,31 @@ fn fox_item_transform(m: &Mob, alpha: f32, camera: glam::DVec3, data: &MobData) 
     let head = *poses.get("head");
     let fox = super::fox::pose(m, alpha);
     let baby = m.is_baby();
-    let mut t = base_transform(m, alpha, camera)
-        * Mat4::from_translation(Vec3::new(head[0], head[1], head[2]) / 16.0);
+    let base = base_transform(m, alpha, camera);
+    // A pack's `fox_item` anchor (Fresh Animations' fox declares one under its rebuilt
+    // head) stands in for the head: EMF's `Mixin_Fox_BlockOffset` runs the positioner, the
+    // walk from the model's root to the part that declares it and its offset, in place of
+    // the layer's head translate, and drops the head roll, yaw and pitch after it. The baby
+    // scale, the mouth offset and the item's upright turns apply either way.
+    let anchor = attachment_matrix(&model, base, &poses, &anchors, "fox_item");
+    let mut t = anchor.unwrap_or_else(|| {
+        base * Mat4::from_translation(Vec3::new(head[0], head[1], head[2]) / 16.0)
+    });
     if baby {
         t *= Mat4::from_scale(Vec3::splat(0.75));
     }
-    t *= Mat4::from_rotation_z(fox.head_roll_angle)
-        * Mat4::from_rotation_y(s.y_rot.to_radians())
-        * Mat4::from_rotation_x(s.x_rot.to_radians());
-    // A pack's `fox_item` anchor (Fresh Animations' fox declares one under its rebuilt
-    // head) replaces the mouth offset: the walk to the part that declares it and its
-    // offset, as EMF's fox offset injects the positioner in place of the layer's first
-    // translate. The layer's own rotations (the item's upright) keep applying after
-    // either way.
-    if let Some(anchor) = attachment_matrix(&model, t, &poses, &anchors, "fox_item") {
-        t = anchor;
-    } else {
-        let (x, y, z) = match (baby, fox.sleeping) {
-            (true, true) => (0.4, 0.26, 0.15),
-            (true, false) => (0.06, 0.26, -0.5),
-            (false, true) => (0.46, 0.26, 0.22),
-            (false, false) => (0.06, 0.27, -0.5),
-        };
-        t *= Mat4::from_translation(Vec3::new(x, y, z));
+    if anchor.is_none() {
+        t *= Mat4::from_rotation_z(fox.head_roll_angle)
+            * Mat4::from_rotation_y(s.y_rot.to_radians())
+            * Mat4::from_rotation_x(s.x_rot.to_radians());
     }
+    let (x, y, z) = match (baby, fox.sleeping) {
+        (true, true) => (0.4, 0.26, 0.15),
+        (true, false) => (0.06, 0.26, -0.5),
+        (false, true) => (0.46, 0.26, 0.22),
+        (false, false) => (0.06, 0.27, -0.5),
+    };
+    t *= Mat4::from_translation(Vec3::new(x, y, z));
     t *= Mat4::from_rotation_x(90.0f32.to_radians());
     if fox.sleeping {
         t *= Mat4::from_rotation_z(90.0f32.to_radians());
@@ -5204,6 +5305,77 @@ mod emissive_tests {
         assert_eq!(out.len(), 12, "body, armour, armour's glow");
         assert!(out[..8].iter().all(|v| v.light == 7));
         assert!(out[8..].iter().all(|v| v.light == FULL_BRIGHT));
+    }
+
+    /// A pack's `fox_item` anchor stands in for `FoxHeldItemLayer`'s head translate and head
+    /// turns (EMF's `Mixin_Fox_BlockOffset`): the item sits at the anchor, then the mouth
+    /// offset and the upright turn, wherever the head part is.
+    #[test]
+    fn a_fox_item_anchor_replaces_the_head_and_keeps_the_mouth_offset() {
+        use glam::{Mat4, Vec3};
+        let mut m = silverfish();
+        let k = Arc::make_mut(&mut m.kind);
+        k.species = Species::Fox;
+        k.id = "minecraft:fox".into();
+        let part = |name: &str| Part {
+            name: name.into(),
+            pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            polygons: Vec::new(),
+            children: Vec::new(),
+        };
+        let mut tree = part("root");
+        tree.children = vec![part("body"), part("head")];
+        k.layers.insert("fox#main".into(), Arc::new(tree));
+        let root = std::env::temp_dir().join(format!("horizon-fox-item-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cem_dir = root.join("assets/minecraft/optifine/cem");
+        std::fs::create_dir_all(&cem_dir).unwrap();
+        // The head far from the anchor, every part held still over whatever vanilla posed,
+        // and the anchor 2, 3 and 4 px from the body's origin (read back as the baked layer
+        // holds it: parsing the file's frame is not what this tests).
+        std::fs::write(
+            cem_dir.join("fox.jem"),
+            r#"{"models": [{"part": "body", "id": "mouth_bone", "attach": true,
+                "attachments": {"fox_item": [2, 3, 4]},
+                "animations": [{
+                    "body.tx": "0", "body.ty": "0", "body.tz": "0",
+                    "body.rx": "0", "body.ry": "0", "body.rz": "0",
+                    "root.tx": "0", "root.ty": "0", "root.tz": "0",
+                    "root.rx": "0", "root.ry": "0", "root.rz": "0",
+                    "head.tx": "5", "head.ty": "16.5", "head.tz": "-3",
+                    "mouth_bone.tx": "0", "mouth_bone.ty": "0", "mouth_bone.tz": "0"
+                }]}]}"#,
+        )
+        .unwrap();
+        let source = horizon_assets::resource_source::ResourceSource::directory(root.clone());
+        let types = [("minecraft:fox".into(), m.kind.clone())].into();
+        let cem = crate::mobs::cem::CemModels::load(&source, &types);
+        std::fs::remove_dir_all(&root).unwrap();
+        let data = data(&[]);
+        *data.cem.write().unwrap() = Arc::new(cem);
+        let anchors = data
+            .cem
+            .read()
+            .unwrap()
+            .layer("fox#main")
+            .unwrap()
+            .anchors
+            .clone();
+        let [x, y, z] = anchors
+            .iter()
+            .find(|(_, kind, _)| kind == "fox_item")
+            .expect("the file's fox_item anchor")
+            .2;
+
+        let t = held_item_transform(&m, 1.0, glam::DVec3::ZERO, &data, false).unwrap();
+        let expected = base_transform(&m, 1.0, glam::DVec3::ZERO)
+            * Mat4::from_translation(Vec3::new(x, y, z) / 16.0)
+            * Mat4::from_translation(Vec3::new(0.06, 0.27, -0.5))
+            * Mat4::from_rotation_x(90.0f32.to_radians());
+        assert!(
+            t.abs_diff_eq(expected, 1.0e-5),
+            "the item at the anchor and the mouth offset, not the head: {t} vs {expected}"
+        );
     }
 
     #[test]

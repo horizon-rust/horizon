@@ -2,12 +2,19 @@ use super::*;
 use mod_api::__private::game::RegistrationContextNew;
 use mod_api::{
     ArmorLayerPass, ArmorLayerSlot, BlockEntityDrawContext, EntityLayers, EntityRenderLayer,
-    EntityRenderState, LayerTarget, PlayerModel, PosedParts, StockLayer, StockLayerDraw,
+    EntityRenderState, LayerTarget, PlayerModel, PosedParts, StockEntityRenderLayer, StockLayer, StockLayerDraw,
 };
 /// Lights what it draws `base` plus the entity's id; scales by 2 when it was given posed parts;
 /// optionally redraws a hidden stock layer.
 struct Lit(u32, Option<StockLayer>);
 impl EntityRenderLayer for Lit {
+    fn submit(&self, entity: &EntityRenderState, parts: Option<&PosedParts>, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
+        if parts.is_some() { draw.scale([2.0; 3]); }
+        draw.set_light(self.0 + entity.id);
+        Ok(())
+    }
+}
+impl StockEntityRenderLayer for Lit {
     fn submit(
         &self,
         entity: &EntityRenderState,
@@ -15,14 +22,8 @@ impl EntityRenderLayer for Lit {
         draw: &mut dyn BlockEntityDrawContext,
         stock: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
-        if parts.is_some() {
-            draw.scale([2.0; 3]);
-        }
-        if let Some(layer) = self.1 {
-            stock.draw_stock_layer(layer)?;
-        }
-        draw.set_light(self.0 + entity.id);
-        Ok(())
+        if let Some(layer) = self.1 { stock.draw_stock_layer(layer)?; }
+        EntityRenderLayer::submit(self,entity,parts,draw)
     }
 }
 /// Adds a layer to every living type the event lists that has no mod renderer, hides the wide
@@ -66,7 +67,7 @@ pub(super) fn register(layers: &mut dyn EntityLayers) {
         )
         .unwrap_err();
     layers
-        .add(
+        .add_with_stock(
             LayerTarget::Player(PlayerModel::Wide),
             Arc::new(Lit(refused.len() as u32, Some(StockLayer::Cape))),
         )
@@ -85,9 +86,10 @@ impl Hooks for Native {
 }
 /// The game's side of the event: a zombie, a mod's golem with a renderer of its own, a boat; it
 /// keeps what was added and hidden.
+enum Added { Plain(Arc<dyn EntityRenderLayer>), Stock(Arc<dyn StockEntityRenderLayer>) }
 #[derive(Default)]
 struct Event {
-    added: Vec<(LayerTarget, Arc<dyn EntityRenderLayer>)>,
+    added: Vec<(LayerTarget, Added)>,
     hidden: Vec<(LayerTarget, StockLayer)>,
 }
 impl EntityLayers for Event {
@@ -121,15 +123,15 @@ impl EntityLayers for Event {
         self.hidden.push((target, layer));
         Ok(())
     }
-    fn add(
-        &mut self,
-        target: LayerTarget,
-        layer: Arc<dyn EntityRenderLayer>,
-    ) -> Result<(), String> {
+    fn add_with_stock(&mut self, target: LayerTarget, layer: Arc<dyn StockEntityRenderLayer>) -> Result<(), String> {
+        self.added.push((target, Added::Stock(layer)));
+        Ok(())
+    }
+    fn add(&mut self, target: LayerTarget, layer: Arc<dyn EntityRenderLayer>) -> Result<(), String> {
         if target == LayerTarget::Entity("minecraft:oak_boat".into()) {
             return Err("the entity layer for minecraft:oak_boat is refused".into());
         }
-        self.added.push((target, layer));
+        self.added.push((target, Added::Plain(layer)));
         Ok(())
     }
 }
@@ -206,6 +208,7 @@ fn wire_loopback_entity_layers_register_and_draw_alike_for_native_and_guest_mods
                     yaw: 30.0,
                     pitch: 0.0,
                     living: None,
+                    values: Default::default(),
                 }
                 .into();
                 let still = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -242,7 +245,10 @@ fn wire_loopback_entity_layers_register_and_draw_alike_for_native_and_guest_mods
                     let mut draw = Draw::default();
                     let mut stock = Stock::default();
                     let parts = with_parts.then_some(&parts);
-                    assert_eq!(layer.submit(&entity, parts, &mut draw, &mut stock), Ok(()));
+                    match layer {
+                        Added::Plain(layer) => layer.submit(&entity, parts, &mut draw),
+                        Added::Stock(layer) => layer.submit(&entity, parts, &mut draw, &mut stock),
+                    }.unwrap();
                     assert_eq!(draw, expected, "guest {guest}");
                     assert_eq!(stock.drawn, expected_stock, "guest {guest}");
                 }

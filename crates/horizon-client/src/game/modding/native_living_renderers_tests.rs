@@ -83,7 +83,6 @@ impl EntityRenderLayer for Layer {
         entity: &EntityRenderState,
         parts: Option<&PosedParts>,
         draw: &mut dyn BlockEntityDrawContext,
-        _: &mut dyn mod_api::StockLayerDraw,
     ) -> Result<(), String> {
         let event = format!("layer {} parts {}", entity.id, parts.is_some());
         self.0.lock().unwrap().events.push(event);

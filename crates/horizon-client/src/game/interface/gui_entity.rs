@@ -354,7 +354,7 @@ impl Game<'_> {
         scratch.verts.clear();
         self.gui_entity_geometry(mob, &mut scratch.verts);
         let height = mob.height();
-        emit_gui_geometry(batch, scratch, view, centre, height, turned.3)
+        emit_gui_geometry(batch, scratch, view, centre, height, turned.3, Some(self.glint_frame))
     }
 
     /// The index in `made` of the entity of `kind` loaded from `data`, made
@@ -401,12 +401,18 @@ impl Game<'_> {
     /// One copy of the client's entity `handle`, as vanilla's `createRenderState` makes one a
     /// frame.
     fn existing_gui_entity(&self, handle: mod_api::EntityRef) -> Result<Mob, GuiEntityError> {
-        let found = match self.native_entity_read_target(handle) {
+        let target = self.native_entity_read_target(handle);
+        let is_local_player = matches!(&target, Some(Target::Player));
+        let found = match target {
             Some(Target::Mob(id)) => self.mobs.iter().find(|m| m.id == id && !m.removed),
             Some(Target::Player) => self.player_model.as_ref(),
             _ => None,
         };
-        Ok(found.ok_or(GuiEntityError::NoEntity)?.clone())
+        let mut copy = found.ok_or(GuiEntityError::NoEntity)?.clone();
+        if is_local_player {
+            copy.id = u32::try_from(self.own_entity_id()).unwrap_or(copy.id);
+        }
+        Ok(copy)
     }
 
     /// A new entity of living type `kind` loaded from `data`, made for drawing only.
@@ -461,6 +467,9 @@ impl Game<'_> {
             horizon_client::mobs::stock_layer_mask::StockLayerScope::enter(layer_plan.hidden)
         });
         let added = layer_plan.layers;
+        if super::native_entity_render_state_modifiers::enabled() {
+            Self::clear_entity_render_state_cache();
+        }
         let mut parts = None;
         // A mod's renderer for the type draws in place of the model only: the mods' layers
         // still follow, as in the world.
@@ -487,17 +496,18 @@ impl Game<'_> {
                 out,
             );
         });
+        let local_name = (&*mob.kind.id == "minecraft:player" && mob.id as i32 == self.own_entity_id()).then(|| self.own_profile_name());
         let stock_context = crate::game::native_entity_layers::StockLayerContext {
             hidden: layer_plan.hidden,
             modded_renderer: modded,
             in_world: false,
             invisible: mob.is_invisible(),
             hidden_parts: Default::default(),
-            show_helmet: true,
-            player_name: None,
+            first_person: None,
+            player_name: local_name.as_deref().or_else(|| self.remote_player_name(mob.id)),
             local_player: false,
         };
-        self.mod_layer_geometry(
+        horizon_client::mobs::cem_anim::in_gui(|| { self.mod_layer_geometry(
             mob,
             None,
             parts,
@@ -507,7 +517,7 @@ impl Game<'_> {
             camera,
             FULL_BRIGHT,
             out,
-        );
+        ); });
     }
 }
 
@@ -553,7 +563,7 @@ fn draw_player_model(
                 &mut scratch.verts,
             );
         });
-        emit_gui_geometry(batch, scratch, view, centre, mob.height(), turned.3)
+        emit_gui_geometry(batch, scratch, view, centre, mob.height(), turned.3, None)
     })
 }
 
@@ -571,6 +581,7 @@ fn emit_gui_geometry(
     centre: [f32; 2],
     height: f32,
     pitch: f32,
+    frame: Option<horizon_client::item_render::GlintFrame>,
 ) -> Result<(), GuiEntityError> {
     // PictureInPictureRenderer: the box centre, (size, size, -size); then
     // the translation and Rz(pi) * Rx(the look's pitch).
@@ -591,7 +602,13 @@ fn emit_gui_geometry(
     for &(_, p, uv, color, _) in &scratch.quads {
         batch.quad_3d(p, uv, color);
     }
-    batch.depth_glint_since(start, batch.vertices.len(), view.rect);
+    let glint = batch.vertices.len();
+    if let Some(frame) = frame {
+        for (p, uv, glint_uv, armor) in super::perspective::preview_glint_quads(&scratch.verts, gui, &[], frame) {
+            batch.quad_3d_glint(p, uv, glint_uv, armor);
+        }
+    }
+    batch.depth_glint_since(start, glint, view.rect);
     Ok(())
 }
 

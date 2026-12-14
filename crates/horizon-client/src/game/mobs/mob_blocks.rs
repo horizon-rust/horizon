@@ -194,7 +194,7 @@ impl Game<'_> {
     }
     /// The ominous banner a raid captain wears on its head: the banner model
     /// with its eight pattern layers (`CustomHeadLayer`).
-    fn captain_banner_geometry(
+    pub(in crate::game) fn captain_banner_geometry(
         &self,
         mob: &Mob,
         camera: glam::DVec3,

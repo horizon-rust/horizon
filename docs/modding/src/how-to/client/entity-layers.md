@@ -23,7 +23,6 @@ impl EntityRenderLayer for Halo {
         _entity: &EntityRenderState,
         _parts: Option<&PosedParts>,
         draw: &mut dyn BlockEntityDrawContext,
-        _stock: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
         // In the entity's frame: at its feet, turned with its body. Any atlas sprite will do:
         // a vanilla one, as here, or one of the mod's own assets.
@@ -122,7 +121,6 @@ fn submit(
     _entity: &EntityRenderState,
     parts: Option<&PosedParts>,
     draw: &mut dyn BlockEntityDrawContext,
-    _stock: &mut dyn StockLayerDraw,
 ) -> Result<(), String> {
     let Some(body) = parts.and_then(|p| p.get(HumanoidPart::Body)) else {
         return Ok(());
@@ -166,7 +164,8 @@ Built-in vanilla layers are identified by `StockLayer` (`Armor(ArmorLayerSlot, A
 `event.layers.hide(target, layer)` to hide a stock layer for the current resource load.
 
 To hide a stock layer for some entities and keep it on others, hide it for the resource load and
-conditionally call `stock.draw_stock_layer(layer)` from an `EntityRenderLayer::submit` added to the
-same target. Geometry emitted through `stock.draw_stock_layer` is submitted after everything the
+conditionally call `stock.draw_stock_layer(layer)` from a `StockEntityRenderLayer::submit` registered with
+`event.layers.add_with_stock(target, layer)`. It takes the usual arguments followed by
+`stock: &mut dyn StockLayerDraw`. Geometry emitted through `stock.draw_stock_layer` is submitted after everything the
 layer drew through `draw`, regardless of call order within one `submit`, and rolls back atomically
 with `draw` if `submit` returns `Err` or panics.

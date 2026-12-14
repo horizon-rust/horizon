@@ -777,11 +777,8 @@ impl Game<'_> {
             .riding
             .and_then(|id| self.boats.iter().find(|b| b.id == id))
         {
-            let delta = (self.yaw - b.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            let clamped = delta.clamp(-105.0, 105.0) - delta;
-            self.yaw += clamped;
             // clampRotation moves `yRotO` with the view.
-            self.rope_rot_old.0 += clamped;
+            self.rope_rot_old.0 += super::boats::clamp_rider_yaw(&mut self.yaw, b.yaw);
         }
     }
     /// What the player rides that sets their body's yaw: a boat's yaw, or a
@@ -1012,7 +1009,7 @@ impl Game<'_> {
                 in_world: true,
                 invisible: self.own_invisible(),
                 hidden_parts: hidden,
-                show_helmet: shows(Layer::Helmet),
+                first_person,
                 player_name: Some(&name),
                 local_player: true,
             };
@@ -1166,7 +1163,8 @@ impl Game<'_> {
         // the face that looks at the body).
         let wings_start = verts.len();
         self.player_elytra_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
-        let mut wings = wings_start..verts.len();
+        let wings = wings_start..verts.len();
+        let mut redrawn = Vec::new();
         self.shoulder_parrots_geometry(&m, camera, 1.0, 240 | 240 << 8, &mut verts);
         self.held_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, None, &mut verts);
         self.head_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, &mut verts);
@@ -1181,11 +1179,11 @@ impl Game<'_> {
                 in_world: false,
                 invisible: self.own_invisible(),
                 hidden_parts: Default::default(),
-                show_helmet: true,
+                first_person: None,
                 player_name: Some(&name),
                 local_player: true,
             };
-            if let Some(redrawn_wings) = self.mod_layer_geometry(
+            redrawn = self.mod_layer_geometry(
                 &m,
                 Some(who),
                 parts,
@@ -1195,14 +1193,9 @@ impl Game<'_> {
                 camera,
                 240 | 240 << 8,
                 &mut verts,
-            ) {
-                if wings.is_empty() {
-                    wings = redrawn_wings;
-                } else {
-                    wings = wings.start.min(redrawn_wings.start)..wings.end.max(redrawn_wings.end);
-                }
-            }
+            );
         }
+        let wings = if redrawn.is_empty() { std::slice::from_ref(&wings) } else { &redrawn[..] };
         let height = if m.extra.crouching { 1.5 } else { 1.8 };
         // PictureInPictureRenderer: the box centre, (size, size, -size);
         // then the translation and Rz(pi) * Rx(y_angle * 20 degrees).
@@ -1216,7 +1209,7 @@ impl Game<'_> {
             .as_ref()
             .filter(|p| p.fire_ticks > 0 && !p.spectator)
             .map(|p| (p.dimensions.width, p.dimensions.height));
-        let glints = preview_glint_quads(&verts, gui, wings.clone(), self.glint_frame);
+        let glints = preview_glint_quads(&verts, gui, wings, self.glint_frame);
         let quads = player_preview_quads_no_cull(verts, gui, fire, &atlas.sprites, wings);
         emit_preview(batch, quads, glints, [x0, y0, x1, y1]);
     }
@@ -1812,7 +1805,7 @@ pub(super) fn player_preview_quads(
     fire: Option<(f32, f32)>,
     sprites: &std::collections::HashMap<String, horizon_client::hud::Rect>,
 ) -> Vec<(f32, [[f32; 3]; 4], [[f32; 2]; 4], u32)> {
-    player_preview_quads_no_cull(verts, gui, fire, sprites, 0..0)
+    player_preview_quads_no_cull(verts, gui, fire, sprites, &[])
 }
 
 /// `player_preview_quads` where the faces of the vertices in `no_cull` are
@@ -1823,7 +1816,7 @@ pub(super) fn player_preview_quads_no_cull(
     gui: glam::Mat4,
     fire: Option<(f32, f32)>,
     sprites: &std::collections::HashMap<String, horizon_client::hud::Rect>,
-    no_cull: std::ops::Range<usize>,
+    no_cull: &[std::ops::Range<usize>],
 ) -> Vec<(f32, [[f32; 3]; 4], [[f32; 2]; 4], u32)> {
     let flame_start = verts.len();
     if let Some((width, height)) = fire {
@@ -1848,7 +1841,7 @@ pub(super) fn player_preview_quads_no_cull(
         let n = (p[1] - p[0]).cross(p[2] - p[0]);
         // The winding gives inward normals: faces with n.z >= 0 point away.
         let back = n.z >= 0.0;
-        if back && !no_cull.contains(&(index * 4)) {
+        if back && !no_cull.iter().any(|range| range.contains(&(index * 4))) {
             continue;
         }
         let n = n.normalize_or_zero();
@@ -1889,7 +1882,7 @@ pub(super) type PreviewGlint = ([[f32; 3]; 4], [[f32; 2]; 4], [[f32; 2]; 4], boo
 pub(super) fn preview_glint_quads(
     verts: &[horizon_client::mesher::Vertex],
     gui: glam::Mat4,
-    no_cull: std::ops::Range<usize>,
+    no_cull: &[std::ops::Range<usize>],
     frame: horizon_client::item_render::GlintFrame,
 ) -> Vec<PreviewGlint> {
     let armor_glint = horizon_client::item_render::Glint {
@@ -1909,7 +1902,7 @@ pub(super) fn preview_glint_quads(
         let p: [glam::Vec3; 4] =
             std::array::from_fn(|i| gui.transform_point3(glam::Vec3::from_array(q[i].pos)));
         let back = (p[1] - p[0]).cross(p[2] - p[0]).z >= 0.0;
-        if back && !no_cull.contains(&(index * 4)) {
+        if back && !no_cull.iter().any(|range| range.contains(&(index * 4))) {
             continue;
         }
         let mut pos = p.map(|v| v.to_array());
@@ -2196,10 +2189,10 @@ mod preview_tests {
         let gui = glam::Mat4::IDENTITY;
         let culled = player_preview_quads(verts.clone(), gui, None, &sprites);
         assert_eq!(culled.len(), 1);
-        let kept = player_preview_quads_no_cull(verts.clone(), gui, None, &sprites, 4..8);
+        let kept = player_preview_quads_no_cull(verts.clone(), gui, None, &sprites, std::slice::from_ref(&(4..8)));
         assert_eq!(kept.len(), 2);
         // The first face is outside the range and still culled when it looks away.
-        let first_away = player_preview_quads_no_cull(verts, gui, None, &sprites, 0..0);
+        let first_away = player_preview_quads_no_cull(verts, gui, None, &sprites, &[]);
         assert_eq!(first_away.len(), 1);
     }
 
@@ -2239,7 +2232,7 @@ mod preview_tests {
             sprite: true,
         };
         let gui = glam::Mat4::IDENTITY;
-        let glints = preview_glint_quads(&verts, gui, 0..0, frame);
+        let glints = preview_glint_quads(&verts, gui, &[], frame);
         // The plain face has none; the armour face looking away is culled.
         assert_eq!(glints.len(), 3);
         let armor = horizon_client::item_render::Glint {
@@ -2258,7 +2251,7 @@ mod preview_tests {
         assert_eq!((glints[1].2[0], glints[1].3), ([3.0, 4.0], false));
         assert!(glints[2].3);
         // A no-cull (wings) face that looks away keeps its glint, turned.
-        let kept = preview_glint_quads(&verts, gui, 16..20, frame);
+        let kept = preview_glint_quads(&verts, gui, std::slice::from_ref(&(16..20)), frame);
         assert_eq!(kept.len(), 4);
         assert_eq!(kept[3].0[0], verts[16 + 3].pos);
     }

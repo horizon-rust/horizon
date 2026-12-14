@@ -12,7 +12,6 @@ use horizon_client::{
 use mod_api::{
     ArmorLayerPass, ArmorLayerSlot, BlockEntityDrawContext, EntityLayers, EntityRenderLayer,
     EntityRenderState, EntityRenderer, Hand, LayerTarget, PlayerModel, PosedParts, StockLayer,
-    StockLayerDraw,
 };
 use std::{
     collections::BTreeMap,
@@ -91,7 +90,6 @@ impl EntityRenderLayer for Raised {
         entity: &EntityRenderState,
         _: Option<&PosedParts>,
         draw: &mut dyn BlockEntityDrawContext,
-        _: &mut dyn StockLayerDraw,
     ) -> Result<(), String> {
         let call = self.calls.fetch_add(1, Ordering::Relaxed);
         self.id.store(entity.id, Ordering::Relaxed);

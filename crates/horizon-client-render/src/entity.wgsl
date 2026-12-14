@@ -432,8 +432,9 @@ fn celestial_color(in: Out) -> vec4<f32> {
     }
     let color = textureSample(atlas, atlas_sampler, in.uv) * in.color * in.light_color;
     if in.overlay == 45u {
-        // A Polytone custom particle drawn additively: the fog over its colour, as vanilla's
-        // particle.fsh, under the additive blend (no alpha cutout: its faint texels add up).
+        // An additive particle (mod `ParticleBlend::Additive` or Polytone `additive_translucent`):
+        // the fog over its colour, as vanilla's particle.fsh, under the additive blend (no alpha
+        // cutout: its faint texels add up).
         let f = max(linear_fog(in.fog_distance.x, globals.fog.x, globals.fog.y),
                     linear_fog(in.fog_distance.y, globals.fog.z, globals.fog.w));
         return vec4(mix(color.rgb, globals.fog_color.rgb, f * globals.fog_color.a), color.a);
@@ -507,6 +508,15 @@ fn sun_weight(in: Out, added: vec3<f32>) -> f32 {
 // it to the frame. The light bytes carry the sprite's origin and the colour bytes its size, both
 // as breaking::stage_light packs them.
 fn energy_swirl_base(in: Out) -> vec4<f32> {
+    if in.overlay == 46u {
+        if textureSample(atlas, atlas_sampler, in.uv).a < 0.1 { discard; }
+        let alpha = globals.fog_ends.w;
+        let g = alpha * tinted_glint(
+            textureSample(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv)),
+            globals.colored_count.z,
+        );
+        return vec4(g.rgb * g.rgb, 1.0);
+    }
     let bytes = round(in.color * 255.0);
     let size = vec2(bytes.x + bytes.y * 256.0, bytes.z + bytes.w * 256.0) / 65535.0;
     let color = textureSample(atlas, atlas_sampler, crumbling_uv(in.uv, in.wrap, size, textureDimensions(atlas)));
@@ -519,17 +529,10 @@ fn energy_swirl_fog(in: Out) -> f32 {
     return f * globals.fog_color.a;
 }
 @fragment fn fs_energy_swirl(in: Out) -> @location(0) vec4<f32> {
-    if in.overlay == 46u {
-        if textureSample(atlas, atlas_sampler, in.uv).a < 0.1 { discard; }
-        let alpha = globals.fog_ends.w;
-        let g = alpha * tinted_glint(
-            textureSample(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv)),
-            globals.colored_count.z,
-        );
-        let foil = g.rgb * g.rgb * (1.0 - energy_swirl_fog(in));
-        return frame_stored(vec4(foil, 0.0));
-    }
     let color = energy_swirl_base(in);
+    if in.overlay == 46u {
+        return frame_stored(vec4(color.rgb * (1.0 - energy_swirl_fog(in)), 0.0));
+    }
     return frame_stored(vec4(mix(color.rgb, globals.fog_color.rgb, energy_swirl_fog(in)), color.a));
 }
 

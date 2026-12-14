@@ -10,7 +10,7 @@ use super::{
     Game,
     entity_type_rows::EntityTypeRows,
     native_entity_renderers::Resolved,
-    native_mob_draw::{entity_render_state, mob_pose},
+    native_mob_draw::mob_pose,
 };
 use glam::{DVec3, Mat4};
 use horizon_client::{
@@ -27,7 +27,7 @@ use horizon_client::{
 use mod_api::{
     __private::game::RegistrationContextNew, EntityLayers, EntityRenderLayer, EntityRenderer,
     HiddenParts, LayerTarget, PlayerModel, PosedParts, RegistrationContext, StockLayer,
-    StockLayerDraw,
+    StockEntityRenderLayer, StockLayerDraw,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -42,7 +42,12 @@ use std::{
 const PLAYER: &str = "minecraft:player";
 
 /// One target's layers, in the order they were added.
-pub(in crate::game) type Layers = Arc<[Resolved<dyn EntityRenderLayer>]>;
+pub(in crate::game) type Layers = Arc<[RegisteredLayer]>;
+
+pub(in crate::game) enum RegisteredLayer {
+    Plain(Resolved<dyn EntityRenderLayer>),
+    Stock(Resolved<dyn StockEntityRenderLayer>),
+}
 
 /// What the last resource load resolved for one target (mob type or player model): its added mod
 /// layers and its hidden built-in stock layers.
@@ -67,7 +72,7 @@ pub(in crate::game) struct StockLayerContext<'a> {
     pub(in crate::game) in_world: bool,
     pub(in crate::game) invisible: bool,
     pub(in crate::game) hidden_parts: HiddenParts,
-    pub(in crate::game) show_helmet: bool,
+    pub(in crate::game) first_person: Option<&'a mod_api::FirstPersonBody>,
     pub(in crate::game) player_name: Option<&'a str>,
     pub(in crate::game) local_player: bool,
 }
@@ -82,7 +87,7 @@ impl StockLayerContext<'_> {
             in_world: true,
             invisible: false,
             hidden_parts: HiddenParts::default(),
-            show_helmet: true,
+            first_person: None,
             player_name: None,
             local_player: false,
         }
@@ -104,9 +109,9 @@ pub(super) struct LayerRegistration<'a> {
     mod_renderers: &'a BTreeMap<String, Arc<dyn EntityRenderer>>,
     /// The species of a living type drawn where layers run (as a mob), or None if unrouted.
     species_of: &'a dyn Fn(&str) -> Option<Species>,
-    entity: BTreeMap<String, Vec<Arc<dyn EntityRenderLayer>>>,
-    wide: Vec<Arc<dyn EntityRenderLayer>>,
-    slim: Vec<Arc<dyn EntityRenderLayer>>,
+    entity: BTreeMap<String, Vec<RegisteredLayer>>,
+    wide: Vec<RegisteredLayer>,
+    slim: Vec<RegisteredLayer>,
     hidden_entity: BTreeMap<String, StockLayerMask>,
     hidden_wide: StockLayerMask,
     hidden_slim: StockLayerMask,
@@ -231,6 +236,16 @@ impl EntityLayers for LayerRegistration<'_> {
         target: LayerTarget,
         layer: Arc<dyn EntityRenderLayer>,
     ) -> Result<(), String> {
+        self.register(target, RegisteredLayer::Plain(Resolved::new(layer)))
+    }
+
+    fn add_with_stock(&mut self, target: LayerTarget, layer: Arc<dyn StockEntityRenderLayer>) -> Result<(), String> {
+        self.register(target, RegisteredLayer::Stock(Resolved::new(layer)))
+    }
+}
+
+impl LayerRegistration<'_> {
+    fn register(&mut self, target: LayerTarget, layer: RegisteredLayer) -> Result<(), String> {
         match target {
             LayerTarget::Player(PlayerModel::Wide) => self.wide.push(layer),
             LayerTarget::Player(PlayerModel::Slim) => self.slim.push(layer),
@@ -263,8 +278,8 @@ impl LayerTable {
         mut registration: LayerRegistration<'_>,
         mob_types: &HashMap<String, Arc<MobType>>,
     ) -> Self {
-        let resolved = |layers: Vec<Arc<dyn EntityRenderLayer>>| -> Option<Layers> {
-            (!layers.is_empty()).then(|| layers.into_iter().map(Resolved::new).collect())
+        let resolved = |layers: Vec<RegisteredLayer>| -> Option<Layers> {
+            (!layers.is_empty()).then(|| layers.into())
         };
         let mut mobs: FxHashMap<usize, TargetLayers> = FxHashMap::default();
         for (id, layers) in registration.entity {
@@ -323,7 +338,7 @@ impl LayerTable {
 }
 
 /// Collects validated `StockLayerDraw::draw_stock_layer` requests during one
-/// [`EntityRenderLayer::submit`] call so they can be emitted after `draw` if and only if `submit`
+/// [`StockEntityRenderLayer::submit`] call so they can be emitted after `draw` if and only if `submit`
 /// succeeds.
 struct StockLayerRecorder {
     supported: StockLayerMask,
@@ -362,7 +377,9 @@ impl StockLayerDraw for StockLayerRecorder {
                 stock_layer_name(layer)
             ));
         }
-        self.requested.push(layer);
+        if !self.requested.contains(&layer) {
+            self.requested.push(layer);
+        }
         Ok(())
     }
 }
@@ -416,7 +433,7 @@ impl Game<'_> {
 
     /// Draws `layers` over `mob`, told as the entity `id`, each from its frame (at the feet,
     /// turned with the body), in the order they were added; `parts` are its humanoid parts as the
-    /// vanilla draw posed them. Returns the vertex range of any redrawn [`StockLayer::Wings`]
+    /// vanilla draw posed them. Returns the vertex ranges of any redrawn [`StockLayer::Wings`]
     /// geometry (for no-cull / glint handling in GUI previews).
     #[allow(clippy::too_many_arguments)]
     pub(in crate::game) fn registered_layer_geometry(
@@ -430,8 +447,8 @@ impl Game<'_> {
         camera: DVec3,
         light: u32,
         out: &mut Vec<Vertex>,
-    ) -> Option<Range<usize>> {
-        let entity = entity_render_state(mob, id, partial);
+    ) -> Vec<Range<usize>> {
+        let entity = self.modified_entity_render_state(mob, id, partial);
         let feet = mob.previous.lerp(mob.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
         let pose = mob_pose(
@@ -440,8 +457,17 @@ impl Game<'_> {
         );
         let step = Some(model_frame_step(mob, partial, camera, pose));
         let block = [feet.x, feet.y, feet.z].map(|c| c.floor() as i32);
-        let mut wings_range: Option<Range<usize>> = None;
+        let mut wings_ranges = Vec::new();
         for layer in layers.iter() {
+            let layer = match layer {
+                RegisteredLayer::Plain(layer) => {
+                    self.guarded_entity_draw(&layer.failed, partial, block, pose, step, light, out, |draw| {
+                        layer.inner.submit(&entity, parts, draw)
+                    });
+                    continue;
+                }
+                RegisteredLayer::Stock(layer) => layer,
+            };
             let failed = &layer.failed;
             let mut recorder = StockLayerRecorder::new(mob, stock_context);
             let ok =
@@ -460,15 +486,12 @@ impl Game<'_> {
                         out,
                     );
                     if stock_layer == StockLayer::Wings && out.len() > start {
-                        wings_range = Some(match wings_range {
-                            Some(prev) => prev.start.min(start)..prev.end.max(out.len()),
-                            None => start..out.len(),
-                        });
+                        wings_ranges.push(start..out.len());
                     }
                 }
             }
         }
-        wings_range
+        wings_ranges
     }
 
     /// Emits a single built-in stock layer for `mob` with its exact frame pose, light and vanilla
@@ -482,6 +505,17 @@ impl Game<'_> {
         (partial, camera, light): (f32, DVec3, u32),
         out: &mut Vec<Vertex>,
     ) {
+        use mod_api::FirstPersonBodyLayer as Body;
+        let filter = match layer {
+            StockLayer::Armor(mod_api::ArmorLayerSlot::Head, _) => Some(Body::Helmet),
+            StockLayer::CustomHead => Some(Body::HeadItem),
+            StockLayer::Wings => Some(Body::Elytra),
+            StockLayer::HeldItem(_) => Some(Body::HeldItems),
+            StockLayer::Arrow | StockLayer::BeeStinger => Some(Body::StuckItems),
+            StockLayer::Deadmau5Ears => Some(Body::Ears),
+            _ => None,
+        };
+        if let (Some(body), Some(filter)) = (context.first_person, filter) && body.layer_hidden(filter) { return; }
         let _scope = StockLayerScope::enter(StockLayerMask::ALL.without(layer));
         let is_player = &*mob.kind.id == PLAYER;
         match layer {
@@ -490,11 +524,7 @@ impl Game<'_> {
                 let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
                 if is_player {
                     let armor = if context.local_player {
-                        if context.show_helmet {
-                            self.player_armor_layers()
-                        } else {
-                            self.player_armor_layers_without_helmet()
-                        }
+                        self.player_armor_layers()
                     } else {
                         self.worn_armor_layers(mob)
                     };
@@ -580,6 +610,10 @@ impl Game<'_> {
                 );
             }
             StockLayer::CustomHead => {
+                if horizon_client::mobs::raider::is_captain(mob) {
+                    self.captain_banner_geometry(mob, camera, f64::from(partial), light, out);
+                    return;
+                }
                 self.head_item_geometry(
                     mob,
                     camera,
@@ -677,6 +711,8 @@ mod tests {
         };
         let mut recorder = StockLayerRecorder::new(&player, ctx);
         assert_eq!(recorder.draw_stock_layer(StockLayer::Cape), Ok(()));
+        assert_eq!(recorder.draw_stock_layer(StockLayer::Cape), Ok(()));
+        assert!(!supported_for_species(Species::Mannequin).contains(StockLayer::Wings));
         assert_eq!(
             recorder.draw_stock_layer(StockLayer::Armor(
                 ArmorLayerSlot::Chest,
