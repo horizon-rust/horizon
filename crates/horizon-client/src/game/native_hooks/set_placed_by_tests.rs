@@ -354,22 +354,22 @@ fn block_part_set_placed_by_runs_from_code_transactions_and_items() {
                     stack_count: Some(2),
                 },
                 BlockNotice {
-                    pos: [12, 64, 2],
-                    placer_present: true,
-                    stack_item: Some(PEDESTAL.into()),
-                    stack_count: Some(2),
-                },
-                BlockNotice {
                     pos: [10, 64, 6],
                     placer_present: false,
                     stack_item: Some("minecraft:shulker_box".into()),
                     stack_count: Some(3),
                 },
+                BlockNotice {
+                    pos: [12, 64, 2],
+                    placer_present: true,
+                    stack_item: Some(PEDESTAL.into()),
+                    stack_count: Some(2),
+                },
             ]
         );
         assert_eq!(
             *probe.item_notices.lock().unwrap(),
-            [[8, 64, 2], [12, 64, 2], [10, 64, 6]]
+            [[8, 64, 2], [10, 64, 6], [12, 64, 2]]
         );
     });
 }
