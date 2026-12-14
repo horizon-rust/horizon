@@ -57,9 +57,12 @@ fn enabled_packs_override_worldgen_in_order() {
     );
     let tag_packs: Vec<&str> = o.tags("biome_tags").map(|(_, p, _)| p).collect();
     assert_eq!(tag_packs, ["file/b", "file/a"]);
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("minecraft:new_peaks"));
-    assert!(warnings[1].contains("worldgen/world_preset"));
+    assert_eq!(
+        o.entries(overrides::WORLD_PRESETS).collect::<Vec<_>>(),
+        [("minecraft:normal", "{}")]
+    );
     assert_eq!(
         o.level_height("minecraft:overworld").map(|h| h.height),
         Some(2096)
