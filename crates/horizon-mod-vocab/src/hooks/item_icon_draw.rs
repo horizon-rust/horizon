@@ -1,7 +1,7 @@
 //! The `item_icon_draw` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
 
 pub trait Hooks {
-    /// Before the game draws an item's icon in the GUI: set `canceled` to skip the stock icon
+    /// Before the game draws an item's icon in the GUI: set `cancelled` to skip the stock icon
     /// (and draw a transformed or replacement icon with `draw`), or leave it to draw the
     /// stock icon as usual. The count, bar, cooldown shade and `item_decorations` still follow
     /// at the stack's normal place, whatever the hook did.
