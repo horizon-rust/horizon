@@ -144,6 +144,12 @@ impl crate::prelude::BlockStatesBackend for NoBlockTables {
     fn block_state_friction(&self, _state: BlockState) -> Option<f32> {
         None
     }
+    fn block_state_speed_factor(&self, _state: BlockState) -> Option<f32> {
+        None
+    }
+    fn block_state_jump_factor(&self, _state: BlockState) -> Option<f32> {
+        None
+    }
     fn block_state_solid_render(&self, _state: BlockState) -> Option<bool> {
         None
     }
@@ -323,13 +329,13 @@ impl BlockStates<'_> {
     /// (1.0 for most, 0.4 for soul sand and honey). Reads the block's declared movement
     /// table without asking `block_speed_factor` parts. None as for `replaceable`.
     pub fn speed_factor(&self, state: BlockState) -> Option<f32> {
-        self.backend?.block_state_speed_factor(state)
+        self.backend.block_state_speed_factor(state)
     }
     /// `Block.getJumpFactor()`: the jump impulse multiplier of `state`'s block (1.0 for
     /// most, 0.5 for honey). Reads the block's declared movement table without asking
     /// `block_jump_factor` parts. None as for `replaceable`.
     pub fn jump_factor(&self, state: BlockState) -> Option<f32> {
-        self.backend?.block_state_jump_factor(state)
+        self.backend.block_state_jump_factor(state)
     }
     /// `BlockState.isSolidRender()`: an opaque full cube that hides the faces beside it (stone
     /// yes, glass no). None as for `replaceable`.

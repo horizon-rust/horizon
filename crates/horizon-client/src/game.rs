@@ -3339,6 +3339,7 @@ impl Game<'_> {
                 facts: self.res.facts(),
                 behaviours: self.res.behaviours(),
                 items: world_items!(self),
+                motion: &self.motion,
             },
             rules,
             difficulty: i32::from(self.ui.difficulty),

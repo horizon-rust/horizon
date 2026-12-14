@@ -28,6 +28,7 @@ pub(in crate::game) struct BlockTables<'a> {
     pub facts: &'a BlockFacts,
     pub behaviours: &'a Behaviours,
     pub items: &'a Items,
+    pub motion: &'a horizon_client::motion::MotionResources,
 }
 
 impl BlockTables<'_> {
@@ -211,6 +212,16 @@ impl BlockTables<'_> {
     pub(super) fn block_state_friction(&self, state: BlockStateId) -> Option<f32> {
         self.registry.state(state)?;
         Some(self.facts.get(state).friction)
+    }
+
+    pub(super) fn block_state_speed_factor(&self, state: BlockStateId) -> Option<f32> {
+        self.registry.state(state)?;
+        Some(self.motion.blocks.get(state).ok()?.coefficients.speed_factor)
+    }
+
+    pub(super) fn block_state_jump_factor(&self, state: BlockStateId) -> Option<f32> {
+        self.registry.state(state)?;
+        Some(self.motion.blocks.get(state).ok()?.coefficients.jump_factor)
     }
 
     pub(super) fn block_state_solid_render(&self, state: BlockStateId) -> Option<bool> {
@@ -442,6 +453,20 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
         );
         self.block_state_friction(state.try_into_engine(&()).ok()?)
     }
+    fn block_state_speed_factor(&self, state: mod_api::BlockState) -> Option<f32> {
+        mod_api::__private::check_access(
+            "block_state_speed_factor",
+            mod_api::__private::LoadAccess::Metadata,
+        );
+        self.block_state_speed_factor(state.try_into_engine(&()).ok()?)
+    }
+    fn block_state_jump_factor(&self, state: mod_api::BlockState) -> Option<f32> {
+        mod_api::__private::check_access(
+            "block_state_jump_factor",
+            mod_api::__private::LoadAccess::Metadata,
+        );
+        self.block_state_jump_factor(state.try_into_engine(&()).ok()?)
+    }
     fn block_state_solid_render(&self, state: mod_api::BlockState) -> Option<bool> {
         mod_api::__private::check_access(
             "block_state_solid_render",
@@ -507,6 +532,7 @@ impl Game<'_> {
             facts: self.res.facts(),
             behaviours: self.res.behaviours(),
             items: self.items(),
+            motion: &self.motion,
         }
     }
 
