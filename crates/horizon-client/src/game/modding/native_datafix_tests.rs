@@ -123,6 +123,28 @@ fn a_mods_host_upgrades_old_data_and_refuses_by_name() {
                     )))
                 );
             }
+            // The kept `ServerHost::data_fix` forwarder agrees with the both-sides one.
+            let server_upgraded = mod_api::prelude::WorldEditServerHost::data_fix(
+                host as &dyn mod_api::prelude::WorldEditServerHost,
+                DataKind::ItemStack,
+                old_sword.clone(),
+                3700,
+                current,
+            )
+            .unwrap();
+            assert_eq!(server_upgraded.get(&"count".into()), Some(&Tag::Int(1)));
+            assert_eq!(
+                mod_api::prelude::WorldEditServerHost::data_fix(
+                    host as &dyn mod_api::prelude::WorldEditServerHost,
+                    DataKind::ItemStack,
+                    old_sword,
+                    current,
+                    current,
+                ),
+                Ok(compound(
+                    "{id: \"minecraft:diamond_sword\", Count: 1b, tag: {Damage: 5}}"
+                ))
+            );
         });
     });
 }
