@@ -1,12 +1,12 @@
 //! What a code mod uses of the surface (design-fit.md 10.2): the scan of its source against the
 //! pinned SDK's `surface.json`, the table `build` packs as `uses.json`, and `check`'s summary.
 use crate::sdk_fetch::PinnedSdk;
+use horizon_mod_package::scan::{attach_game_code, read_mod_input};
 use horizon_mod_package::{Manifest, Package, index::native, manifest::MAX_USES};
-use mod_source::mod_uses::{self, DeclaredGameCode, ManifestUses, ModInput, ReadError};
+use mod_source::mod_uses::{ModInput, ReadError};
 use mod_surface::child::ChildEntry;
 use mod_surface::uses::{
-    Built, Entry, ManifestFacts, Origin, USES_FILE, Used, Uses, UsesTable, game_fn_id,
-    game_internal_id, game_loop_id, uses_contained,
+    Built, ManifestFacts, Origin, USES_FILE, Uses, UsesTable, uses_contained,
 };
 use mod_surface::{Surface, leaf};
 use std::collections::BTreeMap;
@@ -33,38 +33,6 @@ pub(crate) enum Scanned {
     /// source than it reads, a file it cannot parse): why. Such a mod has no table and counts as
     /// made for its build only; it may still build.
     Unread(String),
-}
-
-fn read_mod_input(root: &Path) -> Result<ModInput, ReadError> {
-    mod_uses::read_with_manifest(root, |path| {
-        let manifest = Manifest::read_file(path).map_err(ReadError::Manifest)?;
-        if let Some(why) = manifest.exact_build_reason() {
-            return Err(ReadError::Exact(why));
-        }
-        let mut game_code = DeclaredGameCode::default();
-        if let Some(native) = &manifest.native {
-            game_code
-                .functions
-                .extend(native.mixin.iter().map(|row| row.target.clone()));
-            game_code
-                .loops
-                .extend(native.r#loop.iter().map(|row| row.name.clone()));
-        }
-        game_code.internals.extend(
-            manifest
-                .internals
-                .iter()
-                .map(|row| (row.kind.clone(), row.path.clone())),
-        );
-        Ok(ManifestUses {
-            manifest_names: manifest
-                .capabilities
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            game_code,
-        })
-    })
 }
 
 /// The mod folder at `root` read for the scan, or what the scan answers without one. A folder
@@ -122,50 +90,6 @@ pub(crate) fn scan_with_game(
         return Ok(Scanned::Unread(why));
     }
     Ok(Scanned::Uses(uses))
-}
-
-fn attach_game_code(
-    uses: &mut Uses,
-    game_code: &mod_source::mod_uses::DeclaredGameCode,
-    game_fingerprints: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    if game_code.is_empty() {
-        return Ok(());
-    }
-    let mut required_ids = Vec::new();
-    for target in &game_code.functions {
-        required_ids.push(game_fn_id(target));
-    }
-    for name in &game_code.loops {
-        required_ids.push(game_loop_id(name));
-    }
-    for (kind, path) in &game_code.internals {
-        required_ids.push(game_internal_id(kind.as_deref().unwrap_or("any"), path));
-    }
-    for id in required_ids {
-        let Some(hash) = game_fingerprints.get(&id) else {
-            return Err(format!("missing game-code fingerprint for {id}"));
-        };
-        uses.items.push(Used {
-            entry: Entry {
-                id,
-                hash: hash.clone(),
-                impls: Vec::new(),
-                built: None,
-                fields_hash: None,
-                fields: Vec::new(),
-                built_at: None,
-                paths: Vec::new(),
-                reached_from: Vec::new(),
-                version: None,
-            },
-            origin: Origin::Manifest,
-            note: None,
-        });
-    }
-    uses.items.sort_by(|a, b| a.entry.id.cmp(&b.entry.id));
-    uses.items.dedup_by(|a, b| a.entry.id == b.entry.id);
-    Ok(())
 }
 
 /// What the mod at `root` uses of `sdk`'s surface and build-data game-code fingerprints.

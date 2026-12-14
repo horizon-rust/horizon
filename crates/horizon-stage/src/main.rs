@@ -6,10 +6,10 @@
 //! the source tree at ROOT to OUT, and with `--calls` the calls and core a wasm mod is checked by
 //! (`mod_surface::boundary`) to CALLS. It only reads the tree, so a working tree is fine.
 //!
-//! `horizon-stage uses SURFACE MOD_DIR [--json OUT --made-for BUILD]`: list
+//! `horizon-stage uses SURFACE MOD_DIR [--build-data DIR] [--json OUT --made-for BUILD]`: list
 //! what the mod in MOD_DIR uses of SURFACE, each item with the place that brought it in, then
 //! how it builds each struct it builds with a literal; with `--json`, write the table a package
-//! carries.
+//! carries. Declared mixins, loops and internals require the build data for their fingerprints.
 //!
 //! `horizon-stage fits USES_JSON TARGET_SURFACE [--build-data DIR]`: whether a uses table fits a
 //! build's surface, naming each changed item; `--build-data DIR` (a build-data folder) also judges
@@ -29,11 +29,10 @@
 //! names an id that did not change, or with `--gate` when a breaking change has no note; 2 when
 //! an input cannot be read or the options are wrong.
 use horizon_mod_api_gen::staging::{self, Mode};
-use horizon_mod_package::Manifest;
-use mod_source::mod_uses::{self, DeclaredGameCode, ManifestUses, ModInput, ReadError};
+use horizon_mod_package::scan::{attach_game_code, read_mod_input};
 use mod_surface::Surface;
 use mod_surface::uses::{Fit, ManifestFacts, Origin, UsesTable, fits_with_game, uses_contained};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn surface(root: &std::path::Path, out: &std::path::Path, calls: Option<&std::path::Path>) {
     let started = std::time::Instant::now();
@@ -97,49 +96,18 @@ fn read_surface(path: &std::path::Path) -> Surface {
     Surface::read(&bytes).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())))
 }
 
-fn read_mod_input(dir: &Path) -> Result<ModInput, ReadError> {
-    mod_uses::read_with_manifest(dir, |path| {
-        let manifest = Manifest::read_file(path).map_err(ReadError::Manifest)?;
-        if let Some(why) = manifest.exact_build_reason() {
-            return Err(ReadError::Exact(why));
-        }
-        let mut game_code = DeclaredGameCode::default();
-        if let Some(native) = &manifest.native {
-            game_code
-                .functions
-                .extend(native.mixin.iter().map(|row| row.target.clone()));
-            game_code
-                .loops
-                .extend(native.r#loop.iter().map(|row| row.name.clone()));
-        }
-        game_code.internals.extend(
-            manifest
-                .internals
-                .iter()
-                .map(|row| (row.kind.clone(), row.path.clone())),
-        );
-        Ok(ManifestUses {
-            manifest_names: manifest
-                .capabilities
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            game_code,
-        })
-    })
-}
-
 fn uses_command(entry: mod_surface::child::ChildEntry, args: &[PathBuf]) {
     let [surface, dir, options @ ..] = args else {
-        fail("usage: horizon-stage uses SURFACE MOD_DIR [--json OUT --made-for BUILD]")
+        fail("usage: horizon-stage uses SURFACE MOD_DIR [--build-data DIR] [--json OUT --made-for BUILD]")
     };
-    let (mut json, mut made_for) = (None, None);
+    let (mut json, mut made_for, mut build_data) = (None, None, None);
     let mut options = options.iter();
     while let Some(option) = options.next() {
         let value = options
             .next()
             .unwrap_or_else(|| fail(format!("{} needs a value", option.display())));
         match option.to_str() {
+            Some("--build-data") => build_data = Some(value),
             Some("--json") => json = Some(value.clone()),
             Some("--made-for") => made_for = value.to_str().map(str::to_owned),
             _ => fail(format!("unknown option {}", option.display())),
@@ -152,13 +120,19 @@ fn uses_command(entry: mod_surface::child::ChildEntry, args: &[PathBuf]) {
         names: input.manifest_names,
         hook_versions: Default::default(),
     };
-    let uses = uses_contained(
+    let mut uses = uses_contained(
         entry,
         input.sources.iter().map(|(p, t)| (p.as_str(), t.as_str())),
         &manifest,
         &surface,
     )
     .unwrap_or_else(|e| fail(e));
+    if !input.game_code.is_empty() {
+        let dir = build_data.unwrap_or_else(|| fail("declared game code needs --build-data DIR"));
+        let fingerprints =
+            mod_surface::build_data::game_fingerprints(dir).unwrap_or_else(|e| fail(e));
+        attach_game_code(&mut uses, &input.game_code, &fingerprints).unwrap_or_else(|e| fail(e));
+    }
     let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
     for used in &uses.items {
         let place = match &used.origin {
@@ -396,7 +370,7 @@ fn main() {
     }
     let usage = || {
         eprintln!(
-            "usage: horizon-stage ROOT POINTS_JSON INTERNALS_JSON COMMIT [--sync-internals]\n       horizon-stage surface ROOT OUT [--calls CALLS]\n       horizon-stage surface-diff OLD NEW [--calls OLD_CALLS NEW_CALLS] [--historical SURFACE] [--historical-calls CALLS] [--notes DIR] [--base-notes DIR] [--json OUT] [--gate]\n       horizon-stage uses SURFACE MOD_DIR [--json OUT --made-for BUILD]\n       horizon-stage fits USES_JSON TARGET_SURFACE [--build-data DIR]"
+            "usage: horizon-stage ROOT POINTS_JSON INTERNALS_JSON COMMIT [--sync-internals]\n       horizon-stage surface ROOT OUT [--calls CALLS]\n       horizon-stage surface-diff OLD NEW [--calls OLD_CALLS NEW_CALLS] [--historical SURFACE] [--historical-calls CALLS] [--notes DIR] [--base-notes DIR] [--json OUT] [--gate]\n       horizon-stage uses SURFACE MOD_DIR [--build-data DIR] [--json OUT --made-for BUILD]\n       horizon-stage fits USES_JSON TARGET_SURFACE [--build-data DIR]"
         );
         std::process::exit(2)
     };
@@ -447,6 +421,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mod_source::mod_uses::ReadError;
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
 
