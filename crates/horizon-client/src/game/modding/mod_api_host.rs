@@ -490,17 +490,7 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
         mod_api::FeatureFlags::new(self.enabled_features.clone())
     }
     fn collision_shape(&self, pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
-        let [x, y, z] = pos;
-        if !(self.world.shape.contains_y(y) && self.world.loaded(x, z)) {
-            return None;
-        }
-        let state = self.world.block(x, y, z);
-        Some(super::native_state_shapes::collision_boxes(
-            self.world,
-            self.collision,
-            state,
-            pos,
-        ))
+        super::native_state_shapes::loaded_collision_boxes(self.world, self.collision, pos)
     }
 }
 
@@ -738,31 +728,31 @@ where
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(&*self.level)
     }
-    fn signal(&self, pos: [i32; 3], direction: Direction) -> Option<i32> {
+    fn try_signal(&self, pos: [i32; 3], direction: Direction) -> Option<i32> {
         Some(
             self.signals()
                 .signal(BlockPos::new(pos[0], pos[1], pos[2]), direction),
         )
     }
-    fn direct_signal(&self, pos: [i32; 3], direction: Direction) -> Option<i32> {
+    fn try_direct_signal(&self, pos: [i32; 3], direction: Direction) -> Option<i32> {
         Some(
             self.signals()
                 .direct_signal(BlockPos::new(pos[0], pos[1], pos[2]), direction),
         )
     }
-    fn direct_signal_to(&self, pos: [i32; 3]) -> Option<i32> {
+    fn try_direct_signal_to(&self, pos: [i32; 3]) -> Option<i32> {
         Some(
             self.signals()
                 .direct_signal_to(BlockPos::new(pos[0], pos[1], pos[2])),
         )
     }
-    fn best_neighbor_signal(&self, pos: [i32; 3]) -> Option<i32> {
+    fn try_best_neighbor_signal(&self, pos: [i32; 3]) -> Option<i32> {
         Some(
             self.signals()
                 .best_neighbor_signal(BlockPos::new(pos[0], pos[1], pos[2])),
         )
     }
-    fn has_neighbor_signal(&self, pos: [i32; 3]) -> Option<bool> {
+    fn try_has_neighbor_signal(&self, pos: [i32; 3]) -> Option<bool> {
         Some(
             self.signals()
                 .has_neighbor_signal(BlockPos::new(pos[0], pos[1], pos[2])),
@@ -807,6 +797,26 @@ where
     fn schedule_fluid_tick(&mut self, pos: [i32; 3], fluid: &str, delay: i32) -> bool {
         self.level
             .native_schedule_fluid_tick(&mut self.ticks, pos, fluid, delay)
+    }
+    fn signal(&self, pos: [i32; 3], direction: Direction) -> i32 {
+        self.signals()
+            .signal(BlockPos::new(pos[0], pos[1], pos[2]), direction)
+    }
+    fn direct_signal(&self, pos: [i32; 3], direction: Direction) -> i32 {
+        self.signals()
+            .direct_signal(BlockPos::new(pos[0], pos[1], pos[2]), direction)
+    }
+    fn direct_signal_to(&self, pos: [i32; 3]) -> i32 {
+        self.signals()
+            .direct_signal_to(BlockPos::new(pos[0], pos[1], pos[2]))
+    }
+    fn best_neighbor_signal(&self, pos: [i32; 3]) -> i32 {
+        self.signals()
+            .best_neighbor_signal(BlockPos::new(pos[0], pos[1], pos[2]))
+    }
+    fn has_neighbor_signal(&self, pos: [i32; 3]) -> bool {
+        self.signals()
+            .has_neighbor_signal(BlockPos::new(pos[0], pos[1], pos[2]))
     }
 }
 
@@ -893,14 +903,15 @@ where
             return false;
         };
         self.level
-            .write_update_neighbors(self.ticks, pos, source, update)
+            .write_update_neighbors(&mut self.ticks, pos, source, update)
     }
 
     fn neighbor_changed(&mut self, pos: [i32; 3], source: mod_api::BlockState) -> bool {
         let Ok(source) = source.try_into_engine(&()) else {
             return false;
         };
-        self.level.write_neighbor_changed(self.ticks, pos, source)
+        self.level
+            .write_neighbor_changed(&mut self.ticks, pos, source)
     }
 }
 

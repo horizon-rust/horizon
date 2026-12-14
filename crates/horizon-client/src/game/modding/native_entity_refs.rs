@@ -2609,11 +2609,11 @@ pub(super) mod tests {
             );
             game.with_level(|_, level, ticks| {
                 // Plain `GameLevel` answers `collision_shape`, and returns `None` for signals.
-                assert_eq!(level.has_neighbor_signal(beside), None);
-                assert_eq!(level.best_neighbor_signal(beside), None);
-                assert_eq!(level.direct_signal_to(stone), None);
-                assert_eq!(level.signal(lever, North), None);
-                assert_eq!(level.direct_signal(lever, East), None);
+                assert_eq!(level.try_has_neighbor_signal(beside), None);
+                assert_eq!(level.try_best_neighbor_signal(beside), None);
+                assert_eq!(level.try_direct_signal_to(stone), None);
+                assert_eq!(level.try_signal(lever, North), None);
+                assert_eq!(level.try_direct_signal(lever, East), None);
                 assert_eq!(
                     level.collision_shape(stone),
                     Some(vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]])
@@ -2624,16 +2624,16 @@ pub(super) mod tests {
 
                 // `LevelView` (what `state_for_placement` and `can_survive` receive) answers both.
                 let view = super::super::mod_api_host::LevelView::new(&*level, &*ticks);
-                assert_eq!(view.has_neighbor_signal(beside), Some(true));
-                assert_eq!(view.best_neighbor_signal(beside), Some(15));
-                assert_eq!(view.direct_signal_to(stone), Some(15));
-                assert_eq!(view.direct_signal_to(beside), Some(0));
-                assert_eq!(view.signal(lever, North), Some(15));
-                assert_eq!(view.direct_signal(lever, East), Some(15));
-                assert_eq!(view.direct_signal(lever, North), Some(0));
-                assert_eq!(view.signal(stone, West), Some(15));
-                assert_eq!(view.has_neighbor_signal(far), Some(false));
-                assert_eq!(view.best_neighbor_signal(far), Some(0));
+                assert_eq!(view.try_has_neighbor_signal(beside), Some(true));
+                assert_eq!(view.try_best_neighbor_signal(beside), Some(15));
+                assert_eq!(view.try_direct_signal_to(stone), Some(15));
+                assert_eq!(view.try_direct_signal_to(beside), Some(0));
+                assert_eq!(view.try_signal(lever, North), Some(15));
+                assert_eq!(view.try_direct_signal(lever, East), Some(15));
+                assert_eq!(view.try_direct_signal(lever, North), Some(0));
+                assert_eq!(view.try_signal(stone, West), Some(15));
+                assert_eq!(view.try_has_neighbor_signal(far), Some(false));
+                assert_eq!(view.try_best_neighbor_signal(far), Some(0));
                 assert_eq!(
                     view.collision_shape(stone),
                     Some(vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]])

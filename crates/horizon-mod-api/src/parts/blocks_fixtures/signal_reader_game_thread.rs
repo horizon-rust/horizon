@@ -12,8 +12,8 @@ pub fn signal_reader_game_thread() {
             let pos = [event.pos.x, event.pos.y, event.pos.z];
             let read = SignalRead::Changed(
                 pos,
-                level.has_neighbor_signal(pos).unwrap(),
-                level.best_neighbor_signal(pos).unwrap(),
+                level.has_neighbor_signal(pos),
+                level.best_neighbor_signal(pos),
                 level.schedule_block_tick(pos, self.0, 2),
             );
             SIGNAL_READS.with(|r| r.borrow_mut().push(read));
@@ -25,7 +25,7 @@ pub fn signal_reader_game_thread() {
         ) -> Flow {
             let pos = [event.pos.x, event.pos.y, event.pos.z];
             let south = [pos[0], pos[1], pos[2] + 1];
-            let read = SignalRead::Ticked(pos, level.signal(south, Direction::South).unwrap());
+            let read = SignalRead::Ticked(pos, level.signal(south, Direction::South));
             SIGNAL_READS.with(|r| r.borrow_mut().push(read));
             Flow::Continue
         }

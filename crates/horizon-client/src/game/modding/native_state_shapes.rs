@@ -10,6 +10,16 @@ use horizon_world::{
 };
 use mod_api::BlockShapeKind;
 
+pub(super) fn loaded_collision_boxes(
+    world: &World,
+    collision: &BlockCollisionRegistry<'_>,
+    pos @ [x, y, z]: [i32; 3],
+) -> Option<Vec<[f64; 6]>> {
+    world
+        .is_loaded_at(x, y, z)
+        .then(|| collision_boxes(world, collision, world.block(x, y, z), pos))
+}
+
 /// Block-local collision boxes for `state` at `pos` with an empty collision context.
 /// Shared by `LevelRef::block_shape` (collision) and `LevelHost::collision_shape`.
 pub(super) fn collision_boxes(

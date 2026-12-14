@@ -256,3 +256,8 @@ horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
+horizon_client::game::mod_api_host::LevelTicks<'_,L>::level  kind=field  #22736
+horizon_client::game::mod_api_host::LevelTicks<'_,L>::signals  kind=method  #22736
+horizon_client::game::mod_api_host::LevelTicks<'_,L>::ticks  kind=field  #22736
+horizon_client::game::native_hooks::base::GameLevel<'_>::native_can_survive  kind=method  #22736
+horizon_client::game::native_hooks::base::GameLevel<'_>::native_state_for_placement  kind=method  #22736

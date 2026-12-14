@@ -1684,29 +1684,29 @@ pub trait LevelHost {
     /// conducts included (`SignalGetter.getSignal(pos, direction)`), 0 to 15: the game's own
     /// read, mods' `block_signal` and `should_check_weak_power` parts included, as
     /// `LevelRef::signal` reads it. Returns `None` where the callback's level has no signal view.
-    fn signal(&self, _pos: [i32; 3], _direction: Direction) -> Option<i32> {
+    fn try_signal(&self, _pos: [i32; 3], _direction: Direction) -> Option<i32> {
         None
     }
     /// The strong power alone that the block at `pos` gives that way
     /// (`SignalGetter.getDirectSignal(pos, direction)`), 0 to 15. Returns `None` where the
     /// callback's level has no signal view.
-    fn direct_signal(&self, _pos: [i32; 3], _direction: Direction) -> Option<i32> {
+    fn try_direct_signal(&self, _pos: [i32; 3], _direction: Direction) -> Option<i32> {
         None
     }
     /// The strongest strong power reaching the block at `pos` (`SignalGetter.getDirectSignalTo`).
     /// Returns `None` where the callback's level has no signal view.
-    fn direct_signal_to(&self, _pos: [i32; 3]) -> Option<i32> {
+    fn try_direct_signal_to(&self, _pos: [i32; 3]) -> Option<i32> {
         None
     }
     /// The strongest power reaching the block at `pos` (`SignalGetter.getBestNeighborSignal`).
     /// Returns `None` where the callback's level has no signal view.
-    fn best_neighbor_signal(&self, _pos: [i32; 3]) -> Option<i32> {
+    fn try_best_neighbor_signal(&self, _pos: [i32; 3]) -> Option<i32> {
         None
     }
     /// Whether any neighbour powers the block at `pos` (`SignalGetter.hasNeighborSignal`),
     /// asking no side past the first that does. Returns `None` where the callback's level has no
     /// signal view.
-    fn has_neighbor_signal(&self, _pos: [i32; 3]) -> Option<bool> {
+    fn try_has_neighbor_signal(&self, _pos: [i32; 3]) -> Option<bool> {
         None
     }
     /// The block's collision boxes at `pos`, block-local (`[min_x, min_y, min_z, max_x, max_y,
@@ -1809,6 +1809,32 @@ pub trait LevelTicksHost: LevelHost {
     /// Schedule a fluid tick through `native_schedule_fluid_tick`.
     fn schedule_fluid_tick(&mut self, _pos: [i32; 3], _fluid: &str, _delay: i32) -> bool {
         unimplemented!("LevelTicksHost::schedule_fluid_tick")
+    }
+    /// How strongly the block at `pos` powers its neighbour on the `direction` side, power it
+    /// conducts included (`SignalGetter.getSignal(pos, direction)`), 0 to 15: the game's own
+    /// read, mods' `block_signal` and `should_check_weak_power` parts included, as
+    /// `LevelRef::signal` reads it. It writes nothing and draws nothing, so it leaves the
+    /// write it is read in as it was.
+    fn signal(&self, _pos: [i32; 3], _direction: Direction) -> i32 {
+        unimplemented!("LevelTicksHost::signal")
+    }
+    /// The strong power alone that the block at `pos` gives that way
+    /// (`SignalGetter.getDirectSignal(pos, direction)`), 0 to 15.
+    fn direct_signal(&self, _pos: [i32; 3], _direction: Direction) -> i32 {
+        unimplemented!("LevelTicksHost::direct_signal")
+    }
+    /// The strongest strong power reaching the block at `pos` (`SignalGetter.getDirectSignalTo`).
+    fn direct_signal_to(&self, _pos: [i32; 3]) -> i32 {
+        unimplemented!("LevelTicksHost::direct_signal_to")
+    }
+    /// The strongest power reaching the block at `pos` (`SignalGetter.getBestNeighborSignal`).
+    fn best_neighbor_signal(&self, _pos: [i32; 3]) -> i32 {
+        unimplemented!("LevelTicksHost::best_neighbor_signal")
+    }
+    /// Whether any neighbour powers the block at `pos` (`SignalGetter.hasNeighborSignal`),
+    /// asking no side past the first that does.
+    fn has_neighbor_signal(&self, _pos: [i32; 3]) -> bool {
+        unimplemented!("LevelTicksHost::has_neighbor_signal")
     }
 }
 
