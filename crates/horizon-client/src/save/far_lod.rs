@@ -392,7 +392,16 @@ impl SaveDir {
         assets: &crate::assets::Assets,
         biomes: &Biomes,
     ) -> std::result::Result<Option<LodSurfaces>, Unread> {
-        let root = self.far_record(x, z).ok_or(Unread)?;
+        let root = match self.far_chunk(x, z, assets.registry, biomes).ok_or(Unread)? {
+            BackendChunk::Chunk(chunk) => encode_with(
+                &chunk,
+                assets.registry,
+                biomes,
+                self.tables.get().map(|tables| &**tables),
+                self.shape,
+            ),
+            BackendChunk::Tag(root) => root,
+        };
         // Proto saves may still be missing decoration from their neighbors.
         if text(root.tag.get("Status"))
             .is_some_and(|status| status != "minecraft:full" && status != "full")
