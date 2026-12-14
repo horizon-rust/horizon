@@ -1567,6 +1567,25 @@ fn preset_dimensions(json: &str) -> Result<Tag> {
             qualify(stem.get_mut("type"));
             if let Some(generator) = stem.get_mut("generator") {
                 qualify(generator.get_mut("type"));
+                if let Some(biome_source) = generator.get_mut("biome_source") {
+                    qualify(biome_source.get_mut("type"));
+                    qualify(biome_source.get_mut("preset"));
+                    if let Some(preset) = biome_source
+                        .get_mut("preset")
+                        .and_then(Value::as_object_mut)
+                    {
+                        qualify(preset.get_mut("preset"));
+                    }
+                    qualify(biome_source.get_mut("biome"));
+                    if let Some(Value::Array(biomes)) = biome_source.get_mut("biomes") {
+                        for biome in biomes {
+                            match biome {
+                                Value::Object(entry) => qualify(entry.get_mut("biome")),
+                                entry => qualify(Some(entry)),
+                            }
+                        }
+                    }
+                }
                 match generator.get_mut("settings") {
                     Some(settings @ Value::String(_)) => qualify(Some(settings)),
                     Some(Value::Object(settings)) => {
@@ -1574,6 +1593,13 @@ fn preset_dimensions(json: &str) -> Result<Tag> {
                         if let Some(Value::Array(layers)) = settings.get_mut("layers") {
                             for layer in layers {
                                 qualify(layer.get_mut("block"));
+                            }
+                        }
+                        if let Some(Value::Array(overrides)) =
+                            settings.get_mut("structure_overrides")
+                        {
+                            for entry in overrides {
+                                qualify(Some(entry));
                             }
                         }
                     }
@@ -1592,6 +1618,81 @@ fn preset_dimensions(json: &str) -> Result<Tag> {
         })
         .collect();
     Ok(Tag::Compound(dimensions))
+}
+
+#[cfg(test)]
+mod preset_dimensions_tests {
+    use super::preset_dimensions;
+    use horizon_core::nbt::Tag;
+
+    fn at<'a>(tag: &'a Tag, path: &[&str]) -> Option<&'a Tag> {
+        path.iter().try_fold(tag, |tag, key| tag.get(key))
+    }
+
+    fn first<'a>(tag: &'a Tag) -> Option<&'a Tag> {
+        match tag {
+            Tag::List(entries) => entries.first(),
+            _ => None,
+        }
+    }
+
+    /// Shorthand ids `Identifier.CODEC` accepts in a preset (a bare path is
+    /// `minecraft:`'s) come out of `LevelStem.CODEC` qualified, in the
+    /// biome source as much as in the flat settings.
+    #[test]
+    fn shorthand_biome_source_and_structure_ids_are_qualified() {
+        let dimensions = preset_dimensions(
+            r#"{"dimensions":{
+                "minecraft:overworld":{"type":"level_stem","generator":{"type":"noise","settings":"overworld","biome_source":{"type":"multi_noise","preset":"nether"}}},
+                "minecraft:the_nether":{"type":"level_stem","generator":{"type":"noise","settings":"nether","biome_source":{"type":"fixed","biome":"basalt_deltas"}}},
+                "custom:inline":{"type":"level_stem","generator":{"type":"noise","settings":"overworld","biome_source":{"type":"multi_noise","biomes":[{"parameters":{},"biome":"plains"}]}}},
+                "custom:checker":{"type":"level_stem","generator":{"type":"noise","settings":"overworld","biome_source":{"type":"checkerboard","biomes":["desert"]}}},
+                "flat":{"type":"level_stem","generator":{"type":"flat","settings":{"biome":"plains","layers":[{"block":"stone","height":1}],"structure_overrides":["villages"]}}}
+            }}"#,
+        )
+        .unwrap();
+        let text = |stem: &str, path: &[&str]| {
+            at(&dimensions, &[stem, "generator"])
+                .and_then(|generator| at(generator, path))
+                .cloned()
+        };
+        let id = |name: &str| Some(Tag::String(format!("minecraft:{name}").as_str().into()));
+        assert_eq!(
+            text("minecraft:overworld", &["biome_source", "type"]),
+            id("multi_noise")
+        );
+        assert_eq!(
+            text("minecraft:overworld", &["biome_source", "preset"]),
+            id("nether")
+        );
+        assert_eq!(
+            text("minecraft:the_nether", &["biome_source", "biome"]),
+            id("basalt_deltas")
+        );
+        let inline_path = ["custom:inline", "generator", "biome_source", "biomes"];
+        let inline = at(&dimensions, &inline_path)
+            .and_then(first)
+            .and_then(|entry| entry.get("biome"))
+            .cloned();
+        assert_eq!(inline, id("plains"));
+        let checker_path = ["custom:checker", "generator", "biome_source", "biomes"];
+        let checker = at(&dimensions, &checker_path).and_then(first).cloned();
+        assert_eq!(checker, id("desert"));
+        assert_eq!(text("minecraft:flat", &["settings", "biome"]), id("plains"));
+        let flat = ["minecraft:flat", "generator", "settings"];
+        let flat_settings = at(&dimensions, &flat);
+        let layers = flat_settings
+            .and_then(|settings| settings.get("layers"))
+            .and_then(first)
+            .and_then(|layer| layer.get("block"))
+            .cloned();
+        assert_eq!(layers, id("stone"));
+        let overrides = flat_settings
+            .and_then(|settings| settings.get("structure_overrides"))
+            .and_then(first)
+            .cloned();
+        assert_eq!(overrides, id("villages"));
+    }
 }
 
 impl Game<'_> {
