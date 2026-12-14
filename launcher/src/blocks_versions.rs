@@ -124,8 +124,6 @@ impl Launcher {
             .py(px(14.))
             .px(px(16.))
             .bg(t.panel)
-            .border_2()
-            .border_color(t.outline)
             .children(blocks::edges(t.bevel, t.lip, theme::BEVEL))
             .child(
                 div()
@@ -447,8 +445,6 @@ impl Launcher {
                     .py(px(14.))
                     .px(px(16.))
                     .bg(t.panel)
-                    .border_2()
-                    .border_color(t.outline)
                     .children(blocks::edges(t.bevel, t.lip, theme::BEVEL))
                     .child(hover_layer(&id, t.raised, 0., 0.))
                     .child(

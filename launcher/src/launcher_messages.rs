@@ -669,6 +669,7 @@ impl Launcher {
         changed |= self.github_tick();
         changed |= self.native_log_read(cx);
         changed |= self.toast_tick();
+        changed |= self.mods_message_tick();
         changed |= self.console.tick_copy(Instant::now());
         changed |= home::getting_ready_live() && !motion::still();
         changed |= specimen::wanted() && !motion::still();

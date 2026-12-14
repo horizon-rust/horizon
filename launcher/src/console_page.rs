@@ -486,8 +486,6 @@ impl Launcher {
             .overflow_y_scroll()
             .take_wheel(&self.console.scroll)
             .p(px(10.))
-            .border_2()
-            .border_color(t.outline)
             .bg(t.well)
             .font_family(theme::MONO)
             .text_size(px(12.))
@@ -854,8 +852,6 @@ impl Launcher {
             .items_center()
             .h(px(32.))
             .px(px(12.))
-            .border_b_1()
-            .border_color(white(0.08))
             .child(
                 div()
                     .flex_1()
@@ -933,8 +929,6 @@ impl Launcher {
             .rounded(px(12.))
             .overflow_hidden()
             .bg(gpui::black().opacity(0.42))
-            .border_1()
-            .border_color(white(0.12))
             .child(bar)
             .child(log);
         Some(body.children(status).child(terminal))

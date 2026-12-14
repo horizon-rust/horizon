@@ -159,8 +159,6 @@ impl Launcher {
             .p(px(3.))
             .rounded(px(radius::LARGE))
             .bg(white(0.04))
-            .border_1()
-            .border_color(white(ui::edge::REST))
             .child(ui::pill_origin(&origin));
         for (i, (label, mark)) in [
             ("Horizon: your Horizon instances", horizon),
@@ -206,8 +204,6 @@ impl Launcher {
                 .top(px(3.))
                 .bottom(px(3.))
                 .rounded(px(radius::CONTROL - 1.))
-                .border_1()
-                .border_color(ui::color(ui::look().accent).opacity(0.6))
                 .bg(ui::color(ui::look().accent).opacity(0.2))
         });
         // The pill first, so the marks are drawn over it.
@@ -459,7 +455,8 @@ impl Launcher {
         let mods = self
             .selected_instance()
             .filter(|i| i.java.is_none() && !building);
-        let mod_state = mods.and_then(|i| self.native_state_of(i, cx));
+        // While a switched mod is read again, the button keeps its look; a press waits for it.
+        let mod_state = mods.and_then(|i| self.native_state_shown(i, cx));
         let needs_build = matches!(
             mod_state,
             Some(native_status::State::NotBuilt | native_status::State::Outdated)
@@ -609,7 +606,6 @@ impl Launcher {
             }))
             .h(px(TALL))
             .overflow_hidden()
-            .border_1()
             .rounded(px(radius::LARGE));
         let body = |label: SharedString, icon: &'static str| {
             div()
@@ -625,18 +621,23 @@ impl Launcher {
                 .font_family(horizon_theme::glass::FONT)
                 .text_size(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
-                // The glyph leans into the press while the pointer is on Play.
-                .child(
-                    ui::icon(icon, 20., glyph)
-                        .group_hover("play-glyph", |s| s.ml(px(3.)).mr(px(-3.))),
-                )
+                // The glyph leans into the press while the pointer is on Play, and eases back
+                // when it leaves.
+                .child(crate::hover_move(
+                    &SharedString::from("play"),
+                    div()
+                        .id("play-glyph")
+                        .flex()
+                        .flex_none()
+                        .child(ui::icon(icon, 20., glyph)),
+                    |d, t| d.left(px(3. * t)),
+                ))
                 .child(label)
         };
         let busy_none = busy.is_none();
         let group = match busy {
             Some((label, progress)) => base
                 .bg(accent.opacity(0.35))
-                .border_color(accent.opacity(0.5))
                 .child(
                     div()
                         .absolute()
@@ -661,20 +662,17 @@ impl Launcher {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(play_busy_caption(&label, progress)),
                 ),
-            None if is_selected_running => base
-                .bg(white(0.14))
-                .border_color(white(ui::edge::HOVER))
-                .child(keyboard_home_inside(
-                    body(tr("Stop").into(), "stop")
-                        .id("play")
-                        .rounded(px(radius::LARGE))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.stop_client();
-                            cx.notify();
-                        })),
-                    glyph,
-                )),
+            None if is_selected_running => base.bg(white(0.14)).child(keyboard_home_inside(
+                body(tr("Stop").into(), "stop")
+                    .id("play")
+                    .rounded(px(radius::LARGE))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.stop_client();
+                        cx.notify();
+                    })),
+                glyph,
+            )),
             None if other_game.is_some() => {
                 let (phase, label, _) = other_game.unwrap();
                 let dot_tone = match phase {
@@ -687,7 +685,6 @@ impl Launcher {
                     260.
                 }))
                 .bg(white(0.14))
-                .border_color(white(ui::edge::HOVER))
                 .text_color(white(ink::FULL))
                 .child(
                     div()
@@ -740,6 +737,9 @@ impl Launcher {
                 let main = match (&update, press) {
                     (None, PlayPress::Play) if build_first => {
                         main.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if this.native_state_pending(cx) {
+                                return;
+                            }
                             if this.play_blocked_by_migration() {
                                 cx.notify();
                                 return;
@@ -768,6 +768,9 @@ impl Launcher {
                     })),
                     (None, PlayPress::Play) => {
                         main.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if this.native_state_pending(cx) {
+                                return;
+                            }
                             this.picker.open = false;
                             this.play();
                             cx.notify();
@@ -803,24 +806,13 @@ impl Launcher {
                     ui::accent2()
                 };
                 base.bg(ui::grad(135., accent, ui::color(far)))
-                    .border_color(white(0.16))
-                    .shadow(ui::glows(vec![
-                        // The site's primary: a light line along the top edge, a glow under it.
-                        gpui::BoxShadow {
-                            color: white(0.22),
-                            offset: gpui::point(px(0.), px(1.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(0.),
-                            inset: true,
-                        },
-                        gpui::BoxShadow {
-                            color: accent.opacity(0.7),
-                            offset: gpui::point(px(0.), px(6.)),
-                            blur_radius: px(22.),
-                            spread_radius: px(-8.),
-                            inset: false,
-                        },
-                    ]))
+                    .shadow(ui::glows(vec![gpui::BoxShadow {
+                        color: accent.opacity(0.7),
+                        offset: gpui::point(px(0.), px(6.)),
+                        blur_radius: px(22.),
+                        spread_radius: px(-8.),
+                        inset: false,
+                    }]))
                     .text_color(on_accent)
                     .child(keyboard_home_inside(
                         main.rounded(px(radius::LARGE)),
@@ -832,42 +824,34 @@ impl Launcher {
         // Ready to play: the accent's glow comes up under the pointer, a press dims it.
         let primary = !any_game_active && busy_none;
         let soft = ui::color(self.look.accent_soft);
-        let group = group
-            .id("play-group")
-            .group("play-glyph")
-            .when(primary, |d| {
-                d.hover(move |s| {
-                    s.border_color(white(0.34)).shadow(ui::glows(vec![
-                        gpui::BoxShadow {
-                            color: white(0.28),
-                            offset: gpui::point(px(0.), px(1.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(0.),
-                            inset: true,
-                        },
-                        gpui::BoxShadow {
-                            color: accent.opacity(0.95),
-                            offset: gpui::point(px(0.), px(12.)),
-                            blur_radius: px(34.),
-                            spread_radius: px(-8.),
-                            inset: false,
-                        },
-                        gpui::BoxShadow {
-                            color: soft.opacity(0.5),
-                            offset: gpui::point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(1.),
-                            inset: false,
-                        },
-                    ]))
-                })
-                .active(|s| s.opacity(0.92).shadow(Vec::new()))
-            });
+        let group = group.id("play-group").when(primary, |d| {
+            d.hover(move |s| {
+                s.shadow(ui::glows(vec![
+                    gpui::BoxShadow {
+                        color: accent.opacity(0.95),
+                        offset: gpui::point(px(0.), px(12.)),
+                        blur_radius: px(34.),
+                        spread_radius: px(-8.),
+                        inset: false,
+                    },
+                    gpui::BoxShadow {
+                        color: soft.opacity(0.5),
+                        offset: gpui::point(px(0.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(1.),
+                        inset: false,
+                    },
+                ]))
+            })
+            .active(|s| s.opacity(0.92).shadow(Vec::new()))
+        });
         // Play and its menu are each pressed on their own, so each takes the focus; the group,
         // which presses nothing, doesn't.
         let more = keyboard(more, &t);
         let mut wrap = div().relative().child(group.child(more));
-        if open {
+        // The menu eases in as it opens and back out as it closes ([`motion::toward`]).
+        let menu_in = motion::toward("play-menu", open, motion::POP);
+        if open || menu_in > 0. {
             let locked = any_game_active || !busy_none || self.pending_build_import.is_some();
             let mut items: Vec<(&'static str, SharedString, String, bool, PlayItem)> = Vec::new();
             if !tag.is_empty() {
@@ -962,8 +946,21 @@ impl Launcher {
                     }))
                 });
             }
+            let p = menu_in;
             wrap = wrap.child(
-                deferred(div().absolute().top(px(TALL + 8.)).left_0().child(menu)).with_priority(1),
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(TALL + 8. - motion::POP_RISE * (1. - p)))
+                        .left_0()
+                        .opacity(p.clamp(0., 1.))
+                        .child(menu)
+                        // Easing out, it is already closed: a cover takes its presses.
+                        .when(!open, |d| {
+                            d.child(div().absolute().top_0().left_0().size_full().occlude())
+                        }),
+                )
+                .with_priority(1),
             );
         }
         wrap
@@ -1008,6 +1005,13 @@ impl Launcher {
         let home = instance.home.clone();
         let open = self.home_menu == HomeMenu::Folder;
         let opener = home.clone();
+        // The ⋯ slides open and fades in under the pointer, and back out when it leaves; a quick
+        // pass turns back from however far it got ([`motion::toward`]).
+        let shown = motion::toward(
+            "folder-more",
+            open || self.folder_hovered,
+            horizon_theme::MOVE,
+        );
         let more = div()
             .id("folder-more")
             .relative()
@@ -1015,18 +1019,14 @@ impl Launcher {
             .flex_none()
             .items_center()
             .justify_center()
+            .overflow_hidden()
             .h(px(40.))
-            .w(px(36.))
-            .mr(px(8.))
+            .w(px(36. * shown))
+            .mr(px(8. * shown))
+            .opacity(shown)
             .rounded(px(radius::CONTROL))
             .cursor_pointer()
-            .when(open, |d| {
-                d.w(px(36.))
-                    .mr(px(8.))
-                    .opacity(1.)
-                    .bg(white(fill::SELECTED))
-            })
-            .group_hover("folder-group", |s| s.w(px(36.)).mr(px(8.)).opacity(1.))
+            .when(open, |d| d.bg(white(fill::SELECTED)))
             .when(!open, |d| {
                 d.child(ui::back_tint(radius::CONTROL, white(fill::SELECTED)))
             })
@@ -1048,13 +1048,7 @@ impl Launcher {
             .h(px(TALL))
             .rounded(px(radius::LARGE))
             .bg(white(fill::BUTTON))
-            .border_1()
-            .border_color(white(if open {
-                ui::edge::STRONG
-            } else {
-                ui::edge::REST
-            }))
-            .child(ui::back_edge(radius::LARGE, 0.05, true))
+            .child(ui::back_edge(radius::LARGE, 0.05))
             .child(keyboard(
                 div()
                     .id("home-folder")
@@ -1073,13 +1067,15 @@ impl Launcher {
                     }),
                 &t,
             ))
-            .when(open || self.folder_hovered, |d| d.child(more))
+            .when(shown > 0., |d| d.child(more))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.folder_hovered = *hovered;
                 cx.notify();
             }));
         let mut wrap = div().relative().child(keyboard(group, &t));
-        if open {
+        // The menu eases in as it opens and back out as it closes ([`motion::toward`]).
+        let menu_in = motion::toward("folder-menu", open, motion::POP);
+        if open || menu_in > 0. {
             let shots = home.join("screenshots");
             let count = std::fs::read_dir(&shots).map_or(0, |d| d.count());
             let mut items = vec![
@@ -1150,8 +1146,21 @@ impl Launcher {
                     cx.notify();
                 })),
             );
+            let p = menu_in;
             wrap = wrap.child(
-                deferred(div().absolute().top(px(TALL + 8.)).left_0().child(menu)).with_priority(1),
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(TALL + 8. - motion::POP_RISE * (1. - p)))
+                        .left_0()
+                        .opacity(p.clamp(0., 1.))
+                        .child(menu)
+                        // Easing out, it is already closed: a cover takes its presses.
+                        .when(!open, |d| {
+                            d.child(div().absolute().top_0().left_0().size_full().occlude())
+                        }),
+                )
+                .with_priority(1),
             );
         }
         Some(wrap)
@@ -1175,14 +1184,8 @@ impl Launcher {
             .pr(px(pr))
             .rounded(px(radius::LARGE))
             .bg(white(if focused { 0.09 } else { 0.06 }))
-            .border_1()
-            .border_color(if focused {
-                ui::color(ui::look().accent_soft).opacity(0.7)
-            } else {
-                white(ui::edge::REST)
-            })
             .relative()
-            .child(ui::back_edge(radius::LARGE, 0., true))
+            .child(ui::back_edge(radius::LARGE, 0.))
             .font_family(horizon_theme::glass::FONT)
             .text_size(px(14.))
             .text_color(white(ink::FULL))
@@ -1304,8 +1307,6 @@ fn hero_button(id: &'static str, icon: &'static str, label: SharedString) -> Sta
             .pr(px(16.))
             .rounded(px(radius::CONTROL))
             .bg(white(fill::BUTTON))
-            .border_1()
-            .border_color(white(ui::edge::REST))
             .cursor_pointer()
             .font_family(horizon_theme::glass::FONT)
             .text_size(px(14.))
@@ -1314,7 +1315,7 @@ fn hero_button(id: &'static str, icon: &'static str, label: SharedString) -> Sta
             .text_color(white(ink::BODY))
             .hover(|s| s.text_color(white(ink::FULL)))
             .active(|s| s.bg(white(0.18)))
-            .child(ui::hover_edge(&id, radius::CONTROL, 0.06, true))
+            .child(ui::hover_edge(&id, radius::CONTROL, 0.06))
             .child(
                 ui::icon(icon, 18., white(ink::STRONG))
                     .group_hover(group, |s| s.text_color(white(ink::FULL)))

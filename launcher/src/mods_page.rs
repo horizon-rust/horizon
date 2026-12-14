@@ -1553,9 +1553,11 @@ impl Launcher {
             .h(px(theme::FIELD + 4.))
             .px(px(12.))
             .overflow_hidden()
-            .border_2()
-            .border_color(if focused { t.accent } else { t.outline })
-            .bg(t.well)
+            .bg(if focused {
+                t.accent.opacity(0.12)
+            } else {
+                t.well
+            })
             .text_size(px(theme::UI.px))
             .cursor_text()
             .child(if t.glass {
@@ -1599,7 +1601,6 @@ impl Launcher {
             field
                 .h(px(44.))
                 .px(px(14.))
-                .border_0()
                 .rounded(px(radius::ROW))
                 .bg(crate::glass_ui::white(if focused {
                     fill::FIELD_FOCUS
@@ -2009,18 +2010,24 @@ impl Launcher {
                     ),
             );
         }
-        match &self.mods.message {
-            Some(Ok(done)) => out.push(
-                plate(&t)
-                    .p(px(16.))
-                    .text_size(px(theme::UI.px))
-                    .text_color(t.ink)
-                    .child(done.clone()),
-            ),
-            Some(Err(e)) => out.push(notice(e.clone(), &t)),
-            None => {}
+        // A done line is said as a toast ([`Self::mods_message_tick`]), over the page: it
+        // moves nothing here. A failure stays on the page until something replaces it.
+        if let Some(Err(e)) = &self.mods.message {
+            out.push(notice(e.clone(), &t));
         }
         out
+    }
+
+    /// From the drain: a done line goes to the toast, which eases in and out over the page
+    /// instead of pushing the list down.
+    pub(super) fn mods_message_tick(&mut self) -> bool {
+        if !matches!(self.mods.message, Some(Ok(_))) {
+            return false;
+        }
+        if let Some(Ok(done)) = self.mods.message.take() {
+            crate::glass_toast::say(done);
+        }
+        true
     }
 
     /// Re-read local/GitHub files when the folder changes, not on every frame.

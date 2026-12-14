@@ -101,9 +101,7 @@ fn group(title: Option<SharedString>, rows: Div) -> Div {
                 .flex_col()
                 .p(px(2.))
                 .rounded(px(14.))
-                .bg(white(0.03))
-                .border_1()
-                .border_color(white(0.1)),
+                .bg(white(0.03)),
         )
 }
 
@@ -275,8 +273,6 @@ impl Launcher {
             .pr(px(14.))
             .pt(px(14.))
             .pb(px(12.))
-            .border_b_1()
-            .border_color(white(0.1))
             .child(self.glass_instance_icon(&editing, 36.))
             .child(
                 div()
@@ -311,8 +307,6 @@ impl Launcher {
                                     .py(px(1.))
                                     .rounded_full()
                                     .bg(white(0.07))
-                                    .border_1()
-                                    .border_color(white(0.12))
                                     .child(format!("{what} · {version}")),
                             ),
                     ),
@@ -492,7 +486,7 @@ impl Launcher {
                 .flex()
                 .gap(px(8.))
                 .child(cancel.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.instances.dialog = None;
+                    this.instances.close_dialog();
                     cx.notify();
                 })))
                 .child(if changed {
@@ -561,7 +555,7 @@ impl Launcher {
                     .child(cats)
                     .child(pane),
             )
-            .child(foot.border_t_1().border_color(white(0.1)))
+            .child(foot)
             .with_animation(
                 ElementId::named_usize("sheet-in", 0),
                 motion::eased(motion::POP),
@@ -617,7 +611,7 @@ impl Launcher {
         let t = self.theme;
         let answer = |this: &mut Self, discard: bool, cx: &mut Context<Self>| {
             if discard {
-                this.instances.dialog = None;
+                this.instances.close_dialog();
             } else if let Some(d) = &mut this.instances.dialog {
                 d.discarding = false;
             }
@@ -878,8 +872,6 @@ impl Launcher {
                 .mt(px(4.))
                 .p(px(14.))
                 .rounded(px(12.))
-                .border_1()
-                .border_color(danger.opacity(0.3))
                 .bg(danger.opacity(0.05))
                 .child(
                     div()
@@ -945,7 +937,7 @@ impl Launcher {
                                 }
                             }
                             _ => {
-                                this.instances.dialog = None;
+                                this.instances.close_dialog();
                                 this.select_instance(&instance);
                             }
                         }

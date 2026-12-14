@@ -73,7 +73,7 @@ mod tests {
         let s = Settings::parse(r#"{"effects": 3, "game_args": "--x"}"#);
         assert_eq!(
             (s.game_args.as_str(), s.effects),
-            ("--x", crate::effects::Effects::ALL)
+            ("--x", crate::effects::Effects::default())
         );
     }
 }

@@ -108,7 +108,7 @@ impl Launcher {
             .relative()
             // `mt-12` under the head, of which Home's own gap gives 28.
             .mt(px(20.))
-            .child(crate::glass::tabbed(self.home_strip.clone()))
+            .child(crate::glass::tabbed())
             .child(
                 div()
                     .relative()

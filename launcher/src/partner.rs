@@ -6,7 +6,7 @@
 use crate::theme::Theme;
 use gpui::{
     div, img, prelude::*, px, rgb, ClickEvent, Div, FontWeight, HighlightStyle, Image, ImageFormat,
-    Rgba, SharedString, Stateful, StyledText,
+    SharedString, Stateful, StyledText,
 };
 use std::sync::{Arc, LazyLock};
 
@@ -159,9 +159,6 @@ fn code_chip(size: f32, height: f32, glass: bool) -> Div {
         .gap(px(6.))
         .h(px(height))
         .px(px(10.))
-        .border_1()
-        .border_dashed()
-        .border_color(rgba(CYAN, 0.7))
         .rounded(px(if glass { 6. } else { 0. }))
         .font_family(crate::theme::MONO)
         .text_size(px(size))
@@ -178,13 +175,6 @@ fn code_chip(size: f32, height: f32, glass: bool) -> Div {
                 .text_color(rgb(CYAN))
                 .child(horizon_launcher::i18n::tr("15% off")),
         )
-}
-
-fn rgba(hex: u32, alpha: f32) -> Rgba {
-    Rgba {
-        a: alpha,
-        ..rgb(hex)
-    }
 }
 
 /// Sculk's card for the sidebar, `width` logical pixels wide: its characters standing out of the top,
