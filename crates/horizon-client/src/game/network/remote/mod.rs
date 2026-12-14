@@ -1418,8 +1418,14 @@ impl Game<'_> {
         entity_collisions: Vec<horizon_core::geometry::Aabb>,
         pushed: Vec3,
         sprint_window: i32,
+        was_gliding_before_hook: Option<bool>,
     ) -> Result<()> {
-        self.tick_local_player_body(entity_collisions, pushed, sprint_window)
+        self.tick_local_player_body(
+            entity_collisions,
+            pushed,
+            sprint_window,
+            was_gliding_before_hook,
+        )
     }
 
     // tick_entities.rs
@@ -1491,6 +1497,11 @@ impl Game<'_> {
     }
     fn remote_mining(&mut self, start: bool) -> bool {
         self.remote_mining_body(start)
+    }
+    /// `MultiPlayerGameMode.destroyDelay`: ticks before the local player's next block
+    /// starts breaking (5 after a break, counting down while continuing; 0 outside a world).
+    pub(in crate::game) fn mining_destroy_delay(&self) -> u32 {
+        self.remote.as_ref().map_or(0, |r| r.destroy_delay)
     }
     fn veto_mining_prediction(
         &self,
@@ -2768,6 +2779,9 @@ mod item_menu_screen_tests;
 mod passage_cross_tests;
 #[cfg(test)]
 mod relative_teleport_tests;
+
+#[cfg(test)]
+mod death_confirm_tests;
 
 #[cfg(test)]
 pub(crate) mod tests;
