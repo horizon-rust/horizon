@@ -1000,10 +1000,9 @@ impl Game<'_> {
             C::TakeItemEntity(p) => {
                 if !self.is_logical_server()
                     && mod_api::__private::listened(mod_api::HookId::ClientTakeItemEntity)
-                    && let Some(collected) =
-                        u32::try_from(p.item).ok().and_then(|id| self.entity(id))
+                    && let Some(collected) = self.entity(p.item as u32)
                 {
-                    let collector = u32::try_from(p.player).ok().and_then(|id| self.entity(id));
+                    let collector = self.entity(p.player as u32);
                     self.native_client_take_item_entity(collected, collector, p.amount);
                 }
                 // ClientPacketListener.handleTakeItemEntity: the pickup sound at

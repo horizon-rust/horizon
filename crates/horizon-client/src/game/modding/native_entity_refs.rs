@@ -91,12 +91,13 @@ impl Game<'_> {
         if !remote.logged_in || self.native_lifecycle.epoch() != Some(entity.epoch()) {
             return None;
         }
-        remote.tracked_entity(i32::try_from(entity.id()).ok()?)
+        // Protocol entity ids are signed; an EntityRef keeps their bit pattern.
+        remote.tracked_entity(entity.id() as i32)
     }
 
     /// The tracked display's position at the current interpolation tick.
     fn native_client_display_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
-        let id = i32::try_from(entity.id()).ok()?;
+        let id = entity.id() as i32;
         let display = self.text_displays.get(&id)?;
         self.native_client_tracked(entity)?;
         Some(display.position().to_array())
@@ -125,7 +126,7 @@ impl Game<'_> {
     pub(super) fn native_client_entity_target(&self, entity: EntityRef) -> Option<Target> {
         let remote = self.remote.as_ref().filter(|r| r.logged_in)?;
         (self.native_lifecycle.epoch() == Some(entity.epoch())).then_some(())?;
-        let id = i32::try_from(entity.id()).ok()?;
+        let id = entity.id() as i32;
         if id == remote.entity_id {
             return self.player.as_ref().map(|_| Target::Player);
         }
@@ -1186,7 +1187,7 @@ impl Game<'_> {
     /// handle. On a client, the one the server added it with. API 410.
     pub(super) fn entity_known_uuid(&self, entity: EntityRef) -> Option<u128> {
         if let Some(r) = &self.remote {
-            let id = i32::try_from(entity.id()).ok()?;
+            let id = entity.id() as i32;
             if self.native_entity_read_target(entity).is_none()
                 && self.native_client_tracked(entity).is_none()
             {

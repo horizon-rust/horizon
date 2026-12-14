@@ -121,6 +121,12 @@ mod client_take_item_entity_tests {
                 add_entity(game, 13, "minecraft:trident", 4.0);
                 add_entity(game, 20, "minecraft:zombie", 5.0);
 
+                // Negative protocol ids: a server may add an orb with id -1 and a
+                // zombie with id -2; the hook still hears them, with the signed
+                // ids' bit patterns as the handles' ids.
+                add_entity(game, -1, "minecraft:experience_orb", 6.0);
+                add_entity(game, -2, "minecraft:zombie", 7.0);
+
                 // 1. Local player (7) takes dropped item (10), amount 3.
                 game.handle_packet(C::TakeItemEntity(TakeItemEntity {
                     item: 10,
@@ -172,7 +178,15 @@ mod client_take_item_entity_tests {
                 );
                 assert!(game.entity(13).is_none());
 
-                // 5. Untracked collected entity (888) does not fire the hook.
+                // 5. Tracked zombie (-2) takes experience orb (-1), amount 1.
+                game.handle_packet(C::TakeItemEntity(TakeItemEntity {
+                    item: -1,
+                    player: -2,
+                    amount: 1,
+                }))
+                .unwrap();
+
+                // 6. Untracked collected entity (888) does not fire the hook.
                 game.handle_packet(C::TakeItemEntity(TakeItemEntity {
                     item: 888,
                     player: 7,
@@ -189,6 +203,7 @@ mod client_take_item_entity_tests {
                 (11, Some(7), 1, true),
                 (12, Some(20), 1, true),
                 (13, None, 1, true),
+                (-1_i32 as u32, Some(-2_i32 as u32), 1, true),
             ]
         );
     }
