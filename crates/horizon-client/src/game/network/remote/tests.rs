@@ -4,6 +4,10 @@ mod predicted_block_notice_tests {
     include!("predicted_block_notice_tests.rs");
 }
 
+mod client_living_hurt_tests {
+    include!("client_living_hurt_tests.rs");
+}
+
 #[test]
 #[ignore = "daily"]
 fn menu_title_snapshot_tracks_open_replacement_and_close() {
