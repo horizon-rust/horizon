@@ -5,7 +5,7 @@ impl Game<'_> {
     /// `BlockBehaviour.getCloneItemStack`, asked by
     /// `ServerGamePacketListenerImpl.handlePickItemFromBlock`. `include_data`
     /// is true for a creative player picking with Ctrl. The requesting
-    /// player runs as the acting player, so `host.players().acting_player()`
+    /// player runs as the acting player, so `host.acting_player()`
     /// names them through the read-only host; when no requesting player can
     /// be resolved the part is not asked and the game's item is kept. Leave
     /// `stack` unset to keep the game's item. Creative breaking, such as a

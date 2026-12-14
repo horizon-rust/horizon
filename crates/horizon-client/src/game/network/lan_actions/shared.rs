@@ -1620,7 +1620,7 @@ mod tests {
                 host: &dyn Host,
                 event: &mut CloneItemStackEvent<'_>,
             ) -> Option<ItemStack> {
-                let Some(player) = host.players().acting_player() else {
+                let Some(player) = host.acting_player() else {
                     return None;
                 };
                 let uuid = player.uuid();

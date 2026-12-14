@@ -2,7 +2,7 @@
 
 The game uses `BlockPart::clone_item_stack`, with the owning `ServerHost`, typed level,
 position, state, and `include_data`. The requesting player runs as the acting player, so the
-part can name them with `host.players().acting_player()`; when no requesting player can be
+part can name them with `host.acting_player()`; when no requesting player can be
 resolved the part is not asked and the game's item is kept. Return `None` to keep the ordinary
 game result. The active block Part is queried once; the creative pick path then adds
 block-entity components when requested. The guest packet path (`PickItemFromBlock`) and the
