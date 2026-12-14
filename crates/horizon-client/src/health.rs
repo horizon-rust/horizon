@@ -2040,15 +2040,10 @@ impl HurtWorld for Environment<'_> {
         Ok(())
     }
     fn damage_post(&mut self, _: &mut State, container: &DamageContainer) -> io::Result<()> {
-        let source = HurtSource {
-            damage_type: &self.source.definition().name,
-            causing: self.causing,
-            direct: self
-                .level
-                .attack()
-                .projectile_direct(&self.source.definition().name),
-            position: None,
-        };
+        let source = self
+            .level
+            .attack()
+            .player_source(&self.source.definition().name, self.causing);
         self.level
             .damage_post(Hurting::Player(self.entity, source), container);
         Ok(())
@@ -2570,6 +2565,7 @@ mod tests {
             from: Some([3.0, 0.0, 0.0]),
             attacker_species: None,
             direct: false,
+            direct_on_fire: false,
         };
         // Canceled: no damage, cooldown, sound or knockback.
         let mut kept = mob(9001);
@@ -2915,3 +2911,6 @@ mod tests {
         assert_eq!((record.armor, record.toughness), (7.0, 7.0));
     }
 }
+
+#[cfg(test)]
+mod damage_post_tests;
