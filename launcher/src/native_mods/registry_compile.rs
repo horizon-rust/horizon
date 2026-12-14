@@ -198,9 +198,28 @@ fn configure_cargo_timings(command: &mut std::process::Command, timings: bool) {
     }
 }
 
+fn timing_report_file(target_dir: &Path) -> PathBuf {
+    target_dir.join("cargo-timings").join("cargo-timing.html")
+}
+
 fn timing_report_path(target_dir: &Path) -> Option<PathBuf> {
-    let report = target_dir.join("cargo-timings").join("cargo-timing.html");
+    let report = timing_report_file(target_dir);
     report.is_file().then_some(report)
+}
+
+/// The retained target folder keeps a previous build's report, and a `--timings` run that
+/// fails before Cargo writes a fresh one must not report the stale file as this build's.
+fn clear_stale_timing_report(target_dir: &Path) {
+    let _ = fs::remove_file(timing_report_file(target_dir));
+}
+
+/// A streamed-message failure stays the headline, but a failed Cargo run keeps its own
+/// error alongside it instead of being replaced by the stream error.
+fn streamed_failure(error: String, result: &Result<(), super::Ran>) -> String {
+    match result {
+        Err(failure) => format!("{error}\n{}", failure.error),
+        Ok(()) => error,
+    }
 }
 
 fn compiler_plan(
@@ -665,6 +684,9 @@ pub(super) fn compile(
         .arg(target_dir)
         .arg("--message-format=json-render-diagnostics");
     configure_cargo_timings(&mut command, options.diagnostics.timings);
+    if options.diagnostics.timings {
+        clear_stale_timing_report(target_dir);
+    }
     let wrapper = compiler_plan(rust, game, bindings);
     wrapper.configure(&mut command, &out.join("rustc-plan.json"), options.adapter)?;
     let messages = out.join("cargo-messages.jsonl");
@@ -695,7 +717,7 @@ pub(super) fn compile(
         (Ok(Some(outputs)), _) => outputs,
         (Ok(None), Err(failure)) => return Err(failure.error.clone()),
         (Ok(None), Ok(())) => return Err("Cargo build messages were not read".to_string()),
-        (Err(error), _) => return Err(error),
+        (Err(error), _) => return Err(streamed_failure(error, &result)),
     };
     if let Some(patch) = &patch {
         patch.log()?;
@@ -1291,6 +1313,27 @@ mod tests {
         fs::create_dir_all(&timings_dir).unwrap();
         let report = timings_dir.join("cargo-timing.html");
         fs::write(&report, "<html></html>").unwrap();
-        assert_eq!(timing_report_path(temp.path()), Some(report));
+        assert_eq!(timing_report_path(temp.path()), Some(report.clone()));
+
+        // A retained report from a previous build is cleared before the next `--timings`
+        // run, so a run that fails before Cargo writes one reports nothing stale.
+        clear_stale_timing_report(temp.path());
+        assert_eq!(timing_report_path(temp.path()), None);
+        assert!(!report.exists());
+    }
+
+    #[test]
+    fn streamed_failure_keeps_the_cargo_error_when_both_fail() {
+        let failure = Err(crate::native_mods::Ran {
+            error: "cargo exited 101".to_string(),
+        });
+        assert_eq!(
+            streamed_failure("messages file is full".to_string(), &failure),
+            "messages file is full\ncargo exited 101"
+        );
+        assert_eq!(
+            streamed_failure("messages file is full".to_string(), &Ok(())),
+            "messages file is full"
+        );
     }
 }
