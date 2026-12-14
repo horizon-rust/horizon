@@ -4062,6 +4062,7 @@ mod tests {
 
             let seen = seen.lock().unwrap();
             assert_eq!(*seen, vec![(Some(123), Some(brush_key)), (None, None)]);
+        });
     }
 }
 

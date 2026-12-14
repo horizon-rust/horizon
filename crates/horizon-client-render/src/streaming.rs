@@ -3611,12 +3611,16 @@ impl Streaming {
             }
         }
     }
-    /// Whether `key` is resident in `world` and lit (`ChunkStatus::FULL`).
+    /// Whether `key` is resident in `world` and lit (`ChunkStatus::FULL`), with no relight
+    /// of it queued or in flight: a saved column whose dynamic emission answers changed is
+    /// `light_loaded` but stale until its relight lands, so it is not ready yet.
     pub fn full_column_ready(&self, world: &World, key: (i32, i32)) -> bool {
-        world
-            .chunks
-            .get(&key)
-            .is_some_and(|chunk| self.lit.contains(&key) || chunk.lit || chunk.light_loaded)
+        !world.dirty_light.contains(&key)
+            && !self.lighting.contains_key(&key)
+            && world
+                .chunks
+                .get(&key)
+                .is_some_and(|chunk| self.lit.contains(&key) || chunk.lit || chunk.light_loaded)
     }
     /// Whether any live `UNKNOWN` ticket is held on this level.
     pub fn has_unknown_tickets(&self) -> bool {
@@ -3626,14 +3630,15 @@ impl Streaming {
     pub fn has_unknown_ticket(&self, key: (i32, i32)) -> bool {
         self.unknown_tickets.contains(key)
     }
-    /// Push all live `UNKNOWN` tickets into `self.extra` at radius `-1` (holding only each
-    /// column itself, not its 8 neighbours) for one streaming update.
+    /// Push all live `UNKNOWN` tickets into `self.extra` at radius `-3` for one streaming
+    /// update. The ranges ask with margins up to 3 (`Ranges::unloaded`), so `-3 + 3 = 0`
+    /// holds only each ticket column itself, not its 8 neighbours.
     pub fn hold_unknown_tickets(&mut self) {
         self.extra.extend(
             self.unknown_tickets
                 .tickets
                 .iter()
-                .map(|&(key, _)| (key, -1)),
+                .map(|&(key, _)| (key, -3)),
         );
     }
     /// `TicketStorage.purgeStaleTickets` + `ServerChunkCache.clearCache`: clear the recent-lookup

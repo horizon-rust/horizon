@@ -343,7 +343,9 @@ impl Game<'_> {
                     self.native_chunks_loaded();
                 }
                 match step {
-                    PumpColumn::Ready => {
+                    // The emission asks above may have queued a relight of a column pump
+                    // already counted ready; succeed only once that relight has landed.
+                    PumpColumn::Ready if self.streaming.full_column_ready(&self.world, key) => {
                         self.streaming.end_full_column(key, true);
                         return true;
                     }
@@ -351,7 +353,7 @@ impl Game<'_> {
                         self.streaming.end_full_column(key, false);
                         return false;
                     }
-                    PumpColumn::Progress => {}
+                    PumpColumn::Ready | PumpColumn::Progress => {}
                 }
             }
         }
@@ -375,6 +377,9 @@ impl Game<'_> {
                 let newly_loaded = std::mem::take(&mut parked.world.loaded_chunks);
                 (step, newly_loaded)
             };
+            if !newly_loaded.is_empty() {
+                self.finish_parked_loaded_chunks(dimension, &newly_loaded);
+            }
             for &(x, z, _) in &newly_loaded {
                 self.ask_parked_chunk_light_emission(dimension, (x, z));
             }
@@ -382,7 +387,16 @@ impl Game<'_> {
                 self.native_chunk_load(dimension, [x, z], new);
             }
             match step {
-                PumpColumn::Ready => {
+                // As in place: succeed only once any relight the emission asks queued
+                // has landed.
+                PumpColumn::Ready
+                    if self
+                        .levels
+                        .parked_of(dimension)
+                        .is_some_and(|parked| {
+                            parked.streaming.full_column_ready(&parked.world, key)
+                        }) =>
+                {
                     if let Some(parked) = self.levels.parked_mut_of(dimension) {
                         parked.streaming.end_full_column(key, true);
                     }
@@ -394,8 +408,31 @@ impl Game<'_> {
                     }
                     return false;
                 }
-                PumpColumn::Progress => {}
+                PumpColumn::Ready | PumpColumn::Progress => {}
             }
+        }
+    }
+    /// [`Self::finish_loaded_chunks`] for a parked level's just-loaded columns: swap the
+    /// parked world in, run the same stack-cleanup and lectern fixups against its chunks,
+    /// block entities and entities, and swap back. The acting level (dim, streaming) never
+    /// changes; the fixups cannot close a level, so the parked world is still there to
+    /// swap back.
+    fn finish_parked_loaded_chunks(
+        &mut self,
+        dimension: &str,
+        newly_loaded: &[(i32, i32, bool)],
+    ) {
+        {
+            let Some(parked) = self.levels.parked_mut_of(dimension) else {
+                return;
+            };
+            std::mem::swap(&mut self.world, &mut parked.world);
+        }
+        self.world.loaded_chunks = newly_loaded.to_vec();
+        self.finish_loaded_chunks();
+        self.world.loaded_chunks.clear();
+        if let Some(parked) = self.levels.parked_mut_of(dimension) {
+            std::mem::swap(&mut self.world, &mut parked.world);
         }
     }
     /// The fixups a just-loaded chunk needs the game for, before anything
