@@ -988,9 +988,7 @@ impl Game<'_> {
                     self.global_change(crate::game::global_tick::Change::Difficulty {
                         difficulty: self.ui.difficulty,
                     });
-                    if self.ui.difficulty == 0 {
-                        self.mobs.retain(|m| !m.hostile());
-                    }
+                    // As for /difficulty, Mob.checkDespawn applies each type's Peaceful rule.
                     let Some(host) = self.lan.as_mut() else {
                         return;
                     };

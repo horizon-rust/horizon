@@ -163,7 +163,7 @@ pub fn entity_data_type_with(
     if let Some(Tag::String(id)) = effective_entity_data(stack, info).and_then(|c| c.get("id")) {
         return Some(namespaced(&id.to_string_lossy()));
     }
-    if info.is_some_and(|i| i.entity_data.is_none() && !i.components.is_empty()) {
+    if info.is_some_and(|i| i.entity_data.is_none()) {
         return None;
     }
     stack.item.strip_suffix("_spawn_egg").map(namespaced)
@@ -259,13 +259,14 @@ pub fn spawn_egg_entity_data_with<'a>(
 /// (`TypedEntityData.loadInto`) merges the item's `minecraft:entity_data` over
 /// the entity's saved tag `own` when its type is `kind`.
 pub fn stack_configured_entity(stack: &crate::items::ItemStack, kind: &str, own: &Tag) -> Tag {
-    stack_configured_entity_by(stack, kind, own, false)
+    stack_configured_entity_by(stack, None, kind, own, false)
 }
 
 /// [`stack_configured_entity`], `op` saying whether the user may load the
 /// data of an op-only entity type (`EntityType.onlyOpCanSetNbt`).
 pub fn stack_configured_entity_by(
     stack: &crate::items::ItemStack,
+    info: Option<&crate::items::ItemInfo>,
     kind: &str,
     own: &Tag,
     op: bool,
@@ -279,7 +280,7 @@ pub fn stack_configured_entity_by(
             map.insert("data".into(), custom.clone());
         }
     }
-    match spawn_egg_entity_data(stack, kind, op) {
+    match spawn_egg_entity_data_with(stack, info, kind, op) {
         Some(data) => crate::data_cmd::merged(&tag, data),
         None => tag,
     }
@@ -971,6 +972,19 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_stack_configures_the_placed_entity_from_its_prototype() {
+        let stack = crate::items::ItemStack::new("minecraft:armor_stand", 1);
+        let info = crate::items::ItemInfo {
+            entity_data: Some(snbt(r#"{id:"minecraft:armor_stand",ShowArms:1b}"#)),
+            ..Default::default()
+        };
+        let own = snbt("{ShowArms:0b}");
+        let placed =
+            stack_configured_entity_by(&stack, Some(&info), "minecraft:armor_stand", &own, false);
+        assert_eq!(placed.get("ShowArms"), Some(&Tag::Byte(1)));
+    }
+
+    #[test]
     fn a_placed_entity_takes_the_items_custom_data_and_matching_entity_data() {
         let item = |components: &str| {
             let components = snbt(components);
@@ -1105,6 +1119,12 @@ mod tests {
         proto.entity_data = None;
         proto.components.retain(|c| c != "minecraft:entity_data");
         assert_eq!(spawn_egg_type_with(&plain, Some(&proto)), None);
+        proto.components.clear();
+        assert_eq!(spawn_egg_type_with(&plain, Some(&proto)), None);
+        assert_eq!(
+            spawn_egg_type_with(&plain, None).as_deref(),
+            Some("minecraft:pig")
+        );
     }
 
     #[test]

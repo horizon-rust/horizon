@@ -1168,4 +1168,44 @@ mod mod_spawn_rule_tests {
         assert!(!is_valid_empty_spawn(Species::Blaze, &level, 9, 2, 0));
         assert!(is_valid_empty_spawn(Species::Blaze, &level, 0, 2, 0));
     }
+
+    #[test]
+    fn allowed_in_peaceful_overrides_species_and_short_circuits_placement_predicate() {
+        let mut level = Flat::new(&[
+            ("ruby:friendly_zombie", rule(SpawnLight::Bright)),
+            ("ruby:evil_pig", rule(SpawnLight::Bright)),
+        ]);
+        level.peaceful = true;
+        level
+            .peaceful_overrides
+            .insert("ruby:friendly_zombie".into(), true);
+        level
+            .peaceful_overrides
+            .insert("ruby:evil_pig".into(), false);
+        // Hostile template overridden to allowed_in_peaceful: true passes in Peaceful.
+        assert!(check_spawn_rules(
+            "ruby:friendly_zombie",
+            Species::Zombie,
+            &level,
+            Reason::Natural,
+            &mut LegacyRandom::new(7),
+            [0, 1, 0],
+        ));
+        assert_eq!(level.heard.borrow().len(), 1);
+        // Peaceful template overridden to allowed_in_peaceful: false is refused before
+        // running its placement predicate or invoking the placement check hook.
+        assert!(!check_spawn_rules(
+            "ruby:evil_pig",
+            Species::Pig,
+            &level,
+            Reason::Natural,
+            &mut LegacyRandom::new(7),
+            [0, 1, 0],
+        ));
+        assert_eq!(
+            level.heard.borrow().len(),
+            1,
+            "disallowed type must not evaluate placement hook"
+        );
+    }
 }

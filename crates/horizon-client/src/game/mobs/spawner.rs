@@ -696,8 +696,13 @@ impl Game<'_> {
         let Some(own) = self.command_target_nbt(target) else {
             return;
         };
-        let tag =
-            horizon_client::block_entity_item::stack_configured_entity_by(stack, kind, &own, op);
+        let tag = horizon_client::block_entity_item::stack_configured_entity_by(
+            stack,
+            world_items!(self).get(&stack.item),
+            kind,
+            &own,
+            op,
+        );
         // The entity's own compound, its name and data merged in: it loads back.
         let _ = self.apply_entity_nbt(target, tag);
     }
