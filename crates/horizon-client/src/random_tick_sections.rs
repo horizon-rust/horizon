@@ -242,10 +242,10 @@ impl RandomTickSections {
         cached.refresh(chunk, &mut random);
         cached.sections
     }
-    fn cached_entry<'a>(
-        chunks: &'a mut FxHashMap<(i32, i32), Cached>,
+    fn cached_entry(
+        chunks: &mut FxHashMap<(i32, i32), Cached>,
         key: (i32, i32),
-    ) -> &'a mut Cached {
+    ) -> &mut Cached {
         chunks.entry(key).or_insert_with(|| Cached {
             chunk: Weak::new(),
             read: Vec::new(),
