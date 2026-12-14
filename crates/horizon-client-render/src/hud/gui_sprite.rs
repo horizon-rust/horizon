@@ -1,6 +1,6 @@
 use super::{
-    HudAtlas, MISSING_SPRITE, PackedImage, Rect, animation_of, decode_resource, first_frame,
-    gui_sprite_fits_atlas, is_gui_sprite, walked_minecraft_texture,
+    HudAtlas, MAX_ATLAS_SIZE, MISSING_SPRITE, PackedImage, Rect, animation_of, decode_resource,
+    first_frame, gui_sprite_fits_atlas, is_gui_sprite, walked_minecraft_texture,
 };
 use crate::resource_source::ResourceSource;
 use std::collections::{HashMap, HashSet};
@@ -31,7 +31,6 @@ pub(super) fn atlas_sprites(
     let mut names: Vec<(String, Vec<(usize, SpriteOrigin)>)> = Vec::new();
     let mut slots = HashMap::new();
     let mut gui_sprites: HashMap<String, Option<String>> = HashMap::new();
-    let mut gui_pending: Vec<(String, String)> = Vec::new();
     let mut order = 0;
     for (atlas, sources) in atlas_sources::atlases(root) {
         if atlas == "minecraft:gui" {
@@ -44,17 +43,25 @@ pub(super) fn atlas_sprites(
                 atlas_sources::list_with_removed(&sources, &textures, &mut unasked)
             };
             for (id, origin) in listed.sprites {
-                let id_key = gui_id(&id).to_owned();
                 let walked = atlas_key_of_gui_sprite(&id);
                 if let SpriteOrigin::File(texture) = &origin
                     && texture.strip_prefix("minecraft:").unwrap_or(texture) == walked
-                    && have.contains(walked.as_str())
                 {
-                    gui_sprites.insert(id_key, Some(walked));
-                    continue;
+                    // Walked textures already have logical sizes. The defaults pass only
+                    // needs generated sprites and aliases, not another decode of every file.
+                    if !ask_mods {
+                        continue;
+                    }
+                    if have.contains(walked.as_str()) {
+                        gui_sprites.insert(gui_id(&id).to_owned(), Some(walked));
+                        continue;
+                    }
                 }
+                let id_key = gui_id(&id);
                 let packed_key = format!("#gui:{id_key}");
-                gui_pending.push((id_key, packed_key.clone()));
+                if ask_mods {
+                    gui_sprites.insert(id_key.to_owned(), Some(packed_key.clone()));
+                }
                 let slot = *slots.entry(packed_key.clone()).or_insert_with(|| {
                     names.push((packed_key, Vec::new()));
                     names.len() - 1
@@ -129,14 +136,6 @@ pub(super) fn atlas_sprites(
         .flatten()
         .collect();
     out.sort_unstable_by_key(|(order, ..)| *order);
-    let loaded_keys: HashSet<&str> = out.iter().map(|(_, image, _)| image.0.as_str()).collect();
-    for (id_key, packed_key) in gui_pending {
-        if loaded_keys.contains(packed_key.as_str()) {
-            gui_sprites.insert(id_key, Some(packed_key));
-        } else {
-            gui_sprites.insert(id_key, None);
-        }
-    }
     let mut animated = Vec::new();
     let mut animated_sources = HashMap::new();
     for (_, image, anim) in &out {
@@ -195,12 +194,15 @@ impl HudAtlas {
             .copied()
     }
 
-    /// Whether `minecraft:gui` explicitly defines a live sprite under `id`.
+    /// Removed and failed entries reserve their names too: `gui_lookup` won't fall back.
     pub(super) fn has_gui_sprite(&self, id: &str) -> bool {
-        self.gui_sprites
-            .get(gui_id(id))
-            .is_some_and(Option::is_some)
+        self.gui_sprites.contains_key(gui_id(id))
     }
+
+    /// Shared entry budget for the item renderer's caches (static item states,
+    /// baked models, and drawn GUI vertices), derived from [`MAX_ATLAS_SIZE`]
+    /// so no item-render cache can outgrow the atlas capacity under churn.
+    pub const ITEM_CACHE_CAPACITY: usize = (MAX_ATLAS_SIZE / 2) as usize;
 
     /// `AtlasGlyphProvider`: the sprite `sprite` of the atlas named `atlas`
     /// (`minecraft:gui` keeps its sprites under `gui/sprites/`), or the missing

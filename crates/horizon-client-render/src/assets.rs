@@ -81,6 +81,9 @@ pub struct RenderAssets {
     /// The block sprites' RGBA, layer by layer: as built until a renderer has
     /// them, then kept compressed ([`SpritePixels`]).
     pub pixels: SpritePixels,
+    /// Native-resolution first frames (square RGBA8) retained for layers whose native side
+    /// exceeded `sprite_size`; empty for packs where every texture fits in the array edge.
+    pub oversized_pixels: std::collections::BTreeMap<u32, Vec<u8>>,
     pub texture_layers: u32,
     pub model_catalog: crate::models::StateModels,
     /// Shared parsed resources; item-only validation errors surface at item preparation.
@@ -365,6 +368,11 @@ impl RenderAssets {
         for name in MATERIALS {
             sprites.insert(&format!("minecraft:block/{name}"))?;
         }
+        if draws {
+            for id in root.runtime_block_sprites() {
+                sprites.insert(id)?;
+            }
+        }
         // A server draws no block and no item: its block models (about 24 MB
         // baked) and item model library (7 MB) stay empty.
         let parsed = match parsed {
@@ -495,6 +503,7 @@ impl RenderAssets {
             sprite_minimum_size: sprites.minimum_size,
             texture_layers: u32::try_from(sprites.count())?,
             pixels: SpritePixels::new(sprites.pixels),
+            oversized_pixels: sprites.oversized_pixels,
             model_catalog: models.catalog,
             model_library,
             model_placements: models.placements,

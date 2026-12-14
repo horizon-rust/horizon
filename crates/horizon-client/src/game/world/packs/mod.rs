@@ -203,6 +203,9 @@ pub(super) fn save_pack_options(
 }
 impl Game<'_> {
     pub(super) fn drop_pack_file(&mut self, path: &Path) {
+        // `MouseHandler.onDrop` logs the input with the framerate tracker, so
+        // a drop resets the inactivity limit like any other input.
+        self.last_input = std::time::Instant::now();
         let size = self.gui_size();
         // `Screen.onFilesDrop` does nothing but on a pack screen.
         if self.screen == super::Screen::Options {
@@ -318,7 +321,9 @@ impl Game<'_> {
         if packs::able_to_clear_any_pack(&all, &self.settings.resource_packs) {
             // clearResourcePacksOnError.
             log::info!("Caught error loading resourcepacks, removing all selected resourcepacks");
-            self.settings.resource_packs.clear();
+            // The High Contrast option follows the list (render::Settings::
+            // set_resource_packs): a cleared selection turns it off too.
+            self.settings.set_resource_packs(Vec::new());
             self.settings.save(&Self::options_path());
             if self.spawn_pack_reload(ReloadKind::Selection).is_ok() {
                 // addResourcePackLoadFailToast(null), SystemToast.addOrUpdate.
@@ -396,6 +401,7 @@ impl Game<'_> {
         // the game, before the staging worker starts: each listener keeps its
         // registering mod for crash attribution.
         let client_listeners = self.register_client_reload_listeners();
+        let runtime_sprites = super::client_reload::collect_runtime_sprites();
         let texture_atlases = super::client_reload::collect_texture_atlases();
         super::mods::register_fluid_models(self.options.execution_role);
         let stage = move |progress: &crate::game::Progress| {
@@ -405,6 +411,7 @@ impl Game<'_> {
                 &server,
                 &mod_sources,
                 client_listeners,
+                &runtime_sprites,
                 &texture_atlases,
                 &assets,
                 &res,
@@ -669,6 +676,7 @@ pub(super) fn stage_pack(
     server: &[Pack],
     mod_sources: &super::mods::ModsState,
     client_listeners: mod_api::ClientListenerRegistry,
+    runtime_sprites: &[mod_api::RuntimeSprite],
     texture_atlases: &[mod_api::TextureAtlasRegistration],
     assets: &Arc<Assets>,
     res: &Resources,
@@ -678,6 +686,7 @@ pub(super) fn stage_pack(
     progress: &super::Progress,
 ) -> horizon_client::Result<StagedPack> {
     let resource_root = startup_root(vanilla_root, selected, server, mod_sources)?;
+    let resource_root = super::client_reload::stage_runtime_sprites(resource_root, runtime_sprites);
     let resource_root = super::client_reload::stage_texture_atlases(resource_root, texture_atlases);
     let root = resource_root.prepared().to_path_buf();
     let source = resource_root.source().clone();

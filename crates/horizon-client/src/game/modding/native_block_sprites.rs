@@ -39,22 +39,23 @@ impl Game<'_> {
             .map(|texture| lookup.texture(texture))
             .collect()
     }
-    /// For a client mod: each sprite's RGBA8 as the resources loaded it, square at the arrays' edge; none for a
-    /// sprite past the layers or a client that loaded no pixels. `Err`, reading nothing, for more than
+    /// For a client mod: each sprite's RGBA8 as the resources loaded it, square at its native edge
+    /// when it exceeded the arrays' edge and at the arrays' edge otherwise; none for a sprite past
+    /// the layers or a client that loaded no pixels. `Err`, reading nothing, for more than
     /// `MAX_SPRITE_PIXEL_BYTES` in one call.
     pub(super) fn sprite_pixels(
         &self,
         sprites: &[SpriteRef],
     ) -> Result<Vec<Option<Vec<u8>>>, String> {
-        let size = u64::from(self.pack.context.render.sprite_size);
-        let asked = (sprites.len() as u64).saturating_mul(size * size * 4);
+        let lookup = self.native_sprite_lookup();
+        let asked = lookup.pixel_bytes(sprites);
         if asked > MAX_SPRITE_PIXEL_BYTES {
             return Err(format!(
-                "{} sprites of {size} px are {asked} bytes, more than {MAX_SPRITE_PIXEL_BYTES} a call",
+                "{} sprites are {asked} bytes, more than {MAX_SPRITE_PIXEL_BYTES} a call",
                 sprites.len()
             ));
         }
-        Ok(self.native_sprite_lookup().pixels(sprites))
+        Ok(lookup.pixels(sprites))
     }
     /// For a client mod drawing a block's faces itself (a copycat drawing its material's, from
     /// `block_sprites`): the 0xRRGGBB colour a face of `state` with tint index `tint_index` is
@@ -156,8 +157,8 @@ pub(super) fn gui_sprite_region(
 #[cfg(test)]
 mod texture_atlas_stitched_tests {
     use mod_api::{
-        AtlasRegion, ClientHost, Hooks, Identifier, ModEntry, SpriteRef, TextureAtlas,
-        TextureAtlasStitchedEvent,
+        AtlasRegion, ClientHost, Hooks, Identifier, ModEntry, RegisterRuntimeSpritesEvent,
+        RegistrationContext, RuntimeSprite, SpriteRef, TextureAtlas, TextureAtlasStitchedEvent,
     };
     use mod_platform::testing::with_mods;
     use std::sync::{Arc, Mutex};
@@ -168,10 +169,35 @@ mod texture_atlas_stitched_tests {
         atlases: Vec<TextureAtlas>,
         stone: Option<SpriteRef>,
         slot: Option<AtlasRegion>,
+        registrations: u32,
+        runtime_block: Option<SpriteRef>,
+        runtime_gui: Option<AtlasRegion>,
     }
     struct Keeper(Arc<Mutex<Kept>>);
     #[mod_api::__subscriptions]
     impl Hooks for Keeper {
+        fn register_runtime_sprites(
+            &self,
+            _: &RegistrationContext,
+            event: &mut RegisterRuntimeSpritesEvent<'_>,
+        ) {
+            use crate::game::client_reload::fixture_png;
+            let mut kept = self.0.lock().unwrap();
+            kept.registrations += 1;
+            if kept.registrations == 1 {
+                event.sprites.push(RuntimeSprite {
+                    atlas: TextureAtlas::Blocks,
+                    id: id("keeper:block/marker"),
+                    png: fixture_png(2, 2, 32),
+                });
+            }
+            event.sprites.push(RuntimeSprite {
+                atlas: TextureAtlas::Gui,
+                id: id("keeper:gui/marker"),
+                png: fixture_png(kept.registrations + 2, 3, 64),
+            });
+        }
+
         fn texture_atlas_stitched(
             &self,
             host: &mut dyn ClientHost,
@@ -182,9 +208,11 @@ mod texture_atlas_stitched_tests {
             match event.atlas {
                 TextureAtlas::Blocks => {
                     kept.stone = host.texture_sprites(&["minecraft:block/stone"])[0];
+                    kept.runtime_block = host.texture_sprites(&["keeper:block/marker"])[0];
                 }
                 TextureAtlas::Gui => {
-                    kept.slot = host.gui_sprite(&id("container/slot"));
+                    kept.slot = host.gui_sprite(&id("gui/sprites/container/slot"));
+                    kept.runtime_gui = host.gui_sprite(&id("keeper:gui/marker"));
                 }
                 _ => {}
             }
@@ -326,6 +354,11 @@ mod texture_atlas_stitched_tests {
                     let kept = kept.lock().unwrap();
                     assert_eq!(kept.atlases, [TextureAtlas::Blocks, TextureAtlas::Gui]);
                     assert!(kept.stone.is_some(), "stone is in the block arrays");
+                    assert!(
+                        kept.runtime_block.is_some(),
+                        "no model references this block sprite"
+                    );
+                    assert_eq!(kept.runtime_gui.map(|sprite| sprite.size), Some([3, 3]));
                     let slot = kept.slot.expect("the slot sprite is in the GUI atlas");
                     assert_eq!(slot.size, [18, 18], "the slot's own pixels");
                     let [u0, v0, u1, v1] = slot.uv;
@@ -350,6 +383,12 @@ mod texture_atlas_stitched_tests {
                 }
                 let kept = kept.lock().unwrap();
                 assert_eq!(kept.atlases, [TextureAtlas::Blocks, TextureAtlas::Gui]);
+                assert_eq!(kept.registrations, 2);
+                assert!(
+                    kept.runtime_block.is_none(),
+                    "omitted sprite leaves the new atlas"
+                );
+                assert_eq!(kept.runtime_gui.map(|sprite| sprite.size), Some([4, 3]));
                 assert_eq!(
                     kept.slot.map(|s| s.size),
                     Some([18, 18]),

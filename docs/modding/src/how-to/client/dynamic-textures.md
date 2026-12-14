@@ -152,4 +152,7 @@ turned off again.
 An image that does not change while the game runs can be a GUI sprite source instead
 (`Hooks::register_sprite_sources` and `Hooks::sprite_source` listed in `assets/minecraft/atlases/gui.json`): the
 atlas stitches its `SpriteSourceOutput::Pixels` or `SpriteSourceOutput::Texture` entries at every load and reload.
-A downloaded image set, or anything the mod makes after startup, belongs in a dynamic texture here.
+For example, a source that publishes `mymod:treasure` can use that ID in `gui_sprite`, `DrawContext::sprite`
+and map decorations. A GUI source does not populate the blocks atlas. `Hooks::register_runtime_sprites`
+still accepts PNGs for both the GUI and blocks atlases. Use a dynamic texture for a downloaded image set
+or anything the mod makes after startup.

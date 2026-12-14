@@ -354,7 +354,8 @@ pub(super) fn gameplay_tables(
             // Stamps of the sources before they are read, so the background
             // snapshot store can skip its write if they change under the
             // load (metadata only; the hash stays on the store's thread).
-            let stamps_before = horizon_world::level::data::snapshots::source_stamps(root).ok();
+            let stamps_before =
+                horizon_world::level::data::snapshots::source_stamps(root).ok();
             // Read whole, then parsed from the buffer: `serde_json::from_reader`
             // pulls through a `BufReader` and is measurably slower on a file this
             // size than one read plus `from_slice`, which is how `BlockFacts` next
@@ -582,11 +583,15 @@ pub(super) fn load_resources(
     let role = load_role.execution;
     let mut root = resolved.prepared().to_path_buf();
     let headless = !role.is_client();
-    let texture_atlases = if headless {
-        Vec::new()
+    let (runtime_sprites, texture_atlases) = if headless {
+        (Vec::new(), Vec::new())
     } else {
-        client_reload::collect_texture_atlases()
+        (
+            client_reload::collect_runtime_sprites(),
+            client_reload::collect_texture_atlases(),
+        )
     };
+    resolved = client_reload::stage_runtime_sprites(resolved, &runtime_sprites);
     resolved = client_reload::stage_texture_atlases(resolved, &texture_atlases);
     // Battery Mode is a client's: a dedicated server keeps its pools whole. Fixed
     // here, before any pool size is read or a pool starts; a later change waits
@@ -677,10 +682,11 @@ pub(super) fn load_resources(
         pack_error = Some(failure);
         can_rollback = false;
         root = vanilla_root.to_path_buf();
-        resolved = client_reload::stage_texture_atlases(
+        resolved = client_reload::stage_runtime_sprites(
             horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            &texture_atlases,
+            &runtime_sprites,
         );
+        resolved = client_reload::stage_texture_atlases(resolved, &texture_atlases);
     };
     // Every loaded game publishes scalar registry keys, including callers that
     // load a prepared root directly instead of building a mod content overlay.
@@ -974,9 +980,8 @@ pub(super) fn prepare_caches(
     vanilla_root: PathBuf,
     started: Instant,
 ) -> Result<()> {
-    let selected_root =
-        packs::startup_root(&vanilla_root, &settings.resource_packs, &[], &options.mods)
-            .or_else(|_| mods::content_root(&vanilla_root, &options.mods))?;
+    let selected_root = packs::startup_root(&vanilla_root, &settings.resource_packs, &[], &options.mods)
+        .or_else(|_| mods::content_root(&vanilla_root, &options.mods))?;
     let loaded = load_resources(
         selected_root,
         pack_finders::data_packs(&options.mods),

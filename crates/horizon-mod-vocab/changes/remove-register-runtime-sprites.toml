@@ -1,8 +1,0 @@
-ids = [
-    "hook:register_runtime_sprites",
-    "method:Hooks::register_runtime_sprites",
-    "type:RuntimeSprite",
-    "type:RegisterRuntimeSpritesEvent",
-]
-why = "Removes Hooks::register_runtime_sprites and RuntimeSprite now that mod sprite sources (register_sprite_sources / sprite_source) run for the minecraft:gui atlas as well as mod-registered texture atlases, leaving one mechanism for adding generated or aliased sprites. gui_sprite and DrawContext::sprite also look up GUI sprites by GUI id (such as container/slot, minecraft:container/slot, or mymod:panel)."
-migrate = "Breaking. Replace Hooks::register_runtime_sprites with a sprite source type registered in Hooks::register_sprite_sources, listed in assets/minecraft/atlases/gui.json (or a mod atlas definition), and answered in Hooks::sprite_source with SpriteSourceOutput::Pixels or SpriteSourceOutput::Texture. For textures that change after startup, use create_dynamic_texture instead."
