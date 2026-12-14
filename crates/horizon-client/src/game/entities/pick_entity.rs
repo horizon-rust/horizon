@@ -169,10 +169,10 @@ impl Game<'_> {
             }
         };
         if let Some(r) = self.remote.as_ref() {
-            if r.entity_id > 0 {
-                if let Some(vehicle) = self.riding {
-                    link(&mut parents, r.entity_id as u32, vehicle);
-                }
+            if r.entity_id > 0
+                && let Some(vehicle) = self.riding
+            {
+                link(&mut parents, r.entity_id as u32, vehicle);
             }
             for (&child, &vehicle) in &r.passenger_vehicles {
                 link(&mut parents, child, vehicle);
