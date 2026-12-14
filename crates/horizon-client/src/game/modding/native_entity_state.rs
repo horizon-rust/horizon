@@ -115,7 +115,7 @@ impl Game<'_> {
         let Target::Mob(id) = self.native_entity_read_target(entity)? else {
             return None;
         };
-        self.mobs.iter().find(|m| m.id == id)?.sitting()
+        self.mobs.iter().find(|m| m.id == id && !m.removed)?.sitting()
     }
     /// Whether the entity sprints (`Entity.isSprinting`): a player, or a
     /// cat or ocelot dashing after its target (their shared sprinting flag);
@@ -1659,17 +1659,28 @@ mod sitting_tests {
             }
             let stale = EntityRef::new(mod_api::WorldEpoch::new(0), 11);
             assert_eq!(stale.is_sitting(host), None);
+
+            // A removal-queued mob is stale on the server too.
+            game.mobs
+                .iter_mut()
+                .find(|m| m.id == 11)
+                .unwrap()
+                .removed = true;
+            assert_eq!(
+                wolf.is_sitting(&*game as &dyn mod_api::ServerHost),
+                None
+            );
         });
 
         with_client_game(|game| {
             let _server = logged_client(game);
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let local = game.entity(7).unwrap();
-            game.spawn_entity(21, "minecraft:wolf", [1.0, 0.0, 0.0], [0.0; 3]);
-            game.spawn_entity(22, "minecraft:fox", [2.0, 0.0, 0.0], [0.0; 3]);
-            game.spawn_entity(23, "minecraft:panda", [3.0, 0.0, 0.0], [0.0; 3]);
-            game.spawn_entity(24, "minecraft:camel", [4.0, 0.0, 0.0], [0.0; 3]);
-            game.spawn_entity(25, "minecraft:cow", [5.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(21, 21, "minecraft:wolf", [1.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(22, 22, "minecraft:fox", [2.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(23, 23, "minecraft:panda", [3.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(24, 24, "minecraft:camel", [4.0, 0.0, 0.0], [0.0; 3]);
+            game.spawn_entity(25, 25, "minecraft:cow", [5.0, 0.0, 0.0], [0.0; 3]);
             let wolf = game.entity(21).unwrap();
             let fox_ref = game.entity(22).unwrap();
             let panda_ref = game.entity(23).unwrap();
