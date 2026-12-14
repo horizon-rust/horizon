@@ -5,10 +5,9 @@ use horizon_client::lan::{Joined, NetConfig, PlayerSender, hub::HubConfig};
 use horizon_protocol::packets::{configuration::ClientInformation, play::ContainerClick};
 use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
-/// A server game with one placed guest, or None without prepared resources.
-fn crafting_guest_server() -> Option<Game<'static>> {
-    std::env::var_os("HORIZON_TEST_RESOURCES")?;
-    let mut game = crate::game::native_machines::tests::server_game();
+/// A server game on the prepared resources with one placed guest.
+fn crafting_guest_server(resources: &mut Option<Arc<crate::game::Resources>>) -> Game<'_> {
+    let mut game = crate::game::game_tests::tests::server_game(resources);
     game.build_registries();
     game.set_allow_commands(true);
     game.lan_host(
@@ -61,7 +60,7 @@ fn crafting_guest_server() -> Option<Game<'static>> {
     guest.loaded = true;
     guest.permission = 2;
     game.lan.as_mut().unwrap().hub.guests.push(guest);
-    Some(game)
+    game
 }
 
 fn click_result(game: &mut Game<'_>, button: i8, input: i32) -> bool {
@@ -105,10 +104,10 @@ fn crafted(game: &Game<'_>) -> i32 {
 /// The first take teaches the recipe: it is known, waits to be highlighted
 /// and is queued for `ClientboundRecipeBookAddPacket`.
 #[test]
+#[ignore = "daily"]
 fn a_guest_take_teaches_the_recipe_and_counts_the_amount_taken() {
-    let Some(mut game) = crafting_guest_server() else {
-        return;
-    };
+    let mut resources = None;
+    let mut game = crafting_guest_server(&mut resources);
     prepare_grid(&mut game, 1);
     assert!(
         !game.lan.as_ref().unwrap().hub.guests[0]
