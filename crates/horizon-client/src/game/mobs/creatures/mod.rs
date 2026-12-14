@@ -3936,11 +3936,9 @@ impl Game<'_> {
                     let state = self.world.block(block[0], block[1], block[2]);
                     self.level_event_at(2001, pos, state.0 as i32);
                 }
-                MobEvent::Darkness {
-                    at,
-                    radius,
-                    source,
-                } => self.apply_darkness(at, radius, source),
+                MobEvent::Darkness { at, radius, source } => {
+                    self.apply_darkness(at, radius, source)
+                }
                 MobEvent::CreakingHurt {
                     home,
                     by_player,
@@ -8942,6 +8940,7 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            let _model_posed = self.mod_model_posed_scope(false);
             // A mod's renderer for the type (`register_entity_renderers`) draws in place of its
             // model and vanilla layers; the mods' layers and post hooks still follow.
             let modded = self.mod_living_renderer_geometry(mob, alpha as f32, camera, packed, out);
@@ -10189,7 +10188,8 @@ mod tests {
                     .get("minecraft:evoker")
                     .unwrap()
                     .clone();
-                game.mobs.push(Mob::new(100, kind, Vec3::new(0.5, 64.0, 0.5), 0.0));
+                game.mobs
+                    .push(Mob::new(100, kind, Vec3::new(0.5, 64.0, 0.5), 0.0));
                 game.next_entity = 100;
                 game.load_scoreboard();
                 if teamed {
@@ -11585,12 +11585,7 @@ mod pickable_projectile_tests {
         use horizon_client::mobs::Mob;
 
         crate::game::native_entity_refs::tests::with_game(|game| {
-            let kind = game
-                .res
-                .mob_types()
-                .get("minecraft:ghast")
-                .unwrap()
-                .clone();
+            let kind = game.res.mob_types().get("minecraft:ghast").unwrap().clone();
             let at = Vec3::new(0.5, 64.0, 0.5);
             game.mobs.push(Mob::new(9001, kind, at, 0.0));
             let health = game.mobs[0].health;
