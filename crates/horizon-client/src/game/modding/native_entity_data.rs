@@ -182,6 +182,7 @@ impl Game<'_> {
                 return false;
             }
             row.custom_name = name;
+            return true;
         }
         self.put_saved(id, "CustomName", saved);
         true
@@ -234,6 +235,7 @@ impl Game<'_> {
             .find(|row| row.id == id)
         {
             row.custom_name_visible = visible;
+            return true;
         }
         // `Entity.saveWithoutId` writes the flag only when set.
         let flag = visible.then_some(Tag::Byte(1));

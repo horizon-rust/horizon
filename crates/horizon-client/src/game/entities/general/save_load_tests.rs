@@ -812,53 +812,80 @@ fn general_entity_custom_name_and_visibility_save_reload_and_sync() {
         assert_eq!(reloaded_unnamed.custom_name, None);
         assert!(!reloaded_unnamed.custom_name_visible);
 
-        // Receiving client spawns remote general rows and applies SetEntityData.
-        assert!(game.spawn_remote_object(
-            9001,
-            "mymod:robot",
-            named_state.position,
-            (named_state.yaw, named_state.pitch),
-            0,
-        ));
-        assert!(game.spawn_remote_object(
-            9002,
-            "mymod:robot",
-            unnamed_state.position,
-            (unnamed_state.yaw, unnamed_state.pitch),
-            0,
-        ));
-        game.remote_object_data(9001, &named_state.meta);
-        game.remote_object_data(9002, &unnamed_state.meta);
-        let client_named = game
-            .resident_entities
-            .general
-            .rows
-            .iter()
-            .find(|r| r.id == 9001)
+        drop(_phase);
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            // Receiving client spawns remote general rows and applies SetEntityData.
+            use horizon_protocol::packets::play::{self, Clientbound as C};
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "general-test").unwrap();
+            game.spawn_entity(9001, 9001, "mymod:robot", named_state.position, [0.0; 3]);
+            assert!(game.spawn_remote_object(
+                9001,
+                "mymod:robot",
+                named_state.position,
+                (named_state.yaw, named_state.pitch),
+                0,
+            ));
+            assert!(game.spawn_remote_object(
+                9002,
+                "mymod:robot",
+                unnamed_state.position,
+                (unnamed_state.yaw, unnamed_state.pitch),
+                0,
+            ));
+            game.handle_packet(C::SetEntityData(play::SetEntityData {
+                id: 9001,
+                values: named_state.meta,
+            }))
             .unwrap();
-        let client_unnamed = game
-            .resident_entities
-            .general
-            .rows
-            .iter()
-            .find(|r| r.id == 9002)
+            game.handle_packet(C::EntityPositionSync(play::EntityPositionSync {
+                id: 9001,
+                path: play::PositionPath::Linear([2.0, 65.0, 3.0]),
+                yaw: 40.0,
+                pitch: 10.0,
+                on_ground: false,
+            }))
             .unwrap();
-        assert_eq!(client_named.custom_name.as_ref(), Some(&styled));
-        assert!(client_named.custom_name_visible);
-        assert_eq!(client_unnamed.custom_name, None);
-        assert!(!client_unnamed.custom_name_visible);
+            game.handle_packet(C::SetEntityMotion(play::SetEntityMotion {
+                id: 9001,
+                velocity: [0.25, 0.0, 0.0],
+            }))
+            .unwrap();
+            game.remote_object_data(9002, &unnamed_state.meta);
+            let client_named = game
+                .resident_entities
+                .general
+                .rows
+                .iter()
+                .find(|r| r.id == 9001)
+                .unwrap();
+            let client_unnamed = game
+                .resident_entities
+                .general
+                .rows
+                .iter()
+                .find(|r| r.id == 9002)
+                .unwrap();
+            assert_eq!(client_named.custom_name.as_ref(), Some(&styled));
+            assert!(client_named.custom_name_visible);
+            assert_eq!(client_named.position, Vec3::new(2.0, 65.0, 3.0));
+            assert_eq!(client_named.rotation, [40.0, 10.0]);
+            assert_eq!(client_named.velocity, Vec3::new(0.25, 0.0, 0.0));
+            assert_eq!(client_unnamed.custom_name, None);
+            assert!(!client_unnamed.custom_name_visible);
 
-        // Clearing name & visibility on client via defaults works too.
-        game.remote_object_data(9001, &named_state.defaults);
-        let client_cleared = game
-            .resident_entities
-            .general
-            .rows
-            .iter()
-            .find(|r| r.id == 9001)
-            .unwrap();
-        assert_eq!(client_cleared.custom_name, None);
-        assert!(!client_cleared.custom_name_visible);
+            // Clearing name & visibility on client via defaults works too.
+            game.remote_object_data(9001, &named_state.defaults);
+            let client_cleared = game
+                .resident_entities
+                .general
+                .rows
+                .iter()
+                .find(|r| r.id == 9001)
+                .unwrap();
+            assert_eq!(client_cleared.custom_name, None);
+            assert!(!client_cleared.custom_name_visible);
+        });
     });
 }
 
