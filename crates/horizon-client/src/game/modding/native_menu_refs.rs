@@ -118,7 +118,10 @@ impl Game<'_> {
 
     fn container_screen_visible(&self) -> bool {
         self.screen == super::Screen::Inventory
-            && self.remote.as_ref().is_some_and(|remote| remote.has_level())
+            && self
+                .remote
+                .as_ref()
+                .is_some_and(|remote| remote.has_level())
             && !self.screen_over_playing()
             && !self.remote_loading()
     }
@@ -267,6 +270,17 @@ impl Game<'_> {
     pub(super) fn menu_container_id(&self, menu: MenuRef) -> Option<i32> {
         self.native_menu_guest(menu)?;
         Some(menu.fields().window)
+    }
+
+    /// Synchronized state id (`AbstractContainerMenu.getStateId`): the value the last content or
+    /// slot sync for this menu carried. None for a stale, foreign or closed menu handle.
+    pub(super) fn menu_state_id(&self, menu: MenuRef) -> Option<i32> {
+        if let Some(remote) = self.remote.as_ref() {
+            self.native_client_menu_name(menu)?;
+            return Some(remote.state_id_for(menu.fields().window));
+        }
+        let guest = self.native_menu_guest(menu)?;
+        Some(guest.menu.as_ref().map_or(guest.menu_state, |m| m.state))
     }
 
     /// Registry menu type; the inventory menu has no MenuType in vanilla.
@@ -489,6 +503,24 @@ impl Game<'_> {
         }
         Some(self.native_menu_guest(menu)?.carried.clone())
     }
+
+    /// Discard the carried (cursor) stack of the local player's open creative
+    /// inventory screen, as clicking its destroy slot does
+    /// (`CreativeModeInventoryScreen.slotClicked`): clears the locally owned
+    /// carried stack and resets drag/click state without telling the server.
+    /// Refuses stale, non-client, and non-creative menus with `None`.
+    pub(super) fn menu_destroy_carried(&mut self, menu: MenuRef) -> Option<bool> {
+        if self.is_logical_server()
+            || self.screen != super::Screen::Creative
+            || self.native_client_menu_name(menu) != Some("inventory")
+        {
+            return None;
+        }
+        let had = self.carried.take().is_some_and(|stack| stack.count > 0);
+        self.inv_drag = None;
+        self.inv_clicks = Default::default();
+        Some(had)
+    }
 }
 fn client_click_ops(
     menu: &str,
@@ -614,8 +646,8 @@ mod tests {
             let wide = HudBatch::new([800, 600], game.settings.gui_scale_inputs());
             let narrow = HudBatch::new([320, 260], game.settings.gui_scale_inputs());
             let inventory = game.screen_menu().unwrap();
-            let [x, y, _, _] = game.inventory_menu_slot_boxes("inventory", &wide).unwrap()[0]
-                .unwrap();
+            let [x, y, _, _] =
+                game.inventory_menu_slot_boxes("inventory", &wide).unwrap()[0].unwrap();
             // The screen expands its hit box past the visible slot rectangle.
             game.cursor = (x - 0.5, y + 8.0);
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), Some(0));
@@ -855,6 +887,12 @@ mod tests {
                 )
                 .unwrap();
             let menu = game.player_container_menu(player).unwrap();
+            let expected_state = game.lan.as_ref().unwrap().hub.guests[0]
+                .menu
+                .as_ref()
+                .unwrap()
+                .state;
+            assert_eq!(menu.state_id(game), Some(expected_state));
             assert_ne!(menu.container_id(game), Some(0));
             assert!(menu.close_container(game));
             let guest = &game.lan.as_ref().unwrap().hub.guests[0];
@@ -870,10 +908,13 @@ mod tests {
                 4,
                 "to the inventory, none lost or doubled"
             );
+            let inv_state = guest.menu_state;
+            assert_eq!(menu.state_id(game), None, "a closed menu reads None");
             assert!(!menu.close_container(game), "a stale menu is refused");
             // The player's own inventory menu is never closed.
             let inventory = game.player_container_menu(player).unwrap();
             assert_eq!(inventory.container_id(game), Some(0));
+            assert_eq!(inventory.state_id(game), Some(inv_state));
             assert!(!inventory.close_container(game));
         });
     }
@@ -1040,6 +1081,7 @@ mod tests {
             game.lan.as_mut().unwrap().hub.open_container(
                 1,
                 "minecraft:generic_9x1",
+                None,
                 title.clone(),
                 a,
                 Slots::Double(a, b),
@@ -1066,6 +1108,7 @@ mod tests {
             game.lan.as_mut().unwrap().hub.open_container(
                 1,
                 "minecraft:generic_9x1",
+                None,
                 title,
                 vehicle,
                 Slots::Block(vehicle),
@@ -1095,6 +1138,7 @@ mod tests {
             game.lan.as_mut().unwrap().hub.open_container(
                 1,
                 "minecraft:generic_9x1",
+                None,
                 title.clone(),
                 a,
                 Slots::Block(a),
@@ -1119,6 +1163,7 @@ mod tests {
             game.lan.as_mut().unwrap().hub.open_container(
                 2,
                 "minecraft:generic_9x1",
+                None,
                 title,
                 a,
                 Slots::Block(a),
