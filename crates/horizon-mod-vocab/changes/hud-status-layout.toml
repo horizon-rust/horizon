@@ -1,6 +1,7 @@
 ids = [
     "hook:hud_status_layout",
     "method:Hooks::hud_status_layout",
+    "method:client::hud_layout::HudStatusFacts::new",
     "type:client::hud_layout::ContextualBar",
     "type:client::hud_layout::HudStatusFacts",
     "type:client::hud_layout::HudStatusLayout",

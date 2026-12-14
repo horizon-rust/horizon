@@ -174,8 +174,7 @@ impl ContextualBar {
 }
 /// Read-only facts about the local player's HUD for one frame.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(horizon_mod_api_macros::Wire)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 pub struct HudStatusFacts {
     /// Whether the current game mode lets the player take damage.
     pub can_hurt_player: bool,
@@ -197,6 +196,35 @@ pub struct HudStatusFacts {
     pub has_waypoints: bool,
     /// The contextual bar vanilla would choose from these facts.
     pub vanilla_contextual_bar: ContextualBar,
+}
+impl HudStatusFacts {
+    /// Build the frame facts at the game boundary.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        can_hurt_player: bool,
+        riding: bool,
+        vehicle_health_hearts: i32,
+        jumpable_vehicle: bool,
+        jump_key_down: bool,
+        jump_charging: bool,
+        has_experience: bool,
+        experience_recent: bool,
+        has_waypoints: bool,
+        vanilla_contextual_bar: ContextualBar,
+    ) -> Self {
+        Self {
+            can_hurt_player,
+            riding,
+            vehicle_health_hearts,
+            jumpable_vehicle,
+            jump_key_down,
+            jump_charging,
+            has_experience,
+            experience_recent,
+            has_waypoints,
+            vanilla_contextual_bar,
+        }
+    }
 }
 /// Mutable vanilla HUD row and contextual-bar decisions for one frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

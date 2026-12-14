@@ -5520,26 +5520,26 @@ impl Game<'_> {
                 has_experience,
                 experience_recent,
             );
-            let facts = hud_layout::HudStatusFacts {
-                can_hurt_player: matches!(
+            let facts = hud_layout::HudStatusFacts::new(
+                matches!(
                     self.mode,
                     horizon_client::command::args::GameMode::Survival
                         | horizon_client::command::args::GameMode::Adventure
                 ),
-                riding: self.riding.is_some(),
-                vehicle_health_hearts: if spectator {
+                self.riding.is_some(),
+                if spectator {
                     0
                 } else {
                     self.vehicle_health_hearts()
                 },
                 jumpable_vehicle,
-                jump_key_down: self.input_holds("key.jump"),
-                jump_charging: jumpable_vehicle && self.mount_jump_charging(),
+                self.input_holds("key.jump"),
+                jumpable_vehicle && self.mount_jump_charging(),
                 has_experience,
                 experience_recent,
                 has_waypoints,
                 vanilla_contextual_bar,
-            };
+            );
             let mut status_layout = hud_layout::HudStatusLayout::vanilla(&facts);
             self.native_hud_status_layout(mod_api::__private::HudStatusLayoutCall {
                 facts: &facts,
